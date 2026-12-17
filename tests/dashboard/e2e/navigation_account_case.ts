@@ -702,6 +702,8 @@ export function registerNavigationAccountCases(mode: string): void {
       const polls: string[] = [];
       const connection = {
         id: "conn_direct_login_fixture",
+        credentialRecipe: { id: "takoform-v1", authMode: "direct_login", secretPartition: "provider-credentials" },
+        scopeHints: { providerSettings: { endpoint: host } },
         ownerAccountId: "sub_portable_e2e",
         provider: "edge",
         providerSource,
@@ -806,7 +808,9 @@ export function registerNavigationAccountCases(mode: string): void {
 
       // Once the preset host is actively connected, reopening the Takoform v1 form
       // hides the redundant preset shortcut and shows only the protocol-neutral Host URL form.
-      await page.getByRole("button", { name: "Add a connection" }).click();
+      await page.locator(".conn-details > summary").filter({ hasText: "Fixture Host" }).click();
+      await expect(page.locator(".conn-details").getByText(host, { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Connect another host" }).click();
       await expect(form).toBeVisible();
       await expect(form.getByLabel("Host URL")).toBeVisible();
       await expect(form.getByRole("button", { name: "Connect with Direct Login", exact: true })).toHaveClass(/\btg-btn-primary\b/u);
@@ -814,8 +818,8 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(form.locator(".wc-direct-login-presets")).toHaveCount(0);
 
       expect(starts).toEqual([
-        { presetId: "fixture", provider: providerSource },
-        { presetId: "fixture", provider: providerSource },
+        { presetId: "fixture", endpoint: host, provider: providerSource },
+        { presetId: "fixture", endpoint: host, provider: providerSource },
         { endpoint: host, provider: providerSource },
       ]);
       expect(polls.slice(pollsAtCancellation)).toEqual(["attempt-2", "attempt-3"]);

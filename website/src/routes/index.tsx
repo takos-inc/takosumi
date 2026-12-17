@@ -157,13 +157,13 @@ function AppShelfItem(props: { app: FeaturedApp }) {
             </label>
             <label>
               <input type="radio" name={props.app.id + "-target"} checked={!ownCloud()} onChange={() => setOwnCloud(false)} />
-              Takoform 経由
+              対応ホストを選ぶ
             </label>
           </div>
           <p class="app-prerequisite" aria-live="polite">
             {ownCloud()
-              ? "アプリの利用料は Cloudflare に支払います。Takoserver の稼働料はかかりません。"
-              : "公式の Takoserver は提供準備中です。対応するホストに接続して使えます。"}
+              ? "次の画面で Cloudflare アカウントを接続します。稼働料は Cloudflare に支払い、Takoserver の稼働料はかかりません。"
+              : "次の画面で Takoform 対応ホストの URL と接続方法を確認します。稼働料は接続先の契約で決まります。公式の Takoserver は提供準備中です。"}
           </p>
           {!ownCloud() && <p class="app-prerequisite">{props.app.prerequisite}</p>}
         </fieldset>
@@ -182,9 +182,9 @@ function AppShelfItem(props: { app: FeaturedApp }) {
           <a
             class="button button-primary app-install-btn"
             href={installUrl()}
-            aria-label={props.app.name + (cloudflare ? (ownCloud() ? " を自分の Cloudflare で追加" : " を Takoform で追加") : " の追加画面を開く")}
+            aria-label={props.app.name + (cloudflare ? (ownCloud() ? " を自分の Cloudflare で追加" : " を対応ホストで追加") : " の追加画面を開く")}
           >
-            {cloudflare ? (ownCloud() ? "Cloudflare で追加" : "Takoform で追加") : "追加画面を開く"} <Arrow />
+            {cloudflare ? (ownCloud() ? "Cloudflare で追加" : "対応ホストで追加") : "追加画面を開く"} <Arrow />
           </a>
         ) : (
           <a

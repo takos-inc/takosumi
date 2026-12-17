@@ -45,6 +45,7 @@ import { friendlyError } from "../../lib/error-copy.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { interfaceLabel } from "../../lib/interface-labels.ts";
 import { providerConnectionStatusLabel } from "../../lib/labels.ts";
+import { installDestination } from "./install-destination.ts";
 import { readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
@@ -325,6 +326,18 @@ function revealWhen(element: HTMLDetailsElement, needed: () => unknown) {
   createEffect(() => { if (needed()) element.open = true; });
 }
 
+/** Describe the provider only. The selected connection decides the actual account or Host. */
+function DestinationHint(props: { readonly providers: readonly string[] }) {
+  const destination = () => installDestination(props.providers);
+  return (
+    <Show when={destination()}>
+      {(kind) => <span class="iv-module-providers" data-testid="install-destination-hint">
+        {kind() === "cloudflare" ? t("installStore.ownCloudCosts") : t("installStore.hostCosts")}
+      </span>}
+    </Show>
+  );
+}
+
 /** The repository has several apps: one is chosen right here. */
 function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action: ChooseModule }) {
   const [draft, setDraft] = createSignal("");
@@ -360,6 +373,7 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
                 <Show when={module.recommended}><span class="iv-recommendation">{t("installStore.moduleRecommended")}</span></Show>
                 <Show when={module.providers.length > 0}>
                   <span class="iv-module-providers">{[...new Set(module.providers.map(readableProviderSourceLabel))].join(", ")}</span>
+                  <DestinationHint providers={module.providers} />
                 </Show>
               </span>
             </button>
@@ -1081,6 +1095,7 @@ export function InstallScreen(props: {
                 : t("installStore.connectionMissing")}
           </Badge>
         </div>
+        <DestinationHint providers={[requirement().provider]} />
         <Show
           when={choosable()}
           fallback={
@@ -1582,6 +1597,7 @@ export function InstallScreen(props: {
                     </Show>
                   </div>
                   <p class="iv-connection-name">{connection.displayName}</p>
+                  <DestinationHint providers={[connection.provider]} />
                 </article>
               )}
             </For>

@@ -7,6 +7,7 @@
  * helpers until a user inspects a connection.
  */
 import "./connection-row-details.css";
+import { savedHostOrigin } from "./takoform-direct-login.ts";
 import {
   ErrorBoundary,
   For,
@@ -60,6 +61,7 @@ export interface ProviderUsageReadState {
 export interface ConnectionRowDetailsProps {
   readonly connection: ProviderConnection;
   readonly catalog: ConnectionSetupCatalog | undefined;
+  readonly onAddHost?: () => void;
   readonly providerLabel: string;
   readonly method?: string;
   readonly embedded?: boolean;
@@ -360,6 +362,24 @@ export default function ConnectionRowDetails(props: ConnectionRowDetailsProps) {
                 {t("conn.expiresAt", { date: formatDate(expiresAt()) })}
               </time>
             )}
+          </Show>
+        </div>
+      </Show>
+      <Show when={props.connection.scope !== "operator" &&
+        ["takoform-v1", "takoform"].includes(props.connection.credentialRecipe?.id ?? "")}>
+        <div class="conn-apps">
+          <span class="conn-apps-label">{t("conn.directLogin.customEndpointLabel")}</span>
+          <code style={{ "overflow-wrap": "anywhere" }}>
+            {savedHostOrigin(props.connection) ?? t("conn.host.unknown")}
+          </code>
+          <Show when={props.connection.credentialRecipe?.id === "takoform-v1"}
+            fallback={<span class="muted">{t("conn.host.installHelp")}</span>}>
+            <span class="muted">{t("conn.host.changeHelp")}</span>
+            <Show when={props.onAddHost}>
+              <Button type="button" variant="secondary" size="sm" onClick={() => props.onAddHost?.()}>
+                {t("conn.host.add")}
+              </Button>
+            </Show>
           </Show>
         </div>
       </Show>

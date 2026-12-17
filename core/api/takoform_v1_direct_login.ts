@@ -626,6 +626,9 @@ export function createTakoformV1DirectLoginService(
         );
       }
       const origin = validateTakoformV1Origin(rawEndpoint);
+      if (preset && input.endpoint !== undefined && validateTakoformV1Origin(input.endpoint) !== origin) {
+        throw new OpenTofuControllerError("invalid_argument", "Host preset no longer matches the selected endpoint.");
+      }
       const provider = resolveProviderSource(mapping, input.provider);
       const displayName =
         input.displayName?.trim() ||
@@ -800,6 +803,9 @@ export function createTakoformV1DirectLoginService(
         scope: state.scope,
         ownerAccountId: state.subject,
         displayName: defaultDisplayName,
+        // Retain the validated origin from the sealed login for confirmation
+        // and subsequent reconnects. Never copy credential values into hints.
+        scopeHints: { providerSettings: { endpoint: state.endpoint } },
         ...(sessionExpiresAt ? { expiresAt: sessionExpiresAt } : {}),
         values,
       };

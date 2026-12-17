@@ -670,6 +670,23 @@ async function createControlConnection(
     }
   }
   const scopeHints = connectionScopeHints(body.scopeHints);
+  // The display hint is optional. If supplied, compare it with the recipe's
+  // non-secret endpoint before saving. Never project values from the vault.
+  if (!sourceGitKind && requestedRecipe?.id === TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID &&
+    (scopeHints?.providerSettings?.endpoint !== undefined || scopeHints?.providerConfig?.endpoint !== undefined)) {
+    const { recipes } = await operations.listCredentialRecipes();
+    const mapping = resolveTakoformV1EnvNamesForRecipe(
+      recipes.find(recipe => recipe.id === requestedRecipe.id),
+      requestedRecipe.authMode!,
+    );
+    const raw = mapping && values?.[mapping.endpointEnvName];
+    const hints = [scopeHints.providerSettings?.endpoint, scopeHints.providerConfig?.endpoint];
+    if (!raw || !/^https:\/\/[^\s/?#@\\]+\/?$/iu.test(raw) ||
+      !normalizedEndpointOrigin(raw) ||
+      hints.some(hint => hint !== undefined && hint !== normalizedEndpointOrigin(raw))) {
+      return errorJson("invalid_request", "The Host URL does not match the connection settings.", 400);
+    }
+  }
   const expiresAt = body.expiresAt;
   if (expiresAt !== undefined && typeof expiresAt !== "string") {
     return errorJson("invalid_request", "expiresAt must be an ISO timestamp when provided", 400);

@@ -18,6 +18,7 @@ export { credentialRecipePresentationText };
 export interface ProviderCredentialField {
   readonly name: string;
   readonly destination: "env" | "providerConfig";
+  readonly endpoint?: true;
   readonly label: string;
   readonly required: boolean;
   readonly secret: boolean;
@@ -119,6 +120,8 @@ export function providerSetupOptionsFromCredentialRecipes(
             return [
               {
                 name: envName,
+                ...(material.from === "value" && material.name === "endpoint" && !hint?.secret
+                  ? { endpoint: true as const } : {}),
                 destination: "env" as const,
                 label,
                 required: hint?.required ?? true,

@@ -109,6 +109,20 @@ describe("Takoform v1 login and explicit Allowance binding", () => {
     }]))).toThrow(/cannot configure a login Allowance/u);
   });
 
+  test("a changed preset stops before discovery while the original Host still works", async () => {
+    const host = hostFetch();
+    const direct = createTakoformV1DirectLoginService({
+      stateSecret: secret, credentialRecipes: REFERENCE_CREDENTIAL_RECIPES,
+      presets: [{ id: "host", label: "Host", endpoint: origin }],
+      fetchImpl: host.fetchImpl, now: () => nowMs,
+    });
+    const input = { subject: "user_1", presetId: "host", scope: "personal" as const };
+    await expect(direct.start({ ...input, endpoint: "https://other.example" })).rejects.toThrow("no longer matches");
+    expect(host.calls).toHaveLength(0);
+    const started = await direct.start({ ...input, endpoint: origin + "/" });
+    expect(started.verificationUrl).toStartWith(origin + "/");
+  });
+
   test("login stores only endpoint and credential, including on a Settlement Host", async () => {
     const host = hostFetch();
     const direct = service(host.fetchImpl);
@@ -416,6 +430,9 @@ describe("Direct Login route and origin safeguards", () => {
     };
     expect(pollJson.status).toBe("approved");
     expect(pollJson.connection?.id).toBeTruthy();
+    expect(pollJson.connection).toMatchObject({
+      scopeHints: { providerSettings: { endpoint: HOST_ORIGIN } },
+    });
     expect(pollJson.connection?.provider).toBe(
       "registry.opentofu.org/takos-inc/edge",
     );
@@ -518,6 +535,27 @@ describe("Direct Login route and origin safeguards", () => {
       { state: unavailableState }, async () => { throw new Error("Hosted read unavailable"); });
     expect(unavailablePoll?.status).toBe(200);
     expect((await unavailablePoll!.json() as { allowanceId?: string }).allowanceId).toBeUndefined();
+
+    const manual = {
+      provider: "registry.opentofu.org/takos-inc/edge",
+      credentialRecipe: { id: "takoform-v1", authMode: "token", secretPartition: "provider-credentials" },
+      values: { TAKOFORM_ENDPOINT: HOST_ORIGIN + "/", TAKOFORM_TOKEN: "tf_manual_fixture" },
+    };
+    for (const scopeHints of [
+      { providerSettings: { endpoint: otherOrigin } },
+      { providerSettings: { endpoint: HOST_ORIGIN }, providerConfig: { endpoint: otherOrigin } },
+    ]) {
+      const mismatch = await call("/api/v1/connections", "POST", { ...manual, scopeHints });
+      expect(mismatch?.status).toBe(400);
+      expect(await mismatch!.text()).not.toContain("tf_manual_fixture");
+    }
+    const saved = await call("/api/v1/connections", "POST", {
+      ...manual, scopeHints: { providerSettings: { endpoint: HOST_ORIGIN } },
+    });
+    expect(saved?.status).toBe(201);
+    const savedBody = await saved!.json();
+    expect(savedBody).toMatchObject({ connection: { scopeHints: { providerSettings: { endpoint: HOST_ORIGIN } } } });
+    expect(JSON.stringify(savedBody)).not.toContain("tf_manual_fixture");
   });
 
   test("[P1-6] poll rejects unauthorized workspace/scope and connection quota BEFORE calling remote Host", async () => {

@@ -576,6 +576,7 @@ export default function ConnectionsTab(props: {
   };
   let settingsList!: HTMLDivElement;
   const openCreateForm = () => setCreateFormOpen(true);
+  const [initialHostSource, setInitialHostSource] = createSignal<string>();
   // Mount once on demand; closing the form must keep its draft and any
   // pending authorization alive until the person leaves the page.
   const formRequested = createMemo<boolean>(started => started || createFormOpen(), false);
@@ -1437,6 +1438,11 @@ export default function ConnectionsTab(props: {
                         }>
                           <ConnectionRowDetails
                             connection={connection()}
+                            onAddHost={!props.embedded && !createFormOpen() ? () => {
+                              // A mounted form owns its draft and any pending login.
+                              if (!formRequested()) setInitialHostSource(connection().providerSource);
+                              openCreateForm();
+                            } : undefined}
                             catalog={readyOrUndefined(credentialRecipes)}
                             providerLabel={provider()}
                             method={method()}
@@ -1727,7 +1733,7 @@ export default function ConnectionsTab(props: {
             workspaceId={workspaceId()}
             setupCatalog={credentialRecipes}
             onRetryCatalog={() => void refetchCredentialRecipes()}
-            initialProviderSource={props.initialProviderSource}
+            initialProviderSource={props.initialProviderSource ?? initialHostSource()}
             existingConnections={currentConnectionList()?.connections}
             onCreated={afterConnectionCreated}
             verifyConnection={verifyCreatedConnection}

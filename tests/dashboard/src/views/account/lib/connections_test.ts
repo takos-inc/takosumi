@@ -117,6 +117,7 @@ test("legacy takoform is hidden from setup while takoform-v1 is shown for edge a
   ]);
   expect(v1Options[0]?.providerSource).toBe("registry.opentofu.org/takos-inc/edge");
   expect(v1Options[0]?.providerAliases).toContain("registry.opentofu.org/takos-inc/takoform");
+  expect(v1Options[0]?.fields.filter(field => field.endpoint).map(field => field.name)).toEqual(["TAKOFORM_ENDPOINT"]);
   expect(v1Options[0]?.fields.map(({ name, destination, required, secret }) => [
     name,
     destination,

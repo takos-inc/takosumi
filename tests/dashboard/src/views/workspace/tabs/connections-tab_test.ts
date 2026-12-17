@@ -197,7 +197,8 @@ describe("ConnectionsTab guided-first add flow", () => {
 describe("ConnectionsTab create-form wiring", () => {
   test("the tab shares one recipe read and owns post-create state", () => {
     expect(source).toContain("setupCatalog={credentialRecipes}");
-    expect(source).toContain("initialProviderSource={props.initialProviderSource}");
+    expect(source).toContain("initialProviderSource={props.initialProviderSource ?? initialHostSource()}");
+    expect(source).toContain("if (!formRequested()) setInitialHostSource(connection().providerSource)");
     expect(source).toContain("onCreated={afterConnectionCreated}");
     expect(source).toContain("verifyConnection={verifyCreatedConnection}");
     // The first test still runs through the tab's per-connection runTest,

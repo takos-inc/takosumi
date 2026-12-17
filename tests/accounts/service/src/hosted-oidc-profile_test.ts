@@ -137,6 +137,27 @@ test("app authorization introspection returns only the configured RP's original 
   expect(await (await proofRequest(hosted.access_token).send()).json()).toEqual({ active: false });
 });
 
+test("hosted login reuses consent only for the current session, client and granted scopes", async () => {
+  const f = await fixture();
+  const scope = "openid email offline_access";
+  const authorize = (url: URL) => f.handler(new Request(url, { headers: { cookie: f.cookie } }));
+  await f.grant("hosted", scope);
+  const repeat = f.authorizeUrl("hosted", scope);
+  repeat.searchParams.set("state", "new-state");
+  repeat.searchParams.set("nonce", "new-nonce");
+  const response = await authorize(repeat);
+  expect(response.status).toBe(302);
+  const callback = new URL(response.headers.get("location")!);
+  expect(callback.searchParams.get("state")).toBe("new-state");
+  expect(callback.searchParams.get("code")).toStartWith("hcode_");
+  repeat.searchParams.set("prompt", "consent");
+  for (const url of [repeat, f.authorizeUrl("takoserver", scope), f.authorizeUrl("hosted")]) {
+    const page = await authorize(url);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('name="consent_transaction"');
+  }
+});
+
 test("hosted consent is browser-bound, single-use, exact-Origin and excludes silent first consent",async()=>{
   const f=await fixture(); const url=f.authorizeUrl();url.searchParams.set("prompt","none");
   const silent=await f.handler(new Request(url,{headers:{cookie:f.cookie}}));expect(new URL(silent.headers.get("location")!).searchParams.get("error")).toBe("consent_required");

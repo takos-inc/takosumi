@@ -38,6 +38,33 @@ export function normalizedHttpsOrigin(raw: unknown): string | undefined {
   }
 }
 
+/** Only a bare origin is suitable for a saved Host hint. */
+export function hostInputOrigin(raw: unknown): string | undefined {
+  const value = nonEmptyString(raw);
+  if (!value || !/^https:\/\/[^\s/?#@\\]+\/?$/iu.test(value)) return undefined;
+  return normalizedHttpsOrigin(value);
+}
+
+export function shouldClearHostToken(
+  values: Readonly<Record<string, string>>,
+  field: string,
+  next: string,
+  endpointField?: string,
+): boolean {
+  return (field === endpointField || field === "config:endpoint" || field === "config:host_api_root") &&
+    Boolean(values[field] && values[field] !== next);
+}
+
+export function savedHostOrigin(connection: ExistingConnectionHint): string | undefined {
+  const id = connection.credentialRecipe?.id;
+  if (id !== "takoform-v1" && id !== "takoform") return undefined;
+  const settings = connection.scopeHints?.providerSettings?.endpoint;
+  const config = connection.scopeHints?.providerConfig?.endpoint;
+  if (settings !== undefined && config !== undefined &&
+    hostInputOrigin(settings) !== hostInputOrigin(config)) return undefined;
+  return hostInputOrigin(settings ?? config);
+}
+
 function isActiveUserConnection(connection: ExistingConnectionHint): boolean {
   if (connection.scope === "operator") return false;
   return (
@@ -155,8 +182,7 @@ export function unconnectedTakoformPresets(
  * Resolves the Direct Login target (`presetId` and/or `endpoint`) for in-place
  * reconnection of an existing Takoform v1 Direct Login connection. Checks both
  * `providerSettings` (used by auto-connected presets) and `providerConfig`,
- * normalizes HTTPS origins, and never falls back to `catalog.presets[0]` when
- * an explicit custom endpoint or unknown presetId was recorded.
+ * and never substitutes a catalog default for a missing or ambiguous origin.
  */
 export function resolveDirectLoginReconnectConfig(
   connection: Pick<
@@ -180,41 +206,21 @@ export function resolveDirectLoginReconnectConfig(
   const providerSettings = connection.scopeHints?.providerSettings;
   const providerConfig = connection.scopeHints?.providerConfig;
   const rawPresetId = nonEmptyString(providerSettings?.presetId);
-  const endpoint =
-    nonEmptyString(providerSettings?.endpoint) ??
-    nonEmptyString(providerConfig?.endpoint);
-  const endpointOrigin =
-    normalizedHttpsOrigin(providerSettings?.endpoint) ??
-    normalizedHttpsOrigin(providerConfig?.endpoint);
-
-  const presetById = rawPresetId
-    ? catalog.presets.find((preset) => preset.id === rawPresetId)
+  const hasEndpoint = providerSettings?.endpoint !== undefined || providerConfig?.endpoint !== undefined;
+  const endpoint = savedHostOrigin(connection);
+  if (hasEndpoint && !endpoint) return undefined;
+  const preset = rawPresetId
+    ? catalog.presets.find(candidate => candidate.id === rawPresetId)
     : undefined;
-  const presetByEndpoint = endpointOrigin
-    ? catalog.presets.find(
-        (preset) => normalizedHttpsOrigin(preset.endpoint) === endpointOrigin,
-      )
-    : undefined;
-
-  if (
-    presetById &&
-    (!endpointOrigin ||
-      normalizedHttpsOrigin(presetById.endpoint) === endpointOrigin)
-  ) {
-    return {
-      presetId: presetById.id,
-      ...(endpoint ? { endpoint: endpointOrigin ?? endpoint } : {}),
-    };
+  if (!endpoint) {
+    // A legacy connection with no known destination must not be sent to
+    // an unrelated Host just because it is first in the current catalog.
+    if (!preset) return undefined;
+    const origin = hostInputOrigin(preset.endpoint);
+    return origin ? { presetId: preset.id, endpoint: origin } : undefined;
   }
-  if (presetByEndpoint) {
-    return {
-      presetId: presetByEndpoint.id,
-      endpoint: endpointOrigin ?? endpoint,
-    };
-  }
-  if (endpoint) {
-    return { endpoint: endpointOrigin ?? endpoint };
-  }
-  const fallbackPreset = !rawPresetId ? catalog.presets[0] : undefined;
-  return fallbackPreset ? { presetId: fallbackPreset.id } : undefined;
+  // Bind to the recorded origin even if a preset was removed or repointed.
+  const matching = preset && hostInputOrigin(preset.endpoint) === endpoint
+    ? preset : catalog.presets.find(candidate => hostInputOrigin(candidate.endpoint) === endpoint);
+  return matching ? { presetId: matching.id, endpoint } : { endpoint };
 }

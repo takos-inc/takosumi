@@ -3957,6 +3957,22 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.answers).toHaveLength(1);
     });
 
+    test("cloud choices explain billing before a connection is selected", async ({ page }) => {
+      const fixture = await detailFixture(page, base, false, false, "not_applicable", {
+        modules: [
+          { path: "deploy/cloudflare", providers: [cloudflare] },
+          { path: "deploy/takoform", providers: ["registry.opentofu.org/takos-inc/edge"] },
+        ],
+      });
+      await page.goto("/new?git=https%3A%2F%2Fgithub.com%2Fexample%2Fcloudflare-service.git&name=cloudflare-service");
+      await page.getByRole("button", { name: "Install", exact: true }).click();
+      const chooser = installSheet(page).getByTestId("install-module-chooser");
+      await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("Cloudflare bills for runtime");
+      await expect(chooser.locator('[data-module-path="deploy/takoform"]')).toContainText("Check the host URL");
+      expect(fixture.attempts.log.answers).toHaveLength(0);
+      expect(fixture.mutations).not.toContain(applyMutation);
+    });
+
     test("Tab reaches a third configuration without submitting until Enter", async ({ page }) => {
       const takoform = "registry.opentofu.org/tako0614/takoform";
       const f = await detailFixture(page, base, false, false, "not_applicable", {

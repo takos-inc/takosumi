@@ -70,6 +70,8 @@ import {
   Toast,
 } from "../../../components/ui/index.ts";
 import {
+  hostInputOrigin,
+  shouldClearHostToken,
   unconnectedTakoformPresets,
   type ExistingConnectionHint,
 } from "./takoform-direct-login.ts";
@@ -654,8 +656,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     const catalog = directLoginCatalog();
     const option = setupOption();
     if (!catalog || !option || directLoginBusy() || !scopeReady()) return;
-    const customEndpoint = directLoginEndpoint().trim().replace(/\/+$/u, "");
-    if (!options.preset && !/^https:\/\/[^\s/]+$/iu.test(customEndpoint)) {
+    const selectedOrigin = hostInputOrigin(options.preset?.endpoint ?? directLoginEndpoint().trim().replace(/\/+$/u, ""));
+    if (!selectedOrigin) {
       setDirectLoginError(undefined);
       setDirectLoginEndpointError(t("conn.directLogin.endpointRequired"));
       directLoginEndpointRef?.focus();
@@ -684,9 +686,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       }
       const started = await startTakoformV1DirectLogin({
         ...(targetWorkspace ? { workspaceId: targetWorkspace } : {}),
-        ...(options.preset
-          ? { presetId: options.preset.id }
-          : { endpoint: customEndpoint }),
+        ...(options.preset ? { presetId: options.preset.id } : {}),
+        endpoint: selectedOrigin,
         provider: restrictedProviderSource() ?? option.providerSource,
         ...(displayName().trim()
           ? { displayName: displayName().trim() }
@@ -697,7 +698,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         return;
       }
       const verifiedUrl = parseHttpsVerificationUrl(started.verificationUrl);
-      if (!verifiedUrl) {
+      if (!verifiedUrl || new URL(verifiedUrl).origin !== selectedOrigin) {
         setDirectLoginError(t("conn.directLogin.endpointRequired"));
         return;
       }
@@ -773,7 +774,21 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   };
 
   const setFieldValue = (envName: string, value: string) => {
-    setValues((prev) => ({ ...prev, [envName]: value }));
+    setValues((prev) => {
+      const next = { ...prev, [envName]: value };
+      const option = setupOption();
+      const endpoint = option?.fields.find(field => field.endpoint)?.name;
+      if (option && ["takoform-v1", "takoform"].includes(option.credentialRecipe.id) &&
+        shouldClearHostToken(prev, envName, value, endpoint)) {
+        for (const field of option.fields) {
+          const key = credentialFieldKey(field);
+          if (!field.secret || !prev[key]) continue;
+          delete next[key];
+          setRecipeFieldErrors((errors) => ({ ...errors, [key]: t("conn.host.newToken") }));
+        }
+      }
+      return next;
+    });
   };
   const setEnvPair = (index: number, patch: Partial<EnvPair>) => {
     setEnvPairs((prev) =>
@@ -843,6 +858,13 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       }
       if (raw.length > 0) submitted[field.destination].push([field.name, raw]);
     }
+    const hostKey = option.credentialRecipe.id === "takoform-v1"
+      ? option.fields.find(field => field.endpoint)?.name : undefined;
+    const hostOrigin = hostKey ? hostInputOrigin(values()[hostKey]) : undefined;
+    if (hostKey && !hostOrigin) {
+      nextFieldErrors[hostKey] = t("conn.host.originRequired");
+      firstInvalidKey ??= hostKey;
+    }
     setRecipeFieldErrors(nextFieldErrors);
     if (firstInvalidKey) {
       focusFieldById(`connection-field-${firstInvalidKey}`);
@@ -860,6 +882,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
             ? option.label
             : option.providerLabel),
         values: Object.fromEntries(submitted.env),
+        ...(hostOrigin ? { scopeHints: { providerSettings: { endpoint: hostOrigin } } } : {}),
         ...(submitted.providerConfig.length > 0
           ? { scopeHints: { providerConfig: Object.fromEntries(submitted.providerConfig) } }
           : {}),

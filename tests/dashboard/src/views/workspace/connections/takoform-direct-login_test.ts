@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  hostInputOrigin,
+  savedHostOrigin,
+  shouldClearHostToken,
   normalizedHttpsOrigin,
   resolveDirectLoginReconnectConfig,
   unconnectedTakoformPresets,
@@ -423,10 +426,21 @@ describe("resolveDirectLoginReconnectConfig", () => {
     ).toBeUndefined();
   });
 
-  test("falls back to presets[0] only when legacy connection has no endpoint or presetId, and refuses operator/revoked rows", () => {
-    expect(resolveDirectLoginReconnectConfig(baseConnection, catalog)).toEqual({
-      presetId: "host-alpha",
-    });
+  test("reconnection needs an unambiguous saved target and never guesses by catalog order", () => {
+    expect(resolveDirectLoginReconnectConfig(baseConnection, catalog)).toBeUndefined();
+    for (const scopeHints of [
+      { providerSettings: { endpoint: "https://api.alpha.example.test/path", presetId: "host-alpha" } },
+      { providerSettings: { endpoint: presetAlpha.endpoint }, providerConfig: { endpoint: presetBeta.endpoint } },
+      { providerSettings: { endpoint: "http://api.beta.example.test" } },
+    ]) {
+      expect(resolveDirectLoginReconnectConfig({ ...baseConnection, scopeHints }, catalog)).toBeUndefined();
+    }
+    expect(resolveDirectLoginReconnectConfig({
+      ...baseConnection, scopeHints: { providerSettings: { presetId: "host-beta" } },
+    }, catalog)).toEqual({ presetId: "host-beta", endpoint: presetBeta.endpoint });
+    expect(resolveDirectLoginReconnectConfig({
+      ...baseConnection, scopeHints: { providerSettings: { presetId: "host-beta", endpoint: "https://original.example" } },
+    }, catalog)).toEqual({ endpoint: "https://original.example" });
     expect(
       resolveDirectLoginReconnectConfig(
         { ...baseConnection, scope: "operator" },
@@ -483,5 +497,37 @@ describe("Protocol-neutral Takoform v1 Direct Login form structure", () => {
     expect(tab).toContain("existingConnections=");
     expect(appSettings).toContain("existingConnections={props.connections}");
     expect(installSheet).toContain("existingConnections={requirement().candidates}");
+  });
+});
+
+describe("Host connection details", () => {
+  test("only a bare HTTPS origin can become the saved Host label", () => {
+    expect(hostInputOrigin(" https://Example.test:8443/ ")).toBe("https://example.test:8443");
+    for (const value of ["http://example.test", "https://user@example.test", "https://x.test/path",
+      "https://x.test?key=fixture", "https://x.test#fixture", "https://x.test/..", "https://x.test\\path"]) {
+      expect(hostInputOrigin(value)).toBeUndefined();
+    }
+  });
+
+  test("editing a configured Host invalidates the typed token, including the legacy API root", () => {
+    for (const key of ["custom_endpoint", "config:endpoint", "config:host_api_root"]) {
+      const draft = { [key]: "https://first.test" };
+      expect(shouldClearHostToken(draft, key, "https://other.test", "custom_endpoint")).toBe(true);
+      expect(shouldClearHostToken(draft, key, "", "custom_endpoint")).toBe(true);
+      expect(shouldClearHostToken(draft, key, draft[key]!, "custom_endpoint")).toBe(false);
+      expect(shouldClearHostToken(draft, "config:space", "other", "custom_endpoint")).toBe(false);
+    }
+  });
+
+  test("reads only the Host hint and never guesses missing or conflicting targets", () => {
+    const host = { credentialRecipe: { id: "takoform-v1" } };
+    const providerSettings = { endpoint: "https://first.test", token: "unused" };
+    const providerConfig = { endpoint: "https://other.test", host_api_root: "https://other.test/private" };
+    expect(savedHostOrigin({ ...host, scopeHints: { providerSettings } })).toBe("https://first.test");
+    expect(savedHostOrigin({ credentialRecipe: { id: "takoform" }, scopeHints: { providerConfig } }))
+      .toBe("https://other.test");
+    expect(savedHostOrigin({ ...host, scopeHints: { providerSettings, providerConfig } })).toBeUndefined();
+    expect(savedHostOrigin({ ...host, displayName: "https://guess.test" })).toBeUndefined();
+    expect(savedHostOrigin({ scopeHints: { providerSettings } })).toBeUndefined();
   });
 });
