@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
-import { writeFile } from "node:fs/promises";
+import type { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
 import { closedD1Template, rethrowAfterCleanup, withD1Cleanup } from "../../helpers/closed_d1_template.ts";
 import { join, resolve } from "node:path";
 import { CloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
@@ -150,24 +150,28 @@ export default {async fetch(request, env) {
 }};
 `;
 
-function backupRuntime(script: string, directory: string, failConfirm = false): Miniflare {
-  return new Miniflare({
+function backupRuntime(script: string, directory: string, failConfirm = false): Promise<Miniflare> {
+  return isolatedD1Runtime({
     modules: [{ type: "ESModule", path: "backup-native.mjs", contents: script }],
     compatibilityDate: "2026-06-01",
     d1Databases: { DB: "backup-native" },
     d1Persist: join(directory, "d1"),
     r2Buckets: ["BACKUPS"],
     bindings: { FAIL_CONFIRM: failConfirm ? "yes" : "no" },
-  });
+  }, "database-and-bucket");
 }
 
 const baseline = closedD1Template("backup-authority", async (directory) => {
-  const entry = join(directory, "entry.ts");
-  await writeFile(entry, NATIVE);
-  const built = await Bun.build({ entrypoints: [entry], write: false, target: "browser", format: "esm", external: ["cloudflare:workers"] });
+  // The closed D1 template owns storage only. Bundle the fixture without a
+  // source file in the directory used for the database and its copies.
+  const entry = join(import.meta.dir, "backup-native-entry.ts");
+  const built = await Bun.build({
+    entrypoints: [entry], files: { [entry]: NATIVE }, write: false,
+    target: "browser", format: "esm", external: ["cloudflare:workers"],
+  });
   if (!built.success) throw new Error(built.logs.map(log => log.message).join("\n"));
   const script = await built.outputs[0]!.text();
-  const runtime = backupRuntime(script, directory);
+  const runtime = await backupRuntime(script, directory);
   await withD1Cleanup(async () => {
     const db = await runtime.getD1Database("DB");
     const binding = db as unknown as D1Database;
@@ -189,7 +193,7 @@ async function fixture(options: { readonly failConfirm?: boolean; readonly capsu
     await withD1Cleanup(async () => { await runtime?.dispose(); }, seed.close);
   }
   try {
-    const worker = runtime = backupRuntime(seed.value, seed.directory, options.failConfirm);
+    const worker = runtime = await backupRuntime(seed.value, seed.directory, options.failConfirm);
     const db = await worker.getD1Database("DB");
     const store = new CloudflareD1OpenTofuControlStore(db as unknown as D1Database, { schemaMode: "predeployed" });
     if (options.capsule) {
