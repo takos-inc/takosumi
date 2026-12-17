@@ -27,6 +27,7 @@ export type PageMessageScope =
   | "runs"
   | "run-review"
   | "install"
+  | "install-execution"
   | "full";
 
 const STORAGE_KEY = "tg_lang";

@@ -64,8 +64,5 @@ export const enAppOverview: Record<keyof typeof jaAppOverview, string> = {
   "app.uninstall.viewProgress": "View uninstall progress",
   "app.version.title": "Version",
   "app.version.uninstalled": "Uninstalled",
-  "app.version.update": "Update",
   "installStore.interfaces.choose": "Choose an app",
-  "installStore.manageApp": "Manage app",
-  "installStore.progress.preparingHuman": "Preparing this app…",
 };

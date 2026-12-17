@@ -502,15 +502,15 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     }
   });
 
-  test("i18n/{run-errors,error-copy}/{ja,en}.ts preserve exact 52-key parity (18 + 34), zero overlap with home, zero em-dashes, and 1-slice home / 2-slice account", () => {
+  test("i18n/{run-errors,error-copy}/{ja,en}.ts preserve exact 61-key parity (27 + 34), zero overlap with home, zero em-dashes, and 1-slice home / 2-slice account", () => {
     const jaCombinedErrors = { ...jaRunErrors, ...jaErrorCopy };
     const enCombinedErrors = { ...enRunErrors, ...enErrorCopy };
     const jaKeys = Object.keys(jaCombinedErrors).sort();
     const enKeys = Object.keys(enCombinedErrors).sort();
     expect(jaKeys).toEqual(enKeys);
-    expect(Object.keys(jaRunErrors).length).toBe(18);
+    expect(Object.keys(jaRunErrors).length).toBe(27);
     expect(Object.keys(jaErrorCopy).length).toBe(34);
-    expect(jaKeys.length).toBe(52);
+    expect(jaKeys.length).toBe(61);
 
     for (const key of jaKeys) {
       expect(Object.hasOwn(jaHome, key), `${key} must not remain in jaHome`).toBe(false);
@@ -532,7 +532,8 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     expect(SCOPE_SLICES.app).toEqual(["home", "app-overview"]);
     expect(SCOPE_SLICES.runs).toContain("run-errors");
     expect(SCOPE_SLICES.runs).not.toContain("error-copy");
-    expect(SCOPE_SLICES.install).toContain("error-copy");
+    expect(SCOPE_SLICES.install).toEqual(["home", "install"]);
+    expect(SCOPE_SLICES["install-execution"]).toContain("error-copy");
     expect(SCOPE_SLICES.notifications).toContain("run-errors");
     expect(SCOPE_SLICES.notifications).not.toContain("error-copy");
   });

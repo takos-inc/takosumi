@@ -9,6 +9,7 @@ export const jaAppPhone = {
   "app.phone.confirmTitle": "{name}を開きますか？",
   "app.phone.confirmTitleUnverified": "未確認のアプリ（{target}）を開きますか？",
   "app.phone.connectsTo": "接続先: {host}",
+  "app.phone.copied": "URLをコピーしました。",
   "app.phone.copy": "URLをコピー",
   "app.phone.desktopNative": "スマホでこのページを開くと、専用アプリで開けます。",
   "app.phone.forget": "覚えた選択を消す",

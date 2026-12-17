@@ -11,6 +11,34 @@ import AuthGuard from "../auth/AuthGuard.tsx";
 import MobileTabs from "./MobileTabs.tsx";
 import PrimaryNavigation from "./Sidebar.tsx";
 
+/**
+ * Start fetching the exact cold `/account*` section chunk as soon as the
+ * signed-in shell evaluates so it downloads in parallel with `AccountView`
+ * without bloating `startup.js` or public routes' `__vite__mapDeps` tables.
+ */
+function preloadColdAccountSection(pathname: string): void {
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+    return;
+  }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  const normalized = pathname.replace(/\/+$/u, "").toLowerCase();
+  if (normalized === "/account") {
+    void import("../../sections/ProfileSection.tsx").catch(() => {});
+  } else if (normalized === "/account/usage" || normalized === "/account/billing") {
+    void import("../../../workspace/tabs/BillingTab.tsx")
+      .then((mod) => mod.preloadBillingSubsections())
+      .catch(() => {});
+  } else if (normalized === "/account/cli") {
+    void import("../TakosumiApiKeysCard.tsx").catch(() => {});
+  } else if (normalized === "/account/devices") {
+    void import("../NotificationDevicesCard.tsx").catch(() => {});
+  }
+}
+
+if (typeof window !== "undefined" && typeof window.location?.pathname === "string") {
+  preloadColdAccountSection(window.location.pathname);
+}
+
 function sessionRecoveryLayout(body: JSX.Element): JSX.Element {
   return (
     <div class="app-shell">

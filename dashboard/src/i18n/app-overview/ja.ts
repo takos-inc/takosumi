@@ -62,8 +62,5 @@ export const jaAppOverview = {
   "app.uninstall.viewProgress": "アンインストールの進行状況を見る",
   "app.version.title": "バージョン",
   "app.version.uninstalled": "アンインストール済み",
-  "app.version.update": "更新",
   "installStore.interfaces.choose": "連携するアプリを選択",
-  "installStore.manageApp": "アプリを管理",
-  "installStore.progress.preparingHuman": "アプリを準備しています…",
 } as const;

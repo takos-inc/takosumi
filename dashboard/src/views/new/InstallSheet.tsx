@@ -78,7 +78,11 @@ import "./install-sheet.css";
 // the run log viewer, or any Apply controls.
 const ConnectionCreateForm = lazy(routeModule(() => import("../workspace/connections/ConnectionCreateForm.tsx")));
 const loadInstallExecutionMessages = async (): Promise<void> => {
-  await Promise.all([ensurePageMessages("run-review"), ensurePageMessages("runs")]);
+  await Promise.all([
+    ensurePageMessages("install-execution"),
+    ensurePageMessages("run-review"),
+    ensurePageMessages("runs"),
+  ]);
 };
 const InstallExecution = lazy(
   routeModule(() => import("./InstallExecution.tsx"), loadInstallExecutionMessages),

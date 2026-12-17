@@ -808,6 +808,7 @@ describe("i18n dictionary slice partitioning", () => {
     for (const loc of ["ja", "en"] as const) {
       const available = new Set<string>([
         ...scopeDictionaryKeys("app-overview", loc),
+        ...scopeDictionaryKeys("install", loc),
         ...scopeDictionaryKeys("runs", loc),
         ...scopeDictionaryKeys("run-review", loc),
         ...scopeDictionaryKeys("error-copy", loc),
@@ -825,8 +826,9 @@ describe("i18n dictionary slice partitioning", () => {
     );
     for (const loc of ["ja", "en"] as const) {
       const available = new Set<string>([
-        ...scopeDictionaryKeys("install", loc),
+        ...scopeDictionaryKeys("install-execution", loc),
         ...scopeDictionaryKeys("run-review", loc),
+        ...scopeDictionaryKeys("app-phone", loc),
       ]);
       const missing = [...installRunnerKeys].filter((key) => !available.has(key)).sort();
       expect({ route: "/new?... lazy InstallAttemptRunner + InstallSheet", locale: loc, missing }).toEqual({
@@ -1106,7 +1108,8 @@ describe("browser i18n slice loader", () => {
     ]);
     expect(SCOPE_SLICES["app-phone"]).toEqual(["home", "app-phone"]);
     expect(SCOPE_SLICES["run-review"]).toEqual(["home", "run-review"]);
-    expect(SCOPE_SLICES.install).toEqual([
+    expect(SCOPE_SLICES.install).toEqual(["home", "install"]);
+    expect(SCOPE_SLICES["install-execution"]).toEqual([
       "home",
       "connections",
       "app-overview",
@@ -1446,8 +1449,8 @@ describe("browser i18n slice loader", () => {
     // and preloadNewRoute / entryScreen route bare `/new` -> InstallView,
     // `?capsule` -> LegacyNewRoute, and other `/new?...` -> InstallDetailView.
     const routerSource = readFileSync(resolve(dashboardSrc, "index.tsx"), "utf8");
-    expect(routerSource).toContain(
-      'const InstallDetailView = page(() => import("./views/new/InstallView.tsx"), "install");',
+    expect(routerSource).toMatch(
+      /const InstallDetailView = page\(async \(\) => \{\s*const \[mod\] = await Promise\.all\(\[\s*import\("\.\/views\/new\/InstallView\.tsx"\),\s*import\("\.\/views\/new\/AppInstallPage\.tsx"\),\s*\]\);\s*return mod;\s*\}, "install"\);/u,
     );
     const newRouteStart = routerSource.indexOf("function NewRoute()");
     const newRouteEnd = routerSource.indexOf("function legacyWorkspaceSettingsTarget");
@@ -1468,14 +1471,15 @@ describe("browser i18n slice loader", () => {
 
     // 2. Behavioral loader regression: after loading `"app"` scope on `/apps/cap_1`,
     // invoking `ensurePageMessages("install")` while `window.location.pathname`
-    // is still `"/apps/cap_1"` downloads `"ja:install"` and merges all 166
-    // `installStore.*` keys.
+    // is still `"/apps/cap_1"` downloads only `"ja:install"` (2-slice cold install)
+    // and merges all `installStore.*` keys; `"install-execution"` then loads the
+    // execution-only slices (`connections`, `run-errors`, `error-copy`).
     const h = createHarness({ initialLocale: "ja", pathname: "/apps/cap_1" });
     expect(await h.loader.initializeI18n()).toBe(true);
     await h.loader.ensurePageMessages("app");
     expect(h.requested).toEqual(["ja:home", "ja:app-overview"]);
     const installSliceKeys = Object.keys(jaInstall);
-    expect(installSliceKeys.length).toBe(166);
+    expect(installSliceKeys.length).toBe(171);
     for (const key of installSliceKeys) {
       expect(h.getDictionary()[key as keyof typeof ja]).toBeUndefined();
     }
@@ -1485,16 +1489,24 @@ describe("browser i18n slice loader", () => {
     expect(h.requested).toEqual([
       "ja:home",
       "ja:app-overview",
-      "ja:connections",
       "ja:install",
-      "ja:run-errors",
-      "ja:error-copy",
     ]);
     for (const key of installSliceKeys) {
       expect(h.getDictionary()[key as keyof typeof ja]).toBe(
         ja[key as keyof typeof ja],
       );
     }
+
+    // Lazy execution sheets/runners pull the remaining execution slices on demand.
+    await h.loader.ensurePageMessages("install-execution");
+    expect(h.requested).toEqual([
+      "ja:home",
+      "ja:app-overview",
+      "ja:install",
+      "ja:connections",
+      "ja:run-errors",
+      "ja:error-copy",
+    ]);
 
     // Switching locale afterward atomically loads `en:install` too.
     expect(await h.loader.setLocale("en")).toBe(true);
@@ -1526,10 +1538,7 @@ describe("browser i18n slice loader", () => {
     expect(transitionHarness.requested).toEqual([
       "ja:home",
       "ja:app-overview",
-      "ja:connections",
       "ja:install",
-      "ja:run-errors",
-      "ja:error-copy",
     ]);
     expect(transitionHarness.requested).not.toContain("ja:account");
     expect(transitionHarness.requested).not.toContain("ja:notifications");

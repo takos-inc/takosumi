@@ -528,9 +528,13 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       'import { syncLiveNeedsAttentionAppsCount } from "../../lib/live-attention.ts";',
     );
 
-    // 3. hasCredentialQueryParams lives in zero-dep contract/safe-link.ts and is re-exported by contract root.
+    // 3. hasCredentialQueryParams lives in zero-dep contract/credential-query.ts and is re-exported by safe-link & contract root.
     const safeLinkSource = readFileSync(
       resolve(here, "../../../../contract/safe-link.ts"),
+      "utf8",
+    );
+    const credentialQuerySource = readFileSync(
+      resolve(here, "../../../../contract/credential-query.ts"),
       "utf8",
     );
     const contractIndexSource = readFileSync(
@@ -538,6 +542,7 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       "utf8",
     );
     expect(safeLinkSource).not.toMatch(/^\s*import\s/mu);
+    expect(credentialQuerySource).not.toMatch(/^\s*import\s/mu);
     expect(contractRoot.hasCredentialQueryParams).toBe(
       safeLinkContract.hasCredentialQueryParams,
     );
@@ -545,7 +550,10 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       safeLinkContract.hasCredentialQueryParams,
     );
     expect(contractIndexSource).toContain(
-      'export { hasCredentialQueryParams, isSafeLinkHref } from "./safe-link.ts";',
+      'export { hasCredentialQueryParams } from "./credential-query.ts";',
+    );
+    expect(contractIndexSource).toContain(
+      'export { isSafeLinkHref } from "./safe-link.ts";',
     );
     expect(contractIndexSource).not.toContain('export * from "./interface-display.ts";');
     for (const query of [

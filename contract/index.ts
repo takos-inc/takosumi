@@ -11,7 +11,8 @@ export {
   TAKOSUMI_APP_INSTALL_HANDLER_TEMPLATE,
   TAKOSUMI_APP_INSTALL_SCHEME,
 } from "./app-handoff-constants.ts";
-export { hasCredentialQueryParams, isSafeLinkHref } from "./safe-link.ts";
+export { hasCredentialQueryParams } from "./credential-query.ts";
+export { isSafeLinkHref } from "./safe-link.ts";
 export * from "./mobile.ts";
 export * from "./public-session-control.ts";
 export * from "./notification-pushers.ts";

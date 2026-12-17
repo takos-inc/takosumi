@@ -916,7 +916,9 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       const startupChunk = chunkGroup("startup");
       expect(startupChunk).toContain("ime");
       expect(startupChunk).toContain("app-handoff-constants");
-      expect(startupChunk).toContain("api-surface");
+      expect(startupChunk).not.toContain("api-surface");
+      const sessionChunk = chunkGroup("session");
+      expect(sessionChunk).toContain("api-surface");
       const shellToolsChunk = chunkGroup("shell-tools");
       expect(shellToolsChunk).not.toContain("ime");
       expect(shellToolsChunk).not.toContain("app-handoff-constants");

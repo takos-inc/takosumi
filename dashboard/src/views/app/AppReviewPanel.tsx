@@ -31,7 +31,11 @@ import type { RemovalReceipt, SwitchableRemovalReview } from "./app-uninstall-ac
 
 const loadRunReviewMessages = () => ensurePageMessages("run-review");
 const loadInstallExecutionMessages = async (): Promise<void> => {
-  await Promise.all([ensurePageMessages("run-review"), ensurePageMessages("runs")]);
+  await Promise.all([
+    ensurePageMessages("install"),
+    ensurePageMessages("run-review"),
+    ensurePageMessages("runs"),
+  ]);
 };
 const InstallExecution = lazy(routeModule(() => import("../new/InstallExecution.tsx"), loadInstallExecutionMessages));
 const AppUninstallFlow = lazy(routeModule(() => import("./AppUninstallFlow.tsx"), loadRunReviewMessages));

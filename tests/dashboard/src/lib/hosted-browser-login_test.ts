@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   canStartHostedBrowserLoginDirectly,
   HOSTED_BROWSER_LOGIN_ACCEPT,
@@ -10,6 +11,7 @@ import {
   signInFallbackHref,
   startHostedBrowserLogin,
 } from "../../../../dashboard/src/lib/hosted-browser-login.ts";
+import * as sharedAuthPreflight from "../../../../dashboard/src/lib/shared-auth-session-preflight.ts";
 import {
   clearSharedAuthSessionPreflight,
   probeInitialSharedAuthSession,
@@ -160,6 +162,45 @@ afterEach(() => {
   }
 });
 
+async function flushMicrotasks(turns = 6): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+function compileSignInRedirectWithLoader(
+  loadHostedBrowserLogin: () => Promise<{
+    readonly startHostedBrowserLogin: typeof startHostedBrowserLogin;
+  }>,
+): {
+  readonly redirectToSignIn: typeof redirectToSignIn;
+} {
+  const source = readFileSync(
+    new URL("../../../../dashboard/src/lib/sign-in-redirect.ts", import.meta.url),
+    "utf8",
+  );
+  const js = new Bun.Transpiler({ loader: "ts" }).transformSync(source);
+  const rewritten = js
+    .replace(
+      /^import\s+\{([^}]+)\}\s+from\s+"\.\/shared-auth-session-preflight\.ts";$/mu,
+      (_m: string, names: string) =>
+        `const { ${names.replaceAll(/\bas\b/gu, ":")} } = __preflight;`,
+    )
+    .replace(
+      /import\("\.\/hosted-browser-login\.ts"\)/gu,
+      "__loadHostedBrowserLogin()",
+    )
+    .replaceAll(/^export\s+/gmu, "");
+
+  return new Function(
+    "__preflight",
+    "__loadHostedBrowserLogin",
+    `${rewritten}\nreturn { redirectToSignIn };`,
+  )(sharedAuthPreflight, loadHostedBrowserLogin) as {
+    readonly redirectToSignIn: typeof redirectToSignIn;
+  };
+}
+
 describe("hosted-browser-login", () => {
   test("sanitizeHostedLocalReturnPath, hostedLoginPath, and signInFallbackHref enforce strict local URL bounds", () => {
     expect(hostedLoginPath()).toBe("/auth/oidc/login");
@@ -199,7 +240,90 @@ describe("hosted-browser-login", () => {
     }
 
     expect(signInFallbackHref()).toBe("/sign-in");
+    expect(signInFallbackHref("/")).toBe("/sign-in?return=%2F");
     expect(signInFallbackHref("/new")).toBe("/sign-in?return=%2Fnew");
+  });
+
+  test("redirectToSignIn matches signInFallbackHref for root, dot-segments, spaces, control chars, backslashes, and >4096 B paths", async () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["/", "/sign-in?return=%2F"],
+      ["/apps/cap_1", "/sign-in?return=%2Fapps%2Fcap_1"],
+      ["/a/..//evil.example", "/sign-in"],
+      ["/.//evil.example", "/sign-in"],
+      ["/has space", "/sign-in"],
+      ["/bad\x7fpath", "/sign-in"],
+      ["/a\\b", "/sign-in"],
+      ["/" + "a".repeat(4096), "/sign-in"],
+      ["/" + "あ".repeat(1400), "/sign-in"],
+      ["/" + "あ".repeat(600), "/sign-in"],
+    ];
+
+    // 1. Synchronous OSS / non-direct fallback path.
+    for (const [returnPath, expectedHref] of cases) {
+      expect(signInFallbackHref(returnPath), JSON.stringify(returnPath)).toBe(
+        expectedHref,
+      );
+      const locationCalls = installLocationMock();
+      redirectToSignIn(returnPath);
+      expect(locationCalls, `sync fallback for ${JSON.stringify(returnPath)}`).toEqual([
+        { mode: "assign", url: expectedHref },
+      ]);
+    }
+
+    // 2. Hosted direct-login fallback when /auth/oidc/login fails.
+    for (const [returnPath, expectedHref] of cases) {
+      resetHostedBrowserLoginForTest();
+      clearSharedAuthSessionPreflight();
+      const locationCalls = installLocationMock();
+      installNavigatorLocksMock();
+      await markHostedRoutePresent();
+      globalThis.fetch = (async () =>
+        Response.json({ error: "unavailable" }, { status: 500 })) as typeof fetch;
+
+      redirectToSignIn(returnPath);
+      await flushMicrotasks();
+
+      expect(
+        locationCalls,
+        `hosted fallback for ${JSON.stringify(returnPath)}`,
+      ).toEqual([{ mode: "assign", url: expectedHref }]);
+    }
+  });
+
+  test("redirectToSignIn falls back safely to signInFallbackHref when dynamic import of hosted-browser-login rejects", async () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["/", "/sign-in?return=%2F"],
+      ["/apps/cap_1", "/sign-in?return=%2Fapps%2Fcap_1"],
+      ["/a/..//evil.example", "/sign-in"],
+      ["/.//evil.example", "/sign-in"],
+      ["/has space", "/sign-in"],
+      ["/bad\x7fpath", "/sign-in"],
+      ["/a\\b", "/sign-in"],
+      ["/" + "a".repeat(4096), "/sign-in"],
+    ];
+
+    let importAttempts = 0;
+    const isolated = compileSignInRedirectWithLoader(() => {
+      importAttempts += 1;
+      return Promise.reject(new Error("chunk load failed"));
+    });
+
+    for (const [returnPath, expectedHref] of cases) {
+      clearSharedAuthSessionPreflight();
+      const locationCalls = installLocationMock();
+      installNavigatorLocksMock();
+      await markHostedRoutePresent();
+
+      const before = importAttempts;
+      isolated.redirectToSignIn(returnPath);
+      await flushMicrotasks();
+
+      expect(importAttempts).toBe(before + 1);
+      expect(
+        locationCalls,
+        `dynamic-import rejection fallback for ${JSON.stringify(returnPath)}`,
+      ).toEqual([{ mode: "assign", url: expectedHref }]);
+    }
   });
 
   test("OSS mode synchronously redirects to /sign-in with zero fetch calls", async () => {

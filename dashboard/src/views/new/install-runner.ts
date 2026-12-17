@@ -44,5 +44,11 @@ export interface InstallRunnerHandle {
 // candidate readiness and decides when an explicit Install starts an attempt.
 export const InstallAttemptRunner = lazy(routeModule(
   () => import("./InstallAttemptRunner.tsx"),
-  () => ensurePageMessages("run-review"),
+  async () => {
+    await Promise.all([
+      ensurePageMessages("install-execution"),
+      ensurePageMessages("run-review"),
+      ensurePageMessages("app-phone"),
+    ]);
+  },
 ));

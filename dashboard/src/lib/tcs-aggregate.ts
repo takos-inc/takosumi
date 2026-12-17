@@ -13,7 +13,7 @@ import {
   type TcsSort,
 } from "./tcs-client.ts";
 import { TCS_BADGE_LABELS, TCS_CATEGORY_LABELS } from "./tcs-labels.ts";
-import type { TcsServer } from "./tcs-servers.ts";
+import { defaultStoreUrl, normalizeBase, type TcsServer } from "./tcs-servers.ts";
 
 export type TcsLocale = "ja" | "en";
 const DEFAULT_PAGE_LIMIT = 24;
@@ -269,6 +269,10 @@ let earlyCatalog: {
 } | undefined;
 
 /** Only public discovery data, matching the Store's default first-page query. */
+export function prefetchDefaultStorePage(): void {
+  prefetchDefaultTcsPage(normalizeBase(defaultStoreUrl()));
+}
+
 export function prefetchDefaultTcsPage(base: string): void {
   if (!base || (earlyCatalog?.base === base && earlyCatalog.expires > Date.now())) return;
   const server = { base, isDefault: true };
