@@ -2538,7 +2538,7 @@ export function registerNavigationAccountCases(mode: string): void {
       releaseRevoke();
       await expect(keyRow1.getByText("無効", { exact: true })).toBeVisible();
       await expect(keyRow1Trigger).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "キーを作成", exact: true })).toBeFocused();
+      await expect(keyRow2Trigger).toBeFocused();
 
       // Part 2: /account/devices notification pushers
       let pushers = [
