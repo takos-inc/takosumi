@@ -21,7 +21,7 @@ export const enConnections: Record<keyof typeof jaConnections, string> = {
   "conn.apps.none": "No app uses it yet",
   "conn.apps.unknown": "Couldn't check which apps use it",
   "conn.byok.body": "This cloud has no guided setup. Enter the keys created in your cloud's console.",
-  "conn.byok.noBillingNote": "Any Takosumi charge appears when you review an install. The cloud bills its own charges.",
+  "conn.byok.noBillingNote": "Connecting a cloud to Takosumi is free. No card is required. Your cloud provider bills you for usage.",
   "conn.byok.title": "Connect a cloud with its keys",
   "conn.byok.unavailable": "Clouds that aren't listed can't be connected here. Check with the operator.",
   "conn.byok.usePreset": "Choose from the list",

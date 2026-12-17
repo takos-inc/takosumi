@@ -3517,7 +3517,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         }
       });
     }
-    test("a first install keeps its source through management checkout and waits for explicit retry", async ({ page }) => {
+    test("an install blocked by an existing subscription keeps its source through account review and waits for explicit retry", async ({ page }) => {
       const f = await detailFixture(page, base, true);
       const start = page.getByTestId("install-start");
       const install = start.getByRole("button", { name: "Install", exact: true });
@@ -3537,8 +3537,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(`${sourceUrl}&${handoff}`);
       const before = page.url();
       await install.click();
-      await expect(review.getByRole("alert")).toContainText("active management subscription");
-      const link = review.getByRole("link", { name: "Review pricing and subscription" });
+      await expect(review.getByRole("alert")).toContainText("current subscription does not allow this installation");
+      const link = review.getByRole("link", { name: "Review organization subscription" });
       await expect(link).toHaveAccessibleDescription(/monthly limit and payment status in a new tab/u);
       await expect(link).toHaveAttribute("href", "/account/billing");
       await expect(link).toHaveAttribute("rel", "noopener noreferrer");
@@ -3582,7 +3582,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await start.getByRole("button", { name: "Install", exact: true }).click();
         const alert = start.getByRole("alert");
         await expect(alert).toBeVisible();
-        if (ordinal === 2) await expect(alert).toContainText("couldn't verify your management subscription");
+        if (ordinal === 2) await expect(alert).toContainText("couldn't verify whether your organization can install this app");
         await expect(start.getByTestId("install-management-review")).toHaveCount(0);
         expect(count).toBe(ordinal);
       }
@@ -3978,7 +3978,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto("/new?git=https%3A%2F%2Fgithub.com%2Fexample%2Fcloudflare-service.git&name=cloudflare-service");
       await page.getByRole("button", { name: "Install", exact: true }).click();
       const chooser = installSheet(page).getByTestId("install-module-chooser");
+      await expect(chooser).toContainText("No card is required");
+      await expect(chooser).toContainText("use of your own Runner");
       await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("Cloudflare bills for runtime");
+      await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("official Runner");
+      await expect(chooser.locator('[data-module-path="deploy/takoform"]')).toContainText("$2 per organization per month plus usage");
       await expect(chooser.locator('[data-module-path="deploy/takoform"]')).toContainText("Check the host URL");
       expect(fixture.attempts.log.answers).toHaveLength(0);
       expect(fixture.mutations).not.toContain(applyMutation);

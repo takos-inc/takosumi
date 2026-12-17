@@ -1578,6 +1578,9 @@ export function InstallScreen(props: {
               id="iv-connections-title"
               classList={{ "iv-visually-hidden": view().applyBlock === "connections" && prominentConnectionKeys().length === 1 }}
             >{t("installStore.cloudConnection")}</h3>
+            <Show when={!moduleAction() && view().applyBlock === "connections"}>
+              <p class="iv-muted">{t("installStore.moduleHint")}</p>
+            </Show>
             <For each={prominentConnectionKeys()}>
               {(key) => (
                 <Show when={requirementFor(key)}>

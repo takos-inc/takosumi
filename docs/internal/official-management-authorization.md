@@ -1,5 +1,14 @@
 # Optional official management authorization
 
+For new free management use the shared-account profile without the legacy
+management subscription flag. Keep current Workspace authorization. On
+official Runner owners set `TAKOSUMI_BILLING_REQUIRED=1` with the complete
+billing port. This separates access to management from permission to spend.
+A destination or a browser preference cannot waive a Runner reservation.
+Keep the legacy composition for existing contracts until explicitly migrated.
+
+## Legacy paid management
+
 2026-12-14 implementation contract for the explicit Hosted composition. It is
 not enabled by an OSS/self-host install or by the existing shared-account
 profile alone. The billing owner determines whether a management subscription

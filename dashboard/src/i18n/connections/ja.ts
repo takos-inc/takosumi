@@ -19,7 +19,7 @@ export const jaConnections = {
   "conn.apps.none": "まだどのアプリも使っていません",
   "conn.apps.unknown": "使っているアプリを確認できませんでした",
   "conn.byok.body": "このクラウドは一覧に案内がありません。クラウドの管理画面で発行したキーをそのまま入力してください。",
-  "conn.byok.noBillingNote": "Takosumi の料金があるときは、インストール内容の確認で表示されます。クラウドの料金は、そのクラウドから請求されます。",
+  "conn.byok.noBillingNote": "Takosumi への接続は無料で、カード登録も不要です。クラウドの利用料は接続先から請求されます。",
   "conn.byok.title": "キーを入力してクラウドをつなぐ",
   "conn.byok.unavailable": "ここでは、一覧にないクラウドをつなげません。運営者に確認してください。",
   "conn.byok.usePreset": "一覧から選ぶ",

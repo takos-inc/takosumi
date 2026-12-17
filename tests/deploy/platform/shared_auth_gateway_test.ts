@@ -607,12 +607,24 @@ test("opted-in official management requires the funded Workspace verdict indepen
     members: { getMember: async (id: string) => id === "ws_live" && memberActive
       ? { workspaceId: id, accountId: "tsub_canonical", status: "active", roles: ["owner"] }
       : undefined },
+    getCurrentResourceInventory: async (capsuleId: string) => ({ capsuleId, resources: [] }),
     capsules: { getCapsule: async (id: string) => ({ id, workspaceId: "ws_live", status: "active" }) },
     listCapsuleRunsPage: async () => ({ runs: [] }),
   } as unknown as ControlPlaneOperations;
   const deps = { store: new InMemoryAccountsStore(), resolveOperations: async () => operations };
   const view = (path: string, selected = env) => handlePlatformSharedAuthControlRequest(request(path), selected, deps);
   expect((await view("/api/v1/workspaces/ws_live", official))?.status).toBe(200);
+  // Free management uses shared identity with separate mandatory Runner billing.
+  const free = { ...official, TAKOSUMI_BILLING_REQUIRED: "1" } as CloudflareWorkerEnv;
+  const inventory = "/api/v1/capsules/cap_live/current-resource-inventory";
+  const response = await view(inventory, free);
+  expect(response?.status).toBe(200);
+  expect(await response?.json()).toEqual({ capsuleId: "cap_live", resources: [] });
+  expect((await view("/api/v1/workspaces/ws_wrong", free))?.status).toBe(403);
+  memberActive = false;
+  expect((await view(inventory, free))?.status).toBe(403);
+  memberActive = true;
+  expect(calls).toEqual([]);
   expect((await view("/api/v1/workspaces/ws_live"))?.status).toBe(403);
   expect((await view("/api/v1/capsules/cap_live"))?.status).toBe(403);
   expect(calls).toEqual(["ws_live", "ws_live"]);

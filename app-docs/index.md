@@ -4,7 +4,13 @@ The Takosumi hosted service runs OpenTofu modules from Git and connects them to
 the cloud services they need. A Workspace keeps Plans, Applies, state,
 outputs, audit and usage together. Your organization owns the billing account.
 
-**The adopted new Hosted pricing is $2 per organization each month plus usage.** The new offer is not yet available for purchase or live billing. You can review
+**Takosumi is free. No card is required.** Manage apps, connect your cloud,
+store OpenTofu state and use your own Runner for free. Your cloud provider
+charges separately for its services.
+
+The official Runner and app hosting on Takoserver share one Takoserver
+subscription at $2 per organization each month plus usage.
+The new offer is not yet available for purchase or live billing. You can review
 [prices and terms](./pricing.md) before subscribing. Signing in does not
 start a subscription. If an earlier approved order specifies prepayment in JPY, see
 [Prepaid billing in Japanese yen](./prepaid.md).

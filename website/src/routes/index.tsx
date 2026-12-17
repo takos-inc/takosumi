@@ -162,8 +162,8 @@ function AppShelfItem(props: { app: FeaturedApp }) {
           </div>
           <p class="app-prerequisite" aria-live="polite">
             {ownCloud()
-              ? "次の画面で Cloudflare アカウントを接続します。稼働料は Cloudflare に支払い、Takoserver の稼働料はかかりません。"
-              : "次の画面で Takoform 対応ホストの URL と接続方法を確認します。稼働料は接続先の契約で決まります。公式の Takoserver は提供準備中です。"}
+              ? "次の画面で自分の Cloudflare アカウントを接続します。アプリの稼働料は Cloudflare から請求されます。"
+              : "次の画面で Takoform 対応ホストの URL と接続方法を確認します。稼働料は接続先との契約で決まります。公式の Takoserver は提供準備中です。"}
           </p>
           {!ownCloud() && <p class="app-prerequisite">{props.app.prerequisite}</p>}
         </fieldset>
@@ -171,7 +171,7 @@ function AppShelfItem(props: { app: FeaturedApp }) {
       <p class="app-prerequisite">
         {cloudflare ? (
           <>
-            公式の管理は月 $2 / 組織と従量料金です。Takoserver の稼働も契約するときは、基本料を共通にして稼働料を加算します。{" "}
+            Takosumi の管理は無料です。公開先にかかわらず、公式 Runner を使うには Takoserver の契約が必要です。{" "}
             <a class="destination-fees" href="#pricing">料金と月間上限を見る</a>
           </>
         ) : props.app.prerequisite}
@@ -238,7 +238,7 @@ export default function Home() {
               アプリ感覚で自分のクラウドへ。
             </h1>
             <p class="hero-description">
-              公開リポジトリの OpenTofu 定義から、{" "}
+              Takosumi はカード不要で無料です。公開リポジトリの OpenTofu 定義から、{" "}
               <span class="nowrap">作成・変更・削除</span>{" "}
               されるリソース数を確かめて自分のアカウントへ追加できます。
             </p>
@@ -370,7 +370,7 @@ export default function Home() {
             <div class="start-column">
               <h3>公式サービス</h3>
               <p>
-                提供準備中です。公式 Takosumi の管理と Takoserver の稼働で利用できるアプリや条件は、提供前に案内します。
+                提供準備中です。Takosumi でのアプリ管理は無料です。公式 Runner や公式の公開先を使う場合は Takoserver を契約します。
               </p>
               <div class="start-actions">
                 <a class="button button-secondary" href="#pricing">
