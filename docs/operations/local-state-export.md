@@ -53,3 +53,30 @@ before deciding which side may resume.
 For a synthetic rehearsal with the built-in terraform_data resource, run
 `TAKOSUMI_TEST_STOCK_TOFU=1 bun --no-env-file test tests/scripts/local-operator-state-export_test.ts`
 with a trusted tofu binary on PATH. This uses an in-memory ledger and temporary files.
+
+## Private Worker transfer from D1 and R2
+
+An owner can compose a named Service Binding using `composePrivateStateExportWorker`
+in `worker/src/private-state-export-worker.ts` and `createPrivateR2StateExportOperator`
+in `worker/src/private-state-export.ts`. No default Worker exposes it. Its HTTP
+handler returns 404. The only RPC input to `exportState` is `{ approvalRef }`.
+
+The owner supplies a fixed target, a read-only view of the selected R2 bucket,
+the existing D1 ledger and the original encryption configuration. Only predeployed
+schemas are accepted. Supply a trusted `readCurrentApproval` lookup bound to the
+authenticated operator and the owner-approved recipient. Verify current membership,
+scope, consent and revocation on every lookup. Possession of a reference alone
+is insufficient. Limit issuance and reads per owner and record the action without
+recording the State or capability. A recovery approval cannot authorize export.
+
+Use the exact fields in `PrivateStateExportApproval`. Bind the current epoch, version,
+generation, writer, source snapshot, digest, time window, target and recipient.
+Obtain the native age X25519 public recipient from its owner over an authenticated
+channel. Keep the age identity at the destination. Only the age ciphertext crosses
+the RPC boundary. The recipient must verify the decrypted file against the separately
+approved digest before the OpenTofu checks above. A successful copy leaves the
+Workspace frozen. No writer switch or approval service is installed by this adapter.
+
+Run `TAKOSUMI_TEST_STOCK_TOFU=1 bun --no-env-file test tests/worker/src/private_state_export_native_test.ts`
+for a local two-Worker rehearsal using synthetic approvals, native workerd D1 and R2,
+and a separate local OpenTofu directory. It makes no remote changes.

@@ -1,11 +1,6 @@
 import { isAbsolute, join } from "node:path";
-import { sha256Digest } from "../../core/shared/runtime/digest.ts";
-import { parseOpenTofuStateMetadata } from "../../core/shared/open-tofu-state-metadata.ts";
 import type { OpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
-import {
-  readCurrentStateVersionForCapsule,
-  readValidatedPlanRunForStateVersion,
-} from "../../core/domains/deploy-control/run-engine/applied_state_provenance.ts";
+import { frozenSource, verifyTransferState } from "../../core/domains/deploy-control/frozen_state_transfer.ts";
 import type { LocalOpenTofuStateArtifactStore } from "../../deploy/node-postgres/src/local-opentofu-runner.ts";
 import type { LocalRecoveryApprovalSelection } from "./local-operator-state-recovery.ts";
 import {
@@ -56,29 +51,6 @@ export async function checkLocalStateExportApproval(input: Selection) {
   try { await approval(input); await destination(input); } catch { refuse(); }
 }
 
-async function frozenSource(store: OpenTofuControlStore, p: Approval) {
-  const management = await store.getWorkspaceManagement(p.workspaceId);
-  if (management?.workspaceId !== p.workspaceId || management.managementState !== "frozen" ||
-    management.managementEpoch !== p.managementEpoch) refuse();
-  const capsule = await store.getCapsule(p.capsuleId);
-  if (capsule?.id !== p.capsuleId || capsule.workspaceId !== p.workspaceId || capsule.environment !== p.environment) refuse();
-  const version = await readCurrentStateVersionForCapsule(store, capsule);
-  if (version?.id !== p.stateVersionId || version.generation !== p.generation ||
-    version.createdByRunId !== p.createdByRunId || version.digest !== p.plaintextSha256 || !version.stateRef) refuse();
-  const provenance = await readValidatedPlanRunForStateVersion(store, capsule, version, new Set());
-  if (provenance?.plan.sourceSnapshotId !== p.sourceSnapshotId || provenance.plan.operation === "destroy") refuse();
-  const producer = provenance.producer;
-  if (producer.id !== version.id) return { ref: version.stateRef, action: "restore" };
-  const apply = await store.getApplyRun(p.createdByRunId);
-  if (apply) {
-    if (apply.status !== "succeeded" || apply.stateVersionId !== version.id) refuse();
-    return { ref: version.stateRef, action: "apply" };
-  }
-  const recovery = await store.getStateRecoveryRun(p.createdByRunId);
-  if (!recovery?.stateRecovery?.encryptedDigest) refuse();
-  return { ref: version.stateRef, action: "state_recovery", encryptedDigest: recovery.stateRecovery.encryptedDigest };
-}
-
 /** A local operator may copy a frozen generation. Never switch writers or resume the source. */
 export async function exportFrozenLocalState(input: Source): Promise<void> {
   try {
@@ -92,10 +64,7 @@ export async function exportFrozenLocalState(input: Source): Promise<void> {
       a.createdByRunId !== p.createdByRunId || a.action !== source.action ||
       (a.action === "state_recovery" && a.encryptedDigest !== source.encryptedDigest) || a.stateDigest !== p.plaintextSha256) refuse();
     const bytes = new Uint8Array(a.stateBytes);
-    if (await sha256Digest(bytes) !== p.plaintextSha256 || !parseOpenTofuStateMetadata(bytes).lineage.trim()) refuse();
-    const state = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-    if (state.version !== 4 || !Array.isArray(state.resources) || !state.outputs ||
-      typeof state.outputs !== "object" || Array.isArray(state.outputs)) refuse();
+    await verifyTransferState(bytes, p);
     const revalidate = async () => {
       const current = await frozenSource(input.store, p);
       if (current.ref !== ref || current.action !== source.action || current.encryptedDigest !== source.encryptedDigest ||

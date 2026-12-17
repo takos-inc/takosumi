@@ -4304,8 +4304,8 @@ const createOpenTofuRunnerObjectClass = (
   ): Promise<Response> {
     assertRequestNotAborted(signal);
     assertStateRefForScope(scope);
-    const sourceRefKind = await validateRestoreSourceDescriptor(
-      this.env.TAKOSUMI_CONTROL_DB, scope, restoreState,
+    const sourceRefKind = await validateStateObjectDescriptor(
+      this.env.TAKOSUMI_CONTROL_DB, scope, restoreState, "earlier",
     );
     if (sourceRefKind.kind === "restore_stage") {
       await assertExactRestoreOriginStateVersion(
@@ -6398,10 +6398,43 @@ type RestoreSourceRefKind =
       readonly fence: number;
     };
 
-async function validateRestoreSourceDescriptor(
+/** Validate an existing current-generation object using the same owner, key,
+ * lineage and ciphertext checks as Restore. No Restore claim or mutation. */
+export async function readVerifiedTransferState(
+  database: NonNullable<CloudflareWorkerEnv["TAKOSUMI_CONTROL_DB"]>,
+  bucket: Pick<R2Bucket, "get">,
+  crypto: StateArtifactCrypto,
+  source: RestoreState,
+  canonicalRef: string,
+  action: string,
+): Promise<Uint8Array> {
+  const scope: StateScope = { workspaceId: source.workspaceId, subjectKind: "capsule",
+    subjectId: source.capsuleId, environment: source.environment, generation: source.generation,
+    stateRef: canonicalRef };
+  assertStateRefForScope(scope);
+  const proof = await validateStateObjectDescriptor(database, scope, source, "current");
+  if (proof.kind === "restore_stage") await assertExactRestoreOriginStateVersion(database, source);
+  const expected = proof.kind === "canonical" ? "apply" : proof.kind === "recovery" ? "state_recovery" : "restore";
+  if (action !== expected) throw new Error("State transfer producer mismatch");
+  const object = await bucket.get(source.stateRef);
+  if (!object || object.customMetadata?.["takosumi-provider-execution"] !== undefined ||
+    (proof.kind === "canonical" && object.customMetadata?.["takosumi-action"] !== "apply")) {
+    throw new Error("State transfer object unavailable");
+  }
+  await assertExactRestoreSourceObject(object, source, proof);
+  const limit = RUNNER_ARTIFACT_LIMIT_DEFAULTS.state;
+  const ciphertext = await readBoundedR2ObjectBytes(object, "state", maxStateArtifactCiphertextBytes(limit));
+  if (proof.kind === "recovery") await assertExactRecoveryCiphertext(ciphertext, proof.encryptedDigest);
+  const bytes = await crypto.open(ciphertext, source.digest);
+  assertArtifactSize("state", limit, bytes.byteLength);
+  return bytes;
+}
+
+async function validateStateObjectDescriptor(
   database: CloudflareWorkerEnv["TAKOSUMI_CONTROL_DB"],
   target: StateScope,
   source: RestoreState,
+  relation: "earlier" | "current",
 ): Promise<RestoreSourceRefKind> {
   if (target.subjectKind !== "capsule") {
     throw new Error("Restore source proof requires a Capsule state scope");
@@ -6431,7 +6464,7 @@ async function validateRestoreSourceDescriptor(
   if (
     !Number.isSafeInteger(source.generation) ||
     source.generation < 0 ||
-    source.generation >= target.generation
+    (relation === "earlier" ? source.generation >= target.generation : source.generation !== target.generation)
   ) {
     throw new Error("Restore source StateVersion generation is not earlier than the target");
   }

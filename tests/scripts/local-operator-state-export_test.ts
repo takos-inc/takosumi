@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { tmpdir } from "node:os";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { verifyStockTransfer } from "../helpers/deploy-control/stock_transfer.ts";
+import { readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { InMemoryOpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
 import { InMemoryGitInstallPlanStore } from "../../core/domains/install-plans/store.ts";
@@ -111,36 +111,13 @@ test("a changed current generation before the final link discards the private te
 
 if (process.env.TAKOSUMI_TEST_STOCK_TOFU === "1") {
   test("stock OpenTofu plans no changes from a transferred state and detects a changed input", async () => {
-    const root = await mkdtemp(join(tmpdir(), "stock-state-"));
-    const source = join(root, "source");
-    const dest = join(root, "dest");
-    const run = async (cwd: string, ...args: string[]) => {
-      const proc = Bun.spawn(["tofu", ...args], { cwd, env: { PATH: process.env.PATH, HOME: root, TMPDIR: root,
-        TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" }, stdout: "ignore", stderr: "ignore" });
-      return await proc.exited;
-    };
-    const config = 'resource "terraform_data" "example" { input = "one" }\n';
-    try {
-      for (const dir of [source, dest]) {
-        await mkdir(dir, { mode: 0o700 });
-        await writeFile(join(dir, "main.tf"), config);
-        expect(await run(dir, "init", "-backend=false", "-input=false")).toBe(0);
-      }
-      expect(await run(source, "apply", "-auto-approve", "-input=false")).toBe(0);
-      const state = await readFile(join(source, "terraform.tfstate"));
-      const f = await prepare(new Uint8Array(state));
+    await verifyStockTransfer(async state => {
+      const f = await prepare(state);
       try {
         await f.freeze();
         await exportFrozenLocalState(f.input);
-        const copy = await readFile(f.target);
-        expect(copy.equals(state)).toBeTrue();
-        await writeFile(join(dest, "terraform.tfstate"), copy, { mode: 0o600, flag: "wx" });
-        expect(await run(dest, "state", "list")).toBe(0);
-        const plan = () => run(dest, "plan", "-refresh=false", "-input=false", "-detailed-exitcode");
-        expect(await plan()).toBe(0);
-        await writeFile(join(dest, "main.tf"), config.replace("one", "two"));
-        expect(await plan()).toBe(2);
+        return await readFile(f.target);
       } finally { await rm(f.root, { recursive: true, force: true }); }
-    } finally { await rm(root, { recursive: true, force: true }); }
+    });
   });
 }
