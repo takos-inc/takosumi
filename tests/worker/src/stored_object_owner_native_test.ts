@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import type { Miniflare } from "miniflare";
+import { rethrowAfterCleanup } from "../../helpers/closed_d1_template.ts";
+import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
 import { join, resolve } from "node:path";
 import { storedDigest } from "../../../worker/src/stored-service-usage.ts";
 import { createBackupStoredOwnerContext } from "../../../worker/src/stored-service-owner-context.ts";
@@ -114,14 +114,37 @@ export default {
 };
 `;
 
-async function nativeFixture() {
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-stored-owner-native-"));
-  const entry = join(directory, "entry.ts");
-  await writeFile(entry, NATIVE);
-  const built = await Bun.build({ entrypoints: [entry], outdir: directory, target: "browser", format: "esm", external: ["cloudflare:workers"] });
+let bundle: string | undefined;
+
+async function workerBundle(): Promise<string> {
+  // Only the immutable Worker code is shared. Every test owns its D1, R2 and cache.
+  if (bundle !== undefined) return bundle;
+  const entry = join(import.meta.dir, "stored-owner-entry.ts");
+  const built = await Bun.build({
+    entrypoints: [entry], files: { [entry]: NATIVE }, write: false,
+    target: "browser", format: "esm", external: ["cloudflare:workers"],
+  });
   if (!built.success) throw new Error(built.logs.map(log => log.message).join("\n"));
-  const runtime = new Miniflare({ modules: [{ type: "ESModule", path: "owner-native.mjs", contents: await built.outputs[0]!.text() }], compatibilityDate: "2026-06-01", d1Databases: { DB: "owner-database" }, r2Buckets: ["STATE", "ARTIFACTS", "SOURCE", "BACKUPS"] });
-  const db = await runtime.getD1Database("DB").catch(async error => { await runtime.dispose(); await rm(directory, { recursive: true, force: true }); throw error; });
+  bundle = await built.outputs[0]!.text();
+  return bundle;
+}
+
+async function nativeFixture() {
+  const runtime = await isolatedD1Runtime({
+    modules: [{ type: "ESModule", path: "owner-native.mjs", contents: await workerBundle() }],
+    compatibilityDate: "2026-06-01",
+    d1Databases: { DB: "owner-database" },
+    r2Buckets: ["STATE", "ARTIFACTS", "SOURCE", "BACKUPS"],
+  }, "database-and-bucket");
+  try {
+    return await initializeFixture(runtime);
+  } catch (error) {
+    return rethrowAfterCleanup(error, () => runtime.dispose());
+  }
+}
+
+async function initializeFixture(runtime: Miniflare) {
+  const db = await runtime.getD1Database("DB");
   for (const sql of [
     "create table runs(id text primary key,space_id text,installation_id text,source_id text,environment text,type text,status text,lease_token text,run_json text)",
     "create table state_versions(id text primary key,space_id text,installation_id text,environment text,generation integer,object_key text)",
@@ -141,7 +164,7 @@ async function nativeFixture() {
     const response = await runtime.dispatchFetch("http://fixture.test", { method: "POST", body: JSON.stringify(input) });
     return { status: response.status, body: await response.json() as { result?: unknown; error?: string } };
   };
-  return { runtime, db, call, async close() { await runtime.dispose(); await rm(directory, { recursive: true, force: true }); } };
+  return { runtime, db, call, close: () => runtime.dispose() };
 }
 
 test("native inventory uses original retained exact allocations, blocks key UID inference and private metadata forgery", async () => {
