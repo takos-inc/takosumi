@@ -185,7 +185,15 @@ export default function UserMenu() {
   onMount(() => {
     const onDocClick = (e: MouseEvent) => {
       if (!containerRef) return;
-      if (containerRef.contains(e.target as Node)) return;
+      // Check composedPath first: activating a control inside the popover
+      // (such as ErrorBoundary "Try again") can detach e.target before the
+      // same click event reaches document.
+      if (
+        (typeof e.composedPath === "function" && e.composedPath().includes(containerRef)) ||
+        containerRef.contains(e.target as Node)
+      ) {
+        return;
+      }
       if (!open() || signingOut()) return;
       // Check before closing: removing the popup drops focus to <body> when
       // the click landed on a non-focusable surface.

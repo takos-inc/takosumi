@@ -1002,6 +1002,182 @@ if (Bun.env.TAKOSUMI_WAVE18C_CLIENT === "1") {
       );
     });
 
+    test("C11A-06: UserMenu onDocClick ignores detached inside-container targets via composedPath() and closes on true outside clicks", async () => {
+      const userMenu = readSrc("views/account/components/auth/UserMenu.tsx");
+
+      expect(userMenu).toContain(
+        'typeof e.composedPath === "function" && e.composedPath().includes(containerRef)',
+      );
+
+      const focusLog: string[] = [];
+      let activeEl: unknown = null;
+      let isOpen = true;
+      let tryAgainAttached = true;
+
+      const triggerEl = {
+        id: "trigger",
+        isConnected: true,
+        focus: () => {
+          activeEl = triggerEl;
+          focusLog.push("trigger");
+        },
+      };
+      const firstLinkEl = {
+        id: "first-link",
+        isConnected: true,
+        focus: () => {
+          activeEl = firstLinkEl;
+          focusLog.push("first-link");
+        },
+      };
+      const tryAgainBtn = { id: "try-again" };
+      const outsideEl = { id: "outside" };
+      const containerEl = {
+        id: "container",
+        contains: (node: unknown) =>
+          node === triggerEl ||
+          node === firstLinkEl ||
+          (tryAgainAttached && node === tryAgainBtn),
+      };
+
+      const docListeners = new Map<string, Set<(event: unknown) => void>>();
+      const cleanups: Array<() => void> = [];
+      const fakeDoc = {
+        body: { id: "body" },
+        documentElement: { id: "html" },
+        get activeElement() {
+          return activeEl;
+        },
+        getElementById: (id: string) =>
+          id === "menu_1"
+            ? {
+                querySelector: () => firstLinkEl,
+              }
+            : null,
+        addEventListener: (type: string, fn: (event: unknown) => void) => {
+          let set = docListeners.get(type);
+          if (!set) {
+            set = new Set();
+            docListeners.set(type, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener: (type: string, fn: (event: unknown) => void) => {
+          docListeners.get(type)?.delete(fn);
+        },
+      };
+
+      const menuLifecycleSlice = between(
+        userMenu,
+        "  const closeMenu = (restoreFocus = false) => {",
+        "  return (\n    <div",
+      );
+
+      const harness = new Function(
+        "document",
+        "onMount",
+        "onCleanup",
+        "isImeComposing",
+        "open",
+        "setOpen",
+        "signingOut",
+        "menuId",
+        "containerRef",
+        "triggerRef",
+        transpile(`
+          let retryFocusPending = false;
+          let disposed = false;
+          ${menuLifecycleSlice}
+          return { closeMenu, retryPopover, handlePopoverMount, handleErrorMount };
+        `),
+      )(
+        fakeDoc,
+        (fn: () => void) => fn(),
+        (fn: () => void) => {
+          cleanups.push(fn);
+        },
+        () => false,
+        () => isOpen,
+        (next: boolean) => {
+          isOpen = next;
+        },
+        () => false,
+        "menu_1",
+        containerEl,
+        triggerEl,
+      ) as {
+        readonly closeMenu: (restoreFocus?: boolean) => void;
+        readonly retryPopover: (reset: () => void) => void;
+        readonly handlePopoverMount: () => void;
+        readonly handleErrorMount: () => void;
+      };
+
+      const clickListeners = [...(docListeners.get("click") ?? [])];
+      expect(clickListeners.length).toBe(1);
+      const onDocClick = clickListeners[0]!;
+
+      try {
+        // 1. Inside-container click whose target ("Try again") detaches during
+        // its click handler before the same event reaches document: composedPath()
+        // still includes containerEl, so onDocClick MUST keep the menu open and
+        // preserve retryFocusPending for popover mount handoff.
+        activeEl = tryAgainBtn;
+        const retryPath = [tryAgainBtn, containerEl, fakeDoc];
+        harness.retryPopover(() => {
+          tryAgainAttached = false;
+        });
+        expect(containerEl.contains(tryAgainBtn)).toBe(false);
+        expect(isOpen).toBe(true);
+        expect(activeEl).toBe(triggerEl);
+
+        onDocClick({
+          target: tryAgainBtn,
+          composedPath: () => retryPath,
+        });
+        expect(isOpen).toBe(true);
+        expect(activeEl).toBe(triggerEl);
+
+        harness.handlePopoverMount();
+        await Promise.resolve();
+        expect(isOpen).toBe(true);
+        expect(focusLog).toEqual(["trigger", "first-link"]);
+        expect(activeEl).toBe(firstLinkEl);
+
+        // 2. Fallback contains() check when composedPath is absent on an inside click.
+        onDocClick({ target: triggerEl });
+        expect(isOpen).toBe(true);
+
+        // 3. True outside click (neither composedPath() nor contains()) closes the
+        // menu and restores focus to triggerRef when focus was inside.
+        focusLog.length = 0;
+        activeEl = firstLinkEl;
+        onDocClick({
+          target: outsideEl,
+          composedPath: () => [outsideEl, fakeDoc],
+        });
+        expect(isOpen).toBe(false);
+        expect(focusLog).toEqual(["trigger"]);
+        expect(activeEl).toBe(triggerEl);
+
+        // 4. True outside click when focus is already outside closes the menu
+        // without stealing focus back to triggerRef.
+        isOpen = true;
+        focusLog.length = 0;
+        activeEl = outsideEl;
+        onDocClick({
+          target: outsideEl,
+          composedPath: () => [outsideEl, fakeDoc],
+        });
+        expect(isOpen).toBe(false);
+        expect(focusLog).toEqual([]);
+        expect(activeEl).toBe(outsideEl);
+      } finally {
+        for (const fn of cleanups) fn();
+      }
+      expect(docListeners.get("click")?.size ?? 0).toBe(0);
+      expect(docListeners.get("keydown")?.size ?? 0).toBe(0);
+    });
+
     test("C11B-04: UserMenuPopover.css renders aria-current=page distinctly in forced-colors with focus ring and high-contrast icon/badge", () => {
       const css = readSrc("views/account/components/auth/UserMenuPopover.css");
       const forcedIdx = css.indexOf("@media (forced-colors: active)");
