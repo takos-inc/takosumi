@@ -506,6 +506,12 @@ presentation. The selected Workspace is added at navigation time. This
 choice does not supply payment authority or configure the Hosted operator
 binding. Without that binding the private handler stays unavailable.
 
+For HTML account form submissions, a lost dashboard response or a receiver
+status of 401, 403, 409 or 503 shows a localized recovery page. The page
+preserves the failure status and links only to a fresh authenticated GET
+for the same workspace. It never repeats a mutation or displays the
+receiver's error body. Check the current subscription before resubmitting.
+
 The same selected account route can read a statement at
 `GET /api/v1/billing/account/statement`. The only query fields are the
 selected `workspaceId`, the period start `startMs` in UTC epoch milliseconds

@@ -1389,6 +1389,38 @@ test("Next checkout uses a dedicated opted-in Workspace route and the existing p
   }
 });
 
+test("Next Account form failures offer a GET only and never repeat a mutation", async () => {
+  const f = fixture();
+  const next = root + "/account";
+  const route = { ...f.route, contributions: [{ ...f.route.contributions![0]!, href: next }] };
+  let calls = 0;
+  for (const status of [401, 403, 409, 503, 0]) {
+    f.rpc.fetchWorkspaceDashboard = async () => {
+      calls++;
+      if (!status) throw new Error("private failure");
+      return new Response("private message", { status, headers: { refresh: "0", location: "/unsafe" } });
+    };
+    for (const language of ["ja", "en"]) {
+      const before = calls;
+      const req = post(next + "/cancel?workspaceId=ws_selected", "service=runtime&key=cancel-next-00000001", {
+        "content-type": "application/x-www-form-urlencoded", accept: "text/html", "accept-language": language,
+      });
+      const result = await handlePlatformBrowserBillingRequest(req, f.env, route);
+      if (!result) throw new Error("Missing account failure response");
+      expect(result.status).toBe(status || 503);
+      expect(calls).toBe(before + 1);
+      expect(result.headers.get("content-language")).toBe(language);
+      expect(result.headers.get("cache-control")).toContain("no-store");
+      expect(result.headers.has("refresh")).toBe(false);
+      expect(result.headers.has("location")).toBe(false);
+      const html = await result.text();
+      expect(html).toContain(language === "ja" ? "再送信する前に" : "before submitting again");
+      expect(html).toContain('href="/api/v1/billing/account?workspaceId=ws_selected"');
+      expect(html).not.toMatch(/private|cancel-next|<form|<script|\/cancel|\/approve/);
+    }
+  }
+});
+
 test("Next Account GET forwards only normalized browser language while POST and auth remain unchanged", async () => {
   const f = fixture();
   const next = "/api/v1/billing/account";

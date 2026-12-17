@@ -129,6 +129,34 @@ function viewNavigationConfirmation(result: Response, locale: BillingLanguage): 
   });
 }
 
+// Account forms may have committed before a response was lost. Preserve
+// the failure status and offer only a fresh authenticated GET.
+function accountRecovery(workspaceId: string, locale: BillingLanguage, status: number): Response {
+  const title = locale === "ja" ? "お手続きの結果を確認してください" : "Check the status of your request";
+  const access = status === 401 || status === 403;
+  const message = locale === "ja"
+    ? access ? "ログイン状態と、このワークスペースでの支払い権限を確認してください。"
+      : "お手続きの結果を確認できませんでした。"
+    : access ? "Check that you are signed in and have billing permission for this workspace."
+      : "We could not confirm the outcome of your request.";
+  const advice = locale === "ja"
+    ? "再送信する前に、契約と請求の状況を確認してください。"
+    : "Review your subscriptions and billing before submitting again.";
+  const label = locale === "ja" ? "契約と請求を確認する" : "Review subscriptions and billing";
+  const href = accountPath + "?workspaceId=" + encodeURIComponent(workspaceId);
+  return new Response(`<!doctype html><html lang="${locale}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><main><h1>${title}</h1><p>${message}</p><p>${advice}</p><a href="${href}">${label}</a></main></html>`, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "content-language": locale,
+      "cache-control": "private, no-store",
+      "referrer-policy": "no-referrer",
+      "content-security-policy": "default-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 function viewNavigationRecovery(workspaceId: string, locale: BillingLanguage, status: 200 | 401 | 503): Response {
   const returnPath = `${basePath}?workspaceId=${encodeURIComponent(workspaceId)}&lang=${locale}`;
   const requiresSignIn = status === 401;
@@ -336,13 +364,16 @@ export async function handlePlatformBrowserBillingRequest(
     }
   }
 
+  const accountFailure = account && method === "POST" && acceptsHtml && exactViewWorkspace(selectedWorkspace)
+    ? (status: number) => accountRecovery(selectedWorkspace, billingLanguageFromHeader(headers.get("accept-language")), status)
+    : undefined;
   const acceptLanguage = baseView ? language ?? headers.get("accept-language") : null;
   const accountAcceptLanguage = account && method === "GET" ? headers.get("accept-language") : null;
   const recoveryWorkspace = baseView &&
     (method === "GET" ? !query.has("format") : contentType === "application/x-www-form-urlencoded") &&
     acceptsHtml &&
     exactViewWorkspace(selectedWorkspace) ? selectedWorkspace : undefined;
-  const signInRequired = () => recoveryWorkspace === undefined
+  const signInRequired = () => accountFailure ? accountFailure(401) : recoveryWorkspace === undefined
     ? response(401, "unauthenticated")
     : viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(acceptLanguage), 401);
 
@@ -362,7 +393,7 @@ export async function handlePlatformBrowserBillingRequest(
   if (signal.aborted) return response(400, "invalid_billing_request");
   if (identity?.kind === "unauthenticated") return signInRequired();
   if (identity?.kind !== "authenticated") {
-    return failed("auth-unavailable", response(503, "billing_unavailable"));
+    return failed("auth-unavailable", accountFailure?.(503) ?? response(503, "billing_unavailable"));
   }
   const dashboardUrl = new URL(url);
   if (language !== null) {
@@ -375,7 +406,7 @@ export async function handlePlatformBrowserBillingRequest(
   } else if (acceptLanguage !== null) {
     privateHeaders.set("accept-language", acceptLanguage);
   }
-  const dispatchUnavailable = () => recoveryWorkspace === undefined
+  const dispatchUnavailable = () => accountFailure ? accountFailure(503) : recoveryWorkspace === undefined
     ? response(503, "billing_unavailable")
     : viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(acceptLanguage), 503);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -403,13 +434,18 @@ export async function handlePlatformBrowserBillingRequest(
       void result.body?.cancel().catch(() => undefined);
       return signInRequired();
     }
+    if (accountFailure && [401, 403, 409, 503].includes(result.status)) {
+      void result.body?.cancel().catch(() => undefined);
+      const page = accountFailure(result.status);
+      return result.status === 503 ? failed("receiver-returned503", page) : page;
+    }
     let selectedResult = result;
     if (account && result.status >= 300 && result.status < 400) {
       const location = result.headers.get("location");
       if (method !== "POST" || result.status !== 303 || !location ||
         !validAccountReturn(location, url, selectedWorkspace)) {
         void result.body?.cancel().catch(() => undefined);
-        return failed("dispatch-invalid-redirect", response(503, "billing_unavailable"));
+        return failed("dispatch-invalid-redirect", dispatchUnavailable());
       }
     }
     if (baseView && method === "POST" && result.status === 303) {
