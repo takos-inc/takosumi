@@ -164,6 +164,8 @@ export class BillingService {
         ...identity,
         workspaceId,
         billingSubjectId: identity.payerAccountId,
+        runId: plan.id,
+        runnerProfileId: plan.runnerProfileId,
         phase: "before-plan",
         ratingStatus: "unrated",
         estimatedUsdMicros: 0,
@@ -255,6 +257,7 @@ export class BillingService {
         workspaceId,
         billingSubjectId,
         runId: input.planRun.id,
+        runnerProfileId: input.planRun.runnerProfileId,
         ...(input.planRun.capsuleId
           ? { capsuleId: input.planRun.capsuleId }
           : {}),
@@ -266,6 +269,8 @@ export class BillingService {
     const estimatedUsdMicros = rating.usdMicros;
     const quota = identity ? await this.#quota.evaluatePlanQuota({
       ...identity,
+      runId: input.planRun.id,
+      runnerProfileId: input.planRun.runnerProfileId,
       workspaceId,
       billingSubjectId: identity.payerAccountId,
       estimatedUsdMicros,
@@ -279,6 +284,7 @@ export class BillingService {
       workspaceId,
       billingSubjectId: identity.payerAccountId,
       runId: input.planRun.id,
+      runnerProfileId: input.planRun.runnerProfileId,
       mode: settings.mode,
       estimatedUsdMicros,
       ratingStatus: rating.ratingStatus,
@@ -329,6 +335,7 @@ export class BillingService {
       workspaceId,
       billingSubjectId: identity.payerAccountId,
       runId: planRun.id,
+      runnerProfileId: planRun.runnerProfileId,
       now: this.#now(),
     });
   }
@@ -367,6 +374,7 @@ export class BillingService {
       workspaceId,
       billingSubjectId: identity.payerAccountId,
       runId: input.planRun.id,
+      runnerProfileId: input.planRun.runnerProfileId,
       applyRunId: input.applyRun.id,
       capturedUsdMicros: estimatedUsdMicros,
       ratingStatus: rating.ratingStatus,
@@ -389,6 +397,7 @@ export class BillingService {
       // is never persisted or used to attribute usage when the payer is unknown.
       billingSubjectId: identity?.payerAccountId ?? workspace.ownerUserId,
       runId: planRun.id,
+      runnerProfileId: planRun.runnerProfileId,
       now: this.#now(),
     });
   }

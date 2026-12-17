@@ -95,6 +95,7 @@ test("required Runner admission checks first and last without creating a new hol
   expect(dispatch).toBeDefined();
   expect(calls).toEqual([{ method: "evaluatePlanQuota", context: {
     workspaceId: "ws_required", capsuleId: "cap_required", payerAccountId: "canonical_owner",
+    runId: "plan_required", runnerProfileId: "opentofu-default",
     billingSubjectId: "canonical_owner", phase: "before-plan", ratingStatus: "unrated",
     estimatedUsdMicros: 0, planResourceChanges: [],
   } }]);
@@ -154,6 +155,9 @@ for (const settings of [{ mode: "disabled" } as const, undefined]) {
       "ratePlan", "evaluatePlanQuota", "reservePlanBilling", "assertReservationSatisfied",
       "captureRunBilling", "releaseReservation", "rateUsage",
     ]);
+    for (const call of calls.slice(0, 6)) {
+      expect(call.context).toMatchObject({ runId: plan.id, runnerProfileId: plan.runnerProfileId });
+    }
     expect(calls[4]!.context).toMatchObject({ runId: "plan_required", applyRunId: "apply_required", capturedUsdMicros: 37, ratingStatus: "rated" });
     for (const call of calls.filter((call) => call.method !== "ratePlan" && call.method !== "rateUsage")) {
       expect(call.context).toMatchObject({ workspaceId: "ws_required", capsuleId: "cap_required", payerAccountId: "canonical_owner" });
@@ -237,7 +241,7 @@ test("release uses the reservation run when payer evidence is unavailable or cor
   }] })]) {
     await billing.releaseApplyBilling(plan);
     expect(calls.at(-1)).toEqual({ method: "releaseReservation", context: {
-      workspaceId: plan.workspaceId, billingSubjectId: "canonical_owner", runId: plan.id, now,
+      workspaceId: plan.workspaceId, billingSubjectId: "canonical_owner", runId: plan.id, runnerProfileId: plan.runnerProfileId, now,
     } });
     await expect(billing.captureApplyBillingUsage({ planRun: plan, applyRun: applyRun(), now })).rejects.toThrow();
   }
@@ -333,7 +337,7 @@ for (const required of [false, true]) {
       await expect(billing.assertApplyBillingAllowed(next)).rejects.toThrow("Plan billing payer is unavailable");
     }
     expect(calls).toEqual([{ method: "releaseReservation", context: {
-      workspaceId: "ws_required", billingSubjectId: "canonical_owner", runId: legacy.id, now,
+      workspaceId: "ws_required", billingSubjectId: "canonical_owner", runId: legacy.id, runnerProfileId: legacy.runnerProfileId, now,
     } }]);
   });
 }
@@ -362,7 +366,7 @@ for (const required of [false, true]) {
     });
     expect(rating).toEqual({ ratingStatus: "unrated", usdMicros: 0 });
     expect(calls).toEqual([{ method: "releaseReservation", context: {
-      workspaceId: "ws_required", billingSubjectId: "canonical_owner", runId: legacy.id, now,
+      workspaceId: "ws_required", billingSubjectId: "canonical_owner", runId: legacy.id, runnerProfileId: legacy.runnerProfileId, now,
     } }]);
     const corrupt = planRun({ auditEvents: [{
       id: "audit_corrupt", type: "plan.policy_evaluated", at: now,
