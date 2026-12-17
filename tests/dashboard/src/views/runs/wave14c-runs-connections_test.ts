@@ -175,7 +175,8 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
       "    const state = runCost.runCostDisplayState(read);",
     );
     expect(costSlice).toContain("if (options.signal.aborted || !isCurrent())");
-    expect(costSlice).toContain("}), scope.run.id);");
+    expect(costSlice).toContain("}), scope.run.id, prior);");
+    expect(runViewSource).toContain("const prior = value?.scope === scope ? value.read : undefined;");
     expect(runViewSource.match(/getRunCostInfo\(scope\.run\.id,/gu)).toHaveLength(1);
   });
 

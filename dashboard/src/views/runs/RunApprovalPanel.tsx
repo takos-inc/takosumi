@@ -20,6 +20,7 @@ import {
 } from "solid-js";
 import type { Run } from "../../lib/control-api-core.ts";
 import type { RunCostDisplayState } from "../../lib/run-cost.ts";
+import type { CostSummaryProps } from "../../components/run/CostSummary.tsx";
 import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import {
@@ -58,7 +59,8 @@ export interface RunApprovalPanelProps {
   readonly capsuleLoading: () => boolean;
   readonly capsuleError: () => unknown;
   readonly refetchCapsule: () => unknown;
-  readonly CostSummary: Component<{ readonly state: RunCostDisplayState }>;
+  readonly CostSummary: Component<CostSummaryProps>;
+  readonly preserveReview: boolean;
   readonly lazySectionFallback: (error: unknown, retry: () => void) => JSX.Element;
   readonly isDeployableRun: (r: Run) => boolean;
   readonly deployApprovalConsumed: (r: Run) => boolean;
@@ -285,10 +287,10 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
           <>
             <ErrorBoundary fallback={props.lazySectionFallback}>
               <Suspense fallback={<p class="wa-cost-line" role="status">{t("run.cost.loading")}</p>}>
-                <CostSummary state={state()} />
+                <CostSummary state={state()} preserveReview={props.preserveReview} />
               </Suspense>
             </ErrorBoundary>
-            <Show when={state().kind === "unavailable"}>
+            <Show when={state().kind === "unavailable" || (props.preserveReview && props.costBlocked())}>
               <Button
                 variant="secondary"
                 size="sm"

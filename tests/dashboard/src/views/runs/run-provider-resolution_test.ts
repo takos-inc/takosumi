@@ -214,7 +214,8 @@ describe("Run review ProviderConnection evidence", () => {
     // and the summary renders an explicit unavailable line for it.
     expect(runViewSource).toMatch(/readRunCost\(\(\) => getRunCostInfo\(/u);
     expect(runViewSource).toContain("runCostDisplayState(read)");
-    expect(approvalPanelSource).toContain("<CostSummary state={state()} />");
+    expect(approvalPanelSource).toContain("<CostSummary state={state()} preserveReview={props.preserveReview} />");
+    expect(runViewSource).toContain("preserveReview={Boolean(appHandoff())}");
     expect(runViewSource).not.toContain("hasCostToShow");
     expect(runCostSource).toContain('return { status: "unavailable" };');
     expect(costSummarySource).toContain('t("run.cost.unavailable")');

@@ -111,6 +111,7 @@ export const jaRunReview = {
   "policy.subject.provider": "プロバイダー:",
   "policy.subject.resourceType": "リソースの種類:",
   "run.cost.billingCta": "お支払いを開く",
+  "run.cost.returnToReview": "別のタブで開きます。確認後、この画面に戻って料金を読み込み直してください。",
   "run.cost.capacityBlocked": "このアプリではこの操作を実行できません。",
   "run.cost.operatorHelp": "アプリの所有者に利用状況と上限を確認してください。",
   "run.cost.quotaCta": "使用量を確認",

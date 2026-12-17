@@ -775,6 +775,9 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     const scope = readScope();
     return previous?.run === scope && previous.type === current.type ? previous : { run: scope, type: current.type };
   });
+  // Reuse the module after a successful load. An offline retry must still
+  // pass through the same refusal handling as an unavailable API response.
+  let costModule: Awaited<ReturnType<typeof loadRunCost>> | undefined;
   // A failed cost read is unavailable and is never treated as free.
   const [cost, { refetch: refetchCost }] = createResource<
     {
@@ -783,12 +786,13 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       readonly display?: RunCostDisplayState;
     },
     NonNullable<ReturnType<typeof costScope>>
-  >(costScope, async (scope) => {
+  >(costScope, async (scope, { value }) => {
+    const prior = value?.scope === scope ? value.read : undefined;
     const options = readOptions(scope.run);
     const isCurrent = () => options.isCurrent() && costScope() === scope;
     let runCost: typeof import("../../lib/run-cost.ts");
     try {
-      runCost = await loadRunCost();
+      runCost = costModule ??= await loadRunCost();
     } catch {
       if (options.signal.aborted || !isCurrent()) {
         throw (
@@ -810,7 +814,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     }
     const read = await runCost.readRunCost(() => getRunCostInfo(scope.run.id, {
       ...options, isCurrent,
-    }), scope.run.id);
+    }), scope.run.id, prior);
     if (options.signal.aborted || !isCurrent()) {
       throw (
         options.signal.reason ??
@@ -836,6 +840,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   };
   const costBlocked = () => {
     const read = costRead();
+    if (read?.status === "unavailable") return Boolean(read.refusedRunId);
     return read?.status === "loaded" && read.cost.blocked;
   };
   const canApplyWithCost = () => costRead() !== undefined && !costBlocked();
@@ -1386,6 +1391,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     }
   };
   const retryCost = async (trigger?: HTMLElement): Promise<void> => {
+    if (!costScope() || cost.loading || disposed) return;
     try {
       await refetchCost();
     } catch {
@@ -2429,6 +2435,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                           capsuleError={() => capsule.error}
                           refetchCapsule={refetchCapsule}
                           CostSummary={CostSummary}
+                          preserveReview={Boolean(appHandoff())}
                           lazySectionFallback={lazySectionFallback}
                           isDeployableRun={isDeployableRun}
                           deployApprovalConsumed={deployApprovalConsumed}

@@ -3506,6 +3506,76 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         }
       });
     }
+    test("a blocked app handoff keeps the install open through billing and requires a fresh decision", async ({ page }) => {
+      const f = await detailFixture(page, base, false, false, "estimated");
+      const query = new URLSearchParams({
+        product: "yurumeet", return_uri: "yurume://connect", handoff_nonce: "nonce_keep_review_20261217",
+      });
+      let response: "blocked" | "unavailable" | "other" | "allowed" = "blocked";
+      await page.route((url) => url.pathname === `/api/v1/runs/${planId}/cost`, async (route) => {
+        if (response === "unavailable") {
+          return route.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+        }
+        const blocked = response === "blocked";
+        await route.fulfill({ json: { cost: {
+          runId: response === "other" ? "previous_plan" : planId,
+          billingMode: "showback", ratingStatus: "rated", estimatedUsdMicros: blocked ? 12_500_000 : 0,
+          blocked, reasons: blocked ? ["payment_required"] : [],
+        } } });
+      });
+      await page.goto(`${sourceUrl}&${query}`);
+      await openInstallSheet(page);
+      const review = planReview(page);
+      const costs = review.getByTestId("install-plan-cost");
+      const denied = review.getByRole("button", { name: "Can't apply", exact: true });
+      const reload = costs.getByRole("button", { name: "Reload costs", exact: true });
+      await expect(denied).toBeDisabled({ timeout: 15_000 });
+      await expect(costs).toContainText("$12.50");
+      await expect(costs).toContainText("This link opens a new tab.");
+      const billing = costs.getByRole("link");
+      await expect(billing).toHaveAttribute("href", "/account/billing");
+      await expect(billing).toHaveAttribute("target", "_blank");
+      await expect(billing).toHaveAttribute("rel", "noopener noreferrer");
+      await expect(billing).toHaveAccessibleDescription(/opens a new tab/u);
+      const original = page.url();
+      for (const [name, value] of query) expect(new URL(original).searchParams.get(name)).toBe(value);
+      const billUrl = new URL("/account/billing", original).href;
+      await page.context().route(billUrl, (route) =>
+        route.fulfill({ contentType: "text/html", body: "<title>Local billing fixture</title>" }));
+      const [tab] = await Promise.all([page.waitForEvent("popup"), billing.click()]);
+      try {
+        await expect(tab).toHaveURL(billUrl);
+        await expect(tab).toHaveTitle("Local billing fixture");
+        expect(await tab.evaluate(() => [document.referrer, window.opener === null])).toEqual(["", true]);
+      } finally {
+        await tab.close();
+      }
+      await page.bringToFront();
+      await expect(page).toHaveURL(original);
+      expect(f.mutations).not.toContain(applyMutation);
+      for (const retry of ["unavailable", "other"] as const) {
+        response = retry;
+        const read = page.waitForResponse((snapshot) => new URL(snapshot.url()).pathname === `/api/v1/runs/${planId}/cost`);
+        await reload.click();
+        await read;
+        await expect(costs).toContainText("Could not load costs.");
+        await expect(costs).not.toContainText("$12.50");
+        await expect(costs).not.toContainText("Payment is required");
+        await expect(denied).toBeDisabled();
+        expect(f.mutations).not.toContain(applyMutation);
+      }
+      response = "allowed";
+      await reload.click();
+      const allow = review.getByRole("button", { name: "Install", exact: true });
+      await expect(allow).toBeEnabled();
+      await expect(denied).toHaveCount(0);
+      expect(f.mutations).not.toContain(applyMutation);
+      expect(f.mutations.filter((m) => m === attemptPost)).toHaveLength(1);
+      await allow.click();
+      await expect(page.getByTestId("install-apply-progress")).toBeVisible();
+      expect(f.mutations.filter((m) => m === applyMutation)).toHaveLength(1);
+    });
+
     test("a reopened install waits for its own cost and honors a refusal without usable reasons", async ({ page }) => {
       const f = await detailFixture(page, base, false, false, "disabled_with_host_data");
       await page.goto(sourceUrl);

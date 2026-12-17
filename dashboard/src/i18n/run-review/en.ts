@@ -113,6 +113,7 @@ export const enRunReview: Record<keyof typeof jaRunReview, string> = {
   "policy.subject.provider": "Provider:",
   "policy.subject.resourceType": "Resource type:",
   "run.cost.billingCta": "Open billing",
+  "run.cost.returnToReview": "This link opens a new tab. Return here and reload costs when you’re done.",
   "run.cost.capacityBlocked": "This app can't run this action.",
   "run.cost.operatorHelp": "Ask the app owner to check current usage and limits.",
   "run.cost.quotaCta": "Review usage",

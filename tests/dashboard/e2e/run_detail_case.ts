@@ -21,8 +21,8 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
   test.describe("App-owned Run details", () => {
     test.skip(mode !== "portable", "isolated app Run fixture only");
 
-    for (const language of ["ja", "en"] as const) {
-      test(`a blocked Plan shows localized cost reasons and clears them when access ends (${language})`, async ({ page }) => {
+    for (const [language, handoff] of [["ja", false], ["en", false], ["ja", true], ["en", true]] as const) {
+      test(`a blocked Plan shows localized cost reasons and clears them when access ends (${language})${handoff ? " with an app handoff" : ""}`, async ({ page }) => {
         await page.addInitScript((value) => localStorage.setItem("tg_lang", value), language);
         const id = "run_blocked_cost";
         const capsuleId = "cap_repository_office";
@@ -52,7 +52,10 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         await page.route(`**${runPath}/cost`, (route) => route.fulfill({ json: { cost: {
           runId: id, billingMode: "showback", ratingStatus: "unrated", estimatedUsdMicros: 0, blocked: true, reasons,
         } } }));
-        await page.goto(`/runs/${id}`);
+        const query = new URLSearchParams({
+          product: "yurumeet", return_uri: "yurume://connect", handoff_nonce: "nonce_run_review_20261217",
+        });
+        await page.goto(`/runs/${id}${handoff ? "?" + query : ""}`);
         const ja = language === "ja";
         const message = ja ? "料金が発生する場合があります。" : "Charges may apply.";
         const list = page.locator(".wa-cost-reasons");
@@ -65,6 +68,24 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         for (const reason of reasons) await expect(list).not.toContainText(reason);
         await expect(page.getByRole("button", { name: ja ? "適用できません" : "Can't apply", exact: true })).toBeDisabled();
         await expect(page.locator(".wa-cost-line")).not.toContainText("$0.00");
+        const billing = page.locator(".wa-cost").getByRole("link");
+        await expect(billing).toHaveAttribute("href", "/account/billing");
+        const reload = page.getByRole("button", { name: ja ? "料金を読み込み直す" : "Reload costs", exact: true });
+        if (handoff) {
+          await expect(billing).toHaveAttribute("target", "_blank");
+          await expect(billing).toHaveAttribute("rel", "noopener noreferrer");
+          await expect(billing).toHaveAccessibleDescription(ja ? /別のタブで開きます/u : /This link opens a new tab/u);
+          await page.route(`**${runPath}/cost`, (route) =>
+            route.fulfill({ status: 503, json: { error: "fixture_unavailable" } }), { times: 1 });
+          await reload.click();
+          await expect(list).toHaveCount(0);
+          await expect(page.getByRole("button", { name: ja ? "適用できません" : "Can't apply", exact: true })).toBeDisabled();
+          await reload.click();
+          await expect(list.getByRole("listitem")).toHaveCount(6);
+        } else {
+          await expect(billing).not.toHaveAttribute("target", "_blank");
+          await expect(reload).toHaveCount(0);
+        }
         denied = true;
         await returnToRunTab(page);
         await expect(page.getByRole("heading", { name: ja ? "この実行を閲覧する権限がありません" : "You don't have access to this run" })).toBeVisible();

@@ -44,6 +44,7 @@ import {
   runCostDisplayHasContent,
   runCostDisplayState,
   type RunCostDisplayState,
+  type RunCostRead,
 } from "../../lib/run-cost.ts";
 import CostSummary from "../../components/run/CostSummary.tsx";
 import PlanResourceList from "../../components/run/PlanResourceList.tsx";
@@ -1128,11 +1129,11 @@ export default function InstallExecution(props: Props) {
     const latest = runLatest();
     return isReviewRun(latest?.type) && latest?.status === "succeeded" ? latest.id : undefined;
   };
-  const [planCost, { refetch: refetchPlanCost }] = createResource(reviewedPlanRunId, (id) => {
+  const [planCost, { refetch: refetchPlanCost }] = createResource<RunCostRead, string>(reviewedPlanRunId, (id, { value }) => {
     const scope = readScope();
     return readRunCost(() => getRunCostInfo(id, {
       isCurrent: () => ownsRead(scope) && reviewedPlanRunId() === id,
-    }), id);
+    }), id, value);
   });
   const costState = (): RunCostDisplayState | undefined => {
     // Never show the previous Plan's cost while the current one loads.
@@ -1152,7 +1153,7 @@ export default function InstallExecution(props: Props) {
   };
   const costIsBlocked = () => {
     const state = costState();
-    return Boolean(state && state.kind !== "unavailable" && state.cost.blocked);
+    return state?.kind === "unavailable" ? state.blocked === true : state?.cost.blocked === true;
   };
   // A manual confirmation also waits for the current Plan's cost decision.
   // An unavailable estimate requires review. A refusal keeps Apply disabled.
@@ -1568,9 +1569,9 @@ export default function InstallExecution(props: Props) {
                     <Show when={displayCostState()} fallback={isInstall() ? <p class="iv-muted">{t("installStore.costChecking")}</p> : <Spinner size={16} />}>
                       {(state) => (
                         <>
-                          <CostSummary state={state()} />
+                          <CostSummary state={state()} preserveReview={Boolean(props.handoff)} />
                           <Show when={costLine(state())}>{(line) => <p class="iv-muted">{line()}</p>}</Show>
-                          <Show when={state().kind === "unavailable"}>
+                          <Show when={state().kind === "unavailable" || (props.handoff && costIsBlocked())}>
                             <Button
                               ref={costRetryBtnRef}
                               variant="secondary"

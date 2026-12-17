@@ -71,6 +71,28 @@ describe("readRunCost", () => {
     });
   });
 
+  test("a refused Plan needs a fresh decision, even through repeated or unrelated replies", async () => {
+    const blocked = cost({
+      blocked: true, reasons: ["payment_required"], estimatedUsdMicros: 21_000_000,
+    });
+    const first = await readRunCost(async () => blocked, blocked.runId);
+    const dropped = await readRunCost(async () => { throw new Error("offline"); }, blocked.runId, first);
+    const wrongRun = await readRunCost(async () => cost({ runId: "other" }), blocked.runId, dropped);
+    const incomplete = await readRunCost(
+      async () => ({ ...cost(), reasons: [42] }) as unknown as RunCostInfo, blocked.runId, wrongRun,
+    );
+    for (const reply of [dropped, wrongRun, incomplete]) {
+      expect(reply).toEqual({ status: "unavailable", refusedRunId: blocked.runId });
+      expect(runCostDisplayState(reply)).toEqual({ kind: "unavailable", blocked: true });
+    }
+    const confirmed = await readRunCost(async () => cost(), blocked.runId, incomplete);
+    expect(confirmed).toEqual({ status: "loaded", cost: cost() });
+    expect(runCostDisplayState(confirmed).kind).toBe("rated_zero");
+    const failed = async () => { throw new Error("offline"); };
+    expect(await readRunCost(failed, "other", dropped)).toEqual({ status: "unavailable" });
+    expect(await readRunCost(failed, blocked.runId, confirmed)).toEqual({ status: "unavailable" });
+  });
+
   test("keeps a failed read as unavailable instead of no cost", async () => {
     const read = await readRunCost(async () => {
       throw new Error("503 Service Unavailable");

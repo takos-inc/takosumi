@@ -14,7 +14,7 @@ import type { RunCostInfo } from "./control-api.ts";
 /** One Run cost read. A failure is kept as `unavailable`, never as "no cost". */
 export type RunCostRead =
   | { readonly status: "loaded"; readonly cost: RunCostInfo }
-  | { readonly status: "unavailable" };
+  | { readonly status: "unavailable"; readonly refusedRunId?: string };
 
 /**
  * What the cost summary can honestly say about one read:
@@ -35,13 +35,26 @@ export type RunCostDisplayState =
   | { readonly kind: "unrated"; readonly cost: RunCostInfo }
   | { readonly kind: "rated_zero"; readonly cost: RunCostInfo }
   | { readonly kind: "not_applicable"; readonly cost: RunCostInfo }
-  | { readonly kind: "unavailable" };
+  | { readonly kind: "unavailable"; readonly blocked?: true };
 
 /** Reads a Run's cost without letting a failure pass as "no cost". */
 export async function readRunCost(
   read: () => Promise<RunCostInfo>,
   expectedRunId: string,
+  previous?: RunCostRead,
 ): Promise<RunCostRead> {
+  // A billing trip cannot authorize a deployment. After a refusal, only a
+  // fresh decision for this Plan can lift it. Do not retain stale amounts or
+  // reasons on an unavailable read.
+  const unavailable = (): RunCostRead => {
+    const refused = previous?.status === "loaded"
+      ? previous.cost.blocked && previous.cost.runId === expectedRunId
+      : previous?.refusedRunId === expectedRunId;
+    if (expectedRunId && refused) {
+      return { status: "unavailable", refusedRunId: expectedRunId };
+    }
+    return { status: "unavailable" };
+  };
   try {
     const cost = await read();
     // A previous Plan's decision must never arm this Plan's install.
@@ -49,25 +62,27 @@ export async function readRunCost(
       !cost || !expectedRunId || cost.runId !== expectedRunId ||
       typeof cost.blocked !== "boolean"
     ) {
-      return { status: "unavailable" };
+      return unavailable();
     }
     if (!Array.isArray(cost.reasons) ||
       !cost.reasons.every((reason) => typeof reason === "string")) {
       // The refusal is authoritative even if its explanation cannot render.
       return cost.blocked
         ? { status: "loaded", cost: { ...cost, reasons: [] } }
-        : { status: "unavailable" };
+        : unavailable();
     }
     return { status: "loaded", cost };
   } catch {
-    // Best-effort: a failed read never breaks the deploy UI, but it surfaces
-    // as an unknown cost instead of disappearing.
-    return { status: "unavailable" };
+    return unavailable();
   }
 }
 
 export function runCostDisplayState(read: RunCostRead): RunCostDisplayState {
-  if (read.status === "unavailable") return { kind: "unavailable" };
+  if (read.status === "unavailable") {
+    return read.refusedRunId
+      ? { kind: "unavailable", blocked: true }
+      : { kind: "unavailable" };
+  }
   const cost = read.cost;
   // Keep the host's blocked decision even when the estimate is unusable.
   if (

@@ -10,7 +10,7 @@
  */
 import "../../styles/wave-a.css";
 import "./CostSummary.css";
-import { For, Match, Show, Switch } from "solid-js";
+import { createUniqueId, For, Match, Show, Switch } from "solid-js";
 import { t } from "../../i18n/index.ts";
 import { hasPlatformExtensionCapability } from "../../lib/runtime-capabilities.ts";
 import { formatRunCostReason } from "./cost-reason.ts";
@@ -23,15 +23,19 @@ import { Button } from "../ui/index.ts";
 
 export interface CostSummaryProps {
   readonly state: RunCostDisplayState;
+  /** Keep the app handoff in its original tab, out of billing and its referrer. */
+  readonly preserveReview?: boolean;
 }
 
 export default function CostSummary(props: CostSummaryProps) {
+  const returnHintId = createUniqueId();
   const cost = () =>
     props.state.kind === "unavailable" ? undefined : props.state.cost;
   const estimatedUsdMicros = () =>
     props.state.kind === "estimated" ? props.state.estimatedUsdMicros : 0;
   // The host's structured decision, never inferred from error-code prefixes.
-  const blocked = () => cost()?.blocked === true;
+  const blocked = () =>
+    props.state.kind === "unavailable" ? props.state.blocked === true : cost()?.blocked === true;
   const reasons = () => cost()?.reasons ?? [];
   const commercialBilling = () =>
     hasPlatformExtensionCapability("billing.commercial.v1");
@@ -60,21 +64,22 @@ export default function CostSummary(props: CostSummaryProps) {
               <For each={reasons()}>{(reason) => <li>{formatRunCostReason(reason)}</li>}</For>
             </ul>
           </Show>
-          <Show
-            when={commercialBilling()}
-            fallback={
-              <>
-                <p class="muted">{t("run.cost.operatorHelp")}</p>
-                <Button variant="secondary" size="sm" href="/account/billing">
-                  {t("run.cost.quotaCta")}
-                </Button>
-              </>
-            }
-          >
-            <Button variant="secondary" size="sm" href="/account/billing">
-              {t("run.cost.billingCta")}
-            </Button>
+          <Show when={!commercialBilling()}>
+            <p class="muted">{t("run.cost.operatorHelp")}</p>
           </Show>
+          <Show when={props.preserveReview}>
+            <p class="muted" id={returnHintId}>{t("run.cost.returnToReview")}</p>
+          </Show>
+          <Button
+            variant="secondary"
+            size="sm"
+            href="/account/billing"
+            aria-describedby={props.preserveReview ? returnHintId : undefined}
+            target={props.preserveReview ? "_blank" : undefined}
+            rel={props.preserveReview ? "noopener noreferrer" : undefined}
+          >
+            {commercialBilling() ? t("run.cost.billingCta") : t("run.cost.quotaCta")}
+          </Button>
         </Show>
       </div>
     </Show>
