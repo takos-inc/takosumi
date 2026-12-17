@@ -40,7 +40,7 @@ export async function seedOperatorRecovery(store: OpenTofuControlStore = new InM
     auditEvents: [{ id: "event_operator_recovery", type: "apply.failed", at: 2, data: { providerDispatched: true } }],
     createdAt: 2, updatedAt: 3, startedAt: 2, finishedAt: 3 };
   await store.putPlanRun(plan); await store.putApplyRun(failed);
-  await store.patchCapsule(seeded.capsule.id, { status: "error", updatedAt: "2026-06-07T00:00:00.000Z" }, { status: "pending" });
+  await store.patchCapsule(seeded.capsule.id, { status: "error", updatedAt: "2026-06-07T00:00:00.000Z" }, { status: "pending", currentStateVersionId: undefined });
   return { store, seeded, plan, failed };
 }
 
@@ -49,7 +49,7 @@ export function recoveryApprovalWindow() {
   return { commandTimestamp: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 60_000).toISOString() };
 }
 
-export async function createLocalOperatorRecoveryFixture(store: OpenTofuControlStore = new InMemoryOpenTofuControlStore()) {
+export async function createLocalOperatorRecoveryFixture(store: OpenTofuControlStore = new InMemoryOpenTofuControlStore(), state: Uint8Array = STATE) {
   const { seeded, plan, failed } = await seedOperatorRecovery(store);
   // Approval custody cannot use /tmp's world-writable ancestry, even when
   // the immediate mkdtemp directory is private. Local runs may select NVMe.
@@ -64,7 +64,7 @@ export async function createLocalOperatorRecoveryFixture(store: OpenTofuControlS
   // Synthetic initial custody, separate from the commit-only command under test.
   const staged = await verifier.stage({ workspaceId: seeded.workspace.id, capsuleId: seeded.capsule.id,
     environment: seeded.capsule.environment, generation: 1, failedApplyRunId: failed.id, recoveryRunId: "recovery_operator_case",
-    plaintextSha256: await sha256Digest(STATE), custodyEvidenceDigest: DIGEST, plaintext: STATE });
+    plaintextSha256: await sha256Digest(state) as `sha256:${string}`, custodyEvidenceDigest: DIGEST, plaintext: state });
   const profile: LocalStateRecoveryApproval = { format: "takosumi.local-operator-state-recovery/v1",
     purpose: "commit-staged-initial-create-state", caseId: "case_one", approvedOperatorId: `local-unix-account:${process.getuid!()}`,
     selectedTargetId: "fixture-target", workspaceId: seeded.workspace.id, capsuleId: seeded.capsule.id,
