@@ -656,16 +656,15 @@ export function onSessionInvalidationSignal(listener: () => void): () => void {
 export function clearSession(): void {
   clearLocalSession();
   if (typeof fetch !== "undefined") {
-    // keepalive: the caller navigates to /sign-in right after this, which
-    // would otherwise abort the revocation and leave the cookie valid
-    // server-side while the user believes they signed out. Retry once.
-    const revoke = () =>
-      fetch(SESSION_ME_PATH, {
-        method: "DELETE",
-        credentials: "include",
-        keepalive: true,
-      });
-    revoke().catch(() => revoke().catch(() => undefined));
+    // Navigation may lose the reply after the server cleared the cookie.
+    // A later retry would use whatever cookie is current by then, possibly
+    // a new login. Explicit sign-out has its own confirmation flow below.
+    void fetch(SESSION_ME_PATH, {
+      method: "DELETE",
+      credentials: "include",
+      keepalive: true,
+      redirect: "error",
+    }).catch(() => undefined);
   }
 }
 

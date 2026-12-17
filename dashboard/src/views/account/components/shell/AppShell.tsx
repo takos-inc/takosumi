@@ -181,6 +181,23 @@ function installPageIdentity(pathname: string, search: string): string {
   return query ? `${pathname}?${query}` : pathname;
 }
 
+// A control can be within the viewport but underneath fixed navigation.
+// Native Tab scrolling does not consistently account for those overlays.
+function revealKeyboardFocus(event: FocusEvent & { currentTarget: HTMLDivElement }) {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || !target.matches(":focus-visible") ||
+    target.matches("main, [tabindex='-1']") || target.closest("dialog, [aria-modal='true']")) return;
+  const shell = event.currentTarget.parentElement;
+  const header = shell?.querySelector(".topbar")?.getBoundingClientRect();
+  const tabs = shell?.querySelector(".mobile-tabs")?.getBoundingClientRect();
+  const top = (header?.bottom ?? 0) + 6;
+  const bottom = (tabs?.height ? tabs.top : window.innerHeight) - 6;
+  const rect = target.getBoundingClientRect();
+  if (!rect.height || rect.height > bottom - top) return;
+  const delta = rect.top < top ? rect.top - top : rect.bottom > bottom ? rect.bottom - bottom : 0;
+  if (delta) window.scrollBy({ top: delta, behavior: "instant" });
+}
+
 /**
  * Desktop destinations and account controls share the header. Phones use bottom tabs.
  */
@@ -259,7 +276,7 @@ export default function AppShell(props: Props) {
         {t("shell.skipToContent")}
       </a>
       <TopBar />
-      <div class="app-shell-main">
+      <div class="app-shell-main" onFocusIn={revealKeyboardFocus}>
         <div
           class="route-progress"
           classList={{ active: isRouting() }}

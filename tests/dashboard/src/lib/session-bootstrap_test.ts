@@ -844,6 +844,26 @@ describe("dashboard session bootstrap", () => {
     }
   });
 
+  test("a lost expired-session cleanup response does not send another DELETE after login", async () => {
+    const reply = Promise.withResolvers<Response>();
+    let deletes = 0;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "DELETE") {
+        deletes++;
+        return reply.promise;
+      }
+      return Response.json({ session: { subject: "new-account" } });
+    }) as typeof fetch;
+    clearSession();
+    expect(deletes).toBe(1);
+    await refreshSession();
+    expect(readSession()?.subject).toBe("new-account");
+    reply.reject(new TypeError("cleanup response lost"));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(deletes).toBe(1);
+    expect(readSession()?.subject).toBe("new-account");
+  });
+
   test("a failed sign-out keeps the active session for an explicit retry", async () => {
     const calls: string[] = [];
     let deletes = 0;

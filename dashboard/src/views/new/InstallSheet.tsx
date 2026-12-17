@@ -1095,7 +1095,6 @@ export function InstallScreen(props: {
                 : t("installStore.connectionMissing")}
           </Badge>
         </div>
-        <DestinationHint providers={[requirement().provider]} />
         <Show
           when={choosable()}
           fallback={
@@ -1155,6 +1154,7 @@ export function InstallScreen(props: {
             </Button>
           </div>
         </Show>
+        <DestinationHint providers={[requirement().provider]} />
         <Show when={rowErrors()[connectionKey(requirement())]}>
           {(message) => <p class="iv-error" role="alert">{message()}</p>}
         </Show>
