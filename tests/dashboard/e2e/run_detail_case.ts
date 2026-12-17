@@ -21,6 +21,59 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
   test.describe("App-owned Run details", () => {
     test.skip(mode !== "portable", "isolated app Run fixture only");
 
+    for (const language of ["ja", "en"] as const) {
+      test(`a blocked Plan shows localized cost reasons and clears them when access ends (${language})`, async ({ page }) => {
+        await page.addInitScript((value) => localStorage.setItem("tg_lang", value), language);
+        const id = "run_blocked_cost";
+        const capsuleId = "cap_repository_office";
+        const runPath = `/api/v1/runs/${id}`;
+        const writes: string[] = [];
+        page.on("request", (request) => {
+          const path = new URL(request.url()).pathname;
+          if (request.method() !== "GET" && path.startsWith("/api/v1/")) writes.push(path);
+        });
+        let denied = false;
+        const run = {
+          id, capsuleId, workspaceId: "ws_alpha", type: "plan", status: "succeeded",
+          policyStatus: "pass", summary: { add: 1, change: 0, destroy: 0 },
+          planDigest: `sha256:${"a".repeat(64)}`, baseStateGeneration: 0,
+          createdBy: "portable-e2e", createdAt: "2026-12-15T00:00:00.000Z",
+        };
+        await page.route(`**${runPath}`, (route) => route.fulfill(denied
+          ? { status: 403, json: { error: "fixture_read_unavailable" } }
+          : { json: { run } }));
+        await page.route(`**${runPath}/logs`, (route) => route.fulfill({ json: { diagnostics: [], auditEvents: [] } }));
+        await page.route((url) => url.pathname === `/api/v1/capsules/${capsuleId}/runs`, (route) =>
+          route.fulfill({ json: { runs: [] } }));
+        const reasons = [
+          "monthly_spending_limit", "insufficient_funds", "payment_delinquent",
+          "payment_required", "wallet_unavailable", "wallet_renewal_required",
+        ];
+        await page.route(`**${runPath}/cost`, (route) => route.fulfill({ json: { cost: {
+          runId: id, billingMode: "showback", ratingStatus: "unrated", estimatedUsdMicros: 0, blocked: true, reasons,
+        } } }));
+        await page.goto(`/runs/${id}`);
+        const ja = language === "ja";
+        const message = ja ? "料金が発生する場合があります。" : "Charges may apply.";
+        const list = page.locator(".wa-cost-reasons");
+        await expect(page.getByText(message, { exact: false })).toBeVisible();
+        await expect(list.getByRole("listitem")).toHaveCount(6);
+        const text = ja
+          ? ["残り上限", "残高が不足", "未払い", "お支払いが必要", "一時的に利用できません", "請求期間の更新"]
+          : ["remaining monthly spending limit", "available balance", "remains unpaid", "Payment is required", "temporarily unavailable", "period must be renewed"];
+        for (const phrase of text) await expect(list).toContainText(phrase);
+        for (const reason of reasons) await expect(list).not.toContainText(reason);
+        await expect(page.getByRole("button", { name: ja ? "適用できません" : "Can't apply", exact: true })).toBeDisabled();
+        await expect(page.locator(".wa-cost-line")).not.toContainText("$0.00");
+        denied = true;
+        await returnToRunTab(page);
+        await expect(page.getByRole("heading", { name: ja ? "この実行を閲覧する権限がありません" : "You don't have access to this run" })).toBeVisible();
+        await expect(list).toHaveCount(0);
+        await expect(page.getByText(message, { exact: false })).toHaveCount(0);
+        expect(writes).toEqual([]);
+      });
+    }
+
     test("a running Plan distinguishes pending counts from recorded zero", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const id = "run_plan_pending_counts";

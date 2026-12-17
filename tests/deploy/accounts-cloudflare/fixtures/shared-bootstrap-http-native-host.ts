@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
+import { join } from "node:path";
 
 const input = JSON.parse(await readFile(process.argv[2]!, "utf8"));
 const { Miniflare } = await import(input.miniflareModuleUrl) as typeof import("miniflare");
@@ -22,6 +23,10 @@ if (gateServer) {
   bindings.FIXTURE_GATE_URL = `http://127.0.0.1:${address.port}/original-control-flight`;
 }
 const runtime = new Miniflare({
+  ...(process.env.TAKOSUMI_TEST_D1_TMPDIR === undefined ? {} : {
+    d1Persist: join(process.env.TAKOSUMI_TEST_D1_TMPDIR, "d1"),
+    cachePersist: join(process.env.TAKOSUMI_TEST_D1_TMPDIR, "cache"),
+  }),
   script: input.workerSource,
   // Miniflare upstream normalizes the loopback Host to this synthetic issuer;
   // the unchanged production origin/Host guard still receives a coherent pair.

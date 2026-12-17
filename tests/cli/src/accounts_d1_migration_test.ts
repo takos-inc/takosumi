@@ -36,6 +36,7 @@ import {
   nodeOwnerPrivateEvidenceRuntime,
   writeNewOwnerPrivateEvidenceJson,
 } from "../../../cli/src/owner-private-evidence.ts";
+import { createD1TestDirectory } from "../../helpers/closed_d1_template.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 
 const SOURCE_COMMIT = "abcdef0123456789abcdef0123456789abcdef01";
@@ -658,7 +659,7 @@ test("migrate-d1 rejects retired Wrangler target authority", async () => {
 });
 
 test("migrate-d1 backup-status writes raw bookmark evidence only to a new 0600 file", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-accounts-d1-backup-"));
+  const directory = await createD1TestDirectory("accounts-d1-backup");
   const out = join(directory, "bookmark-evidence.json");
   const stdout: string[] = [];
   let reads = 0;
@@ -721,16 +722,17 @@ test("migrate-d1 backup-status writes raw bookmark evidence only to a new 0600 f
 });
 
 test("owner-private backup evidence rejects unsafe paths and publishes atomically", async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-accounts-private-"));
+  const root = await createD1TestDirectory("accounts-private");
   const privateDirectory = join(root, "private");
   const linkedDirectory = join(root, "linked");
   const repoRoot = resolve(import.meta.dir, "../../..");
-  const insideRepoDirectory = join(repoRoot, ".accounts-private-evidence-test");
-  await chmod(root, 0o700);
-  await mkdir(privateDirectory, { mode: 0o700 });
-  await symlink(privateDirectory, linkedDirectory);
-  await mkdir(insideRepoDirectory, { mode: 0o700 });
+  // A cancelled test must never own or remove a different run's directory.
+  let insideRepoDirectory: string | undefined;
   try {
+    await chmod(root, 0o700);
+    await mkdir(privateDirectory, { mode: 0o700 });
+    await symlink(privateDirectory, linkedDirectory);
+    insideRepoDirectory = await mkdtemp(join(repoRoot, ".accounts-private-evidence-test-"));
     const sourceRoots = [repoRoot];
     await expect(
       writeNewOwnerPrivateEvidenceJson(
@@ -834,8 +836,10 @@ test("owner-private backup evidence rejects unsafe paths and publishes atomicall
     expect(publishedInfo.nlink).toBe(1);
     expect((await lstat(privateDirectory)).mode & 0o777).toBe(0o700);
   } finally {
-    await rm(insideRepoDirectory, { recursive: true, force: true });
-    await rm(root, { recursive: true, force: true });
+    await Promise.all([
+      insideRepoDirectory && rm(insideRepoDirectory, { recursive: true, force: true }),
+      rm(root, { recursive: true, force: true }),
+    ]);
   }
 });
 

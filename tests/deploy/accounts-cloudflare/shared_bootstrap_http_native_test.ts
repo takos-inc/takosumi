@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../../../deploy/accounts-cloudflare/src/staging-target.ts";
+import { createD1TestDirectory } from "../../helpers/closed_d1_template.ts";
 
 process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
 
@@ -155,11 +156,18 @@ for (const mode of ["baseline","disconnect","organization"]) test(`native defaul
   const signingKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const privateJwk = await crypto.subtle.exportKey("jwk", signingKey.privateKey);
   const fixtureBindings = { ...bindings, TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(privateJwk) };
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-bootstrap-http-native-"));
+  let directory: string | undefined;
+  let d1Directory: string | undefined;
   try {
+    directory = await mkdtemp(join(tmpdir(), "takosumi-bootstrap-http-native-"));
+    if (process.env.TAKOSUMI_TEST_D1_TMPDIR !== undefined) {
+      d1Directory = await createD1TestDirectory("accounts-bootstrap-http-native");
+    }
     const input = join(directory, "fixture.json");
     await writeFile(input, JSON.stringify({ mode, workerSource, bindings: fixtureBindings, issuer: AUTH_STAGING_ISSUER, compatibilityDate: "2026-04-01", miniflareModuleUrl: pathToFileURL(require.resolve("miniflare")).href }), { mode: 0o600 });
-    const { code, stdout, stderr, timedOut } = await runOwnedChild("node", [hostBundle, input], 60_000);
+    const childEnv = { ...process.env };
+    if (d1Directory) childEnv.TAKOSUMI_TEST_D1_TMPDIR = d1Directory;
+    const { code, stdout, stderr, timedOut } = await runOwnedChild("node", [hostBundle, input], 60_000, childEnv);
     expect(timedOut, "owned native host deadline").toBe(false);
     expect(code, stderr + stdout).toBe(0);
     const phaseRows = (stderr + stdout).split("\n").flatMap((line) => {
@@ -188,5 +196,11 @@ for (const mode of ["baseline","disconnect","organization"]) test(`native defaul
     expect(report).toMatchObject({ schema: "accounts.bootstrap.native.fixture.v1", localSyntheticD1: true, authorityOrStagingQualification: false, ...(mode === "disconnect" ? {readOnlyFollowupStatus:200,gateFinished:true} : {responseStatus: 200, terminalOracleQualified: true}) });
     if (mode === "organization") expect(report).toMatchObject({ organization: { status: 200, exactShape: true, durableOriginalMatches: true, bindingRows: 1, intentRows: 1, method: "GET" } });
     console.info(JSON.stringify({ event: "accounts_bootstrap_native_baseline", ...report }));
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  } finally {
+    try {
+      if (directory) await rm(directory, { recursive: true, force: true });
+    } finally {
+      if (d1Directory) await rm(d1Directory, { recursive: true, force: true });
+    }
+  }
 }, 120_000);
