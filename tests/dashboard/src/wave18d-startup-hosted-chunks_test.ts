@@ -369,6 +369,10 @@ describe("Wave 18D — C11B-03 Forced-Colors, startup/hosted-login splits, insta
       ],
     ] as const) {
       const preloaded = resolveVitePreloadDeps(hostContent, targetChunk);
+      // The entry has already executed. Firefox may reject preloading it
+      // again, causing the entire install route to fail before it renders.
+      expect(preloaded, hostLabel).not.toContain(startupJs);
+      expect(preloaded, hostLabel).toContain(targetChunk);
       const leaks = preloaded.filter((dep) =>
         installPreloadBanned.some((prefix) => dep.startsWith(prefix)),
       );

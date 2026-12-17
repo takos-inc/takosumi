@@ -336,7 +336,7 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
   test("Rank 10: vite.config.ts registers split modules in moduleSideEffects, disables modulePreload polyfill, consolidates micro-chunks, and isolates public routes", () => {
     const viteConfig = readDashboard("vite.config.ts");
 
-    expect(viteConfig).toContain("modulePreload: { polyfill: false }");
+    expect(viteConfig).toMatch(/modulePreload:\s*\{\s*polyfill:\s*false\b/u);
 
     // Verify the actual moduleSideEffects regex marks every new split module side-effect-free
     // while keeping control-api-core.ts (which registers session reset) side-effectful.

@@ -101,6 +101,7 @@ export async function entryFailures(entry: EntryModules): Promise<Set<string>> {
 // skip a missing stylesheet and render the page without it.
 export function routeModule<T>(load: () => Promise<T>, prepare?: () => Promise<void>): () => Promise<T> {
   let missing: HTMLLinkElement[] = [];
+  let loading: Promise<T> | undefined;
   let failure: Error;
   // A speculative load can fail before the component mounts. A later import
   // may reuse the browser's rejection without inserting another link.
@@ -195,7 +196,10 @@ export function routeModule<T>(load: () => Promise<T>, prepare?: () => Promise<v
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       return Promise.reject(new OfflineRouteError());
     }
-    const view = loadWithStyles();
+    // A dictionary failure can reject a speculative preload while its CSS is
+    // still being replaced. A second mount must wait for the same styled view.
+    // Keep each caller's preparation independent, and allow a later retry.
+    const view = loading ??= loadWithStyles().finally(() => { loading = undefined; });
     return prepare ? Promise.all([view, prepare()]).then(([module]) => module) : view;
   };
 }

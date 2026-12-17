@@ -158,7 +158,16 @@ export default defineConfig(({ isSsrBuild }) => ({
     emptyOutDir: true,
     sourcemap: false,
     minify: "esbuild",
-    modulePreload: { polyfill: false },
+    modulePreload: {
+      polyfill: false,
+      // InstallView imports chunks that also use the running entry module.
+      // Firefox can reject a duplicate modulepreload of that entry. Keep the
+      // actual imports and all route dependencies, including their CSS.
+      resolveDependencies: (_file, deps, { hostType }) =>
+        hostType === "js" && !isSsrBuild
+          ? deps.filter(dep => !/^assets\/startup-[\w-]{8}\.js$/u.test(dep))
+          : deps,
+    },
     // Avoid paying for dozens of tiny shared chunks on the first mobile
     // visit. Keep route entries, locale dictionaries and their dependencies
     // independently lazy. The embedded and SSR builds own their own graph.

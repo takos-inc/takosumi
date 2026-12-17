@@ -2726,6 +2726,45 @@ test.describe("Takosumi dashboard browser surface", () => {
     await assertNoPageErrors(errors);
   });
 
+  test("a language fallback shares the shell stylesheet retry on first load", async ({ page }) => {
+    test.skip(mode !== "portable", "interrupts local entry assets");
+    await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+    const retry = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let styles = 0, documents = 0, writes = 0;
+    page.on("request", request => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+      if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes++;
+    });
+    await page.route("**/assets/ShellLayout-*.css", async route => {
+      if (++styles === 1) return route.abort();
+      retry.resolve();
+      await release.promise;
+      return route.continue();
+    });
+    // Failing the first locale also rejects the speculative shell preload.
+    // Mount the fallback while the replacement stylesheet is still pending.
+    await page.route("**/assets/en-home-*.js", async route => {
+      await retry.promise;
+      return route.abort();
+    });
+    try {
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect.poll(() => styles).toBe(2);
+      await expect(page.locator("html")).toHaveAttribute("lang", "ja");
+      await expect(page.locator(".app-shell")).toHaveCount(0);
+    } finally {
+      retry.resolve();
+      release.resolve();
+    }
+    await expect(page.getByTestId("home-app").first()).toBeVisible();
+    await expect(page.getByText(rootReloadCard)).toHaveCount(0);
+    expect(await page.evaluate(() => [...document.styleSheets].filter(sheet =>
+      sheet.href && new URL(sheet.href).pathname.startsWith("/assets/ShellLayout-") && sheet.cssRules.length > 0,
+    ).length)).toBe(1);
+    expect({ styles, documents, writes }).toEqual({ styles: 2, documents: 1, writes: 0 });
+  });
+
   for (const failure of ["one", "both", "persistent", "retry"] as const) {
     test(`a Store stylesheet interruption stays on the same document (${failure})`, async ({ page }) => {
       test.skip(mode !== "portable", "interrupts local CSS requests");
