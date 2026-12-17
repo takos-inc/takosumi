@@ -306,6 +306,11 @@ export function installErrorMessage(cause: unknown): string {
   }
   if (cause instanceof ControlApiError) {
     switch (cause.code) {
+      case "management_subscription_required":
+        if (cause.status === 403 && !cause.isIndeterminate) return t("installStore.error.managementNeeded");
+        break;
+      case "management_authorization_unavailable":
+        return t("installStore.error.managementUnavailable");
       case "install_plan_generation_conflict":
       case "reconcile_in_progress":
       case "install_plan_not_awaiting_input":
@@ -381,7 +386,18 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     const held = response();
     return held?.backgroundInstall?.stage === "preparing" ? held.installPlan.id : undefined;
   });
-  const [error, setError] = createSignal<string>();
+  // Retain a billing action only for a definite refusal of this personal
+  // install. A generic 403, a stale attempt and a Workspace-scoped start
+  // must never offer the signed-in person's account as an alternative payer.
+  const [issue, setError] = createSignal<string | { message: string; current: () => boolean }>();
+  const error = () => {
+    const value = issue();
+    return typeof value === "string" ? value : value?.current() ? value.message : undefined;
+  };
+  const reviewManagement = () => {
+    const value = issue();
+    return typeof value === "object" && value.current();
+  };
   const [drafts, setDrafts] = createSignal<VariableDrafts>({});
   const [nameDraft, setNameDraftSignal] = createSignal<string>();
   /** The name field has typing not yet left (Enter or blur). */
@@ -1245,6 +1261,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     let expected = epoch;
     const stillOpening = () => !disposed && expected === epoch && !untrack(options.attemptId) &&
       (startOptions.isCurrent?.() ?? true);
+    let personalStart = false;
     setMutating("start");
     setError(undefined);
     try {
@@ -1259,6 +1276,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (!stillStartingHere()) return;
       legacyWorkspaceContext = workspaceId;
       legacyWorkspaceSelection = selectedWorkspace;
+      personalStart = workspaceId === undefined;
       const ref = candidate.ref.trim();
       const storeLatest = startOptions.fromStore && !ref;
       const storageKey = installStartReceiptKey(
@@ -1286,7 +1304,15 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         isCurrent: stillStartingHere, autoApply: startOptions.autoApply,
       });
     } catch (cause) {
-      if (stillOpening()) setError(installErrorMessage(cause));
+      if (stillOpening()) {
+        const message = installErrorMessage(cause);
+        if (personalStart && cause instanceof ControlApiError && !cause.isIndeterminate &&
+          cause.status === 403 && cause.code === "management_subscription_required") {
+          setError({ message, current: stillOpening });
+        } else {
+          setError(message);
+        }
+      }
     } finally {
       if (!disposed) setMutating(undefined);
     }
@@ -2147,6 +2173,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     confirming,
     submitPending,
     error,
+    reviewManagement,
     setError,
     drafts,
     setDraft,

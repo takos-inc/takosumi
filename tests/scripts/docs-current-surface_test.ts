@@ -370,10 +370,12 @@ test("website starts with app selection and keeps Git installation an explicit h
     } else if (app.id === "yurucommu") {
       assert.equal(app.hostedReady, true);
       assert.equal(url.searchParams.get("ref"), "v2.5.4");
+      assert.equal(app.cloudflareModule, "deploy/cloudflare");
       assert.match(app.prerequisite, /Takoform v1.*takos-inc\/edge 1\.0\.1.*takos-inc\/takoform 1\.0\.1/u);
     } else {
       assert.equal(app.hostedReady, false);
     }
+    if (app.id !== "yurucommu") assert.equal(app.cloudflareModule, undefined);
     assert.equal(url.searchParams.get("name"), app.name === "Takos" ? "takos" : app.name);
   }
 });

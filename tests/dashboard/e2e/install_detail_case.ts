@@ -3506,6 +3506,77 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         }
       });
     }
+    test("a first install keeps its source through management checkout and waits for explicit retry", async ({ page }) => {
+      const f = await detailFixture(page, base, true);
+      const start = page.getByTestId("install-start");
+      const install = start.getByRole("button", { name: "Install", exact: true });
+      const review = start.getByTestId("install-management-review");
+      const requests: unknown[] = [];
+      let allowed = false;
+      await page.route("**/api/v1/install-plans", async (route) => {
+        const request = route.request();
+        if (request.method() !== "POST") return route.fallback();
+        requests.push(request.postDataJSON());
+        if (allowed) return route.fallback();
+        return route.fulfill({ status: 403, json: { error: { code: "management_subscription_required" } } });
+      });
+      const handoff = new URLSearchParams({
+        product: "yurumeet", return_uri: "yurume://connect", handoff_nonce: "nonce_first_install_review",
+      });
+      await page.goto(`${sourceUrl}&${handoff}`);
+      const before = page.url();
+      await install.click();
+      await expect(review.getByRole("alert")).toContainText("active management subscription");
+      const link = review.getByRole("link", { name: "Review pricing and subscription" });
+      await expect(link).toHaveAccessibleDescription(/monthly limit and payment status in a new tab/u);
+      await expect(link).toHaveAttribute("href", "/account/billing");
+      await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+      const destination = new URL("/account/billing", before).href;
+      await page.context().route(destination, (route) =>
+        route.fulfill({ contentType: "text/html", body: "<title>Local account</title>" }));
+      const [account] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+      try {
+        await expect(account).toHaveURL(destination);
+        await expect(account).toHaveTitle("Local account");
+        expect(await account.evaluate(() => [document.referrer, window.opener === null])).toEqual(["", true]);
+        allowed = true;
+      } finally {
+        await account.close();
+      }
+      await page.bringToFront();
+      await expect(page).toHaveURL(before);
+      await expect(review).toBeVisible();
+      expect(requests).toHaveLength(1);
+      await install.click();
+      await expect(installSheet(page)).toBeVisible();
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toEqual(requests[0]);
+      await expect(review).toHaveCount(0);
+      expect(f.mutations).not.toContain(applyMutation);
+    });
+
+    test("other install refusals do not steer the user to a subscription", async ({ page }) => {
+      await detailFixture(page, base);
+      const start = page.getByTestId("install-start");
+      let count = 0;
+      await page.route("**/api/v1/install-plans", async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const [status, code] = ++count === 1
+          ? [403, "forbidden"] as const
+          : [503, "management_authorization_unavailable"] as const;
+        return route.fulfill({ status, json: { error: { code } } });
+      });
+      await page.goto(sourceUrl);
+      for (const ordinal of [1, 2]) {
+        await start.getByRole("button", { name: "Install", exact: true }).click();
+        const alert = start.getByRole("alert");
+        await expect(alert).toBeVisible();
+        if (ordinal === 2) await expect(alert).toContainText("couldn't verify your management subscription");
+        await expect(start.getByTestId("install-management-review")).toHaveCount(0);
+        expect(count).toBe(ordinal);
+      }
+    });
+
     test("a blocked app handoff keeps the install open through billing and requires a fresh decision", async ({ page }) => {
       const f = await detailFixture(page, base, false, false, "estimated");
       const query = new URLSearchParams({

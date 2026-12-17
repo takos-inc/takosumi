@@ -6,6 +6,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  createUniqueId,
   ErrorBoundary,
   For,
   Match,
@@ -25,6 +26,7 @@ import {
 } from "lucide-solid";
 import { matchingInstalledApps, normalizeInstallConfigSourceUrl } from "takosumi-contract";
 import { currentSessionCheck } from "../account/lib/session.ts";
+import { WORKSPACE_BILLING_ROUTE } from "../../lib/billing-return-url.ts";
 import AppFace from "../../components/AppFace.tsx";
 import {
   activityReturn,
@@ -204,6 +206,7 @@ export default function AppInstallPage(props: {
   onMount(() => {
     clearLegacyStoreInstallReceipts();
   });
+  const billingHintId = createUniqueId();
   const candidateRoute = `${location.pathname}${location.search}`;
   const candidateIdentity = installPageIdentity(location.pathname, location.search);
   const { pickedListing, entryProjection, entryDirectInstall } = props.selection;
@@ -1448,7 +1451,22 @@ export default function AppInstallPage(props: {
             </Match>
             <Match when={stage() === "candidate"}>
               <section class="iv-workbench iv-start" data-testid="install-start">
-                <Show when={attempt.error()}>{(message) => <div class="iv-error" role="alert">{message()}</div>}</Show>
+                <Show when={attempt.error()}>
+                  {(message) => (
+                    <Show when={runner()?.reviewManagement() && sameSession()}
+                      fallback={<div class="iv-error" role="alert">{message()}</div>}>
+                      <section class="install-status-notice" data-testid="install-management-review">
+                        <p role="alert">{message()}</p>
+                        <p id={billingHintId}>{t("installStore.managementReturn")}</p>
+                        <Button variant="secondary" href={WORKSPACE_BILLING_ROUTE}
+                          target="_blank" rel="noopener noreferrer" aria-describedby={billingHintId}>
+                          {t("installStore.reviewManagement")}
+                          <ExternalLink size={16} aria-hidden="true" />
+                        </Button>
+                      </section>
+                    </Show>
+                  )}
+                </Show>
                 <form
                   id="install-start-form"
                   class="iv-form"

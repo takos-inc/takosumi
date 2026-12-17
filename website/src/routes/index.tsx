@@ -1,4 +1,4 @@
-import { For } from "solid-js";
+import { createSignal, For, onMount } from "solid-js";
 import AdringWidget from "~/components/AdringWidget";
 import Pricing from "~/components/Pricing";
 import { FEATURED_APPS, type FeaturedApp } from "~/content/apps";
@@ -83,10 +83,18 @@ const APP_SCREEN_ALT: Record<FeaturedApp["id"], string> = {
 function AppShelfItem(props: { app: FeaturedApp }) {
   const source = new URL(props.app.install).searchParams;
   const repo = source.get("git")!.replace(/\.git$/, "");
-  const path = source.get("path")!;
   const ref = source.get("ref")!;
-  const moduleUrl =
-    repo + "/tree/" + encodeURIComponent(ref) + (path === "." ? "" : "/" + path);
+  const cloudflare = props.app.hostedReady ? props.app.cloudflareModule : undefined;
+  const [interactive, setInteractive] = createSignal(false);
+  onMount(() => setInteractive(true));
+  const [ownCloud, setOwnCloud] = createSignal(Boolean(cloudflare));
+  const path = () => (ownCloud() && cloudflare) || source.get("path")!;
+  const installUrl = () => {
+    const url = new URL(props.app.install);
+    url.searchParams.set("path", path());
+    return url.toString();
+  };
+  const moduleUrl = () => repo + "/tree/" + encodeURIComponent(ref) + (path() === "." ? "" : "/" + path());
   const repoName = new URL(repo).pathname.slice(1);
   const refLabel = /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 7) : ref;
   const capture = CAPTURES[props.app.id];
@@ -139,33 +147,57 @@ function AppShelfItem(props: { app: FeaturedApp }) {
         {props.app.summary}
         {props.app.use}
       </p>
-      <p class="app-prerequisite">{props.app.prerequisite}</p>
+      {cloudflare && (
+        <fieldset class="destination-choice" disabled={!interactive()}>
+          <legend>公開先を選ぶ</legend>
+          <div>
+            <label>
+              <input type="radio" name={props.app.id + "-target"} checked={ownCloud()} onChange={() => setOwnCloud(true)} />
+              自分の Cloudflare
+            </label>
+            <label>
+              <input type="radio" name={props.app.id + "-target"} checked={!ownCloud()} onChange={() => setOwnCloud(false)} />
+              Takoform 経由
+            </label>
+          </div>
+          <p class="app-prerequisite" aria-live="polite">
+            {ownCloud()
+              ? "アプリの利用料は Cloudflare に支払います。Takoserver の稼働料はかかりません。"
+              : "公式の Takoserver は提供準備中です。対応するホストに接続して使えます。"}
+          </p>
+          {!ownCloud() && <p class="app-prerequisite">{props.app.prerequisite}</p>}
+        </fieldset>
+      )}
+      <p class="app-prerequisite">
+        {cloudflare ? (
+          <>
+            公式の管理は月 $2 / 組織と従量料金です。Takoserver の稼働も契約するときは、基本料を共通にして稼働料を加算します。{" "}
+            <a class="destination-fees" href="#pricing">料金と月間上限を見る</a>
+          </>
+        ) : props.app.prerequisite}
+      </p>
 
       <div class="app-foot">
         {props.app.hostedReady ? (
           <a
             class="button button-primary app-install-btn"
-            href={props.app.install}
-            aria-label={props.app.name + " の追加画面を開く"}
+            href={installUrl()}
+            aria-label={props.app.name + (cloudflare ? (ownCloud() ? " を自分の Cloudflare で追加" : " を Takoform で追加") : " の追加画面を開く")}
           >
-            追加画面を開く <Arrow />
+            {cloudflare ? (ownCloud() ? "Cloudflare で追加" : "Takoform で追加") : "追加画面を開く"} <Arrow />
           </a>
         ) : (
           <a
             class="button button-secondary app-install-btn"
-            href={moduleUrl}
+            href={moduleUrl()}
             aria-label={props.app.name + " のセルフホスト構成を見る"}
           >
             セルフホスト構成を見る <Arrow />
           </a>
         )}
         <div class="app-links">
-          <a href={moduleUrl}>
-            公開元（{repoName}@{refLabel}） <Arrow />
-          </a>
-          <a href={props.app.site}>
-            サイト <Arrow />
-          </a>
+          <a href={moduleUrl()}>公開元（{repoName}@{refLabel}） <Arrow /></a>
+          <a href={props.app.site}>サイト <Arrow /></a>
         </div>
       </div>
     </article>

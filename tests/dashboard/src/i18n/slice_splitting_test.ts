@@ -1499,7 +1499,13 @@ describe("browser i18n slice loader", () => {
     await h.loader.ensurePageMessages("app");
     expect(h.requested).toEqual(["ja:home", "ja:app-overview"]);
     const installSliceKeys = Object.keys(jaInstall);
-    expect(installSliceKeys.length).toBe(171);
+    expect(installSliceKeys.length).toBe(175);
+    expect(installSliceKeys).toEqual(expect.arrayContaining([
+      "installStore.error.managementNeeded",
+      "installStore.error.managementUnavailable",
+      "installStore.reviewManagement",
+      "installStore.managementReturn",
+    ]));
     for (const key of installSliceKeys) {
       expect(h.getDictionary()[key as keyof typeof ja]).toBeUndefined();
     }

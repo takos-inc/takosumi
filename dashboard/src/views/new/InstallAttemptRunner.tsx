@@ -221,6 +221,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     stage: () => attempt.view().stage,
     mutating: attempt.mutating,
     error: attempt.error,
+    reviewManagement: attempt.reviewManagement,
     response: attempt.response,
     resolvedVersion: attempt.resolvedVersion,
     completed: () => Boolean(completed()),

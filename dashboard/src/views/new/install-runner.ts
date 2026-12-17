@@ -30,6 +30,7 @@ export interface InstallRunnerHandle {
   readonly stage: () => InstallStage;
   readonly mutating: () => InstallMutation | undefined;
   readonly error: () => string | undefined;
+  readonly reviewManagement: () => boolean;
   readonly response: () => GitInstallPlanResponse | undefined;
   readonly resolvedVersion: () => { readonly tag: string; readonly commit: string } | undefined;
   readonly completed: () => boolean;

@@ -45,7 +45,7 @@ export default function Pricing() {
               )}
             </For>
           </dl>
-          <p>Worker の単価は提供予定のものです。データベース、ストレージ、コンテナの単価は未確定です。</p>
+          <p>Worker の単価は検討中です。データベースやストレージ、コンテナの単価も、提供開始までにご案内します。</p>
         </div>
       </div>
       <div class="pricing-questions">
