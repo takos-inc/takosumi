@@ -900,6 +900,19 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | DELETE | `/api/v1/install-plans/{installPlanId}` | Discard an install attempt, or an install plan before it recorded its app |
 | POST | `/api/v1/install-plans/{installPlanId}/reconcile` | Explicitly advance an install plan toward a reviewable Run |
 
+For an account credential, add `&runnerProfiles=1` to the open install
+plan listing to request `runnerProfileIds`. Only the IDs of active, available
+profiles are returned. Ordinary listings skip discovery. If the catalog is
+unavailable, the list of attempts still works and the field is omitted.
+
+On a new attempt, `options.runnerProfileId` selects one of those IDs.
+Omit it for the configured default. The selection is part of the request
+digest and remains visible in the plan options. Choosing another profile
+requires a new attempt and idempotency key. The server checks the catalog
+before accepting a new choice. The Run owner checks the selected profile
+and provider policy at execution. Selecting a profile does not provide a
+Runner URL, access to credentials or approval to spend.
+
 An install plan created with `mode: "attempt"` is owned end to end by the
 coordinator. It syncs the Source, scans modules, analyzes compatibility and
 matches Provider Connections itself, and pauses in the non-terminal

@@ -535,6 +535,23 @@ export default function AppInstallPage(props: {
     accountId: props.accountId,
     sessionIsCurrent: currentSessionCheck(),
   } : undefined);
+  // Only offer public profiles from this account's install collection. Keep
+  // the selection in memory and require an explicit reset if it disappears.
+  const [runnerDiscovery, setRunnerDiscovery] = createSignal(0);
+  const [runnerProfile, setRunnerProfile] = createSignal("");
+  createEffect(on(currentWorkspaceId, () => setRunnerProfile(""), { defer: true }));
+  const [runnerProfiles, { refetch: refreshRunnerProfiles }] = createResource(
+    () => runnerDiscovery() && stage() === "candidate" && sameSession()
+      ? { workspaceId: currentWorkspaceId(), revision: runnerDiscovery() } : undefined,
+    async ({ workspaceId, revision }) => {
+      const isCurrent = () => !disposed && sameSession() && currentWorkspaceId() === workspaceId &&
+        runnerDiscovery() === revision && stage() === "candidate";
+      const { listInstallRunnerProfileIds } = await import("../../lib/control-api-install-profiles.ts");
+      return await listInstallRunnerProfileIds(workspaceId || undefined, { isCurrent });
+    },
+  );
+  const availableRunners = () => readyOrUndefined(runnerProfiles) ?? [];
+  const missingRunner = () => Boolean(runnerProfile()) && !availableRunners().includes(runnerProfile());
   const [connectionsDisclosureOpened, setConnectionsDisclosureOpened] = createSignal(false);
   const [openSourceFields, setOpenSourceFields] = createSignal(false);
   const [openPrivateSource, setOpenPrivateSource] = createSignal(false);
@@ -704,6 +721,9 @@ export default function AppInstallPage(props: {
       <Show when={provenanceModulePath()}>
         {(path) => <p class="iv-provenance">{t("installStore.provenanceModulePath")} <code>{path()}</code></p>}
       </Show>
+      <Show when={provenancePlan()?.options.runnerProfileId}>
+        {(id) => <p class="iv-provenance">{t("installStore.runnerProfile")} <code>{id()}</code></p>}
+      </Show>
       <Show when={listingProvider()}>
         {(provider) => <p class="iv-provenance">{t("installStore.provenanceStoreProvider")} <span>{provider()}</span></p>}
       </Show>
@@ -721,7 +741,7 @@ export default function AppInstallPage(props: {
   // submit action that would just repeat the same incomplete recheck.
   const partialInventory = () => installedApps.state === "ready" && installedApps()?.complete === false;
   const checkingActivity = () => props.installActivity.loading(gitUrl());
-  const canStartInstall = () => !sourceMismatch() && Boolean(gitUrl()) &&
+  const canStartInstall = () => !missingRunner() && !sourceMismatch() && Boolean(gitUrl()) &&
     !submitted() && !checkingActivity() && !props.installActivity.unavailable(gitUrl()) &&
     installedApps.state === "ready" && !(needsFreshInstalledBeforeStart() && partialInventory()) &&
     !(store() !== undefined && listing.loading) &&
@@ -734,33 +754,45 @@ export default function AppInstallPage(props: {
     void InstallScreen.preload().catch(() => {});
   };
 
-  const install = (separateFrom = "") => {
+  const install = (separateFrom = "", verifiedRunner?: string) => {
     // A Store tap or an outstanding inventory refresh must not bypass a
     // newly discovered receipt. Only the separate-app action opts into this.
     if (separateFrom !== relatedIds()) return;
     if (!canStartInstall() || attempt.mutating() || verifyingInstalled()) return;
     if (pendingStart() !== undefined) return;
-    if (needsFreshInstalledBeforeStart()) {
+    const selectedRunner = runnerProfile();
+    const checkInventory = needsFreshInstalledBeforeStart();
+    const checkRunner = selectedRunner && selectedRunner !== verifiedRunner;
+    if (checkInventory || checkRunner) {
       const owner = transferredProjection ?? matchedDirectInstall;
+      const workspaceId = currentWorkspaceId();
       const clickedRoute = `${location.pathname}${location.search}`;
-      const source = JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
-        selectedSourceAuth()?.id, choosingStoreConfiguration(), clickedRoute]);
+      const intent = () => JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
+        selectedSourceAuth()?.id, choosingStoreConfiguration(), runnerProfile()]);
+      const clicked = intent();
       const matches = existingApps().map((app) => app.capsuleId).sort().join("\n");
       setVerifyingInstalled(true);
-      void Promise.resolve(refetchInstalledApps()).then((fresh) => {
-        if (disposed || !owner?.sessionIsCurrent() ||
-          owner.workspaceId !== (currentWorkspaceId() || undefined) ||
+      void Promise.all([
+        checkInventory ? refetchInstalledApps() : undefined,
+        checkRunner ? refreshRunnerProfiles() : undefined,
+      ]).then(([fresh, ids]) => {
+        if (disposed || !sameSession() || currentWorkspaceId() !== workspaceId ||
           installPageIdentity(location.pathname, location.search) !== candidateIdentity ||
-          `${location.pathname}${location.search}` !== clickedRoute ||
-          source !== JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
-            selectedSourceAuth()?.id, choosingStoreConfiguration(), clickedRoute]) ||
-          !fresh?.complete || installedApps.state !== "ready") return;
-        setNeedsFreshInstalledBeforeStart(false);
+          `${location.pathname}${location.search}` !== clickedRoute || clicked !== intent()) return;
+        if (checkRunner && !ids?.includes(selectedRunner)) {
+          setOpenSourceFields(true);
+          return;
+        }
+        if (checkInventory) {
+          if (!owner?.sessionIsCurrent() || owner.workspaceId !== (workspaceId || undefined) ||
+            !fresh?.complete || installedApps.state !== "ready") return;
+          setNeedsFreshInstalledBeforeStart(false);
+        }
         if (matches !== existingApps().map((app) => app.capsuleId).sort().join("\n")) return;
         setVerifyingInstalled(false);
-        install(separateFrom);
+        install(separateFrom, selectedRunner);
       }).catch(() => {
-        // The existing installed-app error and Retry keep the action blocked.
+        if (!disposed && sameSession() && checkRunner && missingRunner()) setOpenSourceFields(true);
       }).finally(() => setVerifyingInstalled(false));
       return;
     }
@@ -794,10 +826,11 @@ export default function AppInstallPage(props: {
         sourcePath: candidateSourcePath(),
         modulePath: candidateModulePath() ?? "",
         ...(selected ? { authConnectionId: selected.id } : {}),
+        ...(selectedRunner ? { runnerProfileId: selectedRunner } : {}),
       },
       {
         fromStore: fromStore(),
-        autoApply: true,
+        autoApply: !selectedRunner,
         isCurrent: () =>
           !disposed &&
           sameSession() &&
@@ -805,7 +838,7 @@ export default function AppInstallPage(props: {
           !submitted() &&
           !activityUnavailable() &&
           choosingStoreConfiguration() === choosing &&
-          ref().trim() === startRef &&
+          ref().trim() === startRef && runnerProfile() === selectedRunner &&
           (stage() === "candidate"
             ? selectedSourceAuth()?.id
             : selected ? sourceChoice()?.id : undefined) === startSourceAuthId &&
@@ -1577,6 +1610,9 @@ export default function AppInstallPage(props: {
           <details
             class="iv-disclosure iv-choice iv-version-choice iv-start-version"
             data-testid="install-source-fields"
+            onToggle={(event) => {
+              if (event.currentTarget.open && !verifyingInstalled()) setRunnerDiscovery((value) => value + 1);
+            }}
             ref={(element) => {
               createEffect(() => {
                 if (!openSourceFields()) return;
@@ -1614,6 +1650,25 @@ export default function AppInstallPage(props: {
                   onInput={(event) => setRef(event.currentTarget.value)}
                 />
               </FormField>
+              <Show when={availableRunners().length > 0 || runnerProfile()}>
+                <FormField
+                  label={t("installStore.runnerProfile")}
+                  hint={t("installStore.runnerProfileHint")}
+                  error={missingRunner() && !runnerProfiles.loading ? t("installStore.runnerProfileUnavailable") : undefined}
+                >
+                  <Select
+                    id="install-runner-profile"
+                    form="install-start-form"
+                    value={runnerProfile()}
+                    disabled={verifyingInstalled() || runnerProfiles.loading || attempt.mutating() === "start"}
+                    onChange={(event) => setRunnerProfile(event.currentTarget.value)}
+                  >
+                    <option value="">{t("installStore.runnerProfileDefault")}</option>
+                    <Show when={missingRunner()}><option disabled value={runnerProfile()}>{runnerProfile()}</option></Show>
+                    <For each={availableRunners()}>{(id) => <option value={id}>{id}</option>}</For>
+                  </Select>
+                </FormField>
+              </Show>
               <Show when={canChooseStoreConfiguration() || choosingStoreConfiguration()}>
                 <FormField
                   label={t("installStore.configuration")}

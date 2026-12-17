@@ -868,6 +868,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.locator("#install-source-ref").fill(selectedRef);
       await expandDetails(page, "install-private-source");
       await expect(addGit).toBeVisible();
+      await expect(page.locator("#install-runner-profile")).toHaveCount(0);
       const connection = new URL((await addGit.getAttribute("href"))!, "https://fixture.invalid");
       expect(connection.pathname).toBe("/connections");
       const back = new URL(connection.searchParams.get("return")!, "https://fixture.invalid");
@@ -3966,6 +3967,51 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(third.getByRole("textbox", { name: domainField })).toHaveValue("");
       expect(f.attempts.latest()?.source.url).toBe("https://github.com/example/third-service.git");
       expect(f.attempts.log.answers).toHaveLength(1);
+    });
+
+    test("Runner choices are optional and independent of the target on a narrow screen", async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const f = await detailFixture(page, base, true, false, "not_applicable", {
+        runnerProfileIds: () => ["team-a", "team-b"],
+      });
+      await page.goto(sourceUrl);
+      await expandDetails(page, "install-source-fields");
+      const choices = page.getByRole("combobox", { name: "Runner profile" });
+      await expect(choices).toHaveValue("");
+      await choices.selectOption("team-a");
+      await choices.selectOption("team-b");
+      await expect(choices).toHaveValue("team-b");
+      expect(f.attempts.log.creates).toHaveLength(0);
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      await expect.poll(() => f.attempts.latest()?.options).toEqual({ modulePath: ".", runnerProfileId: "team-b" });
+      await expect(page.getByTestId("install-connections")).toBeVisible();
+      expect(page.url()).not.toContain("team-b");
+      await page.reload();
+      await expect(page.getByTestId("install-connections")).toBeVisible();
+      await expandDetails(page, "install-details");
+      await expect(page.getByTestId("install-provenance")).toContainText("team-b");
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.mutations).not.toContain(applyMutation);
+    });
+
+    test("a withdrawn Runner blocks installation until an explicit reset", async ({ page }) => {
+      let ids = ["team-a"];
+      const f = await detailFixture(page, base, true, false, "not_applicable", { runnerProfileIds: () => ids });
+      await page.goto(sourceUrl);
+      await expandDetails(page, "install-source-fields");
+      const choices = page.getByRole("combobox", { name: "Runner profile" });
+      await choices.selectOption("team-a");
+      ids = [];
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      await start.click();
+      await expect(page.getByText("The selected Runner could not be verified.", { exact: false })).toBeVisible();
+      await expect(choices).toHaveValue("team-a");
+      await expect(start).toBeDisabled();
+      expect(f.attempts.log.creates).toHaveLength(0);
+      await choices.selectOption("");
+      await start.click();
+      await expect.poll(() => f.attempts.log.creates.length).toBe(1);
+      expect(f.attempts.latest()?.options.runnerProfileId).toBeUndefined();
     });
 
     test("cloud choices explain billing before a connection is selected", async ({ page }) => {

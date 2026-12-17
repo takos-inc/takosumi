@@ -171,7 +171,12 @@ export interface CreateGitInstallAttemptRequest {
     /** Defaults to `production`. */
     readonly environment?: string;
   };
-  readonly options?: GitInstallPlanOptions;
+  readonly options?: GitInstallAttemptOptions;
+}
+
+/** Only a configured ID. Never accepts a URL or executor configuration. */
+export interface GitInstallAttemptOptions extends GitInstallPlanOptions {
+  readonly runnerProfileId?: string;
 }
 
 /**
@@ -271,7 +276,7 @@ export interface GitInstallPlan {
   readonly requestDigest: string;
   readonly source: GitInstallPlanSourceRequest;
   readonly capsule: GitInstallPlanCapsuleRequest;
-  readonly options: GitInstallPlanOptions;
+  readonly options: GitInstallAttemptOptions;
   /** Implicit Interface answers in `options`, so restart keeps only choices the person made. */
   readonly implicitInterfaceKeys?: readonly string[];
   /** Exact value-free preflight identity, when supplied by an installer. */
@@ -601,6 +606,8 @@ export interface GitInstallPlanResponse {
  * that stopped there can be discarded. The listing itself never writes.
  */
 export interface ListOpenGitInstallPlansResponse {
+  /** Active execution choices only. Omitted when the catalog is unavailable. */
+  readonly runnerProfileIds?: readonly string[];
   readonly installPlans: readonly GitInstallPlanResponse[];
 }
 

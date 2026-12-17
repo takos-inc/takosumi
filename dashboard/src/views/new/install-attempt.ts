@@ -70,6 +70,7 @@ export interface InstallCandidate {
   /** An existing attempt's environment; omitted on a brand-new install. */
   readonly environment?: string;
   readonly authConnectionId?: string;
+  readonly runnerProfileId?: string;
 }
 
 /** The value-free body that starts one attempt. */
@@ -99,7 +100,12 @@ export function attemptCreateRequest(
           },
         }
       : {}),
-    ...(modulePath ? { options: { modulePath } } : {}),
+    ...(modulePath || candidate.runnerProfileId
+      ? { options: {
+          ...(modulePath ? { modulePath } : {}),
+          ...(candidate.runnerProfileId ? { runnerProfileId: candidate.runnerProfileId } : {}),
+        } }
+      : {}),
   };
 }
 
@@ -118,6 +124,7 @@ export function restartRequest(
     modulePath: plan.options.modulePath ?? "",
     name: plan.capsule.name,
     environment: plan.capsule.environment,
+    ...(plan.options.runnerProfileId ? { runnerProfileId: plan.options.runnerProfileId } : {}),
     ...(plan.source.authConnectionId
       ? { authConnectionId: plan.source.authConnectionId }
       : {}),
@@ -570,6 +577,7 @@ export function replanRequest(
     modulePath: answers.modulePath ?? plan.options.modulePath ?? "",
     name: answers.name,
     environment: plan.capsule.environment,
+    ...(plan.options.runnerProfileId ? { runnerProfileId: plan.options.runnerProfileId } : {}),
     ...(plan.source.authConnectionId
       ? { authConnectionId: plan.source.authConnectionId }
       : {}),

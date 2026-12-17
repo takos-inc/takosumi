@@ -895,6 +895,42 @@ for (const scopePath of [".", "nested/app"]) {
   });
 }
 
+test("install attempts select only configured Runner IDs and pin the choice independently of the destination", async () => {
+  const fixture = installFixture();
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  const profiles = ["external-1", "reserved", "offline", "https://example.invalid"].map((id) => ({
+    id, executorId: "private-executor",
+    lifecycle: { state: id === "reserved" ? "reserved" : "active" },
+    availability: { state: id === "offline" ? "unavailable" : "available" },
+  }));
+  fixture.operations.listRunnerProfiles = async () => ({ runnerProfiles: profiles } as unknown as
+    Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  const ordinary = await fixture.request(endpoint + "?open=1", "GET");
+  expect(await ordinary.json()).toEqual({ installPlans: [] });
+  const listing = await fixture.request(endpoint + "?open=1&runnerProfiles=1", "GET");
+  expect(await listing.json()).toEqual({ installPlans: [], runnerProfileIds: ["external-1"] });
+  const request = (runnerProfileId: string) => ({ ...attemptBody(), options: { runnerProfileId } });
+  for (const id of ["missing", "reserved", "offline", "https://example.invalid", ""]) {
+    const rejected = await fixture.request(endpoint, "POST", request(id), { "idempotency-key": "reject-profile" });
+    expect(rejected.status).toBe(400);
+  }
+  const id = await startAttempt(fixture, request("external-1"), "choose-runner");
+  expect((await fixture.request(endpoint, "POST", attemptBody(), { "idempotency-key": "choose-runner" })).status).toBe(409);
+  const paused = await reconcileUntilIdle(fixture, id);
+  expect(paused.installPlan.options.runnerProfileId).toBe("external-1");
+  const confirmed = await answer(fixture, id, {
+    expectedGeneration: paused.installPlan.generation, continue: true,
+  });
+  expect(confirmed.ok).toBe(true);
+  const reviewed = await reconcileUntilIdle(fixture, id);
+  expect(reviewed.installPlan.phase).toBe("reviewable");
+  expect(fixture.getInstallConfig(reviewed.installPlan.installConfigId)?.runnerId).toBe("external-1");
+  expect(fixture.applyCalls).toBe(0);
+  fixture.operations.listRunnerProfiles = async () => { throw new Error("catalog unavailable"); };
+  expect((await fixture.request(endpoint, "POST", request("external-1"), { "idempotency-key": "choose-runner" })).status).toBe(200);
+  expect((await fixture.request(endpoint, "POST", request("external-1"), { "idempotency-key": "new-runner" })).status).toBe(400);
+});
+
 test("unlisted module keeps the ordinary attempt input and confirmation flow", async () => {
   const fixture = installFixture({ repositoryManifest: repositoryManifest(["other/module"]) });
   const id = await startAttempt(fixture, attemptBody({ modulePath: "." }), "unlisted-attempt");
@@ -3762,7 +3798,11 @@ test("install attempt asks to choose among scanned modules and restarts analysis
       ],
     },
   });
-  const planId = await startAttempt(fixture);
+  const runnerProfileId = "opentofu-default";
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: runnerProfileId, lifecycle: { state: "active" }, availability: { state: "available" } }],
+  } as unknown as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  const planId = await startAttempt(fixture, { ...attemptBody(), options: { runnerProfileId } });
   const paused = await reconcileUntilIdle(fixture, planId);
   expect(paused.installPlan).toMatchObject({
     phase: "awaiting_input",
@@ -3806,7 +3846,7 @@ test("install attempt asks to choose among scanned modules and restarts analysis
   expect(chosen.status).toBe(200);
   const chosenPayload = await chosen.json();
   expect(chosenPayload).toMatchObject({
-    installPlan: { phase: "compiling_install", options: { modulePath: "apps/b" } },
+    installPlan: { phase: "compiling_install", options: { modulePath: "apps/b", runnerProfileId } },
     nextAction: "reconcile",
     userAction: { kind: "wait" },
   });

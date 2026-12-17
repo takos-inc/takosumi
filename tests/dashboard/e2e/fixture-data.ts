@@ -449,6 +449,7 @@ export interface InstallAttemptFixtureVariable {
 }
 
 export interface InstallAttemptFixtureOptions {
+  readonly runnerProfileIds?: () => readonly string[];
   /** Optional Run-side handoff for the first explicit install. */
   readonly backgroundInstall?: () => NonNullable<GitInstallPlanResponse["backgroundInstall"]>;
   readonly workspaceId?: string;
@@ -484,7 +485,7 @@ interface StoredAttempt {
   createdBy: string;
   source: { name: string; url: string; ref: string; path: string; authConnectionId?: string };
   capsule: { name: string; environment: string };
-  options: { modulePath?: string; providerBindings?: readonly Record<string, unknown>[]; interfaceLinks?: readonly GitInstallPlanInterfaceLinkRequest[] };
+  options: { modulePath?: string; runnerProfileId?: string; providerBindings?: readonly Record<string, unknown>[]; interfaceLinks?: readonly GitInstallPlanInterfaceLinkRequest[] };
   reviewedConnections?: GitInstallPlanReviewSummary["connections"];
   background?: boolean;
   /** Test-only public values and value-free presence markers for the committed settings. */
@@ -799,6 +800,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
         environment: typeof capsule?.environment === "string" ? capsule.environment : "production",
       },
       options: {
+        ...(typeof optionsBody?.runnerProfileId === "string" ? { runnerProfileId: optionsBody.runnerProfileId } : {}),
         ...(typeof optionsBody?.modulePath === "string" ? { modulePath: optionsBody.modulePath } : {}),
         ...(bindings ? { providerBindings: bindings } : {}),
         ...(Array.isArray(optionsBody?.interfaceLinks) ? { interfaceLinks: optionsBody.interfaceLinks as unknown as readonly GitInstallPlanInterfaceLinkRequest[] } : {}),
@@ -839,7 +841,8 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
       if (!modules.some((module) => module.path === body.modulePath)) {
         return attemptError(400, "install_module_unavailable", "That module is not in this version.");
       }
-      attempt.options = { modulePath: body.modulePath };
+      attempt.options = { modulePath: body.modulePath,
+        ...(attempt.options.runnerProfileId ? { runnerProfileId: attempt.options.runnerProfileId } : {}) };
       move(attempt, "compiling_install");
       return respond(attempt);
     }
@@ -922,7 +925,11 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           .sort((left, right) => right.id.localeCompare(left.id))
           .slice(0, 20)
           .map((attempt) => respond(attempt).json);
-        return { status: 200, json: { installPlans } };
+        const includeRunners = new URLSearchParams(request.search ?? "").get("runnerProfiles") === "1";
+        return { status: 200, json: {
+          installPlans,
+          ...(includeRunners && options.runnerProfileIds ? { runnerProfileIds: options.runnerProfileIds() } : {}),
+        } };
       }
       return attemptError(405, "method_not_allowed", "GET, POST");
     }

@@ -70,6 +70,17 @@ function plan(overrides: Partial<GitInstallPlan> = {}): GitInstallPlan {
   };
 }
 
+test("a selected Runner survives restart and replan independently of the destination", () => {
+  const candidate = { url: plan().source.url, ref: "", sourcePath: ".", modulePath: "" };
+  expect(attemptCreateRequest(candidate).options).toBeUndefined();
+  const runnerProfileId = "team-runner";
+  expect(attemptCreateRequest({ ...candidate, runnerProfileId }).options).toEqual({ runnerProfileId });
+  const current = plan({ options: { modulePath: "cloudflare", runnerProfileId } });
+  expect(restartRequest(current).options).toEqual({ modulePath: "cloudflare", runnerProfileId });
+  expect(replanRequest(current, { name: "office", ref: COMMIT, modulePath: "host", providerBindings: [] }).options)
+    .toEqual({ modulePath: "host", runnerProfileId });
+});
+
 function respond(
   userAction: GitInstallPlanUserAction,
   overrides: Partial<GitInstallPlan> = {},

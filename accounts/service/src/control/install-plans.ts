@@ -259,6 +259,10 @@ export async function handleWorkspaceInstallPlans(
     await ctx.operations.workspaces.captureManagementAuthority(workspaceId);
   const now = new Date().toISOString();
   if (attempt) {
+    const selected = attempt.options.runnerProfileId;
+    if (selected && (delegateCapsuleId || !(await selectableRunnerIds(ctx)).includes(selected))) {
+      return errorJson("invalid_request", "Choose an available Runner profile.", 400, ctx.request);
+    }
     const attemptPlan: StoredGitInstallPlan = {
       id: installPlanId(),
       workspaceId,
@@ -654,8 +658,32 @@ export async function listOpenInstallAttempts(
     }
     installPlans.push(await installPlanResponseFor(ctx, plan));
   }
-  const body: ListOpenGitInstallPlansResponse = { installPlans };
+  const runnerProfileIds = ctx.url.searchParams.get("runnerProfiles") === "1"
+    ? await selectableRunnerIds(ctx)
+    : [];
+  const body: ListOpenGitInstallPlansResponse = {
+    installPlans,
+    ...(runnerProfileIds.length ? { runnerProfileIds } : {}),
+  };
   return json(body, 200, { "cache-control": "no-store" });
+}
+
+const RUNNER_CHOICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+
+// Keep the internal profile, backend and credential policy server-side.
+// A catalog outage must not prevent recovery of an existing attempt.
+async function selectableRunnerIds(ctx: ControlDispatchContext): Promise<string[]> {
+  if (ctx.session.appIds !== undefined || ctx.session.workspaceId !== undefined ||
+    typeof ctx.operations.listRunnerProfiles !== "function") return [];
+  try {
+    const { runnerProfiles } = await ctx.operations.listRunnerProfiles();
+    return [...new Set(runnerProfiles.filter((p) =>
+      p.lifecycle.state === "active" && p.availability.state === "available" &&
+      typeof p.id === "string" && RUNNER_CHOICE.test(p.id)
+    ).map((p) => p.id))].sort();
+  } catch {
+    return [];
+  }
 }
 
 /** Whether the attempt's Capsule is still a never-applied install. */
@@ -2885,7 +2913,10 @@ async function applyInitialConfiguration(
   plan: StoredGitInstallPlan,
   config: InstallConfig,
 ): Promise<InstallConfig> {
-  const requested = plan.initialConfiguration;
+  const requested: CreateGitInstallPlanRequest["initialConfiguration"] =
+    plan.mode === "attempt" && plan.options.runnerProfileId
+      ? { runnerProfileId: plan.options.runnerProfileId }
+      : plan.initialConfiguration;
   if (!requested) return config;
   const {
     id: _id,
@@ -3394,11 +3425,14 @@ function parseCreateAttemptRequest(
 
 function optionsValue(
   value: unknown,
-): NonNullable<CreateGitInstallPlanRequest["options"]> | undefined {
+): NonNullable<CreateGitInstallAttemptRequest["options"]> | undefined {
   if (value === undefined) return {};
-  if (!isRecord(value) || !hasOnlyKeys(value, ["modulePath", "providerBindings", "interfaceLinks"])) {
+  if (!isRecord(value) || !hasOnlyKeys(value, ["modulePath", "providerBindings", "interfaceLinks", "runnerProfileId"])) {
     return undefined;
   }
+  const runnerProfileId = value.runnerProfileId;
+  if (runnerProfileId !== undefined &&
+    (typeof runnerProfileId !== "string" || !RUNNER_CHOICE.test(runnerProfileId))) return undefined;
   const modulePath = canonicalModulePathAnswer(value.modulePath);
   if (value.modulePath !== undefined && modulePath === undefined) return undefined;
   const providerBindings = providerBindingRequests(value.providerBindings);
@@ -3406,6 +3440,7 @@ function optionsValue(
   const interfaceLinks = interfaceLinkRequests(value.interfaceLinks);
   if (value.interfaceLinks !== undefined && !interfaceLinks) return undefined;
   return {
+    ...(runnerProfileId !== undefined ? { runnerProfileId } : {}),
     ...(modulePath !== undefined ? { modulePath } : {}),
     ...(providerBindings !== undefined ? { providerBindings } : {}),
     ...(interfaceLinks !== undefined ? { interfaceLinks } : {}),

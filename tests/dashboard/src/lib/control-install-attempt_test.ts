@@ -14,6 +14,7 @@ import {
   reconcileGitInstallPlan,
   resetAppOwnershipCache,
 } from "../../../../dashboard/src/lib/control-api.ts";
+import { listInstallRunnerProfileIds } from "../../../../dashboard/src/lib/control-api-install-profiles.ts";
 
 const ID = "gip_0123456789abcdef";
 const originalFetch = globalThis.fetch;
@@ -262,4 +263,33 @@ test("none of the attempt routes approves or applies", async () => {
   await discardGitInstallAttempt(ID, 3);
   await listOpenGitInstallAttempts("ws_one");
   expect(calls.some(({ url }) => /\/(approve|apply)$/u.test(url))).toBe(false);
+});
+
+test("Runner choices use the install collection and never accept URLs, malformed IDs or internal profile objects", async () => {
+  const calls = record(() => ({ installPlans: [], runnerProfileIds: [
+    "team-1", "https://example.org", "team-1", "other.local_2", "a".repeat(129), "", null, { id: "not-a-string" },
+  ] }));
+  expect(await listInstallRunnerProfileIds("ws_one")).toEqual(["team-1", "other.local_2"]);
+  expect(calls.map(({ method, url }) => [method, url])).toEqual([
+    ["GET", "/api/v1/apps?projection=home"], ["GET", "/api/v1/install-plans?open=1&runnerProfiles=1"],
+  ]);
+  record(() => ({ installPlans: [] }));
+  expect(await listInstallRunnerProfileIds(undefined)).toEqual([]);
+});
+
+test("legacy Runner discovery reads only the selected Workspace and never creates one", async () => {
+  resetAppOwnershipCache();
+  const calls: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    calls.push(`${init?.method ?? "GET"} ${input}`);
+    if (String(input).startsWith("/api/v1/apps")) {
+      return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
+    }
+    return Response.json({ installPlans: [], runnerProfileIds: ["workspace-runner"] });
+  }) as typeof fetch;
+  expect(await listInstallRunnerProfileIds("ws_one")).toEqual(["workspace-runner"]);
+  expect(calls).toEqual([
+    "GET /api/v1/apps?projection=home",
+    "GET /api/v1/workspaces/ws_one/install-plans?open=1&runnerProfiles=1",
+  ]);
 });

@@ -2,18 +2,10 @@ import { lazy } from "solid-js";
 import type { GitInstallPlanResponse } from "takosumi-contract";
 import { ensurePageMessages } from "../../i18n/index.ts";
 import { routeModule } from "../../lib/route-module.ts";
-import type { InstallStage } from "./install-attempt.ts";
+import type { InstallCandidate, InstallStage } from "./install-attempt.ts";
 import type { InstallMutation } from "./use-install-attempt.ts";
 
-export interface InstallStartCandidate {
-  readonly url: string;
-  readonly ref: string;
-  readonly sourcePath: string;
-  readonly modulePath: string;
-  readonly name?: string;
-  readonly environment?: string;
-  readonly authConnectionId?: string;
-}
+export type InstallStartCandidate = InstallCandidate;
 
 export interface InstallStartOptions {
   readonly fromStore: boolean;
