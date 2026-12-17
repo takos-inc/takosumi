@@ -942,11 +942,20 @@ export class OpenTofuController {
     return this.#usesExternalRunDispatcher;
   }
 
-  async listRunnerProfiles(): Promise<ListRunnerProfilesResponse> {
+  /** Private service composition only. Not registered on the Control API. */
+  readRunnerExecution(input: Parameters<RunEngine["readRunnerExecution"]>[0]) {
+    return this.#runEngine.readRunnerExecution(input);
+  }
+
+  async listRunnerProfiles(accountId?: string): Promise<ListRunnerProfilesResponse> {
     await this.#seededProfiles;
     return {
       runnerProfiles: (await this.#store.listRunnerProfiles())
-        .filter((profile) => this.#configuredRunnerProfileIds.has(profile.id))
+        .filter((profile) => {
+          if (!this.#configuredRunnerProfileIds.has(profile.id)) return false;
+          const customer = this.#runnerExecutors.get(profile.executorId)?.customerOwnerAccountId;
+          return customer === undefined || (accountId !== undefined && customer === accountId);
+        })
         .map((profile) =>
           applyOperatorAllowedProvidersToProfile(
             profile,

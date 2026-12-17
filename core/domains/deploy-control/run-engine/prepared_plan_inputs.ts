@@ -67,6 +67,8 @@ export async function requirePreparedPlanRunInputs(
   }
   if (
     inputs.planRunId !== planRun.id ||
+    stableStringify(inputs.runnerAssignment ?? null) !== stableStringify(planRun.runnerAssignment ?? null) ||
+    (planRun.runnerAssignment !== undefined && planRun.runnerAssignment.runnerProfileId !== planRun.runnerProfileId) ||
     !Object.prototype.hasOwnProperty.call(inputs, "variables")
   ) {
     throw new OpenTofuControllerError(

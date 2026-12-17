@@ -694,6 +694,7 @@ function requiredStoredBoolean(value: unknown, field: string): boolean {
  * approval-waiting Plan until Apply consumes it; other terminal Plans remove it.
  */
 export interface PlanRunInputs {
+  readonly runnerAssignment?: PlanRun["runnerAssignment"];
   readonly planRunId: string;
   readonly variables: Readonly<Record<string, JsonValue>>;
   readonly rollbackInstallConfig?: PlanRun["rollbackInstallConfig"];
@@ -1147,6 +1148,10 @@ export function assertPlanRunPreparation(input: PreparePlanRunInput): void {
   if (input.inputs.planRunId !== input.run.id) {
     throw new TypeError("PlanRunInputs must reference the prepared PlanRun");
   }
+  if (stableStringify(input.run.runnerAssignment ?? null) !== stableStringify(input.inputs.runnerAssignment ?? null) ||
+      (input.run.runnerAssignment !== undefined && input.run.runnerAssignment.runnerProfileId !== input.run.runnerProfileId)) {
+    throw new TypeError("Runner assignment does not match Plan preparation");
+  }
   if (input.run.initialInstall !== undefined) {
     const initial = input.run.initialInstall;
     const authority = input.expectedWorkspaceManagementAuthority;
@@ -1272,6 +1277,7 @@ function planRunPreparationIdentity(run: PlanRun) {
     runnerProfileId: run.runnerProfileId,
     variablesDigest: run.variablesDigest,
     executionInputsDigest: run.executionInputsDigest,
+    runnerAssignment: run.runnerAssignment,
     rollbackInstallConfig: run.rollbackInstallConfig,
     requiredProviders: run.requiredProviders,
     requiredProviderRequirements: run.requiredProviderRequirements,

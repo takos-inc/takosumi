@@ -2950,7 +2950,15 @@ export class RunEngine {
     const privateRunFileSlots = genericRootDispatch?.privateRunFileSlots;
     const lifecycleActions =
       internal.lifecycleActions ?? genericRootDispatch?.lifecycleActions;
+    const appOwnership = capsule ? await this.#appOwnership?.getOwnership(capsule.id) : undefined;
+    const customer = this.#runnerExecutors.get(profile.executorId)?.customerOwnerAccountId;
+    if (customer !== undefined && (typeof customer !== "string" || !customer.trim() || customer !== appOwnership?.ownerAccountId ||
+      appOwnership.managementState !== "active" || !this.#runnerProfilesById.has(profile.id))) {
+      throw new OpenTofuControllerError("failed_precondition", "Runner is not available to this app owner.");
+    }
+    const runnerAssignment = { runnerProfileId: profile.id, executorId: profile.executorId, selfManaged: customer !== undefined };
     const planRunInputs: PlanRunInputs = {
+      runnerAssignment,
       planRunId,
       variables,
       ...(internal.rollbackInstallConfig ? { rollbackInstallConfig: internal.rollbackInstallConfig } : {}),
@@ -2980,7 +2988,6 @@ export class RunEngine {
     // Automatic app policy delegates authorization to its current owner;
     // audit keeps the system trigger distinct from that account principal.
     const eventActor = internal.autoApplyRequested ? "system:auto-update" : context.actor;
-    const appOwnership = capsule ? await this.#appOwnership?.getOwnership(capsule.id) : undefined;
     // `createdBy` and the stamped ownership epoch come from the same owner.
     if (context.actorOwnershipEpoch !== undefined) {
       assertActorIsAppOwner(context, appOwnership);
@@ -3007,6 +3014,7 @@ export class RunEngine {
       sourceDigest,
       operation,
       runnerProfileId: profile.id,
+      runnerAssignment,
       variablesDigest,
       executionInputsDigest,
       requiredProviders: declaredProviders,
@@ -5270,7 +5278,7 @@ export class RunEngine {
       planInputs,
       "apply_check",
     );
-    const profile = await this.#requireRunnerProfile(planRun.runnerProfileId);
+    const profile = await this.#requireAssignedProfile(planRun);
     const now = this.#now();
     const approval = redactRunApproval(request.approval);
     const applyCapsuleId = planRun.capsuleId;
@@ -5938,7 +5946,7 @@ export class RunEngine {
     } catch (error) {
       return (await this.#failUnclaimedPlanRun(planRun, error)).run;
     }
-    const profile = await this.#requireRunnerProfile(planRun.runnerProfileId);
+    const profile = await this.#requireAssignedProfile(planRun);
     // An asynchronous dispatcher is execution authority: a missing explicit executor
     // binding is a hard configuration failure, never a silent fallback.
     this.#runnerForProfile(profile);
@@ -6142,7 +6150,7 @@ export class RunEngine {
       return await this.getApplyRun(runId);
     }
     const planRun = await this.#requirePlanRun(applyRun.planRunId);
-    const profile = await this.#requireRunnerProfile(applyRun.runnerProfileId);
+    const profile = await this.#requireAssignedProfile(planRun, applyRun.runnerProfileId);
     const runner = this.#runnerForProfile(profile);
     const receipt = receiptCommand === undefined
       ? undefined
@@ -13132,6 +13140,86 @@ export class RunEngine {
       // converge this lane and recover a failed post-commit write.
       log.warn("deploy_control.source_lane_convergence_failed", { capsuleId: capsule.id, error: errorMessage(error) });
     }
+  }
+
+  /** Private, read-only proof for the operator's Runner accounting binding.
+   * Never expose this method through public Control routes or Run projections. */
+  async readRunnerExecution(input: {
+    readonly workspaceId: string;
+    readonly planRunId: string;
+    readonly phase: "admit" | "apply" | "settle" | "release";
+    readonly applyRunId?: string;
+  }) {
+    const { workspaceId, planRunId, phase, applyRunId } = input;
+    if (!workspaceId || !planRunId || !["admit", "apply", "settle", "release"].includes(phase) ||
+      (phase === "settle" ? !applyRunId : applyRunId !== undefined)) return null;
+    const plan = await this.#store.getPlanRun(planRunId);
+    const assignment = plan?.runnerAssignment;
+    if (!plan?.capsuleId || plan.id !== planRunId || plan.workspaceId !== workspaceId ||
+      !assignment || !assignment.executorId || assignment.runnerProfileId !== plan.runnerProfileId ||
+      typeof assignment.selfManaged !== "boolean" || !plan.executionInputsDigest) return null;
+    const capsuleId = plan.capsuleId;
+    const historical = phase === "settle" || phase === "release";
+    if (phase === "settle") {
+      const apply = await this.#store.getApplyRun(applyRunId!);
+      if (!apply || apply.id !== applyRunId || apply.planRunId !== planRunId ||
+        apply.workspaceId !== workspaceId || apply.capsuleId !== capsuleId ||
+        apply.runnerProfileId !== assignment.runnerProfileId ||
+        plan.appliedApplyRunId !== applyRunId) return null;
+      // A provider commit with failed Output projection still carries a
+      // capture obligation. A failed mutation without it must not be billed.
+      if (apply.status !== "succeeded" &&
+        !(apply.status === "failed" && apply.stateVersionId &&
+          apply.auditEvents.some((event) => event.type === "apply.output_projection_failed" &&
+            event.data?.stateVersionId === apply.stateVersionId) &&
+          (applyRunBillingCapturePending(apply) ||
+            apply.auditEvents.some((event) => event.type === APPLY_BILLING_CAPTURE_COMPLETED_EVENT)))) return null;
+    }
+    let billingSubjectId: string | undefined;
+    if (!historical) {
+      const profile = await this.#requireAssignedProfile(plan);
+      if (!this.#hasRunnerForProfile(profile) || profile.lifecycle.state !== "active" ||
+        profile.availability.state !== "available") return null;
+      const ownership = await this.#appOwnership?.getOwnership(capsuleId);
+      if (!ownership || ownership.ownershipEpoch !== plan.ownershipEpoch ||
+        ownership.managementEpoch !== plan.appManagementEpoch || ownership.managementState !== "active") return null;
+      billingSubjectId = ownership.ownerAccountId;
+    }
+    if (phase !== "admit") {
+      const audit = plan.auditEvents.findLast((event) => event.type === "plan.policy_evaluated")?.data?.billing;
+      if (!audit || typeof audit !== "object" || Array.isArray(audit) ||
+        audit.identityVersion !== 1 || audit.capsuleId !== capsuleId ||
+        typeof audit.payerAccountId !== "string" || !audit.payerAccountId ||
+        (billingSubjectId !== undefined && billingSubjectId !== audit.payerAccountId)) return null;
+      billingSubjectId = audit.payerAccountId;
+    }
+    if (!billingSubjectId) return null;
+    return {
+      workspaceId, planRunId, capsuleId, billingSubjectId,
+      runnerProfileId: assignment.runnerProfileId,
+      funding: assignment.selfManaged ? "self" as const : "official" as const,
+      authorized: true as const,
+      ...(applyRunId ? { applyRunId } : {}),
+    };
+  }
+
+  async #requireAssignedProfile(plan: PlanRun, id = plan.runnerProfileId): Promise<RunnerProfile> {
+    const profile = await this.#requireRunnerProfile(id);
+    const assignment = plan.runnerAssignment;
+    const customer = this.#runnerExecutors.get(profile.executorId)?.customerOwnerAccountId;
+    const ownership = customer !== undefined && plan.capsuleId
+      ? await this.#appOwnership?.getOwnership(plan.capsuleId) : undefined;
+    if (id !== plan.runnerProfileId ||
+      (assignment !== undefined && (assignment.runnerProfileId !== id ||
+        assignment.executorId !== profile.executorId || assignment.selfManaged !== (customer !== undefined) ||
+        !this.#runnerProfilesById.has(id))) ||
+      (customer !== undefined && (!assignment || !ownership || ownership.ownerAccountId !== customer ||
+        ownership.ownershipEpoch !== plan.ownershipEpoch || ownership.managementEpoch !== plan.appManagementEpoch ||
+        ownership.managementState !== "active"))) {
+      throw new OpenTofuControllerError("failed_precondition", "Runner assignment changed. Create a new Plan.",
+        { reason: "runner_assignment_changed" });
+    }
+    return profile;
   }
 
   async #requireRunnerProfile(id: string): Promise<RunnerProfile> {

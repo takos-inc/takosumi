@@ -481,6 +481,25 @@ export async function handlePlatformDestroyRecoveryRequest(
   );
 }
 
+/** Private binding only. The caller cannot select the executor, payer or funding. */
+export async function readPlatformRunnerExecution(
+  env: CloudflareWorkerEnv,
+  input: Parameters<TakosumiOperations["controller"]["readRunnerExecution"]>[0],
+  operationsFor: (env: CloudflareWorkerEnv) => Promise<Pick<TakosumiOperations, "controller">> = takosumiOperationsFor,
+) {
+  if (env.TAKOSUMI_BILLING_REQUIRED !== "1" || !input || typeof input !== "object" ||
+    Array.isArray(input)) return null;
+  const { workspaceId, planRunId, phase, applyRunId } = input;
+  const id = (value: unknown) => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u.test(value);
+  const keys = Object.keys(input).sort().join(",");
+  if (!id(workspaceId) || !id(planRunId) || !["admit", "apply", "settle", "release"].includes(phase) ||
+    (phase === "settle"
+      ? !id(applyRunId) || keys !== "applyRunId,phase,planRunId,workspaceId"
+      : applyRunId !== undefined || keys !== "phase,planRunId,workspaceId")) return null;
+  const { controller } = await operationsFor(env);
+  return controller.readRunnerExecution({ workspaceId, planRunId, phase, ...(applyRunId ? { applyRunId } : {}) });
+}
+
 async function controlPlaneOperationsFor(
   env: PlatformEnv,
 ): Promise<ControlPlaneOperations> {

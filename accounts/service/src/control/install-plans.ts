@@ -676,7 +676,7 @@ async function selectableRunnerIds(ctx: ControlDispatchContext): Promise<string[
   if (ctx.session.appIds !== undefined || ctx.session.workspaceId !== undefined ||
     typeof ctx.operations.listRunnerProfiles !== "function") return [];
   try {
-    const { runnerProfiles } = await ctx.operations.listRunnerProfiles();
+    const { runnerProfiles } = await ctx.operations.listRunnerProfiles(ctx.session.subject);
     return [...new Set(runnerProfiles.filter((p) =>
       p.lifecycle.state === "active" && p.availability.state === "available" &&
       typeof p.id === "string" && RUNNER_CHOICE.test(p.id)

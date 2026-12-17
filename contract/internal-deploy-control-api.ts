@@ -271,6 +271,12 @@ export interface PlanRun {
    * are not safe to redispatch.
    */
   readonly executionInputsDigest?: string;
+  /** Execution routing retained for reconciliation after private input retirement. */
+  readonly runnerAssignment?: {
+    readonly runnerProfileId: string;
+    readonly executorId: string;
+    readonly selfManaged: boolean;
+  };
   /** Private reference to the verified settings used by a historical rollback. */
   readonly rollbackInstallConfig?: { readonly id: string; readonly digest: string };
   readonly requiredProviders: readonly string[];
@@ -465,7 +471,7 @@ export interface PlanRunCapsuleContext {
 
 export type PublicPlanRun = Omit<
   PlanRun,
-  "executionInputsDigest" | "providerLockArtifact" | "pendingAutoApplyRunId" | "rollbackInstallConfig" | "initialInstall"
+  "runnerAssignment" | "executionInputsDigest" | "providerLockArtifact" | "pendingAutoApplyRunId" | "rollbackInstallConfig" | "initialInstall"
 >;
 
 export interface PlanRunSummary {

@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { createDefaultRunnerProfiles } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 
 import {
   OpenTofuController,
@@ -912,3 +913,36 @@ for (const phase of ["preclaim", "leased"] as const) {
     expect(notifications).toEqual(["failed"]);
   });
 }
+
+test("a restarted Plan cannot dispatch a different executor under the same profile ID", async () => {
+  const { store, planRun } = await createQueuedPlanFixture();
+  const replacement = recordingRunner();
+  const previous = createDefaultRunnerProfiles(1)[0]!;
+  const changed = { ...previous, executorId: "other.executor" };
+  const controller = new OpenTofuController({
+    store,
+    runnerProfiles: [changed],
+    runnerExecutors: new Map([[changed.executorId, replacement]]),
+    now: () => 1,
+    newId: newIdFactory(),
+  });
+  expect(planRun.runnerAssignment).toEqual({
+    runnerProfileId: previous.id, executorId: previous.executorId, selfManaged: false,
+  });
+  await expect(controller.runQueuedPlan(planRun.id)).rejects.toMatchObject({
+    details: { reason: "runner_assignment_changed" },
+  });
+  expect(replacement.planJobs).toHaveLength(0);
+  expect((await store.getPlanRun(planRun.id))?.runnerAssignment).toEqual(planRun.runnerAssignment);
+});
+
+test("an executor cannot take over an old Plan by changing from official to customer-owned", async () => {
+  const { store, planRun } = await createQueuedPlanFixture();
+  const replacement = { ...recordingRunner(), customerOwnerAccountId: "another-owner" };
+  const controller = new OpenTofuController({ store, runner: replacement, now: () => 1, newId: newIdFactory() });
+  expect((await controller.listRunnerProfiles("not-the-owner")).runnerProfiles).toEqual([]);
+  await expect(controller.runQueuedPlan(planRun.id)).rejects.toMatchObject({
+    details: { reason: "runner_assignment_changed" },
+  });
+  expect(replacement.planJobs).toHaveLength(0);
+});

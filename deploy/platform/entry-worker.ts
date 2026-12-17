@@ -4,6 +4,7 @@ import platformWorker, {
   OpenTofuRunnerObject,
   type CloudflareWorkerEnv,
   type PlatformExecutionContext,
+  readPlatformRunnerExecution,
 } from "./worker.ts";
 import {
   type PlatformWorkerVersionMetadata,
@@ -49,6 +50,19 @@ function runtimeBindingMaterializerFor(
   const created = createCloudflareTakosumiRuntimeBindingMaterializer(env);
   materializers.set(env, created);
   return created;
+}
+
+/** Named RPC only. No HTTP access or browser-selectable funding source. */
+export class PrivateRunnerExecutionWorker extends WorkerEntrypoint<VersionedPlatformEnv> {
+  fetch(): Response { return new Response(null, { status: 404 }); }
+
+  async readRunnerExecution(input: Parameters<typeof readPlatformRunnerExecution>[1]) {
+    try {
+      return await readPlatformRunnerExecution(composeTakoserverHostedWorkerEnv(this.env), input);
+    } catch {
+      throw new Error("Runner execution proof unavailable");
+    }
+  }
 }
 
 /** Private RPC target used only by Takoserver's service binding. */

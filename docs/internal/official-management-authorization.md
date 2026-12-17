@@ -99,3 +99,23 @@ change authority on third-party execution targets. The internal exact Capsule
 view used solely to authorize an extension's app partition keeps its local
 app/membership check without imposing this management subscription on that
 separately owned target.
+
+## Runner assignment and private proof
+
+New Plans retain the profile ID, executor ID and funding classification on
+the private Plan and in its digest-protected inputs. Configure a customer
+executor only through the operator's registry and bind its
+`customerOwnerAccountId` to the verified owner of that machine. Never
+populate this field from an install request. The profile and owner must
+still match before dispatch. The public Plan omits the private assignment.
+Old Plans without an assignment must use the historical billing path.
+
+When explicitly configuring the matching operator-v2 billing service, its
+private `TAKOSUMI_RUNNER_EXECUTIONS` service binding targets the named
+`PrivateRunnerExecutionWorker` entrypoint of this Worker. Enable mandatory
+Runner billing on the same Control deployment. No public route is needed.
+Admission checks the live app owner and registered executor. Settlement
+uses the original billing audit and exact committed Apply, including when
+the provider committed but projection failed. Releasing a reservation
+does not require continued access to the customer's machine. Deploying
+this reader alone neither registers a machine nor activates a subscription.
