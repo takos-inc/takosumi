@@ -13,11 +13,11 @@
  *   `control-api-notifications.ts`, `control-api-write.ts`, `control-api-apps-read.ts`) with
  *   100% barrel parity and `install-return-context.ts` independence from `app-url.ts`.
  * - Rank 10: `dashboard/vite.config.ts` micro-chunk consolidation, `modulePreload: { polyfill: false }`,
- *   `moduleSideEffects`, and public `/sign-in` + `/legal/*` isolation.
+ *   and `moduleSideEffects`. Route isolation is checked after Vite builds the dashboard.
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { resolve } from "node:path";
 import { ALL_MESSAGE_SLICES, resolveInitialScope, SCOPE_SLICES } from "../../../dashboard/src/i18n/loader.ts";
 import { en } from "../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../dashboard/src/i18n/ja.ts";
@@ -450,95 +450,6 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
     expect(viteConfig).toContain("recipe-presentation-text\\.ts");
     expect(viteConfig).toContain("run-cancel|initial-plan-retry|run-group-links|run-approval");
     expect(viteConfig).toContain("install-configs\\.ts");
-  });
-
-  test("Rank 10 built dist closure: public /sign-in, handoff, /legal/*, StorePage, InstallView, and AppInstallPage stay isolated", () => {
-    const assetsDir = resolve(root, "dashboard/dist/assets");
-    if (!existsSync(assetsDir)) return;
-    const files = readdirSync(assetsDir).filter((file) => file.endsWith(".js"));
-    const transpiler = new Bun.Transpiler({ loader: "js" });
-
-    const walkStaticImportGraph = (entry: string): string[] => {
-      const visited = new Set<string>();
-      const queue = [entry];
-      while (queue.length > 0) {
-        const current = queue.shift()!;
-        if (visited.has(current)) continue;
-        visited.add(current);
-        const src = readFileSync(resolve(assetsDir, current), "utf8");
-        for (const imp of transpiler.scanImports(src)) {
-          if (imp.kind === "import-statement" && imp.path.startsWith("./") && imp.path.endsWith(".js")) {
-            const target = basename(imp.path);
-            if (!visited.has(target)) queue.push(target);
-          }
-        }
-      }
-      visited.delete(entry);
-      return [...visited].sort();
-    };
-
-    const assertNoStaticLeaks = (
-      entryPrefix: string,
-      banned: readonly string[],
-      reason: string,
-    ) => {
-      const matches = files.filter((file) => file.startsWith(entryPrefix));
-      expect(matches.length, `expected built chunk matching ${entryPrefix}*.js`).toBeGreaterThan(0);
-      for (const chunk of matches) {
-        const closure = walkStaticImportGraph(chunk);
-        const leaks = closure.filter((dep) =>
-          banned.some((prefix) => dep.startsWith(prefix)),
-        );
-        expect(
-          { chunk, leaks, closure },
-          `${chunk} must have zero transitive static edges to ${reason}`,
-        ).toEqual(expect.objectContaining({ leaks: [] }));
-      }
-    };
-
-    const publicBanned = [
-      "store-catalogue-",
-      "shell-tools-",
-      "control-api-core-",
-      "session-",
-      "controls-",
-    ];
-
-    // contract/app-handoff.ts is now folded into install-return-context-*.js (0 separate app-handoff-*.js).
-    expect(files.filter((file) => file.startsWith("app-handoff-"))).toEqual([]);
-    for (const prefix of [
-      "install-return-context-",
-      "SignInView-",
-      "StandaloneSignInMethods-",
-      "LegalView-",
-    ]) {
-      assertNoStaticLeaks(prefix, publicBanned, "signed-in/store chunks");
-    }
-
-    // Plain Git URL installs (`AppInstallPage-*.js`) and the `/new` route shell
-    // (`InstallView-*.js`) must have zero transitive static edges to Store chunks.
-    const installStoreBanned = [
-      "store-catalogue-",
-      "StorePage-",
-      "StoreListingDetails-",
-      "AppInstallStoreMeta-",
-      "tcs-detail-",
-    ];
-    assertNoStaticLeaks("AppInstallPage-", installStoreBanned, "store chunks");
-    assertNoStaticLeaks("InstallView-", installStoreBanned, "store chunks");
-
-    // Store browse (`StorePage-*.js`) must have zero transitive static edges to
-    // Store-detail / AppInstallPage chunks.
-    assertNoStaticLeaks(
-      "StorePage-",
-      [
-        "tcs-detail-",
-        "AppInstallStoreMeta-",
-        "StoreListingDetails-",
-        "AppInstallPage-",
-      ],
-      "store detail / install page chunks",
-    );
   });
 
   test("Rank 10 Store loader dedupe/retry and createResource.latest Suspense continuity", async () => {

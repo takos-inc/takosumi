@@ -5,6 +5,7 @@ import { join, relative } from "node:path";
 
 import { classifyPlatformRequestDataAccess } from "../deploy/platform/request-data-access.ts";
 import { checkDashboardOverviewImports } from "./dashboard-overview-assets.ts";
+import { checkDashboardRouteAssets } from "./dashboard-route-assets.ts";
 
 const root = join(import.meta.dir, "../dashboard/dist");
 const files = walk(root);
@@ -32,10 +33,12 @@ if (failures.length > 0) {
 console.log(`dashboard data-free check passed (${files.length} files)`);
 
 const assetsDir = join(root, "assets");
-checkDashboardOverviewImports(readdirSync(assetsDir), (file) =>
-  readFileSync(join(assetsDir, file), "utf8"),
-);
+const names = readdirSync(assetsDir);
+const read = (file: string) => readFileSync(join(assetsDir, file), "utf8");
+checkDashboardOverviewImports(names, read);
 console.log("dashboard Overview import check passed (AppManagePage and AppPage)");
+checkDashboardRouteAssets(names, read);
+console.log("dashboard route asset check passed (budgets, static imports and install preloads)");
 
 function walk(directory: string): readonly string[] {
   return readdirSync(directory).flatMap((entry) => {
