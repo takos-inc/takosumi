@@ -85,7 +85,21 @@ It returns `accountId`, `workspaceId`, `capsuleId`, `sessionProof` and `expiresA
 (milliseconds), or null. The consent binds the proof, owner ID and ownership
 epoch to one approval. The gateway is responsible for explicit confirmation,
 request forgery protection, receipt storage, rate limits and revocation.
-No public handler or automatic approval is enabled here.
+The private `createStateExportConsentStore` adapter in
+`worker/src/state-export-consent.ts` accepts transactional Durable Object storage.
+Keep the target and reference on the same object across restarts. A trusted
+confirmation handler calls `recordConfirmedConsent` only after the owner has
+approved the exact frozen State and recipient. Supply its `readCurrentConsent`
+and `release` to `exportOwnedState`. The authenticated cancellation handler uses
+`revoke` on the exact record. A stale cancellation cannot cancel another consent.
+
+The first committed release or revocation wins. The remaining decision contains
+a digest and timestamp. A released decision means delivery was authorized and
+may have happened, even if a network response was lost. It never proves receipt.
+Use fresh explicit consent and a fresh reference to try again. Never reissue an
+old reference. The operator must set retention and cleanup for abandoned approvals
+and decision records and rate-limit new requests. No new object namespace,
+public handler or automatic approval is enabled here.
 
 Use the exact fields in `PrivateStateExportApproval`. Bind the current epoch, version,
 generation, writer, source snapshot, digest, time window, target and recipient.

@@ -33,14 +33,18 @@ export async function exportOwnedState(input: {
   readonly selectedTargetId: string;
   readonly sessions: StateExportSessionReader;
   readonly readCurrentConsent: (ref: string, target: string) => Promise<StateExportConsent | undefined>;
+  /** Atomically consume this exact, still-live consent before any bytes leave the owner. */
+  readonly release: (consent: StateExportConsent) => Promise<boolean>;
   readonly openBindings: () => Bindings;
 }): Promise<Uint8Array> {
   try {
-    const { request, approvalRef, selectedTargetId, sessions, readCurrentConsent, openBindings } = input;
+    const { request, approvalRef, selectedTargetId, sessions, readCurrentConsent, openBindings, release } = input;
     if (request.method !== "GET" || request.body !== null || request.signal.aborted) refuse();
     const original = new Request(request.url, { headers: new Headers(request.headers) });
     let bindings: Bindings | undefined;
     let pinned: string | undefined;
+    let confirmed: StateExportConsent | undefined;
+    let sessionDeadline = 0;
     const operator = createPrivateR2StateExportOperator({
       selectedTargetId,
       openBindings() { return bindings ?? refuse(); },
@@ -69,9 +73,15 @@ export async function exportOwnedState(input: {
         if (!owner || owner.ownerAccountId !== consent.ownerAccountId || owner.ownershipEpoch !== consent.ownershipEpoch ||
           owner.capsuleId !== approval.capsuleId || !storageRoot || owner.storageRoot !== storageRoot ||
           session.expiresAt <= Date.now() || request.signal.aborted) refuse();
+        confirmed = consent;
+        sessionDeadline = session.expiresAt;
         return approval;
       },
     });
-    return await operator.exportState({ approvalRef });
+    const sealed = await operator.exportState({ approvalRef });
+    if (!confirmed || request.signal.aborted || sessionDeadline <= Date.now() ||
+      await release(confirmed) !== true || request.signal.aborted || sessionDeadline <= Date.now() ||
+      Date.parse(confirmed.approval.expiresAt) <= Date.now()) refuse();
+    return sealed;
   } catch { refuse(); }
 }

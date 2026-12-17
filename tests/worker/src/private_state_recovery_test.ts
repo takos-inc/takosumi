@@ -171,10 +171,12 @@ test("owner export binds membership and login to the persisted app owner and rej
   let live: typeof session | null = session;
   let grant: typeof consent | undefined = consent;
   let opens = 0;
+  let allowRelease = true;
   const run = () => exportOwnedState({
     request: new Request("https://synthetic.invalid/account/state-export"),
     approvalRef: approval.approvalRef, selectedTargetId,
     readCurrentConsent: async () => grant,
+    release: async value => allowRelease && !!grant && stableStringify(value) === stableStringify(grant),
     sessions: { readStateExportSession: async () => live },
     openBindings() { opens++; return { database, bucket: f.bucket, cryptoEnv: { TAKOSUMI_SECRET_STORE_PASSPHRASE: KEY } }; },
   });
@@ -195,6 +197,9 @@ test("owner export binds membership and login to the persisted app owner and rej
   const recipient = new Decrypter();
   recipient.addIdentity(identity);
   expect(await recipient.decrypt(await run())).toEqual(STATE);
+  allowRelease = false;
+  await deny();
+  allowRelease = true;
   const original = Bucket.prototype.get.bind(f.bucket);
   get.mockImplementationOnce(async key => { live = null; return original(key); });
   await deny();
