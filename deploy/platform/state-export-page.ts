@@ -39,16 +39,20 @@ a{color:#096358}button:hover{filter:brightness(.93)}:focus-visible{outline:3px s
   }
   const back = `<p><a href="">${t("受取先の入力に戻る", "Return to recipient entry")}</a></p>`;
   return {
-    start: () => page(t("State を持ち出す", "Export State"), `
+    start: (offerConfiguration = false) => page(t("State を持ち出す", "Export State"), `
 <p>${t("書き込みを停止したワークスペースの最新の State を、受取人の公開鍵で暗号化します。アプリの稼働は続きます。", "Export the current State from a frozen workspace. Your deployed app keeps running.")}</p>
 <aside>${t("State には認証情報が含まれる場合があります。自分で確認した受取先の公開鍵だけを入力してください。秘密鍵は入力しないでください。", "State can contain credentials. Use a verified recipient public key. Never enter a private key.")}</aside>
 <form method="post"><p><label for="recipient">${t("受取人の age 公開鍵", "Recipient age public key")}</label></p>
 <textarea id="recipient" name="recipient" rows="3" required maxlength="62" minlength="62" placeholder="age1…" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
+${offerConfiguration ? `<p><label><input type="checkbox" name="bundle" value="configuration"> ${t("適用した構成と Provider ロックファイルも含める", "Include applied configuration and provider lockfile")}</label></p>
+<p>${t("構成にはソースコードと設定値が含まれます。接続用の認証情報や外部ファイルは移管先で別途用意してください。", "Configuration includes code and input values. Supply connection credentials and external files separately.")}</p>` : ""}
 ${button("review", t("内容を確認", "Review export"))}</form>
 <form method="post">${button("resume", t("確認中の手続きを開く", "Resume pending export"), true)}</form>`),
     review: (consent: StateExportConsent, approved: boolean, name: string) => {
       const a = consent.approval;
-      const rows = [[t("アプリ", "App"), name], [t("ワークスペース", "Workspace"), a.workspaceId],
+      const rows = [[t("取得内容", "Contents"), a.configurationDigest
+        ? t("State と適用した構成（コード・設定値・Provider 固定情報）", "State, applied code, input values and provider locks")
+        : t("State のみ", "State only")], [t("アプリ", "App"), name], [t("ワークスペース", "Workspace"), a.workspaceId],
         [t("アプリ ID", "App ID"), a.capsuleId], [t("環境", "Environment"), a.environment],
         [t("State の世代", "State generation"), String(a.generation)], [t("受取人の age 公開鍵", "Recipient age public key"), a.ageRecipient],
         [t("有効期限（UTC）", "Expires (UTC)"), a.expiresAt.slice(0, 19).replace("T", " ")]];
@@ -61,6 +65,8 @@ ${button("review", t("内容を確認", "Review export"))}</form>
 ${approved ? button("download", t("暗号化ファイルを取得", "Download encrypted file")) : button("approve", t("この受取先を承認", "Approve this recipient"))}
 ${button("cancel", t("取り消す", "Cancel"), true)}</form>`);
     },
+    missingConfiguration: () => page(t("適用時の構成を確認できません", "Applied configuration unavailable"),
+      `<p>${t("保存済みの Plan と Provider 固定情報を確認してください。State のみの取得も選択できます。", "Check the saved Plan and provider lockfile. You can also request State alone.")}</p>${back}`, 409),
     invalidKey: () => page(t("公開鍵を確認してください", "Check the recipient key"),
       `<p>${t("age1 で始まる62文字の公開鍵を入力してください。", "Enter the 62-character public key beginning with age1.")}</p>${back}`, 400),
     active: () => page(t("まだ書き込みが可能です", "Workspace writes are still enabled"),

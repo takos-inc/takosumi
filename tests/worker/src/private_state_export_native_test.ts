@@ -1,6 +1,7 @@
 import { closedD1Template, withD1Cleanup } from "../../helpers/closed_d1_template.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
+import { verifyGeneratedTransfer, type AppliedFiles } from "../../helpers/deploy-control/generated_transfer.ts";
 import { verifyStockTransfer, type VerifyDestination } from "../../helpers/deploy-control/stock_transfer.ts";
 import { Decrypter, generateIdentity, identityToRecipient } from "age-encryption";
 import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
@@ -94,7 +95,7 @@ beforeAll(async () => {
   await initial.close();
 });
 
-async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDestination) {
+async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDestination, bundle?: AppliedFiles) {
   const identity = await generateIdentity();
   const key = "synthetic-native-state-export-fixture-key-0123456789abcdef";
   const sealed = await StateArtifactCrypto.fromEnv({ TAKOSUMI_SECRET_STORE_PASSPHRASE: key }).seal(bytes);
@@ -116,7 +117,7 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
       serviceBindings: { PAGE: "owner", TRANSFER: { name: "owner", entrypoint: "Transfer" } } },
     { name: "owner", compatibilityDate: "2026-06-01", compatibilityFlags: ["nodejs_compat"],
       modules: [{ type: "ESModule", path: "export-native.mjs", contents: script }],
-      d1Databases: { DB: "export-test" }, r2Buckets: ["STATE"],
+      d1Databases: { DB: "export-test" }, r2Buckets: ["STATE", "R2_ARTIFACTS"],
       durableObjects: { STATE_EXPORT_REVIEWS: "StateExportReviewObject", TRANSFERS: "Coordinator" },
       bindings: { TAKOSUMI_STATE_EXPORT_TARGET: "synthetic", TAKOSUMI_SECRET_STORE_PASSPHRASE: key, APPROVAL: approval } },
   ] }, "database-and-bucket").catch(async error => { await seed.close(); throw error; });
@@ -133,6 +134,27 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
     }
     const stateRef = new ObjectKeyArtifactReferenceAllocator().allocate({ kind: "state", workspaceId,
       subject: { kind: "capsule", id: capsuleId }, environment, generation: 1, storageRoot });
+    if (bundle) {
+      const artifacts = await runtime.getR2Bucket("R2_ARTIFACTS", "owner") as unknown as Pick<R2Bucket, "put">;
+      const crypto = StateArtifactCrypto.fromEnv({ TAKOSUMI_SECRET_STORE_PASSPHRASE: key });
+      async function capture(name: string, value: Uint8Array, lock = false) {
+        const artifact = await crypto.seal(value);
+        const path = storageRoot + "/runs/" + plan.id + "/" + name;
+        await artifacts.put(path + ".enc", artifact.ciphertext, {
+          httpMetadata: { contentType: "application/octet-stream" },
+          customMetadata: { "takosumi-plan-run-id": plan.id, "takosumi-content-digest": artifact.contentDigest,
+            "takosumi-ciphertext-length": String(artifact.ciphertextLength), "takosumi-encryption-format": artifact.format,
+            ...(lock ? { "takosumi-provider-lockfile": "true", "takosumi-size-bytes": String(value.length) } : {}) },
+        });
+        return { kind: "object-storage", ref: "r2://takos-artifacts/" + path, sizeBytes: value.length, digest: artifact.contentDigest };
+      }
+      const planArtifact = await capture("plan.bin", bundle.plan);
+      const providerLockArtifact = await capture("provider-lockfile.hcl", bundle.lock, true);
+      Object.assign(plan, { planArtifact, planDigest: planArtifact.digest, sourceDigest: await stableJsonDigest(plan.source),
+        requiredProviders: ["registry.terraform.io/tako0614/takoform"], providerLockArtifact, providerLockDigest: providerLockArtifact.digest });
+      Object.assign(failed.expected, { planDigest: planArtifact.digest, planArtifactDigest: planArtifact.digest,
+        sourceDigest: plan.sourceDigest, providerLockDigest: providerLockArtifact.digest });
+    }
     await store.putPlanRun(plan);
     await store.putApplyRun({ ...failed, status: "succeeded", auditEvents: [], stateVersionId });
     await store.putStateVersion({ id: stateVersionId, workspaceId, capsuleId, environment, generation: 1,
@@ -184,7 +206,8 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
       expect(initial.headers.get("referrer-policy")).toBe("same-origin");
       expect(initial.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
       expect(await initial.text()).toContain("Recipient age public key");
-      const review = "action=review&recipient=" + approval.ageRecipient;
+      const review = "action=review&recipient=" + approval.ageRecipient + (bundle ? "&bundle=configuration" : "");
+      if (!bundle) expect((await post(review + "&bundle=configuration")).status).toBe(409);
       expect((await post(review, "cross-site")).status).toBe(403);
       expect((await post(review, "same-origin", "https://other.invalid")).status).toBe(403);
       expect((await post(review + "x".repeat(1024))).status).toBe(403);
@@ -198,6 +221,7 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
         const text = await response.text();
         expect(text).toContain(approval.ageRecipient);
         expect(text).toContain("受取先と State を確認");
+        expect(text).toContain(bundle ? "Provider 固定情報" : "State のみ");
         expect(text).not.toContain(sealed.contentDigest);
         expect(text).not.toContain(stateRef);
         expect(text).not.toContain("sha256:");
@@ -217,7 +241,7 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
       expect((await post("action=approve&ref=" + second)).status).toBe(200);
       const download = await post("action=download&ref=" + second);
       expect(download.status).toBe(200);
-      expect(download.headers.get("content-disposition")).toContain("terraform.tfstate.age");
+      expect(download.headers.get("content-disposition")).toContain(bundle ? "opentofu.zip.age" : "terraform.tfstate.age");
       expect((await post("action=download&ref=" + second)).status).toBe(403);
       expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("frozen");
       const recipient = new Decrypter();
@@ -264,6 +288,13 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
     expect((await request()).status).toBe(403);
     return received;
   } finally { await withD1Cleanup(() => runtime.dispose(), () => seed.close()); }
+}
+
+if (process.env.TAKOSUMI_TEST_TRANSFER_MIRROR) {
+  test("generated root and locked Takoform provider move through the owner form and a fresh stock OpenTofu directory", async () => {
+    await verifyGeneratedTransfer(process.env.TAKOSUMI_TEST_TRANSFER_MIRROR!,
+      (state, verify, artifacts) => transfer(state, true, verify, artifacts));
+  });
 }
 
 test("owner reviews, cancels and downloads an encrypted State through the browser form", async () => {

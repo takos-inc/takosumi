@@ -1,3 +1,4 @@
+import { transferConfiguration } from "../../worker/src/transfer-configuration.ts";
 import { Encrypter } from "age-encryption";
 import { D1AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import { createCloudflareD1OpenTofuControlStore } from "../../core/adapters/storage/control-d1/store.ts";
@@ -48,15 +49,18 @@ export async function handleStateExport(request: Request, env: CloudflareWorkerE
     if (!workspaceId || !id.test(workspaceId) || !capsuleId || !id.test(capsuleId) ||
       [...url.searchParams.keys()].sort().join() !== "capsuleId,workspaceId" ||
       request.headers.has("authorization") || request.headers.has("x-takosumi-account-session")) return page.unavailable();
-    if (request.method === "GET") return page.start();
+    if (request.method === "GET") return page.start(!!env.R2_ARTIFACTS);
     if (request.method !== "POST" || request.headers.get("origin") !== url.origin ||
       request.headers.get("sec-fetch-site") !== "same-origin" || !request.headers.get("cookie") ||
       request.headers.get("content-type")?.split(";")[0] !== "application/x-www-form-urlencoded") return page.unavailable();
     const data = new URLSearchParams(new TextDecoder("utf-8", { fatal: true }).decode(
       await readBoundedBody(request, request.signal, 1024)));
     const action = data.get("action"), ref = data.get("ref");
+    const bundle = data.get("bundle") === "configuration";
+    const artifactsBucket = typeof env.R2_ARTIFACTS_BUCKET_NAME === "string" && env.R2_ARTIFACTS_BUCKET_NAME.trim()
+      ? env.R2_ARTIFACTS_BUCKET_NAME.trim() : "takos-artifacts";
     if (!action || !["review", "approve", "download", "cancel", "resume"].includes(action) ||
-      [...data.keys()].sort().join() !== (action === "review" ? "action,recipient" : action === "resume" ? "action" : "action,ref")) return page.unavailable();
+      [...data.keys()].sort().join() !== (action === "review" ? (bundle ? "action,bundle,recipient" : "action,recipient") : action === "resume" ? "action" : "action,ref")) return page.unavailable();
     const auth = () => new Request(url.origin + STATE_EXPORT_PATH, { signal: request.signal, headers: {
       cookie: request.headers.get("cookie")!, origin: url.origin, "sec-fetch-site": "same-origin",
     } });
@@ -94,10 +98,17 @@ export async function handleStateExport(request: Request, env: CloudflareWorkerE
       const version = await readCurrentStateVersionForCapsule(store, capsule);
       const plan = await readCurrentStatePlanRunForCapsule(store, capsule);
       if (management?.managementState !== "frozen" || !version || !plan?.sourceSnapshotId) return page.unavailable();
+      let configurationDigest: string | undefined;
+      if (bundle) {
+        if (!env.R2_ARTIFACTS) return page.missingConfiguration();
+        try { configurationDigest = (await transferConfiguration(store, capsuleId, artifactsBucket)).digest; }
+        catch { return page.missingConfiguration(); }
+      }
       const now = Date.now();
       const consent: StateExportConsent = {
         ownerAccountId: owner.ownerAccountId, ownershipEpoch: owner.ownershipEpoch, sessionProof: session.sessionProof,
         approval: { format: "takosumi.private-worker-state-export/v1", purpose: "export-frozen-opentofu-state",
+          ...(configurationDigest ? { configurationDigest } : {}),
           approvalRef: crypto.randomUUID(), selectedTargetId: target, approvedOperatorId: session.accountId,
           workspaceId, capsuleId, environment: capsule.environment, generation: version.generation,
           managementEpoch: management.managementEpoch, stateVersionId: version.id, createdByRunId: version.createdByRunId,
@@ -124,14 +135,16 @@ export async function handleStateExport(request: Request, env: CloudflareWorkerE
       }
       const bytes = await exportOwnedState({
         request: auth(), sessions, selectedTargetId: target, approvalRef: a.approvalRef,
-        openBindings: () => ({ database, bucket, cryptoEnv }),
+        openBindings: () => ({ database, bucket, cryptoEnv, artifacts: env.R2_ARTIFACTS, artifactsBucket }),
         readCurrentConsent: (ref, target) => stub.readCurrentConsent(ref, target),
         release: value => stub.release(value),
       });
       return new Response(new Uint8Array(bytes), { headers: { ...privateHeaders,
-        "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="terraform.tfstate.age"' } });
+        "content-type": "application/octet-stream", "content-disposition": a.configurationDigest
+          ? 'attachment; filename="opentofu.zip.age"' : 'attachment; filename="terraform.tfstate.age"' } });
     }
     await frozenSource(store, a);
+    if (a.configurationDigest && (await transferConfiguration(store, capsuleId, artifactsBucket)).digest !== a.configurationDigest) return page.missingConfiguration();
     if (!await currentOwner()) return page.unavailable();
     if (action === "resume") return page.review(consent, row.status === "approved", capsule.name);
     if (action === "approve" && row.status === "pending" && await stub.approve(consent)) return page.review(consent, true, capsule.name);

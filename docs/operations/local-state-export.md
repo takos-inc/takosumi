@@ -80,6 +80,49 @@ change. Never share the review namespace with another object role. Its alarm
 clears temporary review and decision data after the review window. Any durable
 operator audit must be kept separately without session proofs, recipients or State.
 
+## Include the applied configuration
+
+When the artifacts bucket is available, the owner can select **Include applied
+configuration and provider lockfile** before reviewing the recipient. The
+selection is part of the approval. State-only downloads retain their original
+format. A configuration request produces `opentofu.zip.age`. Decrypt it privately
+with the recipient's age identity and extract into an empty, access-restricted
+directory. Treat the entire directory as sensitive. Reviewed configuration
+can include literal values and private source code.
+
+The ZIP includes the current `terraform.tfstate`, the applied root and supported
+local module configuration, the exact `.terraform.lock.hcl` when providers were
+used, and `takosumi-source.json` with the Git commit, snapshot, paths and source
+archive digest. The optional generated root uses the same `./module` layout as
+the runner. A restore follows the original producing Plan. The Worker checks
+the Apply guard, SourceSnapshot, encrypted Plan and separate encrypted provider
+lock object. It refuses a changed lock or a missing artifact. It never exports
+the saved Plan binary, its embedded previous states, a provider executable,
+the runner's credential delivery or private input file store.
+
+The reader accepts current scoped R2 Plan references and the saved Plan ZIP
+layout verified with OpenTofu 1.12.3. It limits Plan bytes to 24 MiB, lockfile
+bytes to 1 MiB, and selected configuration and lock entries to 8 MiB total.
+Only local descendant modules with portable filenames and OpenTofu or Terraform
+configuration extensions are supported. External modules, build products,
+untracked files, templates, external variables and credentials require separate
+review. An unavailable bundle never silently falls back to State alone.
+
+Restore additional files from the exact reviewed source revision and verify
+their integrity. Review all code before running any provider or external program.
+Use trusted provider packages for the destination platform and run
+`tofu init -backend=false -lockfile=readonly` in isolation. If a required package
+or checksum is unavailable, stop. Re-establish connection credentials separately
+and follow the zero-change and single-writer checks above.
+
+For a synthetic integration test set `TAKOSUMI_TEST_TRANSFER_MIRROR` to an
+absolute offline filesystem mirror containing the trusted
+`registry.terraform.io/tako0614/takoform` 4.0.0 test package for the local OS
+and architecture. Run the native test command below. This exercises rootgen,
+Plan capture, the browser form, encrypted transfer, read-only lock initialization
+and a destination-only update of a built-in resource. It does not verify
+registry publication or deployment to a live Host.
+
 ## Private Worker transfer from D1 and R2
 
 An owner can compose a named Service Binding using `composePrivateStateExportWorker`

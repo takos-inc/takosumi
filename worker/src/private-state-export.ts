@@ -1,5 +1,6 @@
 /** Private composition only. The caller can select an approval reference, never
  * a Workspace, object key, destination, or encryption recipient. */
+import { readTransferBundle, transferConfiguration } from "./transfer-configuration.ts";
 import { Encrypter } from "age-encryption";
 import { SECRET_STORE_KEY_ENV_KEYS, SECRET_STORE_PARTITION_KEYS_ENV, type SecretCryptoEnvLike } from "../../core/adapters/secret-store/memory.ts";
 import { ObjectKeyArtifactReferenceAllocator } from "../../core/adapters/storage/artifact-references.ts";
@@ -17,6 +18,7 @@ export interface PrivateStateExportApproval extends FrozenStateSelection {
   readonly selectedTargetId: string;
   readonly approvedOperatorId: string;
   readonly ageRecipient: string;
+  readonly configurationDigest?: string;
   readonly commandTimestamp: string;
   readonly expiresAt: string;
 }
@@ -31,7 +33,9 @@ function refuse(): never { throw new Error("private_state_export_refused"); }
 export function validatePrivateExportApproval(value: PrivateStateExportApproval | undefined, ref: string, selectedTargetId: string) {
   const p = Object.freeze({ ...value });
   const now = Date.now();
-  if (Object.keys(p).sort().join(",") !== keys || p.format !== "takosumi.private-worker-state-export/v1" ||
+  if ((Object.hasOwn(p, "configurationDigest") && (typeof p.configurationDigest !== "string" ||
+    !/^sha256:[0-9a-f]{64}$/u.test(p.configurationDigest))) ||
+    Object.keys(p).filter(k => k !== "configurationDigest").sort().join(",") !== keys || p.format !== "takosumi.private-worker-state-export/v1" ||
     p.purpose !== "export-frozen-opentofu-state" || p.approvalRef !== ref || p.selectedTargetId !== selectedTargetId ||
     !ids.every(k => typeof p[k] === "string" && id.test(p[k])) ||
     typeof p.ageRecipient !== "string" || !/^age1[a-z0-9]{58}$/u.test(p.ageRecipient) ||
@@ -49,6 +53,7 @@ export function createPrivateR2StateExportOperator(input: {
   readonly selectedTargetId: string;
   readonly readCurrentApproval: (ref: string, target: string) => Promise<PrivateStateExportApproval | undefined>;
   readonly openBindings: () => { readonly database: D1Database; readonly bucket: Pick<R2Bucket, "get">;
+    readonly artifacts?: Pick<R2Bucket, "get">; readonly artifactsBucket?: string;
     readonly cryptoEnv: SecretCryptoEnvLike };
 }) {
   const { selectedTargetId, readCurrentApproval, openBindings } = input;
@@ -65,7 +70,7 @@ export function createPrivateR2StateExportOperator(input: {
         const p = await approval(ref);
         const encrypter = new Encrypter();
         encrypter.addRecipient(p.ageRecipient);
-        const { database, bucket, cryptoEnv } = openBindings();
+        const { database, bucket, cryptoEnv, artifacts, artifactsBucket } = openBindings();
         const production: Record<string, string | undefined> = {};
         for (const key of [...SECRET_STORE_KEY_ENV_KEYS, SECRET_STORE_PARTITION_KEYS_ENV]) production[key] = cryptoEnv[key];
         const crypto = StateArtifactCrypto.fromEnv(production);
@@ -78,8 +83,11 @@ export function createPrivateR2StateExportOperator(input: {
           const canonicalRef = new ObjectKeyArtifactReferenceAllocator().allocate({ kind: "state",
             workspaceId: p.workspaceId, subject: { kind: "capsule", id: p.capsuleId },
             generation: p.generation, environment: p.environment, storageRoot });
+          const configuration = p.configurationDigest && artifacts && artifactsBucket
+            ? await transferConfiguration(store, p.capsuleId, artifactsBucket) : undefined;
+          if (p.configurationDigest !== configuration?.digest || (configuration && configuration.source.sourceSnapshotId !== p.sourceSnapshotId)) refuse();
           if (stableStringify(await approval(ref)) !== stableStringify(p)) refuse();
-          return { ...source, canonicalRef };
+          return { ...source, canonicalRef, ...(configuration ? { configuration } : {}) };
         };
         const source = await observe();
         const bytes = await readVerifiedTransferState(database, bucket, crypto, {
@@ -89,9 +97,13 @@ export function createPrivateR2StateExportOperator(input: {
         }, source.canonicalRef, source.action);
         try {
           await verifyTransferState(bytes, p);
-          const sealed = await encrypter.encrypt(bytes);
-          if (stableStringify(await observe()) !== stableStringify(source)) refuse();
-          return sealed;
+          const payload = source.configuration
+            ? await readTransferBundle(source.configuration, artifacts!, crypto, bytes) : bytes;
+          try {
+            const sealed = await encrypter.encrypt(payload);
+            if (stableStringify(await observe()) !== stableStringify(source)) refuse();
+            return sealed;
+          } finally { if (payload !== bytes) payload.fill(0); }
         } finally { bytes.fill(0); }
       } catch { refuse(); }
     },
