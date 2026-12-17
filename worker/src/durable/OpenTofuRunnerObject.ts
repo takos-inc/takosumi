@@ -14,9 +14,10 @@ import {
 } from "../../../core/adapters/storage/control-d1/recovery-state-reader.ts";
 import { storedCapsuleScope } from "../stored-object-owner-resolver.ts";
 import { storedServiceCompositionFromEnv, type StoredBucketRole } from "../stored-service-usage.ts";
-import { assertStoredReleaseRunLease, assertStoredRetiredSourceArchiveDeletions, assertStoredRunLease, assertStoredSourceArchiveCleanup, readStoredRunLeaseHeader, runnerStoredServiceBucket, STORED_RUN_LEASE_HEADER, type SourceArchiveCleanupAllocation, type StoredReleaseParent, type StoredRunLease } from "../stored-service-owner-context.ts";
+import { reserveRunnerStorage, releaseRunnerStorage, type RunnerStorageReservation, assertStoredReleaseRunLease, assertStoredRetiredSourceArchiveDeletions, assertStoredRunLease, assertStoredSourceArchiveCleanup, readStoredRunLeaseHeader, runnerStoredServiceBucket, STORED_RUN_LEASE_HEADER, type SourceArchiveCleanupAllocation, type StoredReleaseParent, type StoredRunLease } from "../stored-service-owner-context.ts";
 import {
   maxStateArtifactCiphertextBytes,
+  sealedStateArtifactBytes,
   StateArtifactCrypto,
   type SealedArtifact,
 } from "../state_crypto.ts";
@@ -2706,6 +2707,7 @@ const createOpenTofuRunnerObjectClass = (
         signal: request.signal,
       });
     };
+    let reservation: RunnerStorageReservation | undefined;
     let mutationPreparation: RunnerMutationDispatchRecord | undefined;
     let mutationDispatch: RunnerMutationDispatchRecord | undefined;
     let mutationRequest: Request | undefined;
@@ -2911,6 +2913,22 @@ const createOpenTofuRunnerObjectClass = (
           runId, url, restoredPlan,
         );
         assertSavedPlanMatchesState(planStateMetadata, canonicalStateMetadata);
+        const composition = storedServiceCompositionFromEnv(this.env);
+        if (composition?.reservations) {
+          if (!originalLease || !stateScope || !this.env.R2_STATE ||
+            (mutationPreparation.action === "apply" && (!rawOutputRef || !this.env.R2_ARTIFACTS))) {
+            throw new Error("Runner storage allocation unavailable");
+          }
+          reservation = await reserveRunnerStorage(
+            this.env.TAKOSUMI_CONTROL_DB, composition, originalLease, stateScope, {
+              state: sealedStateArtifactBytes(this.#artifactLimits.state),
+              evidence: this.#artifactLimits.runnerResponse,
+              ...(mutationPreparation.action === "apply" ? { rawOutput: {
+                key: rawOutputRef!, maxBytes: sealedStateArtifactBytes(this.#artifactLimits.output),
+              } } : {}),
+            },
+          );
+        }
         // Preflight cancellation before advancing the durable phase. Snapshot
         // renewable material after that await so preparation updates are not lost.
         // An already-aborted request is a provable pre-dispatch failure.
@@ -2992,6 +3010,7 @@ const createOpenTofuRunnerObjectClass = (
         await this.#releaseReleasePreparation(releasePreparation);
       }
       if (notDispatched) {
+        if (reservation) await this.#releaseUnusedStorage(reservation);
         console.error("OpenTofu runner mutation failed before dispatch", {
           action: notDispatched.action,
           reason: notDispatched.notDispatched?.reason,
@@ -3146,6 +3165,7 @@ const createOpenTofuRunnerObjectClass = (
           providerExecutionFailed,
           mutationDispatch!,
           originalLease?.leaseToken,
+          reservation,
         );
       }
       if (runnerResponse.ok && stateKeys.length > 0) {
@@ -3195,19 +3215,29 @@ const createOpenTofuRunnerObjectClass = (
     return this.#stateCryptoInstance;
   }
 
+  async #releaseUnusedStorage(reservation: RunnerStorageReservation): Promise<void> {
+    try {
+      await releaseRunnerStorage(this.env.TAKOSUMI_RUNNER_STORAGE_RESERVATIONS!, reservation);
+    } catch {
+      // A lost cleanup acknowledgement cannot undo a durable terminal result.
+      console.warn("Runner storage release requires reconciliation");
+    }
+  }
+
   #r2State(
     runId?: string,
     scope?: StateScope,
     restoreStageRef?: string,
     restoreCleanup?: { readonly runId: string; readonly scopeKey: string; readonly stateRef: string },
     expectedLeaseToken?: string,
+    reservation?: RunnerStorageReservation,
   ): NonNullable<CloudflareWorkerEnv["R2_STATE"]> {
     const bucket = this.env.R2_STATE;
     if (!bucket) {
       throw new Error("R2_STATE binding is not configured for state objects");
     }
     const composition = storedServiceCompositionFromEnv(this.env);
-    if (composition) return runnerStoredServiceBucket(bucket, composition, this.env.TAKOSUMI_CONTROL_DB, { bucketRole: "state", runId, scope, restoreStageRef, restoreCleanup, expectedLeaseToken });
+    if (composition) return runnerStoredServiceBucket(bucket, composition, this.env.TAKOSUMI_CONTROL_DB, { bucketRole: "state", runId, scope, restoreStageRef, restoreCleanup, expectedLeaseToken, reservation });
     // An `apps/{cap}` state key is measured for its Capsule, read from the key
     // Core allocated from the persisted root (TASK-0118 P9.1-f). Until 9B the
     // host contract also needs a Workspace scope: the Capsule's frozen
@@ -3227,10 +3257,10 @@ const createOpenTofuRunnerObjectClass = (
     });
   }
 
-  #storedBucket(role: Exclude<StoredBucketRole, "state" | "backups">, runId?: string, scope?: StateScope, expectedLeaseToken?: string): R2Bucket {
+  #storedBucket(role: Exclude<StoredBucketRole, "state" | "backups">, runId?: string, scope?: StateScope, expectedLeaseToken?: string, reservation?: RunnerStorageReservation): R2Bucket {
     const bucket = role === "artifacts" ? this.env.R2_ARTIFACTS : this.env.R2_SOURCE;
     if (!bucket) throw new Error("R2 storage binding is not configured");
-    return runnerStoredServiceBucket(bucket, storedServiceCompositionFromEnv(this.env), this.env.TAKOSUMI_CONTROL_DB, { bucketRole: role, runId, scope, expectedLeaseToken });
+    return runnerStoredServiceBucket(bucket, storedServiceCompositionFromEnv(this.env), this.env.TAKOSUMI_CONTROL_DB, { bucketRole: role, runId, scope, expectedLeaseToken, reservation });
   }
 
   // Source-sync relay: dispatch the run to the container, then on success pull
@@ -3737,6 +3767,7 @@ const createOpenTofuRunnerObjectClass = (
     providerExecutionFailed: boolean,
     mutationDispatch: RunnerMutationDispatchRecord,
     expectedLeaseToken?: string,
+    reservation?: RunnerStorageReservation,
   ): Promise<Response> {
     let stateResponse: Response;
     try {
@@ -3803,7 +3834,7 @@ const createOpenTofuRunnerObjectClass = (
         ? "provider_failed_state_persisted"
         : "committed",
     );
-    const bucket = this.#r2State(applyRunId, scope, undefined, undefined, expectedLeaseToken);
+    const bucket = this.#r2State(applyRunId, scope, undefined, undefined, expectedLeaseToken, reservation);
     assertStateRefForScope(scope);
     const objectKey = scope.stateRef;
     const evidenceArtifact = await this.#persistExecutionEvidenceObject(
@@ -3820,7 +3851,7 @@ const createOpenTofuRunnerObjectClass = (
         ? await this.#prepareRawOutputs(rawOutputRef!, payload)
         : undefined;
     const persistedRawOutputs = preparedRawOutputs
-      ? await this.#persistPreparedRawOutputs(applyRunId, preparedRawOutputs, expectedLeaseToken)
+      ? await this.#persistPreparedRawOutputs(applyRunId, preparedRawOutputs, expectedLeaseToken, reservation)
       : undefined;
     const persistedRawOutputRef = persistedRawOutputs?.ref;
     try {
@@ -3918,6 +3949,11 @@ const createOpenTofuRunnerObjectClass = (
         : {}),
       providerExecutionFailed,
     });
+    // A failed provider can still commit State and evidence. Only the raw
+    // output slot is unused, and only after that completion is durable.
+    if (reservation && action === "apply" && providerExecutionFailed) {
+      await this.#releaseUnusedStorage(reservation);
+    }
     const persistedState = {
       generation: scope.generation,
       stateRef: objectKey,
@@ -3977,11 +4013,12 @@ const createOpenTofuRunnerObjectClass = (
     runId: string,
     prepared: PreparedRawOutputs,
     expectedLeaseToken?: string,
+    reservation?: RunnerStorageReservation,
   ): Promise<PersistedRawOutputs> {
     let ciphertextLength = prepared.sealed.ciphertextLength;
     try {
       await putR2ObjectWithRetry(
-        this.#storedBucket("artifacts", runId, undefined, expectedLeaseToken),
+        this.#storedBucket("artifacts", runId, undefined, expectedLeaseToken, reservation),
         prepared.key,
         prepared.sealed.ciphertext,
         {

@@ -56,6 +56,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * historical immutable-state subset; requires a qualified owner inventory. */
   readonly TAKOSUMI_STORED_SERVICE_USAGE?: import("./stored-service-usage.ts").StoredServiceUsagePort;
   readonly TAKOSUMI_STORED_OBJECT_OWNERS?: import("./stored-service-usage.ts").StoredObjectOwnerPort;
+  /** Optional private reservation service paired with the complete store profile. */
+  readonly TAKOSUMI_RUNNER_STORAGE_RESERVATIONS?: import("./stored-service-usage.ts").RunnerStorageReservations;
   /** Backup/export bucket (`takosumi-backups`, core-spec.md §26 / §33). */
   /**
    * Required, not optional: `checkPlatformBindings` calls it required and a

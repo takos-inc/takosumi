@@ -213,6 +213,19 @@ export class StateArtifactCrypto {
   }
 }
 
+/** Exact size emitted by seal(). Legacy encodings are read-only. */
+export function sealedStateArtifactBytes(maxPlaintextBytes: number): number {
+  if (!Number.isSafeInteger(maxPlaintextBytes) || maxPlaintextBytes < 0) {
+    throw new TypeError("maxPlaintextBytes must be a non-negative safe integer");
+  }
+  return (
+    STATE_ARTIFACT_V2_MAGIC.byteLength +
+    AES_GCM_IV_BYTES +
+    maxPlaintextBytes +
+    AES_GCM_TAG_BYTES
+  );
+}
+
 /**
  * Maximum ciphertext length accepted for an artifact with the supplied
  * plaintext cap. The larger legacy bound keeps pre-v2 base64-wrapped objects
@@ -221,14 +234,7 @@ export class StateArtifactCrypto {
 export function maxStateArtifactCiphertextBytes(
   maxPlaintextBytes: number,
 ): number {
-  if (!Number.isSafeInteger(maxPlaintextBytes) || maxPlaintextBytes < 0) {
-    throw new TypeError("maxPlaintextBytes must be a non-negative safe integer");
-  }
-  const nativeBytes =
-    STATE_ARTIFACT_V2_MAGIC.byteLength +
-    AES_GCM_IV_BYTES +
-    maxPlaintextBytes +
-    AES_GCM_TAG_BYTES;
+  const nativeBytes = sealedStateArtifactBytes(maxPlaintextBytes);
   const legacyBase64Bytes = Math.ceil(maxPlaintextBytes / 3) * 4;
   const legacyBytes = AES_GCM_IV_BYTES + legacyBase64Bytes + AES_GCM_TAG_BYTES;
   const legacyPlaceholderPrefixBytes = LEGACY_PLACEHOLDER_PREFIX.byteLength;

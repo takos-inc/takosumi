@@ -40,6 +40,7 @@ import { RUN_DEADLINE_AT_HEADER, RUNNER_RUN_BUDGET_MS_HEADER } from "../../../..
 import { privateRunFileManifestDigest } from "../../../../core/shared/private_run_file_refresh.ts";
 import { handleRunnerRequestWithDependencies } from "../../../../runner/lib/http_server.ts";
 import { CloudflareContainerOpenTofuRunner } from "../../../../worker/src/container_runner.ts";
+import { storedDigest, storedNativeVersion, storedObjectReference, type RunnerStorageSlot } from "../../../../worker/src/stored-service-usage.ts";
 import { readStoredRunLeaseHeader, storedRunLeaseHeaderValue, STORED_RUN_LEASE_HEADER } from "../../../../worker/src/stored-service-owner-context.ts";
 import { RUN_ROOT } from "../../../../runner/lib/constants.ts";
 
@@ -8966,6 +8967,7 @@ class FailingR2Bucket extends FakeR2Bucket {
 }
 
 class FakeR2ObjectBody implements R2ObjectBody {
+  get version(): string { return this.etag; }
   readonly size: number;
   readonly uploaded = new Date("2026-06-03T00:00:00.000Z");
   readonly httpMetadata?: R2Object["httpMetadata"];
@@ -9486,3 +9488,100 @@ test("OpenTofu runner Durable Object releases pre-dispatch preparation on transi
   assert.equal(second.status, 200);
   assert.equal(providerCalls, 1);
 });
+
+for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "failed-provider", "apply", "destroy"] as const) {
+  test(`Runner storage reservation before provider dispatch: ${mode}`, async () => {
+    const action = mode === "destroy" ? "destroy" : "apply";
+    const planRunId = "plan_reservation";
+    const runId = "apply_" + planRunId;
+    const scope = capsuleStateScope();
+    const { workspaceId, environment } = scope;
+    const capsuleId = scope.subject.id;
+    const plan = { id: planRunId, workspaceId, capsuleId, capsuleCurrentStateVersionId: null, capsuleExecutionAuthorityEpoch: 1, capsuleContext: { workspaceId, capsuleId, environment } };
+    const apply = { id: runId, workspaceId, capsuleId, status: "running", planRunId, expected: { planRunId, currentStateVersionId: null, capsuleExecutionAuthorityEpoch: 1 } };
+    let lease = "original";
+    const database = {
+      prepare(sql: string) { return { bind(id: string) { return { async all() {
+        const ids = { id, space_id: workspaceId, installation_id: capsuleId, environment };
+        const results = sql.includes("pragma_table_info") ? [] : sql.includes("from capsules")
+          ? [{ ...ids, current_state_generation: 0, current_state_version_id: null, execution_authority_epoch: 1, record_json: JSON.stringify({ id, workspaceId, environment }) }]
+          : [{ ...ids, type: action === "apply" ? "apply" : "destroy_apply", status: "running", lease_token: lease, run_json: JSON.stringify(id === runId ? apply : plan) }];
+        return { success: true, results };
+      } }; } }; },
+    } as unknown as D1Database;
+    const artifacts = new FakeR2Bucket();
+    await seedEncryptedPlan(artifacts, planRunId);
+    const planObject = (await artifacts.get("opentofu-plan-runs/" + planRunId + "/tfplan.enc"))!;
+    const planRef = await storedObjectReference("artifacts", planObject.key, "source_artifacts");
+    const storage = new FakeDoStorage();
+    const calls: string[] = [];
+    const writes = new Map<string, string | undefined>();
+    const reservationRef = await storedDigest(JSON.stringify(["takosumi.runner-storage.v1", workspaceId, runId]));
+    let requestSlots: readonly RunnerStorageSlot[] = [];
+    const successful = mutationSuccessContainer(planRunId, () => calls.push("provider"));
+    const runner = runnerWithContainer(artifacts, {
+      async containerFetch(request) {
+        const response = await successful.containerFetch(request);
+        if (request.method !== "POST") return response;
+        if (mode === "lost-provider") throw new Error("lost response");
+        if (mode !== "failed-provider") return response;
+        return Response.json({
+          ...await response.json() as Record<string, unknown>,
+          status: "failed", exitCode: 1, providerExecutionFailure: { kind: "provider_execution_failed" },
+        }, { status: 500 });
+      },
+    }, {
+      storage, stateBucket: new FakeR2Bucket(), env: {
+        TAKOSUMI_CONTROL_DB: database,
+        TAKOSUMI_RUN_CREDENTIAL_TOKEN_SECRET: RUN_CREDENTIAL_SIGNING_SECRET,
+        TAKOSUMI_STORED_OBJECT_OWNERS: { async resolveStoredObjectOwner() { return { workspaceId }; } },
+        TAKOSUMI_STORED_SERVICE_USAGE: {
+          async readStoredSource({ bucketRole }) { return { sourceRef: "source_" + bucketRole, epochRef: "epoch", qualificationDigest: PLAN_DIGEST }; },
+          async readStoredObject({ objectRef }) {
+            return objectRef === planRef
+              ? { workspaceId, revision: 1, bytes: String(planObject.size), versionDigest: await storedNativeVersion(planObject) }
+              : { workspaceId, revision: 0, bytes: "0", versionDigest: null };
+          },
+          async prepareStoredObject(input) {
+            writes.set(input.objectRef, input.reservationRef);
+            return { dispatch: true, dispatchToken: "a".repeat(64), intent: {
+              operationRef: input.operationRef, expectedRevision: 0, kind: "put", state: "pending", ...input.desired!,
+            } };
+          },
+          async confirmStoredObject() {},
+          async cancelStoredObject() { throw new Error("unexpected cancellation"); },
+        },
+        TAKOSUMI_RUNNER_STORAGE_RESERVATIONS: {
+          async reserveRunnerStorage(input) {
+            calls.push("reserve:" + mutationAuthorityPhase(storage));
+            requestSlots = input.slots;
+            if (mode === "capacity") throw new Error("insufficient storage");
+            if (mode === "takeover") lease = "successor";
+            return { reservationRef: mode === "wrong-ack" ? "other" : input.reservationRef, accepted: true };
+          },
+          async releaseRunnerStorage(input) { calls.push("release"); return { reservationRef: input.reservationRef, released: true }; },
+        },
+      },
+    });
+    const token = await signedMutationToken(planRunId, { action, jti: "reserve" });
+    const request = signedMutationRequest(planRunId, token, { action, stateScope: scope, ...(action === "apply" ? { rawOutputRef: rawOutputRefFor(planRunId) } : {}) });
+    request.headers.set(STORED_RUN_LEASE_HEADER, storedRunLeaseHeaderValue({ runId, leaseToken: lease })!);
+    const response = await runner.fetch(request);
+    const admitted = ["apply", "destroy", "failed-provider", "lost-provider"].includes(mode);
+    assert.deepEqual(calls, ["reserve:preparing", ...(admitted ? ["provider"] : []), ...(mode === "failed-provider" ? ["release"] : [])]);
+    assert.deepEqual(requestSlots.map(slot => slot.maxBytes), [16 * 1024 ** 2 + 33, 6 * 1024 ** 2, ...(action === "apply" ? [4 * 1024 ** 2 + 33] : [])]);
+    if (mode === "lost-provider") {
+      assert.equal(response.ok, false);
+      assert.equal(writes.size, 0);
+    } else if (admitted) {
+      assert.equal(response.status, mode === "failed-provider" ? 500 : 200);
+      const usedSlots = mode === "failed-provider" ? requestSlots.slice(0, 2) : requestSlots;
+      for (const slot of usedSlots) assert.equal(writes.get(slot.objectRef), reservationRef);
+      assert.equal(writes.size, usedSlots.length + 1);
+      assert.equal([...writes.values()].filter(ref => ref === undefined).length, 1);
+    } else {
+      assertMutationNotDispatchedResponse(await response.text(), action);
+      assert.equal(writes.size, 0);
+    }
+  });
+}

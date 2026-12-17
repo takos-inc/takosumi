@@ -47,6 +47,7 @@ export interface StoredServiceUsagePort {
   readStoredSource(input: { readonly bucketRole: StoredBucketRole; readonly writerId: string }): Promise<{ readonly sourceRef: string; readonly epochRef: string; readonly qualificationDigest: string }>;
   readStoredObject(input: StoredObjectContext): Promise<StoredObjectSnapshot>;
   prepareStoredObject(input: StoredObjectContext & {
+    readonly reservationRef?: string;
     readonly operationRef: string;
     readonly expectedRevision: number;
     readonly expectedVersionDigest: string | null;
@@ -69,12 +70,31 @@ export interface StoredObjectOwnerPort {
   /** Trusted allocation/ledger lookup. Raw object keys stay on the OSS side. */
   resolveStoredObjectOwner(input: { readonly bucketRole: StoredBucketRole; readonly key: string }): Promise<StoredObjectOwner | null>;
 }
+export interface RunnerStorageSlot {
+  readonly bucketRole: "state" | "artifacts";
+  readonly sourceRef: string;
+  readonly objectRef: string;
+  readonly maxBytes: number;
+}
+export interface RunnerStorageReservations {
+  reserveRunnerStorage(input: {
+    readonly workspaceId: string;
+    readonly reservationRef: string;
+    readonly slots: readonly RunnerStorageSlot[];
+  }): Promise<{ readonly reservationRef: string; readonly accepted: true }>;
+  releaseRunnerStorage(input: {
+    readonly workspaceId: string;
+    readonly reservationRef: string;
+  }): Promise<{ readonly reservationRef: string; readonly released: true }>;
+}
 export interface StoredServiceComposition {
+  readonly reservations?: RunnerStorageReservations;
   readonly usage: StoredServiceUsagePort;
   readonly owners: StoredObjectOwnerPort;
 }
 
 export function storedServiceCompositionFromEnv(env: {
+  readonly TAKOSUMI_RUNNER_STORAGE_RESERVATIONS?: RunnerStorageReservations;
   readonly TAKOSUMI_STORED_SERVICE_USAGE?: StoredServiceUsagePort;
   readonly TAKOSUMI_STORED_OBJECT_OWNERS?: StoredObjectOwnerPort;
   readonly TAKOSUMI_ARTIFACT_STORAGE_USAGE?: unknown;
@@ -82,14 +102,16 @@ export function storedServiceCompositionFromEnv(env: {
   const usage = env.TAKOSUMI_STORED_SERVICE_USAGE;
   const owners = env.TAKOSUMI_STORED_OBJECT_OWNERS;
   if (Boolean(usage) !== Boolean(owners) || (usage && env.TAKOSUMI_ARTIFACT_STORAGE_USAGE)) throw new StoredServiceUsageError();
-  return usage && owners ? { usage, owners } : undefined;
+  const reservations = env.TAKOSUMI_RUNNER_STORAGE_RESERVATIONS;
+  if (reservations !== undefined && (!reservations || !usage)) throw new StoredServiceUsageError();
+  return usage && owners ? { usage, owners, ...(reservations ? { reservations } : {}) } : undefined;
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
 const DIGEST = /^sha256:[0-9a-f]{64}$/u;
 const INTEGER = /^(?:0|[1-9][0-9]{0,255})$/u;
 const DEADLINE = 15_000;
-const DEFAULT_MAX_BYTES = 512 * 1024 * 1024;
+export const STORED_SERVICE_MAX_BYTES = 512 * 1024 * 1024;
 const encoder = new TextEncoder();
 
 export class StoredServiceUsageError extends Error {
@@ -224,6 +246,13 @@ function conditionMatches(object: R2Object | null, condition: R2PutOptions["only
   return true;
 }
 
+export async function storedSourceRef(usage: StoredServiceUsagePort, bucketRole: StoredBucketRole, writerId: string): Promise<string> {
+  const source = await storedServiceCall(() => usage.readStoredSource({ bucketRole, writerId }));
+  if (!source) throw new StoredServiceUsageError();
+  id(source.sourceRef); id(source.epochRef); digest(source.qualificationDigest);
+  return source.sourceRef;
+}
+
 /** Every PUT/DELETE is admitted before the native effect; exact replay never
  * dispatches a second effect. All participating writers must use this profile.
  */
@@ -232,6 +261,7 @@ export function storedServiceUsageBucket(bucket: R2Bucket, composition: StoredSe
   readonly writerId: string;
   /** Only a caller already holding Core-validated ownership may supply this. */
   readonly owner?: StoredObjectOwner;
+  readonly reservationForPut?: (key: string, context: StoredObjectContext, bytes: number) => string | undefined;
   /** Strict local mutation authority. Historical owner reads cannot authorize
    * a custody intent. Failure occurs before any remote PREPARE mutation. */
   readonly beforePrepare?: (key: string, kind: "put" | "delete") => Promise<void>;
@@ -245,19 +275,17 @@ export function storedServiceUsageBucket(bucket: R2Bucket, composition: StoredSe
   const fixedOwner = input.owner === undefined ? undefined : storedObjectOwner(input.owner);
   const bucketRole = input.bucketRole;
   const writerId = input.writerId;
-  const maximum = input.maxBytes ?? DEFAULT_MAX_BYTES;
-  if (!Number.isSafeInteger(maximum) || maximum <= 0 || maximum > DEFAULT_MAX_BYTES) throw new StoredServiceUsageError();
+  const maximum = input.maxBytes ?? STORED_SERVICE_MAX_BYTES;
+  if (!Number.isSafeInteger(maximum) || maximum <= 0 || maximum > STORED_SERVICE_MAX_BYTES) throw new StoredServiceUsageError();
   const context = async (key: string): Promise<StoredObjectContext> => {
     keyValue(key);
     const resolved = fixedOwner ?? await storedServiceCall(() => composition.owners.resolveStoredObjectOwner({ bucketRole, key }));
     if (!resolved) throw new StoredServiceUsageError();
     const owner = storedObjectOwner(resolved);
-    const source = await storedServiceCall(() => composition.usage.readStoredSource({ bucketRole, writerId }));
-    if (!source) throw new StoredServiceUsageError();
-    id(source.sourceRef); id(source.epochRef); digest(source.qualificationDigest);
+    const sourceRef = await storedSourceRef(composition.usage, bucketRole, writerId);
     // Key order is part of every operation digest: a legacy owner keeps the
     // exact context shape it always had; an `apps/` owner adds capsuleId.
-    return { sourceRef: source.sourceRef, bucketRole, writerId, ...owner, objectRef: await storedObjectReference(bucketRole, key, source.sourceRef) };
+    return { sourceRef, bucketRole, writerId, ...owner, objectRef: await storedObjectReference(bucketRole, key, sourceRef) };
   };
   const observe = async (key: string) => await storedServiceCall(() => bucket.head(key));
   const reconcile = async (ctx: StoredObjectContext, key: string, intent: StoredObjectIntent, dispatchToken: string, originalVersionDigest: string | null, immutableCreate = false): Promise<R2ObjectBody | null> => {
@@ -318,7 +346,8 @@ export function storedServiceUsageBucket(bucket: R2Bucket, composition: StoredSe
       if (!conditionMatches(prior, putOptions.onlyIf)) return null;
       const operationRef = `m_${(await storedDigest(JSON.stringify([ctx, snapshot.revision, "put", desiredDigest]))).slice(7)}`;
       if (input.beforePrepare) await storedServiceCall(() => input.beforePrepare!(key, "put"));
-      const prepared = await storedServiceCall(() => composition.usage.prepareStoredObject({ ...ctx, operationRef, expectedRevision: snapshot.revision, expectedVersionDigest: snapshot.versionDigest, desired: { bytes: String(bytes.byteLength), contentDigest: desiredDigest } }));
+      const reservationRef = input.reservationForPut?.(key, ctx, bytes.byteLength);
+      const prepared = await storedServiceCall(() => composition.usage.prepareStoredObject({ ...ctx, ...(reservationRef ? { reservationRef } : {}), operationRef, expectedRevision: snapshot.revision, expectedVersionDigest: snapshot.versionDigest, desired: { bytes: String(bytes.byteLength), contentDigest: desiredDigest } }));
       const intent = validIntent(prepared?.intent);
       if (intent.operationRef !== operationRef || intent.expectedRevision !== snapshot.revision || intent.kind !== "put" || intent.bytes !== String(bytes.byteLength) || intent.contentDigest !== desiredDigest || typeof prepared.dispatch !== "boolean") throw new StoredServiceUsageError();
       if (!prepared.dispatch) throw new StoredServiceUsageError();
