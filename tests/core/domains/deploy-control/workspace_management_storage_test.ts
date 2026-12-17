@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { runWorkspaceTransfer, type TransferApproval, type TransferOperator } from "../../../../core/domains/deploy-control/workspace_transfer.ts";
 import type { Miniflare } from "miniflare";
 import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 
@@ -741,11 +742,22 @@ interface Adapter {
   readonly store: OpenTofuControlStore;
   readonly reopen: () => OpenTofuControlStore;
   readonly database?: ReplayRecordMutatingD1;
-  /** Fixture for the not-yet-public abort operation; no production bypass. */
+  /** Exercise the private abort command through a reopened durable adapter. */
   readonly resumeManagement?: (workspaceId: string) => Promise<void>;
   readonly setStoredSourceSyncAuthority?: (runId: string, value: unknown) => Promise<void>;
   /** Fixture-only raw JSON mutation for persisted numeric representation checks. */
   readonly setStoredRunUpdatedAtNumericOne?: (runId: string) => Promise<void>;
+}
+
+async function abortDrain(store: OpenTofuControlStore, workspaceId: string) {
+  const ws = (await store.getWorkspace(workspaceId))!;
+  const management = (await store.getWorkspaceManagement(workspaceId))!;
+  if (management.managementState !== "draining") throw new Error("Expected a draining workspace");
+  const result = await store.decideWorkspaceManagement({
+    workspaceId, ownerUserId: ws.ownerUserId, action: "abort-drain",
+    managementState: "draining", managementEpoch: management.managementEpoch,
+  });
+  expect(result.status).toBe("resumed");
 }
 
 async function adapters(): Promise<readonly Adapter[]> {
@@ -765,10 +777,7 @@ async function adapters(): Promise<readonly Adapter[]> {
       store: new SqlOpenTofuControlStore({ client: pgClient }),
       reopen: () => new SqlOpenTofuControlStore({ client: pgClient }),
       async resumeManagement(workspaceId) {
-        await pgClient.query(
-          "update takosumi_workspaces set management_state = 'active', management_epoch = management_epoch + 1 where id = $1 and management_state = 'draining'",
-          [workspaceId],
-        );
+        await abortDrain(new SqlOpenTofuControlStore({ client: pgClient }), workspaceId);
       },
       async setStoredSourceSyncAuthority(runId, value) {
         await pgClient.query(
@@ -789,9 +798,7 @@ async function adapters(): Promise<readonly Adapter[]> {
       reopen: () => new CloudflareD1OpenTofuControlStore(d1),
       database: d1,
       async resumeManagement(workspaceId) {
-        await d1.prepare(
-          "update workspaces set management_state = 'active', management_epoch = management_epoch + 1 where id = ? and management_state = 'draining'",
-        ).bind(workspaceId).run();
+        await abortDrain(new CloudflareD1OpenTofuControlStore(d1), workspaceId);
       },
       async setStoredSourceSyncAuthority(runId, value) {
         if (value === undefined) {
@@ -805,6 +812,138 @@ async function adapters(): Promise<readonly Adapter[]> {
     },
   ];
 }
+
+test("whole Workspace transfer requires unchanged inventory and a single destination across lost acknowledgements", async () => {
+  const db = new ReplayRecordMutatingD1();
+  const store = new CloudflareD1OpenTofuControlStore(db);
+  const workspaceId = "transfer-source";
+  const one = await recoveryCommand(store, "transfer-one", workspaceId);
+  const two = await recoveryCommand(store, "transfer-two", workspaceId);
+  for (const command of [one, two]) expect((await store.commitRecoveredState(command)).status).toBe("committed");
+  const ownerUserId = (await store.getWorkspace(workspaceId))!.ownerUserId;
+  const common = { workspaceId, ownerUserId, sourceId: "origin", approvalRef: "transfer-approval", expiresAt: Date.now() + 60_000 };
+  let approval: TransferApproval | undefined = { ...common, action: "drain", managementEpoch: 1 };
+  const pins = new Map<string, unknown>();
+  let failAfterPin = false;
+  let revoke = false;
+  let planChanged = false;
+  const operator: TransferOperator = {
+    store, sourceId: common.sourceId,
+    readCurrentApproval: async () => approval,
+    readDestinationEvidence: async scope => {
+      if (revoke) approval = undefined;
+      return planChanged ? undefined : { ...scope, sourceCredentialsRetired: true,
+        allAppOwnersConfirmed: true, destinationWritesDisabled: true, planExitCode: 0 };
+    },
+    decisions: { async transaction(run) {
+      const result = await run({
+        async get<T>(k: string) { return pins.get(k) as T | undefined; },
+        async put(k, v) { pins.set(k, v); },
+      });
+      if (failAfterPin) throw new Error("simulated pin acknowledgement loss");
+      return result;
+    } },
+  };
+  const act = () => runWorkspaceTransfer(operator, common.approvalRef);
+  const refuse = () => expect(act()).rejects.toThrow("workspace_transfer_refused");
+  expect((await act()).status).toBe("started");
+  approval = { ...common, action: "freeze", managementEpoch: 2 };
+  expect((await act()).status).toBe("frozen");
+  approval = { ...common, action: "inventory", managementEpoch: 2 };
+  const manifest = await act();
+  if (manifest.status !== "inventory") throw new Error("missing inventory");
+  expect(manifest.count).toBe(2);
+  const release = { ...common, action: "release" as const, managementEpoch: 2,
+    destinationId: "dest-one", inventoryDigest: manifest.inventoryDigest, evidenceDigest: RECOVERY_EVIDENCE };
+  approval = { ...release, inventoryDigest: RECOVERY_DIGEST };
+  await refuse();
+  approval = release;
+  planChanged = true;
+  await refuse();
+  planChanged = false;
+  revoke = true;
+  await refuse();
+  expect(pins.size).toBe(0);
+  revoke = false;
+  approval = release;
+  failAfterPin = true;
+  await refuse();
+  expect(pins.size).toBe(1);
+  failAfterPin = false;
+  approval = { ...release, destinationId: "dest-two" };
+  await refuse();
+  expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("frozen");
+  approval = release;
+  const commit = store.decideWorkspaceManagement.bind(store);
+  store.decideWorkspaceManagement = async input => {
+    await commit(input);
+    throw new Error("simulated release acknowledgement loss");
+  };
+  await refuse();
+  expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("released");
+  const reopened = new CloudflareD1OpenTofuControlStore(db);
+  expect(await runWorkspaceTransfer({ ...operator, store: reopened }, common.approvalRef)).toMatchObject({
+    status: "source-retired", inventoryDigest: manifest.inventoryDigest, destinationId: "dest-one",
+  });
+  approval = { ...release, destinationId: "dest-two" };
+  await refuse();
+  approval = release;
+  pins.clear();
+  await refuse();
+  for (const c of [one, two]) expect(await reopened.getStateVersion(c.stateVersion.id)).toEqual(c.stateVersion);
+});
+
+test("Workspace transfer decisions bind owner, observed state and epoch and never reopen a frozen or released source", async () => {
+  for (const { label, store, reopen } of await adapters()) {
+    const ws = workspace("decision-" + label);
+    const workspaceId = ws.id, ownerUserId = ws.ownerUserId;
+    const original = { workspaceId, managementState: "active" as const, managementEpoch: 1 };
+    const draining = { workspaceId, managementState: "draining" as const, managementEpoch: 2 };
+    const abort = { ...draining, ownerUserId, action: "abort-drain" as const };
+    const release = { workspaceId, ownerUserId, action: "release" as const, managementState: "frozen" as const, managementEpoch: 4 };
+    expect((await store.decideWorkspaceManagement(abort)).status, label).toBe("not_found");
+    await store.putWorkspace(ws);
+    expect((await store.decideWorkspaceManagement(abort)).status, label).toBe("conflict");
+    expect((await store.beginWorkspaceDraining(workspaceId, original, "other")).status, label).toBe("conflict");
+    expect((await store.beginWorkspaceDraining(workspaceId, original, ownerUserId)).status, label).toBe("started");
+    expect((await store.beginWorkspaceDraining(workspaceId, original, "other")).status, label).toBe("conflict");
+    expect((await store.freezeWorkspaceManagementIfQuiescent(draining, "other")).status, label).toBe("conflict");
+    for (const invalid of [{ ...abort, managementEpoch: Number.MAX_SAFE_INTEGER },
+      { ...abort, managementState: "frozen" }, { ...abort, action: "resume" }, { ...abort, ownerUserId: "" }]) {
+      await expect(store.decideWorkspaceManagement(invalid as typeof abort)).rejects.toThrow();
+    }
+    expect((await store.decideWorkspaceManagement({ ...abort, ownerUserId: "another" })).status, label).toBe("conflict");
+    expect((await store.decideWorkspaceManagement({ ...release, managementEpoch: 2 })).status, label).toBe("conflict");
+    expect(await store.getWorkspaceManagement(workspaceId), label).toEqual(draining);
+    const command = { ...abort };
+    const pending = store.decideWorkspaceManagement(command);
+    Object.assign(command, { managementEpoch: 12, ownerUserId: "different" });
+    const resumed = { ...original, managementEpoch: 3 };
+    expect(await pending, label).toEqual({ status: "resumed", management: resumed });
+    const next = reopen();
+    expect(await next.decideWorkspaceManagement(abort), label).toEqual({ status: "existing", management: resumed });
+    await expect(next.beginApplyRun(applyRun("old-" + label, workspaceId), original)).rejects
+      .toBeInstanceOf(WorkspaceManagementAdmissionConflictError);
+    expect((await next.beginWorkspaceDraining(workspaceId, resumed)).status, label).toBe("started");
+    expect((await next.decideWorkspaceManagement(abort)).status, label).toBe("conflict");
+    expect((await next.freezeWorkspaceManagementIfQuiescent({ ...draining, managementEpoch: 4 }, ownerUserId)).status, label).toBe("frozen");
+    expect((await next.freezeWorkspaceManagementIfQuiescent({ ...draining, managementEpoch: 4 }, "other")).status, label).toBe("conflict");
+    const lateAbort = { ...abort, managementEpoch: 4 };
+    expect((await next.decideWorkspaceManagement(lateAbort)).status, label).toBe("conflict");
+    expect((await next.decideWorkspaceManagement({ ...release, ownerUserId: "other" })).status, label).toBe("conflict");
+    expect((await next.decideWorkspaceManagement({ ...release, managementEpoch: 2 })).status, label).toBe("conflict");
+    const released = { workspaceId, managementState: "released", managementEpoch: 4 };
+    expect(await next.decideWorkspaceManagement(release), label).toEqual({ status: "released", management: released });
+    const final = reopen();
+    expect(await final.decideWorkspaceManagement(release), label).toEqual({ status: "existing", management: released });
+    expect((await final.decideWorkspaceManagement(lateAbort)).status, label).toBe("conflict");
+    expect((await final.decideWorkspaceManagement({ ...release, ownerUserId: "other" })).status, label).toBe("conflict");
+    expect((await final.beginWorkspaceDraining(workspaceId, { ...original, managementEpoch: 4 })).status, label).toBe("conflict");
+    await expect(final.beginApplyRun(applyRun("released-" + label, workspaceId), { ...original, managementEpoch: 4 }))
+      .rejects.toBeInstanceOf(WorkspaceManagementAdmissionConflictError);
+    expect(await final.getWorkspaceManagement(workspaceId), label).toEqual(released);
+  }
+});
 
 test("Workspace management observations cannot change stored admission authority", async () => {
   for (const { label, store } of await adapters()) {
@@ -1549,7 +1688,11 @@ test("workerd D1 freeze keeps recovery proof scoped to each failed create", asyn
       })).toMatchObject({ status: "started" });
       expect((await store.freezeWorkspaceManagementIfQuiescent({
         workspaceId: settledWorkspaceId, managementState: "draining", managementEpoch: 2,
-      })).status).toBe("frozen");
+      }, (await store.getWorkspace(settledWorkspaceId))!.ownerUserId)).status).toBe("frozen");
+      const release = { workspaceId: settledWorkspaceId, managementState: "frozen" as const,
+        ownerUserId: (await store.getWorkspace(settledWorkspaceId))!.ownerUserId, managementEpoch: 2, action: "release" as const };
+      expect((await store.decideWorkspaceManagement(release)).status).toBe("released");
+      expect((await store.decideWorkspaceManagement(release)).status).toBe("existing");
 
       const malformed = await recoveryCommand(store, "workerd-malformed");
       expect((await store.commitRecoveredState(malformed)).status).toBe("committed");

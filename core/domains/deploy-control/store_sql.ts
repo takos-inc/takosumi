@@ -397,6 +397,8 @@ import {
   validateCommitRestoredStateInterfaceMaterialization,
   validateCommitRunStateInterfaceMaterializationIntent,
 } from "./store.ts";
+import { workspaceManagementDecision, type WorkspaceManagementDecision,
+  type WorkspaceManagementDecisionResult } from "../workspaces/management_admission.ts";
 import { pgWorkspaceManagementForTransaction } from "../workspaces/management_admission_sql.ts";
 export { pgWorkspaceManagementForTransaction };
 import {
@@ -5454,6 +5456,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
   async beginWorkspaceDraining(
     workspaceId: string,
     expectedInput: WorkspaceManagementAuthority,
+    expectedOwnerUserId?: string,
   ): Promise<BeginWorkspaceDrainingResult> {
     const expected = { ...expectedInput };
     assertWorkspaceManagementAuthorityInput(expected, workspaceId);
@@ -5465,6 +5468,9 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         workspaceId,
       );
       if (current === undefined) return { status: "not_found" as const };
+      if (expectedOwnerUserId !== undefined && (await transaction.query<{ owner_user_id: string }>(
+        "select owner_user_id from takosumi_workspaces where id = $1", [expected.workspaceId],
+      )).rows[0]?.owner_user_id !== expectedOwnerUserId) return { status: "conflict" as const, management: current };
       if (
         current.managementState === "active" &&
         current.managementEpoch === expected.managementEpoch
@@ -5511,8 +5517,32 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     });
   }
 
+  async decideWorkspaceManagement(input: WorkspaceManagementDecision): Promise<WorkspaceManagementDecisionResult> {
+    const decision = workspaceManagementDecision(input);
+    const { expected, next } = decision;
+    return this.#client.transaction(async transaction => {
+      const current = await pgWorkspaceManagementForTransaction(transaction, expected.workspaceId);
+      if (!current) return { status: "not_found" as const };
+      const owner = (await transaction.query<{ owner_user_id: string }>(
+        "select owner_user_id from takosumi_workspaces where id = $1", [expected.workspaceId],
+      )).rows[0]?.owner_user_id;
+      if (owner !== expected.ownerUserId || current.managementState !== expected.managementState ||
+        current.managementEpoch !== expected.managementEpoch) return decision.observed(current, owner);
+      const changed = await transaction.query<{ id: string }>(
+        `update takosumi_workspaces set management_state = $1, management_epoch = $2
+          where id = $3 and owner_user_id = $4 and management_state = $5 and management_epoch = $6
+          returning id`,
+        [next.managementState, next.managementEpoch, expected.workspaceId, owner,
+          expected.managementState, expected.managementEpoch],
+      );
+      if (changed.rows[0]?.id !== expected.workspaceId) throw new Error("Workspace management decision failed");
+      return decision.applied();
+    });
+  }
+
   async freezeWorkspaceManagementIfQuiescent(
     expectedInput: FreezeWorkspaceManagementExpectation,
+    expectedOwnerUserId?: string,
   ): Promise<FreezeWorkspaceManagementResult> {
     const expected = structuredClone(expectedInput);
     assertWorkspaceFreezeExpectation(expected);
@@ -5525,6 +5555,9 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         expected.workspaceId,
       );
       if (current === undefined) return { status: "not_found" as const };
+      if (expectedOwnerUserId !== undefined && (await transaction.query<{ owner_user_id: string }>(
+        "select owner_user_id from takosumi_workspaces where id = $1", [expected.workspaceId],
+      )).rows[0]?.owner_user_id !== expectedOwnerUserId) return { status: "conflict" as const, management: current };
       if (current.managementEpoch !== expected.managementEpoch) {
         return {
           status: "conflict" as const,

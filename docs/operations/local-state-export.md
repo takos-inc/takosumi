@@ -68,7 +68,7 @@ Only one review per owner and app is active at a time. Resume it from the same
 login or cancel it before starting another. The review expires within five
 minutes or when the session expires, whichever comes first. This page never
 initiates a freeze or resumes a writer. An active Workspace requires separate
-operator coordination.
+operator coordination. Follow the [Workspace transfer procedure](../internal/workspace-management-quiescence.md#private-operator-decisions) for the stop, inventory and final release.
 
 The integration is opt-in on the existing staging shared-account origin. It
 requires a predeployed Control D1 schema, the original R2_STATE and crypto keys,
@@ -135,5 +135,9 @@ approved digest before the OpenTofu checks above. A successful copy leaves the
 Workspace frozen. No writer switch or approval service is installed by this adapter.
 
 Run `TAKOSUMI_TEST_STOCK_TOFU=1 bun --no-env-file test tests/worker/src/private_state_export_native_test.ts`
-for a local two-Worker rehearsal using synthetic approvals, native workerd D1 and R2,
-and a separate local OpenTofu directory. It makes no remote changes.
+for a local rehearsal with synthetic approvals, native workerd D1, R2, Durable
+Objects and a separate local OpenTofu directory. It tests the operator stop,
+the owner's download, a failed release without evidence and a verified release.
+Only the local built-in terraform_data fixture receives a destination Apply,
+after source retirement. The test checks that the source object, current version
+and local source file are unchanged. It makes no remote changes.

@@ -85,6 +85,8 @@ export {
   type WorkspaceOwnerMemberRepairInput,
   type WorkspaceReplacementInput,
 } from "../workspaces/store.ts";
+import { workspaceManagementDecision, type WorkspaceManagementDecision,
+  type WorkspaceManagementDecisionResult } from "../workspaces/management_admission.ts";
 import {
   assertWorkspaceFreezeExpectation,
   assertWorkspaceManagementAdmission,
@@ -3768,10 +3770,14 @@ export interface OpenTofuControlStore
   beginWorkspaceDraining(
     workspaceId: string,
     expected: WorkspaceManagementAuthority,
+    expectedOwnerUserId?: string,
   ): Promise<BeginWorkspaceDrainingResult>;
+  /** Private whole-Workspace decision. A frozen or released source cannot resume. */
+  decideWorkspaceManagement(input: WorkspaceManagementDecision): Promise<WorkspaceManagementDecisionResult>;
   /** All-Workspace blocker check and draining -> frozen CAS in one storage boundary. */
   freezeWorkspaceManagementIfQuiescent(
     expected: FreezeWorkspaceManagementExpectation,
+    expectedOwnerUserId?: string,
   ): Promise<FreezeWorkspaceManagementResult>;
 
   // Canonical Workspace membership ledger. The Workspace namespace owner is
@@ -5766,6 +5772,7 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
   async beginWorkspaceDraining(
     workspaceId: string,
     expected: WorkspaceManagementAuthority,
+    expectedOwnerUserId?: string,
   ): Promise<BeginWorkspaceDrainingResult> {
     assertWorkspaceManagementAuthorityInput(expected, workspaceId);
     if (!this.#workspaces.has(workspaceId)) {
@@ -5776,6 +5783,9 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       managementState: "active" as const,
       managementEpoch: 1,
     };
+    if (expectedOwnerUserId !== undefined && this.#workspaces.get(workspaceId)?.ownerUserId !== expectedOwnerUserId) {
+      return { status: "conflict", management: { ...current } };
+    }
     if (
       current.managementState === "active" &&
       current.managementEpoch === expected.managementEpoch
@@ -5804,8 +5814,23 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     return Promise.resolve({ status: "conflict", management: { ...current } });
   }
 
+  async decideWorkspaceManagement(input: WorkspaceManagementDecision): Promise<WorkspaceManagementDecisionResult> {
+    const decision = workspaceManagementDecision(input);
+    const { expected, next } = decision;
+    const workspace = this.#workspaces.get(expected.workspaceId);
+    if (!workspace) return { status: "not_found" };
+    const current = this.#workspaceManagement.get(expected.workspaceId) ?? {
+      workspaceId: expected.workspaceId, managementState: "active" as const, managementEpoch: 1,
+    };
+    if (workspace.ownerUserId !== expected.ownerUserId || current.managementState !== expected.managementState ||
+      current.managementEpoch !== expected.managementEpoch) return decision.observed(current, workspace.ownerUserId);
+    this.#financialPutManagement(expected.workspaceId, next);
+    return decision.applied();
+  }
+
   async freezeWorkspaceManagementIfQuiescent(
     expectedInput: FreezeWorkspaceManagementExpectation,
+    expectedOwnerUserId?: string,
   ): Promise<FreezeWorkspaceManagementResult> {
     const expected = structuredClone(expectedInput);
     assertWorkspaceFreezeExpectation(expected);
@@ -5814,7 +5839,8 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     const management = this.#workspaceManagement.get(workspaceId) ?? {
       workspaceId, managementState: "active" as const, managementEpoch: 1,
     };
-    if (management.managementEpoch !== expected.managementEpoch) {
+    if (management.managementEpoch !== expected.managementEpoch ||
+      (expectedOwnerUserId !== undefined && this.#workspaces.get(workspaceId)?.ownerUserId !== expectedOwnerUserId)) {
       return { status: "conflict", management: { ...management } };
     }
     if (management.managementState === "frozen") {

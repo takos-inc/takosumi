@@ -415,6 +415,8 @@ import {
   validateCommitRestoredStateInterfaceMaterialization,
   validateCommitRunStateInterfaceMaterializationIntent,
 } from "../../../domains/deploy-control/store.ts";
+import { workspaceManagementDecision, type WorkspaceManagementDecision,
+  type WorkspaceManagementDecisionResult } from "../../../domains/workspaces/management_admission.ts";
 import {
   SQLITE_GIT_INSTALL_PLAN_MANAGEMENT_BLOCKER_SQL,
 } from "../../../domains/install-plans/management_blockers_sql.ts";
@@ -5700,6 +5702,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
   async beginWorkspaceDraining(
     workspaceId: string,
     expectedInput: WorkspaceManagementAuthority,
+    expectedOwnerUserId?: string,
   ): Promise<BeginWorkspaceDrainingResult> {
     const expected = { ...expectedInput };
     assertWorkspaceManagementAuthorityInput(expected, workspaceId);
@@ -5726,6 +5729,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
           eq(schema.workspaces.id, workspaceId),
           eq(schema.workspaces.managementState, "active"),
           eq(schema.workspaces.managementEpoch, expected.managementEpoch),
+          expectedOwnerUserId === undefined ? undefined : eq(schema.workspaces.ownerUserId, expectedOwnerUserId),
         ),
       )
       .run();
@@ -5741,6 +5745,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     }
     const observed = await this.getWorkspaceManagement(workspaceId);
     if (observed === undefined) return { status: "not_found" };
+    if (expectedOwnerUserId !== undefined && (await this.getWorkspace(workspaceId))?.ownerUserId !== expectedOwnerUserId) return { status: "conflict", management: observed };
     if (
       observed.managementState === "draining" &&
       observed.managementEpoch === expected.managementEpoch + 1
@@ -5750,8 +5755,28 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     return { status: "conflict", management: observed };
   }
 
+  async decideWorkspaceManagement(input: WorkspaceManagementDecision): Promise<WorkspaceManagementDecisionResult> {
+    const decision = workspaceManagementDecision(input);
+    const { expected, next } = decision;
+    await this.#ensureSchema();
+    const updated = await this.db.prepare(
+      `update workspaces set management_state = ?, management_epoch = ?
+        where id = ? and owner_user_id = ? and management_state = ? and management_epoch = ?`,
+    ).bind(next.managementState, next.managementEpoch, expected.workspaceId, expected.ownerUserId,
+      expected.managementState, expected.managementEpoch).run();
+    if (updated.success === false) throw new Error("Workspace management decision failed");
+    if (changes(updated) === 1) return decision.applied();
+    // Only classify the failed CAS. Never retry with the newly observed epoch.
+    const row = await this.db.prepare(
+      "select owner_user_id, management_state, management_epoch from workspaces where id = ?",
+    ).bind(expected.workspaceId).first<{ owner_user_id: string; management_state: string; management_epoch: number }>();
+    return decision.observed(row ? normalizeWorkspaceManagement(expected.workspaceId, row.management_state,
+      row.management_epoch) : undefined, row?.owner_user_id);
+  }
+
   async freezeWorkspaceManagementIfQuiescent(
     expectedInput: FreezeWorkspaceManagementExpectation,
+    expectedOwnerUserId?: string,
   ): Promise<FreezeWorkspaceManagementResult> {
     const expected = structuredClone(expectedInput);
     assertWorkspaceFreezeExpectation(expected);
@@ -5765,7 +5790,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       .prepare(
         `with
           freeze_expected(workspace_id, management_epoch) as materialized (
-            values (?, ?)
+            select id, ? from workspaces where id = ? and (? = 0 or owner_user_id = ?)
           ),
           freeze_runs as materialized (
             select
@@ -5850,7 +5875,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
               select 1 from freeze_git_blockers
             )`,
       )
-      .bind(expected.workspaceId, expected.managementEpoch)
+      .bind(expected.managementEpoch, expected.workspaceId, expectedOwnerUserId === undefined ? 0 : 1, expectedOwnerUserId ?? "")
       .run();
     if (changes(updated as D1Result) > 0) {
       return {
@@ -5867,7 +5892,8 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     // used to authorize a second write or to replace the atomic blocker scan.
     const observed = await this.getWorkspaceManagement(expected.workspaceId);
     if (observed === undefined) return { status: "not_found" };
-    if (observed.managementEpoch !== expected.managementEpoch) {
+    if (observed.managementEpoch !== expected.managementEpoch || (expectedOwnerUserId !== undefined &&
+      (await this.getWorkspace(expected.workspaceId))?.ownerUserId !== expectedOwnerUserId)) {
       return { status: "conflict", management: observed };
     }
     if (observed.managementState === "frozen") {
