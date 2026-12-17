@@ -817,6 +817,32 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(form.getByRole("button", { name: "Connect to Fixture Host", exact: true })).toHaveCount(0);
       await expect(form.locator(".wc-direct-login-presets")).toHaveCount(0);
 
+      await hostInput.fill(host);
+      const manual = form.getByRole("button", { name: "Enter an API token manually" });
+      await manual.click();
+      const endpoint = page.locator("#connection-field-TAKOFORM_ENDPOINT");
+      const token = page.locator("#connection-field-TAKOFORM_TOKEN");
+      const allowance = page.locator("#connection-field-TAKOFORM_ALLOWANCE_ID");
+      await expect(hostInput).toHaveCount(0);
+      await expect(endpoint).toHaveValue(host);
+      await token.fill("fixture-first-token");
+      await allowance.fill("first-host-allowance");
+      await endpoint.fill(host + "/");
+      await expect(allowance).toHaveValue("first-host-allowance");
+      await expect(token).toHaveValue("fixture-first-token");
+      await endpoint.fill("https://second.example.test");
+      await expect(allowance).toHaveValue("");
+      await expect(token).toHaveValue("");
+      await expect(endpoint).toHaveValue("https://second.example.test");
+      await token.fill("fixture-second-token");
+      await allowance.fill("second-host-allowance");
+      await form.getByRole("button", { name: "Back to Direct Login" }).click();
+      await expect(hostInput).toHaveValue("https://second.example.test");
+      await manual.click();
+      await expect(endpoint).toHaveValue("https://second.example.test");
+      await expect(token).toHaveValue("");
+      await expect(allowance).toHaveValue("");
+
       expect(starts).toEqual([
         { presetId: "fixture", endpoint: host, provider: providerSource },
         { presetId: "fixture", endpoint: host, provider: providerSource },

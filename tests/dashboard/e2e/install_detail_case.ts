@@ -1844,6 +1844,17 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       for (const [name, value] of Object.entries(providerConfig)) {
         await row.locator(`[name="field:config:${name}"]`).fill(value);
       }
+      const endpoint = row.locator('[name="field:config:endpoint"]');
+      await endpoint.fill("https://other.example.test");
+      await expect(token).toHaveValue("");
+      for (const name of ["host_api_root", "space", "store_id", "intent_store_slot"]) {
+        await expect(row.locator(`[name="field:config:${name}"]`)).toHaveValue("");
+      }
+      await endpoint.fill(providerConfig.endpoint);
+      for (const [name, value] of Object.entries(providerConfig)) {
+        await row.locator(`[name="field:config:${name}"]`).fill(value);
+      }
+      await token.fill("fixture-host-token");
       await row.locator("#connection-display-name").fill(displayName);
       await save.click();
       await expect.poll(() => saves.length).toBe(1);

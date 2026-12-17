@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import {
   hostInputOrigin,
   savedHostOrigin,
-  shouldClearHostToken,
+  hostTargetChanged,
   normalizedHttpsOrigin,
   resolveDirectLoginReconnectConfig,
   unconnectedTakoformPresets,
@@ -510,12 +510,15 @@ describe("Host connection details", () => {
   });
 
   test("editing a configured Host invalidates the typed token, including the legacy API root", () => {
+    expect(hostTargetChanged({ server: "https://HOST.test:443/" }, "server", "https://host.test", "server")).toBeFalse();
+    expect(hostTargetChanged({ "config:host_api_root": "https://host.test/old" }, "config:host_api_root", "https://host.test/new")).toBeTrue();
+    expect(hostTargetChanged({}, "config:endpoint", "https://host.test")).toBeFalse();
     for (const key of ["custom_endpoint", "config:endpoint", "config:host_api_root"]) {
       const draft = { [key]: "https://first.test" };
-      expect(shouldClearHostToken(draft, key, "https://other.test", "custom_endpoint")).toBe(true);
-      expect(shouldClearHostToken(draft, key, "", "custom_endpoint")).toBe(true);
-      expect(shouldClearHostToken(draft, key, draft[key]!, "custom_endpoint")).toBe(false);
-      expect(shouldClearHostToken(draft, "config:space", "other", "custom_endpoint")).toBe(false);
+      expect(hostTargetChanged(draft, key, "https://other.test", "custom_endpoint")).toBe(true);
+      expect(hostTargetChanged(draft, key, "", "custom_endpoint")).toBe(true);
+      expect(hostTargetChanged(draft, key, draft[key]!, "custom_endpoint")).toBe(false);
+      expect(hostTargetChanged(draft, "config:space", "other", "custom_endpoint")).toBe(false);
     }
   });
 

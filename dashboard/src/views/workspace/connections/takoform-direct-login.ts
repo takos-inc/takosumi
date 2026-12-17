@@ -45,14 +45,20 @@ export function hostInputOrigin(raw: unknown): string | undefined {
   return normalizedHttpsOrigin(value);
 }
 
-export function shouldClearHostToken(
+export function hostTargetChanged(
   values: Readonly<Record<string, string>>,
   field: string,
   next: string,
   endpointField?: string,
 ): boolean {
-  return (field === endpointField || field === "config:endpoint" || field === "config:host_api_root") &&
-    Boolean(values[field] && values[field] !== next);
+  const previous = values[field];
+  if (!previous || previous === next) return false;
+  // An API root can include a path. Changing the path matters even on
+  // the same origin. Host origin spelling alone does not change the target.
+  if (field === "config:host_api_root") return true;
+  if (field !== endpointField && field !== "config:endpoint") return false;
+  const origin = hostInputOrigin(previous);
+  return !origin || origin !== hostInputOrigin(next);
 }
 
 export function savedHostOrigin(connection: ExistingConnectionHint): string | undefined {

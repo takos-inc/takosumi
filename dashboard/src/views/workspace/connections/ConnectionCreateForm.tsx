@@ -71,7 +71,7 @@ import {
 } from "../../../components/ui/index.ts";
 import {
   hostInputOrigin,
-  shouldClearHostToken,
+  hostTargetChanged,
   unconnectedTakoformPresets,
   type ExistingConnectionHint,
 } from "./takoform-direct-login.ts";
@@ -533,6 +533,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       setDirectLoginError(undefined);
       clearFieldErrors();
       setManualCredentials(false);
+      setDirectLoginEndpoint("");
+      setValues({});
       oauthWorkspace = current; oauthProvider = selected;
     }
   });
@@ -779,13 +781,17 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       const option = setupOption();
       const endpoint = option?.fields.find(field => field.endpoint)?.name;
       if (option && ["takoform-v1", "takoform"].includes(option.credentialRecipe.id) &&
-        shouldClearHostToken(prev, envName, value, endpoint)) {
+        hostTargetChanged(prev, envName, value, endpoint)) {
+        // The token, allowance, space and intent store belong to the old
+        // Host. Keep only the field being edited and its parent endpoint.
+        const errors: Record<string, string> = {};
         for (const field of option.fields) {
           const key = credentialFieldKey(field);
-          if (!field.secret || !prev[key]) continue;
+          if (key === envName || key === "config:endpoint" || key === endpoint) continue;
           delete next[key];
-          setRecipeFieldErrors((errors) => ({ ...errors, [key]: t("conn.host.newToken") }));
+          if (field.secret && prev[key]) errors[key] = t("conn.host.newToken");
         }
+        setRecipeFieldErrors(errors);
       }
       return next;
     });
@@ -1006,6 +1012,26 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     oauthBusy() ||
     directLoginBusy();
 
+  // Changing login methods carries only the address, never a token or
+  // spending allowance from an abandoned draft.
+  const switchHostMethod = () => {
+    if (formBusy()) return;
+    const endpoint = setupOption()?.fields.find(field => field.endpoint)?.name;
+    const manual = manualCredentials();
+    if (manual && endpoint) setDirectLoginEndpoint(values()[endpoint] ?? "");
+    setValues(!manual && endpoint ? { [endpoint]: directLoginEndpoint() } : {});
+    clearFieldErrors();
+    setDirectLoginError(undefined);
+    setDirectLoginEndpointError(undefined);
+    createFromRecipe.clearError();
+    setManualCredentials(!manual);
+    queueMicrotask(() => {
+      if (disposed) return;
+      if (manual) directLoginEndpointRef?.focus();
+      else if (endpoint) focusFieldById(`connection-field-${endpoint}`);
+    });
+  };
+
   const providerDisallowedByPolicy = () =>
     !credentialRecipes.loading &&
     !credentialRecipes.error &&
@@ -1173,6 +1199,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
 
           <Show when={!isGenericEnvProvider() && directLoginCatalog()}>
             <div class="wc-guided" data-testid="takoform-v1-direct-login">
+              <Show when={!manualCredentials()}>
               <form
                 class="wc-form"
                 noValidate
@@ -1326,15 +1353,17 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               <Show when={directLoginError()}>
                 {(message) => <Toast tone="error">{message()}</Toast>}
               </Show>
+              </Show>
 
               <div class="wc-form-actions">
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={() => setManualCredentials((value) => !value)}
+                  disabled={formBusy()}
+                  onClick={switchHostMethod}
                   aria-expanded={manualCredentials()}
                 >
-                  {t("conn.directLogin.manual")}
+                  {manualCredentials() ? t("conn.directLogin.back") : t("conn.directLogin.manual")}
                 </Button>
               </div>
             </div>
