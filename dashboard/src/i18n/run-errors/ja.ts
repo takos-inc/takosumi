@@ -1,0 +1,21 @@
+// Run failure hints and cold run/notification control error copy.
+export const jaRunErrors = {
+  "controlError.dependencyRetired": "このアプリには廃止済みのアプリ連携が残っています。必要な値をこのアプリ自身の設定または Git 設定へ移し、operator に旧 record の削除を依頼してから変更を確認してください。",
+  "controlError.freeQuotaCapsules": "作成できるアプリ数の上限に達しました。ホームから不要なアプリをアンインストールすると、新しいアプリを追加できます。",
+  "controlError.runQuotaConcurrency": "いま別のアプリ操作が進行中です。進行中の操作が終わってからもう一度お試しください。",
+  "controlError.runQuotaDaily": "直近24時間の操作回数が上限に達しました。利用枠は時間経過で順に回復します。少し時間をおいてからお試しください。",
+  "controlError.runQuotaMonthly": "直近30日間の操作回数が上限に達しました。利用枠は時間経過で順に回復します。「料金と利用量」で現在の利用状況を確認できます。",
+  "controlError.stateGenerationMismatch": "別の変更が先に適用されました。もう一度内容を確認してから適用してください。",
+  "runError.allowanceExhausted": "接続先クラウドの利用枠または残高が不足しています。「接続」から接続先の残高を確認するか、不要なアプリを整理してからもう一度お試しください。",
+  "runError.applyFailed": "理由とログを確認してから、もう一度お試しください。",
+  "runError.backupFailed": "復元ポイントの作成に失敗しました。もう一度お試しください。",
+  "runError.mutationIndeterminate": "操作が完了したか確認できません。実行を繰り返す前に、管理者に結果の確認を依頼してください。",
+  "runError.outputProjectionFailed": "変更は適用され、状態も保存されました。アプリの出力を利用できません。削除内容を確認するか、管理者に復旧を相談してください。",
+  "runError.planFailed": "変更内容の確認に失敗しました。詳細を確認して、もう一度お試しください。",
+  "runError.providerCredentialEnvConflict": "選んだキーが、この実行で共通の設定に異なる値を渡しています。接続を確認し、同じプロバイダーの対象行には同じ確認済み接続を選んでください。プロバイダーが異なる場合は競合する設定を直し、変更内容をもう一度確認してください。",
+  "runError.resourcePreconditionFailed": "アプリが定める条件を満たしていません。アプリの導入手順と設定・接続を確認してから、もう一度変更内容を確認してください。",
+  "runError.runFailed": "実行に失敗しました。もう一度お試しください。",
+  "runError.sourceRefNotFound": "指定されたバージョンが見つかりませんでした。バージョンを確認して、もう一度お試しください。",
+  "runError.sourceSyncFailed": "アプリの内容を取得できませんでした。リンクとバージョンを確認して、もう一度お試しください。",
+  "runError.stateGenerationMismatch": "別の変更が先に適用されました。もう一度内容を確認してから適用してください。",
+} as const;

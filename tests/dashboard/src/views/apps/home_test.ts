@@ -77,7 +77,8 @@ describe("Home", () => {
     expect(appList).toContain("update.verifiedCompleted === true");
     expect(appList).toContain("entry.verified === true && Boolean(entry.fallbackName)");
     expect(router).not.toContain("prefetchDefaultStoreCatalog");
-    expect(router).toContain("void InstallView.preload().catch(() => {});");
+    expect(router).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
+    expect(router).toContain("const target = location.search ? InstallDetailView : InstallView;");
   });
 
   test("tile context menu closes on Tab without preventDefault and binds menu ARIA exclusively on the menu button", () => {

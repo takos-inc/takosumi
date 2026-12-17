@@ -13,8 +13,8 @@ import "./CostSummary.css";
 import { For, Match, Show, Switch } from "solid-js";
 import { t } from "../../i18n/index.ts";
 import { hasPlatformExtensionCapability } from "../../lib/runtime-capabilities.ts";
+import { formatRunCostReason } from "./cost-reason.ts";
 import {
-  formatRunCostReason,
   formatUsdMicros,
   runCostDisplayHasContent,
   type RunCostDisplayState,

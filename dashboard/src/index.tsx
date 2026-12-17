@@ -14,7 +14,10 @@ import { createEntryPreloader, routeModule } from "./lib/route-module.ts";
 import { isAppLaunchEntry, SHELL_ENTRY_PATH } from "./lib/shell-entry.ts";
 import { AppManagePage } from "./views/app/lazy-management.ts";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
-import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
+import {
+  hasPlatformExtensionCapability,
+  initializeTakosumiRuntimeCapabilities,
+} from "./lib/runtime-capabilities.ts";
 import {
   ensurePageMessages,
   initializeI18n,
@@ -75,7 +78,15 @@ const ShellLayout = lazy(
 const AppListView = lazy(routeModule(() => import("./views/apps/AppListView.tsx")));
 const AppManagement = lazy(routeModule(() => import("./views/app/AppPage.tsx")));
 const AppShortcut = lazy(routeModule(() => import("./views/app/AppLaunch.tsx")));
-const InstallView = lazy(routeModule(() => import("./views/new/InstallView.tsx")));
+const InstallView = lazy(
+  routeModule(async () => {
+    const [mod] = await Promise.all([
+      import("./views/new/InstallView.tsx"),
+      import("./views/new/StorePage.tsx"),
+    ]);
+    return mod;
+  }),
+);
 const InstallDetailView = page(() => import("./views/new/InstallView.tsx"), "install");
 const RunView = page(() => import("./views/runs/RunView.tsx"), "runs");
 const RunGroupView = page(() => import("./views/runs/RunGroupView.tsx"), "runs");
@@ -106,7 +117,7 @@ function preloadAppPage({ location, intent }: RoutePreloadFuncArgs) {
   // On a cold start reserve the network for the session and small entry.
   // In-app intent can already warm the entry and the full view at once.
   if (screen === AppManagement && intent !== "initial") {
-    void withPageMessageScope("app", () => AppManagePage.preload()).catch(() => {});
+    void withPageMessageScope("app-overview", () => AppManagePage.preload()).catch(() => {});
   }
 }
 function AppPage() {
@@ -202,12 +213,15 @@ function NewRoute() {
   if (hasLegacyCapsule) return <LegacyNewRoute />;
   return initialSearch ? <InstallDetailView /> : <InstallView />;
 }
-Object.assign(NewRoute, {
-  preload: () => {
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    void InstallView.preload().catch(() => {});
-  },
-});
+function preloadNewRoute({ location }: RoutePreloadFuncArgs) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  if (new URLSearchParams(location.search).has("capsule")) {
+    void LegacyNewRoute.preload().catch(() => {});
+    return;
+  }
+  const target = location.search ? InstallDetailView : InstallView;
+  void target.preload().catch(() => {});
+}
 
 /**
  * Legacy workspace settings routes remain graceful entrances during migration.
@@ -278,7 +292,7 @@ function App() {
           stay routable. */}
       <Route component={ReadyShellLayout}>
         <Route path="/" component={AppListView} />
-        <Route path="/new" component={NewRoute} />
+        <Route path="/new" component={NewRoute} preload={preloadNewRoute} />
         <Route path="/connections" component={ConnectionsView} />
         <Route path="/account/connections" component={() => <RedirectWithQuery to="/connections" />} />
         <Route path="/account" component={AccountView} />
@@ -431,7 +445,11 @@ if (signedInEntry) {
   const shellReady = preload(() => ShellLayout.preload()).catch(() => {});
   const entryScreen = {
     "": AppListView,
-    new: window.location.search ? InstallDetailView : InstallView,
+    new: !window.location.search
+      ? InstallView
+      : new URLSearchParams(window.location.search).has("capsule")
+        ? LegacyNewRoute
+        : InstallDetailView,
     connections: ConnectionsView,
     notifications: NotificationsView,
     account: AccountView,
@@ -440,6 +458,35 @@ if (signedInEntry) {
     "run-groups": RunGroupView,
   };
   const section = entryPath.split("/")[1]?.toLowerCase() as keyof typeof entryScreen;
+  const preloadColdAccountSection = (pathname: string) => {
+    const normalized = pathname.replace(/\/+$/u, "").toLowerCase();
+    if (normalized === "/account") {
+      void preload(() => import("./views/account/sections/ProfileSection.tsx")).catch(() => {});
+    } else if (normalized === "/account/usage" || normalized === "/account/billing") {
+      void preload(() => import("./views/workspace/tabs/BillingTab.tsx")).catch(() => {});
+      void preload(() => import("./views/workspace/tabs/BillingCloudUsageSection.tsx")).catch(() => {});
+      void runtimeReady
+        .then((capabilities) => {
+          if (
+            capabilities &&
+            window.location.pathname === entryPath &&
+            hasPlatformExtensionCapability("billing.commercial.v1")
+          ) {
+            void preload(() =>
+              Promise.all([
+                import("./components/billing/CommercialBillingPanel.tsx"),
+                ensurePageMessages("commercial-billing"),
+              ]),
+            ).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    } else if (normalized === "/account/cli") {
+      void preload(() => import("./views/account/components/TakosumiApiKeysCard.tsx")).catch(() => {});
+    } else if (normalized === "/account/devices") {
+      void preload(() => import("./views/account/components/NotificationDevicesCard.tsx")).catch(() => {});
+    }
+  };
   // Give the session request a chance to leave before the larger screen
   // imports fill the browser's queue. Never wait for its response. A slow
   // discovery must not block screen downloads once the shell code is ready.
@@ -447,9 +494,11 @@ if (signedInEntry) {
     if (window.location.pathname !== entryPath) return;
     const screen = entryScreen[section];
     if (screen) void preload(() => screen.preload()).catch(() => {});
-    // Start just the dictionary alongside a management entry. Downloading
-    // every pane dependency here can queue the very access reads it needs.
-    if (screen === AppManagement && !isAppLaunchEntry(window.location)) void ensurePageMessages("app").catch(() => {});
+    if (screen === AccountView) preloadColdAccountSection(entryPath);
+    if (screen === AppManagement && !isAppLaunchEntry(window.location)) {
+      void preload(() => AppManagePage.preload()).catch(() => {});
+      void ensurePageMessages("app-overview").catch(() => {});
+    }
   });
 }
 

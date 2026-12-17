@@ -505,7 +505,7 @@ describe("installed app page", () => {
     expect(page).not.toContain('import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx"');
     expect(workspace).not.toContain('import AppAttentionSection from "./AppAttentionSection.tsx"');
     expect(workspace).not.toContain('import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx"');
-    expect(workspace).toContain('const AppAttentionSection = lazy(routeModule(() => import("./AppAttentionSection.tsx")));');
+    expect(workspace).toContain('const AppAttentionSection = lazy(routeModule(() => import("./AppAttentionSection.tsx"), loadRunReviewMessages));');
     expect(workspace).toContain('const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUninstallConnectionRecovery.tsx")));');
     expect(workspace).toContain("export function hasAttentionContent(");
     expect(workspace).toContain("<Show when={showAttention()}>");
@@ -593,11 +593,11 @@ describe("installed app page", () => {
       expect(src).not.toContain('from "../../lib/git-revision-plan.ts"');
       expect(src).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/run-retry\.ts"/mu);
     }
-    expect(page).toContain('const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"), loadErrorsMessages);');
+    expect(page).toContain('const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"), loadManageMessages);');
     expect(workspace).toContain('const loadSecondaryActions = routeModule(() => import("./app-secondary-actions.ts"));');
     expect(workspace).toContain('const loadConnectionsApi = routeModule(() => import("../../lib/control-api-connections.ts"));');
-    expect(page).toContain('const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"));');
-    expect(workspace).toContain('const AppReviewPanel = lazy(routeModule(() => import("./AppReviewPanel.tsx")));');
+    expect(page).toContain('const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"), loadManageMessages);');
+    expect(workspace).toContain('const AppReviewPanel = lazy(routeModule(() => import("./AppReviewPanel.tsx"), loadRunReviewMessages));');
     expect(page).toContain("const AppDangerSection = lazy(loadDangerBundle);");
     expect(page).toContain("function preloadOnline(");
     expect(page).toContain("const preloadUninstallIntent = () =>");

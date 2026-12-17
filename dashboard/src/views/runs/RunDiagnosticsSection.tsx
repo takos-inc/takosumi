@@ -147,10 +147,11 @@ export default function RunDiagnosticsSection(props: {
   readonly logsInitialLoading: boolean;
   readonly logsLoading: boolean;
   readonly logsError: unknown;
-  readonly hasLogData: boolean;
-  readonly onRetryLogs: () => void;
+  readonly hasLogData?: boolean;
+  readonly onRetryLogs: (trigger?: HTMLElement) => void;
   readonly classifyCode: (code: string | undefined) => RunDiagnosticsAccessIssueKind | undefined;
   readonly Pre: (props: { readonly text: string }) => JSX.Element;
+  readonly embeddedInDisclosure?: boolean;
 }) {
   // Open once when a run enters `running`/`failed`, never forcibly collapsing
   // the disclosure when a running run transitions to a terminal state mid-read.
@@ -164,9 +165,22 @@ export default function RunDiagnosticsSection(props: {
       el.open = true;
     }
   });
+  const diagnosticList = () => (
+    <ul class="wa-diags">
+      <For each={props.diagnostics}>
+        {(d) => (
+          <DiagnosticRow
+            diagnostic={d}
+            classifyCode={props.classifyCode}
+            Pre={props.Pre}
+          />
+        )}
+      </For>
+    </ul>
+  );
   return (
     <>
-      <Show when={props.accessIssue}>
+      <Show when={!props.embeddedInDisclosure && props.accessIssue}>
         {(issue) => (
           <div class="wa-stack">
             <p class="wa-notice">
@@ -175,9 +189,28 @@ export default function RunDiagnosticsSection(props: {
           </div>
         )}
       </Show>
+      <Show when={props.logsError && !props.logsInitialLoading}>
+        <p class="wa-error" role="alert">
+          {fetchFailedMessage(props.logsError, t)}
+        </p>
+        <div class="wa-form-actions">
+          <Button
+            variant="secondary"
+            size="sm"
+            type="button"
+            busy={props.logsLoading}
+            onClick={(event) => props.onRetryLogs(event.currentTarget)}
+          >
+            {t("common.retry")}
+          </Button>
+        </div>
+      </Show>
       <Switch>
         <Match when={props.logsInitialLoading}>
           <Skeleton variant="row" count={2} />
+        </Match>
+        <Match when={props.diagnostics.length > 0 && props.embeddedInDisclosure}>
+          {diagnosticList()}
         </Match>
         <Match when={props.diagnostics.length > 0}>
           <Show
@@ -198,34 +231,8 @@ export default function RunDiagnosticsSection(props: {
                 {props.diagnostics.length}
               </Badge>
             </summary>
-            <ul class="wa-diags">
-              <For each={props.diagnostics}>
-                {(d) => (
-                  <DiagnosticRow
-                    diagnostic={d}
-                    classifyCode={props.classifyCode}
-                    Pre={props.Pre}
-                  />
-                )}
-              </For>
-            </ul>
+            {diagnosticList()}
           </details>
-        </Match>
-        <Match when={props.logsError && !props.hasLogData}>
-          <p class="wa-error" role="alert">
-            {fetchFailedMessage(props.logsError, t)}
-          </p>
-          <div class="wa-form-actions">
-            <Button
-              variant="secondary"
-              size="sm"
-              type="button"
-              busy={props.logsLoading}
-              onClick={props.onRetryLogs}
-            >
-              {t("common.retry")}
-            </Button>
-          </div>
         </Match>
       </Switch>
     </>

@@ -1658,7 +1658,7 @@ test.describe("Takosumi dashboard browser surface", () => {
           reads.push(pathname);
         }
       });
-      await page.route(/\/assets\/index-[^/]+\.js$/u, async (route) => {
+      await page.route(/\/assets\/(?:index|startup)-[^/]+\.js$/u, async (route) => {
         await entry.promise;
         await route.continue();
       });
@@ -2740,7 +2740,7 @@ test.describe("Takosumi dashboard browser surface", () => {
         if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
         if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes++;
       });
-      await page.route(/\/assets\/(?:InstallView|install-browse)-[^/]+\.css$/u, async route => {
+      await page.route(/\/assets\/(?:StorePage|InstallView|install-browse)-[^/]+\.css$/u, async route => {
         const path = new URL(route.request().url()).pathname;
         const count = (requests.get(path) ?? 0) + 1;
         requests.set(path, count);

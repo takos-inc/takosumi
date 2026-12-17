@@ -57,7 +57,7 @@ import {
   connectionSetupCatalog,
   getConnectionUsage,
   listProviderConnections,
-} from "../../../lib/control-api-connections.ts";
+} from "../../../lib/control-api-connections-read.ts";
 import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
 import { providerConnectionDisplayName } from "../../../lib/provider-connections.ts";
 import type {

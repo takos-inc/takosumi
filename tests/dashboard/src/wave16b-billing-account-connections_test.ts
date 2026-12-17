@@ -35,6 +35,8 @@ describe("Wave 16B — Billing / Usage CLS (C9Y-02) & Perf Rank 1", () => {
   const cloudUsageCss = readSrc("views/workspace/tabs/billing-cloud-usage.css");
   const commercialPanel = readSrc("components/billing/CommercialBillingPanel.tsx");
   const commercialPanelCss = readSrc("components/billing/CommercialBillingPanel.css");
+  const commercialDetails = readSrc("components/billing/CommercialBillingDetails.tsx");
+  const commercialDetailsCss = readSrc("components/billing/CommercialBillingDetails.css");
 
   test("Rank 1a: moves .wb-billing-* CSS into CommercialBillingPanel.css while preserving Cycle 8 responsive & forced-colors craft", () => {
     expect(accountUsageCss).not.toContain(".wb-billing-");
@@ -50,7 +52,8 @@ describe("Wave 16B — Billing / Usage CLS (C9Y-02) & Perf Rank 1", () => {
       /\.wb-billing-form-grid\s*\{[^}]*align-items:\s*end;/u,
     );
     expect(commercialPanelCss).toContain("@media (max-width: 48em)");
-    expect(commercialPanelCss).toMatch(/@media \(forced-colors:\s*active\)/u);
+    expect(commercialDetails).toContain('import "./CommercialBillingDetails.css";');
+    expect(commercialDetailsCss).toMatch(/@media \(forced-colors:\s*active\)/u);
   });
 
   test("Rank 1b: BillingTab lazy-loads BillingCloudUsageSection and keeps cold /account/usage free of connection/error-copy imports", () => {
@@ -68,7 +71,7 @@ describe("Wave 16B — Billing / Usage CLS (C9Y-02) & Perf Rank 1", () => {
     expect(billingTab).not.toContain('from "../../../lib/error-copy.ts"');
 
     expect(cloudUsageSection).toContain('import "./billing-cloud-usage.css";');
-    expect(cloudUsageSection).toContain('from "../../../lib/control-api-connections.ts"');
+    expect(cloudUsageSection).toContain('from "../../../lib/control-api-connections-read.ts"');
     expect(cloudUsageSection).not.toContain('from "../../../lib/error-copy.ts"');
     expect(cloudUsageSection).toContain('data-testid="provider-usage-section"');
     expect(cloudUsageSection).not.toMatch(
@@ -112,7 +115,7 @@ describe("Wave 16B — Billing / Usage CLS (C9Y-02) & Perf Rank 1", () => {
     expect(commercialPanel).toContain("readonly onSettled?: () => void;");
     expect(commercialPanel).toContain("if (hasEstablishedProfile() && serverType) return serverType;");
     expect(commercialPanel).toContain("if (hasEstablishedProfile() && serverCountry) return serverCountry;");
-    expect(commercialPanel).toContain("const autoRecharge = (): CommercialBillingAutoRechargeSettings | undefined =>");
+    expect(commercialDetails).toContain("const autoRecharge = (): CommercialBillingAutoRechargeSettings | undefined =>");
     expect(commercialPanel).not.toContain("setCustomerType(s.customerType)");
 
     // Late :has() toggle caused a +28px jump above ul.acct-list; hint is now reactive.
@@ -131,6 +134,7 @@ describe("Wave 16B — Billing / Usage CLS (C9Y-02) & Perf Rank 1", () => {
 });
 
 describe("Wave 16B — Account CSS Split (Perf Rank 7b)", () => {
+  const settingsSurfaceCss = readSrc("styles/settings-surface.css");
   const accountViewsCss = readSrc("styles/account-views.css");
   const accountSubpagesCss = readSrc("styles/account-subpages.css");
   const signInMethodsCss = readSrc("views/account/components/SignInMethodsCard.css");
@@ -139,6 +143,7 @@ describe("Wave 16B — Account CSS Split (Perf Rank 7b)", () => {
   const devicesCard = readSrc("views/account/components/NotificationDevicesCard.tsx");
   const signInMethodsCard = readSrc("views/account/components/SignInMethodsCard.tsx");
   const billingTab = readSrc("views/workspace/tabs/BillingTab.tsx");
+  const cloudUsageSection = readSrc("views/workspace/tabs/BillingCloudUsageSection.tsx");
 
   test("moves subpage-only rules out of account-views.css into account-subpages.css, isolates SignInMethodsCard.css off cold /account, and keeps ProfileSection free of static DeferredSettings", () => {
     for (const selector of [
@@ -146,11 +151,13 @@ describe("Wave 16B — Account CSS Split (Perf Rank 7b)", () => {
       ".acct-row",
       ".acct-confirm",
       ".tg-settings-tip",
-      ".tg-settings-back",
-      ".tg-settings-section-head",
     ]) {
       expect(accountViewsCss).not.toContain(selector);
       expect(accountSubpagesCss).toContain(selector);
+    }
+    for (const selector of [".tg-settings-back", ".tg-settings-section-head"]) {
+      expect(accountViewsCss).not.toContain(selector);
+      expect(settingsSurfaceCss).toContain(selector);
     }
 
     // SignInMethodsCard owns .acct-sign-in-methods* so cold /account never downloads account-subpages.css.
@@ -161,9 +168,11 @@ describe("Wave 16B — Account CSS Split (Perf Rank 7b)", () => {
     expect(signInMethodsCard).toContain('import "./SignInMethodsCard.css";');
     expect(signInMethodsCard).not.toContain("account-subpages.css");
 
-    for (const caller of [apiKeysCard, devicesCard, billingTab]) {
+    for (const caller of [apiKeysCard, devicesCard]) {
       expect(caller).toContain("account-subpages.css");
     }
+    expect(billingTab).not.toContain("account-subpages.css");
+    expect(cloudUsageSection).not.toContain("account-subpages.css");
 
     expect(profileSection).not.toContain("DeferredSettings");
     expect(profileSection).toContain("<Show when={!sharedAccount}>");
@@ -538,10 +547,13 @@ describe("Wave 16B — Connections Flows, Forced-Colors, CLS & Lazy Row Details"
     );
     for (const cssPath of [
       "components/billing/CommercialBillingPanel.css",
+      "components/billing/CommercialBillingDetails.css",
       "views/workspace/tabs/account-usage.css",
       "views/workspace/tabs/billing-cloud-usage.css",
+      "styles/settings-surface.css",
       "styles/account-views.css",
       "styles/account-subpages.css",
+      "styles/api-keys.css",
       "views/account/components/SignInMethodsCard.css",
       "styles/connections-views.css",
       "views/workspace/connections/connection-row-details.css",
@@ -557,7 +569,10 @@ describe("Wave 16B — Connections Flows, Forced-Colors, CLS & Lazy Row Details"
       "views/workspace/tabs/BillingTab.tsx",
       "views/workspace/tabs/BillingCloudUsageSection.tsx",
       "components/billing/CommercialBillingPanel.tsx",
+      "components/billing/CommercialBillingDetails.tsx",
       "views/account/sections/ProfileSection.tsx",
+      "views/account/components/SignInMethodsCard.tsx",
+      "views/account/components/SignInPasswordForm.tsx",
       "views/workspace/tabs/ConnectionsTab.tsx",
       "views/workspace/connections/ConnectionRowDetails.tsx",
       "views/workspace/connections/connection-row-actions.ts",

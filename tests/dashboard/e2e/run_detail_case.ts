@@ -2278,7 +2278,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           await expect(page.getByText(rawName, { exact: true })).toHaveCount(0);
           await expect(backToApp).toHaveAttribute("href", `/apps/${capsuleId}`);
           const detailList = page.locator(".wa-diags");
-          await page.locator("details").filter({ has: detailList }).locator("summary").click();
+          await page.getByTestId("run-diagnostics-disclosure").locator("summary").click();
           const details = detailList.locator("pre");
           await expect(details).toHaveCount(3);
           await expect(details.nth(0)).toHaveText(JSON.stringify(planTimings));

@@ -14,11 +14,18 @@ export type PageMessageScope =
   | "home"
   | "account"
   | "billing"
+  | "commercial-billing"
   | "notifications"
   | "connections"
   | "errors"
+  | "run-errors"
+  | "error-copy"
   | "app"
+  | "app-overview"
+  | "app-manage"
+  | "app-phone"
   | "runs"
+  | "run-review"
   | "install"
   | "full";
 

@@ -17,16 +17,18 @@ import { en } from "../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../dashboard/src/i18n/ja.ts";
 import { enAccount } from "../../../../dashboard/src/i18n/account/en.ts";
 import { jaAccount } from "../../../../dashboard/src/i18n/account/ja.ts";
-import { enApp } from "../../../../dashboard/src/i18n/app/en.ts";
-import { jaApp } from "../../../../dashboard/src/i18n/app/ja.ts";
-import { enBilling } from "../../../../dashboard/src/i18n/billing/en.ts";
-import { jaBilling } from "../../../../dashboard/src/i18n/billing/ja.ts";
+import { enAppManage } from "../../../../dashboard/src/i18n/app-manage/en.ts";
+import { jaAppManage } from "../../../../dashboard/src/i18n/app-manage/ja.ts";
+import { enAppOverview } from "../../../../dashboard/src/i18n/app-overview/en.ts";
+import { jaAppOverview } from "../../../../dashboard/src/i18n/app-overview/ja.ts";
+import { enAppPhone } from "../../../../dashboard/src/i18n/app-phone/en.ts";
+import { jaAppPhone } from "../../../../dashboard/src/i18n/app-phone/ja.ts";
+import { enCommercialBilling } from "../../../../dashboard/src/i18n/commercial-billing/en.ts";
+import { jaCommercialBilling } from "../../../../dashboard/src/i18n/commercial-billing/ja.ts";
 import { enConnections } from "../../../../dashboard/src/i18n/connections/en.ts";
 import { jaConnections } from "../../../../dashboard/src/i18n/connections/ja.ts";
-import { enErrors } from "../../../../dashboard/src/i18n/errors/en.ts";
-import { jaErrors } from "../../../../dashboard/src/i18n/errors/ja.ts";
-import { enFlow } from "../../../../dashboard/src/i18n/flow/en.ts";
-import { jaFlow } from "../../../../dashboard/src/i18n/flow/ja.ts";
+import { enErrorCopy } from "../../../../dashboard/src/i18n/error-copy/en.ts";
+import { jaErrorCopy } from "../../../../dashboard/src/i18n/error-copy/ja.ts";
 import { enHome } from "../../../../dashboard/src/i18n/home/en.ts";
 import { jaHome } from "../../../../dashboard/src/i18n/home/ja.ts";
 import { enInstall } from "../../../../dashboard/src/i18n/install/en.ts";
@@ -35,8 +37,14 @@ import { enNotifications } from "../../../../dashboard/src/i18n/notifications/en
 import { jaNotifications } from "../../../../dashboard/src/i18n/notifications/ja.ts";
 import { enPublic } from "../../../../dashboard/src/i18n/public/en.ts";
 import { jaPublic } from "../../../../dashboard/src/i18n/public/ja.ts";
+import { enRunErrors } from "../../../../dashboard/src/i18n/run-errors/en.ts";
+import { jaRunErrors } from "../../../../dashboard/src/i18n/run-errors/ja.ts";
+import { enRunReview } from "../../../../dashboard/src/i18n/run-review/en.ts";
+import { jaRunReview } from "../../../../dashboard/src/i18n/run-review/ja.ts";
 import { enRuns } from "../../../../dashboard/src/i18n/runs/en.ts";
 import { jaRuns } from "../../../../dashboard/src/i18n/runs/ja.ts";
+import { enUsage } from "../../../../dashboard/src/i18n/usage/en.ts";
+import { jaUsage } from "../../../../dashboard/src/i18n/usage/ja.ts";
 import {
   ALL_MESSAGE_SLICES,
   createI18nLoader,
@@ -65,13 +73,17 @@ const SLICES: Readonly<
   public: { ja: jaPublic, en: enPublic },
   home: { ja: jaHome, en: enHome },
   account: { ja: jaAccount, en: enAccount },
-  billing: { ja: jaBilling, en: enBilling },
+  usage: { ja: jaUsage, en: enUsage },
+  "commercial-billing": { ja: jaCommercialBilling, en: enCommercialBilling },
   notifications: { ja: jaNotifications, en: enNotifications },
   connections: { ja: jaConnections, en: enConnections },
-  errors: { ja: jaErrors, en: enErrors },
-  flow: { ja: jaFlow, en: enFlow },
+  "run-errors": { ja: jaRunErrors, en: enRunErrors },
+  "error-copy": { ja: jaErrorCopy, en: enErrorCopy },
   runs: { ja: jaRuns, en: enRuns },
-  app: { ja: jaApp, en: enApp },
+  "run-review": { ja: jaRunReview, en: enRunReview },
+  "app-overview": { ja: jaAppOverview, en: enAppOverview },
+  "app-manage": { ja: jaAppManage, en: enAppManage },
+  "app-phone": { ja: jaAppPhone, en: enAppPhone },
   install: { ja: jaInstall, en: enInstall },
 };
 
@@ -197,20 +209,59 @@ const EXPORT_SCOPED_MODULE_KEYS: Readonly<
     ],
     // Pure data/formatting helpers in lib/app-page.ts that emit no i18n keys.
     appActionLabel: [],
+    appInstalledRef: [],
     appIsBusy: [],
     appPageSectionFromHash: [],
+    appPrimaryStep: [],
     appRunHistory: [],
+    appVersionChangeBusy: [],
     appViewIncomplete: [],
     formatRelativeVersion: [],
     isSettled: [],
     mergeAppHistoryPages: [],
     openableAppScreens: [],
+    openableScreens: [],
     primaryProblem: [],
     providerName: [],
     providerRowLabels: [],
     repositoryLabel: [],
     settledValue: [],
     versionLabel: [],
+  },
+  "lib/capsules-ui.ts": {
+    buildConfigVariablePatch: [
+      "app.config.errorJson",
+      "app.config.errorNameDuplicate",
+      "app.config.errorNameInvalid",
+      "app.config.errorNameRequired",
+      "app.config.errorNumber",
+    ],
+    PENDING_NEEDS_ATTENTION_AFTER_MS: [],
+    effectiveCapsuleStatus: [],
+    needsAttention: [],
+    pendingNeedsAttention: [],
+    isVisibleServiceCapsule: [],
+    isLauncherServiceCapsule: [],
+    isUrlString: [],
+    releaseActivationStatusForStateVersion: [],
+    stateVersionReadinessAfterApply: [],
+    capsuleDisplayName: [],
+    outputLabel: [],
+    publicLinkRowLabels: [],
+    configRowsFromInstallConfig: [],
+    configValueToText: [],
+  },
+  "views/app/app-ui.tsx": {
+    OpenAppButton: [
+      "app.open.cta",
+      "app.open.more",
+      "app.open.screenN",
+      "app.phone.nativeOpen",
+    ],
+    RelativeTime: [],
+    AppSectionVisibility: [],
+    AppManagementRow: [],
+    AppSection: [],
   },
 };
 
@@ -357,13 +408,17 @@ describe("i18n dictionary slice partitioning", () => {
     const signedInSlices: readonly MessageSlice[] = [
       "home",
       "account",
-      "billing",
+      "usage",
+      "commercial-billing",
       "notifications",
       "connections",
-      "errors",
-      "flow",
+      "run-errors",
+      "error-copy",
       "runs",
-      "app",
+      "run-review",
+      "app-overview",
+      "app-manage",
+      "app-phone",
       "install",
     ];
     const ownerByKey = new Map<string, string>();
@@ -515,11 +570,21 @@ describe("i18n dictionary slice partitioning", () => {
         stopAt: ["views/workspace/tabs/BillingTab.tsx"],
       },
       {
-        route: "/account/usage",
+        route: "/account/usage (cold without commercial billing)",
         scope: "billing",
         entries: [
           "views/account/AccountView.tsx",
           "views/workspace/tabs/BillingTab.tsx",
+        ],
+        stopAt: ["components/billing/CommercialBillingPanel.tsx"],
+      },
+      {
+        route: "/account/usage (with lazy CommercialBillingPanel)",
+        scope: "commercial-billing",
+        entries: [
+          "views/account/AccountView.tsx",
+          "views/workspace/tabs/BillingTab.tsx",
+          "components/billing/CommercialBillingPanel.tsx",
         ],
       },
       {
@@ -536,32 +601,29 @@ describe("i18n dictionary slice partitioning", () => {
         stopAt: ["views/workspace/connections/ConnectionCreateForm.tsx"],
       },
       {
-        route: "/apps/:id management (overview & non-connections panes)",
-        scope: "app",
+        route: "/apps/:id cold Overview",
+        scope: "app-overview",
         entries: ["views/app/AppManagePage.tsx"],
-        // AppManageWorkspace loads the `errors` slice in parallel via routeModule,
-        // and Settings, Version, Re-adoption, and Sharing load `connections` in
-        // parallel, keeping cold `/apps/:id` Overview free of both slices.
+        includeDynamic: false,
+      },
+      {
+        route: "/runs/:id & /run-groups/:id (cold)",
+        scope: "runs",
+        entries: ["views/runs/RunView.tsx", "views/runs/RunGroupView.tsx"],
         stopAt: [
-          "views/app/AppManageWorkspace.tsx",
-          "views/app/AppDangerSection.tsx",
-          "views/app/AppLinkedSection.tsx",
-          "views/app/AppSettingsSection.tsx",
-          "views/app/AppVersionSection.tsx",
-          "views/app/AppReAdoptionInputs.tsx",
-          "views/app/AppSharingSection.tsx",
+          "components/run/PolicyReasonList.tsx",
+          "components/run/PlanResourceList.tsx",
+          "components/run/CostSummary.tsx",
+          "views/runs/run-decision-actions.ts",
+          "views/app/AppPhoneSection.tsx",
         ],
       },
       {
-        route: "/runs/:id & /run-groups/:id",
-        scope: "runs",
-        entries: ["views/runs/RunView.tsx", "views/runs/RunGroupView.tsx"],
-      },
-      {
-        route: "/new?tcsListing=... & /new?git=...",
+        route: "/new?tcsListing=... & /new?git=... (cold AppInstallPage)",
         scope: "install",
-        entries: [
-          "views/new/AppInstallPage.tsx",
+        entries: ["views/new/AppInstallPage.tsx"],
+        stopAt: [
+          "views/new/InstallAttemptRunner.tsx",
           "views/new/InstallSheet.tsx",
         ],
       },
@@ -585,27 +647,29 @@ describe("i18n dictionary slice partitioning", () => {
       }
     }
 
-    // Verify lazy `/apps/:id` panes that load `ensurePageMessages("connections")`
-    // are 100% covered once `app` + `connections` slices are loaded, and that
-    // AppManagePage wires `ensurePageMessages("connections")` onto each of them.
+    // Verify lazy `/apps/:id` panes wire the exact minimal slices (`app-manage`,
+    // `connections`, `run-review`, `app-phone`) and are 100% covered.
     const appManageSource = readFileSync(
       resolve(dashboardSrc, "views/app/AppManagePage.tsx"),
       "utf8",
     );
     expect(appManageSource).toContain(
-      'const loadConnectionsMessages = () => ensurePageMessages("connections");',
+      'const loadManageMessages = () => ensurePageMessages("app-manage");',
     );
     expect(appManageSource).toContain(
-      'const loadErrorsMessages = () => ensurePageMessages("errors");',
+      'const loadPhoneMessages = () => ensurePageMessages("app-phone");',
     );
     expect(appManageSource).toContain(
-      'const loadWorkspace = routeModule(() => import("./AppManageWorkspace.tsx"), loadErrorsMessages);',
+      'const loadWorkspace = routeModule(() => import("./AppManageWorkspace.tsx"), loadManageMessages);',
     );
     expect(appManageSource).toContain(
-      'const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"), loadErrorsMessages);',
+      'const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"), loadManageMessages);',
     );
     expect(appManageSource).toContain(
-      'const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx"), loadErrorsMessages));',
+      'const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx"), loadManageMessages));',
+    );
+    expect(appManageSource).toContain(
+      'const AppPhoneSection = lazy(routeModule(() => import("./AppPhoneSection.tsx"), loadPhoneMessages));',
     );
     for (const pane of [
       "AppSettingsSection.tsx",
@@ -621,19 +685,23 @@ describe("i18n dictionary slice partitioning", () => {
       "views/app/AppManageWorkspace.tsx",
       "views/app/AppDangerSection.tsx",
       "views/app/AppLinkedSection.tsx",
+      "views/app/AppCreatedSection.tsx",
     ], {
       stopAt: [
         "views/app/AppSettingsSection.tsx",
         "views/app/AppVersionSection.tsx",
         "views/app/AppReAdoptionInputs.tsx",
         "views/app/AppSharingSection.tsx",
+        "views/app/AppPhoneSection.tsx",
+        "views/app/AppAttentionSection.tsx",
+        "views/app/AppHistorySection.tsx",
+        "views/app/AppReviewPanel.tsx",
+        "views/app/AppUninstallFlow.tsx",
+        "views/new/InstallExecution.tsx",
       ],
     });
     for (const loc of ["ja", "en"] as const) {
-      const available = new Set<string>([
-        ...scopeDictionaryKeys("app", loc),
-        ...scopeDictionaryKeys("errors", loc),
-      ]);
+      const available = scopeDictionaryKeys("app-manage", loc);
       const missing = [...workspaceKeys].filter((key) => !available.has(key)).sort();
       expect({
         route: "/apps/:id lazy workspace",
@@ -653,9 +721,8 @@ describe("i18n dictionary slice partitioning", () => {
     ]);
     for (const loc of ["ja", "en"] as const) {
       const available = new Set<string>([
-        ...scopeDictionaryKeys("app", loc),
+        ...scopeDictionaryKeys("app-manage", loc),
         ...scopeDictionaryKeys("connections", loc),
-        ...scopeDictionaryKeys("errors", loc),
       ]);
       const missing = [...lazyAppConnKeys]
         .filter((key) => !available.has(key))
@@ -666,6 +733,124 @@ describe("i18n dictionary slice partitioning", () => {
         missing,
       }).toEqual({
         route: "/apps/:id lazy connections panes",
+        locale: loc,
+        missing: [],
+      });
+    }
+    const lazyAppReviewKeys = collectTransitiveKeys(
+      [
+        "views/app/AppAttentionSection.tsx",
+        "views/app/AppHistorySection.tsx",
+        "views/app/AppReviewPanel.tsx",
+        "views/app/AppUninstallFlow.tsx",
+      ],
+      { stopAt: ["views/new/InstallExecution.tsx"] },
+    );
+    for (const loc of ["ja", "en"] as const) {
+      const available = new Set<string>([
+        ...scopeDictionaryKeys("app-manage", loc),
+        ...scopeDictionaryKeys("run-review", loc),
+      ]);
+      const missing = [...lazyAppReviewKeys]
+        .filter((key) => !available.has(key))
+        .sort();
+      expect({
+        route: "/apps/:id lazy review/history/attention panes",
+        locale: loc,
+        missing,
+      }).toEqual({
+        route: "/apps/:id lazy review/history/attention panes",
+        locale: loc,
+        missing: [],
+      });
+    }
+    const appPhoneKeys = collectTransitiveKeys(["views/app/AppPhoneSection.tsx"]);
+    for (const loc of ["ja", "en"] as const) {
+      const available = scopeDictionaryKeys("app-phone", loc);
+      const missing = [...appPhoneKeys].filter((key) => !available.has(key)).sort();
+      expect({ route: "lazy AppPhoneSection", locale: loc, missing }).toEqual({
+        route: "lazy AppPhoneSection",
+        locale: loc,
+        missing: [],
+      });
+    }
+    // Cost reasons belong to the review widget. A cold Run can load its
+    // price reader without pulling payment-specific copy onto the first screen.
+    for (const loc of ["ja", "en"] as const) {
+      const review = scopeDictionaryKeys("run-review", loc);
+      const cold = scopeDictionaryKeys("runs", loc);
+      for (const suffix of [
+        "unrated",
+        "unavailable",
+        "monthlyLimit",
+        "insufficientFunds",
+        "paymentDelinquent",
+        "paymentRequired",
+        "walletUnavailable",
+        "walletRenewalRequired",
+      ]) {
+        const key = `run.cost.${suffix}`;
+        expect(review.has(key), `${loc} review must include ${key}`).toBe(true);
+        expect(cold.has(key), `${loc} cold Run must defer ${key}`).toBe(false);
+      }
+    }
+    const runReviewKeys = collectTransitiveKeys([
+      "components/run/PolicyReasonList.tsx",
+      "components/run/PlanResourceList.tsx",
+      "components/run/CostSummary.tsx",
+    ]);
+    for (const loc of ["ja", "en"] as const) {
+      const available = new Set<string>([
+        ...scopeDictionaryKeys("runs", loc),
+        ...scopeDictionaryKeys("run-review", loc),
+      ]);
+      const missing = [...runReviewKeys].filter((key) => !available.has(key)).sort();
+      expect({ route: "/runs/:id lazy review widgets", locale: loc, missing }).toEqual({
+        route: "/runs/:id lazy review widgets",
+        locale: loc,
+        missing: [],
+      });
+    }
+    const decisionActionKeys = collectTransitiveKeys(["views/runs/run-decision-actions.ts"]);
+    for (const loc of ["ja", "en"] as const) {
+      const available = new Set<string>([
+        ...scopeDictionaryKeys("runs", loc),
+        ...scopeDictionaryKeys("error-copy", loc),
+      ]);
+      const missing = [...decisionActionKeys].filter((key) => !available.has(key)).sort();
+      expect({ route: "/runs/:id lazy decision actions", locale: loc, missing }).toEqual({
+        route: "/runs/:id lazy decision actions",
+        locale: loc,
+        missing: [],
+      });
+    }
+    const installExecutionKeys = collectTransitiveKeys(["views/new/InstallExecution.tsx"]);
+    for (const loc of ["ja", "en"] as const) {
+      const available = new Set<string>([
+        ...scopeDictionaryKeys("app-overview", loc),
+        ...scopeDictionaryKeys("runs", loc),
+        ...scopeDictionaryKeys("run-review", loc),
+        ...scopeDictionaryKeys("error-copy", loc),
+      ]);
+      const missing = [...installExecutionKeys].filter((key) => !available.has(key)).sort();
+      expect({ route: "lazy InstallExecution", locale: loc, missing }).toEqual({
+        route: "lazy InstallExecution",
+        locale: loc,
+        missing: [],
+      });
+    }
+    const installRunnerKeys = collectTransitiveKeys(
+      ["views/new/InstallAttemptRunner.tsx", "views/new/InstallSheet.tsx"],
+      { stopAt: ["views/new/InstallExecution.tsx", "views/app/AppPhoneSection.tsx"] },
+    );
+    for (const loc of ["ja", "en"] as const) {
+      const available = new Set<string>([
+        ...scopeDictionaryKeys("install", loc),
+        ...scopeDictionaryKeys("run-review", loc),
+      ]);
+      const missing = [...installRunnerKeys].filter((key) => !available.has(key)).sort();
+      expect({ route: "/new?... lazy InstallAttemptRunner + InstallSheet", locale: loc, missing }).toEqual({
+        route: "/new?... lazy InstallAttemptRunner + InstallSheet",
         locale: loc,
         missing: [],
       });
@@ -801,26 +986,34 @@ describe("browser i18n slice loader", () => {
         public: makeLoader("ja", "public"),
         home: makeLoader("ja", "home"),
         account: makeLoader("ja", "account"),
-        billing: makeLoader("ja", "billing"),
+        usage: makeLoader("ja", "usage"),
+        "commercial-billing": makeLoader("ja", "commercial-billing"),
         notifications: makeLoader("ja", "notifications"),
         connections: makeLoader("ja", "connections"),
-        errors: makeLoader("ja", "errors"),
-        flow: makeLoader("ja", "flow"),
+        "run-errors": makeLoader("ja", "run-errors"),
+        "error-copy": makeLoader("ja", "error-copy"),
         runs: makeLoader("ja", "runs"),
-        app: makeLoader("ja", "app"),
+        "run-review": makeLoader("ja", "run-review"),
+        "app-overview": makeLoader("ja", "app-overview"),
+        "app-manage": makeLoader("ja", "app-manage"),
+        "app-phone": makeLoader("ja", "app-phone"),
         install: makeLoader("ja", "install"),
       },
       en: {
         public: makeLoader("en", "public"),
         home: makeLoader("en", "home"),
         account: makeLoader("en", "account"),
-        billing: makeLoader("en", "billing"),
+        usage: makeLoader("en", "usage"),
+        "commercial-billing": makeLoader("en", "commercial-billing"),
         notifications: makeLoader("en", "notifications"),
         connections: makeLoader("en", "connections"),
-        errors: makeLoader("en", "errors"),
-        flow: makeLoader("en", "flow"),
+        "run-errors": makeLoader("en", "run-errors"),
+        "error-copy": makeLoader("en", "error-copy"),
         runs: makeLoader("en", "runs"),
-        app: makeLoader("en", "app"),
+        "run-review": makeLoader("en", "run-review"),
+        "app-overview": makeLoader("en", "app-overview"),
+        "app-manage": makeLoader("en", "app-manage"),
+        "app-phone": makeLoader("en", "app-phone"),
         install: makeLoader("en", "install"),
       },
     };
@@ -909,14 +1102,39 @@ describe("browser i18n slice loader", () => {
     expect(resolveInitialScope("/notifications")).toBe("notifications");
     expect(resolveInitialScope("/runs/run_1")).toBe("runs");
     expect(resolveInitialScope("/run-groups/rg_1")).toBe("runs");
-    expect(SCOPE_SLICES.runs).toEqual(["home", "flow", "runs", "errors"]);
+    expect(SCOPE_SLICES.runs).toEqual(["home", "runs", "run-errors"]);
     expect(SCOPE_SLICES.account).toEqual(["home", "account"]);
-    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "billing"]);
+    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "usage"]);
+    expect(SCOPE_SLICES["commercial-billing"]).toEqual([
+      "home",
+      "account",
+      "usage",
+      "commercial-billing",
+    ]);
     expect(SCOPE_SLICES.connections).toEqual(["home", "connections"]);
-    expect(SCOPE_SLICES.errors).toEqual(["home", "errors"]);
-    expect(SCOPE_SLICES.app).toEqual(["home", "flow", "app"]);
-    expect(SCOPE_SLICES.install).toEqual(["home", "connections", "flow", "install", "errors"]);
-    expect(SCOPE_SLICES.notifications).toEqual(["home", "notifications", "errors"]);
+    expect(SCOPE_SLICES.errors).toEqual(["home", "run-errors", "error-copy"]);
+    expect(SCOPE_SLICES["run-errors"]).toEqual(["home", "run-errors"]);
+    expect(SCOPE_SLICES["error-copy"]).toEqual(["home", "run-errors", "error-copy"]);
+    expect(SCOPE_SLICES.app).toEqual(["home", "app-overview"]);
+    expect(SCOPE_SLICES["app-overview"]).toEqual(["home", "app-overview"]);
+    expect(SCOPE_SLICES["app-manage"]).toEqual([
+      "home",
+      "app-overview",
+      "app-manage",
+      "run-errors",
+      "error-copy",
+    ]);
+    expect(SCOPE_SLICES["app-phone"]).toEqual(["home", "app-phone"]);
+    expect(SCOPE_SLICES["run-review"]).toEqual(["home", "run-review"]);
+    expect(SCOPE_SLICES.install).toEqual([
+      "home",
+      "connections",
+      "app-overview",
+      "install",
+      "run-errors",
+      "error-copy",
+    ]);
+    expect(SCOPE_SLICES.notifications).toEqual(["home", "notifications", "run-errors"]);
   });
 
   test("cold public routes load only the public slice and switch languages with only the public slice", async () => {
@@ -1107,24 +1325,32 @@ describe("browser i18n slice loader", () => {
     const h = createHarness({ initialLocale: "ja", pathname: "/" });
     await h.loader.initializeI18n();
 
-    // Hovering /apps/cap_demo from / scopes AppManagePage.preload() to "app", not "full".
+    // Hovering /apps/cap_demo from / scopes AppManagePage.preload() to "app" (app-overview), not "full".
     await h.loader.withPageMessageScope("app", () => h.loader.ensurePageMessages());
-    expect(h.requested).toEqual(["ja:home", "ja:flow", "ja:app"]);
+    expect(h.requested).toEqual(["ja:home", "ja:app-overview"]);
+    expect(h.requested).not.toContain("ja:app-manage");
+    expect(h.requested).not.toContain("ja:app-phone");
+    expect(h.requested).not.toContain("ja:run-review");
     expect(h.requested).not.toContain("ja:connections");
     expect(h.requested).not.toContain("ja:account");
-    expect(h.requested).not.toContain("ja:billing");
+    expect(h.requested).not.toContain("ja:usage");
+    expect(h.requested).not.toContain("ja:commercial-billing");
     expect(h.requested).not.toContain("ja:notifications");
     expect(h.requested).not.toContain("ja:runs");
     expect(h.requested).not.toContain("ja:install");
     expect(h.requested).not.toContain("ja:public");
   });
 
-  test("Wave 10C / Wave 12C: cold /runs/:id loads home + flow + runs (skipping app/install), /apps/:id & /new?... skip runs slice, and /account loads billing lazily", async () => {
-    // 1. Cold /runs/:id loads home + flow + runs (never app or install).
+  test("Wave 10C / Wave 12C / Wave 17D: cold /runs/:id loads home + runs + run-errors (skipping app/install/run-review/error-copy), /apps/:id & /new?... skip runs slice, and /account/usage loads commercial-billing lazily", async () => {
+    // 1. Cold /runs/:id loads home + runs + run-errors (never app, install, run-review, or error-copy).
     const runsHarness = createHarness({ initialLocale: "ja", pathname: "/runs/run_1" });
     expect(await runsHarness.loader.initializeI18n()).toBe(true);
-    expect(runsHarness.requested).toEqual(["ja:home", "ja:flow", "ja:runs", "ja:errors"]);
-    expect(runsHarness.requested).not.toContain("ja:app");
+    expect(runsHarness.requested).toEqual(["ja:home", "ja:runs", "ja:run-errors"]);
+    expect(runsHarness.requested).not.toContain("ja:app-overview");
+    expect(runsHarness.requested).not.toContain("ja:app-manage");
+    expect(runsHarness.requested).not.toContain("ja:app-phone");
+    expect(runsHarness.requested).not.toContain("ja:run-review");
+    expect(runsHarness.requested).not.toContain("ja:error-copy");
     expect(runsHarness.requested).not.toContain("ja:install");
     expect(runsHarness.getDictionary()["run.summary.applySucceeded"]).toBe(
       ja["run.summary.applySucceeded"],
@@ -1141,20 +1367,19 @@ describe("browser i18n slice loader", () => {
 
     expect(await runsHarness.loader.setLocale("en")).toBe(true);
     expect(runsHarness.requested.filter((x) => x.startsWith("en:")).sort()).toEqual([
-      "en:errors",
-      "en:flow",
       "en:home",
+      "en:run-errors",
       "en:runs",
     ]);
     expect(runsHarness.getDictionary()["run.summary.applySucceeded"]).toBe(
       en["run.summary.applySucceeded"],
     );
 
-    // 1b. /apps/:id (app scope) and /new?git=... (install scope) never load runs slice.
+    // 1b. /apps/:id (app-overview scope) and /new?git=... (install scope) never load runs slice.
     const runsSliceKeys = Object.keys(jaRuns);
-    expect(runsSliceKeys.length).toBe(149);
+    expect(runsSliceKeys.length).toBe(162);
     for (const [scope, pathname, search] of [
-      ["app", "/apps/cap_1", ""],
+      ["app-overview", "/apps/cap_1", ""],
       ["install", "/new", "?git=https://github.com/example/app"],
     ] as const) {
       const h = createHarness({ initialLocale: "ja", pathname, search });
@@ -1166,22 +1391,31 @@ describe("browser i18n slice loader", () => {
       }
     }
 
-    // 2. Cold /account/usage and /account/billing preload home + account + billing.
+    // 2. Cold /account/usage and /account/billing preload home + account + usage (skipping commercial-billing).
     for (const path of ["/account/usage", "/account/billing"]) {
       const coldUsage = createHarness({ initialLocale: "ja", pathname: path });
       expect(await coldUsage.loader.initializeI18n()).toBe(true);
-      expect(coldUsage.requested).toEqual(["ja:home", "ja:account", "ja:billing"]);
+      expect(coldUsage.requested).toEqual(["ja:home", "ja:account", "ja:usage"]);
       expect(coldUsage.getDictionary()["account.title"]).toBe(ja["account.title"]);
-      expect(coldUsage.getDictionary()["billing.commercial.credits.title"]).toBe(
-        ja["billing.commercial.credits.title"],
-      );
       expect(coldUsage.getDictionary()["billing.usage.title"]).toBe(
         ja["billing.usage.title"],
       );
+      expect(coldUsage.getDictionary()["billing.commercial.credits.title"]).toBeUndefined();
+      await coldUsage.loader.ensurePageMessages("commercial-billing");
+      expect(coldUsage.requested).toEqual([
+        "ja:home",
+        "ja:account",
+        "ja:usage",
+        "ja:commercial-billing",
+      ]);
+      expect(coldUsage.getDictionary()["billing.commercial.credits.title"]).toBe(
+        ja["billing.commercial.credits.title"],
+      );
     }
 
-    // 3. SPA /account -> /account/usage keeps /account Profile free of billing slice
-    // until BillingTab loads `ensurePageMessages("billing")`.
+    // 3. SPA /account -> /account/usage keeps /account Profile free of usage/commercial-billing
+    // until BillingTab loads `ensurePageMessages("billing")` and CommercialBillingPanel loads
+    // `ensurePageMessages("commercial-billing")`.
     const accountHarness = createHarness({ initialLocale: "ja", pathname: "/account" });
     expect(await accountHarness.loader.initializeI18n()).toBe(true);
     expect(accountHarness.requested).toEqual(["ja:home", "ja:account"]);
@@ -1196,10 +1430,19 @@ describe("browser i18n slice loader", () => {
 
     accountHarness.setPath("/account/usage");
     await accountHarness.loader.ensurePageMessages("billing");
-    expect(accountHarness.requested).toEqual(["ja:home", "ja:account", "ja:billing"]);
+    expect(accountHarness.requested).toEqual(["ja:home", "ja:account", "ja:usage"]);
     expect(accountHarness.getDictionary()["billing.usage.title"]).toBe(
       ja["billing.usage.title"],
     );
+    expect(accountHarness.getDictionary()["billing.commercial.credits.title"]).toBeUndefined();
+
+    await accountHarness.loader.ensurePageMessages("commercial-billing");
+    expect(accountHarness.requested).toEqual([
+      "ja:home",
+      "ja:account",
+      "ja:usage",
+      "ja:commercial-billing",
+    ]);
     expect(accountHarness.getDictionary()["billing.commercial.credits.title"]).toBe(
       ja["billing.commercial.credits.title"],
     );
@@ -1207,8 +1450,9 @@ describe("browser i18n slice loader", () => {
     expect(await accountHarness.loader.setLocale("en")).toBe(true);
     expect(accountHarness.requested.filter((x) => x.startsWith("en:")).sort()).toEqual([
       "en:account",
-      "en:billing",
+      "en:commercial-billing",
       "en:home",
+      "en:usage",
     ]);
     expect(accountHarness.getDictionary()["billing.usage.title"]).toBe(
       en["billing.usage.title"],
@@ -1219,7 +1463,8 @@ describe("browser i18n slice loader", () => {
     // 1. Verify NewRoute mounts the explicit `"install"`-scoped InstallDetailView
     // when entered with non-empty router location.search (captured once via
     // untrack so bare /new -> /new?tcsListing=... keeps InstallView mounted),
-    // while keeping NewRoute.preload scoped to bare InstallView (home only).
+    // and preloadNewRoute / entryScreen route bare `/new` -> InstallView,
+    // `?capsule` -> LegacyNewRoute, and other `/new?...` -> InstallDetailView.
     const routerSource = readFileSync(resolve(dashboardSrc, "index.tsx"), "utf8");
     expect(routerSource).toContain(
       'const InstallDetailView = page(() => import("./views/new/InstallView.tsx"), "install");',
@@ -1231,10 +1476,15 @@ describe("browser i18n slice loader", () => {
     const newRouteBlock = routerSource.slice(newRouteStart, newRouteEnd);
     expect(newRouteBlock).toContain("const initialSearch = untrack(() => location.search);");
     expect(newRouteBlock).toContain("return initialSearch ? <InstallDetailView /> : <InstallView />;");
-    expect(newRouteBlock).toContain("void InstallView.preload().catch(() => {});");
-    expect(newRouteBlock).not.toContain("InstallDetailView.preload()");
+    expect(newRouteBlock).toContain("function preloadNewRoute({ location }: RoutePreloadFuncArgs)");
+    expect(newRouteBlock).toContain("void LegacyNewRoute.preload().catch(() => {});");
+    expect(newRouteBlock).toContain("const target = location.search ? InstallDetailView : InstallView;");
+    expect(newRouteBlock).toContain("void target.preload().catch(() => {});");
+    expect(routerSource).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
     expect(routerSource).toContain("setPageMessageLocation(");
-    expect(routerSource).toContain("new: window.location.search ? InstallDetailView : InstallView,");
+    expect(routerSource).toMatch(
+      /new:\s*!window\.location\.search\s*\?\s*InstallView\s*:\s*new URLSearchParams\(window\.location\.search\)\.has\("capsule"\)\s*\?\s*LegacyNewRoute\s*:\s*InstallDetailView,/u,
+    );
 
     // 2. Behavioral loader regression: after loading `"app"` scope on `/apps/cap_1`,
     // invoking `ensurePageMessages("install")` while `window.location.pathname`
@@ -1243,7 +1493,7 @@ describe("browser i18n slice loader", () => {
     const h = createHarness({ initialLocale: "ja", pathname: "/apps/cap_1" });
     expect(await h.loader.initializeI18n()).toBe(true);
     await h.loader.ensurePageMessages("app");
-    expect(h.requested).toEqual(["ja:home", "ja:flow", "ja:app"]);
+    expect(h.requested).toEqual(["ja:home", "ja:app-overview"]);
     const installSliceKeys = Object.keys(jaInstall);
     expect(installSliceKeys.length).toBe(166);
     for (const key of installSliceKeys) {
@@ -1254,11 +1504,11 @@ describe("browser i18n slice loader", () => {
     await h.loader.ensurePageMessages("install");
     expect(h.requested).toEqual([
       "ja:home",
-      "ja:flow",
-      "ja:app",
+      "ja:app-overview",
       "ja:connections",
       "ja:install",
-      "ja:errors",
+      "ja:run-errors",
+      "ja:error-copy",
     ]);
     for (const key of installSliceKeys) {
       expect(h.getDictionary()[key as keyof typeof ja]).toBe(
@@ -1295,11 +1545,11 @@ describe("browser i18n slice loader", () => {
     }
     expect(transitionHarness.requested).toEqual([
       "ja:home",
-      "ja:flow",
-      "ja:app",
+      "ja:app-overview",
       "ja:connections",
       "ja:install",
-      "ja:errors",
+      "ja:run-errors",
+      "ja:error-copy",
     ]);
     expect(transitionHarness.requested).not.toContain("ja:account");
     expect(transitionHarness.requested).not.toContain("ja:notifications");

@@ -39,10 +39,12 @@ import { en } from "../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../dashboard/src/i18n/ja.ts";
 import { enHome } from "../../../dashboard/src/i18n/home/en.ts";
 import { jaHome } from "../../../dashboard/src/i18n/home/ja.ts";
-import { enApp } from "../../../dashboard/src/i18n/app/en.ts";
-import { jaApp } from "../../../dashboard/src/i18n/app/ja.ts";
-import { enErrors } from "../../../dashboard/src/i18n/errors/en.ts";
-import { jaErrors } from "../../../dashboard/src/i18n/errors/ja.ts";
+import { enAppOverview } from "../../../dashboard/src/i18n/app-overview/en.ts";
+import { jaAppOverview } from "../../../dashboard/src/i18n/app-overview/ja.ts";
+import { enErrorCopy } from "../../../dashboard/src/i18n/error-copy/en.ts";
+import { jaErrorCopy } from "../../../dashboard/src/i18n/error-copy/ja.ts";
+import { enRunErrors } from "../../../dashboard/src/i18n/run-errors/en.ts";
+import { jaRunErrors } from "../../../dashboard/src/i18n/run-errors/ja.ts";
 import { setLocale, t as globalT } from "../../../dashboard/src/i18n/index.ts";
 import { SCOPE_SLICES, resolveInitialScope } from "../../../dashboard/src/i18n/loader.ts";
 import type { MessageKey } from "../../../dashboard/src/i18n/runtime.ts";
@@ -435,7 +437,8 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
           Object.hasOwn(dict, key),
           `error-copy-core accessed key not in home slice: ${key}`,
         ).toBe(true);
-        expect(Object.hasOwn(jaErrors, key)).toBe(false);
+        expect(Object.hasOwn(jaRunErrors, key)).toBe(false);
+        expect(Object.hasOwn(jaErrorCopy, key)).toBe(false);
       }
     }
   });
@@ -499,19 +502,23 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     }
   });
 
-  test("i18n/errors/{ja,en}.ts has exact 52-key parity, zero overlap with home, zero em-dashes, and preserves 1-slice home / 2-slice account", () => {
-    const jaKeys = Object.keys(jaErrors).sort();
-    const enKeys = Object.keys(enErrors).sort();
+  test("i18n/{run-errors,error-copy}/{ja,en}.ts preserve exact 52-key parity (18 + 34), zero overlap with home, zero em-dashes, and 1-slice home / 2-slice account", () => {
+    const jaCombinedErrors = { ...jaRunErrors, ...jaErrorCopy };
+    const enCombinedErrors = { ...enRunErrors, ...enErrorCopy };
+    const jaKeys = Object.keys(jaCombinedErrors).sort();
+    const enKeys = Object.keys(enCombinedErrors).sort();
     expect(jaKeys).toEqual(enKeys);
+    expect(Object.keys(jaRunErrors).length).toBe(18);
+    expect(Object.keys(jaErrorCopy).length).toBe(34);
     expect(jaKeys.length).toBe(52);
 
     for (const key of jaKeys) {
       expect(Object.hasOwn(jaHome, key), `${key} must not remain in jaHome`).toBe(false);
       expect(Object.hasOwn(enHome, key), `${key} must not remain in enHome`).toBe(false);
-      expect(jaErrors[key as keyof typeof jaErrors]).not.toContain("\u2014");
-      expect(enErrors[key as keyof typeof enErrors]).not.toContain("\u2014");
-      expect(ja[key as MessageKey]).toBe(jaErrors[key as keyof typeof jaErrors]);
-      expect(en[key as MessageKey]).toBe(enErrors[key as keyof typeof enErrors]);
+      expect(jaCombinedErrors[key as keyof typeof jaCombinedErrors]).not.toContain("\u2014");
+      expect(enCombinedErrors[key as keyof typeof enCombinedErrors]).not.toContain("\u2014");
+      expect(ja[key as MessageKey]).toBe(jaCombinedErrors[key as keyof typeof jaCombinedErrors]);
+      expect(en[key as MessageKey]).toBe(enCombinedErrors[key as keyof typeof enCombinedErrors]);
     }
 
     // Strict home_search_case.ts slice-count contract.
@@ -520,12 +527,14 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     expect(SCOPE_SLICES.home).toEqual(["home"]);
     expect(resolveInitialScope("/account")).toBe("account");
     expect(SCOPE_SLICES.account).toEqual(["home", "account"]);
-    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "billing"]);
+    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "usage"]);
     expect(SCOPE_SLICES.connections).toEqual(["home", "connections"]);
-    expect(SCOPE_SLICES.app).toEqual(["home", "flow", "app"]);
-    expect(SCOPE_SLICES.runs).toContain("errors");
-    expect(SCOPE_SLICES.install).toContain("errors");
-    expect(SCOPE_SLICES.notifications).toContain("errors");
+    expect(SCOPE_SLICES.app).toEqual(["home", "app-overview"]);
+    expect(SCOPE_SLICES.runs).toContain("run-errors");
+    expect(SCOPE_SLICES.runs).not.toContain("error-copy");
+    expect(SCOPE_SLICES.install).toContain("error-copy");
+    expect(SCOPE_SLICES.notifications).toContain("run-errors");
+    expect(SCOPE_SLICES.notifications).not.toContain("error-copy");
   });
 
   test("owned cold/shell/account/read callers use error-copy-core.ts, lazy transfers list keeps error-copy.ts, AppManagePage maps app_access_denied, and vite.config keeps error-copy.ts out of shell-tools", () => {
@@ -558,14 +567,14 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     expect(transfers).toContain('ensurePageMessages("errors")');
     expect(transfersList).toContain('from "../../lib/error-copy.ts"');
 
-    // AppManagePage maps 403 app_access_denied directly via app-slice `app.accessDenied`.
+    // AppManagePage maps 403 app_access_denied directly via app-overview `app.accessDenied`.
     const appManagePage = readSrc("views/app/AppManagePage.tsx");
     expect(appManagePage).toContain('error.code === "app_access_denied"');
     expect(appManagePage).toContain('t("app.accessDenied")');
-    expect(jaApp["app.accessDenied"]).toBe(jaErrors["controlError.appAccessDenied"]);
-    expect(enApp["app.accessDenied"]).toBe(enErrors["controlError.appAccessDenied"]);
-    expect(jaApp["app.accessDenied"]).not.toContain("\u2014");
-    expect(enApp["app.accessDenied"]).not.toContain("\u2014");
+    expect(jaAppOverview["app.accessDenied"]).toBe(jaErrorCopy["controlError.appAccessDenied"]);
+    expect(enAppOverview["app.accessDenied"]).toBe(enErrorCopy["controlError.appAccessDenied"]);
+    expect(jaAppOverview["app.accessDenied"]).not.toContain("\u2014");
+    expect(enAppOverview["app.accessDenied"]).not.toContain("\u2014");
 
     const viteConfig = readFileSync(
       resolve(repoRoot, "dashboard/vite.config.ts"),

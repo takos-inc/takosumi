@@ -89,7 +89,7 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
     expect(source).toContain('<Route path="/" component={AppListView} />');
     // `/new` is the store and install page; an old `?capsule=` locator alone
     // opens that app's page instead.
-    expect(source).toContain('<Route path="/new" component={NewRoute} />');
+    expect(source).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
     expect(source).toContain('resolveLegacyAppUrl("/new", untrack(() => location.search))');
     expect(source).toContain("appPage ? <Navigate href={appPage} /> : <InstallView />");
     expect(source).toContain(

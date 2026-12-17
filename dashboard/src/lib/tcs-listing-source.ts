@@ -12,46 +12,11 @@
  * implicit, so a listing that only announces a repository is still valid.
  */
 import { isCanonicalRepositoryDirectoryPath } from "takosumi-contract";
+import { canonicalTcsGitUrl } from "./tcs-listing-identity.ts";
 
 export interface TcsWireListingSource {
   readonly git: string;
   readonly path?: string;
-}
-
-const CONTROL = /\p{Cc}/u;
-
-function canonicalTcsGitUrl(raw: string): string | undefined {
-  if (CONTROL.test(raw)) return undefined;
-  const value = raw.trim();
-  if (
-    !value ||
-    value.includes("\\") ||
-    value.includes("?") ||
-    value.includes("#")
-  ) {
-    return undefined;
-  }
-  try {
-    const parsed = new URL(value);
-    if (
-      parsed.protocol !== "https:" ||
-      !parsed.hostname ||
-      parsed.username ||
-      parsed.password ||
-      parsed.search ||
-      parsed.hash
-    ) {
-      return undefined;
-    }
-    const pathname = parsed.pathname
-      .replace(/\/+$/u, "")
-      .replace(/\.git$/iu, "");
-    if (!pathname || pathname === "/") return undefined;
-    parsed.pathname = pathname;
-    return parsed.toString().replace(/\/$/u, "");
-  } catch {
-    return undefined;
-  }
 }
 
 export function parseTcsListingSource(

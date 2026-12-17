@@ -66,6 +66,10 @@
     grid-template-columns: 1fr;
     align-items: stretch;
   }
+  .wa-run-group-row > .tg-badge {
+    justify-self: start;
+    width: fit-content;
+  }
   .wa-run-group-review {
     white-space: normal;
   }

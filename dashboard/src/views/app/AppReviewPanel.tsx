@@ -23,14 +23,18 @@ import {
   isUninstallReviewHeld,
   reservedUninstallReview,
 } from "../../lib/uninstall-review-hold.ts";
-import { t } from "../../i18n/index.ts";
+import { ensurePageMessages, t } from "../../i18n/index.ts";
 import type { ReviewPurpose, UninstallConnectionReviewStage } from "../new/InstallExecution.tsx";
 import type { AppManagementReads } from "./app-management-reads.ts";
 import { RelativeTime } from "./app-ui.tsx";
 import type { RemovalReceipt, SwitchableRemovalReview } from "./app-uninstall-actions.ts";
 
-const InstallExecution = lazy(routeModule(() => import("../new/InstallExecution.tsx")));
-const AppUninstallFlow = lazy(routeModule(() => import("./AppUninstallFlow.tsx")));
+const loadRunReviewMessages = () => ensurePageMessages("run-review");
+const loadInstallExecutionMessages = async (): Promise<void> => {
+  await Promise.all([ensurePageMessages("run-review"), ensurePageMessages("runs")]);
+};
+const InstallExecution = lazy(routeModule(() => import("../new/InstallExecution.tsx"), loadInstallExecutionMessages));
+const AppUninstallFlow = lazy(routeModule(() => import("./AppUninstallFlow.tsx"), loadRunReviewMessages));
 const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUninstallConnectionRecovery.tsx")));
 
 export type ReviewSection = "attention" | "version" | "settings";

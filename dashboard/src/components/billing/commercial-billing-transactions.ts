@@ -9,6 +9,7 @@ import {
   type CommercialBillingTransaction,
   loadCommercialBillingTransactions,
 } from "../../lib/commercial-billing.ts";
+import { settledOrUndefined } from "../../lib/resource-read.ts";
 
 const TRANSACTION_PAGE_LIMIT = 20;
 
@@ -99,7 +100,7 @@ export function createCommercialBillingTransactions(
 
   const pageValue = createMemo(() => {
     if (page.error) return undefined;
-    return page();
+    return settledOrUndefined(page);
   });
   createEffect(() => {
     if (page.loading) return;

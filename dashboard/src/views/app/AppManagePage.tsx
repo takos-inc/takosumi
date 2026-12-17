@@ -71,20 +71,26 @@ import { nativeHomeShortcutHref } from "../../lib/app-launch.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import type { AppWorkspaceHandle, AppWorkspacePanes } from "./AppManageWorkspace.tsx";
 
-const loadConnectionsMessages = () => ensurePageMessages("connections");
-const loadErrorsMessages = () => ensurePageMessages("errors");
-const loadWorkspace = routeModule(() => import("./AppManageWorkspace.tsx"), loadErrorsMessages);
-const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"), loadErrorsMessages);
-const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"));
+const loadManageMessages = () => ensurePageMessages("app-manage");
+const loadConnectionsMessages = async (): Promise<void> => {
+  await Promise.all([ensurePageMessages("app-manage"), ensurePageMessages("connections")]);
+};
+const loadHistoryMessages = async (): Promise<void> => {
+  await Promise.all([ensurePageMessages("app-manage"), ensurePageMessages("run-review")]);
+};
+const loadPhoneMessages = () => ensurePageMessages("app-phone");
+const loadWorkspace = routeModule(() => import("./AppManageWorkspace.tsx"), loadManageMessages);
+const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"), loadManageMessages);
+const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"), loadManageMessages);
 
 const AppManageWorkspace = lazy(loadWorkspace);
 const AppSettingsSection = lazy(routeModule(() => import("./AppSettingsSection.tsx"), loadConnectionsMessages));
 const AppVersionSection = lazy(routeModule(() => import("./AppVersionSection.tsx"), loadConnectionsMessages));
 const AppReAdoptionInputs = lazy(routeModule(() => import("./AppReAdoptionInputs.tsx"), loadConnectionsMessages));
 const AppCreatedSection = lazy(loadCreatedSection);
-const AppHistorySection = lazy(routeModule(() => import("./AppHistorySection.tsx")));
-const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx"), loadErrorsMessages));
-const AppPhoneSection = lazy(routeModule(() => import("./AppPhoneSection.tsx")));
+const AppHistorySection = lazy(routeModule(() => import("./AppHistorySection.tsx"), loadHistoryMessages));
+const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx"), loadManageMessages));
+const AppPhoneSection = lazy(routeModule(() => import("./AppPhoneSection.tsx"), loadPhoneMessages));
 const AppSharingSection = lazy(routeModule(() => import("./AppSharingSection.tsx"), loadConnectionsMessages));
 const AppDangerSection = lazy(loadDangerBundle);
 

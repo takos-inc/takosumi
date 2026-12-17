@@ -80,6 +80,7 @@ export default function PasswordSignIn(props: {
   const [error, setError] = createSignal<MessageKey>();
   const [result, setResult] = createSignal<PasswordResult>();
   const controller = new AbortController();
+  let usernameRef: HTMLInputElement | undefined;
   let staleError: unknown;
   let postNavigateResetTimer: ReturnType<typeof setTimeout> | undefined;
   const POST_NAVIGATE_RESET_MS = 2_000;
@@ -212,6 +213,7 @@ export default function PasswordSignIn(props: {
             <span class="tg-field-required" aria-hidden="true">*</span>
           </label>
           <input
+            ref={usernameRef}
             id={usernameId}
             class="tg-input"
             aria-label={t("password.username")}
@@ -285,9 +287,25 @@ export default function PasswordSignIn(props: {
           class="tg-btn tg-btn-secondary"
           disabled={busy() || props.disabled}
           aria-disabled={busy() || props.disabled ? "true" : undefined}
-          onClick={() => {
+          onClick={(event) => {
+            const hadFocus =
+              typeof document !== "undefined" && document.activeElement === event.currentTarget;
             setResult(undefined);
             setError(undefined);
+            if (!hadFocus) return;
+            const focusUsername = () => {
+              if (controller.signal.aborted || !usernameRef?.isConnected) return;
+              const active = document.activeElement;
+              if (active && active !== document.body && active !== document.documentElement) return;
+              usernameRef.focus({ preventScroll: true });
+            };
+            queueMicrotask(() => {
+              if (usernameRef?.isConnected) {
+                focusUsername();
+                return;
+              }
+              requestAnimationFrame(focusUsername);
+            });
           }}
         >
           {t("auth.signIn")}

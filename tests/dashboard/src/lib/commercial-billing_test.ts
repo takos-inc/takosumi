@@ -39,6 +39,13 @@ const commercialBillingPanelSource = readFileSync(
   ),
   "utf8",
 );
+const commercialBillingDetailsSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../dashboard/src/components/billing/CommercialBillingDetails.tsx",
+  ),
+  "utf8",
+);
 const commercialBillingTransactionsSource = readFileSync(
   resolve(
     import.meta.dir,
@@ -50,6 +57,13 @@ const commercialBillingPanelCssSource = readFileSync(
   resolve(
     import.meta.dir,
     "../../../../dashboard/src/components/billing/CommercialBillingPanel.css",
+  ),
+  "utf8",
+);
+const commercialBillingDetailsCssSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../dashboard/src/components/billing/CommercialBillingDetails.css",
   ),
   "utf8",
 );
@@ -405,18 +419,22 @@ test("native commercial billing stays provider-neutral and uses extension APIs",
     "utf8",
   );
   expect(component).toContain("CommercialBillingPanel");
-  expect(component).toContain("DataTable");
+  expect(component).not.toContain("DataTable");
+  expect(commercialBillingDetailsSource).toContain("DataTable");
   expect(component).toContain("availableUsdMicros");
   expect(component).toContain("suspensionReason");
   expect(component).toContain("billing.commercial.lowCredit");
   expect(component).toContain("billing.commercial.account.blocked");
-  expect(component).toContain("partially_refunded");
+  expect(commercialBillingDetailsSource).toContain("partially_refunded");
   expect(component).toContain('name="billingCustomerType"');
   expect(component).toContain('name="billingCountry"');
   expect(component).not.toContain("purchasedUsdMicros");
   expect(component).not.toContain("balance.purchased");
   expect(component).not.toContain("Stripe");
   expect(component).not.toContain("cloud-billing");
+  expect(commercialBillingDetailsSource).not.toContain("purchasedUsdMicros");
+  expect(commercialBillingDetailsSource).not.toContain("Stripe");
+  expect(commercialBillingDetailsSource).not.toContain("cloud-billing");
   expect(component).toContain("snapshotValue()?.errors?.summary");
   expect(component).toContain("purchaseOptionsUsdMicros");
   expect(client).toContain('"config"');
@@ -430,16 +448,21 @@ test("native commercial billing stays provider-neutral and uses extension APIs",
 });
 
 test("native commercial billing keeps detail surfaces collapsed and lazy", () => {
-  expect(commercialBillingPanelSource).toContain("if (details?.open) transactions.open();");
+  expect(commercialBillingPanelSource).toContain(
+    "if (details?.open) setTransactionsOpened(true);",
+  );
+  expect(commercialBillingDetailsSource).toContain("transactions.open();");
   expect(commercialBillingTransactionsSource).toContain("() => opened() ? readScope() : undefined");
   expect(commercialBillingPanelSource).toContain(
-    "<details class=\"wb-billing-disclosure\"",
+    'class="wb-billing-disclosure"',
   );
   expect(commercialBillingPanelSource).toContain(
-    "<details class=\"wb-billing-auto-disclosure\"",
+    'class="wb-billing-auto-disclosure"',
   );
   expect(commercialBillingPanelSource).toContain('variant="primary"');
   expect(commercialBillingPanelSource).not.toContain("loadCommercialBillingTransactions");
+  expect(commercialBillingPanelSource).not.toContain("commercial-billing-transactions.ts");
+  expect(commercialBillingPanelSource).not.toContain("updateCommercialBillingAutoRecharge");
 });
 
 test("blocked billing state keeps direct payment recovery visible", () => {
@@ -462,12 +485,12 @@ test("low-credit recovery uses the server auto-recharge projection, not the draf
   const lowCreditStart = commercialBillingPanelSource.indexOf(
     "const lowCredit = createMemo",
   );
-  const paymentColumnsStart = commercialBillingPanelSource.indexOf(
-    "const paymentColumns = createMemo",
+  const lowCreditEnd = commercialBillingPanelSource.indexOf(
+    "const retrySnapshot =",
   );
   const lowCredit = commercialBillingPanelSource.slice(
     lowCreditStart,
-    paymentColumnsStart,
+    lowCreditEnd,
   );
   expect(lowCredit).toContain("serverAutoRecharge()");
   expect(lowCredit).not.toContain("autoRecharge() ??");
@@ -493,13 +516,13 @@ test("low-credit recovery uses the server auto-recharge projection, not the draf
 });
 
 test("commercial billing auto-recharge options preserve canonical selections", () => {
-  expect(commercialBillingPanelSource).toContain(
+  expect(commercialBillingDetailsSource).toContain(
     "autoRecharge()?.thresholdUsdMicros === amount",
   );
-  expect(commercialBillingPanelSource).toContain(
+  expect(commercialBillingDetailsSource).toContain(
     "autoRecharge()?.rechargeUsdMicros === amount",
   );
-  expect(commercialBillingPanelSource).toContain(
+  expect(commercialBillingDetailsSource).toContain(
     "autoRecharge()?.monthlyLimitUsdMicros === amount",
   );
 });
@@ -508,12 +531,14 @@ test("native commercial billing keeps errored resources inside the panel", () =>
   const snapshotGuard = commercialBillingPanelSource.indexOf(
     "if (snapshot.error) return undefined;",
   );
-  const snapshotRead = commercialBillingPanelSource.indexOf("return snapshot();");
+  const snapshotRead = commercialBillingPanelSource.indexOf(
+    "return settledOrUndefined(snapshot);",
+  );
   const transactionGuard = commercialBillingTransactionsSource.indexOf(
     "if (page.error) return undefined;",
   );
   const transactionRead = commercialBillingTransactionsSource.indexOf(
-    "return page();",
+    "return settledOrUndefined(page);",
   );
 
   expect(snapshotGuard).toBeGreaterThanOrEqual(0);
@@ -529,7 +554,7 @@ test("native commercial billing keeps errored resources inside the panel", () =>
   expect(commercialBillingPanelSource).toContain(
     "friendlyError(snapshot.error, t).message",
   );
-  expect(commercialBillingPanelSource).toContain("transactions.retry()");
+  expect(commercialBillingDetailsSource).toContain("transactions.retry()");
 });
 
 test("commercial transaction parser keeps the customer-safe statement shape", () => {
@@ -648,10 +673,10 @@ test("commercial transaction client forwards AbortSignal and records HTTP status
 });
 
 test("CommercialBillingPanel formats sub-cent transaction amounts accurately, shows date+time, and stacks cells", () => {
-  const fnStart = commercialBillingPanelSource.indexOf(
+  const fnStart = commercialBillingDetailsSource.indexOf(
     "function formatTransactionAmount(",
   );
-  const fnEnd = commercialBillingPanelSource.indexOf(
+  const fnEnd = commercialBillingDetailsSource.indexOf(
     "\nfunction transactionStatusLabel(",
     fnStart,
   );
@@ -660,7 +685,7 @@ test("CommercialBillingPanel formats sub-cent transaction amounts accurately, sh
   const transpiled = new Bun.Transpiler({
     loader: "ts",
     target: "bun",
-  }).transformSync(commercialBillingPanelSource.slice(fnStart, fnEnd));
+  }).transformSync(commercialBillingDetailsSource.slice(fnStart, fnEnd));
   const formatTransactionAmount = new Function(
     "intlLocale",
     `${transpiled}; return formatTransactionAmount;`,
@@ -715,13 +740,13 @@ test("CommercialBillingPanel formats sub-cent transaction amounts accurately, sh
   }
 
   // Transaction table shows full date+time and stacks resource/operation subtitles.
-  expect(commercialBillingPanelSource).toContain(
+  expect(commercialBillingDetailsSource).toContain(
     "formatDateTime(transaction.acceptedAt)",
   );
-  expect(commercialBillingPanelSource).not.toContain(
+  expect(commercialBillingDetailsSource).not.toContain(
     "formatDate(transaction.acceptedAt)",
   );
-  expect(commercialBillingPanelSource).toContain(
+  expect(commercialBillingDetailsSource).toContain(
     '<span class="wb-billing-cell-stack">',
   );
 
@@ -734,62 +759,72 @@ test("CommercialBillingPanel formats sub-cent transaction amounts accurately, sh
   ).toBe(2);
 
   // Page-2+ loadMoreError renders inline below the table without replacing DataTable rows.
-  expect(commercialBillingPanelSource).toContain(
+  expect(commercialBillingDetailsSource).toContain(
     "<Show when={transactions.loadMoreError()}>",
   );
-  expect(commercialBillingPanelSource).toContain(
+  expect(commercialBillingDetailsSource).toContain(
     "busy={transactions.loadingMore()}",
   );
-  expect(commercialBillingPanelSource).toContain(
+  expect(commercialBillingDetailsSource).toContain(
     "friendlyError(loadMoreError(), t).message",
   );
 });
 
 test("CommercialBillingPanel.css constrains billing grids, disclosure summaries, focus rings, and stacked cells", () => {
   expect(accountUsageCssSource).not.toContain(".wb-billing-");
-  const section = (selector: string) => {
-    const start = commercialBillingPanelCssSource.indexOf(selector);
+  const section = (css: string, selector: string) => {
+    const start = css.indexOf(selector);
     expect(start).toBeGreaterThanOrEqual(0);
-    const end = commercialBillingPanelCssSource.indexOf("}", start);
+    const end = css.indexOf("}", start);
     expect(end).toBeGreaterThan(start);
-    return commercialBillingPanelCssSource.slice(start, end + 1);
+    return css.slice(start, end + 1);
   };
 
-  expect(section(".wb-billing-native {")).toContain(
-    "grid-template-columns: minmax(0, 1fr);",
-  );
-  expect(
-    section(".wb-billing-history details,\n.wb-billing-auto details {"),
-  ).toContain("grid-template-columns: minmax(0, 1fr);");
-  expect(section(".wb-billing-history-body {")).toContain(
+  expect(section(commercialBillingPanelCssSource, ".wb-billing-native {")).toContain(
     "grid-template-columns: minmax(0, 1fr);",
   );
   expect(
     section(
+      commercialBillingPanelCssSource,
+      ".wb-billing-history details,\n.wb-billing-auto details {",
+    ),
+  ).toContain("grid-template-columns: minmax(0, 1fr);");
+  expect(section(commercialBillingPanelCssSource, ".wb-billing-history-body {")).toContain(
+    "grid-template-columns: minmax(0, 1fr);",
+  );
+  expect(
+    section(
+      commercialBillingPanelCssSource,
       ".wb-billing-history summary > span:first-child,\n.wb-billing-auto summary > span:first-child {",
     ),
   ).toContain("min-width: 0;");
   expect(
     section(
+      commercialBillingPanelCssSource,
       ".wb-billing-history summary > span:first-child,\n.wb-billing-auto summary > span:first-child {",
     ),
   ).toContain("overflow-wrap: anywhere;");
   expect(
     section(
+      commercialBillingPanelCssSource,
       ".wb-billing-history summary > span:last-child,\n.wb-billing-auto summary > span:last-child {",
     ),
   ).toContain("flex-shrink: 0;");
   expect(
     section(
+      commercialBillingPanelCssSource,
       ".wb-billing-history summary > span:last-child,\n.wb-billing-auto summary > span:last-child {",
     ),
   ).toContain("white-space: nowrap;");
   expect(
     section(
+      commercialBillingPanelCssSource,
       ".wb-billing-history summary:focus-visible,\n.wb-billing-auto summary:focus-visible {",
     ),
   ).toContain("outline-offset: -2px;");
-  expect(section(".wb-billing-cell-stack {")).toContain("display: grid;");
+  expect(section(commercialBillingDetailsCssSource, ".wb-billing-cell-stack {")).toContain(
+    "display: grid;",
+  );
 });
 
 test("Wave 9A: commercial billing endpoints forward AbortSignal and panel hardens navigation, errors, checkout result, and auto-recharge UX", async () => {
@@ -885,8 +920,8 @@ test("Wave 9A: commercial billing endpoints forward AbortSignal and panel harden
   expect(commercialBillingPanelSource).toContain("window.history.replaceState(\n        window.history.state,");
   expect(commercialBillingPanelSource).toContain("onDismiss={() => setCheckoutResult(undefined)}");
   expect(commercialBillingPanelSource).toContain("serverAutoRecharge()?.enabled === true");
-  expect(commercialBillingPanelSource).toContain("if (next.monthlyLimitUsdMicros < next.rechargeUsdMicros)");
-  expect(commercialBillingPanelSource).toContain("onDismiss={() => setAutoRechargeSaved(false)}");
+  expect(commercialBillingDetailsSource).toContain("if (next.monthlyLimitUsdMicros < next.rechargeUsdMicros)");
+  expect(commercialBillingDetailsSource).toContain("onDismiss={() => props.onSavedChange(false)}");
   expect(commercialBillingPanelSource).toContain('t("billing.commercial.country.select")');
   expect(commercialBillingPanelSource).toContain("const snapshotLoadErrors = createMemo(");
 });

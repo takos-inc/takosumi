@@ -1,16 +1,81 @@
 /* Connected cloud usage section on /account/usage (BillingCloudUsageSection.tsx).
-   Split out of account-usage.css so cold /account/usage only loads cloud usage
-   layout rules alongside the lazy cloud usage chunk. */
+   Split out of account-usage.css and self-contained (independent of
+   account-subpages.css) so cold /account/usage never downloads CLI/devices
+   subpage rules and only loads cloud usage layout alongside this lazy chunk. */
 
 #cloud-usage { scroll-margin-block-start: calc(var(--tg-topbar-h) + 12px); }
 
+/* Scoped cloud list/row framing (mirrors account-subpages.css without pulling it). */
+.usage-clouds .acct-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+  min-width: 0;
+}
+.usage-clouds .acct-row {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-3);
+  padding: var(--tg-s-3) var(--tg-s-4);
+  min-width: 0;
+}
+.tg-settings-page .usage-clouds .acct-list {
+  gap: 0;
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  background: var(--tg-bg-elev);
+}
+.tg-settings-page .usage-clouds .acct-list > :not(:first-child) {
+  border-top: 1px solid var(--tg-line);
+}
+.tg-settings-page .usage-clouds .acct-list > .acct-row {
+  background: transparent;
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 0;
+  border-radius: 0;
+  box-shadow: none;
+  transform: none;
+  min-width: 0;
+}
+.tg-settings-page .usage-clouds .acct-list > .acct-row:first-child { border-top: 0; }
+.acct-account .usage-clouds .acct-list {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  border-block: 1px solid var(--tg-line);
+}
+.acct-account .usage-clouds .acct-row { padding-inline: 0; }
+
 /* One section per connection. Keep the meter consistent with the run limits
    above, including when the two values have to wrap independently. */
-.usage-clouds .acct-row-main { gap: var(--tg-s-2); }
+.usage-clouds .acct-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+}
 .usage-clouds .acct-row-title {
-  justify-content: space-between;
+  display: flex;
   align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--tg-s-1) var(--tg-s-3);
+  min-width: 0;
+}
+.usage-clouds .acct-row-title strong { overflow-wrap: anywhere; }
+.usage-clouds .acct-row-actions {
+  flex: none;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
 }
 .usage-clouds .conn-usage-block {
   min-width: 0;
@@ -40,6 +105,27 @@
   align-items: center;
   min-height: 44px;
   gap: var(--tg-s-1);
+}
+@media (max-width: 640px) {
+  .usage-clouds .acct-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .acct-account .usage-clouds .acct-row-actions > .tg-btn-ghost {
+    margin-inline-start: 0;
+    border-color: var(--tg-line-strong);
+    background: var(--tg-bg-elev);
+    color: var(--tg-fg);
+  }
+  .acct-account .usage-clouds .acct-row-actions > .tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--tg-bg-subtle);
+  }
+  .acct-account .usage-clouds .acct-row-actions > .tg-btn-ghost:disabled,
+  .acct-account .usage-clouds .acct-row-actions > .tg-btn-ghost[aria-disabled="true"] {
+    border-color: var(--tg-line);
+    background: var(--tg-bg-subtle);
+    color: var(--tg-fg-muted);
+  }
 }
 @media (forced-colors: active) {
   .usage-clouds .conn-usage-bar { outline: 1px solid CanvasText; }

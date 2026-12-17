@@ -43,7 +43,7 @@ export function ConfirmDialogRenderer() {
     const route = location;
     createEffect(
       on(
-        () => `${route.pathname}${route.search}`,
+        () => `${route.pathname}${route.search}${route.hash}`,
         () => {
           if (state().isOpen) cancelConfirmDialog();
         },

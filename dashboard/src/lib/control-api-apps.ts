@@ -11,7 +11,6 @@
  */
 
 export {
-  getCapsuleProviderBindingSet,
   listCapsules,
   type AccessibleApp,
   type AppRole,
@@ -36,8 +35,11 @@ export {
 export {
   getCapsule,
   getCapsuleConfigurationContext,
+  getCapsuleProviderBindingSet,
   getStateVersion,
+  getWorkspace,
   listCapsuleActivity,
+  listMembers,
   listStateVersions,
   retryTransientControlRead,
 } from "./control-api-apps-read.ts";

@@ -43,8 +43,8 @@ import { Card, CardHeader } from "../../components/ui/Card.tsx";
 import { Badge, StatusBadge } from "../../components/ui/Badge.tsx";
 import EmptyState from "../../components/ui/EmptyState.tsx";
 import Skeleton from "../../components/ui/Skeleton.tsx";
-import { fetchFailedMessage } from "../../lib/error-copy.ts";
-import { appPageHref } from "../../lib/app-links.ts";
+import { fetchFailedMessage } from "../../lib/error-copy-core.ts";
+import { appPageHref } from "../../lib/app-url.ts";
 
 const RUN_GROUP_POLL_MS = 5_000;
 const RUN_GROUP_POLL_MAX_MS = 30_000;
@@ -284,7 +284,10 @@ function Inner() {
   };
 
   return (
-    <>
+    <div
+      class="wa-run-group-view"
+      data-route-pending={group.loading && !snapshot() && !groupError() ? "" : undefined}
+    >
       <PageHeader
         title={t("runGroup.title")}
         subtitle={t("runGroup.subtitle")}
@@ -469,7 +472,7 @@ function Inner() {
           }}
         </Match>
       </Switch>
-    </>
+    </div>
   );
 }
 

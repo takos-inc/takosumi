@@ -24,7 +24,7 @@ import { useBeforeLeave, useLocation, useNavigate } from "@solidjs/router";
 import { Check, ChevronDown, Copy, ExternalLink } from "lucide-solid";
 import { normalizeInstallConfigSourceUrl, type GitInstallPlan } from "takosumi-contract";
 import { Button, Spinner } from "../../components/ui/index.ts";
-import { t } from "../../i18n/index.ts";
+import { ensurePageMessages, t } from "../../i18n/index.ts";
 import {
   appendAppHandoff,
   appHandoffProductLabel,
@@ -32,7 +32,7 @@ import {
   normalizeTakosumiAppHandoffHostUrl,
   type AppHandoff,
 } from "../../lib/app-handoff.ts";
-import { appPageHref } from "../../lib/app-links.ts";
+import { appPageHref } from "../../lib/app-url.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import {
   cancelDashboardRecovery,
@@ -68,7 +68,9 @@ import "./install-browse.css";
 import "./install-app-chrome.css";
 import "./install-view.css";
 
-const AppPhoneSection = lazy(routeModule(() => import("../app/AppPhoneSection.tsx")));
+const AppPhoneSection = lazy(
+  routeModule(() => import("../app/AppPhoneSection.tsx"), () => ensurePageMessages("app-phone")),
+);
 
 const SCREEN_READ_ATTEMPTS = 10;
 const SCREEN_READ_DELAY_MS = 3_000;
@@ -347,9 +349,13 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
   // Preparing the form is independent of creating or reopening an attempt.
   // A listing visit alone must never download it or start an installation.
   createEffect(() => {
-    if ((stage() === "starting" || props.verifyingInstalled()) &&
+    if ((stage() === "starting" || props.verifyingInstalled() || Boolean(props.attemptId() && !attempt.isFreshSession())) &&
       (typeof navigator === "undefined" || navigator.onLine !== false)) {
       void InstallScreen.preload().catch(() => {});
+      if (props.attemptId() && !attempt.isFreshSession()) {
+        void import("./InstallExecution.tsx").catch(() => {});
+        void ensurePageMessages("runs").catch(() => {});
+      }
     }
   });
   // A Plan that failed after the sheet stays on the screen with the answers.
@@ -409,8 +415,12 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     }
   };
 
+  const restoringSavedAttempt = () => Boolean(props.attemptId() && !attempt.isFreshSession());
   const preparing = () => (
-    <section class="iv-workbench iv-start-progress">
+    <section
+      class="iv-workbench iv-start-progress"
+      data-route-pending={restoringSavedAttempt() ? "" : undefined}
+    >
       <InstallProgressCard
         stage="preparing"
         statusText={preparingStatusText()}

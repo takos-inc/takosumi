@@ -13,6 +13,7 @@
  * `run-errors`, `app-history-return`, `uninstall-review-hold`,
  * `app-pane-loading`).
  */
+import "./app-page-panes.css";
 import {
   batch,
   createEffect,
@@ -39,7 +40,6 @@ import {
   type CapsuleAppView,
   ControlApiError,
   extractRunId,
-  getCapsuleProviderBindingSet,
   type InstallConfig,
   type PublicStateVersion,
   resetAppOwnershipCache,
@@ -48,6 +48,7 @@ import {
 } from "../../lib/control-api-core.ts";
 import {
   getCapsule,
+  getCapsuleProviderBindingSet,
   getStateVersion,
   listStateVersions,
 } from "../../lib/control-api-apps-read.ts";
@@ -105,7 +106,7 @@ import {
 import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";
 import type { RetryPlanApi } from "../../lib/run-retry.ts";
 import { runMutationOutcomeUnknown } from "../../lib/run-errors.ts";
-import { locale, t, type MessageKey } from "../../i18n/index.ts";
+import { ensurePageMessages, locale, t, type MessageKey } from "../../i18n/index.ts";
 import type { ReviewPurpose } from "../new/InstallExecution.tsx";
 import { AppSection } from "./app-ui.tsx";
 import { attentionBannerRendersPrimaryAction, consolidateAttentionProblems } from "./app-attention-problems.ts";
@@ -185,9 +186,10 @@ function reAdoptionRevisionFromError(cause: unknown, capsuleId: string, sourceId
     ? plan.id : undefined;
 }
 
-const AppAttentionSection = lazy(routeModule(() => import("./AppAttentionSection.tsx")));
+const loadRunReviewMessages = () => ensurePageMessages("run-review");
+const AppAttentionSection = lazy(routeModule(() => import("./AppAttentionSection.tsx"), loadRunReviewMessages));
 const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUninstallConnectionRecovery.tsx")));
-const AppReviewPanel = lazy(routeModule(() => import("./AppReviewPanel.tsx")));
+const AppReviewPanel = lazy(routeModule(() => import("./AppReviewPanel.tsx"), loadRunReviewMessages));
 
 function isRevisionAlreadyCurrent(error: unknown): boolean {
   return error instanceof ControlApiError && error.code === "revision_already_current";
@@ -2536,7 +2538,9 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                       workspaceId={inst().workspaceId}
                       member={appRole() === "member"}
                       accessKnown={appRole() !== undefined}
-                      memberConnectionChoices={settledValue(memberChoices)}
+                      memberConnectionChoices={!memberChoices.error && isSettled(memberChoices) ? settledValue(memberChoices) : undefined}
+                      memberChoicesLoading={appRole() === "member" && (memberChoices.loading || (!memberChoices.error && !isSettled(memberChoices)))}
+                      memberChoicesFailed={appRole() === "member" && Boolean(memberChoices.error)}
                       canCreateConnection={isOwner()}
                       installConfig={installConfigValue()}
                       installConfigLoading={installConfig.loading}
@@ -2554,6 +2558,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                         if (!installConfigValue()) void refetchInstallConfig();
                         if (bindingSet.error) void refetchBindings();
                         if (isOwner() && connections.error && !connections.loading) void refetchConnections();
+                        if (appRole() === "member" && memberChoices.error && !memberChoices.loading) void refetchMemberChoices();
                       }}
                       connections={!connections.error && isSettled(connections) ? (settledValue(connections) ?? []) : []}
                       connectionsLoading={isOwner() && (connections.loading || (!connections.error && !isSettled(connections)))}

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { locale, setLocale } from "../../../../dashboard/src/i18n/index.ts";
 import type { RunCostInfo } from "../../../../dashboard/src/lib/control-api.ts";
+import { formatRunCostReason } from "../../../../dashboard/src/components/run/cost-reason.ts";
 import {
-  formatRunCostReason,
   formatUsdMicros,
   readRunCost,
   runCostDisplayHasContent,

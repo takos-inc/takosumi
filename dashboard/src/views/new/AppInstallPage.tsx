@@ -53,8 +53,6 @@ import {
   Select,
   Spinner,
 } from "../../components/ui/index.ts";
-import { StoreGallery, StoreOfferDetails, StoreRating } from "../store/StoreListingDetails.tsx";
-import { tcsCategoryLabel, tcsProviderLabel } from "../store/store-labels.ts";
 import { locale, setDocumentTitle, t } from "../../i18n/index.ts";
 import {
   type createInstallActivityFeed, installActivityLabel, installActivityMatchesSource,
@@ -68,14 +66,9 @@ import {
   appHandoffProductLabel,
   createAppHandoffConnectHref,
 } from "../../lib/app-handoff.ts";
-import {
-  fetchTcsListing,
-  recordTcsListingEvent,
-  splitTcsListingId,
-  tcsListingIdentity,
-  type TcsListing,
-} from "../../lib/tcs-client.ts";
-import { appPageHref } from "../../lib/app-links.ts";
+import type { TcsListing } from "../../lib/tcs-client.ts";
+import { splitTcsListingId, tcsListingIdentity } from "../../lib/tcs-listing-identity.ts";
+import { appPageHref } from "../../lib/app-url.ts";
 import {
   cancelDashboardRecovery,
   checkingDashboardAsset,
@@ -88,6 +81,7 @@ import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { failedRouteModule } from "../../lib/route-module.ts";
 import { InstallScreen } from "./install-screen.ts";
+import { ensureStoreMeta, ensureTcsDetail, peekStoreMeta } from "./install-store-loaders.ts";
 import { useTabBrowse } from "../../lib/tab-browse.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import InstallProgressCard, { HomeLinkInInstallHeader } from "./InstallProgressCard.tsx";
@@ -167,6 +161,8 @@ async function readListing(
   // Don't replace that link's Git source with the new one.
   const picked = cachedListing(handoff, selected, expectedGit);
   try {
+    const { fetchTcsListing } = await ensureTcsDetail();
+    if (signal.aborted) return null;
     const listing = await fetchTcsListing(handoff.base, handoff.listingId, AbortSignal.any([signal, AbortSignal.timeout(8000)]));
     if (!listing || listing.id !== handoff.listingId ||
       !matchesStoreRepository(listing, expectedGit ?? picked?.source.url)) return null;
@@ -244,6 +240,17 @@ export default function AppInstallPage(props: {
   );
   const storeGit = createMemo(() => prefill()?.git);
   const fromStore = () => Boolean(store()) && !gitInstallEntry();
+  // Store-listing UI and category/provider labels load lazily ONLY when a
+  // Store listing handoff is present so plain Git URL deep links stay free of
+  // `StoreListingDetails`, `store-labels`, and `store-catalogue`.
+  // Return `null` (not `undefined`) on load failure so `createResource`'s
+  // value signal transitions out of initial `undefined`, detaching the initial
+  // `<Suspense>` read before Retry calls `refetchStoreMeta()`.
+  const [storeMetaResource, { refetch: refetchStoreMeta }] = createResource(
+    () => (store() && !peekStoreMeta() ? true : false),
+    () => ensureStoreMeta().catch(() => null),
+  );
+  const storeMeta = () => (store() ? (peekStoreMeta() ?? storeMetaResource.latest) : undefined);
   let recordedViewKey: string | undefined;
   let skipFirstDirectInstallEvent = Boolean(matchedDirectInstall);
   createEffect(() => {
@@ -254,7 +261,11 @@ export default function AppInstallPage(props: {
     const parsed = splitTcsListingId(source.listingId);
     if (!parsed) return;
     recordedViewKey = key;
-    recordTcsListingEvent(source.base, parsed.scope, parsed.slug, "view");
+    void ensureTcsDetail()
+      .then(({ recordTcsListingEvent }) =>
+        recordTcsListingEvent(source.base, parsed.scope, parsed.slug, "view"),
+      )
+      .catch(() => {});
   });
   // The listing is presentation only (name, icon, description, its module).
   const [listing, { refetch: refetchListing }] = createResource(
@@ -626,7 +637,9 @@ export default function AppInstallPage(props: {
   const isListingCandidate = () => !attemptId() && attempt.view().stage === "candidate";
   const listingProvider = () => {
     const provider = isListingCandidate() && listingMatchesCandidate() ? listed()?.provider : undefined;
-    return typeof provider === "string" && provider.trim() ? tcsProviderLabel(provider) : undefined;
+    if (typeof provider !== "string" || !provider.trim()) return undefined;
+    const meta = storeMeta();
+    return meta ? meta.tcsProviderLabel(provider) : provider.trim();
   };
   const listingBadge = () => {
     if (!isListingCandidate() || listing.loading || !listingMatchesCandidate()) return undefined;
@@ -732,7 +745,11 @@ export default function AppInstallPage(props: {
       } else {
         const parsed = splitTcsListingId(storeSource.listingId);
         if (parsed) {
-          recordTcsListingEvent(storeSource.base, parsed.scope, parsed.slug, "install_start");
+          void ensureTcsDetail()
+            .then(({ recordTcsListingEvent }) =>
+              recordTcsListingEvent(storeSource.base, parsed.scope, parsed.slug, "install_start"),
+            )
+            .catch(() => {});
         }
       }
     }
@@ -1088,9 +1105,10 @@ export default function AppInstallPage(props: {
     const items: { readonly label: string; readonly value: string }[] = [];
     const category = fromStore() ? listed()?.category?.trim() : undefined;
     if (category) {
+      const meta = storeMeta();
       items.push({
         label: t("installStore.metaCategory"),
-        value: tcsCategoryLabel(category, locale()),
+        value: meta ? meta.tcsCategoryLabel(category, locale()) : category,
       });
     }
     const pub = publisher();
@@ -1123,7 +1141,11 @@ export default function AppInstallPage(props: {
         </A>}
       </Show>
       <article class="iv-app-surface" aria-labelledby="iv-app-title">
-        <header class="iv-app-detail iv-app-head" data-testid="install-app-header">
+        <header
+          class="iv-app-detail iv-app-head"
+          data-testid="install-app-header"
+          data-store-meta={store() ? (storeMeta() ? "ready" : "fallback") : undefined}
+        >
           <div class="iv-app-identity">
             <AppFace
               name={displayTitle()}
@@ -1136,10 +1158,12 @@ export default function AppInstallPage(props: {
               <Show when={hostOnly()}>{(host) =>
                 <span class="iv-app-source">{t("installStore.metaSource")} <bdi>{host()}</bdi></span>
               }</Show>
-              <Show when={publisher() || (fromStore() && listed()?.rating && listed()!.rating!.count > 0)}>
+              <Show when={publisher() || (fromStore() && Boolean(storeMeta()?.StoreRating) && listed()?.rating && listed()!.rating!.count > 0)}>
                 <div class="iv-app-meta">
                   <Show when={publisher()}>{(name) => <span class="iv-app-publisher">{name()}</span>}</Show>
-                  <Show when={fromStore()}><StoreRating rating={listed()?.rating} locale={locale()} /></Show>
+                  <Show when={fromStore() ? storeMeta()?.StoreRating : undefined} keyed>
+                    {(Rating) => <Rating rating={listed()?.rating} locale={locale()} />}
+                  </Show>
                 </div>
               </Show>
               <Show when={listingInDevelopment()}>
@@ -1168,7 +1192,15 @@ export default function AppInstallPage(props: {
         <Show when={isListingCandidate() && listingReadFailed()}>
           <div class="iv-detail-retry">
             <p role="alert">{t("installStore.listingReadFailed")}</p>
-            <Button type="button" variant="secondary" busy={listing.loading} onClick={() => void refetchListing()}>
+            <Button
+              type="button"
+              variant="secondary"
+              busy={listing.loading}
+              onClick={() => {
+                if (!peekStoreMeta()) void refetchStoreMeta();
+                void refetchListing();
+              }}
+            >
               {t("installStore.retryListing")}
             </Button>
           </div>
@@ -1393,17 +1425,30 @@ export default function AppInstallPage(props: {
           </Show>
           <Show when={fromStore() && listed()}>
             {(item) => (
-              <div class="iv-store-product">
-                <StoreGallery gallery={item().gallery} appName={title()} locale={locale()} />
-                <Show when={description()}>
-                  {(text) => (
-                    <section class="iv-app-summary">
-                      <p class="iv-app-description">{text()}</p>
-                    </section>
-                  )}
-                </Show>
-                <StoreOfferDetails listing={item()} locale={locale()} />
-              </div>
+              <Show
+                when={storeMeta()?.StoreProductSection}
+                keyed
+                fallback={
+                  <Show when={description()}>
+                    {(text) => (
+                      <div class="iv-store-product">
+                        <section class="iv-app-summary">
+                          <p class="iv-app-description">{text()}</p>
+                        </section>
+                      </div>
+                    )}
+                  </Show>
+                }
+              >
+                {(ProductSection) => (
+                  <ProductSection
+                    listing={item()}
+                    appName={title()}
+                    description={description()}
+                    locale={locale()}
+                  />
+                )}
+              </Show>
             )}
           </Show>
           <details

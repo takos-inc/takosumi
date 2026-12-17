@@ -147,3 +147,13 @@
     min-height: var(--tg-control-height);
   }
 }
+
+@media (forced-colors: active) {
+  .legal-nav-link.active,
+  .legal-nav-link[aria-current="page"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+}

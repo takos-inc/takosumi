@@ -22,6 +22,10 @@ const completedRunLaunchSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/runs/run-completed-launch.ts"),
   "utf8",
 );
+const completedLaunchSectionSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/runs/RunCompletedLaunchSection.tsx"),
+  "utf8",
+);
 const controlApiSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/lib/control-api.ts"),
   "utf8",
@@ -103,7 +107,7 @@ describe("Run review ProviderConnection evidence", () => {
       "readonly planResources?: readonly RunPlanResource[]",
     );
     expect(runViewSource).toContain(
-      'const PlanResourceList = lazy(routeModule(() => import("../../components/run/PlanResourceList.tsx")));',
+      'const PlanResourceList = lazy(routeModule(() => import("../../components/run/PlanResourceList.tsx"), loadRunReviewMessages));',
     );
     expect(runViewSource).toContain("runLatest()?.planResources ?? []");
     expect(runViewSource).toContain(
@@ -326,17 +330,18 @@ describe("Run review ProviderConnection evidence", () => {
   });
 
   test("keeps launch URLs Interface-owned instead of inferring them from run state or outputs", () => {
-    expect(runViewSource + completedRunLaunchSource).not.toContain("listDeployments");
-    expect(runViewSource).toContain("listCapsuleActivity");
-    expect(runViewSource + completedRunLaunchSource).not.toContain("launchUrlFromDeployment");
+    const launchSources = runViewSource + completedRunLaunchSource + completedLaunchSectionSource;
+    expect(launchSources).not.toContain("listDeployments");
+    expect(completedLaunchSectionSource).toContain("listCapsuleActivity");
+    expect(launchSources).not.toContain("launchUrlFromDeployment");
     expect(completedRunLaunchSource).toContain("listAuthorizedUiSurfaces");
-    expect(runViewSource + completedRunLaunchSource).not.toContain("refreshSession");
+    expect(launchSources).not.toContain("refreshSession");
     expect(completedRunLaunchSource).toContain("capsuleId: id");
     expect(runViewSource).toContain("completedRunLaunchUrl");
     expect(completedRunLaunchSource).toContain(
       "Runtime launch surfaces are Interface-owned",
     );
-    expect(runViewSource + completedRunLaunchSource).not.toContain("publicUrlFromOutputs");
+    expect(launchSources).not.toContain("publicUrlFromOutputs");
     expect(completedRunLaunchSource).toContain("completedRunUiSurfaces.error");
     expect(runViewSource).toContain("<Show when={completedRunLaunchNotice() || reloadingLaunchSurfaces()}>");
     expect(runViewSource).toContain('t("apps.openApp")');
@@ -351,32 +356,33 @@ describe("Run review ProviderConnection evidence", () => {
   });
 
   test("waits for release activation before presenting a successful apply as ready", () => {
-    expect(runViewSource).toContain("stateVersionReadinessAfterApply");
-    expect(runViewSource).toContain("completedRunStateVersion");
-    expect(runViewSource).toContain("completedRunReadiness");
+    expect(completedLaunchSectionSource).toContain("stateVersionReadinessAfterApply");
+    expect(completedLaunchSectionSource).toContain("completedRunStateVersion");
+    expect(completedLaunchSectionSource).toContain("completedRunReadiness");
     expect(runViewSource).toContain('readiness === "activation_pending"');
     expect(runViewSource).toContain('readiness === "activation_failed"');
     expect(runViewSource).toContain('readiness === "unavailable"');
-    expect(runViewSource).toContain("readyOrUndefined(stateVersions)");
-    expect(runViewSource).toContain("activity.latest");
-    expect(runViewSource).not.toContain("stateVersions()");
-    expect(runViewSource).toContain("stateVersions.error || activity.error");
-    expect(runViewSource).not.toContain("activity.error ? []");
-    expect(runViewSource).not.toContain("return [];");
+    expect(completedLaunchSectionSource).toContain("readyOrUndefined(stateVersions)");
+    expect(completedLaunchSectionSource).toContain("activity.latest");
+    expect(completedLaunchSectionSource).not.toContain("stateVersions()");
+    expect(completedLaunchSectionSource).toContain("stateVersions.error || activity.error");
+    expect(completedLaunchSectionSource).not.toContain("activity.error ? []");
+    expect(completedLaunchSectionSource).not.toContain("return [];");
     expect(runViewSource).toContain('t("run.summary.readinessUnavailable")');
     expect(runViewSource).toContain('text: t("run.summary.activationFailed")');
-    expect(runViewSource).toContain(
-      'if (readiness === "ready" || readiness === "activation_failed" || readiness === "historical") return;',
+    expect(completedLaunchSectionSource).toMatch(
+      /if \(\s*readiness === "ready" \|\|\s*readiness === "activation_failed" \|\|\s*readiness === "historical"\s*\) \{\s*return;\s*\}/u,
     );
-    expect(runViewSource).toContain("refetchStateVersions()");
-    expect(runViewSource).toContain("refetchActivity()");
-    expect(runViewSource).toContain("readAppliedRunStateVersion");
-    expect(runViewSource).toContain("committedStateVersionIdForApply(r)");
-    expect(runViewSource).not.toContain("listStateVersions(");
-    expect(runViewSource).toContain("activity.loading || !completedRunStateVersion() ? undefined : refetchActivity()");
+    expect(completedLaunchSectionSource).toContain("refetchStateVersions()");
+    expect(completedLaunchSectionSource).toContain("refetchActivity()");
+    expect(completedLaunchSectionSource).toContain("readAppliedRunStateVersion");
+    expect(completedLaunchSectionSource).toContain("committedStateVersionIdForApply(r)");
+    expect(completedLaunchSectionSource).not.toContain("listStateVersions(");
+    expect(completedLaunchSectionSource).toMatch(
+      /activity\.loading \|\| !completedRunStateVersion\(\)\s*\?\s*undefined\s*:\s*refetchActivity\(\)/u,
+    );
     expect(runViewSource).toContain('t("run.summary.activationPending")');
     expect(runViewSource).toContain('t("run.summary.activationFailed")');
-    expect(runViewSource).toContain('t("run.summary.activationPending")');
     expect(en["run.summary.activationPending"]).toContain("screen ready");
     expect(ja["run.summary.activationPending"]).toContain("画面を準備");
     expect(en["run.summary.activationFailed"]).toContain("failed");

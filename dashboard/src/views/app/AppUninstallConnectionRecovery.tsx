@@ -4,9 +4,10 @@ import type { DestroyProviderConnectionReplacement, ProviderConnection } from "t
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { Button, FormField, Select } from "../../components/ui/index.ts";
 import { t } from "../../i18n/index.ts";
-import { uninstallConnectionsHref } from "../../lib/app-links.ts";
+import { uninstallConnectionsHref } from "../../lib/app-url.ts";
 import { providerName } from "../../lib/app-page.ts";
-import { getCapsuleProviderBindingSet, type CapsuleAppView } from "../../lib/control-api-core.ts";
+import type { CapsuleAppView } from "../../lib/control-api-core.ts";
+import { getCapsuleProviderBindingSet } from "../../lib/control-api-apps-read.ts";
 import { listProviderConnectionsWithSignal } from "../../lib/control-api-connections.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";

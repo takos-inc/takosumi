@@ -1,6 +1,6 @@
 /* Local password and passkey sign-in methods card on /account (SignInMethodsCard.tsx).
- * Split out of account-subpages.css so cold /account Profile visits never download
- * CLI API key, notification device, or billing list rules. */
+ * Split out of account-subpages.css and password-auth.css so cold /account Profile visits
+ * never download CLI API key, notification device, billing list, or public /sign-in rules. */
 
 .acct-sign-in-methods {
   display: grid;
@@ -15,8 +15,39 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.acct-sign-in-password {
+  display: grid;
+  justify-items: start;
+  gap: var(--tg-s-3);
+  width: 100%;
+  min-width: 0;
+}
+.acct-sign-in-password > p {
+  margin: 0;
+}
 .acct-sign-in-methods .password-form {
+  display: grid;
+  gap: var(--tg-s-4);
+  min-width: 0;
   width: min(100%, 28rem);
+}
+.acct-sign-in-methods .password-form h3,
+.acct-sign-in-methods .password-form p {
+  margin: 0;
+}
+.acct-sign-in-methods .password-form h3 {
+  font-size: var(--tg-fs-sm);
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--tg-fg);
+}
+.acct-sign-in-methods > * + .password-form {
+  margin-top: var(--tg-s-1);
+  padding-top: var(--tg-s-4);
+  border-top: 1px solid var(--tg-line);
+}
+.acct-sign-in-methods .tg-toast {
+  margin-top: 0;
 }
 .acct-sign-in-methods-actions {
   display: flex;

@@ -1,14 +1,18 @@
 import { jaAccount } from "./account/ja.ts";
-import { jaApp } from "./app/ja.ts";
-import { jaBilling } from "./billing/ja.ts";
+import { jaAppManage } from "./app-manage/ja.ts";
+import { jaAppOverview } from "./app-overview/ja.ts";
+import { jaAppPhone } from "./app-phone/ja.ts";
+import { jaCommercialBilling } from "./commercial-billing/ja.ts";
 import { jaConnections } from "./connections/ja.ts";
-import { jaErrors } from "./errors/ja.ts";
-import { jaFlow } from "./flow/ja.ts";
+import { jaErrorCopy } from "./error-copy/ja.ts";
 import { jaHome } from "./home/ja.ts";
 import { jaInstall } from "./install/ja.ts";
 import { jaNotifications } from "./notifications/ja.ts";
 import { jaPublic } from "./public/ja.ts";
+import { jaRunErrors } from "./run-errors/ja.ts";
+import { jaRunReview } from "./run-review/ja.ts";
 import { jaRuns } from "./runs/ja.ts";
+import { jaUsage } from "./usage/ja.ts";
 
 /**
  * Japanese master dictionary. This file owns the key set: `en.ts` is
@@ -31,12 +35,16 @@ export const ja = {
   ...jaPublic,
   ...jaHome,
   ...jaAccount,
-  ...jaBilling,
+  ...jaUsage,
+  ...jaCommercialBilling,
   ...jaNotifications,
   ...jaConnections,
-  ...jaErrors,
-  ...jaFlow,
+  ...jaRunErrors,
+  ...jaErrorCopy,
   ...jaRuns,
-  ...jaApp,
+  ...jaRunReview,
+  ...jaAppOverview,
+  ...jaAppManage,
+  ...jaAppPhone,
   ...jaInstall,
 } as const;

@@ -1,6 +1,7 @@
-/* Account subpage styles (CLI API keys, notification devices, and billing/usage lists).
-   Split out of account-views.css so cold /account Profile visits never download
-   list/confirm/disclosure rules. Local sign-in-method rules live in
+/* Account subpage styles (CLI API keys, notification devices, and cloud usage lists).
+   Split out of account-views.css so cold /account Profile and BillingTab never download
+   list/confirm/disclosure rules. Shared section/title/back-link primitives live in
+   styles/settings-surface.css; local sign-in-method rules live in
    views/account/components/SignInMethodsCard.css. */
 
 .acct-help {
@@ -9,18 +10,14 @@
   font-size: var(--tg-fs-sm);
   line-height: 1.5;
 }
-
-/* Lists of keys, usage, devices. */
-.acct-list-section {
+.wc-form-actions {
   display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-2);
+  gap: var(--tg-s-3);
+  flex-wrap: wrap;
+  align-items: center;
 }
-.acct-list-title {
-  margin: 0;
-  font-size: var(--tg-fs-base);
-  font-weight: 700;
-}
+
+/* Lists of keys, devices, and connected clouds. */
 .acct-list {
   list-style: none;
   margin: 0;
@@ -83,11 +80,6 @@
   width: auto;
   min-width: 9rem;
 }
-.acct-row-amount {
-  flex: none;
-  font-variant-numeric: tabular-nums;
-  font-weight: 650;
-}
 .acct-confirm {
   display: flex;
   align-items: center;
@@ -99,8 +91,7 @@
   font-size: var(--tg-fs-sm);
   overflow-wrap: break-word;
 }
-.acct-confirm > span,
-.acct-confirm-msg {
+.acct-confirm > span {
   min-width: 0;
   max-width: 100%;
   overflow-wrap: break-word;
@@ -154,32 +145,6 @@
 .tg-settings-page .acct-confirm {
   flex-wrap: wrap;
 }
-.tg-settings-back {
-  display: flex;
-  width: fit-content;
-  gap: var(--tg-s-2);
-  align-items: center;
-  min-height: 44px;
-  color: var(--tg-fg-muted);
-  text-decoration: none;
-}
-.tg-settings-back:hover {
-  color: var(--tg-fg);
-}
-.tg-settings-back:focus-visible {
-  outline: 2px solid var(--tg-accent);
-  outline-offset: -2px;
-}
-.tg-settings-section-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  align-items: center;
-  justify-content: space-between;
-}
-.tg-settings-section-head > p {
-  flex: 1 1 16rem;
-}
 .tg-settings-tip > summary {
   cursor: pointer;
   list-style: none;
@@ -219,11 +184,23 @@
     flex-direction: column;
     align-items: stretch;
   }
-  .acct-row-amount {
-    align-self: flex-start;
-  }
   .acct-row-actions > .tg-btn-ghost {
     margin-inline-start: calc(var(--tg-s-3) * -1);
+  }
+  .acct-account .acct-row-actions > .tg-btn-ghost {
+    margin-inline-start: 0;
+    border-color: var(--tg-line-strong);
+    background: var(--tg-bg-elev);
+    color: var(--tg-fg);
+  }
+  .acct-account .acct-row-actions > .tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--tg-bg-subtle);
+  }
+  .acct-account .acct-row-actions > .tg-btn-ghost:disabled,
+  .acct-account .acct-row-actions > .tg-btn-ghost[aria-disabled="true"] {
+    border-color: var(--tg-line);
+    background: var(--tg-bg-subtle);
+    color: var(--tg-fg-muted);
   }
   .tg-settings-page .acct-confirm .tg-btn {
     flex: 0 1 auto;

@@ -414,7 +414,8 @@ test("BillingTab cloud usage row falls back to readable provider label instead o
 test("BillingTab lazy-loads CommercialBillingPanel behind local Suspense and keeps usage reads free of shared-auth probe reuse", () => {
   expect(source).not.toContain('import CommercialBillingPanel from "../../../components/billing/CommercialBillingPanel.tsx"');
   expect(source).toContain('const CommercialBillingPanel = lazy(');
-  expect(source).toContain('routeModule(() => import("../../../components/billing/CommercialBillingPanel.tsx"))');
+  expect(source).toContain('() => import("../../../components/billing/CommercialBillingPanel.tsx")');
+  expect(source).toContain('() => ensurePageMessages("commercial-billing")');
   expect(source).toContain('<Suspense fallback={<Skeleton variant="card" count={2} />}>');
   expect(source).toContain("CommercialBillingPanel.preload()");
   // Only listProviderConnections may reuse the recent shared-auth probe in BillingTab.

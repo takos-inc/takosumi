@@ -286,10 +286,12 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     const waveACss = read("styles/wave-a.css");
 
     // Bare /new and #settings load only their scoped split stylesheets, and runs views drop app-views.css.
+    const storePageSource = read("views/new/StorePage.tsx");
     const installAttemptRunnerSource = read("views/new/InstallAttemptRunner.tsx");
     const installSheetSource = read("views/new/InstallSheet.tsx");
     const appPageCss = read("views/app/app-page.css");
-    expect(installViewSource).toContain('import "./install-browse.css";');
+    expect(storePageSource).toContain('import "./install-browse.css";');
+    expect(installViewSource).not.toContain('import "./install-browse.css";');
     expect(installViewSource).not.toContain('import "./install-view.css";');
     expect(installAttemptRunnerSource).toContain('import "./install-browse.css";');
     expect(installSheetSource).toContain('import "./install-browse.css";');
@@ -388,10 +390,11 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(policyReasonListSource).toContain('import "./PolicyReasonList.css";');
     expect(policyReasonListCss).toContain(".policy-reasons {");
 
-    // 4. CommercialBillingPanel auto-recharge icon does not squish and ledger cells wrap cleanly.
-    expect(commercialBillingCss).toMatch(/\.wb-billing-auto-summary svg\s*\{\s*flex-shrink:\s*0;\s*\}/u);
-    expect(commercialBillingCss).toMatch(/\.wb-billing-cell-stack\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(commercialBillingCss).toContain(".wb-billing-transactions-table .tg-table");
+    // 4. CommercialBillingDetails auto-recharge icon does not squish and ledger cells wrap cleanly.
+    const commercialBillingDetailsCss = read("components/billing/CommercialBillingDetails.css");
+    expect(commercialBillingDetailsCss).toMatch(/\.wb-billing-auto-summary svg\s*\{\s*flex-shrink:\s*0;\s*\}/u);
+    expect(commercialBillingDetailsCss).toMatch(/\.wb-billing-cell-stack\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(commercialBillingDetailsCss).toContain(".wb-billing-transactions-table .tg-table");
 
     // 5. Japanese /account/devices copy uses natural Japanese instead of raw English "instance".
     expect(jaAccountSource).not.toContain("このinstance");

@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup,
 import type { TcsLocale, TcsServerStatus } from "../../lib/tcs-aggregate.ts";
 import type { TcsSort } from "../../lib/tcs-client.ts";
 import { isImeComposing } from "../../lib/ime.ts";
-import { addTcsServer, removeTcsServer } from "../../lib/tcs-servers.ts";
+import { addTcsServer, removeTcsServer } from "../../lib/tcs-servers-manage.ts";
 import "./StoreDisplayOptionsPanel.css";
 
 const STR = {

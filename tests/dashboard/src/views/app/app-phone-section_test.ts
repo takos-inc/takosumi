@@ -20,6 +20,7 @@ const launchLink = read("lib/app-launch-link.ts");
 const appUi = read("views/app/app-ui.tsx");
 const install = read("views/new/InstallAttemptRunner.tsx");
 const run = read("views/runs/RunView.tsx");
+const completedLaunchSection = read("views/runs/RunCompletedLaunchSection.tsx");
 const completedRunLaunch = read("views/runs/run-completed-launch.ts");
 const indexHtml = readFileSync(resolve(root, "../index.html"), "utf8");
 
@@ -52,18 +53,20 @@ describe("use on your phone", () => {
   });
 
   test("the end of an applied run shows it beside the summary card, never during an App Handoff return", () => {
-    const mount = run.indexOf("<AppPhoneSection");
+    const mount = completedLaunchSection.indexOf("<AppPhoneSection");
     expect(mount).toBeGreaterThan(0);
-    expect(run.indexOf("<AppPhoneSection", mount + 1)).toBe(-1);
-    // The exact condition, App Handoff exclusion first.
-    const condition = '<Show when={!appHandoff() && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>';
-    expect(run).toContain(condition);
-    expect(run.lastIndexOf("<Show when=", mount)).toBe(run.indexOf(condition));
-    // Its own card: the nearest Card before it is already closed.
-    const before = run.slice(0, mount);
+    expect(completedLaunchSection.indexOf("<AppPhoneSection", mount + 1)).toBe(-1);
+    // The exact condition, App Handoff exclusion first (inside lazy RunCompletedLaunchSection).
+    expect(completedLaunchSection).toMatch(
+      /<Show\s+when=\{\s*!props\.appHandoff\(\) &&\s*props\.runLatest\(\)\?\.status === "succeeded" &&\s*props\.runLatest\(\)\?\.type === "apply" &&\s*completedRunLaunchUrl\(\)\s*\}\s*>/u,
+    );
+    // RunView mounts RunCompletedLaunchSection after the summary Card is closed.
+    const sectionMount = run.indexOf("<RunCompletedLaunchSection");
+    expect(sectionMount).toBeGreaterThan(0);
+    const before = run.slice(0, sectionMount);
     expect(before.lastIndexOf("</Card>")).toBeGreaterThan(before.lastIndexOf("<Card>"));
     // The screen's display name, then the app's name; the section has its own fallback.
-    expect(run.slice(mount, mount + 300)).toContain('completedRunLaunchName() ?? appName() ?? ""');
+    expect(completedLaunchSection.slice(mount, mount + 300)).toContain('completedRunLaunchName() ?? props.appName() ?? ""');
     expect(completedRunLaunch).toContain("name: () => completedRunUiSurfaceRead()?.surfaces[0]?.name");
     expect(section).toContain('t("app.phone.qrAriaUnnamed")');
   });

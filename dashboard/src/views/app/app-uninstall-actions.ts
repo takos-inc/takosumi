@@ -14,7 +14,7 @@ import { friendlyError } from "../../lib/error-copy.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { runMutationOutcomeUnknown } from "../../lib/run-errors.ts";
 import type { reservedUninstallReview } from "../../lib/uninstall-review-hold.ts";
-import type { AppPageSection } from "../../lib/app-links.ts";
+import type { AppPageSection } from "../../lib/app-url.ts";
 import { locale, t } from "../../i18n/index.ts";
 import type { AppManagementReads } from "./app-management-reads.ts";
 import type { ActiveReview, ReviewSection } from "./AppReviewPanel.tsx";

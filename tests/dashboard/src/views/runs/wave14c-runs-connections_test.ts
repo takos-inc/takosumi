@@ -32,6 +32,7 @@ const srcRoot = resolve(import.meta.dir, "../../../../../dashboard/src");
 const readSrc = (rel: string) => readFileSync(resolve(srcRoot, rel), "utf8");
 
 const runViewSource = readSrc("views/runs/RunView.tsx");
+const completedLaunchSectionSource = readSrc("views/runs/RunCompletedLaunchSection.tsx");
 const decisionActionsSource = readSrc("views/runs/run-decision-actions.ts");
 const connectionsTabSource = readSrc("views/workspace/tabs/ConnectionsTab.tsx");
 const connectionsViewsCss = readSrc("styles/connections-views.css");
@@ -91,7 +92,7 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
     expect(runViewSource).toMatch(
       /const loadControlApiConnections = routeModule\(\s*\(\) => import\("\.\.\/\.\.\/lib\/control-api-connections\.ts"\),?\s*\);/u,
     );
-    expect(runViewSource).toMatch(
+    expect(completedLaunchSectionSource).toMatch(
       /const loadAppliedRunStateVersion = routeModule\(\s*\(\) => import\("\.\.\/\.\.\/lib\/applied-run-state-version\.ts"\),?\s*\);/u,
     );
     expect(runViewSource).toContain(
@@ -124,19 +125,19 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
     expect(runViewSource).toContain("setAppHandoffModule(() => mod);");
     expect(runViewSource).toContain("if (!disposed && isCurrentSession()) setAppHandoffLoadFailed(true);");
     expect(runViewSource).toContain("if (signal.aborted || !isCurrent())");
-    expect(runViewSource).toContain("if (options.signal.aborted || !options.isCurrent())");
+    expect(completedLaunchSectionSource).toContain("if (options.signal.aborted || !options.isCurrent())");
     expect(runViewSource).toContain("if (options.signal.aborted || !isCurrent())");
 
-    // Blocking #1 + non-blocking cost-read fence invariants in RunView:
+    // Blocking #1 + non-blocking cost-read fence invariants in RunView & RunCompletedLaunchSection:
     expect(runViewSource).toContain('import { createOfflineState } from "../../lib/offline.ts";');
     expect(runViewSource).toContain("const offline = createOfflineState();");
     expect(runViewSource).toContain("const [appHandoffLoadFailed, setAppHandoffLoadFailed] = createSignal(false);");
     expect(runViewSource).toMatch(
       /const appHandoffPending = \(\) =>\s*hasHandoffSearch\(\) && !appHandoffModule\(\) && !appHandoffLoadFailed\(\);/u,
     );
-    expect(runViewSource).toContain("<Show when={!appHandoffPending()}>");
-    expect(runViewSource.indexOf("<Show when={!appHandoffPending()}>")).toBeLessThan(
-      runViewSource.indexOf("<AppPhoneSection"),
+    expect(completedLaunchSectionSource).toContain("<Show when={!props.appHandoffPending()}>");
+    expect(completedLaunchSectionSource.indexOf("<Show when={!props.appHandoffPending()}>")).toBeLessThan(
+      completedLaunchSectionSource.indexOf("<AppPhoneSection"),
     );
 
     const finishApplySlice = between(
@@ -178,14 +179,19 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
   });
 
   test("RunView synchronous pre-screen helpers maintain 100% parity with app-handoff.ts and applied-run-state-version.ts", () => {
-    const helpersCode = between(
+    const handoffHelperCode = between(
       runViewSource,
       "function hasAppHandoffSearchParams(search: string): boolean {",
-      "const ProviderResolutionTable = lazy(",
+      "function hasReviewablePlanResources(",
     );
+    const receiptHelperCode = between(
+      completedLaunchSectionSource,
+      "export function committedStateVersionIdForApply(",
+      "function isRunReadUnavailable(",
+    ).replace(/^export\s+/u, "");
     const { hasAppHandoffSearchParams, committedStateVersionIdForApply } = new Function(
       transpile(
-        `${helpersCode}\nreturn { hasAppHandoffSearchParams, committedStateVersionIdForApply };`,
+        `${handoffHelperCode}\n${receiptHelperCode}\nreturn { hasAppHandoffSearchParams, committedStateVersionIdForApply };`,
       ),
     )() as {
       readonly hasAppHandoffSearchParams: (search: string) => boolean;

@@ -32,7 +32,6 @@ export interface RunCostInfo {
 }
 
 export {
-  acknowledgeNotificationsOnServer,
   appOwnershipAvailable,
   beginControlSessionVerification,
   clearControlSessionProjections,
@@ -40,23 +39,15 @@ export {
   ControlApiIndeterminateError,
   controlFetch,
   ControlReadTransportError,
-  createWorkspace,
   DASHBOARD_WORKSPACE_LIST_LIMIT,
   extractRunId,
-  getCapsuleProviderBindingSet,
-  getWorkspace,
-  getWorkspaceBilling,
   isMissingControlRoute,
   listAccessibleApps,
   listAccessibleAppsPage,
-  listActivity,
   listCapsules,
   listHomeAppsPage,
-  listMembers,
-  listPersonalUsagePage,
   listWorkspacePage,
   listWorkspaces,
-  listWorkspaceUsagePage,
   resetAppOwnershipCache,
   type AccessibleApp,
   type ActivityEvent,
@@ -144,6 +135,19 @@ export {
   type WorkspaceType,
 } from "./control-api-core.ts";
 
+export {
+  getWorkspaceBilling,
+  listPersonalUsagePage,
+  listWorkspaceUsagePage,
+} from "./control-api-usage.ts";
+
+export {
+  acknowledgeNotificationsOnServer,
+  listActivity,
+} from "./control-api-notifications.ts";
+
+export { createWorkspace } from "./control-api-write.ts";
+
 export { safeInstalledAppIcon } from "./safe-app-icon.ts";
 
 export {
@@ -165,8 +169,11 @@ export {
 export {
   getCapsule,
   getCapsuleConfigurationContext,
+  getCapsuleProviderBindingSet,
   getStateVersion,
+  getWorkspace,
   listCapsuleActivity,
+  listMembers,
   listStateVersions,
 } from "./control-api-apps-read.ts";
 

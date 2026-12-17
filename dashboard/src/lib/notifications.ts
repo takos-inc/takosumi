@@ -11,11 +11,13 @@
  */
 import { createSignal, untrack } from "solid-js";
 import {
-  acknowledgeNotificationsOnServer,
   type ActivityEvent,
   ControlApiError,
+} from "./control-api-core.ts";
+import {
+  acknowledgeNotificationsOnServer,
   listActivity,
-} from "./control-api.ts";
+} from "./control-api-notifications.ts";
 import {
   registerControlSessionReset,
   registerNotificationSubjectConsumer,

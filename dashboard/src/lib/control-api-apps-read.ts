@@ -28,8 +28,11 @@ import {
   type ActivityEvent,
   type Capsule,
   type CapsuleStatus,
+  type ProviderBindingSet,
   type PublicStateVersion,
+  type PublicWorkspaceMember,
   type ResourceFetcherInfoCompatibility,
+  type Workspace,
 } from "./control-api-core.ts";
 
 export { safeInstalledAppIcon };
@@ -280,4 +283,38 @@ export async function getStateVersion(
     scope,
   );
   return body.stateVersion;
+}
+
+export async function getWorkspace(
+  workspaceId: string,
+  options: ControlReadScope = {},
+): Promise<Workspace> {
+  const body = await controlFetch<{ readonly workspace: Workspace }>(
+    `${BASE}/workspaces/${encodeURIComponent(workspaceId)}`,
+    options,
+  );
+  return body.workspace;
+}
+
+export async function listMembers(
+  workspaceId: string,
+  options: ControlReadScope = {},
+): Promise<readonly PublicWorkspaceMember[]> {
+  const body = await controlFetch<{
+    members?: readonly PublicWorkspaceMember[];
+  }>(`${BASE}/workspaces/${encodeURIComponent(workspaceId)}/members`, options);
+  return body.members ?? [];
+}
+
+export async function getCapsuleProviderBindingSet(
+  capsuleId: string,
+  options: Pick<
+    RequestOpts,
+    "signal" | "isCurrent" | "reuseRecentSharedAuthProbe"
+  > = {},
+): Promise<ProviderBindingSet | null> {
+  const body = await controlFetch<{
+    providerBindingSet: ProviderBindingSet | null;
+  }>(`${BASE}/capsules/${encodeURIComponent(capsuleId)}/provider-bindings`, options);
+  return body.providerBindingSet;
 }

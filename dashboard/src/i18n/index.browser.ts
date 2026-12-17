@@ -19,30 +19,56 @@ const sliceLoaders: SliceLoaders = {
     public: () => import("./public/ja.ts").then((module) => module.jaPublic),
     home: () => import("./home/ja.ts").then((module) => module.jaHome),
     account: () => import("./account/ja.ts").then((module) => module.jaAccount),
-    billing: () => import("./billing/ja.ts").then((module) => module.jaBilling),
+    usage: () => import("./usage/ja.ts").then((module) => module.jaUsage),
+    "commercial-billing": () =>
+      import("./commercial-billing/ja.ts").then(
+        (module) => module.jaCommercialBilling,
+      ),
     notifications: () =>
       import("./notifications/ja.ts").then((module) => module.jaNotifications),
     connections: () =>
       import("./connections/ja.ts").then((module) => module.jaConnections),
-    errors: () => import("./errors/ja.ts").then((module) => module.jaErrors),
-    flow: () => import("./flow/ja.ts").then((module) => module.jaFlow),
+    "run-errors": () =>
+      import("./run-errors/ja.ts").then((module) => module.jaRunErrors),
+    "error-copy": () =>
+      import("./error-copy/ja.ts").then((module) => module.jaErrorCopy),
     runs: () => import("./runs/ja.ts").then((module) => module.jaRuns),
-    app: () => import("./app/ja.ts").then((module) => module.jaApp),
+    "run-review": () =>
+      import("./run-review/ja.ts").then((module) => module.jaRunReview),
+    "app-overview": () =>
+      import("./app-overview/ja.ts").then((module) => module.jaAppOverview),
+    "app-manage": () =>
+      import("./app-manage/ja.ts").then((module) => module.jaAppManage),
+    "app-phone": () =>
+      import("./app-phone/ja.ts").then((module) => module.jaAppPhone),
     install: () => import("./install/ja.ts").then((module) => module.jaInstall),
   },
   en: {
     public: () => import("./public/en.ts").then((module) => module.enPublic),
     home: () => import("./home/en.ts").then((module) => module.enHome),
     account: () => import("./account/en.ts").then((module) => module.enAccount),
-    billing: () => import("./billing/en.ts").then((module) => module.enBilling),
+    usage: () => import("./usage/en.ts").then((module) => module.enUsage),
+    "commercial-billing": () =>
+      import("./commercial-billing/en.ts").then(
+        (module) => module.enCommercialBilling,
+      ),
     notifications: () =>
       import("./notifications/en.ts").then((module) => module.enNotifications),
     connections: () =>
       import("./connections/en.ts").then((module) => module.enConnections),
-    errors: () => import("./errors/en.ts").then((module) => module.enErrors),
-    flow: () => import("./flow/en.ts").then((module) => module.enFlow),
+    "run-errors": () =>
+      import("./run-errors/en.ts").then((module) => module.enRunErrors),
+    "error-copy": () =>
+      import("./error-copy/en.ts").then((module) => module.enErrorCopy),
     runs: () => import("./runs/en.ts").then((module) => module.enRuns),
-    app: () => import("./app/en.ts").then((module) => module.enApp),
+    "run-review": () =>
+      import("./run-review/en.ts").then((module) => module.enRunReview),
+    "app-overview": () =>
+      import("./app-overview/en.ts").then((module) => module.enAppOverview),
+    "app-manage": () =>
+      import("./app-manage/en.ts").then((module) => module.enAppManage),
+    "app-phone": () =>
+      import("./app-phone/en.ts").then((module) => module.enAppPhone),
     install: () => import("./install/en.ts").then((module) => module.enInstall),
   },
 };

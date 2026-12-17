@@ -8,7 +8,7 @@ import {
   type Resource,
 } from "solid-js";
 import { ControlApiError, type Run } from "../../lib/control-api-core.ts";
-import { openRunStream } from "../../lib/control-api-runs.ts";
+import { openRunStream } from "../../lib/control-api-runs-read.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 
 type RunScope = { readonly id: string };
@@ -100,9 +100,9 @@ export function observeRun<Scope extends RunScope>({
   readonly refetchLogs: () => unknown;
   readonly onSseActive?: (active: boolean) => void;
 }): {
-  pageVisible: Accessor<boolean>;
-  online: Accessor<boolean>;
-  retry: () => void;
+  readonly pageVisible: Accessor<boolean>;
+  readonly online: Accessor<boolean>;
+  readonly retry: () => Promise<void>;
 } {
   // Visibility gates both the SSE connection and the fallback poll: pause on a
   // hidden tab, reopen SSE and recheck state/access when the user returns.
@@ -270,20 +270,23 @@ export function observeRun<Scope extends RunScope>({
     onCleanup(() => clearTimeout(timer));
   });
 
-  // A transient failure can leave the last Run on screen after the
-  // fallback poll has stopped. A user retry never repeats a Run action.
-  const retry = () => {
-    const current = runLatest();
+  // A transient failure can leave the last Run on screen after fallback
+  // polling has stopped. Retry only reads; it never repeats a Run action.
+  const retryRun = async (): Promise<void> => {
     const scope = readScope();
+    const current = runLatest();
     if (
       !current || current.id !== scope.id || !run.error || run.loading ||
       !pageVisible() || !online() || !isBrowserOnline() ||
       isRunReadUnavailable(run.error) || !readOptions(scope).isCurrent()
     ) return;
     setConsecutivePollFailures(0);
-    void refetchRun();
-    if (!isTerminalRunStatus(current.status)) void refetchLogs();
+    const pending: unknown[] = [refetchRun()];
+    if (!isTerminalRunStatus(current.status)) {
+      pending.push(refetchLogs());
+    }
+    await Promise.allSettled(pending);
   };
 
-  return { pageVisible, online, retry };
+  return { pageVisible, online, retry: retryRun };
 }

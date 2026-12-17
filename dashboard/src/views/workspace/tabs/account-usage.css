@@ -337,6 +337,11 @@
   flex-direction: column;
   gap: 3px;
 }
+.acct-row-amount {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
 .usage-app-totals,
 .usage-event .acct-row-amount {
   align-items: flex-end;
@@ -369,6 +374,11 @@
 }
 @container (min-width: 28em) {
   .usage-capacities:has(> :nth-child(4)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .acct-row-amount {
+    align-self: flex-start;
+  }
 }
 @media (min-width: 40rem) {
   .usage-limits { padding: var(--tg-s-5) var(--tg-s-6); }

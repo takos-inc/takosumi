@@ -170,18 +170,19 @@ describe("dashboard shell navigation layout", () => {
   });
 
   test("browse and install are ONE page: /new is the store tab, /store only redirects", () => {
-    expect(indexSource).toContain('<Route path="/new" component={NewRoute} />');
+    expect(indexSource).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
     expect(indexSource).toContain("<InstallView />");
     expect(indexSource).not.toContain("StoreView");
     expect(indexSource).toContain('path="/store"');
     expect(indexSource).toContain('<RedirectWithQuery to="/new" />');
     expect(indexSource).toContain('path="/install"');
     const storeBrowserHosts = [
-      "views/new/InstallView.tsx",
+      "views/new/StorePage.tsx",
       "views/apps/AppListView.tsx",
       "views/account/AccountView.tsx",
     ].filter((rel) => read(rel).includes("<StoreBrowser"));
-    expect(storeBrowserHosts).toEqual(["views/new/InstallView.tsx"]);
+    expect(storeBrowserHosts).toEqual(["views/new/StorePage.tsx"]);
+    expect(read("views/new/InstallView.tsx")).toContain('import("./StorePage.tsx")');
   });
 
   test("mobile bottom bar mirrors the sidebar with an icon and a short label", () => {

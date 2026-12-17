@@ -27,6 +27,7 @@ if (Bun.env.TAKOSUMI_WAVE14B_CLIENT !== "1") {
     const installDraftHistory = readSrc("views/new/install-draft-history.ts");
     const installLegacyReceipts = readSrc("views/new/install-legacy-receipts.ts");
     const installView = readSrc("views/new/InstallView.tsx");
+    const storePage = readSrc("views/new/StorePage.tsx");
     const appInstallPage = readSrc("views/new/AppInstallPage.tsx");
     const gitInstallPage = readSrc("views/new/GitInstallPage.tsx");
     const installAttemptRunner = readSrc("views/new/InstallAttemptRunner.tsx");
@@ -64,7 +65,8 @@ if (Bun.env.TAKOSUMI_WAVE14B_CLIENT !== "1") {
       expect(installRoute).not.toContain("install-legacy-receipts.ts");
       expect(installRoute).toContain("export function clearLegacyStoreInstallReceipts(");
       expect(installLegacyReceipts).not.toMatch(/^\s*import\s/mu);
-      expect(installView).toContain("clearLegacyStoreInstallReceipts");
+      expect(storePage).toContain("clearLegacyStoreInstallReceipts");
+      expect(storePage).not.toContain("install-legacy-receipts.ts");
       expect(installView).not.toContain("install-legacy-receipts.ts");
       expect(appInstallPage).toContain("clearLegacyStoreInstallReceipts");
       expect(appInstallPage).not.toContain("install-legacy-receipts.ts");

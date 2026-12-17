@@ -12,6 +12,7 @@ const root = resolve(import.meta.dir, "../../../../../");
 const read = (path: string): string =>
   readFileSync(resolve(root, path), "utf8");
 const storeView = read("dashboard/src/views/new/InstallView.tsx");
+const storePage = read("dashboard/src/views/new/StorePage.tsx");
 const gitView = read("dashboard/src/views/new/GitInstallPage.tsx");
 const appView = read("dashboard/src/views/new/AppInstallPage.tsx");
 const runnerView = read("dashboard/src/views/new/InstallAttemptRunner.tsx");
@@ -20,7 +21,7 @@ const draftHistory = read("dashboard/src/views/new/install-draft-history.ts");
 const legacyCleanupIdx = route.indexOf("const LEGACY_STORE_INSTALL_KEY_RE =");
 const routeWithoutLegacyCleanup = legacyCleanupIdx >= 0 ? route.slice(0, legacyCleanupIdx) : route;
 const legacyCleanupSlice = legacyCleanupIdx >= 0 ? route.slice(legacyCleanupIdx) : "";
-const view = [storeView, gitView, routeWithoutLegacyCleanup, draftHistory, appView, runnerView].join("\n");
+const view = [storeView, storePage, gitView, routeWithoutLegacyCleanup, draftHistory, appView, runnerView].join("\n");
 const sheet = read("dashboard/src/views/new/InstallSheet.tsx");
 const controller = read("dashboard/src/views/new/use-install-attempt.ts");
 const state = read("dashboard/src/views/new/install-attempt.ts");
@@ -38,8 +39,10 @@ function between(source: string, start: string, end: string): string {
 describe("attempt-driven install page", () => {
   test("routes every install entry to the one /new view", () => {
     const router = read("dashboard/src/index.tsx");
-    expect(router).toContain('const InstallView = lazy(routeModule(() => import("./views/new/InstallView.tsx")))');
-    expect(router).toContain('<Route path="/new" component={NewRoute} />');
+    expect(router).toMatch(
+      /const InstallView = lazy\(\s*routeModule\([\s\S]*?import\("\.\/views\/new\/InstallView\.tsx"\)/u,
+    );
+    expect(router).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
     expect(router).toContain("<InstallView />");
     expect(router).toContain('<Route path="/install" component={InstallEntryRoute} />');
     expect(router).toContain('<Route path="/store" component={() => <RedirectWithQuery to="/new" />} />');
@@ -85,7 +88,8 @@ describe("attempt-driven install page", () => {
   });
 
   test("opening a Store app detail is read-only; direct Install arms in-memory only and clears legacy localStorage ghost receipts", () => {
-    const store = storeView.slice(storeView.indexOf("function StorePage("));
+    const store = storePage;
+    expect(storeView).toContain('import("./StorePage.tsx")');
     expect(storeView).toContain('import("./AppInstallPage.tsx")');
     expect(storeView).not.toContain("useInstallAttempt(");
     expect(appView).not.toContain("useInstallAttempt(");
@@ -470,7 +474,8 @@ describe("attempt-driven install page", () => {
     // configure-page framing, progress cards (with :where() guards so install-view.css
     // short-landscape rules always win regardless of chunk order), and Git entry rules
     // live in install-app-chrome.css.
-    expect(storeView).toContain('import "./install-browse.css";');
+    expect(storePage).toContain('import "./install-browse.css";');
+    expect(storeView).not.toContain('import "./install-browse.css";');
     expect(browseCss).toContain(".iv-page {");
     expect(browseCss).toContain(".iv-git-link {");
     expect(browseCss).not.toContain(".iv-page.iv-git-entry");

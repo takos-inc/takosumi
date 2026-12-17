@@ -11,26 +11,34 @@ export type MessageSlice =
   | "public"
   | "home"
   | "account"
-  | "billing"
+  | "usage"
+  | "commercial-billing"
   | "notifications"
   | "connections"
-  | "errors"
-  | "flow"
+  | "run-errors"
+  | "error-copy"
   | "runs"
-  | "app"
+  | "run-review"
+  | "app-overview"
+  | "app-manage"
+  | "app-phone"
   | "install";
 
 export const ALL_MESSAGE_SLICES: readonly MessageSlice[] = [
   "public",
   "home",
   "account",
-  "billing",
+  "usage",
+  "commercial-billing",
   "notifications",
   "connections",
-  "errors",
-  "flow",
+  "run-errors",
+  "error-copy",
   "runs",
-  "app",
+  "run-review",
+  "app-overview",
+  "app-manage",
+  "app-phone",
   "install",
 ];
 
@@ -40,13 +48,33 @@ export const SCOPE_SLICES: Readonly<
   public: ["public"],
   home: ["home"],
   account: ["home", "account"],
-  billing: ["home", "account", "billing"],
-  notifications: ["home", "notifications", "errors"],
+  billing: ["home", "account", "usage"],
+  "commercial-billing": ["home", "account", "usage", "commercial-billing"],
+  notifications: ["home", "notifications", "run-errors"],
   connections: ["home", "connections"],
-  errors: ["home", "errors"],
-  app: ["home", "flow", "app"],
-  runs: ["home", "flow", "runs", "errors"],
-  install: ["home", "connections", "flow", "install", "errors"],
+  errors: ["home", "run-errors", "error-copy"],
+  "run-errors": ["home", "run-errors"],
+  "error-copy": ["home", "run-errors", "error-copy"],
+  app: ["home", "app-overview"],
+  "app-overview": ["home", "app-overview"],
+  "app-manage": [
+    "home",
+    "app-overview",
+    "app-manage",
+    "run-errors",
+    "error-copy",
+  ],
+  "app-phone": ["home", "app-phone"],
+  runs: ["home", "runs", "run-errors"],
+  "run-review": ["home", "run-review"],
+  install: [
+    "home",
+    "connections",
+    "app-overview",
+    "install",
+    "run-errors",
+    "error-copy",
+  ],
   full: ALL_MESSAGE_SLICES,
 };
 

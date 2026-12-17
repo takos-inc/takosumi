@@ -5,7 +5,6 @@
  * owner knows to open the app again or remove it.
  */
 import "../../../styles/account-subpages.css";
-import "../../../styles/api-keys.css";
 import { createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import type { TakosumiAccountsNotificationPusher } from "@takosjp/takosumi-accounts-contract";
 import {
@@ -42,6 +41,7 @@ export default function NotificationDevicesCard() {
   const [error, setError] = createSignal<string>();
   const [confirming, setConfirming] = createSignal<string>();
   let listSectionRef: HTMLElement | undefined;
+  let listHeadingRef: HTMLHeadingElement | undefined;
 
   const remove = async (pusherId: string) => {
     if (busy() || requests.signal.aborted) return;
@@ -90,6 +90,24 @@ export default function NotificationDevicesCard() {
     }
   };
 
+  const retryDevicesList = (button: HTMLButtonElement) => {
+    if (list.loading || requests.signal.aborted) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetch()).finally(() => {
+      if (!hadFocus || requests.signal.aborted || typeof document === "undefined") return;
+      queueMicrotask(() => {
+        if (requests.signal.aborted || button.isConnected) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const target =
+          (listHeadingRef?.isConnected ? listHeadingRef : undefined) ??
+          (listSectionRef?.isConnected ? listSectionRef : undefined) ??
+          document.getElementById("main");
+        target?.focus({ preventScroll: true });
+      });
+    });
+  };
+
   return (
     <div class="acct-stack">
       <Show when={unavailable()}>
@@ -105,10 +123,11 @@ export default function NotificationDevicesCard() {
 
       <section
         ref={listSectionRef}
+        tabindex="-1"
         class="acct-list-section"
         aria-label={t("account.devices.listLabel")}
       >
-        <h2 class="acct-list-title">{t("account.devices.listLabel")}</h2>
+        <h2 ref={listHeadingRef} tabindex="-1" class="acct-list-title">{t("account.devices.listLabel")}</h2>
         <Switch>
           <Match when={list.error}>
             <Toast tone="error">
@@ -119,7 +138,7 @@ export default function NotificationDevicesCard() {
                   size="sm"
                   type="button"
                   busy={list.loading}
-                  onClick={() => void refetch()}
+                  onClick={(event) => retryDevicesList(event.currentTarget)}
                 >
                   {t("common.retry")}
                 </Button>

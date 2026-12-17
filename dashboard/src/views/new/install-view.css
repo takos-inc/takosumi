@@ -53,6 +53,7 @@
 /* The install sheet: what the app will create, the connections it needs and
    its settings, in one place before anything is applied. */
 .iv-sheet { display: grid; gap: var(--tg-s-3); }
+.iv-sheet > [hidden] { display: none; }
 .iv-sheet > .iv-section-head { margin-bottom: 0; }
 .iv-sheet > .iv-error { margin: 0; }
 /* Live status is portalled here from the same Run controller instance, before
@@ -361,6 +362,14 @@
   box-shadow: var(--tg-shadow-sm);
   color: var(--tg-fg);
   font-weight: 650;
+}
+@media (forced-colors: active) {
+  .iv-version-modes .tg-btn[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
 }
 .iv-start-version {
   margin-top: var(--tg-s-6);

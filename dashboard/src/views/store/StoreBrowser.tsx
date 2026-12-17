@@ -33,7 +33,6 @@ import {
   type TcsLocale,
 } from "../../lib/tcs-aggregate.ts";
 import {
-  recordTcsListingEvent,
   splitTcsListingId,
   tcsListingIdentity,
   type TcsListing,
@@ -735,9 +734,14 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   };
 
   const sendListingEvent = (listing: TcsListing, event: TcsListingEvent) => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     const parsed = splitTcsListingId(listing.id);
     if (!parsed) return;
-    recordTcsListingEvent(listing.primaryServer, parsed.scope, parsed.slug, event);
+    void import("../../lib/tcs-detail.ts")
+      .then(({ recordTcsListingEvent }) =>
+        recordTcsListingEvent(listing.primaryServer, parsed.scope, parsed.slug, event)
+      )
+      .catch(() => {});
   };
   const configureListing = (listing: TcsListing) => {
     if (props.onSelectListing) rememberListing(listing);

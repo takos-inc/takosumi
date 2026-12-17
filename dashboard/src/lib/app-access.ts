@@ -1,5 +1,6 @@
 /** Temporary legacy ownership adapter; remove with the workspace compat API. */
-import { ControlApiError, getWorkspace, listAccessibleApps, listMembers, type AppRole } from "./control-api.ts";
+import { ControlApiError, listAccessibleApps, type AppRole, type CapsuleAppView } from "./control-api-core.ts";
+import { getWorkspace, listMembers } from "./control-api-apps-read.ts";
 import { throwIfReadRetired, type ControlReadScope } from "./control-transport.ts";
 
 function hasUnknownMutationOutcome(entry: { readonly errorCode?: string } | undefined): boolean {
@@ -43,7 +44,7 @@ export function isAppRemovalRun(type: string | undefined): boolean {
 }
 
 /** A removal retry/review is still an uninstall, even with a generic label. */
-export function appPrimaryAllowed(role: AppRole | undefined, app: import("./control-api.ts").CapsuleAppView): boolean {
+export function appPrimaryAllowed(role: AppRole | undefined, app: CapsuleAppView): boolean {
   const problem = app.problems.find((entry) => entry.severity === "error");
   if (app.primaryAction === "retry" &&
     (requiresApplyRecovery(app.latestRun) || requiresApplyRecovery(problem))) return false;
