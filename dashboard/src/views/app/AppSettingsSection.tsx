@@ -182,6 +182,7 @@ function experienceVariableNames(config: InstallConfig | undefined): ReadonlySet
 
 export default function AppSettingsSection(props: {
   readonly onReloadRiskChange?: (atRisk: boolean) => void;
+  readonly onInitialSettled?: () => void;
   readonly capsuleId: string;
   readonly pane?: "settings" | "connections";
   readonly workspaceId?: string;
@@ -222,6 +223,8 @@ export default function AppSettingsSection(props: {
 }): JSX.Element {
   const { confirm } = useConfirmDialog();
   let disposed = false;
+  let connectionsFieldsetRef: HTMLFieldSetElement | undefined;
+  let valuesFieldsetRef: HTMLFieldSetElement | undefined;
   let navigationConfirmation: AbortController | undefined;
   onCleanup(() => {
     disposed = true;
@@ -362,23 +365,71 @@ export default function AppSettingsSection(props: {
     props.authorityLoading ||
     props.bindingsLoading ||
     (connectionsLoadingState() && (connectionPane() || rows().length > 0));
-  createEffect(() => {
-    if (!readPending()) setRetryingReads(false);
-  });
-  createEffect(() => {
-    if (!props.starting) setRetryingUnconfirmed(false);
-  });
   const showSettingsReadError = () =>
     hasSettingsReadError() ||
     props.bindingsFailed ||
     (rows().length > 0 && connectionsFailedState()) ||
     (retryingReads() && readPending());
-  const retryReads = () => {
+  let restoreAfterReadErrorRecovery = false;
+  const restorePaneFocusIfLost = () => {
+    queueMicrotask(() => {
+      if (disposed || typeof document === "undefined") return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const headingId = connectionPane() ? "connections-title" : "settings-title";
+      const heading = document.getElementById(headingId);
+      const paneControl = connectionPane()
+        ? connectionsFieldsetRef?.querySelector<HTMLElement>(":is(select, button):not([disabled])")
+        : valuesFieldsetRef?.querySelector<HTMLElement>(":is(input, textarea, select):not([disabled])");
+      const target =
+        (heading && heading.isConnected && !heading.closest("[hidden]") ? heading : null) ??
+        (paneControl && paneControl.isConnected ? paneControl : null) ??
+        document.getElementById("settings-title");
+      target?.focus({ preventScroll: true });
+    });
+  };
+  let initialSettled = false;
+  createEffect(() => {
+    if (initialSettled || !props.onInitialSettled) return;
+    if (showSettingsReadError() || (Boolean(draftBase()) && !readPending())) {
+      initialSettled = true;
+      props.onInitialSettled();
+    }
+  });
+  createEffect(() => {
+    if (!readPending()) {
+      setRetryingReads(false);
+      if (showSettingsReadError()) restoreAfterReadErrorRecovery = false;
+    }
+  });
+  createEffect(
+    on(showSettingsReadError, (showing, wasShowing) => {
+      if (wasShowing && !showing && restoreAfterReadErrorRecovery) {
+        restoreAfterReadErrorRecovery = false;
+        restorePaneFocusIfLost();
+      }
+    }),
+  );
+  createEffect(() => {
+    if (!props.starting) setRetryingUnconfirmed(false);
+  });
+  const retryReads = (button?: HTMLButtonElement) => {
     if (readPending()) return;
+    restoreAfterReadErrorRecovery = Boolean(
+      typeof document !== "undefined" &&
+        button &&
+        (document.activeElement === button || document.activeElement === document.body),
+    );
     setRetryingReads(true);
     props.onRetryReads();
     queueMicrotask(() => {
-      if (!disposed && !readPending()) setRetryingReads(false);
+      if (!disposed && !readPending()) {
+        setRetryingReads(false);
+        if (!showSettingsReadError() && restoreAfterReadErrorRecovery) {
+          restoreAfterReadErrorRecovery = false;
+          restorePaneFocusIfLost();
+        }
+      }
     });
   };
   useBeforeLeave((event) => {
@@ -654,6 +705,7 @@ export default function AppSettingsSection(props: {
           <ConnectionCreateForm> (which owns its own <form class="wc-form">)
           is never nested inside the settings form. */}
       <fieldset
+        ref={connectionsFieldsetRef}
         class="ap-settings-fields"
         hidden={!connectionPane()}
         disabled={!connectionPane() || !currentRead()?.bindings || conflicts() || !showConnectionControls()}
@@ -798,6 +850,7 @@ export default function AppSettingsSection(props: {
         }}
       >
         <fieldset
+          ref={valuesFieldsetRef}
           class="ap-settings-fields"
           hidden={connectionPane()}
           disabled={connectionPane() || !currentRead() || conflicts()}
@@ -850,7 +903,12 @@ export default function AppSettingsSection(props: {
             >
               <p class="wa-error" role="alert" data-settings-read-error="connections">{t("conn.list.error")}</p>
             </Show>
-            <Button type="button" variant="secondary" busy={readPending()} onClick={retryReads}>
+            <Button
+              type="button"
+              variant="secondary"
+              busy={readPending()}
+              onClick={(event) => retryReads(event.currentTarget)}
+            >
               {t("common.retry")}
             </Button>
           </div>
@@ -867,6 +925,7 @@ export default function AppSettingsSection(props: {
                 if (read?.bindings) {
                   loadDraft(read, props.seed);
                   props.onReloadDraft?.();
+                  restorePaneFocusIfLost();
                 }
               }}
             >

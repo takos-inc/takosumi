@@ -122,6 +122,12 @@ function sourceHostLabel(url: string): string | undefined {
   }
 }
 
+// Coalesce cold `/new?tcsBase=...` Store listing detail reads (`fetchTcsListing`
+// + `ensureStoreMeta` + `installedApps`) so the full header, Install CTA, meta
+// strip, gallery, and description paint in one settled frame (0 CLS) without
+// stalling if a Store server genuinely hangs.
+const INITIAL_STORE_DETAIL_COALESCE_MS = 800;
+
 type StoreHandoff = NonNullable<ReturnType<typeof storeHandoff>>;
 
 interface StoreListingRead {
@@ -348,6 +354,30 @@ export default function AppInstallPage(props: {
   };
   const listingReadFailed = () => Boolean(store() && (listing.error || resolvedListing()?.detailReadFailed));
   const listingUnavailable = () => store() && listing.state === "ready" && listing.latest === null;
+  const [retryingListing, setRetryingListing] = createSignal(false);
+  const retryListing = async (button?: HTMLButtonElement) => {
+    if (retryingListing() || listing.loading) return;
+    setRetryingListing(true);
+    try {
+      if (!peekStoreMeta()) void refetchStoreMeta();
+      await refetchListing();
+    } catch {
+      // Rendered via listing.error or detailReadFailed.
+    } finally {
+      if (!disposed) {
+        setRetryingListing(false);
+        if (!listingReadFailed() && button) {
+          queueMicrotask(() => {
+            if (disposed || button.isConnected) return;
+            const active = document.activeElement;
+            if (!active || active === document.body || active === document.documentElement) {
+              document.getElementById("iv-app-title")?.focus({ preventScroll: true });
+            }
+          });
+        }
+      }
+    }
+  };
   const selectedGitUrl = () => fromStore() ? listed()?.source.url ?? storeGit() : storeGit();
   const returnToSource = (event: MouseEvent) => {
     if (fromStore()) return props.selection.backToStore(event);
@@ -548,7 +578,7 @@ export default function AppInstallPage(props: {
         return true;
       };
       const [{ listConnections }, { providerConnectionDisplayName }] = await Promise.all([
-        import("../../lib/control-api-connections.ts"),
+        import("../../lib/control-api-connections-read.ts"),
         import("../../lib/provider-connections.ts"),
       ]);
       const rows = await listConnections(owner.workspaceId, { cache: "no-store", isCurrent });
@@ -1003,6 +1033,45 @@ export default function AppInstallPage(props: {
 
   const versionSummary = () => versionSummaryLabel(ref(), fromStore(), t);
 
+  const needsInitialStoreDetailCoalesce = () => {
+    const source = store();
+    return Boolean(
+      fromStore() &&
+      source &&
+      !attemptId() &&
+      !cachedListing(source, pickedListing, storeGit()),
+    );
+  };
+  const [initialStoreDetailSettled, setInitialStoreDetailSettled] = createSignal(
+    !needsInitialStoreDetailCoalesce(),
+  );
+  const [initialStoreDetailTimedOut, setInitialStoreDetailTimedOut] = createSignal(false);
+  if (!initialStoreDetailSettled()) {
+    const timer = setTimeout(() => {
+      if (!disposed) setInitialStoreDetailTimedOut(true);
+    }, INITIAL_STORE_DETAIL_COALESCE_MS);
+    onCleanup(() => clearTimeout(timer));
+  }
+  createEffect(() => {
+    if (initialStoreDetailSettled()) return;
+    if (!needsInitialStoreDetailCoalesce()) {
+      setInitialStoreDetailSettled(true);
+      return;
+    }
+    const listingSettled = !listing.loading && listing.state !== "unresolved";
+    const metaSettled =
+      Boolean(peekStoreMeta()) ||
+      (!storeMetaResource.loading && storeMetaResource.state !== "unresolved");
+    const installedSettled = !installedApps.loading && installedApps.state !== "unresolved";
+    if (listingSettled && metaSettled && installedSettled) {
+      setInitialStoreDetailSettled(true);
+    }
+  });
+  const holdInitialStoreDetail = () =>
+    !initialStoreDetailSettled() &&
+    !initialStoreDetailTimedOut() &&
+    needsInitialStoreDetailCoalesce();
+
   const startingDirect = () =>
     stage() === "starting" ||
     (stage() === "candidate" && (directInstallPending() || verifyingInstalled() || pendingStart() !== undefined));
@@ -1056,10 +1125,21 @@ export default function AppInstallPage(props: {
               type="button"
               variant="primary"
               disabled={unrequested && offline()}
-              onClick={() => {
+              onClick={(event) => {
                 if (unrequested && offline()) return;
+                const button = event.currentTarget;
                 preloadInstallScreen();
                 retry();
+                queueMicrotask(() => {
+                  if (disposed || button.isConnected) return;
+                  const active = document.activeElement;
+                  if (!active || active === document.body || active === document.documentElement) {
+                    const target =
+                      document.querySelector<HTMLElement>("[data-stage-heading]") ??
+                      document.getElementById("iv-app-title");
+                    target?.focus({ preventScroll: true });
+                  }
+                });
               }}
             >
               {t("errorBoundary.tryAgain")}
@@ -1082,10 +1162,24 @@ export default function AppInstallPage(props: {
             <Button
               type="button"
               variant="ghost"
-              onClick={() => {
+              onClick={(event) => {
+                const button = event.currentTarget;
                 batch(() => {
                   setPendingStart(undefined);
                   setRunnerActive(false);
+                });
+                queueMicrotask(() => {
+                  if (disposed || button.isConnected) return;
+                  const active = document.activeElement;
+                  if (!active || active === document.body || active === document.documentElement) {
+                    const primaryInstall = document.querySelector<HTMLElement>(
+                      '[data-testid="install-start"] button[type="submit"]:not([disabled]), [data-testid="install-start"] .tg-btn-primary:not([disabled])',
+                    );
+                    const target = primaryInstall?.isConnected
+                      ? primaryInstall
+                      : document.getElementById("iv-app-title");
+                    target?.focus({ preventScroll: true });
+                  }
                 });
               }}
             >
@@ -1140,11 +1234,25 @@ export default function AppInstallPage(props: {
           <ArrowLeft size={18} aria-hidden="true" />{t(href() === "/" ? "app.backHome" : "installStore.back")}
         </A>}
       </Show>
-      <article class="iv-app-surface" aria-labelledby="iv-app-title">
+      <article
+        class="iv-app-surface"
+        aria-labelledby="iv-app-title"
+        data-route-pending={holdInitialStoreDetail() ? "" : undefined}
+      >
+        <Show when={holdInitialStoreDetail()}>
+          <section class="iv-workbench iv-start-progress">
+            <InstallProgressCard
+              stage="preparing"
+              statusText={t("common.loading")}
+              testId="install-store-initial-pending"
+            />
+          </section>
+        </Show>
         <header
           class="iv-app-detail iv-app-head"
           data-testid="install-app-header"
           data-store-meta={store() ? (storeMeta() ? "ready" : "fallback") : undefined}
+          hidden={holdInitialStoreDetail()}
         >
           <div class="iv-app-identity">
             <AppFace
@@ -1174,7 +1282,7 @@ export default function AppInstallPage(props: {
           <Show when={listingBadge()}>{(text) => <p class="iv-app-badge">{text()}</p>}</Show>
         </header>
 
-        <Show when={handoff()}>
+        <Show when={!holdInitialStoreDetail() && handoff()}>
           {(context) => {
             const product = () => appHandoffProductLabel(context().product);
             return (
@@ -1186,27 +1294,24 @@ export default function AppInstallPage(props: {
           }}
         </Show>
 
-        <Show when={listingUnavailable()}>
+        <Show when={!holdInitialStoreDetail() && listingUnavailable()}>
           <div class="iv-error" role="alert">{t("installStore.listingUnavailable")}</div>
         </Show>
-        <Show when={isListingCandidate() && listingReadFailed()}>
+        <Show when={!holdInitialStoreDetail() && isListingCandidate() && (listingReadFailed() || retryingListing())}>
           <div class="iv-detail-retry">
             <p role="alert">{t("installStore.listingReadFailed")}</p>
             <Button
               type="button"
               variant="secondary"
-              busy={listing.loading}
-              onClick={() => {
-                if (!peekStoreMeta()) void refetchStoreMeta();
-                void refetchListing();
-              }}
+              busy={retryingListing() || listing.loading}
+              onClick={(event) => void retryListing(event.currentTarget)}
             >
               {t("installStore.retryListing")}
             </Button>
           </div>
         </Show>
 
-        <Show when={isListingCandidate() && !sourceMismatch() && related().length}>
+        <Show when={!holdInitialStoreDetail() && isListingCandidate() && !sourceMismatch() && related().length}>
           <section class="iv-activities iv-related" aria-labelledby="iv-related-title" data-testid="install-related-activity">
             <h2 id="iv-related-title">{t("installStore.relatedInstalls")}</h2>
             <For each={related().map(row => row.attemptId)}>{(id, index) => {
@@ -1279,7 +1384,7 @@ export default function AppInstallPage(props: {
           </ErrorBoundary>
         </Show>
 
-        <Show when={!runnerLoadError() && !sourceMismatch() && !completed()}>
+        <Show when={!holdInitialStoreDetail() && !runnerLoadError() && !sourceMismatch() && !completed()}>
           <Switch>
             <Match when={stage() === "candidate" && pendingStart() === undefined &&
               (submitted() || activityUnavailable() || (!startingDirect() && checkingActivity()))}>
@@ -1338,7 +1443,7 @@ export default function AppInstallPage(props: {
             </Match>
             <Match when={!showRunner() && startingDirect()}>{preparing()}</Match>
             <Match when={startingDirect()}>{null}</Match>
-            <Match when={isListingCandidate() && !gitUrl() && (listingReadFailed() || listingUnavailable())}>
+            <Match when={isListingCandidate() && !gitUrl() && (listingReadFailed() || listingUnavailable() || retryingListing())}>
               {null}
             </Match>
             <Match when={stage() === "candidate"}>
@@ -1410,7 +1515,7 @@ export default function AppInstallPage(props: {
           </Switch>
         </Show>
 
-        <Show when={(stage() === "candidate" && !startingDirect() && !sourceMismatch() && !completed()) || (runnerLoadError() && !attemptId())}>
+        <Show when={!holdInitialStoreDetail() && ((stage() === "candidate" && !startingDirect() && !sourceMismatch() && !completed()) || (runnerLoadError() && !attemptId()))}>
           <Show when={metaStripItems().length > 0}>
             <dl class="iv-meta-strip" data-testid="install-app-meta-strip">
               <For each={metaStripItems()}>

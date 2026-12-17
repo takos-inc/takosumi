@@ -17,6 +17,7 @@ const appPageCss = read("views/app/app-page.css");
 const appPagePanesCss = read("views/app/app-page-panes.css");
 const installAppChromeCss = read("views/new/install-app-chrome.css");
 const installViewCss = read("views/new/install-view.css");
+const installSheetCss = read("views/new/install-sheet.css");
 const accountViewSource = read("views/account/AccountView.tsx");
 const appListSource = read("views/apps/AppListView.tsx");
 const profileSource = read("views/account/sections/ProfileSection.tsx");
@@ -304,7 +305,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(appViewsCss).not.toContain(".av-run-summary {");
     // Chunk-order-safe install CSS cascade + hidden-aware app section loading skeleton.
     expect(installViewCss).not.toContain(".iv-action-row .tg-btn { white-space: nowrap; }");
-    expect(installViewCss).toContain('.iv-configuration-content .iv-connection-row[data-connection-state="missing"]');
+    expect(installSheetCss).toContain('.iv-configuration-content .iv-connection-row[data-connection-state="missing"]');
     expect(appPageCss).toContain(".ap-section-loading { display: grid; gap: var(--tg-s-3); }");
     expect(appPageCss).toContain(".ap-section-loading[hidden] { display: none; }");
 

@@ -12,7 +12,6 @@ import {
   For,
   lazy,
   Match,
-  onCleanup,
   onMount,
   Show,
   Suspense,
@@ -30,13 +29,11 @@ import { appPageHref } from "../../../lib/app-url.ts";
 import { formatDate, formatDateTime, t } from "../../../i18n/index.ts";
 import { Button, Skeleton, Toast } from "../../../components/ui/index.ts";
 import {
-  cancelDashboardRecovery,
-  checkingDashboardAsset,
-  isLikelyStaleAssetError,
-  reloadDashboard,
-} from "../../../lib/chunk-reload.ts";
-import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
-import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";
+  isOfflineChunkError,
+  isStaleAssetChunkError,
+  useLazyChunkError,
+} from "../../../lib/lazy-chunk-error.ts";
+import { routeModule } from "../../../lib/route-module.ts";
 import {
   canReconnectConnection,
   confirmAndRemoveConnection,
@@ -469,15 +466,27 @@ function UsageBlockLoadError(props: {
   readonly error: unknown;
   readonly retry: () => void;
 }) {
-  const unrequested = props.error instanceof OfflineRouteError;
-  const staleAsset = !unrequested &&
-    (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
+  const unrequested = isOfflineChunkError(props.error);
+  const staleAsset = isStaleAssetChunkError(props.error);
   if (!unrequested && !staleAsset) throw props.error;
-  if (!unrequested) console.error("[dashboard] Connection usage block error", props.error);
-  const offline = createOfflineState();
-  onCleanup(() => {
-    if (!unrequested) cancelDashboardRecovery(props.error);
+  const chunkError = useLazyChunkError(props.error, {
+    logLabel: "[dashboard] Connection usage block error",
   });
+  const { offline } = chunkError;
+  const handleRetry = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    if (unrequested && offline()) return;
+    const summary = event.currentTarget
+      .closest("details")
+      ?.querySelector<HTMLElement>(":scope > summary");
+    const hadFocus = typeof document !== "undefined" && document.activeElement === event.currentTarget;
+    props.retry();
+    if (!hadFocus) return;
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      if (summary?.isConnected) summary.focus({ preventScroll: true });
+    });
+  };
   return (
     <div class="conn-usage-state" role="alert" data-testid="conn-usage-block-error">
       <span class="muted">
@@ -491,10 +500,7 @@ function UsageBlockLoadError(props: {
           size="sm"
           type="button"
           disabled={unrequested && offline()}
-          onClick={() => {
-            if (unrequested && offline()) return;
-            props.retry();
-          }}
+          onClick={handleRetry}
         >
           {t("errorBoundary.tryAgain")}
         </Button>
@@ -504,11 +510,9 @@ function UsageBlockLoadError(props: {
           variant="ghost"
           size="sm"
           type="button"
-          busy={checkingDashboardAsset(props.error)}
+          busy={chunkError.isCheckingReload()}
           disabled={offline()}
-          onClick={() => {
-            if (!offline()) reloadDashboard(props.error);
-          }}
+          onClick={chunkError.reload}
         >
           {t("errorBoundary.reload")}
         </Button>

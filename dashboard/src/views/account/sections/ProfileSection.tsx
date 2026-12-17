@@ -33,15 +33,8 @@ import { listPersonalUsagePage } from "../../../lib/control-api-usage.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
 import { isImeComposing } from "../../../lib/ime.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
-import {
-  cancelDashboardRecovery,
-  checkingDashboardAsset,
-  isLikelyStaleAssetError,
-  reloadDashboard,
-  reloadForStaleAsset,
-} from "../../../lib/chunk-reload.ts";
-import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
-import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";
+import { useLazyChunkError } from "../../../lib/lazy-chunk-error.ts";
+import { routeModule } from "../../../lib/route-module.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import {
   compactRunQuotaDisplayRows,
@@ -60,15 +53,8 @@ function SignInMethodsLoadError(props: {
   readonly error: unknown;
   readonly retry: () => void;
 }) {
-  const unrequested = props.error instanceof OfflineRouteError;
-  const staleAsset =
-    !unrequested &&
-    (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
-  const offline = createOfflineState();
-  if (staleAsset) {
-    if (!offline()) reloadForStaleAsset(props.error);
-    onCleanup(() => cancelDashboardRecovery(props.error));
-  }
+  const chunkError = useLazyChunkError(props.error, { autoReloadStaleAsset: true });
+  const { offline, isOfflineError: unrequested, isStaleAsset: staleAsset } = chunkError;
   const handleRetry = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
     if (offline()) return;
     const container = event.currentTarget.closest<HTMLElement>(".acct-profile");
@@ -112,11 +98,9 @@ function SignInMethodsLoadError(props: {
           type="button"
           size="sm"
           variant="secondary"
-          busy={checkingDashboardAsset(props.error)}
+          busy={chunkError.isCheckingReload()}
           disabled={offline()}
-          onClick={() => {
-            if (!offline()) reloadDashboard(props.error);
-          }}
+          onClick={chunkError.reload}
         >
           {t("errorBoundary.reload")}
         </Button>
@@ -145,6 +129,7 @@ export default function ProfileSection(props: {
 }) {
   const nav = useNavigate();
   let profileSectionRef: HTMLElement | undefined;
+  let installTargetRowRef: HTMLDivElement | undefined;
   let signOutAction!: HTMLButtonElement;
   let cancelSignOut!: HTMLButtonElement;
   const [signingOut, setSigningOut] = createSignal(false);
@@ -239,6 +224,14 @@ export default function ProfileSection(props: {
       registerInstallHandler();
       setHandlerRegistered(true);
       setHandlerJustRegistered(true);
+      queueMicrotask(() => {
+        if (disposed || typeof document === "undefined") return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        if (installTargetRowRef?.isConnected) {
+          installTargetRowRef.focus({ preventScroll: true });
+        }
+      });
     } catch {
       // The browser refused (no gesture / private mode); keep offering it.
     }
@@ -424,7 +417,11 @@ export default function ProfileSection(props: {
 
       <section class="tg-settings-section" aria-label={t("account.installTarget.title")}>
         <div class="tg-settings-group">
-          <div class="tg-settings-row tg-settings-row-wrap">
+          <div
+            ref={installTargetRowRef}
+            tabindex="-1"
+            class="tg-settings-row tg-settings-row-wrap"
+          >
             <span class="tg-settings-label">{t("account.installTarget.title")}</span>
             <Show when={installHandlerAvailable && !handlerRegistered()} fallback={
               <span class="tg-settings-value">

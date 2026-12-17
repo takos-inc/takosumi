@@ -43,7 +43,7 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
 
   test("InstallSheet preserves StopButton/ModuleChoice focus, shows PlanReview Retry busy state, manages inline ConnectionCreateForm focus/Escape without duplicate Close buttons, and surfaces unavailable adoption errors", () => {
     const sheet = readNewView("InstallSheet.tsx");
-    const installCss = readNewView("install-view.css");
+    const installSheetCss = readNewView("install-sheet.css");
 
     // StopButton stays focusable while its own discard is in flight.
     const stopBlock = sheet.slice(
@@ -55,7 +55,7 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
     expect(stopBlock).toContain('disabled={!props.attempt.view().canDiscard && props.attempt.mutating() !== "discard"}');
 
     // ModuleChoice uses aria-busy + aria-disabled instead of native disabled so focus is retained,
-    // and install-view.css styles the aria-busy/aria-disabled states visually.
+    // and install-sheet.css styles the aria-busy/aria-disabled states visually.
     const moduleBlock = sheet.slice(
       sheet.indexOf("function ModuleChoice("),
       sheet.indexOf("function PlanPreview("),
@@ -65,7 +65,7 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
     expect(moduleBlock).toContain('aria-busy={busy() && draft() === module.path ? "true" : undefined}');
     expect(moduleBlock).toContain('aria-disabled={busy() ? "true" : undefined}');
     expect(moduleBlock).not.toContain("disabled={busy()}");
-    expect(installCss).toContain('.iv-module-options:disabled .iv-module-option, .iv-module-options[aria-busy="true"] .iv-module-option, .iv-module-option[aria-disabled="true"] { cursor: wait; opacity: 0.65; }');
+    expect(installSheetCss).toContain('.iv-module-options:disabled .iv-module-option, .iv-module-options[aria-busy="true"] .iv-module-option, .iv-module-option[aria-disabled="true"] { cursor: wait; opacity: 0.65; }');
 
     // PlanReview unverified Retry button carries busy={entry.loading}.
     const unverifiedIdx = sheet.indexOf('data-testid="install-review-unverified"');

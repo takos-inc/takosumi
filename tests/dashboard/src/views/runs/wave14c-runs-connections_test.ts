@@ -90,8 +90,9 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
       'const loadAppHandoffModule = routeModule(() => import("../../lib/app-handoff.ts"));',
     );
     expect(runViewSource).toMatch(
-      /const loadControlApiConnections = routeModule\(\s*\(\) => import\("\.\.\/\.\.\/lib\/control-api-connections\.ts"\),?\s*\);/u,
+      /const loadControlApiConnections = routeModule\(\s*\(\) => import\("\.\.\/\.\.\/lib\/control-api-connections-read\.ts"\),?\s*\);/u,
     );
+    expect(runViewSource).not.toContain('control-api-connections.ts"');
     expect(completedLaunchSectionSource).toMatch(
       /const loadAppliedRunStateVersion = routeModule\(\s*\(\) => import\("\.\.\/\.\.\/lib\/applied-run-state-version\.ts"\),?\s*\);/u,
     );

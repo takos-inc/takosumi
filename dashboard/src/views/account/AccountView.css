@@ -1,0 +1,49 @@
+/* AccountView shell layout and quiet-surface overrides.
+   Split out of styles/settings-surface.css so /connections and DeferredSettings
+   never download Account-only layout rules. Imported by AccountView.tsx after
+   settings-surface.css so .acct-account overrides keep exact cascade order. */
+
+.acct-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-4);
+}
+.acct-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-4);
+}
+.acct-list-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+}
+.acct-list-title {
+  margin: 0;
+  font-size: var(--tg-fs-base);
+  font-weight: 700;
+}
+.acct-account {
+  gap: var(--tg-s-3);
+}
+.acct-account > .acct-section {
+  margin-block-start: var(--tg-s-2);
+}
+.acct-account .acct-stack {
+  gap: var(--tg-s-5);
+}
+.acct-account .tg-settings-group {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.acct-account .tg-settings-group > * {
+  border-radius: 0;
+}
+.acct-account :is(.tg-settings-heading, .tg-settings-row),
+.acct-account .tg-settings-section > .tg-settings-note {
+  padding-inline: 0;
+}
+.acct-account .tg-settings-group > p.tg-settings-row {
+  color: var(--tg-fg-muted);
+}

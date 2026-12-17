@@ -23,7 +23,7 @@ export default function PendingStoreApp(props: {
       <a class="iv-back-link" href="/new" onClick={props.backToStore}>
         <ArrowLeft size={18} aria-hidden="true" />{t("installStore.back")}
       </a>
-      <div class="iv-app-surface">
+      <div class="iv-app-surface" data-route-pending="">
         <div class="iv-app-identity iv-app-head">
           <AppFace
             name={name()}

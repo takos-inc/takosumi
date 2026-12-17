@@ -77,6 +77,7 @@ export interface UserMenuPopoverProps {
   readonly signingOut: boolean;
   readonly onSigningOutChange: (busy: boolean) => void;
   readonly closeMenu: (restoreFocus?: boolean) => void;
+  readonly onMount?: () => void;
 }
 
 export default function UserMenuPopover(props: UserMenuPopoverProps) {
@@ -92,6 +93,7 @@ export default function UserMenuPopover(props: UserMenuPopoverProps) {
     // off a background session refresh on popover open.
     setSession(peekSession());
     const unsubscribe = onSessionChange(setSession);
+    props.onMount?.();
     onCleanup(() => {
       disposed = true;
       unsubscribe();
@@ -162,6 +164,9 @@ export default function UserMenuPopover(props: UserMenuPopoverProps) {
     return s.displayName ?? s.email ?? t("nav.account");
   };
 
+  const opensNewTab = (event: MouseEvent): boolean =>
+    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+
   const signOut = async () => {
     if (props.signingOut) return;
     props.onSigningOutChange(true);
@@ -205,7 +210,11 @@ export default function UserMenuPopover(props: UserMenuPopoverProps) {
             ? t("shell.notificationsAria", { n: badge() })
             : t("nav.notifications")
         }
-        onClick={() => props.closeMenu(location.pathname === "/notifications")}
+        onClick={(event) =>
+          props.closeMenu(
+            location.pathname === "/notifications" || opensNewTab(event),
+          )
+        }
       >
         <Bell size={16} aria-hidden="true" />
         {t("nav.notifications")}
@@ -224,7 +233,11 @@ export default function UserMenuPopover(props: UserMenuPopoverProps) {
             ? "page"
             : undefined
         }
-        onClick={() => props.closeMenu(location.pathname === "/account")}
+        onClick={(event) =>
+          props.closeMenu(
+            location.pathname === "/account" || opensNewTab(event),
+          )
+        }
       >
         <UserCircle2 size={16} aria-hidden="true" /> {t("nav.account")}
       </a>

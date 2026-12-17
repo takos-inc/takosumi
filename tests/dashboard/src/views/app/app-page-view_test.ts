@@ -595,7 +595,7 @@ describe("installed app page", () => {
     }
     expect(page).toContain('const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"), loadManageMessages);');
     expect(workspace).toContain('const loadSecondaryActions = routeModule(() => import("./app-secondary-actions.ts"));');
-    expect(workspace).toContain('const loadConnectionsApi = routeModule(() => import("../../lib/control-api-connections.ts"));');
+    expect(workspace).toContain('const loadConnectionsReadApi = routeModule(() => import("../../lib/control-api-connections-read.ts"));');
     expect(page).toContain('const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"), loadManageMessages);');
     expect(workspace).toContain('const AppReviewPanel = lazy(routeModule(() => import("./AppReviewPanel.tsx"), loadRunReviewMessages));');
     expect(page).toContain("const AppDangerSection = lazy(loadDangerBundle);");

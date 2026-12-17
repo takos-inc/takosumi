@@ -196,15 +196,19 @@ describe("Wave 17A — C10A-01 & C10A-02: Unbreakable ConfirmDialogFallback & ha
 describe("Wave 17A — C10A-05: Offline & stale-asset recovery in DeferredSettings, IncomingOwnershipTransfers, and HomeTileContextMenu", () => {
   test("DeferredSettings classifies offline/stale-asset errors, offers Reload, disables Retry offline, and guards reopen auto-retry", () => {
     const src = readSrc("components/DeferredSettings.tsx");
-    expect(src).toContain("OfflineRouteError");
-    expect(src).toContain("failedRouteModule");
-    expect(src).toContain("isLikelyStaleAssetError");
-    expect(src).toContain("reloadDashboard(props.error)");
-    expect(src).toContain("cancelDashboardRecovery(props.error)");
+    const lazyChunkError = readSrc("lib/lazy-chunk-error.ts");
+    expect(src).toContain("useLazyChunkError(props.error,");
+    expect(src).toContain("chunkError.isCheckingReload()");
+    expect(src).toContain("onClick={chunkError.reload}");
     expect(src).toContain("disabled={offline()}");
     expect(src).toContain("if (open && !staleAsset && !offline()) props.retry();");
     expect(src).toContain('t("errorBoundary.reload")');
     expect(src).toContain('"errorBoundary.tryAgain"');
+    expect(lazyChunkError).toContain("OfflineRouteError");
+    expect(lazyChunkError).toContain("failedRouteModule");
+    expect(lazyChunkError).toContain("isLikelyStaleAssetError");
+    expect(lazyChunkError).toContain("reloadDashboard(error)");
+    expect(lazyChunkError).toContain("cancelDashboardRecovery(error)");
   });
 
   test("IncomingOwnershipTransfers classifies offline/stale-asset errors with Reload + cancelDashboardRecovery", () => {
@@ -301,12 +305,12 @@ describe("Wave 17A — C10B-01 & C10B-02: Mobile QR layout & cold /new?installPl
     );
   });
 
-  test("InstallAttemptRunner, InstallSheet, InstallExecution, InstallView, and install-view.css coalesce cold restored review without layout shift", () => {
+  test("InstallAttemptRunner, InstallSheet, InstallExecution, InstallView, and install-sheet.css coalesce cold restored review without layout shift", () => {
     const runner = readSrc("views/new/InstallAttemptRunner.tsx");
     const sheet = readSrc("views/new/InstallSheet.tsx");
     const execution = readSrc("views/new/InstallExecution.tsx");
     const installView = readSrc("views/new/InstallView.tsx");
-    const installCss = readSrc("views/new/install-view.css");
+    const installSheetCss = readSrc("views/new/install-sheet.css");
 
     expect(runner).toContain("const restoringSavedAttempt = () => Boolean(props.attemptId() && !attempt.isFreshSession());");
     expect(runner).toContain('data-route-pending={restoringSavedAttempt() ? "" : undefined}');
@@ -334,7 +338,7 @@ describe("Wave 17A — C10B-01 & C10B-02: Mobile QR layout & cold /new?installPl
     expect(execution).toContain("props.onInitialSettled();");
 
     expect(installView).toContain('void import("./InstallExecution.tsx").catch(() => {});');
-    expect(installCss).toContain(".iv-sheet > [hidden] { display: none; }");
+    expect(installSheetCss).toContain(".iv-sheet > [hidden] { display: none; }");
   });
 });
 

@@ -120,6 +120,7 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
       const diag = read("views/runs/RunDiagnosticsSection.tsx");
       const expert = read("views/runs/RunExpertDetails.tsx");
       const runView = read("views/runs/RunView.tsx");
+      const approvalPanel = read("views/runs/RunApprovalPanel.tsx");
       const runGroup = read("views/runs/RunGroupView.tsx");
 
       // API deadlines & signal support.
@@ -142,21 +143,25 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
       expect(expert).not.toContain("<h4>");
       expect(expert).toContain('<h2');
 
-      // RunView hardening invariants.
-      expect(runView).not.toContain("disabled={deploy.busy() || !canApplyWithCost()}");
-      expect(runView).not.toContain("disabled={deploy.busy() || checkingApply() || recheckApply.busy()}");
-      expect(runView).toContain("busy={checkingApply() || recheckApply.busy()}");
-      expect(runView).toContain("disabled={cancel.busy()}");
-      expect(runView).toContain("disabled={approve.busy()}");
-      expect(runView).toContain("disabled={retryPlan.busy()}");
-      expect(runView).toContain("disabled={restartFailedInitialPlan.busy()}");
+      // RunView & RunApprovalPanel hardening invariants.
+      for (const source of [runView, approvalPanel]) {
+        expect(source).not.toContain("disabled={deploy.busy() || !canApplyWithCost()}");
+        expect(source).not.toContain("disabled={deploy.busy() || checkingApply() || recheckApply.busy()}");
+        expect(source).not.toContain("disabled={props.deploy.busy() || !props.canApplyWithCost()}");
+        expect(source).not.toContain("disabled={props.deploy.busy() || props.checkingApply() || props.recheckApply.busy()}");
+      }
+      expect(approvalPanel).toContain("busy={props.checkingApply() || props.recheckApply.busy()}");
+      expect(approvalPanel).toContain("disabled={props.cancel.busy()}");
+      expect(approvalPanel).toContain("disabled={props.approve.busy()}");
+      expect(approvalPanel).toContain("disabled={props.retryPlan.busy()}");
+      expect(approvalPanel).toContain("disabled={props.restartFailedInitialPlan.busy()}");
       expect(runView).toContain("Boolean(r.capsuleId) &&");
       expect(runView).toContain("settledOrUndefined(capsule)");
       expect(runView).not.toContain("untrack(() => latestOrUndefined(capsule))");
       expect(runView).toContain("busy={run.loading}");
       expect(runView).toContain("busy={reloadingLaunchSurfaces()}");
       expect(runView).toContain("busy={Boolean(retryingSummary())}");
-      expect(runView).toContain("busy={cost.loading}");
+      expect(approvalPanel).toContain("busy={props.costLoading()}");
       expect(runView).toContain("busy={providerConnectionsForRun.loading}");
       expect(runView).toContain('createSignal<"idle" | "copied" | "failed">("idle")');
       expect(runView).toContain('if (!current || current.status !== "running" || !pageVisible() || !sseActive()) return;');
@@ -193,8 +198,12 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
       expect(userMenu).toContain("if (signingOut()) return;");
       expect(userMenuPopover).toContain('location.pathname === "/account" ||');
       expect(userMenuPopover).toContain('location.pathname.startsWith("/account/")');
-      expect(userMenuPopover).toContain('props.closeMenu(location.pathname === "/notifications")');
-      expect(userMenuPopover).toContain('props.closeMenu(location.pathname === "/account")');
+      expect(userMenuPopover).toMatch(
+        /props\.closeMenu\(\s*location\.pathname === "\/notifications" \|\| opensNewTab\(event\),?\s*\)/u,
+      );
+      expect(userMenuPopover).toMatch(
+        /props\.closeMenu\(\s*location\.pathname === "\/account" \|\| opensNewTab\(event\),?\s*\)/u,
+      );
       expect(userMenuPopover).toContain("props.closeMenu(true)");
       expect(userMenuPopover).toContain('if (localeLoadState() === "loading") return;');
     });
@@ -223,7 +232,8 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
       expect(sheet).toContain('props.attempt.mutating() !== "continue"');
       expect(sheet).toContain("busy={attempt().settingsChoicesLoading()}");
       expect(sheet).toContain("busy={props.attempt.backgroundRetrying()}");
-      expect(sheet).toContain('busy={props.attempt.mutating() === "answer"}');
+      expect(sheet).toContain('busy={applyingProposedName() || props.attempt.mutating() === "answer"}');
+      expect(sheet).toContain('disabled={busy() && props.attempt.mutating() !== "answer" && !applyingProposedName()}');
       expect(sheet).toContain('busy={props.attempt.mutating() === "replan"}');
       expect(sheet).not.toContain("onCancel=");
 

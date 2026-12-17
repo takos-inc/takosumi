@@ -71,6 +71,11 @@
 .wb-billing-table .tg-table td:last-child {
   padding-inline-end: var(--tg-s-3);
 }
+/* Keep focus outlines inside the scrollport so overflow-x: auto never clips
+   the right edge of focused table action buttons on narrow viewports. */
+.wb-billing-table .tg-table :is(.tg-btn, a):focus-visible {
+  outline-offset: -2px;
+}
 .wb-billing-table .tg-table th {
   overflow-wrap: break-word;
 }

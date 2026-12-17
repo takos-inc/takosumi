@@ -1,9 +1,11 @@
 /** Account settings and their direct links. */
 import "../../styles/settings-surface.css";
+import "./AccountView.css";
 import { createEffect, createSignal, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import { A, Navigate, useBeforeLeave, useIsRouting, useParams } from "@solidjs/router";
 import { ArrowLeft } from "lucide-solid";
 import { routeModule } from "../../lib/route-module.ts";
+import { isKnownSharedAuthRoutePresent } from "../../lib/shared-auth-session-preflight.ts";
 import Page from "./components/auth/Page.tsx";
 import type { SessionRecord } from "./lib/session.ts";
 import { ensurePageMessages, type MessageKey, setDocumentTitle, t } from "../../i18n/index.ts";
@@ -13,6 +15,7 @@ import { forgetAccountProfileReturn } from "./lib/profile-return-cache.ts";
 // /account/:section loads only that section's code and CSS. The shell's
 // existing Suspense boundary keeps the previous view while navigating.
 const ProfileSection = lazy(routeModule(() => import("./sections/ProfileSection.tsx")));
+const preloadSignInMethodsCard = routeModule(() => import("./components/SignInMethodsCard.tsx"));
 const TakosumiApiKeysCard = lazy(routeModule(() => import("./components/TakosumiApiKeysCard.tsx")));
 const NotificationDevicesCard = lazy(routeModule(() => import("./components/NotificationDevicesCard.tsx")));
 const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.tsx"), () => ensurePageMessages("billing")));
@@ -51,8 +54,12 @@ export function preloadAccountSection(sectionOrPath: AccountSection | "profile" 
       : sectionOrPath.startsWith("/")
         ? sectionFromPath(sectionOrPath)
         : sectionFromParam(sectionOrPath);
-  if (section === "me") void ProfileSection.preload().catch(() => {});
-  else if (section === "usage") {
+  if (section === "me") {
+    void ProfileSection.preload().catch(() => {});
+    if (!isKnownSharedAuthRoutePresent()) {
+      void preloadSignInMethodsCard().catch(() => {});
+    }
+  } else if (section === "usage") {
     void BillingTab.preload()
       .then(() => import("../workspace/tabs/BillingTab.tsx"))
       .then((mod) => mod.preloadBillingSubsections())

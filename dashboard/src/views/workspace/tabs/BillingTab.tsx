@@ -69,16 +69,9 @@ import {
   Skeleton,
   Toast,
 } from "../../../components/ui/index.ts";
-import {
-  cancelDashboardRecovery,
-  checkingDashboardAsset,
-  isLikelyStaleAssetError,
-  reloadDashboard,
-  reloadForStaleAsset,
-} from "../../../lib/chunk-reload.ts";
 import { friendlyError } from "../../../lib/error-copy-core.ts";
-import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
-import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";
+import { useLazyChunkError } from "../../../lib/lazy-chunk-error.ts";
+import { routeModule } from "../../../lib/route-module.ts";
 import RelativeTime from "../../account/components/RelativeTime.tsx";
 import {
   quotaBalance,
@@ -112,15 +105,8 @@ function CommercialBillingLoadError(props: {
   readonly onSettled?: () => void;
 }) {
   props.onSettled?.();
-  const unrequested = props.err instanceof OfflineRouteError;
-  const staleAsset =
-    !unrequested &&
-    (Boolean(failedRouteModule(props.err)) || isLikelyStaleAssetError(props.err));
-  const offline = createOfflineState();
-  if (staleAsset) {
-    if (!offline()) reloadForStaleAsset(props.err);
-    onCleanup(() => cancelDashboardRecovery(props.err));
-  }
+  const chunkError = useLazyChunkError(props.err, { autoReloadStaleAsset: true });
+  const { offline, isOfflineError: unrequested, isStaleAsset: staleAsset } = chunkError;
   const handleRetry = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
     if (offline()) return;
     const container = event.currentTarget.closest<HTMLElement>(".acct-stack");
@@ -163,9 +149,9 @@ function CommercialBillingLoadError(props: {
             size="sm"
             variant="secondary"
             type="button"
-            busy={checkingDashboardAsset(props.err)}
+            busy={chunkError.isCheckingReload()}
             disabled={offline()}
-            onClick={() => reloadDashboard(props.err)}
+            onClick={chunkError.reload}
           >
             {t("errorBoundary.reload")}
           </Button>
@@ -181,15 +167,26 @@ function CloudUsageLoadError(props: {
   readonly onSettled?: () => void;
 }) {
   props.onSettled?.();
-  const unrequested = props.err instanceof OfflineRouteError;
-  const staleAsset =
-    !unrequested &&
-    (Boolean(failedRouteModule(props.err)) || isLikelyStaleAssetError(props.err));
-  const offline = createOfflineState();
-  if (staleAsset) {
-    if (!offline()) reloadForStaleAsset(props.err);
-    onCleanup(() => cancelDashboardRecovery(props.err));
-  }
+  const chunkError = useLazyChunkError(props.err, { autoReloadStaleAsset: true });
+  const { offline, isOfflineError: unrequested, isStaleAsset: staleAsset } = chunkError;
+  const handleRetry = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    if (offline()) return;
+    const container = event.currentTarget.closest<HTMLElement>(".acct-stack");
+    const hadFocus = document.activeElement === event.currentTarget;
+    props.reset();
+    if (!hadFocus) return;
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const next =
+        container?.querySelector<HTMLElement>(
+          '#cloud-usage, [data-testid="provider-usage-section"] button:not([disabled]), [data-testid="cloud-usage-load-error"] button:not([disabled])',
+        ) ??
+        document.querySelector<HTMLElement>(".acct-account h1") ??
+        document.getElementById("main");
+      next?.focus({ preventScroll: true });
+    });
+  };
   return (
     <div data-testid="cloud-usage-load-error">
       <Toast tone="error">
@@ -204,9 +201,7 @@ function CloudUsageLoadError(props: {
               variant="secondary"
               type="button"
               disabled={offline()}
-              onClick={() => {
-                if (!offline()) props.reset();
-              }}
+              onClick={handleRetry}
             >
               {t("common.retry")}
             </Button>
@@ -216,9 +211,9 @@ function CloudUsageLoadError(props: {
             size="sm"
             variant="secondary"
             type="button"
-            busy={checkingDashboardAsset(props.err)}
+            busy={chunkError.isCheckingReload()}
             disabled={offline()}
-            onClick={() => reloadDashboard(props.err)}
+            onClick={chunkError.reload}
           >
             {t("errorBoundary.reload")}
           </Button>
@@ -308,6 +303,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     });
   };
   let stackRef: HTMLDivElement | undefined;
+  let usageHeadingRef: HTMLHeadingElement | undefined;
   let cloudHeading: HTMLHeadingElement | undefined;
 
   const current = createMemo(() =>
@@ -458,6 +454,40 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
         setHistorySettled(true);
       }
     }
+  };
+
+  const restoreBillingFocusIfLost = (
+    button: HTMLButtonElement,
+    resolveTarget?: () => HTMLElement | null | undefined,
+  ) => {
+    queueMicrotask(() => {
+      if (!isCurrent() || button.isConnected || typeof document === "undefined") return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const target =
+        resolveTarget?.() ??
+        document.querySelector<HTMLElement>(".acct-account h1") ??
+        document.getElementById("main");
+      target?.focus({ preventScroll: true });
+    });
+  };
+  const retryBilling = (button: HTMLButtonElement) => {
+    if (billing.loading || !isCurrent()) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetch()).finally(() => {
+      if (hadFocus) restoreBillingFocusIfLost(button);
+    });
+  };
+  const retryUsageHistory = (button: HTMLButtonElement) => {
+    if (usageLoading() || !isCurrent()) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void loadUsage("history").finally(() => {
+      if (hadFocus) {
+        restoreBillingFocusIfLost(button, () =>
+          usageHeadingRef?.isConnected ? usageHeadingRef : undefined,
+        );
+      }
+    });
   };
 
   // Refresh just the count the user asked about. A successful read must
@@ -762,7 +792,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
               size="sm"
               variant="secondary"
               busy={billing.loading}
-              onClick={() => void refetch()}
+              onClick={(event) => retryBilling(event.currentTarget)}
             >
               {t("common.retry")}
             </Button>
@@ -786,7 +816,18 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
             size="sm"
             variant="secondary"
             busy={billingWorkspace.loading}
-            onClick={() => void refetchBillingWorkspace()}
+            onClick={(event) => {
+              const button = event.currentTarget;
+              if (billingWorkspace.loading || !isCurrent()) return;
+              const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+              void Promise.resolve(refetchBillingWorkspace()).finally(() => {
+                if (hadFocus) {
+                  restoreBillingFocusIfLost(button, () =>
+                    stackRef?.querySelector<HTMLElement>(".wb-billing-native button:not([disabled])"),
+                  );
+                }
+              });
+            }}
           >
             {t("common.retry")}
           </Button>
@@ -989,7 +1030,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       <Show when={(!props.workspaceId || !forbidden()) && !usageUnsupported()}>
         <section class="acct-list-section acct-usage-history" aria-label={t("billing.usage.title")}>
           <div class="tg-settings-section-head acct-usage-heading">
-            <h2 class="acct-list-title">{t("billing.usage.title")}</h2>
+            <h2 ref={usageHeadingRef} tabindex="-1" class="acct-list-title">{t("billing.usage.title")}</h2>
             <Show when={cloudsVisible() && usageRows().length > 3}>
               <button type="button" class="acct-quota-compact-link acct-usage-jump" aria-controls="cloud-usage"
                 aria-label={t("billing.providerUsage.title")}
@@ -1011,7 +1052,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                     size="sm"
                     type="button"
                     busy={usageLoading()}
-                    onClick={() => void loadUsage("history")}
+                    onClick={(event) => retryUsageHistory(event.currentTarget)}
                   >
                     {t("common.retry")}
                   </Button>

@@ -602,7 +602,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
                   </summary>
                   <Show when={showPhone()}>
                     <ErrorBoundary fallback={(error, retry) => (
-                      <PhoneSectionLoadError error={error} retry={retry} />
+                      <PhoneSectionLoadError error={error} retry={retry} isDisposed={() => disposed} />
                     )}>
                       <Suspense fallback={<Spinner size={18} />}>
                         <AppPhoneSection url={url()} appName={props.title()} />
@@ -785,6 +785,7 @@ function AttemptProblem(props: {
 function PhoneSectionLoadError(props: {
   readonly error: unknown;
   readonly retry: () => void;
+  readonly isDisposed?: () => boolean;
 }) {
   const unrequested = props.error instanceof OfflineRouteError;
   const staleAsset = !unrequested &&
@@ -809,9 +810,21 @@ function PhoneSectionLoadError(props: {
             size="sm"
             variant="secondary"
             disabled={unrequested && offline()}
-            onClick={() => {
+            onClick={(event) => {
               if (unrequested && offline()) return;
+              const button = event.currentTarget;
               props.retry();
+              queueMicrotask(() => {
+                if (props.isDisposed?.() || button.isConnected) return;
+                const active = document.activeElement;
+                if (!active || active === document.body || active === document.documentElement) {
+                  const target =
+                    document.getElementById("phone-title") ??
+                    document.querySelector<HTMLElement>("[data-stage-heading]") ??
+                    document.getElementById("iv-app-title");
+                  target?.focus({ preventScroll: true });
+                }
+              });
             }}
           >
             {t("errorBoundary.tryAgain")}

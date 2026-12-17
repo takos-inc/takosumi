@@ -70,7 +70,6 @@ import {
   isReviewRun,
 } from "../../lib/run-approval.ts";
 import { canCancelRun } from "../../lib/run-cancel.ts";
-import { isUninstallReviewHeld } from "../../lib/uninstall-review-hold.ts";
 import { initialPlanRetryReport } from "../../lib/initial-plan-retry.ts";
 import type { StateVersionReadiness } from "../../lib/state-version-readiness.ts";
 import {
@@ -112,6 +111,10 @@ import { fetchFailedMessage } from "../../lib/error-copy-core.ts";
 import { observeRun } from "./run-observation.ts";
 import type { ApplyAttempt } from "./run-apply-recovery.ts";
 import type { CompletedLaunchState } from "./RunCompletedLaunchSection.tsx";
+import type {
+  RunApprovalActionRefs,
+  RunApprovalDecisionConfirmation,
+} from "./RunApprovalPanel.tsx";
 import type { RunDecisionActions } from "./run-decision-actions.ts";
 import {
   createLastGoodValue,
@@ -130,6 +133,9 @@ const MAX_LIVE_LOGS_POLL_FAILURES = 4;
 const RunCompletedLaunchSection = lazy(
   routeModule(() => import("./RunCompletedLaunchSection.tsx")),
 );
+const RunApprovalPanel = lazy(
+  routeModule(() => import("./RunApprovalPanel.tsx")),
+);
 const loadRunReviewMessages = () => ensurePageMessages("run-review");
 const loadErrorCopyMessages = () => ensurePageMessages("error-copy");
 const CostSummary = lazy(routeModule(() => import("../../components/run/CostSummary.tsx"), loadRunReviewMessages));
@@ -142,12 +148,76 @@ const loadAppHandoffModule = routeModule(() => import("../../lib/app-handoff.ts"
 type AppHistoryReturnModule = typeof import("../app/app-history-return.ts");
 const loadAppHistoryReturn = routeModule(() => import("../app/app-history-return.ts"));
 const loadControlApiConnections = routeModule(
-  () => import("../../lib/control-api-connections.ts"),
+  () => import("../../lib/control-api-connections-read.ts"),
+);
+type UninstallReviewHoldModule = typeof import("../../lib/uninstall-review-hold.ts");
+const loadUninstallReviewHold = routeModule(
+  () => import("../../lib/uninstall-review-hold.ts"),
 );
 const loadRunCost = routeModule(() => import("../../lib/run-cost.ts"));
 let cachedAppHandoffModule: AppHandoffModule | undefined;
 let cachedAppHistoryReturnModule: AppHistoryReturnModule | undefined;
+let cachedUninstallReviewHoldModule: UninstallReviewHoldModule | undefined;
+let uninstallReviewHoldPromise: Promise<UninstallReviewHoldModule | undefined> | undefined;
 const EMPTY_PROVIDER_CONNECTIONS: readonly ProviderConnection[] = [];
+
+function ensureUninstallReviewHoldModule(): Promise<UninstallReviewHoldModule | undefined> {
+  if (cachedUninstallReviewHoldModule) {
+    return Promise.resolve(cachedUninstallReviewHoldModule);
+  }
+  if (uninstallReviewHoldPromise) return uninstallReviewHoldPromise;
+  const pending = loadUninstallReviewHold().then(
+    (mod) => {
+      if (uninstallReviewHoldPromise === pending) uninstallReviewHoldPromise = undefined;
+      cachedUninstallReviewHoldModule = mod;
+      return mod;
+    },
+    () => {
+      if (uninstallReviewHoldPromise === pending) uninstallReviewHoldPromise = undefined;
+      return undefined;
+    },
+  );
+  uninstallReviewHoldPromise = pending;
+  return pending;
+}
+
+/**
+ * Synchronous fail-closed fallback mirroring `uninstall-review-hold.ts` key
+ * format so a `destroy_plan` replacement review hold in sessionStorage is still
+ * honored if the lazy helper chunk is offline or still resolving.
+ */
+function hasStoredUninstallReviewHold(
+  scope: readonly [
+    string | undefined,
+    string | undefined,
+    string | undefined,
+    string | undefined,
+    string,
+  ],
+): boolean {
+  if (!scope.every(Boolean)) return false;
+  try {
+    return Boolean(
+      typeof window !== "undefined" &&
+        window.sessionStorage.getItem(
+          `takosumi.uninstall-review-hold:${JSON.stringify(scope)}`,
+        ),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function needsInitialApprovalPanel(run: Run): boolean {
+  return (
+    run.status === "waiting_approval" ||
+    canCancelRun(run) ||
+    isDeployApprovalCandidate(run) ||
+    (isReviewRun(run) && run.status === "succeeded" && run.policyStatus !== "pass") ||
+    (isTerminalRunStatus(run.status) && run.status !== "succeeded") ||
+    accessIssueFromErrorCode(run.errorCode) !== undefined
+  );
+}
 
 /** Cheap pre-screen so plain `/runs/:id` visits never download `app-history-return.ts`. */
 function readStateKey(state: unknown): string | undefined {
@@ -188,6 +258,19 @@ async function preloadInitialReviewChunks(
   }
   if (hasReviewablePlanResources(value)) {
     loaders.push(PlanResourceList.preload());
+  }
+  if (
+    typeof RunApprovalPanel !== "undefined" &&
+    typeof needsInitialApprovalPanel === "function" &&
+    needsInitialApprovalPanel(value)
+  ) {
+    loaders.push(RunApprovalPanel.preload());
+  }
+  if (
+    value.type === "destroy_plan" &&
+    typeof ensureUninstallReviewHoldModule === "function"
+  ) {
+    loaders.push(ensureUninstallReviewHoldModule());
   }
   if (loaders.length === 0) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -416,11 +499,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   let decisionActionsPromise: Promise<RunDecisionActions | undefined> | undefined;
   let surfaceDecisionLoadError = false;
   let summaryHeadingRef: HTMLParagraphElement | undefined;
-  let approveButtonRef: HTMLButtonElement | undefined;
-  let cancelButtonRef: HTMLButtonElement | undefined;
-  let deployButtonRef: HTMLButtonElement | undefined;
-  let destructiveConfirmButtonRef: HTMLButtonElement | undefined;
-  let retryPlanButtonRef: HTMLButtonElement | undefined;
+  const actionRefs: RunApprovalActionRefs = {};
   let diagnosticsSummaryRef: HTMLElement | undefined;
   const applyRecovery = {
     clearUnconfirmed: () => decisionActions()?.clearUnconfirmedApply(),
@@ -899,8 +978,44 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     if (!current || !r.workspaceId || current.workspaceId !== r.workspaceId) return "unavailable";
     return (current.currentStateVersionId ?? null) === guard.currentStateVersionId ? "ready" : "changed";
   };
+  const [uninstallHoldModule, setUninstallHoldModule] = createSignal<
+    UninstallReviewHoldModule | undefined
+  >(cachedUninstallReviewHoldModule);
+  const [uninstallHoldLoadFailed, setUninstallHoldLoadFailed] = createSignal(false);
+  const resolvedUninstallHoldModule = () =>
+    uninstallHoldModule() ?? cachedUninstallReviewHoldModule;
+  const uninstallHoldPending = () =>
+    runLatest()?.type === "destroy_plan" &&
+    !resolvedUninstallHoldModule() &&
+    !uninstallHoldLoadFailed();
+  createEffect(() => {
+    if (runLatest()?.type !== "destroy_plan") {
+      setUninstallHoldLoadFailed(false);
+      return;
+    }
+    const cached = cachedUninstallReviewHoldModule;
+    if (cached) {
+      if (uninstallHoldModule() !== cached) setUninstallHoldModule(() => cached);
+      setUninstallHoldLoadFailed(false);
+      return;
+    }
+    if (offline()) return;
+    const isCurrentSession = currentSessionCheck();
+    setUninstallHoldLoadFailed(false);
+    void ensureUninstallReviewHoldModule().then((mod) => {
+      if (disposed || !isCurrentSession()) return;
+      if (mod) {
+        batch(() => {
+          setUninstallHoldLoadFailed(false);
+          setUninstallHoldModule(() => mod);
+        });
+      } else {
+        setUninstallHoldLoadFailed(true);
+      }
+    });
+  });
   const canApproveCurrentRun = (r: Run | undefined): boolean =>
-    r !== undefined && canApproveRun(r) && reviewState(r) === "ready";
+    r !== undefined && canApproveRun(r) && reviewState(r) === "ready" && !uninstallHoldPending();
   const appName = () => {
     const app = capsuleLatest();
     if (!app || app.workspaceId !== runLatest()?.workspaceId) return undefined;
@@ -1055,10 +1170,10 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       if (!disposed) {
         restoreRunActionFocus(trigger, [
           () => summaryHeadingRef,
-          () => approveButtonRef,
-          () => deployButtonRef,
-          () => destructiveConfirmButtonRef,
-          () => retryPlanButtonRef,
+          () => actionRefs.approve,
+          () => actionRefs.deploy,
+          () => actionRefs.destructiveConfirm,
+          () => actionRefs.retryPlan,
         ]);
       }
     }
@@ -1235,14 +1350,19 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     // settle while the router waits for the destination.
     if (isRouting()) throw leavingReview;
   };
-  const heldUninstallApp = (r: Run | undefined): string | undefined =>
-    r?.type === "destroy_plan" && isUninstallReviewHeld([
+  const heldUninstallApp = (r: Run | undefined): string | undefined => {
+    if (r?.type !== "destroy_plan") return undefined;
+    const scope = [
       props.session.subject,
       props.session.primaryAccountId ?? props.session.subject,
       r.workspaceId,
       r.capsuleId,
       r.id,
-    ]) ? r.capsuleId : undefined;
+    ] as const;
+    const mod = resolvedUninstallHoldModule();
+    if (mod) return mod.isUninstallReviewHeld(scope) ? r.capsuleId : undefined;
+    return hasStoredUninstallReviewHold(scope) ? r.capsuleId : undefined;
+  };
 
   const [retryingSummary, setRetryingSummary] = createSignal<(() => unknown) | undefined>();
   let summaryRetryToken = 0;
@@ -1261,8 +1381,8 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       if (!disposed && summaryRetryToken === token) {
         setRetryingSummary(undefined);
         restoreRunActionFocus(trigger, [
-          () => deployButtonRef,
-          () => destructiveConfirmButtonRef,
+          () => actionRefs.deploy,
+          () => actionRefs.destructiveConfirm,
           () => summaryHeadingRef,
         ]);
       }
@@ -1276,8 +1396,8 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     } finally {
       if (!disposed) {
         restoreRunActionFocus(trigger, [
-          () => deployButtonRef,
-          () => destructiveConfirmButtonRef,
+          () => actionRefs.deploy,
+          () => actionRefs.destructiveConfirm,
           () => summaryHeadingRef,
         ]);
       }
@@ -1302,7 +1422,16 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       listPlanApplyRunsWithDeadline({ capsuleId, id, workspaceId, type }, readOptions(scope)),
   );
   const isDeployableRun = (r: Run): boolean => {
-    if (!isDeployApprovalCandidate(r) || applied() || unconfirmedApply() || stalePlan() || heldUninstallApp(r)) return false;
+    if (
+      !isDeployApprovalCandidate(r) ||
+      applied() ||
+      unconfirmedApply() ||
+      stalePlan() ||
+      heldUninstallApp(r) ||
+      uninstallHoldPending()
+    ) {
+      return false;
+    }
     if (reviewState(r) !== "ready") return false;
     // A failed or unfinished history read cannot prove approval is still open.
     if (siblingRuns.error || siblingRuns.loading) return false;
@@ -1398,10 +1527,8 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   };
 
   const { confirm } = useConfirmDialog();
-  const [decisionConfirmation, setDecisionConfirmation] = createSignal<{
-    readonly controller: AbortController;
-    readonly isCurrent: () => boolean;
-  }>();
+  const [decisionConfirmation, setDecisionConfirmation] =
+    createSignal<RunApprovalDecisionConfirmation>();
   createEffect(() => {
     const pending = decisionConfirmation();
     if (pending && !pending.isCurrent()) pending.controller.abort();
@@ -1585,96 +1712,11 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     setLogPollFailures(0);
     summaryRetryToken += 1;
     setRetryingSummary(undefined);
+    setInitialViewSettled(false);
+    setDiagnosticsChunkSettled(false);
+    setDiagnosticsChunkCapExpired(false);
   });
 
-  const confirmApprove = async (): Promise<void> => {
-    const r = runLatest();
-    if (isRouting() || !r || !canApproveCurrentRun(r) || approve.busy() || heldUninstallApp(r)) return;
-    if (cancel.busy()) return;
-    const trigger = approveButtonRef;
-    const attempt = { plan: r, epoch: runEpoch };
-    if (!ownsApply(attempt)) return;
-    if (r.type !== "destroy_plan") {
-      await approve.run(attempt);
-      if (!disposed) {
-        restoreRunActionFocus(trigger, [
-          () => deployButtonRef,
-          () => destructiveConfirmButtonRef,
-          () => summaryHeadingRef,
-        ]);
-      }
-      return;
-    }
-    const name = appName();
-    const pending = {
-      controller: new AbortController(),
-      isCurrent: () =>
-        !isRouting() &&
-        ownsApply(attempt) &&
-        canApproveCurrentRun(runLatest()) &&
-        !cancel.busy() &&
-        !heldUninstallApp(r),
-    };
-    setDecisionConfirmation(pending);
-    const ok = await confirm({
-      title: t("run.approveConfirm.destroyTitle"),
-      message: name
-        ? t("run.approveConfirm.destroyMessage", { name })
-        : t("run.approveConfirm.destroyMessageGeneric"),
-      confirmText: t("run.approve"),
-      cancelText: t("common.cancel"),
-      danger: true,
-      signal: pending.controller.signal,
-    });
-    if (decisionConfirmation() === pending) setDecisionConfirmation(undefined);
-    if (!ok || !ownsApply(attempt) || !canApproveCurrentRun(runLatest()) || approve.busy() || heldUninstallApp(r)) return;
-    if (cancel.busy()) return;
-    await approve.run(attempt);
-    if (!disposed) {
-      restoreRunActionFocus(trigger, [
-        () => deployButtonRef,
-        () => destructiveConfirmButtonRef,
-        () => summaryHeadingRef,
-      ]);
-    }
-  };
-  const confirmCancel = async (): Promise<void> => {
-    const r = runLatest();
-    if (isRouting() || !r || !canCancelRun(r) || cancel.busy() || approve.busy()) return;
-    const trigger = cancelButtonRef;
-    const attempt = { plan: r, epoch: runEpoch };
-    if (!ownsApply(attempt)) return;
-    const operation = operationLabel(r?.type);
-    const name = appName();
-    const pending = {
-      controller: new AbortController(),
-      isCurrent: () => {
-        const current = runLatest();
-        return !isRouting() && ownsApply(attempt) && current !== undefined && canCancelRun(current) && !approve.busy();
-      },
-    };
-    setDecisionConfirmation(pending);
-    const ok = await confirm({
-      title: t("run.cancelConfirm.title"),
-      message: name
-        ? t("run.cancelConfirm.message", { name, operation })
-        : t("run.cancelConfirm.messageGeneric", { operation }),
-      confirmText: t("run.cancelConfirm.cta"),
-      cancelText: t("run.cancelConfirm.keep"),
-      danger: true,
-      signal: pending.controller.signal,
-    });
-    if (decisionConfirmation() === pending) setDecisionConfirmation(undefined);
-    const current = runLatest();
-    if (!ok || !ownsApply(attempt) || !current || !canCancelRun(current) || cancel.busy() || approve.busy()) return;
-    await cancel.run(attempt);
-    if (!disposed) {
-      restoreRunActionFocus(trigger, [
-        () => retryPlanButtonRef,
-        () => summaryHeadingRef,
-      ]);
-    }
-  };
   // Only the states the run API's cancel route actually accepts: a `running`
   // apply (or plan) is not stoppable, and offering the control there answered
   // 409 on every click. The rule lives in lib/run-cancel.ts so it stays
@@ -1683,6 +1725,20 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     const r = runLatest();
     return r !== undefined && canCancelRun(r);
   };
+
+  const showApprovalPanel = (r: Run): boolean =>
+    needsInitialApprovalPanel(r) ||
+    connectionVerificationRequired() ||
+    failedPlanNeedsCapsuleRetry() ||
+    Boolean(
+      unconfirmedApply() ||
+        decisionLoadError() ||
+        approve.error() ||
+        deploy.error() ||
+        retryPlan.error() ||
+        restartFailedInitialPlan.error() ||
+        (r.status !== "cancelled" && cancel.error()),
+    );
 
   const appConnectHref = () => {
     const handoff = appHandoff();
@@ -2000,6 +2056,26 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     });
   };
 
+  const [initialViewSettled, setInitialViewSettled] = createSignal(false);
+  const [diagnosticsChunkSettled, setDiagnosticsChunkSettled] = createSignal(false);
+  const [diagnosticsChunkCapExpired, setDiagnosticsChunkCapExpired] = createSignal(false);
+
+  const hasRunLatest = createMemo(() => Boolean(runLatest()));
+
+  const autoOpensDiagnostics = (r: Run | undefined): boolean =>
+    Boolean(
+      r &&
+        (r.status === "failed" || r.status === "running") &&
+        diagnosticRows().length > 0,
+    );
+
+  const diagnosticsChunkNeeded = createMemo(
+    () =>
+      diagnosticsOpen() ||
+      autoOpensDiagnostics(runLatest()) ||
+      connectionVerificationRequired(),
+  );
+
   createEffect(() => {
     const status = runLatest()?.status;
     if (
@@ -2010,7 +2086,105 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     }
   });
 
-  const initialRoutePending = () => run.loading && !run.error && !runLatest();
+  createEffect(() => {
+    if (!diagnosticsChunkNeeded() || diagnosticsChunkSettled()) return;
+    if (offline() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      setDiagnosticsChunkSettled(true);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      if (active && !disposed) setDiagnosticsChunkCapExpired(true);
+    }, REVIEW_CHUNK_PRELOAD_CAP_MS);
+    void RunDiagnosticsSection.preload().finally(() => {
+      clearTimeout(timer);
+      if (active && !disposed) setDiagnosticsChunkSettled(true);
+    });
+    onCleanup(() => {
+      active = false;
+      clearTimeout(timer);
+    });
+  });
+
+  // Hold `data-route-pending` until initial cold run + secondary view state
+  // (logs, owning capsule, deploy ledger/cost, provider names, and any
+  // auto-opened diagnostics chunk) settle so `footer.app-shell-footer` never
+  // paints inside the mobile viewport and jumps offscreen (C11B-02). Once
+  // settled for a runId, background polling never re-hides the footer.
+  const initialSecondaryPending = createMemo(() => {
+    const r = runLatest();
+    if (!r) return false;
+    if (!logData() && !logs.error && (logs.loading || logs.state === "unresolved")) {
+      return true;
+    }
+    if (
+      r.capsuleId &&
+      !capsuleLatest() &&
+      !capsule.error &&
+      (capsule.loading || capsule.state === "unresolved")
+    ) {
+      return true;
+    }
+    if (
+      r.capsuleId &&
+      isDeployApprovalCandidate(r) &&
+      !siblingRuns.error &&
+      (siblingRuns.loading || siblingRuns.state === "unresolved")
+    ) {
+      return true;
+    }
+    if (
+      costScope() &&
+      costRead() === undefined &&
+      !cost.error &&
+      (cost.loading || cost.state === "unresolved")
+    ) {
+      return true;
+    }
+    if (
+      providerConnectionIdsFromResolutions(r.providerResolutions).length > 0 &&
+      providerConnectionsForRun.loading &&
+      !providerConnectionsForRun.error
+    ) {
+      return true;
+    }
+    if (
+      diagnosticsChunkNeeded() &&
+      !diagnosticsChunkSettled() &&
+      !diagnosticsChunkCapExpired() &&
+      !offline()
+    ) {
+      return true;
+    }
+    return false;
+  });
+
+  createEffect(() => {
+    if (initialViewSettled()) return;
+    if (run.error) {
+      setInitialViewSettled(true);
+      return;
+    }
+    if (runLatest() && !run.loading && !initialSecondaryPending()) {
+      setInitialViewSettled(true);
+    }
+  });
+
+  // Bounded safety release for secondary reads so a stalled secondary endpoint
+  // can never trap `data-route-pending` indefinitely after the Run itself loaded.
+  createEffect(() => {
+    if (initialViewSettled() || run.error || !hasRunLatest() || !initialSecondaryPending()) return;
+    const timer = setTimeout(() => {
+      if (!disposed) setInitialViewSettled(true);
+    }, REVIEW_STATE_READ_TIMEOUT_MS);
+    onCleanup(() => clearTimeout(timer));
+  });
+
+  const initialRoutePending = () =>
+    !run.error &&
+    !initialViewSettled() &&
+    ((!runLatest() && (run.loading || run.state === "unresolved")) ||
+      initialSecondaryPending());
 
   function CompletedLaunchErrorFallback(fallbackProps: {
     readonly error: unknown;
@@ -2242,349 +2416,107 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                     </ErrorBoundary>
                   </Show>
 
-                  {/* cost (backend values only). A failed read is an explicit
-                      unknown-cost line, never silence; a rated-zero or
-                      billing-disabled cost renders nothing unless blocked. */}
-                  <Show when={isDeployableRun(r()) && cost.loading && !costRead()}>
-                    <p class="wa-cost-line" role="status">{t("run.cost.loading")}</p>
-                  </Show>
-                  <Show when={isDeployableRun(r()) ? costDisplay() : undefined}>
-                    {(state) => (
-                      <>
-                        <ErrorBoundary fallback={lazySectionFallback}>
-                          <Suspense fallback={<p class="wa-cost-line" role="status">{t("run.cost.loading")}</p>}>
-                            <CostSummary state={state()} />
-                          </Suspense>
-                        </ErrorBoundary>
-                        <Show when={state().kind === "unavailable"}>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            type="button"
-                            busy={cost.loading}
-                            onClick={(event) => void retryCost(event.currentTarget)}
-                          >
-                            {t("run.cost.retry")}
-                          </Button>
-                        </Show>
-                      </>
-                    )}
-                  </Show>
-
-                  {/* primary action */}
-                  <div class="wa-form-actions">
-                    <Show when={linkedApplyHref(r())}>
-                      {(href) => <Button variant="secondary" href={href()}>{t("run.viewExecution")}</Button>}
-                    </Show>
-                    <Show when={(canApproveRun(r()) || (isDeployApprovalCandidate(r()) && !deployApprovalConsumed(r()))) &&
-                      heldUninstallApp(r())}>
-                      {(id) => (
-                        <>
-                          <p role="status">{t("app.uninstall.replacementReviewUnconfirmed")}</p>
-                          <Button variant="secondary" href={appPageHref(id())}>{t("run.backToApp")}</Button>
-                        </>
-                      )}
-                    </Show>
-                    <Show when={canApproveCurrentRun(r()) && !heldUninstallApp(r())}>
-                      <Button
-                        ref={(el: HTMLButtonElement) => {
-                          approveButtonRef = el;
-                        }}
-                        variant={
-                          r().type === "destroy_plan" ? "danger" : "primary"
-                        }
-                        type="button"
-                        disabled={cancel.busy()}
-                        busy={approve.busy()}
-                        onPointerEnter={preloadDecisionActions}
-                        onFocus={preloadDecisionActions}
-                        onTouchStart={preloadDecisionActions}
-                        onClick={() => void confirmApprove()}
-                      >
-                        {approve.busy() ? t("run.approving") : t("run.approve")}
-                      </Button>
-                    </Show>
-
-                    {/* Deploy CTA counts aren't trustworthy until the logs
-                        land — hold the deploy / destructive gate as a skeleton
-                        so it doesn't flash the wrong button first. */}
-                    <Show when={isDeployableRun(r()) && !deployCtaReady(r())}>
-                      <Skeleton variant="row" count={1} />
-                    </Show>
-
-                    <Show
-                      when={
-                        !applied() &&
-                        isDeployableRun(r()) &&
-                        deployCtaReady(r()) &&
-                        !requiresDestructiveConfirmation(r())
-                      }
-                    >
-                      <Button
-                        ref={(el: HTMLButtonElement) => {
-                          deployButtonRef = el;
-                        }}
-                        variant={
-                          r().type === "destroy_plan" ? "danger" : "primary"
-                        }
-                        type="button"
-                        disabled={!canApplyWithCost()}
-                        busy={deploy.busy()}
-                        onPointerEnter={preloadDecisionActions}
-                        onFocus={preloadDecisionActions}
-                        onTouchStart={preloadDecisionActions}
-                        onClick={() => void deploy.run(undefined)}
-                      >
-                        {deploy.busy()
-                          ? t("run.deploying")
-                          : costBlocked()
-                            ? t("run.deployBlocked")
-                            : t("run.deploy")}
-                      </Button>
-                    </Show>
-
-                    {/* A failed first-install Plan must abandon its never-
-                        applied Capsule before resolving fresh source. Retrying
-                        the same Plan would reuse its immutable stale snapshot. */}
-                    <Show when={canRestartFailedInitialPlan()}>
-                      <Button
-                        variant="secondary"
-                        type="button"
-                        disabled={retryPlan.busy()}
-                        busy={restartFailedInitialPlan.busy()}
-                        onPointerEnter={preloadRetryActions}
-                        onFocus={preloadRetryActions}
-                        onTouchStart={preloadRetryActions}
-                        onClick={() => void restartFailedInitialPlan.run()}
-                      >
-                        {t("run.restartLatestSource")}
-                      </Button>
-                    </Show>
-
-                    {/* Same-source first-install retries preserve their exact
-                        review; an installed app's change repeats the change
-                        its plan records (lib/run-retry.ts). */}
-                    <Show
-                      when={
-                        Boolean(r().capsuleId) &&
-                        ordinaryRetryAllowed() &&
-                        ((isTerminalRunStatus(r().status) &&
-                          r().status !== "succeeded") ||
-                          isPolicyBlockedReview(r()) ||
-                          connectionVerificationRequired())
-                      }
-                    >
-                      <Button
-                        ref={(el: HTMLButtonElement) => {
-                          retryPlanButtonRef = el;
-                        }}
-                        variant="secondary"
-                        type="button"
-                        disabled={restartFailedInitialPlan.busy()}
-                        busy={retryPlan.busy()}
-                        onPointerEnter={preloadRetryActions}
-                        onFocus={preloadRetryActions}
-                        onTouchStart={preloadRetryActions}
-                        onClick={() => void retryPlan.run()}
-                      >
-                        {t("run.retryPlan")}
-                      </Button>
-                    </Show>
-
-                    <Show when={cancellable()}>
-                      <Button
-                        ref={(el: HTMLButtonElement) => {
-                          cancelButtonRef = el;
-                        }}
-                        variant="ghost"
-                        type="button"
-                        disabled={approve.busy()}
-                        busy={cancel.busy()}
-                        onPointerEnter={preloadDecisionActions}
-                        onFocus={preloadDecisionActions}
-                        onTouchStart={preloadDecisionActions}
-                        onClick={() => void confirmCancel()}
-                      >
-                        {t("run.cancel")}
-                      </Button>
-                    </Show>
-
-                    <Show when={completedAppActionId()}>
-                      {(id) => (
-                        <>
-                          <Show when={completedRunLaunchUrl()}>
-                            {(url) => (
-                              <Button
-                                variant="primary"
-                                href={url()}
-                                target="_blank"
-                                rel="noreferrer noopener"
-                                icon={<ExternalLink size={16} />}
-                              >
-                                {t("apps.openApp")}
-                              </Button>
-                            )}
-                          </Show>
-                          <Show when={appConnectHref()}>
-                            {(href) => (
-                              <Button variant="secondary" href={href()}>
-                                {t("run.appHandoff.open", {
-                                  app:
-                                    appHandoffModule()?.appHandoffProductLabel(
-                                      appHandoff()!.product,
-                                    ) ?? appHandoff()!.product,
-                                })}
-                              </Button>
-                            )}
-                          </Show>
-                          <Button
-                            variant={
-                              completedRunLaunchUrl() ? "secondary" : "primary"
-                            }
-                            href={appReturnHref(id())}
-                            onClick={(event) => returnToHistory(event, id())}
-                          >
-                            {appReturnLabel()}
-                          </Button>
-                        </>
-                      )}
-                    </Show>
-                  </div>
-
-                  {/* destructive double-confirmation */}
-                  <Show
-                    when={
-                      !applied() &&
-                      requiresDestructiveConfirmation(r()) &&
-                      deployCtaReady(r())
-                    }
-                  >
-                    <p class="wa-deploy-warn">{t("run.destructiveWarning")}</p>
-                    <div class="wa-form-actions">
-                      {/* This control only navigates back — it does NOT cancel
-                          the plan (a succeeded plan can't be cancelled; its
-                          deploy approval is simply left unused). Name it for
-                          what it does so it doesn't imply an abort. */}
-                      <Button
-                        variant="secondary"
-                        type="button"
-                        disabled={deploy.busy()}
-                        onClick={() => {
-                          setNeedsConfirm(false);
-                          const groupPath = groupReturnPath();
-                          if (groupPath) {
-                            navigate(groupPath);
-                            return;
-                          }
-                          const id = capsuleId();
-                          if (!id) {
-                            navigate("/apps");
-                            return;
-                          }
-                          const key = verifiedAppHistoryReturnKey(id);
-                          navigate(
-                            appReturnHref(id),
-                            key ? { state: { takosumiAppHistory: key }, scroll: false } : undefined,
-                          );
-                        }}
-                      >
-                        {t("run.stopGoBack")}
-                      </Button>
-                      <Button
-                        ref={(el: HTMLButtonElement) => {
-                          destructiveConfirmButtonRef = el;
-                        }}
-                        variant="danger"
-                        type="button"
-                        disabled={!canApplyWithCost()}
-                        busy={deploy.busy()}
-                        onPointerEnter={preloadDecisionActions}
-                        onFocus={preloadDecisionActions}
-                        onTouchStart={preloadDecisionActions}
-                        onClick={() => void deploy.run(true)}
-                      >
-                        {deploy.busy()
-                          ? t("run.deploying")
-                          : costBlocked()
-                            ? t("run.deployBlocked")
-                            : t("run.destructiveConfirm")}
-                      </Button>
-                    </div>
+                  <Show when={showApprovalPanel(r())}>
+                    <ErrorBoundary fallback={lazySectionFallback}>
+                      <Suspense fallback={<Skeleton variant="row" count={1} />}>
+                        <RunApprovalPanel
+                          run={r()}
+                          runLatest={runLatest}
+                          runEpoch={() => runEpoch}
+                          isRouting={isRouting}
+                          ownsApply={ownsApply}
+                          appName={appName}
+                          capsuleId={capsuleId}
+                          capsuleLoading={() => capsule.loading}
+                          capsuleError={() => capsule.error}
+                          refetchCapsule={refetchCapsule}
+                          CostSummary={CostSummary}
+                          lazySectionFallback={lazySectionFallback}
+                          isDeployableRun={isDeployableRun}
+                          deployApprovalConsumed={deployApprovalConsumed}
+                          deployCtaReady={deployCtaReady}
+                          requiresDestructiveConfirmation={requiresDestructiveConfirmation}
+                          canApproveCurrentRun={canApproveCurrentRun}
+                          heldUninstallApp={heldUninstallApp}
+                          linkedApplyHref={linkedApplyHref}
+                          isPolicyBlockedReview={isPolicyBlockedReview}
+                          connectionVerificationRequired={connectionVerificationRequired}
+                          canRestartFailedInitialPlan={canRestartFailedInitialPlan}
+                          failedPlanNeedsCapsuleRetry={failedPlanNeedsCapsuleRetry}
+                          ordinaryRetryAllowed={ordinaryRetryAllowed}
+                          cancellable={cancellable}
+                          applied={applied}
+                          costLoading={() => cost.loading}
+                          costRead={costRead}
+                          costDisplay={costDisplay}
+                          costBlocked={costBlocked}
+                          canApplyWithCost={canApplyWithCost}
+                          retryCost={retryCost}
+                          setNeedsConfirm={setNeedsConfirm}
+                          groupReturnPath={groupReturnPath}
+                          verifiedAppHistoryReturnKey={verifiedAppHistoryReturnKey}
+                          appReturnHref={appReturnHref}
+                          navigate={navigate}
+                          confirm={confirm}
+                          decisionConfirmation={decisionConfirmation}
+                          setDecisionConfirmation={setDecisionConfirmation}
+                          decisionLoadError={decisionLoadError}
+                          unconfirmedApply={unconfirmedApply}
+                          checkingApply={checkingApply}
+                          approve={approve}
+                          cancel={cancel}
+                          deploy={deploy}
+                          recheckApply={recheckApply}
+                          restartFailedInitialPlan={restartFailedInitialPlan}
+                          retryPlan={retryPlan}
+                          preloadDecisionActions={preloadDecisionActions}
+                          preloadRetryActions={preloadRetryActions}
+                          actionRefs={actionRefs}
+                          restoreRunActionFocus={restoreRunActionFocus}
+                          summaryHeadingRef={() => summaryHeadingRef}
+                        />
+                      </Suspense>
+                    </ErrorBoundary>
                   </Show>
 
-                  <Show when={failedPlanNeedsCapsuleRetry()}>
-                    <div class="wa-stack" data-testid="run-capsule-retry">
-                      <p class="wa-error" role="alert">
-                        {fetchFailedMessage(capsule.error, t)}
-                      </p>
+                  <Show when={completedAppActionId()}>
+                    {(id) => (
                       <div class="wa-form-actions">
+                        <Show when={completedRunLaunchUrl()}>
+                          {(url) => (
+                            <Button
+                              variant="primary"
+                              href={url()}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              icon={<ExternalLink size={16} />}
+                            >
+                              {t("apps.openApp")}
+                            </Button>
+                          )}
+                        </Show>
+                        <Show when={appConnectHref()}>
+                          {(href) => (
+                            <Button variant="secondary" href={href()}>
+                              {t("run.appHandoff.open", {
+                                app:
+                                  appHandoffModule()?.appHandoffProductLabel(
+                                    appHandoff()!.product,
+                                  ) ?? appHandoff()!.product,
+                              })}
+                            </Button>
+                          )}
+                        </Show>
                         <Button
-                          variant="secondary"
-                          type="button"
-                          busy={capsule.loading}
-                          onClick={() => void refetchCapsule()}
+                          variant={
+                            completedRunLaunchUrl() ? "secondary" : "primary"
+                          }
+                          href={appReturnHref(id())}
+                          onClick={(event) => returnToHistory(event, id())}
                         >
-                          {t("common.retry")}
+                          {appReturnLabel()}
                         </Button>
                       </div>
-                    </div>
-                  </Show>
-
-                  <Show when={decisionLoadError()}>
-                    {(m) => (
-                      <p class="wa-error" role="alert">
-                        {m()}
-                      </p>
-                    )}
-                  </Show>
-                  <Show when={approve.error()}>
-                    {(m) => (
-                      <p class="wa-error" role="alert">
-                        {m()}
-                      </p>
-                    )}
-                  </Show>
-                  <Show when={unconfirmedApply()}>
-                    <p class="wa-error" role="alert">{t("run.applyUnconfirmed")}</p>
-                    <Button
-                      variant="secondary"
-                      type="button"
-                      disabled={deploy.busy()}
-                      busy={checkingApply() || recheckApply.busy()}
-                      onPointerEnter={preloadDecisionActions}
-                      onFocus={preloadDecisionActions}
-                      onTouchStart={preloadDecisionActions}
-                      onClick={() => void recheckApply.run()}
-                    >
-                      {t("common.retry")}
-                    </Button>
-                  </Show>
-                  <Show when={!unconfirmedApply() && deploy.error()}>
-                    {(m) => (
-                      <p class="wa-error" role="alert">
-                        {m()}
-                      </p>
-                    )}
-                  </Show>
-                  <Show when={retryPlan.error()}>
-                    {(m) => (
-                      <p class="wa-error" role="alert">
-                        {m()}
-                      </p>
-                    )}
-                  </Show>
-                  <Show when={restartFailedInitialPlan.error()}>
-                    {(m) => (
-                      <p class="wa-error" role="alert">
-                        {m()}
-                      </p>
-                    )}
-                  </Show>
-                  <Show when={r().status !== "cancelled" && cancel.error()}>
-                    {(m) => (
-                      <p class="wa-error" role="alert">
-                        {m()}
-                      </p>
                     )}
                   </Show>
                 </Card>

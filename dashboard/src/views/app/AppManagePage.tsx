@@ -235,13 +235,15 @@ function isAppAccessDenied(error: unknown): boolean {
 }
 
 type PendingOverviewActionInput =
-  | { readonly kind: "primary"; readonly view: CapsuleAppView }
-  | { readonly kind: "update" }
+  | { readonly kind: "primary"; readonly view: CapsuleAppView; readonly triggerEl?: HTMLElement }
+  | { readonly kind: "update"; readonly triggerEl?: HTMLElement }
   | { readonly kind: "confirm_uninstall"; readonly triggerEl?: HTMLElement };
 
 type PendingOverviewAction = PendingOverviewActionInput & {
   readonly sessionIsCurrent: () => boolean;
 };
+
+const INITIAL_SECTION_SETTLE_CAP_MS = 3_000;
 
 type AppManageProps = {
   readonly capsuleId: string;
@@ -293,6 +295,24 @@ export default function AppManagePage(props: AppManageProps & { reads: AppManage
   );
   const reads = props.reads;
   const { context, contextLatest, app, loadError, retrying, retryAppReads } = reads;
+  let pageDisposed = false;
+  onCleanup(() => { pageDisposed = true; });
+  const handleRetryInitialLoad = (button: HTMLButtonElement) => {
+    if (retrying() || pageDisposed) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(retryAppReads()).finally(() => {
+      if (!hadFocus || pageDisposed || typeof document === "undefined") return;
+      queueMicrotask(() => {
+        if (pageDisposed || button.isConnected) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const target =
+          document.getElementById("ap-app-title") ??
+          document.querySelector<HTMLElement>('[data-testid="app-home-back"]');
+        target?.focus({ preventScroll: true });
+      });
+    });
+  };
   // Only the Capsule record can establish that the app is missing. A missing
   // App projection can also indicate an unavailable endpoint.
   const notFound = () => !contextLatest() && isCapsuleNotFound(context.error);
@@ -329,7 +349,7 @@ export default function AppManagePage(props: AppManageProps & { reads: AppManage
                       variant="secondary"
                       type="button"
                       busy={retrying()}
-                      onClick={() => void retryAppReads()}
+                      onClick={(event) => handleRetryInitialLoad(event.currentTarget)}
                     >
                       {t("common.retry")}
                     </Button>
@@ -383,6 +403,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const [workspaceLoadFailed, setWorkspaceLoadFailed] = createSignal(false);
   const [workspaceRetryKey, setWorkspaceRetryKey] = createSignal(1);
   const [pendingAction, setPendingAction] = createSignal<PendingOverviewAction>();
+  let pendingOverviewRetryFocus: { readonly triggerEl?: HTMLElement } | undefined;
+  const initialHashSection = untrack(activeSection);
+  const [initialSectionSettled, setInitialSectionSettled] = createSignal(
+    initialHashSection === undefined,
+  );
   const [workspaceActivated, setWorkspaceActivated] = createSignal(
     Boolean(
       props.section ||
@@ -390,6 +415,49 @@ function AppManageContent({ page: props, reads, homeLink }: {
       props.openChooser?.interfaceId !== undefined ||
       props.openChooser?.missing ||
       needsWorkspaceForView(app()),
+    ),
+  );
+  const activeTriggerElement = (): HTMLElement | undefined => {
+    if (typeof document === "undefined") return undefined;
+    const active = document.activeElement;
+    return active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+      ? active
+      : undefined;
+  };
+  const restoreOverviewActionFocus = (triggerEl?: HTMLElement) => {
+    queueMicrotask(() => {
+      if (disposed || !ownsPage() || typeof document === "undefined") return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const target =
+        triggerEl &&
+        triggerEl !== document.body &&
+        triggerEl !== document.documentElement &&
+        triggerEl.isConnected &&
+        !triggerEl.hasAttribute("disabled") &&
+        !triggerEl.closest("[hidden]")
+          ? triggerEl
+          : document.getElementById("ap-app-title");
+      target?.focus({ preventScroll: true });
+    });
+  };
+  let refreshRetryFocused = false;
+  createEffect(
+    on(
+      () => Boolean(context.error || appView.error),
+      (hasError, hadError) => {
+        if (hadError && !hasError && refreshRetryFocused) {
+          refreshRetryFocused = false;
+          queueMicrotask(() => {
+            if (disposed || typeof document === "undefined") return;
+            const active = document.activeElement;
+            if (active && active !== document.body && active !== document.documentElement) return;
+            document.getElementById("ap-app-title")?.focus({ preventScroll: true });
+          });
+        }
+      },
     ),
   );
 
@@ -494,6 +562,37 @@ function AppManageContent({ page: props, reads, homeLink }: {
     if (inst) props.onCapsule?.(inst);
   });
 
+  let initialSectionCapTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearInitialSectionCap = () => {
+    if (initialSectionCapTimer !== undefined) {
+      clearTimeout(initialSectionCapTimer);
+      initialSectionCapTimer = undefined;
+    }
+  };
+  if (initialHashSection !== undefined) {
+    initialSectionCapTimer = setTimeout(() => {
+      initialSectionCapTimer = undefined;
+      if (!disposed) setInitialSectionSettled(true);
+    }, INITIAL_SECTION_SETTLE_CAP_MS);
+    onCleanup(clearInitialSectionCap);
+  }
+  createEffect(() => {
+    if (initialSectionSettled()) {
+      clearInitialSectionCap();
+      return;
+    }
+    if (
+      activeSection() !== initialHashSection ||
+      workspaceLoadFailed() ||
+      (destroyed() && initialHashSection !== "history")
+    ) {
+      clearInitialSectionCap();
+      setInitialSectionSettled(true);
+    }
+  });
+  const initialRoutePending = () =>
+    !initialSectionSettled() && activeSection() === initialHashSection;
+
   // Activate the lazy workspace as soon as a section, intent, or non-healthy
   // app view requires it. Once loaded, it stays mounted across Overview <-> pane
   // navigation so drafts and active reviews persist.
@@ -542,7 +641,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
   createEffect(
     on(activeSection, (section, prev) => {
       if (!workspaceLoadFailed() || workspace()) return;
-      if (!section && prev !== undefined && !needsWorkspaceForView(app()) && !pendingAction()) {
+      if (section !== prev) {
+        pendingOverviewRetryFocus = undefined;
+        setPendingAction(undefined);
+      }
+      if (!section && prev !== undefined && !needsWorkspaceForView(app())) {
         setWorkspaceLoadFailed(false);
         setWorkspaceActivated(false);
         return;
@@ -562,6 +665,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
     on(
       () => [capsuleId(), props.accountId, props.principalId] as const,
       () => {
+        pendingOverviewRetryFocus = undefined;
         setPendingAction(undefined);
       },
       { defer: true },
@@ -570,30 +674,65 @@ function AppManageContent({ page: props, reads, homeLink }: {
   createEffect(() => {
     const ws = workspace();
     const pending = pendingAction();
-    if (!ws || !pending) return;
+    if (!ws) return;
+    if (!pending) {
+      const retryFocus = pendingOverviewRetryFocus;
+      if (retryFocus) {
+        pendingOverviewRetryFocus = undefined;
+        if (!activeSection()) restoreOverviewActionFocus(retryFocus.triggerEl);
+      }
+      return;
+    }
+    pendingOverviewRetryFocus = undefined;
     setPendingAction(undefined);
+    const onOverview = !activeSection();
     untrack(() => {
-      const current = app();
-      if (!ownsPage() || !pending.sessionIsCurrent() || !current) return;
-      if (pending.kind === "confirm_uninstall") {
-        if (!canShowUninstallAction(current)) return;
-        if (
-          typeof document !== "undefined" &&
-          pending.triggerEl?.isConnected &&
-          !pending.triggerEl.hasAttribute("disabled") &&
-          (document.activeElement === null || document.activeElement === document.body)
-        ) {
-          pending.triggerEl.focus({ preventScroll: true });
+      let executed = false;
+      try {
+        const current = app();
+        if (!ownsPage() || !pending.sessionIsCurrent() || !current) return;
+        if (pending.kind === "confirm_uninstall") {
+          if (!canShowUninstallAction(current)) return;
+          if (
+            typeof document !== "undefined" &&
+            pending.triggerEl &&
+            pending.triggerEl !== document.body &&
+            pending.triggerEl !== document.documentElement &&
+            pending.triggerEl.isConnected &&
+            !pending.triggerEl.hasAttribute("disabled") &&
+            (document.activeElement === null ||
+              document.activeElement === document.body ||
+              document.activeElement === document.documentElement)
+          ) {
+            pending.triggerEl.focus({ preventScroll: true });
+          }
+          executed = true;
+          void ws.confirmAndUninstall().finally(() => {
+            if (onOverview && !activeSection()) {
+              restoreOverviewActionFocus(pending.triggerEl);
+            }
+          });
+        } else if (pending.kind === "update") {
+          if (!updateAvailable(current)) return;
+          executed = true;
+          ws.startUpdate();
+          if (onOverview && !activeSection()) {
+            restoreOverviewActionFocus(pending.triggerEl);
+          }
+        } else if (pending.kind === "primary") {
+          if (current.capsuleId !== pending.view.capsuleId || current.primaryAction !== pending.view.primaryAction) {
+            return;
+          }
+          executed = true;
+          ws.runPrimary(current);
+          if (onOverview && !activeSection()) {
+            restoreOverviewActionFocus(pending.triggerEl);
+          }
         }
-        void ws.confirmAndUninstall();
-      } else if (pending.kind === "update") {
-        if (!updateAvailable(current)) return;
-        ws.startUpdate();
-      } else if (pending.kind === "primary") {
-        if (current.capsuleId !== pending.view.capsuleId || current.primaryAction !== pending.view.primaryAction) {
-          return;
+      } finally {
+        if (!executed && onOverview && !activeSection()) {
+          restoreOverviewActionFocus(pending.triggerEl);
         }
-        ws.runPrimary(current);
       }
     });
   });
@@ -789,13 +928,20 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const reviewBusy = () =>
     Boolean(
       workspace()?.reviewBusy() ||
-        pendingAction()?.kind === "update" ||
-        pendingAction()?.kind === "primary",
+        (!workspaceLoadFailed() &&
+          (pendingAction()?.kind === "update" ||
+            pendingAction()?.kind === "primary")),
     );
   const uninstallActionBusy = () =>
-    Boolean(workspace()?.uninstallActionBusy() || pendingAction()?.kind === "confirm_uninstall");
+    Boolean(
+      workspace()?.uninstallActionBusy() ||
+        (!workspaceLoadFailed() && pendingAction()?.kind === "confirm_uninstall"),
+    );
   const startingIn = (section: "attention" | "version" | "settings") =>
-    Boolean(workspace()?.startingIn(section) || (section === "version" && pendingAction()?.kind === "update"));
+    Boolean(
+      workspace()?.startingIn(section) ||
+        (!workspaceLoadFailed() && section === "version" && pendingAction()?.kind === "update"),
+    );
   const primaryOpenInPlace = (view: CapsuleAppView) => {
     const ws = workspace();
     if (ws) return ws.primaryOpenInPlace(view);
@@ -806,48 +952,47 @@ function AppManageContent({ page: props, reads, homeLink }: {
     return false;
   };
   const primaryBusy = (view: CapsuleAppView) =>
-    Boolean(workspace()?.primaryBusy(view) || pendingAction()?.kind === "primary");
+    Boolean(workspace()?.primaryBusy(view) || (!workspaceLoadFailed() && pendingAction()?.kind === "primary"));
   const primaryLabel = (view: CapsuleAppView): MessageKey | undefined => {
     const ws = workspace();
     return ws ? ws.primaryLabel(view) : appPrimaryActionLabel(view.primaryAction);
   };
   const overviewUninstallBusy = () =>
-    Boolean(workspace()?.overviewUninstallBusy() || pendingAction()?.kind === "confirm_uninstall");
+    Boolean(
+      workspace()?.overviewUninstallBusy() ||
+        (!workspaceLoadFailed() && pendingAction()?.kind === "confirm_uninstall"),
+    );
   const overviewUninstallBlocked = (view: CapsuleAppView) => {
     const ws = workspace();
     if (ws) return ws.overviewUninstallBlocked(view);
-    return (pendingAction() !== undefined && pendingAction()?.kind !== "confirm_uninstall") ||
+    return (!workspaceLoadFailed() && pendingAction() !== undefined && pendingAction()?.kind !== "confirm_uninstall") ||
       (view.uninstall.mode !== "discard" && view.latestRun?.errorCode === "runner_mutation_indeterminate");
   };
 
-  const runPrimary = (view: CapsuleAppView) => {
+  const runPrimary = (view: CapsuleAppView, triggerEl?: HTMLElement) => {
     const ws = workspace();
     if (ws) {
       ws.runPrimary(view);
       return;
     }
-    dispatchWorkspaceAction({ kind: "primary", view });
+    dispatchWorkspaceAction({ kind: "primary", view, triggerEl: triggerEl ?? activeTriggerElement() });
   };
-  const startUpdate = () => {
+  const startUpdate = (triggerEl?: HTMLElement) => {
     const ws = workspace();
     if (ws) {
       ws.startUpdate();
       return;
     }
-    dispatchWorkspaceAction({ kind: "update" });
+    dispatchWorkspaceAction({ kind: "update", triggerEl: triggerEl ?? activeTriggerElement() });
   };
-  const confirmAndUninstall = () => {
+  const confirmAndUninstall = (triggerEl?: HTMLElement) => {
     if (overviewUninstallBusy() || !ownsPage()) return;
     const ws = workspace();
     if (ws) {
       void ws.confirmAndUninstall();
       return;
     }
-    const triggerEl =
-      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : undefined;
-    dispatchWorkspaceAction({ kind: "confirm_uninstall", triggerEl });
+    dispatchWorkspaceAction({ kind: "confirm_uninstall", triggerEl: triggerEl ?? activeTriggerElement() });
   };
 
   const preloadVersionReviewIntent = () => {
@@ -940,6 +1085,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
             <div
               class="ap-page"
               data-testid="app-page"
+              data-route-pending={initialRoutePending() ? "" : undefined}
               on:pointerup={markHistoryTap}
               on:mousemove={skipRetargetedHover}
               data-app-state={view().state}
@@ -970,6 +1116,10 @@ function AppManageContent({ page: props, reads, homeLink }: {
                     size="sm"
                     type="button"
                     busy={retrying() || context.loading || appView.loading}
+                    onFocus={() => { refreshRetryFocused = true; }}
+                    onBlur={(event) => {
+                      if (event.relatedTarget) refreshRetryFocused = false;
+                    }}
                     onClick={() => void retryAppReads()}
                   >
                     {t("common.retry")}
@@ -1055,7 +1205,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
                           onPointerEnter={() => preloadPrimaryIntent(view().primaryAction)}
                           onFocus={() => preloadPrimaryIntent(view().primaryAction)}
                           onTouchStart={() => preloadPrimaryIntent(view().primaryAction)}
-                          onClick={() => runPrimary(view())}
+                          onClick={(event) => runPrimary(view(), event.currentTarget)}
                         >
                           {t(label())}
                         </Button>
@@ -1073,10 +1223,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
                       onPointerEnter={preloadVersionReviewIntent}
                       onFocus={preloadVersionReviewIntent}
                       onTouchStart={preloadVersionReviewIntent}
-                      onClick={() => {
+                      onClick={(event) => {
                         if (uninstallActionBusy()) return;
+                        const triggerEl = event.currentTarget;
                         openSection("version");
-                        startUpdate();
+                        startUpdate(triggerEl);
                       }}
                     >
                       {t("app.version.update")}
@@ -1196,9 +1347,9 @@ function AppManageContent({ page: props, reads, homeLink }: {
                             onPointerEnter={preloadUninstallIntent}
                             onFocus={preloadUninstallIntent}
                             onTouchStart={preloadUninstallIntent}
-                            onClick={() => {
+                            onClick={(event) => {
                               if (overviewUninstallBusy()) return;
-                              confirmAndUninstall();
+                              confirmAndUninstall(event.currentTarget);
                             }}
                           >
                             <span class="ap-menu-icon" aria-hidden="true"><Trash2 size={19} /></span>
@@ -1239,12 +1390,14 @@ function AppManageContent({ page: props, reads, homeLink }: {
               <Show when={workspaceActivated() ? workspaceRetryKey() : undefined} keyed>
                 <ErrorBoundary
                   fallback={(error, retry) => {
-                    setPendingAction(undefined);
                     setWorkspaceLoadFailed(true);
                     return (
                       <LazySectionError
                         error={error}
                         retry={() => {
+                          if (!activeSection()) {
+                            pendingOverviewRetryFocus = { triggerEl: pendingAction()?.triggerEl };
+                          }
                           setWorkspaceLoadFailed(false);
                           retry();
                         }}
@@ -1253,8 +1406,12 @@ function AppManageContent({ page: props, reads, homeLink }: {
                         hasDraft={hasSettingsDraft}
                         current={ownsPage}
                         onClose={!activeSection() && !needsWorkspaceForView(view()) ? () => {
+                          const triggerEl = pendingAction()?.triggerEl;
+                          pendingOverviewRetryFocus = undefined;
+                          setPendingAction(undefined);
                           setWorkspaceLoadFailed(false);
                           setWorkspaceActivated(false);
+                          restoreOverviewActionFocus(triggerEl);
                         } : undefined}
                         closeLabel={t("common.cancel")}
                       />
@@ -1268,6 +1425,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
                       principalId={props.principalId}
                       accountId={props.accountId}
                       section={activeSection()}
+                      initialHashSection={initialHashSection}
+                      onInitialSectionSettled={() => setInitialSectionSettled(true)}
                       initialAction={props.initialAction}
                       reads={reads}
                       panes={workspacePanes}

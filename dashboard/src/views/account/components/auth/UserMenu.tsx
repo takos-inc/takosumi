@@ -35,6 +35,7 @@ function UserMenuPopoverError(props: {
   readonly menuId: string;
   readonly reset: () => void;
   readonly onClose: () => void;
+  readonly onMount?: () => void;
 }) {
   const unrequested = props.err instanceof OfflineRouteError;
   const staleAsset =
@@ -44,6 +45,9 @@ function UserMenuPopoverError(props: {
   if (!unrequested) {
     console.error("[dashboard] User menu load error", props.err);
   }
+  onMount(() => {
+    props.onMount?.();
+  });
   onCleanup(() => {
     if (staleAsset) cancelDashboardRecovery(props.err);
   });
@@ -105,6 +109,13 @@ export default function UserMenu() {
   const menuId = createUniqueId();
   let containerRef: HTMLDivElement | undefined;
   let triggerRef: HTMLButtonElement | undefined;
+  let retryFocusPending = false;
+  let disposed = false;
+
+  onCleanup(() => {
+    disposed = true;
+    retryFocusPending = false;
+  });
 
   const preloadPopover = () => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
@@ -112,8 +123,54 @@ export default function UserMenu() {
   };
 
   const closeMenu = (restoreFocus = false) => {
+    retryFocusPending = false;
     setOpen(false);
     if (restoreFocus) triggerRef?.focus();
+  };
+
+  const retryPopover = (reset: () => void) => {
+    const hadFocus =
+      typeof document !== "undefined" &&
+      Boolean(containerRef?.contains(document.activeElement));
+    if (hadFocus) {
+      retryFocusPending = true;
+      // Keep focus on the menu trigger while reloading so removing the Try again
+      // button never triggers onFocusOut collapse or drops focus to <body>.
+      triggerRef?.focus({ preventScroll: true });
+    } else {
+      retryFocusPending = false;
+    }
+    reset();
+  };
+
+  const handlePopoverMount = () => {
+    if (!retryFocusPending) return;
+    retryFocusPending = false;
+    queueMicrotask(() => {
+      if (disposed || !open() || !containerRef || typeof document === "undefined") return;
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        !containerRef.contains(active)
+      ) {
+        return;
+      }
+      const popover = document.getElementById(menuId);
+      const firstInteractive = popover?.querySelector<HTMLElement>(
+        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      if (firstInteractive?.isConnected) {
+        firstInteractive.focus({ preventScroll: true });
+      } else if (triggerRef?.isConnected) {
+        triggerRef.focus({ preventScroll: true });
+      }
+    });
+  };
+
+  const handleErrorMount = () => {
+    retryFocusPending = false;
   };
 
   const toggleMenu = () => {
@@ -184,8 +241,9 @@ export default function UserMenu() {
             <UserMenuPopoverError
               err={err}
               menuId={menuId}
-              reset={reset}
+              reset={() => retryPopover(reset)}
               onClose={() => closeMenu(true)}
+              onMount={handleErrorMount}
             />
           )}
         >
@@ -208,6 +266,7 @@ export default function UserMenu() {
               signingOut={signingOut()}
               onSigningOutChange={setSigningOut}
               closeMenu={closeMenu}
+              onMount={handlePopoverMount}
             />
           </Suspense>
         </ErrorBoundary>

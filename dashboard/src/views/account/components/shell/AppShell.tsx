@@ -107,17 +107,6 @@ function ConfirmDialogFallback() {
       <div
         class="tg-modal-backdrop"
         data-testid="confirm-dialog-fallback"
-        style={{
-          position: "fixed",
-          inset: "0",
-          "z-index": "var(--tg-z-overlay, 1000)",
-          display: "flex",
-          "align-items": "safe center",
-          "justify-content": "center",
-          "overflow-y": "auto",
-          padding: "1rem",
-          background: "rgba(0, 0, 0, 0.6)",
-        }}
         onClick={(event) => {
           if (event.target === event.currentTarget) handleCancel();
         }}
@@ -130,54 +119,14 @@ function ConfirmDialogFallback() {
           aria-describedby={messageId}
           tabindex="-1"
           ref={dialogRef}
-          style={{
-            width: "100%",
-            "max-width": "26rem",
-            display: "grid",
-            gap: "1rem",
-            padding: "1.5rem",
-            background: "var(--tg-bg-elev)",
-            color: "var(--tg-fg)",
-            border: "1px solid var(--tg-line)",
-            "border-radius": "var(--tg-r-lg)",
-            "box-shadow": "var(--tg-shadow-lg)",
-          }}
         >
-          <h2
-            id={titleId}
-            style={{
-              margin: "0",
-              "font-size": "1.0625rem",
-              "font-weight": "600",
-              "line-height": "1.35",
-              "overflow-wrap": "break-word",
-            }}
-          >
+          <h2 id={titleId} class="tg-modal-title">
             {state().title}
           </h2>
-          <p
-            id={messageId}
-            style={{
-              margin: "0",
-              "max-height": "16rem",
-              "overflow-y": "auto",
-              "font-size": "0.875rem",
-              "line-height": "1.5",
-              "white-space": "pre-line",
-              "overflow-wrap": "anywhere",
-              color: "var(--tg-fg-muted)",
-            }}
-          >
+          <p id={messageId} class="tg-modal-message">
             {state().message}
           </p>
-          <div
-            style={{
-              display: "flex",
-              "flex-wrap": "wrap",
-              "justify-content": "flex-end",
-              gap: "0.75rem",
-            }}
-          >
+          <div class="tg-modal-actions">
             <button
               type="button"
               class="tg-btn tg-btn-secondary"

@@ -72,6 +72,7 @@ import type { InstallAttempt } from "./use-install-attempt.ts";
 import "./install-browse.css";
 import "./install-connections.css";
 import "./install-view.css";
+import "./install-sheet.css";
 
 // Naming an app and providing its settings do not need the OAuth form,
 // the run log viewer, or any Apply controls.
@@ -1362,12 +1363,37 @@ export function InstallScreen(props: {
     if (typed !== undefined && typed !== currentName() && !appNameValue(typed)) return t("installStore.invalidName");
     return view().nameProblem === "conflict" ? t("installStore.nameTaken") : undefined;
   };
+  const [applyingProposedName, setApplyingProposedName] = createSignal(false);
   const proposedName = () => {
     const current = sheet();
     return current && view().stage === "provide_inputs" && current.name.conflict && !resubmitting() &&
-        current.name.proposed !== current.name.current && nameText() !== current.name.proposed
+        current.name.proposed !== current.name.current
       ? current.name.proposed
       : undefined;
+  };
+  const applyProposedName = async (name: string, button?: HTMLButtonElement) => {
+    if (applyingProposedName() || busy()) return;
+    setApplyingProposedName(true);
+    try {
+      attempt().setNameDraft(name);
+      const saved = await attempt().saveName();
+      if (saved && !disposed && button) {
+        queueMicrotask(() => {
+          if (disposed || button.isConnected) return;
+          const active = document.activeElement;
+          if (!active || active === document.body || active === document.documentElement) {
+            const input = document.querySelector<HTMLInputElement>('[data-testid="install-app-name"]');
+            if (input?.isConnected && !input.disabled) {
+              input.focus({ preventScroll: true });
+            } else {
+              document.getElementById("iv-sheet-title")?.focus({ preventScroll: true });
+            }
+          }
+        });
+      }
+    } finally {
+      if (!disposed) setApplyingProposedName(false);
+    }
   };
   const versionShown = () => {
     const typed = attempt().refDraft();
@@ -1687,12 +1713,9 @@ export function InstallScreen(props: {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        busy={props.attempt.mutating() === "answer"}
-                        disabled={busy() && props.attempt.mutating() !== "answer"}
-                        onClick={() => {
-                          attempt().setNameDraft(proposed());
-                          void attempt().saveName();
-                        }}
+                        busy={applyingProposedName() || props.attempt.mutating() === "answer"}
+                        disabled={busy() && props.attempt.mutating() !== "answer" && !applyingProposedName()}
+                        onClick={(event) => void applyProposedName(proposed(), event.currentTarget)}
                       >
                         {t("installStore.useProposedName", { name: proposed() })}
                       </Button>

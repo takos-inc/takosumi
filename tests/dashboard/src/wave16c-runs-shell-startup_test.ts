@@ -288,6 +288,7 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
 
     test("C9X-12 & C9X-13 & C9X-14: RunView gates readiness polling on navigator.onLine, resets logPollFailures, shows visible copy failure, restores focus on unmount, and falls back stopGoBack to /apps", () => {
       const runView = readSrc("views/runs/RunView.tsx");
+      const approvalPanel = readSrc("views/runs/RunApprovalPanel.tsx");
       const completedLaunchSection = readSrc("views/runs/RunCompletedLaunchSection.tsx");
       const diagCss = readSrc("views/runs/RunDiagnosticsSection.css");
 
@@ -315,38 +316,30 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       // C9X-14: focus restoration helper wired on Approve, Cancel, summary Retry, and cost Retry.
       expect(runView).toContain("const restoreRunActionFocus = (");
       expect(runView).toContain('document.getElementById("main")');
-      expect(runView.match(/restoreRunActionFocus\(/gu)?.length).toBeGreaterThanOrEqual(4);
+      expect((runView + approvalPanel).match(/restoreRunActionFocus\(/gu)?.length).toBeGreaterThanOrEqual(4);
       expect(runView).toContain("ref={summaryHeadingRef}");
-      expect(runView).toContain("deployButtonRef = el");
-      expect(runView).toContain("destructiveConfirmButtonRef = el");
-      expect(runView).toContain("retryPlanButtonRef = el");
+      expect(approvalPanel).toContain("props.actionRefs.deploy = el");
+      expect(approvalPanel).toContain("props.actionRefs.destructiveConfirm = el");
+      expect(approvalPanel).toContain("props.actionRefs.retryPlan = el");
 
       // C9X-14: stopGoBack falls back to navigate("/apps") when both groupReturnPath and capsuleId are absent.
-      const stopGoBackIdx = runView.indexOf('t("run.stopGoBack")');
-      const stopGoBackStart = runView.lastIndexOf("onClick={() => {", stopGoBackIdx);
-      const stopGoBackEnd = runView.lastIndexOf("}}", stopGoBackIdx);
-      const stopGoBackBody = runView.slice(stopGoBackStart + "onClick={() => {".length, stopGoBackEnd);
+      const stopGoBackIdx = approvalPanel.indexOf('t("run.stopGoBack")');
+      const stopGoBackStart = approvalPanel.lastIndexOf("onClick={() => {", stopGoBackIdx);
+      const stopGoBackEnd = approvalPanel.lastIndexOf("}}", stopGoBackIdx);
+      const stopGoBackBody = approvalPanel.slice(stopGoBackStart + "onClick={() => {".length, stopGoBackEnd);
       const navigated: unknown[][] = [];
       let confirmCleared = false;
-      const fn = new Function(
-        "setNeedsConfirm",
-        "groupReturnPath",
-        "capsuleId",
-        "verifiedAppHistoryReturnKey",
-        "appReturnHref",
-        "navigate",
-        stopGoBackBody,
-      );
-      fn(
-        (v: boolean) => {
+      const fn = new Function("props", stopGoBackBody);
+      fn({
+        setNeedsConfirm: (v: boolean) => {
           confirmCleared = v === false;
         },
-        () => undefined,
-        () => null,
-        () => undefined,
-        (id: string) => `/apps/${id}`,
-        (...args: unknown[]) => navigated.push(args),
-      );
+        groupReturnPath: () => undefined,
+        capsuleId: () => null,
+        verifiedAppHistoryReturnKey: () => undefined,
+        appReturnHref: (id: string) => `/apps/${id}`,
+        navigate: (...args: unknown[]) => navigated.push(args),
+      });
       expect(confirmCleared).toBe(true);
       expect(navigated).toEqual([["/apps"]]);
     });
@@ -435,6 +428,7 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
 
     test("Rank 2c: RunView lazy-loads run-decision-actions.ts via routeModule with eager initialPlanRetryReport, synchronous reset bridges, intent-only preloads, in-flight error upgrade, and cross-run epoch fencing", async () => {
       const runView = readSrc("views/runs/RunView.tsx");
+      const approvalPanel = readSrc("views/runs/RunApprovalPanel.tsx");
       const decisionActions = readSrc("views/runs/run-decision-actions.ts");
       const installConfigList = readSrc("lib/install-config-list.ts");
 
@@ -466,9 +460,9 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       expect(runView).not.toContain('from "../account/lib/action.tsx"');
       expect(runView).toContain('from "../../lib/error-copy-core.ts"');
       expect(runView).toContain("preloadDecisionActions");
-      expect(runView).toContain("onPointerEnter={preloadDecisionActions}");
-      expect(runView).toContain("onFocus={preloadDecisionActions}");
-      expect(runView).toContain("onTouchStart={preloadDecisionActions}");
+      expect(approvalPanel).toContain("onPointerEnter={props.preloadDecisionActions}");
+      expect(approvalPanel).toContain("onFocus={props.preloadDecisionActions}");
+      expect(approvalPanel).toContain("onTouchStart={props.preloadDecisionActions}");
       // No eager createEffect fetching run-decision-actions on cold running/failed/plan loads.
       const effectsTail = runView.slice(
         runView.indexOf("createEffect(() => {\n    const status = runLatest()?.status;"),
