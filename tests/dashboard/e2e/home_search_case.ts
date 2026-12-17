@@ -93,6 +93,91 @@ export function registerHomeSearchCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
+
+    test("an expired Home session gates app reads and a later access denial removes the app", async ({ page }) => {
+      const id = "cap_repository_office";
+      const path = "/api/v1/capsules/" + id;
+      const verify = heldResponse();
+      const reads: string[] = [];
+      const writes: string[] = [];
+      let hold = false;
+      let revoked = false;
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: [app(id, "Portable Office")] } }));
+      await page.route(url => url.pathname === "/api/v1/dashboard/bootstrap", async route => {
+        if (hold) await verify.ready;
+        await route.fallback();
+      });
+      await page.route(url => url.pathname === path + "/app", route =>
+        revoked ? route.fulfill({ status: 403, json: { error: "forbidden" } }) : route.fallback());
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname === path || pathname === path + "/app") reads.push(pathname);
+        if (request.method() !== "GET" && pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      const home = await openHome(page);
+      const tile = home.locator(".av-tile").first();
+      await expect(tile).toBeVisible();
+      await page.clock.setFixedTime((await page.evaluate(() => Date.now())) + 31_000);
+      hold = true;
+      try {
+        const pending = page.waitForRequest(req => new URL(req.url()).pathname === "/api/v1/dashboard/bootstrap");
+        await tile.click();
+        await pending;
+        await expect(page.getByTestId("app-management")).toHaveCount(0);
+        expect(reads).toEqual([]);
+      } finally {
+        hold = false;
+        verify.release();
+      }
+      await expect(page.getByTestId("app-management")).toBeVisible();
+      expect([...reads].sort()).toEqual([path, path + "/app"]);
+
+      // The user and account stay the same. A later cookie check still has
+      // to reauthorize this app, and a refused view cannot remain on screen.
+      revoked = true;
+      const denied = page.waitForResponse(response =>
+        new URL(response.url()).pathname === path + "/app" && response.status() === 403);
+      await page.evaluate(() => {
+        window.dispatchEvent(new StorageEvent("storage", { key: "takosumi.session-check", newValue: "check" }));
+      });
+      await denied;
+      await expect(page.getByRole("heading", { name: "Couldn't load this app", exact: true })).toBeVisible();
+      await expect(page.getByTestId("app-management")).toHaveCount(0);
+      expect([...reads].sort()).toEqual([path, path, path + "/app", path + "/app"]);
+
+      revoked = false;
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(page.getByTestId("app-management")).toBeVisible();
+      expect([...reads].sort()).toEqual([path, path, path, path + "/app", path + "/app", path + "/app"]);
+      expect(writes).toEqual([]);
+    });
+
+
+    test("a signed-out Home session returns to sign-in without reading the selected app", async ({ page }) => {
+      const id = "cap_repository_office";
+      const reads: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: [app(id, "Portable Office")] } }));
+      const home = await openHome(page);
+      const tile = home.locator(".av-tile").first();
+      await expect(tile).toBeVisible();
+      await page.route("**/api/v1/account/session/me", route => route.fulfill({ json: { session: null } }));
+      await page.route("**/sign-in?**", route => route.fulfill({ contentType: "text/html", body: "<title>Sign in</title>" }));
+      await page.route(url => url.pathname === "/api/v1/dashboard/bootstrap", route =>
+        route.fulfill({ status: 401, json: { error: "unauthenticated" } }));
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/api/v1/capsules/")) reads.push(pathname);
+      });
+      await page.clock.setFixedTime((await page.evaluate(() => Date.now())) + 31_000);
+      await tile.click();
+      await expect(page).toHaveURL(url =>
+        url.pathname === "/sign-in" && url.searchParams.get("return") === "/apps/" + id);
+      await expect(page).toHaveTitle("Sign in");
+      expect(reads).toEqual([]);
+    });
+
     test("a removed app still takes the Home link back to the same search", async ({ page }) => {
       const id = "cap_repository_office";
       let removed = false;

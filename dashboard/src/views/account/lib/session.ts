@@ -102,6 +102,13 @@ let cachedError: SessionError | null = null;
 let cachedAt = 0;
 let initialized = false;
 let inflight: Promise<SessionRecord | null> | null = null;
+let verificationId = 0;
+
+/** Join an existing cookie check without starting another one. Even the same
+ * account must recheck app access after a later server verification. */
+export function currentSessionVerification() {
+  return { id: verificationId, pending: inflight };
+}
 let stopStartupVisibilityWatch: (() => void) | undefined;
 let signOutInFlight: {
   readonly request: Promise<boolean>;
@@ -475,6 +482,7 @@ function startSessionRefresh(
     .finally(() => {
       if (inflight === request) inflight = null;
     });
+  verificationId++;
   inflight = request;
   return request;
 }
@@ -602,6 +610,7 @@ export function writeSession(_s: SessionRecord): void {
 function discardSessionSnapshot(): void {
   stopWatchingStartupVisibility();
   sessionEpoch++;
+  verificationId++;
   inflight = null;
   clearSessionProjections();
   clearSharedAuthSessionPreflight();

@@ -9,7 +9,7 @@ import {
   getCapsuleConfigurationContext,
 } from "../../lib/control-api-apps-read.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
-import { currentSessionCheck } from "../account/lib/session.ts";
+import { currentSessionCheck, currentSessionVerification } from "../account/lib/session.ts";
 import { forgetLoadedAppHistory } from "./app-history-reset.ts";
 
 type AppConfigurationContext = Awaited<ReturnType<typeof getCapsuleConfigurationContext>>;
@@ -62,17 +62,46 @@ export function createAppManagementReads(props: {
     };
   };
 
-  const [context, { refetch: refetchContext }] = createResource<AppConfigurationContext, string, AppReadTrigger>(
-    capsuleId,
-    (id, { refetching }) => getCapsuleConfigurationContext(id, {
-      ...readOptions(id, refetching), reuseRecentSharedAuthProbe: !refetching,
+  // A revalidated cookie can have different permissions even when the
+  // principal is unchanged. Multiple guard notifications for that one
+  // verification should still start just one pair of reads on this route.
+  const readSource = createMemo(
+    () => ({
+      id: capsuleId(),
+      account: props.accountId,
+      principal: props.principalId,
+      verification: currentSessionVerification().id,
+    }),
+    undefined,
+    {
+      equals: (before, after) => !!before && before.id === after.id &&
+        before.account === after.account && before.principal === after.principal &&
+        before.verification === after.verification,
+    },
+  );
+  type ReadSource = ReturnType<typeof readSource>;
+  const verifiedOptions = async (id: string, refetching: AppReadTrigger | boolean) => {
+    const options = readOptions(id, refetching);
+    // A manual retry also joins a check that started since the last render.
+    const verification = currentSessionVerification();
+    if (verification.pending) {
+      const verified = await verification.pending;
+      if (!verified || !options.isCurrent() || currentSessionVerification().id !== verification.id) {
+        throw new DOMException("App access check was superseded.", "AbortError");
+      }
+    }
+    return options;
+  };
+  const [context, { refetch: refetchContext }] = createResource<AppConfigurationContext, ReadSource, AppReadTrigger>(
+    readSource,
+    async ({ id }, { refetching }) => getCapsuleConfigurationContext(id, {
+      ...await verifiedOptions(id, refetching), reuseRecentSharedAuthProbe: !refetching,
     }),
   );
-  const appViewSource = createMemo(() => ({ id: capsuleId(), account: props.accountId, principal: props.principalId }));
-  const [appView, { refetch: refetchAppView }] = createResource<ScopedAppView, ReturnType<typeof appViewSource>, AppReadTrigger>(
-    appViewSource,
+  const [appView, { refetch: refetchAppView }] = createResource<ScopedAppView, ReadSource, AppReadTrigger>(
+    readSource,
     async ({ id }, { refetching }) => {
-      const options = readOptions(id, refetching);
+      const options = await verifiedOptions(id, refetching);
       const { isCurrent } = readOptions(id, false);
       if (!refetching) Object.assign(options, { reuseRecentSharedAuthProbe: true });
       return { value: await getCapsuleApp(id, options), isCurrent };
