@@ -54,6 +54,32 @@ For a synthetic rehearsal with the built-in terraform_data resource, run
 `TAKOSUMI_TEST_STOCK_TOFU=1 bun --no-env-file test tests/scripts/local-operator-state-export_test.ts`
 with a trusted tofu binary on PATH. This uses an in-memory ledger and temporary files.
 
+## Browser export from a frozen Workspace
+
+The platform staging composition can advertise `takosumi.state-export.v1`.
+Open the app's **Version** section as its owner and choose **Export OpenTofu State**.
+Enter a verified age X25519 recipient public key. Check the app, Workspace,
+environment, generation and full public key before approving. The download is
+`terraform.tfstate.age`. Decrypt privately at the destination and follow the
+OpenTofu checks above. Anyone with the matching private key can read secrets in
+the file. Cancellation cannot recall a file already released.
+
+Only one review per owner and app is active at a time. Resume it from the same
+login or cancel it before starting another. The review expires within five
+minutes or when the session expires, whichever comes first. This page never
+initiates a freeze or resumes a writer. An active Workspace requires separate
+operator coordination.
+
+The integration is opt-in on the existing staging shared-account origin. It
+requires a predeployed Control D1 schema, the original R2_STATE and crypto keys,
+the Hosted `readStateExportSession` binding, a verified `TAKOSUMI_STATE_EXPORT_TARGET`,
+a dedicated `STATE_EXPORT_REVIEWS` namespace for `StateExportReviewObject` and
+a `STATE_EXPORT_LIMITER` rate limiter. The limiter keys separate review and
+download attempts per account. No binding or migration is provisioned by this
+change. Never share the review namespace with another object role. Its alarm
+clears temporary review and decision data after the review window. Any durable
+operator audit must be kept separately without session proofs, recipients or State.
+
 ## Private Worker transfer from D1 and R2
 
 An owner can compose a named Service Binding using `composePrivateStateExportWorker`
@@ -98,8 +124,7 @@ a digest and timestamp. A released decision means delivery was authorized and
 may have happened, even if a network response was lost. It never proves receipt.
 Use fresh explicit consent and a fresh reference to try again. Never reissue an
 old reference. The operator must set retention and cleanup for abandoned approvals
-and decision records and rate-limit new requests. No new object namespace,
-public handler or automatic approval is enabled here.
+and decision records and rate-limit new requests. No object namespace is enabled by default.
 
 Use the exact fields in `PrivateStateExportApproval`. Bind the current epoch, version,
 generation, writer, source snapshot, digest, time window, target and recipient.

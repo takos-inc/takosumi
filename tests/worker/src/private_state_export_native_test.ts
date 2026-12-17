@@ -1,8 +1,10 @@
-import { beforeAll, expect, test } from "bun:test";
+import { closedD1Template, withD1Cleanup } from "../../helpers/closed_d1_template.ts";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { verifyStockTransfer } from "../../helpers/deploy-control/stock_transfer.ts";
 import { Decrypter, generateIdentity, identityToRecipient } from "age-encryption";
 import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
+import { D1AppOwnershipStore } from "../../../core/domains/app-ownership/store.ts";
 import { seedCapsuleModel } from "../../helpers/deploy-control/model_fixture.ts";
 import { recoveryApprovalWindow, seedOperatorRecovery } from "../../helpers/deploy-control/local_operator_recovery_fixture.ts";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
@@ -14,6 +16,8 @@ import type { PrivateStateExportApproval } from "../../../worker/src/private-sta
 
 const entry = join(import.meta.dir, "private-export-fixture.ts");
 const fixture = `
+import platform from "../../../deploy/platform/worker.ts";
+export { StateExportReviewObject } from "../../../deploy/platform/state-export-review.ts";
 import { createPrivateR2StateExportOperator } from "../../../worker/src/private-state-export.ts";
 import { composePrivateStateExportWorker } from "../../../worker/src/private-state-export-worker.ts";
 export const Transfer = composePrivateStateExportWorker(env => createPrivateR2StateExportOperator({
@@ -21,10 +25,23 @@ export const Transfer = composePrivateStateExportWorker(env => createPrivateR2St
     readCurrentApproval: async () => env.APPROVAL,
     openBindings: () => ({ database: env.DB, bucket: env.STATE, cryptoEnv: env })
 }));
-export default { fetch() { return new Response(null, { status: 404 }); } };
+export default { async fetch(request, env) {
+  const sessions = { fetchSharedAuth: async () => null, authenticateSharedAuth: async () => null, resolveSharedAuthWorkspace: async () => null, async readStateExportSession(req, workspaceId, capsuleId) {
+    if (req.headers.get("cookie") !== "synthetic=fixture") return null;
+    return { accountId: "owner", workspaceId, capsuleId, sessionProof: "sha256:" + "e".repeat(64), expiresAt: Date.now() + 600000 };
+  } };
+  return await platform.fetch(request, { ...env, TAKOSUMI_ENVIRONMENT: "staging", HOSTED: sessions, TAKOSUMI_CONTROL_DB: env.DB,
+    TAKOSUMI_CONTROL_D1_SCHEMA_MODE: "predeployed", TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
+    TAKOSUMI_SHARED_AUTH_ORIGIN: "https://fixture.invalid", R2_STATE: env.STATE,
+    STATE_EXPORT_LIMITER: { limit: async () => ({ success: true }) } }) ?? new Response(null,{ status:404 });
+} };
 `;
 const caller = `
 export default { async fetch(request, env) {
+  if (["/account/state-export", "/.well-known/takosumi"].includes(new URL(request.url).pathname)) {
+    const url = new URL(request.url);
+    return env.PAGE.fetch(new Request("https://fixture.invalid" + url.pathname + url.search, request));
+  }
   if (new URL(request.url).pathname === "/http") return env.TRANSFER.fetch(request);
   try {
     return new Response(await env.TRANSFER.exportState({ approvalRef: "export-one" }));
@@ -32,15 +49,25 @@ export default { async fetch(request, env) {
 } };
 `;
 
+const schema = closedD1Template("state-export", async directory => {
+  const runtime = await isolatedD1Runtime({ modules: true, script: "export default {fetch(){return new Response(null)}}",
+    compatibilityDate: "2026-06-01", d1Databases: { DB: "export-test" }, d1Persist: join(directory, "d1") });
+  await withD1Cleanup(async () => {
+    await ensureD1OpenTofuLedgerSchema(await runtime.getD1Database("DB") as unknown as D1Database);
+  }, () => runtime.dispose());
+});
+afterAll(() => schema.close());
 let script: string;
 beforeAll(async () => {
   const built = await Bun.build({ entrypoints: [entry], files: { [entry]: fixture },
     target: "browser", format: "esm", external: ["cloudflare:workers"] });
   if (!built.success) throw Error(built.logs.map(l => l.message).join("\n"));
   script = await built.outputs[0]!.text();
+  const initial = await schema.open();
+  await initial.close();
 });
 
-async function transfer(bytes: Uint8Array) {
+async function transfer(bytes: Uint8Array, browser = false) {
   const identity = await generateIdentity();
   const key = "synthetic-native-state-export-fixture-key-0123456789abcdef";
   const sealed = await StateArtifactCrypto.fromEnv({ TAKOSUMI_SECRET_STORE_PASSPHRASE: key }).seal(bytes);
@@ -54,22 +81,29 @@ async function transfer(bytes: Uint8Array) {
     workspaceId, capsuleId, environment, managementEpoch: 2, generation: 1, stateVersionId,
     createdByRunId: failed.id, sourceSnapshotId: seeded.snapshot.id, plaintextSha256: sealed.contentDigest,
     ...recoveryApprovalWindow() };
-  const runtime = await isolatedD1Runtime({ workers: [
+  const seed = await schema.open();
+  const runtime = await isolatedD1Runtime({ d1Persist: join(seed.directory, "d1"),
+    durableObjectsPersist: join(seed.directory, "objects"), workers: [
     { name: "caller", compatibilityDate: "2026-06-01",
       modules: [{ type: "ESModule", path: "caller.mjs", contents: caller }],
-      serviceBindings: { TRANSFER: { name: "owner", entrypoint: "Transfer" } } },
-    { name: "owner", compatibilityDate: "2026-06-01",
+      serviceBindings: { PAGE: "owner", TRANSFER: { name: "owner", entrypoint: "Transfer" } } },
+    { name: "owner", compatibilityDate: "2026-06-01", compatibilityFlags: ["nodejs_compat"],
       modules: [{ type: "ESModule", path: "export-native.mjs", contents: script }],
-      d1Databases: ["DB"], r2Buckets: ["STATE"],
-      bindings: { TAKOSUMI_SECRET_STORE_PASSPHRASE: key, APPROVAL: approval } },
-  ] }, "database-and-bucket");
+      d1Databases: { DB: "export-test" }, r2Buckets: ["STATE"],
+      durableObjects: { STATE_EXPORT_REVIEWS: "StateExportReviewObject" },
+      bindings: { TAKOSUMI_STATE_EXPORT_TARGET: "synthetic", TAKOSUMI_SECRET_STORE_PASSPHRASE: key, APPROVAL: approval } },
+  ] }, "database-and-bucket").catch(async error => { await seed.close(); throw error; });
   try {
     const database = await runtime.getD1Database("DB", "owner") as unknown as D1Database;
-    await ensureD1OpenTofuLedgerSchema(database);
-    const store = new CloudflareD1OpenTofuControlStore(database);
+    const store = new CloudflareD1OpenTofuControlStore(database, { schemaMode: "predeployed" });
     await seedCapsuleModel(store, { workspaceId, capsuleId, sourceId: seeded.source.id,
       snapshotId: seeded.snapshot.id, installConfigId: seeded.installConfig.id });
     const storageRoot = (await store.getCapsuleStorageRoot(capsuleId))!;
+    if (browser) {
+      const owners = new D1AppOwnershipStore(database, store);
+      expect(await owners.initializeOwnershipIfMissing({ ownerAccountId: "owner", ownershipEpoch: 0, managementEpoch: 0,
+        managementState: "active", capsuleId, storageRoot })).toBeTrue();
+    }
     const stateRef = new ObjectKeyArtifactReferenceAllocator().allocate({ kind: "state", workspaceId,
       subject: { kind: "capsule", id: capsuleId }, environment, generation: 1, storageRoot });
     await store.putPlanRun(plan);
@@ -87,9 +121,71 @@ async function transfer(bytes: Uint8Array) {
     await bucket.put(stateRef, sealed.ciphertext, options);
     const request = () => runtime.dispatchFetch("https://fixture.invalid/");
     expect((await request()).status).toBe(403);
+    if (browser) {
+      const original = await runtime.dispatchFetch("https://fixture.invalid/account/state-export?workspaceId=" + workspaceId +
+        "&capsuleId=" + capsuleId, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded",
+          origin: "https://fixture.invalid", "sec-fetch-site": "same-origin", cookie: "synthetic=fixture" },
+        body: "action=review&recipient=" + approval.ageRecipient });
+      expect(original.status).toBe(409);
+      expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("active");
+    }
     await store.beginWorkspaceDraining(workspaceId, { workspaceId, managementState: "active", managementEpoch: 1 });
     expect((await store.freezeWorkspaceManagementIfQuiescent({ workspaceId, managementState: "draining", managementEpoch: 2 })).status).toBe("frozen");
     expect((await runtime.dispatchFetch("https://fixture.invalid/http")).status).toBe(404);
+    if (browser) {
+      const origin = "https://fixture.invalid";
+      const address = origin + "/account/state-export?workspaceId=" + workspaceId + "&capsuleId=" + capsuleId;
+      const post = (body: string, site = "same-origin", from = origin) => runtime.dispatchFetch(address, { method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", origin: from, "sec-fetch-site": site,
+          cookie: "synthetic=fixture", "accept-language": "ja" }, body });
+      const discovery = await runtime.dispatchFetch(origin + "/.well-known/takosumi?include=capabilities");
+      expect((await discovery.json() as { capabilities: { extensions: string[] } }).capabilities.extensions).toContain("takosumi.state-export.v1");
+      const initial = await runtime.dispatchFetch(address);
+      expect(initial.status).toBe(200);
+      expect(initial.headers.get("cache-control")).toContain("no-store");
+      expect(initial.headers.get("referrer-policy")).toBe("same-origin");
+      expect(initial.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+      expect(await initial.text()).toContain("Recipient age public key");
+      const review = "action=review&recipient=" + approval.ageRecipient;
+      expect((await post(review, "cross-site")).status).toBe(403);
+      expect((await post(review, "same-origin", "https://other.invalid")).status).toBe(403);
+      expect((await post(review + "x".repeat(1024))).status).toBe(403);
+      expect((await post(review + "&action=approve")).status).toBe(403);
+      expect((await post(review + "&ownerAccountId=owner")).status).toBe(403);
+      expect((await post("action=review&recipient=AGE-SECRET-KEY-1")).status).toBe(400);
+      expect((await post("action=review&recipient=age1" + "a".repeat(58))).status).toBe(400);
+      const requestReview = async () => {
+        const response = await post(review);
+        expect(response.status).toBe(200);
+        const text = await response.text();
+        expect(text).toContain(approval.ageRecipient);
+        expect(text).toContain("受取先と State を確認");
+        expect(text).not.toContain(sealed.contentDigest);
+        expect(text).not.toContain(stateRef);
+        expect(text).not.toContain("sha256:");
+        return /name="ref" value="([a-f0-9-]+)"/u.exec(text)![1]!;
+      };
+      const first = await requestReview();
+      expect((await post(review)).status).toBe(409);
+      expect((await post("action=download&ref=" + first)).status).toBe(403);
+      expect((await post("action=approve&ref=" + first + "&recipient=" + approval.ageRecipient)).status).toBe(403);
+      expect((await post("action=approve&ref=" + first)).status).toBe(200);
+      expect(await (await post("action=resume")).text()).toContain("暗号化ファイルを取得");
+      expect((await post("action=cancel&ref=" + first)).status).toBe(200);
+      expect((await post("action=download&ref=" + first)).status).toBe(403);
+      const second = await requestReview();
+      expect(second).not.toBe(first);
+      expect((await post("action=approve&ref=" + first)).status).toBe(403);
+      expect((await post("action=approve&ref=" + second)).status).toBe(200);
+      const download = await post("action=download&ref=" + second);
+      expect(download.status).toBe(200);
+      expect(download.headers.get("content-disposition")).toContain("terraform.tfstate.age");
+      expect((await post("action=download&ref=" + second)).status).toBe(403);
+      expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("frozen");
+      const recipient = new Decrypter();
+      recipient.addIdentity(identity);
+      return recipient.decrypt(new Uint8Array(await download.arrayBuffer()));
+    }
     const result = await request();
     expect(result.status).toBe(200);
     const reader = new Decrypter();
@@ -103,8 +199,14 @@ async function transfer(bytes: Uint8Array) {
     await bucket.put(stateRef, sealed.ciphertext, options);
     expect((await request()).status).toBe(403);
     return received;
-  } finally { await runtime.dispose(); }
+  } finally { await withD1Cleanup(() => runtime.dispose(), () => seed.close()); }
 }
+
+test("owner reviews, cancels and downloads an encrypted State through the browser form", async () => {
+  if (process.env.TAKOSUMI_TEST_STOCK_TOFU === "1") return verifyStockTransfer(bytes => transfer(bytes, true));
+  const bytes = new TextEncoder().encode(JSON.stringify({ version: 4, lineage: "synthetic", serial: 1, outputs: {}, resources: [] }));
+  expect(await transfer(bytes, true)).toEqual(bytes);
+});
 
 test("workerd transfers a frozen Apply from native D1/R2 to the approved age identity", async () => {
   if (process.env.TAKOSUMI_TEST_STOCK_TOFU === "1") return verifyStockTransfer(transfer);

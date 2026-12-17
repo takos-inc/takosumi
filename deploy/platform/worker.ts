@@ -127,6 +127,7 @@ import { createCloudflareD1OpenTofuControlStore } from "../../core/adapters/stor
 import { handleSourceOwnershipMigrationOperatorRequest } from "../../worker/src/source_ownership_migration_operator.ts";
 import { fenceControlDatabase } from "./fenced-control-database.ts";
 import { handlePlatformAppLinksRequest } from "./app-links.ts";
+import { handleStateExport, stateExportEnabled, STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH, type StateExportEnvironment } from "./state-export.ts";
 import { handlePlatformBrowserBillingRequest } from "./browser-billing.ts";
 import { handleSharedAuthApiKeyRequest, matchSharedAuthApiKeyRoute } from "./shared-auth-api-keys.ts";
 import { createCloudflareD1PatWorkspaceMembershipReader } from "./pat-workspace-membership-reader.ts";
@@ -316,7 +317,7 @@ export async function platformCapsuleExecutionAuthority(
  * `TAKOSUMI_ACCOUNTS_DB`) cannot be erased by an unchecked DeployControl cast.
  */
 export type CloudflareWorkerEnv = AccountsCloudflareWorkerEnv &
-  DeployControlEnv & SharedAuthEnvironment;
+  DeployControlEnv & SharedAuthEnvironment & StateExportEnvironment;
 type PlatformEnv = CloudflareWorkerEnv;
 
 export interface PlatformExecutionContext {
@@ -763,6 +764,8 @@ const platformWorker = {
   ): Promise<Response> {
     const sharedIngressFailure = sharedAuthRequestFailure(request, env);
     if (sharedIngressFailure) return sharedIngressFailure;
+    const exportPage = await handleStateExport(request, env);
+    if (exportPage) return exportPage;
     const sourceOwnershipMigrationResponse = await handleSourceOwnershipMigrationOperatorRequest(request, env);
     if (sourceOwnershipMigrationResponse) return sourceOwnershipMigrationResponse;
     const privateFilesResponse = await handlePlatformPrivateRunFilesRequest(request, env, context);
@@ -1340,6 +1343,7 @@ function platformDiscoveryOptions(
   const mobileOidcClientId = configuredTakosumiMobileOidcClientId(env);
   const storeEndpoint = normalizePublicStoreEndpoint(env.TAKOSUMI_TCS_STORE_URL);
   const sharedDashboardSession = sharedDashboardSessionEnabled(origin, env);
+  const stateExport = stateExportEnabled(env, origin);
   const oidcIssuer = env.TAKOSUMI_ACCOUNTS_ISSUER?.trim() || undefined;
   const legal = normalizeOperatorLegalInfoFromEnv({
     TAKOSUMI_OPERATOR_NAME: env.TAKOSUMI_OPERATOR_NAME,
@@ -1359,6 +1363,7 @@ function platformDiscoveryOptions(
     extensions: [
       ...new Set([
         ...extensionDiscovery.extensions,
+        ...(stateExport ? [STATE_EXPORT_CAPABILITY] : []),
         ...(operatorControlMcp ? ["mcp.operator-control.v1"] : []),
         ...(storeEndpoint ? ["takosumi.tcs-store.v1"] : []),
         ...(sharedDashboardSession ? [TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY] : []),
@@ -1367,6 +1372,7 @@ function platformDiscoveryOptions(
     endpoints: Object.fromEntries(
       [
         ...Object.entries(extensionDiscovery.endpoints),
+        ...(stateExport ? ([[STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH]] as const) : []),
         ...(operatorControlMcp
           ? ([["mcp.operator-control.v1", OPERATOR_CONTROL_MCP_PATH]] as const)
           : []),
@@ -2861,7 +2867,7 @@ function platformExtensionDiscovery(env: CloudflareWorkerEnv): {
   const endpoints: Record<string, string> = {};
   for (const route of configuredRoutes) {
     for (const capability of route.capabilities ?? []) {
-      if (capability === TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY) continue;
+      if (capability === TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY || capability === STATE_EXPORT_CAPABILITY) continue;
       extensions.add(capability);
       endpoints[capability] = route.basePath;
     }

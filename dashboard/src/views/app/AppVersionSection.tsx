@@ -25,6 +25,7 @@ export default function AppVersionSection(props: {
   readonly version: CapsuleAppVersion;
   /** The server could not read part of the version facts. */
   readonly versionIncomplete: boolean;
+  readonly exportState?: boolean;
   readonly currentStateVersion?: PublicStateVersion;
   readonly currentStateVersionId?: string;
   readonly stateVersions: readonly PublicStateVersion[];
@@ -145,6 +146,14 @@ export default function AppVersionSection(props: {
               <dt>{t("app.version.appliedAt")}</dt>
               <dd>
                 <RelativeTime iso={version().createdAt} />
+                <Show when={props.exportState && version().id === props.currentStateVersionId}>
+                  {" "}
+                  <a href={`/account/state-export?${new URLSearchParams({
+                    workspaceId: version().workspaceId, capsuleId: version().capsuleId,
+                  })}`} rel="external" target="_self" data-testid="state-export">
+                    {t("app.version.exportState")}
+                  </a>
+                </Show>
               </dd>
             </div>
           )}

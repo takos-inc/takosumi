@@ -22,6 +22,7 @@ import {
   type RuntimeBindingMaterializerCloudflareEnv,
 } from "./runtime_binding_materializer.ts";
 
+export { StateExportReviewObject } from "./state-export-review.ts";
 export {
   CoordinationObject,
   LocalSubstrateOpenTofuRunnerProxyObject,

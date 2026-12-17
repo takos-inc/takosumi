@@ -3,6 +3,7 @@ import { validatePrivateExportApproval } from "./private-state-export.ts";
 import type { StateExportConsent } from "./owned-state-export.ts";
 
 interface Transaction {
+  delete(key: string): Promise<boolean | void>;
   get<T>(key: string): Promise<T | undefined>;
   put<T>(key: string, value: T): Promise<void>;
 }
@@ -23,7 +24,7 @@ function key(ref: string, target: string) {
   return "state-export:v1:" + JSON.stringify([target, ref]);
 }
 
-function validate(consent: StateExportConsent, ref: string, target: string) {
+export function validateStateExportConsent(consent: StateExportConsent, ref: string, target: string) {
   if (!consent || Object.keys(consent).sort().join() !== "approval,ownerAccountId,ownershipEpoch,sessionProof" ||
     typeof consent.ownerAccountId !== "string" || !id.test(consent.ownerAccountId) ||
     !Number.isSafeInteger(consent.ownershipEpoch) || consent.ownershipEpoch < 0 ||
@@ -43,7 +44,7 @@ export function createStateExportConsentStore(storage: ConsentStorage, selectedT
     return storage.transaction(async tx => {
       const row = await tx.get<Decision>(k);
       if (!row || row.status !== "approved" || stableStringify(row.consent) !== stableStringify(consent)) return false;
-      if (status === "released") validate(consent, ref, selectedTargetId);
+      if (status === "released") validateStateExportConsent(consent, ref, selectedTargetId);
       await tx.put<Decision>(k, { status, decidedAt: Date.now(), consentDigest });
       return true;
     });
@@ -55,7 +56,7 @@ export function createStateExportConsentStore(storage: ConsentStorage, selectedT
       const k = key(ref, selectedTargetId);
       return storage.transaction(async tx => {
         const row = await tx.get<Decision>(k);
-        validate(consent, ref, selectedTargetId);
+        validateStateExportConsent(consent, ref, selectedTargetId);
         if (row) {
           if (row.status !== "approved" || stableStringify(row.consent) !== stableStringify(consent)) refuse();
           return "existing" as const;
@@ -70,7 +71,7 @@ export function createStateExportConsentStore(storage: ConsentStorage, selectedT
       return storage.transaction(async tx => {
         const row = await tx.get<Decision>(k);
         if (row?.status !== "approved") return undefined;
-        validate(row.consent, ref, target);
+        validateStateExportConsent(row.consent, ref, target);
         return structuredClone(row.consent);
       });
     },

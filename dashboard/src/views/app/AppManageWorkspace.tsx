@@ -110,6 +110,7 @@ import { ensurePageMessages, locale, t, type MessageKey } from "../../i18n/index
 import type { ReviewPurpose } from "../new/InstallExecution.tsx";
 import { AppSection } from "./app-ui.tsx";
 import { attentionBannerRendersPrimaryAction, consolidateAttentionProblems } from "./app-attention-problems.ts";
+import { hasPlatformExtensionCapability, isTakosEmbeddedRuntime } from "../../lib/runtime-capabilities.ts";
 import { forgetAppHistory, historyReturnKey } from "./app-history-return.ts";
 import { appPrimaryAllowed, isAppRemovalRun } from "../../lib/app-access.ts";
 import type { AppDangerActionKind, AppDangerController } from "./AppDangerSection.tsx";
@@ -2629,6 +2630,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
             <Show when={managed() && paneLoaded("version") && sectionVisited("version")}>
               <Suspense fallback={sectionLoading("version")}>
                 <AppVersionSection
+                  exportState={isOwner() && !isTakosEmbeddedRuntime() && hasPlatformExtensionCapability("takosumi.state-export.v1")}
                   version={view().version}
                   versionIncomplete={appViewIncomplete(view(), "version")}
                   currentStateVersion={currentStateVersion()}

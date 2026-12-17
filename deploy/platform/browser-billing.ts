@@ -503,7 +503,7 @@ function validAccountReturn(location: string, source: URL, workspace: string | n
 
 class BillingBodyTimeout extends Error {}
 
-async function readBoundedBody(request: Request, signal: AbortSignal, limit: number): Promise<Uint8Array<ArrayBuffer>> {
+export async function readBoundedBody(request: Request, signal: AbortSignal, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   if (signal.aborted || request.bodyUsed || !request.body) throw new TypeError("invalid body");
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
