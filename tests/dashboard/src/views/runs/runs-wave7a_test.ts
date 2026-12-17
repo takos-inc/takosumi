@@ -8,6 +8,7 @@ const read = (relativePath: string) =>
 
 describe("Runs & RunGroup Wave 7A UX & resilience", () => {
   const runView = read("views/runs/RunView.tsx");
+  const runApprovalPanel = read("views/runs/RunApprovalPanel.tsx");
   const decisionActions = read("views/runs/run-decision-actions.ts");
   const runDiagnostics = read("views/runs/RunDiagnosticsSection.tsx");
   const runGroupView = read("views/runs/RunGroupView.tsx");
@@ -23,7 +24,7 @@ describe("Runs & RunGroup Wave 7A UX & resilience", () => {
     // Reset effect resets every action and aborts pending confirmations.
     const resetBlock = runView.slice(
       runView.indexOf("// Reset per-run UI state"),
-      runView.indexOf("const confirmApprove ="),
+      runView.indexOf("const cancellable ="),
     );
     expect(resetBlock).toContain("decisionConfirmation()?.controller.abort();");
     expect(resetBlock).toContain("decisionActions()?.reset();");
@@ -39,13 +40,13 @@ describe("Runs & RunGroup Wave 7A UX & resilience", () => {
     expect(decisionResetBlock).toContain("cancel.reset();");
 
     // Both confirmApprove and confirmCancel pass an AbortSignal tied to decisionConfirmation.
-    const confirmBlock = runView.slice(
-      runView.indexOf("const confirmApprove ="),
-      runView.indexOf("const cancellable ="),
+    const confirmBlock = runApprovalPanel.slice(
+      runApprovalPanel.indexOf("const confirmApprove ="),
+      runApprovalPanel.indexOf("const CostSummary = props.CostSummary;"),
     );
     const signalMatches = confirmBlock.match(/signal:\s*pending\.controller\.signal/gu) ?? [];
     expect(signalMatches.length).toBe(2);
-    expect(confirmBlock).toContain("setDecisionConfirmation(pending)");
+    expect(confirmBlock).toContain("props.setDecisionConfirmation(pending)");
   });
 
   test("Item 3: RunView and RunGroupView use non-suspending readyOrUndefined reads for secondary resources", () => {
@@ -78,13 +79,13 @@ describe("Runs & RunGroup Wave 7A UX & resilience", () => {
 
     // Failed/cancelled/expired Plan with timed-out getCapsule surfaces run-capsule-retry + refetchCapsule().
     expect(runView).toContain("const failedPlanNeedsCapsuleRetry = createMemo(");
-    const capsuleRetryBlock = runView.slice(
-      runView.indexOf('data-testid="run-capsule-retry"'),
-      runView.indexOf("<Show when={approve.error()}>"),
+    const capsuleRetryBlock = runApprovalPanel.slice(
+      runApprovalPanel.indexOf('data-testid="run-capsule-retry"'),
+      runApprovalPanel.indexOf("<Show when={props.approve.error()}>"),
     );
     expect(capsuleRetryBlock).toContain('role="alert"');
-    expect(capsuleRetryBlock).toContain("fetchFailedMessage(capsule.error, t)");
-    expect(capsuleRetryBlock).toContain("refetchCapsule()");
+    expect(capsuleRetryBlock).toContain("fetchFailedMessage(props.capsuleError(), t)");
+    expect(capsuleRetryBlock).toContain("props.refetchCapsule()");
     expect(capsuleRetryBlock).toContain('t("common.retry")');
   });
 });

@@ -53,3 +53,15 @@
   /* Long inline ids / JSON detail must wrap, not force horizontal overflow. */
   overflow-wrap: anywhere;
 }
+.wb-disclosure > summary:focus-visible,
+.wb-inline-details > summary:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
+  border-radius: var(--tg-r-sm);
+}
+@media (forced-colors: active) {
+  .wb-disclosure > summary:focus-visible,
+  .wb-inline-details > summary:focus-visible {
+    outline-color: Highlight;
+  }
+}

@@ -7,16 +7,26 @@
  * straight to the issuer without loading the unstyled HTML interstitial. Any
  * failure falls back seamlessly to ordinary document navigation.
  */
-import { isKnownSharedAuthRoutePresent } from "./shared-auth-session-preflight.ts";
+import {
+  canStartHostedBrowserLoginDirectly,
+  hasHostedBrowserLoginRuntime,
+  redirectToSignIn,
+  sanitizeHostedLocalReturnPath,
+  signInFallbackHref,
+} from "./sign-in-redirect.ts";
+
+export {
+  canStartHostedBrowserLoginDirectly,
+  redirectToSignIn,
+  sanitizeHostedLocalReturnPath,
+  signInFallbackHref,
+};
 
 export const HOSTED_BROWSER_LOGIN_LOCK = "takosumi-hosted-browser-login";
 export const HOSTED_BROWSER_LOGIN_ACCEPT =
   "application/vnd.takosumi.hosted-browser-login+json";
 export const HOSTED_BROWSER_LOGIN_TIMEOUT_MS = 45_000;
 export const HOSTED_BROWSER_LOGIN_POST_NAVIGATE_RESET_MS = 2_000;
-
-const LOCAL_RETURN_BASE_ORIGIN = "https://takosumi.invalid";
-const MAX_LOCAL_RETURN_BYTES = 4096;
 
 export type HostedBrowserLoginNavigate = (
   url: string,
@@ -107,53 +117,11 @@ export function resetHostedBrowserLoginForTest(): void {
   pageShowCleanup?.();
 }
 
-export function sanitizeHostedLocalReturnPath(
-  value: string | undefined,
-): string | undefined {
-  if (
-    typeof value !== "string" ||
-    !value ||
-    value.length > MAX_LOCAL_RETURN_BYTES ||
-    new TextEncoder().encode(value).byteLength > MAX_LOCAL_RETURN_BYTES ||
-    !value.startsWith("/") ||
-    value.startsWith("//") ||
-    /[\\\u0000-\u0020\u007f]/u.test(value)
-  ) {
-    return undefined;
-  }
-  try {
-    const target = new URL(value, LOCAL_RETURN_BASE_ORIGIN);
-    // Dot-segment normalization must not produce a protocol-relative Location.
-    if (
-      target.origin !== LOCAL_RETURN_BASE_ORIGIN ||
-      target.username ||
-      target.password ||
-      target.pathname.startsWith("//")
-    ) {
-      return undefined;
-    }
-    const destination = `${target.pathname}${target.search}${target.hash}`;
-    return new TextEncoder().encode(destination).byteLength <=
-      MAX_LOCAL_RETURN_BYTES
-      ? destination
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function hostedLoginPath(returnPath?: string): string {
   const destination = sanitizeHostedLocalReturnPath(returnPath);
   return destination !== undefined
     ? `/auth/oidc/login?${new URLSearchParams({ return: destination })}`
     : "/auth/oidc/login";
-}
-
-export function signInFallbackHref(returnPath?: string): string {
-  const destination = sanitizeHostedLocalReturnPath(returnPath);
-  return destination !== undefined
-    ? `/sign-in?return=${encodeURIComponent(destination)}`
-    : "/sign-in";
 }
 
 function isHostedBrowserLoginJsonMediaType(
@@ -167,19 +135,6 @@ function isHostedBrowserLoginJsonMediaType(
     mediaType === "application/json" ||
     mediaType === HOSTED_BROWSER_LOGIN_ACCEPT
   );
-}
-
-function hasHostedBrowserLoginRuntime(): boolean {
-  return (
-    typeof navigator !== "undefined" &&
-    typeof navigator.locks?.request === "function" &&
-    typeof fetch === "function" &&
-    typeof location !== "undefined"
-  );
-}
-
-export function canStartHostedBrowserLoginDirectly(): boolean {
-  return isKnownSharedAuthRoutePresent() && hasHostedBrowserLoginRuntime();
 }
 
 function defaultNavigate(url: string, mode: "replace" | "assign"): void {
@@ -306,26 +261,4 @@ export function startHostedBrowserLogin(
 
   inflightLogin = run;
   return run;
-}
-
-export function redirectToSignIn(
-  returnPath: string,
-  options?: { readonly directHostedLogin?: boolean },
-): void {
-  const fallbackHref = signInFallbackHref(returnPath);
-  const directAllowed =
-    options?.directHostedLogin === true
-      ? hasHostedBrowserLoginRuntime()
-      : options?.directHostedLogin === false
-        ? false
-        : canStartHostedBrowserLoginDirectly();
-  if (directAllowed) {
-    void startHostedBrowserLogin({
-      returnPath,
-      fallbackHref,
-      assumeSharedAuthRoutePresent: true,
-    });
-    return;
-  }
-  defaultNavigate(fallbackHref, "assign");
 }

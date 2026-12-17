@@ -6,7 +6,7 @@
  * per-consumer sanitization.
  */
 
-import { hasCredentialQueryParams } from "./safe-link.ts";
+import { hasCredentialQueryParams } from "./credential-query.ts";
 export { hasCredentialQueryParams };
 
 export const INTERFACE_DISPLAY_TITLE_MAX_LENGTH = 256;

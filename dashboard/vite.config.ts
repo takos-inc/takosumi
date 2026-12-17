@@ -173,7 +173,7 @@ export default defineConfig(({ isSsrBuild }) => ({
         // parsers.
         treeshake: {
           moduleSideEffects: (id) =>
-            !/\/dashboard\/src\/lib\/(?:control-api(?:-(?:apps(?:-(?:read|transfers|manage))?|app-view|source-read|installed-apps(?:-legacy)?|connections(?:-(?:read|manage))?|runs(?:-(?:read|manage))?|usage|notifications|write|install))?|tcs-detail|tcs-listing-identity|tcs-servers-manage|app-links|state-version-readiness)\.ts$/u.test(id) &&
+            !/\/dashboard\/src\/lib\/(?:control-api(?:-(?:apps(?:-(?:read|transfers|manage))?|app-view|source-read|installed-apps(?:-legacy)?|connections(?:-(?:read|manage))?|runs(?:-(?:read|manage))?|usage|notifications|write|install))?|tcs-detail|tcs-listing-identity|tcs-servers-manage|app-links|state-version-readiness|sign-in-redirect)\.ts$/u.test(id) &&
             !/\/contract\/[^/]+\.ts$/u.test(id),
         },
         output: {
@@ -195,53 +195,58 @@ export default defineConfig(({ isSsrBuild }) => ({
             groups: [
               {
                 // Merge the entry's static imports plus universal zero-dep
-                // micro-leaves (`rolldown-runtime`, `LogoMark`, `safe-link`,
-                // `ime`, `app-handoff-constants`, `api-surface`, `sources`) into one
-                // startup request so neither public `/sign-in` / `/legal/*` nor
-                // signed-in routes pay extra HTTP requests or drag `shell-tools`
-                // / `control-api-core` / `session` onto public routes.
+                // micro-leaves (`LogoMark`, `safe-link`, `ime`,
+                // `app-handoff-constants`) into one startup request so neither
+                // public `/sign-in` / `/legal/*` nor signed-in routes pay extra
+                // HTTP requests or drag `shell-tools` / `control-api-core` /
+                // `session` / `provider-env-rules` onto public routes.
                 name: "startup",
-                test: /(?:\/dashboard\/src\/index\.tsx$|\/dashboard\/src\/lib\/ime\.ts$|\/dashboard\/src\/views\/account\/components\/brand\/LogoMark\.tsx$|\/contract\/(?:app-handoff-constants|api-surface|safe-link|sources)\.ts$|rolldown[:/-]runtime|vite\/preload-helper)/,
+                test: /(?:\/dashboard\/src\/index\.tsx$|\/dashboard\/src\/lib\/ime\.ts$|\/dashboard\/src\/views\/account\/components\/brand\/LogoMark\.tsx$|\/contract\/(?:app-handoff-constants|safe-link)\.ts$|vite\/preload-helper)/,
                 includeDependenciesRecursively: true,
               },
               {
-                // Lightweight Hosted login preflight and session-reset registry
-                // shared by public `/sign-in` and signed-in `session`. Keeping
-                // it ahead of `session` stops `/sign-in` from pulling the full
-                // signed-in bootstrap/transport/contract chunk.
+                // Lightweight Hosted login preflight, sign-in redirect helper,
+                // and session-reset registry shared by public `/sign-in` and
+                // signed-in `session`. Keeping it ahead of `session` stops
+                // `/sign-in` from pulling the full signed-in bootstrap/transport
+                // chunk, while `hosted-browser-login.ts` stays lazy on signed-in routes.
                 name: "hosted-login",
-                test: /\/src\/lib\/(?:shared-auth-session-preflight|hosted-browser-login|session-reset|oauth-return-to)\.ts$/,
+                test: /\/src\/lib\/(?:shared-auth-session-preflight|sign-in-redirect|session-reset|oauth-return-to)\.ts$/,
               },
               {
                 // The signed-in bootstrap loads this entire dependency tree.
                 // Keep it separate from the public entry and lazy screens.
                 name: "session",
-                test: /\/dashboard\/src\/views\/account\/lib\/session\.ts$/,
+                test: /(?:\/dashboard\/src\/views\/account\/lib\/session\.ts$|\/contract\/api-surface\.ts$)/,
                 includeDependenciesRecursively: true,
               },
               {
                 // Split control-plane API clients by domain so Shell, Account,
                 // Notifications, Connections, Home, and Runs load only what
-                // their screens call. Co-locate tiny zero-dep leaves here since
-                // every signed-in route already loads core.
+                // their screens call. Co-locate tiny zero-dep signed-in leaves
+                // (including `contract/credential-query.ts`) here with higher
+                // priority than `startup` so `startup`'s recursive capture of
+                // `contract/safe-link.ts` never pulls the credential denylist
+                // onto public routes.
                 name: "control-api-core",
-                test: /(?:\/dashboard\/src\/lib\/(?:control-api-core|random-uuid|capsule-list-reset|install-config-list-reset|safe-app-icon)\.ts$|\/dashboard\/src\/views\/app\/app-history-reset\.ts$)/,
+                priority: 10,
+                test: /(?:\/dashboard\/src\/lib\/(?:control-api-core|random-uuid|capsule-list-reset|install-config-list-reset|safe-app-icon)\.ts$|\/dashboard\/src\/views\/app\/app-history-reset\.ts$|\/contract\/credential-query\.ts$)/,
               },
               {
-                name: "control-api-usage",
-                test: /\/dashboard\/src\/lib\/control-api-usage\.ts$/,
+                name: "usage-quota",
+                test: /\/dashboard\/src\/(?:lib\/control-api-usage|views\/account\/lib\/run-quota)\.ts$/,
               },
               {
-                name: "control-api-notifications",
-                test: /\/dashboard\/src\/lib\/control-api-notifications\.ts$/,
+                name: "usage-format",
+                test: /\/dashboard\/src\/(?:views\/workspace\/connections\/visible-usage|lib\/(?:billing-format|connection-usage-summary))\.ts$/,
               },
               {
                 name: "control-api-write",
                 test: /\/dashboard\/src\/lib\/control-api-write\.ts$/,
               },
               {
-                name: "control-api-app-view",
-                test: /\/dashboard\/src\/lib\/control-api-app-view\.ts$/,
+                name: "app-overview-core",
+                test: /\/dashboard\/src\/(?:lib\/(?:app-page|control-api-app-view|app-access)|views\/app\/(?:app-ui|app-management-reads))\.tsx?$/,
               },
               {
                 name: "control-api-source-read",
@@ -249,7 +254,7 @@ export default defineConfig(({ isSsrBuild }) => ({
               },
               {
                 name: "control-api-installed-apps",
-                test: /\/dashboard\/src\/lib\/control-api-installed-apps\.ts$/,
+                test: /(?:\/dashboard\/src\/lib\/control-api-installed-apps\.ts$|\/contract\/installed-apps\.ts$)/,
               },
               {
                 name: "control-api-installed-apps-legacy",
@@ -269,7 +274,7 @@ export default defineConfig(({ isSsrBuild }) => ({
               },
               {
                 name: "control-api-connections-read",
-                test: /(?:\/dashboard\/src\/lib\/control-api-connections-read\.ts$|\/dashboard\/src\/views\/account\/lib\/recipe-presentation-text\.ts$)/,
+                test: /(?:\/dashboard\/src\/lib\/(?:control-api-connections-read|list-return-cache)\.ts$|\/dashboard\/src\/views\/account\/lib\/recipe-presentation-text\.ts$)/,
               },
               {
                 name: "control-api-connections-manage",
@@ -277,7 +282,7 @@ export default defineConfig(({ isSsrBuild }) => ({
               },
               {
                 name: "control-api-runs-read",
-                test: /\/dashboard\/src\/lib\/(?:control-api-runs-read|run-cancel|initial-plan-retry|run-group-links)\.ts$/,
+                test: /\/dashboard\/src\/lib\/(?:control-api-runs-read|run-cancel|initial-plan-retry|run-group-links|run-approval)\.ts$/,
               },
               {
                 name: "control-api-runs-manage",
@@ -288,12 +293,13 @@ export default defineConfig(({ isSsrBuild }) => ({
                 test: /\/dashboard\/src\/lib\/control-api-install\.ts$/,
               },
               {
-                // Keep lucide-solid's tiny Icon primitive (plus `log-in` used
-                // only by SignInView/StandaloneSignInMethods) separate from
-                // `controls` so public `/sign-in` never pulls shared UI
-                // controls or pays an extra micro-chunk for one icon.
+                // Keep lucide-solid's tiny Icon primitive (plus `log-in` and
+                // `arrow-right` shared with public `/sign-in` /
+                // `StandaloneSignInMethods`) separate from `controls` so public
+                // `/sign-in` never pulls shared UI controls or pays extra
+                // micro-chunks for individual icons.
                 name: "lucide-icon",
-                test: /\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/(?:Icon|defaultAttributes|icons\/log-in)\.jsx?$/,
+                test: /\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/(?:Icon|defaultAttributes|icons\/(?:log-in|arrow-right))\.jsx?$/,
               },
               {
                 // Shared signed-in shell helpers, workspace-list, and small
@@ -301,7 +307,7 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // out so public `/legal/*`, `/sign-in`, and cold signed-in
                 // routes stay free of heavy error-mapping tables.
                 name: "shell-tools",
-                test: /(?:\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2|circle-user-round)\.jsx?$|\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:app-url|chunk-error|workspace-list|workspace-state|workspace-labels|error-copy-core|confirm-dialog|tab-browse|list-return|account-api-error|resource-read|provider-labels|live-attention))\.tsx?$)/,
+                test: /(?:\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2|circle-user-round)\.jsx?$|\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:app-url|chunk-error|lazy-chunk-error|workspace-list|workspace-state|workspace-labels|error-copy-core|confirm-dialog|tab-browse|list-return|account-api-error|resource-read|provider-labels|live-attention))\.tsx?$)/,
               },
               {
                 name: "error-copy",
@@ -309,8 +315,8 @@ export default defineConfig(({ isSsrBuild }) => ({
               },
               {
                 name: "controls",
-                test: /\/(?:node_modules\/lucide-solid\/(?!.*icons\/(?:log-in|arrow-right))|src\/components\/ui\/(?!DataTable\.(?:tsx|css)$|KVList\.(?:tsx|css)$)|src\/views\/account\/components\/RelativeTime\.tsx$)/,
-                minShareCount: 3,
+                test: /\/(?:node_modules\/lucide-solid\/(?!.*icons\/(?:log-in|arrow-right)|.*icons\/key-round)|src\/components\/ui\/(?!DataTable\.(?:tsx|css)$|KVList\.(?:tsx|css)$)|src\/views\/account\/components\/RelativeTime\.tsx$)/,
+                minShareCount: 2,
               },
               {
                 // Pure URL/handoff helpers shared by /sign-in, /connections,
@@ -318,13 +324,26 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // /sign-in and /connections never pull control-api-apps or
                 // git-plan-reconcile.
                 name: "install-return-context",
-                test: /\/dashboard\/src\/lib\/(?:install-return-context|install-link|app-handoff)\.ts$/,
+                test: /(?:\/dashboard\/src\/lib\/(?:install-return-context|install-link|app-handoff)|\/contract\/app-handoff)\.ts$/,
               },
               {
                 // Home and Store share these tiny navigation helpers. The
                 // authenticated status reader stays a separate lazy import.
                 name: "install-navigation",
                 test: /(?:\/src\/(?:lib\/install-activity-(?:feed|key|link)|views\/new\/install-attempt-url)\.ts$|\/contract\/install-configs\.ts$)/,
+              },
+              {
+                // Shared lightweight Store-identity and lazy-loader helpers for
+                // `/new`, `/new?git=...`, and `/new?tcsBase=...` without pulling
+                // `store-catalogue`, `StorePage`, `AppInstallStoreMeta`, or `tcs-detail`.
+                name: "new-shared",
+                test: /\/dashboard\/src\/(?:lib\/tcs-listing-identity|views\/new\/install-store-loaders)\.ts$/,
+              },
+              {
+                // Co-locate `/new?...` install flow helpers so plain Git and TCS
+                // installs avoid 4 extra micro-chunks without touching `/new` Store.
+                name: "install-flow-helpers",
+                test: /\/dashboard\/src\/views\/new\/(?:(?:install-draft-history|install-screen|install-runner|install-labels)\.ts|InstallProgressCard\.tsx)$/,
               },
               {
                 // Store startup reads its directory, sources, labels and client together.
@@ -338,7 +357,7 @@ export default defineConfig(({ isSsrBuild }) => ({
               },
               {
                 name: "app-identity",
-                test: /\/src\/(?:components\/AppFace\.tsx|lib\/(?:app-face|capsules-ui)\.ts)$/,
+                test: /\/src\/(?:components\/AppFace\.tsx|lib\/(?:app-face|capsules-ui|state-version-readiness)\.ts)$/,
               },
             ],
           },

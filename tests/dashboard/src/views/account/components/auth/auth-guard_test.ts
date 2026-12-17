@@ -5,6 +5,7 @@ import ts from "typescript";
 import * as sessionModule from "../../../../../../../dashboard/src/views/account/lib/session.ts";
 import * as preflightModule from "../../../../../../../dashboard/src/lib/shared-auth-session-preflight.ts";
 import * as hostedBrowserLoginModule from "../../../../../../../dashboard/src/lib/hosted-browser-login.ts";
+import * as signInRedirectModule from "../../../../../../../dashboard/src/lib/sign-in-redirect.ts";
 import * as appUrlModule from "../../../../../../../dashboard/src/lib/app-url.ts";
 
 const source = readFileSync(
@@ -124,6 +125,9 @@ function unwrapSolidValue(value: unknown): unknown {
 
 async function compileAuthGuardForTest(
   solid: typeof import("solid-js"),
+  options?: {
+    readonly loadHostedLogin?: () => Promise<typeof hostedBrowserLoginModule>;
+  },
 ) {
   const babel = (
     await import(resolve(dashboardDir, "node_modules/@babel/core/lib/index.js"))
@@ -154,6 +158,7 @@ async function compileAuthGuardForTest(
     "../../../../components/ui/Button.tsx": "__button",
     "../../../../lib/shared-auth-session-preflight.ts": "__preflight",
     "../../../../lib/hosted-browser-login.ts": "__hostedLogin",
+    "../../../../lib/sign-in-redirect.ts": "__signInRedirect",
     "../../../../lib/app-url.ts": "__appUrl",
   };
   const rewritten = compiled.code
@@ -173,6 +178,17 @@ async function compileAuthGuardForTest(
         return `const ${name} = ${binding};`;
       },
     )
+    .replaceAll(
+      /import\("([^"]+)"\)/gu,
+      (_m: string, specifier: string) => {
+        if (specifier === "../../../../lib/hosted-browser-login.ts") {
+          return "__loadHostedLogin()";
+        }
+        const binding = importBindings[specifier];
+        if (!binding) throw new Error(`Unexpected dynamic import: ${specifier}`);
+        return `Promise.resolve(${binding})`;
+      },
+    )
     .replaceAll(/^export default function AuthGuard/gmu, "function AuthGuard");
 
   const solidWeb = {
@@ -190,6 +206,9 @@ async function compileAuthGuardForTest(
   const i18n = { t: (key: string) => key };
   const Button = () => ({ button: true });
 
+  const loadHostedLogin =
+    options?.loadHostedLogin ?? (() => Promise.resolve(hostedBrowserLoginModule));
+
   return new Function(
     "__solidWeb",
     "__solid",
@@ -199,7 +218,9 @@ async function compileAuthGuardForTest(
     "__button",
     "__preflight",
     "__hostedLogin",
+    "__signInRedirect",
     "__appUrl",
+    "__loadHostedLogin",
     `${rewritten}\nreturn AuthGuard;`,
   )(
     solidWeb,
@@ -210,7 +231,9 @@ async function compileAuthGuardForTest(
     Button,
     preflightModule,
     hostedBrowserLoginModule,
+    signInRedirectModule,
     appUrlModule,
+    loadHostedLogin,
   ) as (props: {
     children: (session: () => sessionModule.SessionRecord) => unknown;
   }) => unknown;
@@ -386,5 +409,214 @@ describe("AuthGuard bfcache pageshow recovery", () => {
     disposeGuard?.();
     disposeGuard = undefined;
     expect(env.listenerCount("pageshow")).toBe(listenersBeforeDispose - 1);
+  });
+
+  test("suppresses stale redirect when AuthGuard unmounts while hosted-browser-login chunk is in flight", async () => {
+    const solid = (await import(
+      resolve(dashboardDir, "node_modules/solid-js/dist/solid.js")
+    )) as typeof import("solid-js");
+
+    for (const outcome of ["resolve", "reject"] as const) {
+      disposeGuard?.();
+      disposeGuard = undefined;
+      Date.now = realDateNow;
+      globalThis.fetch = (async () => new Response(null, { status: 204 })) as typeof fetch;
+      sessionModule.clearSession();
+      hostedBrowserLoginModule.resetHostedBrowserLoginForTest();
+      preflightModule.clearSharedAuthSessionPreflight();
+      restoreGlobals();
+
+      let importRequests = 0;
+      const deferredImport =
+        Promise.withResolvers<typeof hostedBrowserLoginModule>();
+      const AuthGuard = await compileAuthGuardForTest(solid, {
+        loadHostedLogin: () => {
+          importRequests += 1;
+          return deferredImport.promise;
+        },
+      });
+
+      const env = installBrowserMocks();
+      const expiredNow = realDateNow() + 60_000;
+      Date.now = () => expiredNow;
+      let loginFetches = 0;
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path === "/auth/oidc/session") {
+          return Response.json({ authenticated: false }, { status: 401 });
+        }
+        if (path.startsWith("/api/v1/dashboard/bootstrap?")) {
+          return Response.json({ error: "unauthenticated" }, { status: 401 });
+        }
+        if (path.startsWith("/auth/oidc/login")) {
+          loginFetches += 1;
+          return Response.json({
+            location: "https://auth-staging.takos.jp/oauth/authorize?state=unmount",
+          });
+        }
+        throw new Error(`unexpected fetch: ${path}`);
+      }) as typeof fetch;
+
+      solid.createRoot((dispose) => {
+        disposeGuard = dispose;
+        AuthGuard({
+          children: (session) => ({ authenticatedSubject: session().subject }),
+        });
+      });
+
+      await flushAsync();
+      expect(importRequests, `${outcome}: chunk import must be in flight`).toBe(1);
+      expect(env.navigations, `${outcome}: before settlement`).toEqual([]);
+
+      // Unmount AuthGuard while the lazy hosted-browser-login chunk is still loading.
+      disposeGuard?.();
+      disposeGuard = undefined;
+
+      if (outcome === "resolve") {
+        deferredImport.resolve(hostedBrowserLoginModule);
+      } else {
+        deferredImport.reject(new Error("chunk load failed"));
+      }
+      await flushAsync();
+
+      expect(loginFetches, `${outcome}: must not start login after unmount`).toBe(0);
+      expect(env.navigations, `${outcome}: must not navigate after unmount`).toEqual([]);
+    }
+  });
+
+  test("suppresses stale redirect when cross-tab session recovery clears redirectingToLogin while chunk is in flight, and falls back when still active", async () => {
+    const solid = (await import(
+      resolve(dashboardDir, "node_modules/solid-js/dist/solid.js")
+    )) as typeof import("solid-js");
+
+    for (const outcome of ["resolve", "reject"] as const) {
+      disposeGuard?.();
+      disposeGuard = undefined;
+      Date.now = realDateNow;
+      globalThis.fetch = (async () => new Response(null, { status: 204 })) as typeof fetch;
+      sessionModule.clearSession();
+      hostedBrowserLoginModule.resetHostedBrowserLoginForTest();
+      preflightModule.clearSharedAuthSessionPreflight();
+      restoreGlobals();
+
+      let importRequests = 0;
+      const deferredImport =
+        Promise.withResolvers<typeof hostedBrowserLoginModule>();
+      const AuthGuard = await compileAuthGuardForTest(solid, {
+        loadHostedLogin: () => {
+          importRequests += 1;
+          return deferredImport.promise;
+        },
+      });
+
+      const env = installBrowserMocks();
+      const expiredNow = realDateNow() + 60_000;
+      Date.now = () => expiredNow;
+      let authenticated = false;
+      let loginFetches = 0;
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path === "/auth/oidc/session") {
+          return Response.json(
+            { authenticated },
+            { status: authenticated ? 200 : 401 },
+          );
+        }
+        if (path.startsWith("/api/v1/dashboard/bootstrap?")) {
+          if (!authenticated) {
+            return Response.json({ error: "unauthenticated" }, { status: 401 });
+          }
+          return Response.json(
+            { session: { subject: "tsub_recovered" } },
+            { headers: { "x-takosumi-shared-auth-read": "1" } },
+          );
+        }
+        if (path.startsWith("/auth/oidc/login")) {
+          loginFetches += 1;
+          return Response.json({
+            location: "https://auth-staging.takos.jp/oauth/authorize?state=recovered",
+          });
+        }
+        throw new Error(`unexpected fetch: ${path}`);
+      }) as typeof fetch;
+
+      let rendered: unknown;
+      solid.createRoot((dispose) => {
+        disposeGuard = dispose;
+        rendered = AuthGuard({
+          children: (session) => ({ authenticatedSubject: session().subject }),
+        });
+      });
+
+      await flushAsync();
+      expect(importRequests, `${outcome}: chunk import must be in flight`).toBe(1);
+      expect(env.navigations).toEqual([]);
+
+      // Simulate cross-tab/background session recovery delivering an authenticated
+      // session before the hosted-browser-login chunk finishes loading.
+      authenticated = true;
+      await sessionModule.refreshSessionState(sessionModule.initialSessionOptions);
+      await flushAsync();
+      expect(unwrapSolidValue(rendered)).toEqual({
+        authenticatedSubject: "tsub_recovered",
+      });
+
+      if (outcome === "resolve") {
+        deferredImport.resolve(hostedBrowserLoginModule);
+      } else {
+        deferredImport.reject(new Error("chunk load failed"));
+      }
+      await flushAsync();
+
+      expect(loginFetches, `${outcome}: must not start login after recovery`).toBe(0);
+      expect(env.navigations, `${outcome}: must not navigate after recovery`).toEqual([]);
+    }
+
+    // Contrast: when AuthGuard stays mounted and redirectingToLogin() remains true,
+    // a dynamic-import rejection falls back cleanly to window.location.assign(target).
+    disposeGuard?.();
+    disposeGuard = undefined;
+    Date.now = realDateNow;
+    globalThis.fetch = (async () => new Response(null, { status: 204 })) as typeof fetch;
+    sessionModule.clearSession();
+    hostedBrowserLoginModule.resetHostedBrowserLoginForTest();
+    preflightModule.clearSharedAuthSessionPreflight();
+    restoreGlobals();
+
+    let rejectImportRequests = 0;
+    const AuthGuardReject = await compileAuthGuardForTest(solid, {
+      loadHostedLogin: () => {
+        rejectImportRequests += 1;
+        return Promise.reject(new Error("chunk load failed"));
+      },
+    });
+    const env = installBrowserMocks();
+    const expiredNow = realDateNow() + 60_000;
+    Date.now = () => expiredNow;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/auth/oidc/session") {
+        return Response.json({ authenticated: false }, { status: 401 });
+      }
+      if (path.startsWith("/api/v1/dashboard/bootstrap?")) {
+        return Response.json({ error: "unauthenticated" }, { status: 401 });
+      }
+      throw new Error(`unexpected fetch: ${path}`);
+    }) as typeof fetch;
+
+    solid.createRoot((dispose) => {
+      disposeGuard = dispose;
+      AuthGuardReject({
+        children: (session) => ({ authenticatedSubject: session().subject }),
+      });
+    });
+
+    await flushAsync();
+    expect(rejectImportRequests).toBe(1);
+    expect(env.navigations).toEqual([
+      { mode: "assign", url: "/sign-in?return=%2Fapps%2Fcap_1" },
+    ]);
   });
 });

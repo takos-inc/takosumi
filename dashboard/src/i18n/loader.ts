@@ -42,6 +42,10 @@ export const ALL_MESSAGE_SLICES: readonly MessageSlice[] = [
   "install",
 ];
 
+const HOME_RUN_ERRORS: readonly MessageSlice[] = ["home", "run-errors"];
+const HOME_ERRORS: readonly MessageSlice[] = ["home", "run-errors", "error-copy"];
+const HOME_APP_OVERVIEW: readonly MessageSlice[] = ["home", "app-overview"];
+
 export const SCOPE_SLICES: Readonly<
   Record<PageMessageScope, readonly MessageSlice[]>
 > = {
@@ -52,11 +56,11 @@ export const SCOPE_SLICES: Readonly<
   "commercial-billing": ["home", "account", "usage", "commercial-billing"],
   notifications: ["home", "notifications", "run-errors"],
   connections: ["home", "connections"],
-  errors: ["home", "run-errors", "error-copy"],
-  "run-errors": ["home", "run-errors"],
-  "error-copy": ["home", "run-errors", "error-copy"],
-  app: ["home", "app-overview"],
-  "app-overview": ["home", "app-overview"],
+  errors: HOME_ERRORS,
+  "run-errors": HOME_RUN_ERRORS,
+  "error-copy": HOME_ERRORS,
+  app: HOME_APP_OVERVIEW,
+  "app-overview": HOME_APP_OVERVIEW,
   "app-manage": [
     "home",
     "app-overview",
@@ -67,7 +71,8 @@ export const SCOPE_SLICES: Readonly<
   "app-phone": ["home", "app-phone"],
   runs: ["home", "runs", "run-errors"],
   "run-review": ["home", "run-review"],
-  install: [
+  install: ["home", "install"],
+  "install-execution": [
     "home",
     "connections",
     "app-overview",

@@ -194,6 +194,7 @@
 @media (min-width: 721px) {
   .conn-details > summary .conn-summary-badges {
     flex-wrap: nowrap;
+    flex-shrink: 0;
   }
   .conn-details > summary .tg-settings-row-text {
     grid-template-columns: minmax(0, 1fr);
@@ -206,6 +207,7 @@
     white-space: nowrap;
   }
   .conn-usage-inline-pill {
+    flex-shrink: 0;
     max-width: 15rem;
     overflow: hidden;
     text-overflow: ellipsis;

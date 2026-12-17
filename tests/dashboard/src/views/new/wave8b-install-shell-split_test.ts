@@ -40,8 +40,9 @@ if (Bun.env.TAKOSUMI_WAVE8B_RUNNER_CLIENT !== "1") {
         expect(appInstallPage, `AppInstallPage must not import ${forbidden}`).not.toContain(forbidden);
       }
       // Private Git connections are dynamically imported only after opening the disclosure.
-      expect(appInstallPage).not.toMatch(/^import\b[^;\n]*control-api-connections\.ts/mu);
-      expect(appInstallPage).toContain('import("../../lib/control-api-connections.ts")');
+      expect(appInstallPage).not.toMatch(/^import\b[^;\n]*control-api-connections(?:-read)?\.ts/mu);
+      expect(appInstallPage).toContain('import("../../lib/control-api-connections-read.ts")');
+      expect(appInstallPage).not.toContain('import("../../lib/control-api-connections.ts")');
       expect(appInstallPage).toContain('import("../../lib/provider-connections.ts")');
 
       // InstallView and StorePage also avoid pulling sha2/control-api-install via install-start-receipt,
@@ -152,7 +153,7 @@ if (Bun.env.TAKOSUMI_WAVE8B_RUNNER_CLIENT !== "1") {
         installAttemptRunner.indexOf("</details>", installAttemptRunner.indexOf('data-testid="installed-phone-options"')),
       );
       expect(phoneBlock).toContain("<ErrorBoundary fallback=");
-      expect(phoneBlock).toContain("<PhoneSectionLoadError error={error} retry={retry} />");
+      expect(phoneBlock).toContain("<PhoneSectionLoadError error={error} retry={retry} isDisposed={() => disposed} />");
       expect(phoneBlock).toContain("<AppPhoneSection url={url()} appName={props.title()} />");
       expect(installAttemptRunner).toContain('data-testid="installed-phone-load-error"');
       expect(installAttemptRunner.indexOf('data-testid="installed-phone-options"')).toBeGreaterThan(

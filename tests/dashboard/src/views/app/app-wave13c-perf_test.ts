@@ -380,7 +380,8 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
     }
 
     expect(workspace).toContain('const loadAppsManageApi = routeModule(() => import("../../lib/control-api-apps-manage.ts"));');
-    expect(workspace).toContain('const loadRunsApi = routeModule(() => import("../../lib/control-api-runs.ts"));');
+    expect(workspace).toContain('const loadRunsReadApi = routeModule(() => import("../../lib/control-api-runs-read.ts"));');
+    expect(workspace).toContain('const loadRunsManageApi = routeModule(() => import("../../lib/control-api-runs-manage.ts"));');
     expect(workspace).toContain('const loadNotifications = routeModule(() => import("../../lib/notifications.ts"));');
 
     // clearCaches is synchronous and leaveRemovedApp orders it before navigate("/").
@@ -397,12 +398,12 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
     expect(dismissSlice).toContain("chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message");
     expect(dismissSlice).toContain("refreshNotificationsInBackground(isCurrent);");
 
-    // retry and continueInstall check isCurrent() after loadRunsApi() and pass { isCurrent } to planCapsule.
+    // retry and continueInstall check isCurrent() after loadRunsManageApi() and pass { isCurrent } to planCapsule.
     const retrySlice = between(workspace, "  const retry = (", "\n  // Continuing an install");
-    expect(retrySlice).toContain("const { planCapsule } = await loadRunsApi();");
+    expect(retrySlice).toContain("const { planCapsule } = await loadRunsManageApi();");
     expect(retrySlice).toContain("return extractRunId(await planCapsule(capsuleId(), { isCurrent }));");
     const continueSlice = between(workspace, "  const continueInstall = () =>", "\n  // Continue the existing version");
-    expect(continueSlice).toContain("const { planCapsule } = await loadRunsApi();");
+    expect(continueSlice).toContain("const { planCapsule } = await loadRunsManageApi();");
     expect(continueSlice).toContain("return extractRunId(await planCapsule(capsuleId(), { isCurrent }));");
     expect(continueSlice).toContain("navigate(installAttemptHref(attempt));");
   });

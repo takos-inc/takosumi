@@ -55,6 +55,10 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
     resolve(import.meta.dir, "../../../../../dashboard/src/views/runs/RunCompletedLaunchSection.tsx"),
     "utf8",
   );
+  const approvalPanelSource = readFileSync(
+    resolve(import.meta.dir, "../../../../../dashboard/src/views/runs/RunApprovalPanel.tsx"),
+    "utf8",
+  );
   const phoneSectionSource = readFileSync(
     resolve(import.meta.dir, "../../../../../dashboard/src/views/app/AppPhoneSection.tsx"),
     "utf8",
@@ -150,9 +154,9 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
     "  const { confirm } = useConfirmDialog();",
   );
   const stopGoBackBlock = between(
-    runViewSource,
-    "                      <Button\n                        variant=\"secondary\"\n                        type=\"button\"\n                        disabled={deploy.busy()}\n                        onClick={() => {",
-    "                        }}\n                      >\n                        {t(\"run.stopGoBack\")}",
+    approvalPanelSource,
+    "          <Button\n            variant=\"secondary\"\n            type=\"button\"\n            disabled={props.deploy.busy()}\n            onClick={() => {",
+    "            }}\n          >\n            {t(\"run.stopGoBack\")}",
   );
   const stopGoBackBody = stopGoBackBlock.slice(stopGoBackBlock.indexOf("onClick={() => {") + "onClick={() => {".length);
   const verifiedHistoryBlock = between(
@@ -659,6 +663,14 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
         ${returnContextBlock}
         ${verifiedHistoryBlock}
         ${groupOriginBlock}
+        const props = {
+          setNeedsConfirm,
+          groupReturnPath,
+          capsuleId,
+          verifiedAppHistoryReturnKey,
+          appReturnHref,
+          navigate,
+        };
         return () => {
           ${stopGoBackBody}
         };

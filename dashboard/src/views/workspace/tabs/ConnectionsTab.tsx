@@ -74,15 +74,10 @@ import {
   Toast,
 } from "../../../components/ui/index.ts";
 import DeferredSettings from "../../../components/DeferredSettings.tsx";
-import {
-  cancelDashboardRecovery,
-  checkingDashboardAsset,
-  isLikelyStaleAssetError,
-  reloadDashboard,
-} from "../../../lib/chunk-reload.ts";
-import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
+import { useLazyChunkError } from "../../../lib/lazy-chunk-error.ts";
+import { createOfflineState } from "../../../lib/offline.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
-import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";
+import { routeModule } from "../../../lib/route-module.ts";
 import {
   CONNECTION_LIST_RETURN_STATE_KEY,
   readConnectionListReturn,
@@ -1122,14 +1117,47 @@ export default function ConnectionsTab(props: {
     if (!disposed) await runTest(id);
   };
 
-  // Which connection is being revoked — tracked per id so only the target row
-  // looks busy while other rows stay disabled for concurrent removal.
-  const [removingId, setRemovingId] = createSignal<string | null>(null);
-  const [preparingRemoveId, setPreparingRemoveId] = createSignal<string | null>(null);
+  // Which connection is being revoked — tracked per id and scoped to the active
+  // list so a slow removal in Workspace A never disables Workspace B's controls.
+  const [removingId, setRemovingId] = createSignal<
+    { readonly scope: ConnectionListScope; readonly id: string } | null
+  >(null);
+  const [preparingRemoveId, setPreparingRemoveId] = createSignal<
+    { readonly scope: ConnectionListScope; readonly id: string } | null
+  >(null);
   const [removalScope, setRemovalScope] = createSignal<() => boolean>();
   const [removalError, setRemovalError] = createSignal<string | null>(null);
   const [removalUnconfirmed, setRemovalUnconfirmed] = createSignal(false);
-  const removeBusy = () => removingId() !== null;
+  const scopedRemovingId = () => {
+    const entry = removingId();
+    return entry && entry.scope === connectionListScope() ? entry.id : null;
+  };
+  const scopedPreparingRemoveId = () => {
+    const entry = preparingRemoveId();
+    return entry && entry.scope === connectionListScope() ? entry.id : null;
+  };
+  const removeBusy = () => scopedRemovingId() !== null;
+  const restoreConnectionsFocusIfLost = () => {
+    queueMicrotask(() => {
+      if (disposed || typeof document === "undefined" || !settingsList?.isConnected) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const host = settingsList.closest(".acct-page") ?? settingsList;
+      const target =
+        settingsList.querySelector<HTMLElement>(".conn-details > summary") ??
+        host.querySelector<HTMLElement>("[data-add-connection]") ??
+        document.getElementById("main");
+      target?.focus({ preventScroll: true });
+    });
+  };
+  let listRetryFocused = false;
+  createEffect(() => {
+    if (!listRetryFocused || providerConnections.loading) return;
+    if (!providerConnections.error) {
+      listRetryFocused = false;
+      restoreConnectionsFocusIfLost();
+    }
+  });
   const captureRemovalFocusRowId = (connectionId: string): string | undefined => {
     const rows = [...settingsList.querySelectorAll<HTMLDetailsElement>(".conn-details")];
     const index = rows.findIndex((row) => row.dataset.connectionRow === connectionId);
@@ -1264,6 +1292,10 @@ export default function ConnectionsTab(props: {
     on(
       connectionListScope,
       () => {
+        setReconnectNotice(undefined);
+        setOauthNotice(null);
+        setRemovingId(null);
+        setPreparingRemoveId(null);
         if (!reconnectController) return;
         reconnectController.abort();
         reconnectController = undefined;
@@ -1427,8 +1459,8 @@ export default function ConnectionsTab(props: {
                             onCancelReconnect={cancelReconnect}
                             testBusy={testBusy(id)}
                             onTest={runTest}
-                            preparingRemoveId={preparingRemoveId()}
-                            removingId={removingId()}
+                            preparingRemoveId={scopedPreparingRemoveId()}
+                            removingId={scopedRemovingId()}
                             removeBusy={removeBusy()}
                             signal={requests.signal}
                             isDisposed={() => disposed}
@@ -1454,8 +1486,16 @@ export default function ConnectionsTab(props: {
                             bumpConnectionListRequest={() => { connectionListRequest += 1; }}
                             refreshConnections={refreshConnections}
                             restoreFocusAfterReconnect={restoreFocusAfterReconnect}
-                            setPreparingRemoveId={setPreparingRemoveId}
-                            setRemovingId={setRemovingId}
+                            setPreparingRemoveId={(nextId) =>
+                              setPreparingRemoveId(
+                                nextId === null ? null : { scope: connectionListScope(), id: nextId },
+                              )
+                            }
+                            setRemovingId={(nextId) =>
+                              setRemovingId(
+                                nextId === null ? null : { scope: connectionListScope(), id: nextId },
+                              )
+                            }
                             setRemovalScope={(scope) => setRemovalScope(() => scope)}
                             setRemovalError={setRemovalError}
                             setRemovalUnconfirmed={setRemovalUnconfirmed}
@@ -1587,7 +1627,13 @@ export default function ConnectionsTab(props: {
 
       <Show when={reconnectNotice()}>
         {(message) => (
-          <Toast tone="success" onDismiss={() => setReconnectNotice(undefined)}>
+          <Toast
+            tone="success"
+            onDismiss={() => {
+              setReconnectNotice(undefined);
+              restoreConnectionsFocusIfLost();
+            }}
+          >
             {message()}
           </Toast>
         )}
@@ -1699,7 +1745,13 @@ export default function ConnectionsTab(props: {
           )}
         </Show>
         <Show when={removalUnconfirmed()}>
-          <Toast tone="neutral" onDismiss={() => setRemovalUnconfirmed(false)}>
+          <Toast
+            tone="neutral"
+            onDismiss={() => {
+              setRemovalUnconfirmed(false);
+              restoreConnectionsFocusIfLost();
+            }}
+          >
             {t("conn.remove.unconfirmed")}
           </Toast>
         </Show>
@@ -1770,6 +1822,10 @@ export default function ConnectionsTab(props: {
                   size="sm"
                   type="button"
                   busy={providerConnections.loading}
+                  onFocus={() => { listRetryFocused = true; }}
+                  onBlur={(event) => {
+                    if (event.relatedTarget) listRetryFocused = false;
+                  }}
                   onClick={() => void refetchProviderConnections()}
                 >
                   {t("common.retry")}
@@ -1868,15 +1924,25 @@ function RowDetailsLoadError(props: {
   readonly error: unknown;
   readonly retry: () => void;
 }) {
-  const unrequested = props.error instanceof OfflineRouteError;
-  const staleAsset = !unrequested &&
-    (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
-  if (!unrequested && !staleAsset) throw props.error;
-  if (!unrequested) console.error("[dashboard] Connection row details error", props.error);
-  const offline = createOfflineState();
-  onCleanup(() => {
-    if (!unrequested) cancelDashboardRecovery(props.error);
+  const chunkError = useLazyChunkError(props.error, {
+    rethrowNonChunk: true,
+    logLabel: "[dashboard] Connection row details error",
   });
+  const { offline, isOfflineError: unrequested, isStaleAsset: staleAsset } = chunkError;
+  const handleRetry = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    if (unrequested && offline()) return;
+    const summary = event.currentTarget
+      .closest("details")
+      ?.querySelector<HTMLElement>(":scope > summary");
+    const hadFocus = typeof document !== "undefined" && document.activeElement === event.currentTarget;
+    props.retry();
+    if (!hadFocus) return;
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      if (summary?.isConnected) summary.focus({ preventScroll: true });
+    });
+  };
   return (
     <div class="conn-row-details-fallback">
       <div class="conn-row-details-error" role="alert" data-testid="conn-row-details-error">
@@ -1891,10 +1957,7 @@ function RowDetailsLoadError(props: {
             size="sm"
             type="button"
             disabled={unrequested && offline()}
-            onClick={() => {
-              if (unrequested && offline()) return;
-              props.retry();
-            }}
+            onClick={handleRetry}
           >
             {t("errorBoundary.tryAgain")}
           </Button>
@@ -1904,11 +1967,9 @@ function RowDetailsLoadError(props: {
             variant="ghost"
             size="sm"
             type="button"
-            busy={checkingDashboardAsset(props.error)}
+            busy={chunkError.isCheckingReload()}
             disabled={offline()}
-            onClick={() => {
-              if (!offline()) reloadDashboard(props.error);
-            }}
+            onClick={chunkError.reload}
           >
             {t("errorBoundary.reload")}
           </Button>

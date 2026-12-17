@@ -159,3 +159,17 @@
     min-height: var(--tg-control-height);
   }
 }
+
+/* Forced-Colors strips box-shadow focus rings; guarantee a visible system
+   Highlight outline on focused form fields on every public and signed-in route. */
+@media (forced-colors: active) {
+  .tg-input:focus,
+  .tg-input:focus-visible,
+  .tg-select:focus,
+  .tg-select:focus-visible,
+  .tg-textarea:focus,
+  .tg-textarea:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}

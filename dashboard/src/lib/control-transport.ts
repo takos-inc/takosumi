@@ -11,7 +11,7 @@ import {
   SHARED_AUTH_READ_HEADER,
   throwIfSharedAuthCallerAborted,
 } from "./shared-auth-session-preflight.ts";
-import { redirectToSignIn } from "./hosted-browser-login.ts";
+import { redirectToSignIn } from "./sign-in-redirect.ts";
 
 export interface RequestOpts {
   readonly cache?: "no-store";

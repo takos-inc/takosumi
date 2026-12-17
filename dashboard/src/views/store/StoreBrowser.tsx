@@ -620,10 +620,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     setSort(v);
     void rebuild();
   };
+  let rootEl: HTMLDivElement | undefined;
   const readFromButton = async (event: MouseEvent & { currentTarget: HTMLButtonElement }, retry = false) => {
     const current = agg();
     if (current.loading || (!retry && current.done)) return;
     const button = event.currentTarget;
+    const root = rootEl ?? button.closest<HTMLElement>(".tcs-root");
     const keyboard = event.detail === 0 && document.activeElement === button;
     const previous = new Set(displayed().map(listingKey));
     let interrupted = false;
@@ -635,7 +637,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       stop();
     }
     if (interrupted || document.hidden) return;
-    if (keyboard && document.activeElement !== button && document.activeElement !== document.body) return;
+    if (
+      keyboard &&
+      document.activeElement !== button &&
+      document.activeElement !== document.body &&
+      document.activeElement !== document.documentElement
+    ) return;
     const first = displayed().find(listing => !previous.has(listingKey(listing)));
     const title = first && listingButtons.get(listingKey(first));
     const target = [title, pageRetry, catalogRetry, moreButton].find(element => element?.isConnected);
@@ -649,8 +656,15 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         const delta = Math.min(rect.bottom - viewport.bottom + 8, rect.top - viewport.top - 8);
         if (delta > 0 && rect.top < window.innerHeight) window.scrollBy({ top: delta, behavior: "instant" });
       }
-    } else if (keyboard && !displayed().length && searchEl?.isConnected) {
-      restoreListFocus(searchEl);
+    } else if (keyboard) {
+      const cards = displayed().length > 0 ? root?.querySelectorAll<HTMLElement>(".tcs-card-open") : undefined;
+      const lastCard = cards?.length ? cards[cards.length - 1] : undefined;
+      if (lastCard?.isConnected) {
+        const card = lastCard.closest<HTMLElement>("[data-tcs-listing-id]") ?? lastCard;
+        restoreListFocus(lastCard, undefined, card);
+      } else if (searchEl?.isConnected) {
+        restoreListFocus(searchEl);
+      }
     }
   };
   // Store nodes are the single source of installable listings; the dashboard
@@ -1240,6 +1254,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   return (
     <div
+      ref={rootEl}
       class="tcs-root"
       classList={{ "tcs-page-list": Boolean(props.onSelectListing) }}
       data-tcs-initial-load={initialCatalogPending() ? "" : undefined}

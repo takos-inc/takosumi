@@ -39,6 +39,13 @@ const completedLaunchSectionSource = readFileSync(
   ),
   "utf8",
 );
+const approvalPanelSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/runs/RunApprovalPanel.tsx",
+  ),
+  "utf8",
+);
 const planResourceListSource = readFileSync(
   resolve(
     import.meta.dir,
@@ -100,17 +107,21 @@ describe("RunView", () => {
 
   test("a retained Restore Run has a history message and both approval guards apply", () => {
     expect(source).toContain('canApproveRun(r) && reviewState(r) === "ready"');
-    expect(source).toContain('<Show when={canApproveCurrentRun(r()) && !heldUninstallApp(r())}>');
-    expect(source).toContain('if (isRouting() || !r || !canApproveCurrentRun(r) || approve.busy() || heldUninstallApp(r)) return;');
+    expect(approvalPanelSource).toContain('<Show when={props.canApproveCurrentRun(r()) && !props.heldUninstallApp(r())}>');
+    expect(approvalPanelSource).toMatch(
+      /props\.isRouting\(\)\s*\|\|\s*!r\s*\|\|\s*!props\.canApproveCurrentRun\(r\)\s*\|\|\s*props\.approve\.busy\(\)\s*\|\|\s*props\.heldUninstallApp\(r\)/u,
+    );
     expect(decisionActionsSource).toMatch(
       /deps\.isRouting\(\)\s*\|\|\s*!deps\.ownsApply\(attempt\)\s*\|\|\s*!deps\.canApproveCurrentRun\(current\)\s*\|\|\s*deps\.heldUninstallApp\(current\)/u,
     );
-    expect(source).toContain('if (!ok || !ownsApply(attempt) || !canApproveCurrentRun(runLatest()) || approve.busy() || heldUninstallApp(r)) return;');
+    expect(approvalPanelSource).toMatch(
+      /!ok\s*\|\|\s*!props\.ownsApply\(attempt\)\s*\|\|\s*!props\.canApproveCurrentRun\(props\.runLatest\(\)\)\s*\|\|\s*props\.approve\.busy\(\)\s*\|\|\s*props\.heldUninstallApp\(r\)/u,
+    );
     expect(source).toContain('if (r.type === "restore" && r.status === "waiting_approval")');
     expect(source).toContain('t("run.summary.restoreApprovalRetired")');
-    expect(source).not.toContain('run.approveConfirm.restore');
-    expect(source).toContain('if (r.type !== "destroy_plan")');
-    expect(source).toContain('title: t("run.approveConfirm.destroyTitle")');
+    expect(source + approvalPanelSource).not.toContain('run.approveConfirm.restore');
+    expect(approvalPanelSource).toContain('if (r.type !== "destroy_plan")');
+    expect(approvalPanelSource).toContain('title: t("run.approveConfirm.destroyTitle")');
     expect(en["run.summary.restoreApprovalRetired"]).toContain("legacy restore request");
     expect(ja["run.summary.restoreApprovalRetired"]).toContain("承認受付は終了");
   });
@@ -208,9 +219,9 @@ describe("RunView", () => {
     expect(restart.indexOf("await abandonUnappliedCapsule")).toBeLessThan(
       restart.indexOf("input.navigate("),
     );
-    expect(source).toContain("ordinaryRetryAllowed()");
+    expect(approvalPanelSource).toContain("props.ordinaryRetryAllowed()");
     expect(source).toContain("capsuleLatest()?.id !== r.capsuleId");
-    expect(source).toContain('t("run.restartLatestSource")');
+    expect(approvalPanelSource).toContain('t("run.restartLatestSource")');
     expect(ja["run.restartLatestSource"]).toContain("最新のソース");
     expect(en["run.restartLatestSource"]).toContain("latest source");
     expect(ja["run.restartLatestSourceConfirm.message"]).toContain(
@@ -228,16 +239,16 @@ describe("RunView", () => {
 
   test("cancelling a run requires an explicit named confirmation", () => {
     expect(source).toContain("useConfirmDialog");
-    expect(source).toContain('t("run.cancelConfirm.title")');
-    expect(source).toContain(
+    expect(approvalPanelSource).toContain('t("run.cancelConfirm.title")');
+    expect(approvalPanelSource).toContain(
       't("run.cancelConfirm.message", { name, operation })',
     );
-    expect(source).toContain(
+    expect(approvalPanelSource).toContain(
       't("run.cancelConfirm.messageGeneric", { operation })',
     );
-    expect(source).toContain("onClick={() => void confirmCancel()}");
+    expect(approvalPanelSource).toContain("onClick={() => void confirmCancel()}");
     // The one-click path must be gone.
-    expect(source).not.toContain("onClick={() => void cancel.run()}");
+    expect(source + approvalPanelSource).not.toContain("onClick={() => void cancel.run()}");
     expect(ja["run.cancelConfirm.message"]).toContain("{name}");
     expect(ja["run.cancelConfirm.message"]).toContain("{operation}");
     expect(en["run.cancelConfirm.message"]).toContain("{name}");
@@ -308,14 +319,14 @@ describe("RunView", () => {
     expect(source).toContain("const groupId = groupReturnPath() ? runLatest()?.runGroupId : undefined;");
     expect(applyHrefBlock).toContain("withRunGroupOrigin(withAppHistoryOrigin(withHandoff))");
 
-    const stopGoBackIndex = source.indexOf('t("run.stopGoBack")');
+    const stopGoBackIndex = approvalPanelSource.indexOf('t("run.stopGoBack")');
     expect(stopGoBackIndex).toBeGreaterThan(0);
-    const stopGoBackBlock = source.slice(stopGoBackIndex - 850, stopGoBackIndex);
-    expect(stopGoBackBlock).toContain("const groupPath = groupReturnPath();");
-    expect(stopGoBackBlock).toContain("if (groupPath) {\n                            navigate(groupPath);");
-    expect(stopGoBackBlock).toContain('navigate("/apps");');
-    expect(stopGoBackBlock).toContain("const key = verifiedAppHistoryReturnKey(id);");
-    expect(stopGoBackBlock).toContain("appReturnHref(id),");
+    const stopGoBackBlock = approvalPanelSource.slice(stopGoBackIndex - 850, stopGoBackIndex);
+    expect(stopGoBackBlock).toContain("const groupPath = props.groupReturnPath();");
+    expect(stopGoBackBlock).toContain("if (groupPath) {\n                props.navigate(groupPath);");
+    expect(stopGoBackBlock).toContain('props.navigate("/apps");');
+    expect(stopGoBackBlock).toContain("const key = props.verifiedAppHistoryReturnKey(id);");
+    expect(stopGoBackBlock).toContain("props.appReturnHref(id),");
     expect(stopGoBackBlock).toContain("key ? { state: { takosumiAppHistory: key }, scroll: false } : undefined");
   });
 

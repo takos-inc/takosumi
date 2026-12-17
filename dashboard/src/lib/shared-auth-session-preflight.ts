@@ -47,6 +47,27 @@ const tickets = new WeakMap<
   { readonly generation: number; readonly route: RoutePresence }
 >();
 
+const PROBE_SUPERSEDED_MESSAGE = "Hosted session probe was superseded.";
+const PROBE_UNAVAILABLE_MESSAGE = "Hosted session probe is unavailable.";
+const ROUTE_UNAVAILABLE_MESSAGE = "Hosted session route became unavailable.";
+const ESTABLISHED_UNAVAILABLE_MESSAGE =
+  "Established Hosted session route became unavailable.";
+
+function preflightError(
+  message: string,
+  status = 0,
+  cause?: unknown,
+): SharedAuthSessionPreflightError {
+  return new SharedAuthSessionPreflightError(
+    status,
+    "",
+    new Headers(),
+    undefined,
+    message,
+    cause,
+  );
+}
+
 function aborted(): DOMException {
   return new DOMException("Request was aborted.", "AbortError");
 }
@@ -168,13 +189,7 @@ async function withHostedSessionDeadline<T>(read: (signal: AbortSignal) => Promi
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new SharedAuthSessionPreflightError(
-        0,
-        "",
-        new Headers(),
-        undefined,
-        "Hosted session probe timed out.",
-      ));
+      reject(preflightError("Hosted session probe timed out."));
       controller.abort();
     }, HEALTH_DEADLINE_MS);
   });
@@ -231,14 +246,7 @@ async function readHealth(signal: AbortSignal, assertCurrent?: () => void): Prom
     }, (route) => route === "absent");
   } catch (error) {
     if (error instanceof SharedAuthSessionPreflightError) throw error;
-    throw new SharedAuthSessionPreflightError(
-      0,
-      "",
-      new Headers(),
-      undefined,
-      "Hosted session probe transport is unavailable.",
-      error,
-    );
+    throw preflightError("Hosted session probe transport is unavailable.", 0, error);
   }
 }
 
@@ -302,9 +310,7 @@ export async function probeInitialSharedAuthSession<T extends { readonly authent
   let bootstrap: T | undefined;
   const assertCurrent = () => {
     if (capturedGeneration !== generation) {
-      throw new SharedAuthSessionPreflightError(
-        0, "", new Headers(), undefined, "Hosted session probe was superseded.",
-      );
+      throw preflightError(PROBE_SUPERSEDED_MESSAGE);
     }
   };
   const request = initialInflight ?? (readBootstrap && !healthInflight
@@ -331,10 +337,7 @@ export async function probeInitialSharedAuthSession<T extends { readonly authent
     const route = await request;
     assertCurrent();
     if (route === "absent" && establishedHostedRoute) {
-      throw new SharedAuthSessionPreflightError(
-        404, "", new Headers(), undefined,
-        "Established Hosted session route became unavailable.",
-      );
+      throw preflightError(ESTABLISHED_UNAVAILABLE_MESSAGE, 404);
     }
     if (route === "present") establishedHostedRoute = true;
     knownRoute = route;
@@ -347,10 +350,7 @@ export async function probeInitialSharedAuthSession<T extends { readonly authent
       knownRoute = "failed";
       initialFailure = error instanceof SharedAuthSessionPreflightError
         ? error
-        : new SharedAuthSessionPreflightError(
-          0, "", new Headers(), undefined,
-          "Hosted session probe is unavailable.", error,
-        );
+        : preflightError(PROBE_UNAVAILABLE_MESSAGE, 0, error);
     }
     throw error;
   } finally {
@@ -395,9 +395,7 @@ export function requireSharedAuthReadResponse(response: Response): void {
   if ((response.ok || response.status === 404) &&
     response.headers.get(SHARED_AUTH_READ_HEADER) !== "1") {
     invalidateRecentSharedAuthProbe();
-    throw new SharedAuthSessionPreflightError(
-      503, "", new Headers(), undefined, "Hosted session route became unavailable.",
-    );
+    throw preflightError(ROUTE_UNAVAILABLE_MESSAGE, 503);
   }
 }
 
@@ -414,10 +412,7 @@ export function preflightSharedAuthSession(
   if (initialTicket) {
     const held = tickets.get(initialTicket);
     if (!held || held.generation !== generation || held.route !== knownRoute) {
-      throw new SharedAuthSessionPreflightError(
-        0, "", new Headers(), undefined,
-        "Hosted session probe handoff is invalid.",
-      );
+      throw preflightError("Hosted session probe handoff is invalid.");
     }
     tickets.delete(initialTicket);
     return undefined;
@@ -428,22 +423,13 @@ export function preflightSharedAuthSession(
     return forCaller(pendingInitial, signal).then((route) => {
       throwIfSharedAuthCallerAborted(signal);
       if (generation !== capturedGeneration) {
-        throw new SharedAuthSessionPreflightError(
-          0, "", new Headers(), undefined,
-          "Hosted session probe was superseded.",
-        );
+        throw preflightError(PROBE_SUPERSEDED_MESSAGE);
       }
       if (route === "absent" && establishedHostedRoute) {
-        throw new SharedAuthSessionPreflightError(
-          404, "", new Headers(), undefined,
-          "Established Hosted session route became unavailable.",
-        );
+        throw preflightError(ESTABLISHED_UNAVAILABLE_MESSAGE, 404);
       }
       if (knownRoute === "failed") {
-        throw initialFailure ?? new SharedAuthSessionPreflightError(
-          0, "", new Headers(), undefined,
-          "Hosted session probe is unavailable.",
-        );
+        throw initialFailure ?? preflightError(PROBE_UNAVAILABLE_MESSAGE);
       }
       if (route !== "present" && route !== "absent") {
         throw new Error("Hosted session route is invalid.");
@@ -451,27 +437,18 @@ export function preflightSharedAuthSession(
     });
   }
   if (knownRoute === "failed") {
-    throw initialFailure ?? new SharedAuthSessionPreflightError(
-      0, "", new Headers(), undefined,
-      "Hosted session probe is unavailable.",
-    );
+    throw initialFailure ?? preflightError(PROBE_UNAVAILABLE_MESSAGE);
   }
   if (knownRoute !== "present") return undefined;
   const capturedGeneration = generation;
   return forCaller(startHealth(false), signal).then((route) => {
     throwIfSharedAuthCallerAborted(signal);
     if (generation !== capturedGeneration) {
-      throw new SharedAuthSessionPreflightError(
-        0, "", new Headers(), undefined,
-        "Hosted session probe was superseded.",
-      );
+      throw preflightError(PROBE_SUPERSEDED_MESSAGE);
     }
     if (route !== "present") {
       // A once-present RP cannot be silently downgraded to ordinary OSS.
-      throw new SharedAuthSessionPreflightError(
-        404, "", new Headers(), undefined,
-        "Hosted session route became unavailable.",
-      );
+      throw preflightError(ROUTE_UNAVAILABLE_MESSAGE, 404);
     }
   });
 }

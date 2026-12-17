@@ -77,11 +77,7 @@ export async function loadTakosumiRuntimeCapabilities(
   }
   let capabilities: unknown = wellKnown.capabilities;
   if (!isTakosumiProductCapabilities(capabilities)) {
-    const response = await fetchImpl(capabilitiesUrl, {
-      headers: { accept: "application/json" },
-      credentials: "same-origin",
-      signal,
-    });
+    const response = await fetchImpl(capabilitiesUrl, { ...DISCOVERY_OPTIONS, signal });
     if (!response.ok) {
       throw new Error(`Takosumi capabilities failed (${response.status})`);
     }
@@ -120,17 +116,14 @@ export function dashboardDocsHref(): string {
 function isTakosumiProductCapabilities(
   value: unknown,
 ): value is TakosumiProductCapabilities {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
+  if (!isRecord(value)) return false;
   return (
-    typeof record.apiVersion === "string" &&
-    isRecord(record.resources) &&
-    isRecord(record.adapters) &&
-    isRecord(record.identity) &&
-    isRecord(record.operator) &&
-    Array.isArray(record.extensions)
+    typeof value.apiVersion === "string" &&
+    isRecord(value.resources) &&
+    isRecord(value.adapters) &&
+    isRecord(value.identity) &&
+    isRecord(value.operator) &&
+    Array.isArray(value.extensions)
   );
 }
 

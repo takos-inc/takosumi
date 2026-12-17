@@ -6,5 +6,10 @@ import { routeModule } from "../../lib/route-module.ts";
 // and decisions, including whether the original Store click is still valid.
 export const InstallScreen = lazy(routeModule(
   () => import("./InstallSheet.tsx").then((module) => ({ default: module.InstallScreen })),
-  () => ensurePageMessages("run-review"),
+  async () => {
+    await Promise.all([
+      ensurePageMessages("install-execution"),
+      ensurePageMessages("run-review"),
+    ]);
+  },
 ));

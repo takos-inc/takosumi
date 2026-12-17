@@ -66,6 +66,7 @@ export default function AppHistorySection(props: {
   let moreButtonFocused = false;
   let countBeforeMore = 0;
   let runsAtRefreshRetry: readonly Run[] | undefined;
+  let restoreAfterErrorRetry = false;
   onCleanup(() => { disposed = true; });
   const [refreshRetrying, setRefreshRetrying] = createSignal(false);
   const history = createMemo(() =>
@@ -124,8 +125,27 @@ export default function AppHistorySection(props: {
       },
     ),
   );
-  const reloadHistory = () => {
+  const showErrorRow = () => props.failed || props.refreshFailed || refreshRetrying();
+  createEffect(
+    on(showErrorRow, (showing, wasShowing) => {
+      if (wasShowing && !showing && restoreAfterErrorRetry) {
+        restoreAfterErrorRetry = false;
+        queueMicrotask(() => {
+          if (disposed || typeof document === "undefined") return;
+          const active = document.activeElement;
+          if (active && active !== document.body && active !== document.documentElement) return;
+          document.getElementById("history-title")?.focus({ preventScroll: true });
+        });
+      }
+    }),
+  );
+  const reloadHistory = (button?: HTMLButtonElement) => {
     if (props.loading || refreshRetrying()) return;
+    restoreAfterErrorRetry = Boolean(
+      typeof document !== "undefined" &&
+        button &&
+        (document.activeElement === button || document.activeElement === document.body),
+    );
     if (props.refreshFailed) {
       runsAtRefreshRetry = props.runs;
       batch(() => {
@@ -133,13 +153,15 @@ export default function AppHistorySection(props: {
         props.onReload();
       });
       queueMicrotask(() => {
-        if (!disposed && !props.loading && props.refreshFailed) setRefreshRetrying(false);
+        if (!disposed && !props.loading && props.refreshFailed) {
+          setRefreshRetrying(false);
+          restoreAfterErrorRetry = false;
+        }
       });
       return;
     }
     props.onReload();
   };
-  const showErrorRow = () => props.failed || props.refreshFailed || refreshRetrying();
   // Several operations often share a relative date, even the same minute.
   // Use one formatter per list; touch users shouldn't have to hover for a time.
   const clock = createMemo(() => new Intl.DateTimeFormat(intlLocale(), { timeStyle: "medium" }));
@@ -149,7 +171,13 @@ export default function AppHistorySection(props: {
         <Show when={showErrorRow()}>
           <div class="ap-row-actions">
             <p class="wa-error" role="alert">{t("app.history.loadFailed")}</p>
-            <Button variant="secondary" size="sm" type="button" busy={props.loading || refreshRetrying()} onClick={reloadHistory}>
+            <Button
+              variant="secondary"
+              size="sm"
+              type="button"
+              busy={props.loading || refreshRetrying()}
+              onClick={(event) => reloadHistory(event.currentTarget)}
+            >
               {t("common.retry")}
             </Button>
           </div>

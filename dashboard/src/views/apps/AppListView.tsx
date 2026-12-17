@@ -997,19 +997,6 @@ function HomeTileContextMenuFallback(props: {
         left: `${position()?.left ?? 12}px`,
         top: `${position()?.top ?? 12}px`,
         visibility: position() ? undefined : "hidden",
-        "z-index": "var(--tg-z-popover)",
-        "min-width": "min(14rem, calc(100vw - 24px))",
-        "max-width": "calc(100vw - 24px)",
-        "max-height": "calc(100vh - 24px)",
-        "overflow-y": "auto",
-        padding: "var(--tg-s-3)",
-        background: "var(--tg-bg-elev)",
-        border: "1px solid var(--tg-line)",
-        "border-radius": "var(--tg-r-md)",
-        "box-shadow": "var(--tg-shadow-md)",
-        display: "grid",
-        gap: "var(--tg-s-2)",
-        "text-align": "left",
       }}
     >
       <A
@@ -1023,21 +1010,14 @@ function HomeTileContextMenuFallback(props: {
       >
         {t("apps.menuManage")}
       </A>
-      <p
-        role="alert"
-        style={{
-          margin: "0",
-          "font-size": "var(--tg-fs-xs)",
-          color: "var(--tg-fg-muted)",
-        }}
-      >
+      <p class="av-tile-context-fallback-message" role="alert">
         {unrequested
           ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeReconnected")
           : staleAsset
             ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeInterrupted")
             : t("errorBoundary.routeBody")}
       </p>
-      <div style={{ display: "flex", "flex-wrap": "wrap", gap: "var(--tg-s-2)" }}>
+      <div class="av-tile-context-fallback-actions">
         <Show when={!staleAsset}>
           <Button
             type="button"

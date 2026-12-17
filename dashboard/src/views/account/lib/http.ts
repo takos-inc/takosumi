@@ -26,7 +26,7 @@ import {
 import {
   canStartHostedBrowserLoginDirectly,
   redirectToSignIn,
-} from "../../../lib/hosted-browser-login.ts";
+} from "../../../lib/sign-in-redirect.ts";
 
 export { ApiError };
 

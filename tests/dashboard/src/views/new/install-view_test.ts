@@ -211,6 +211,7 @@ describe("attempt-driven install page", () => {
     expect(sheet).toContain('<Match when={variable().type === "json" && !variable().sensitive}>');
     expect(pageSources.join("\n")).not.toContain("text-security");
     expect(read("dashboard/src/views/new/install-view.css")).not.toContain("text-security");
+    expect(read("dashboard/src/views/new/install-sheet.css")).not.toContain("text-security");
   });
 
   test("a reopened review prefers current Interface display names and retains an id fallback", () => {
@@ -384,7 +385,7 @@ describe("attempt-driven install page", () => {
     const baseCss = read("dashboard/src/styles/base.css");
     const appPageCss = read("dashboard/src/views/app/app-page.css");
     const storeCss = read("dashboard/src/views/store/StoreBrowser.css");
-    const installCss = read("dashboard/src/views/new/install-view.css");
+    const installSheetCss = read("dashboard/src/views/new/install-sheet.css");
     const waveBCss = read("dashboard/src/styles/wave-b.css");
     const shellCss = read("dashboard/src/styles/shell.css");
 
@@ -395,7 +396,7 @@ describe("attempt-driven install page", () => {
     expect(storeCss).not.toContain("#f4c152");
     expect(storeCss).not.toContain("translateY(-2px)");
     expect(waveBCss).not.toContain("radial-gradient(");
-    expect(installCss).toContain("font-variant-numeric: tabular-nums");
+    expect(installSheetCss).toContain("font-variant-numeric: tabular-nums");
     expect(appPageCss).toContain("font-variant-numeric: tabular-nums");
     expect(shellCss).toContain("font-variant-numeric: tabular-nums");
   });

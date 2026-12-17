@@ -238,29 +238,34 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
     }
   });
 
-  test("Ranks 2 / 6 / 9: dashboard/src/index.tsx fires parallel entry preloads for /account/:section, bare /new, and /apps/:id", () => {
+  test("Ranks 2 / 6 / 9: ShellLayout and index.tsx fire parallel entry preloads for /account/:section, bare /new, /new?..., /apps/:id, and public routes", () => {
     const indexTsx = readSrc("index.tsx");
+    const shellLayoutTsx = readSrc("views/account/components/shell/ShellLayout.tsx");
 
-    // Cold /account/:section parallel preloads (exact section only, conditional commercial billing).
-    expect(indexTsx).toContain("const preloadColdAccountSection = (pathname: string) => {");
-    expect(indexTsx).toContain('import("./views/account/sections/ProfileSection.tsx")');
-    expect(indexTsx).toContain('import("./views/workspace/tabs/BillingTab.tsx")');
-    expect(indexTsx).toContain('import("./views/workspace/tabs/BillingCloudUsageSection.tsx")');
-    expect(indexTsx).toContain('hasPlatformExtensionCapability("billing.commercial.v1")');
-    expect(indexTsx).toContain('import("./components/billing/CommercialBillingPanel.tsx")');
-    expect(indexTsx).toContain('ensurePageMessages("commercial-billing")');
-    expect(indexTsx).toContain('import("./views/account/components/TakosumiApiKeysCard.tsx")');
-    expect(indexTsx).toContain('import("./views/account/components/NotificationDevicesCard.tsx")');
-    expect(indexTsx).toContain("if (screen === AccountView) preloadColdAccountSection(entryPath);");
+    // Wave 18D: Cold /account/:section parallel preloads moved out of startup
+    // `index.tsx` into signed-in `ShellLayout.tsx` (0 bytes / 0 mapDeps on
+    // public routes), delegating BillingTab subsections to
+    // `BillingTab.preloadBillingSubsections()`.
+    expect(indexTsx).not.toContain("preloadColdAccountSection");
+    expect(indexTsx).not.toContain("ProfileSection.tsx");
+    expect(indexTsx).not.toContain("BillingTab.tsx");
+    expect(shellLayoutTsx).toContain("function preloadColdAccountSection(pathname: string)");
+    expect(shellLayoutTsx).toContain('import("../../sections/ProfileSection.tsx")');
+    expect(shellLayoutTsx).toContain('import("../../../workspace/tabs/BillingTab.tsx")');
+    expect(shellLayoutTsx).toContain("mod.preloadBillingSubsections()");
+    expect(shellLayoutTsx).not.toContain("CommercialBillingPanel.tsx");
+    expect(shellLayoutTsx).not.toContain("BillingCloudUsageSection.tsx");
+    expect(shellLayoutTsx).toContain('import("../TakosumiApiKeysCard.tsx")');
+    expect(shellLayoutTsx).toContain('import("../NotificationDevicesCard.tsx")');
 
     // Cold and SPA /new preloads route `?capsule` -> LegacyNewRoute, query-carrying
-    // `/new?...` -> InstallDetailView (NEVER InstallView/StorePage), and bare `/new`
-    // -> InstallView (which loads InstallView.tsx + StorePage.tsx in parallel inside routeModule).
+    // `/new?...` -> InstallDetailView (InstallView + AppInstallPage in parallel,
+    // NEVER StorePage), and bare `/new` -> InstallView (InstallView + StorePage).
     expect(indexTsx).toMatch(
       /const InstallView = lazy\(\s*routeModule\(async \(\) => \{\s*const \[mod\] = await Promise\.all\(\[\s*import\("\.\/views\/new\/InstallView\.tsx"\),\s*import\("\.\/views\/new\/StorePage\.tsx"\),\s*\]\);/u,
     );
-    expect(indexTsx).toContain(
-      'const InstallDetailView = page(() => import("./views/new/InstallView.tsx"), "install");',
+    expect(indexTsx).toMatch(
+      /const InstallDetailView = page\(async \(\) => \{\s*const \[mod\] = await Promise\.all\(\[\s*import\("\.\/views\/new\/InstallView\.tsx"\),\s*import\("\.\/views\/new\/AppInstallPage\.tsx"\),\s*\]\);\s*return mod;\s*\}, "install"\);/u,
     );
     expect(indexTsx).not.toContain("Object.assign(NewRoute");
     expect(indexTsx).not.toContain('void preload(() => import("./views/new/StorePage.tsx"))');
@@ -358,8 +363,9 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
     }
     expect(mseRegex.test("/repo/dashboard/src/lib/control-api-core.ts")).toBe(false);
 
-    // Universal zero-dep startup consolidation (including contract/sources.ts so
-    // install-return-context and app-handoff stay free of store-catalogue).
+    // Universal zero-dep startup consolidation (keeping sources.ts, api-surface.ts,
+    // and credential-query.ts out of startup so public routes never pull provider-env-rules
+    // or server/credential tables).
     const startupStart = viteConfig.indexOf('name: "startup"');
     const startupEnd = viteConfig.indexOf('name: "hosted-login"');
     expect(startupStart).toBeGreaterThan(-1);
@@ -367,8 +373,9 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
     const startupGroup = viteConfig.slice(startupStart, startupEnd);
     expect(startupGroup).toContain("LogoMark");
     expect(startupGroup).toContain("safe-link");
-    expect(startupGroup).toContain("sources");
-    expect(startupGroup).toContain("rolldown");
+    expect(startupGroup).not.toContain("sources");
+    expect(startupGroup).not.toContain("api-surface");
+    expect(startupGroup).not.toContain("rolldown");
 
     // Signed-in-only leaves stay out of public startup and fold cleanly into their owning groups.
     const shellToolsStart = viteConfig.indexOf('name: "shell-tools"');
@@ -438,10 +445,10 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
     expect(appInstallPage).not.toContain("storeMetaResource()");
     expect(appInstallPage).toContain("Boolean(storeMeta()?.StoreRating)");
 
-    expect(viteConfig).toContain("icons\\/log-in");
+    expect(viteConfig).toContain("icons\\/(?:log-in|arrow-right)");
     expect(viteConfig).toContain("current-resource-inventory\\.ts");
     expect(viteConfig).toContain("recipe-presentation-text\\.ts");
-    expect(viteConfig).toContain("run-cancel|initial-plan-retry|run-group-links");
+    expect(viteConfig).toContain("run-cancel|initial-plan-retry|run-group-links|run-approval");
     expect(viteConfig).toContain("install-configs\\.ts");
   });
 
@@ -497,9 +504,10 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
       "controls-",
     ];
 
+    // contract/app-handoff.ts is now folded into install-return-context-*.js (0 separate app-handoff-*.js).
+    expect(files.filter((file) => file.startsWith("app-handoff-"))).toEqual([]);
     for (const prefix of [
       "install-return-context-",
-      "app-handoff-",
       "SignInView-",
       "StandaloneSignInMethods-",
       "LegalView-",

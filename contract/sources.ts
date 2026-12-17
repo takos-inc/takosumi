@@ -883,7 +883,8 @@ export interface MintResponse {
 // INTERNAL deploy-control seam paths (`/internal/v1`, reached in-process).
 // ---------------------------------------------------------------------------
 
-export const SOURCES_PATH = `${INTERNAL_V1_PREFIX}/sources` as const;
+export const SOURCES_PATH: `${typeof INTERNAL_V1_PREFIX}/sources` =
+  "/internal/v1/sources";
 export const SOURCE_PATH = (id: string): string =>
   `${INTERNAL_V1_PREFIX}/sources/${encodeURIComponent(id)}`;
 export const SOURCE_SYNC_PATH = (id: string): string =>

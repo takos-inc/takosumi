@@ -1,14 +1,7 @@
 import "../styles/settings-surface.css";
-import { createEffect, ErrorBoundary, type JSX, on, onCleanup, Show, Suspense } from "solid-js";
+import { createEffect, ErrorBoundary, type JSX, on, Show, Suspense } from "solid-js";
 import { t } from "../i18n/index.ts";
-import {
-  cancelDashboardRecovery,
-  checkingDashboardAsset,
-  isLikelyStaleAssetError,
-  reloadDashboard,
-} from "../lib/chunk-reload.ts";
-import { createOfflineState, OfflineRouteError } from "../lib/offline.ts";
-import { failedRouteModule } from "../lib/route-module.ts";
+import { useLazyChunkError } from "../lib/lazy-chunk-error.ts";
 import { Button } from "./ui/index.ts";
 
 function DeferredSettingsError(props: {
@@ -17,17 +10,10 @@ function DeferredSettingsError(props: {
   readonly retry: () => void;
   readonly onClose?: () => void;
 }) {
-  const unrequested = props.error instanceof OfflineRouteError;
-  const staleAsset =
-    !unrequested &&
-    (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
-  const offline = createOfflineState();
-  if (!unrequested) {
-    console.error("[dashboard] Deferred settings load error", props.error);
-  }
-  onCleanup(() => {
-    if (!unrequested) cancelDashboardRecovery(props.error);
+  const chunkError = useLazyChunkError(props.error, {
+    logLabel: "[dashboard] Deferred settings load error",
   });
+  const { offline, isOfflineError: unrequested, isStaleAsset: staleAsset } = chunkError;
 
   // Closing and reopening a deferred panel retries the lazy child when back
   // online and not a post-deploy stale chunk; wait for reopen so closing while
@@ -71,12 +57,9 @@ function DeferredSettingsError(props: {
             type="button"
             size="sm"
             variant="secondary"
-            busy={checkingDashboardAsset(props.error)}
+            busy={chunkError.isCheckingReload()}
             disabled={offline()}
-            onClick={() => {
-              if (offline()) return;
-              reloadDashboard(props.error);
-            }}
+            onClick={chunkError.reload}
           >
             {t("errorBoundary.reload")}
           </Button>

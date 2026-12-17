@@ -11,6 +11,7 @@ export const enAppPhone: Record<keyof typeof jaAppPhone, string> = {
   "app.phone.confirmTitle": "Open {name}?",
   "app.phone.confirmTitleUnverified": "Open the unverified app ({target})?",
   "app.phone.connectsTo": "Connects to: {host}",
+  "app.phone.copied": "URL copied.",
   "app.phone.copy": "Copy URL",
   "app.phone.desktopNative": "Open this page on your phone to open the app in its native app.",
   "app.phone.forget": "Forget this choice",

@@ -128,6 +128,26 @@
   }
 }
 @media (forced-colors: active) {
+  .user-menu-item[aria-current="page"],
+  .user-menu-item[aria-current="page"]:hover {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    font-weight: 600;
+    border: 1px solid Highlight;
+  }
+  .user-menu-item[aria-current="page"] svg {
+    color: HighlightText;
+  }
+  .user-menu-item[aria-current="page"] .user-menu-count {
+    background: HighlightText;
+    color: Highlight;
+    border-color: HighlightText;
+  }
+  .user-menu-item[aria-current="page"]:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
   .user-menu-lang-btn.active {
     background: Highlight;
     color: HighlightText;

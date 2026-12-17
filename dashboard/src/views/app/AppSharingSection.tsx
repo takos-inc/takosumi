@@ -38,6 +38,8 @@ export default function AppSharingSection(props: {
   readonly capsuleId: string;
   readonly routeIsCurrent?: () => boolean;
   readonly role: AppRole | undefined;
+  readonly roleLoading?: boolean;
+  readonly onInitialSettled?: () => void;
   readonly accountId: string | undefined;
   readonly connectionNames: readonly string[] | undefined;
   readonly connectionsLoading?: boolean;
@@ -90,6 +92,27 @@ export default function AppSharingSection(props: {
   createEffect(() => {
     if (!sharing.loading) props.onAvailability?.(Boolean(sharing.error || members()));
   });
+  let initialSettled = false;
+  createEffect(() => {
+    if (initialSettled || !props.onInitialSettled || props.roleLoading) return;
+    const membersDone =
+      !sharing.loading && (sharing.state === "ready" || sharing.state === "errored");
+    if (!membersDone) return;
+    const membersLoaded = Boolean(members());
+    const connectionsDone =
+      !membersLoaded ||
+      !owner() ||
+      props.connectionNames !== undefined ||
+      Boolean(props.connectionsFailed);
+    const transfersDone =
+      !membersLoaded ||
+      !props.role ||
+      (!transfers.loading && (transfers.state === "ready" || transfers.state === "errored"));
+    if (connectionsDone && transfersDone) {
+      initialSettled = true;
+      props.onInitialSettled();
+    }
+  });
   const connectionSummary = () => props.connectionNames?.join(locale() === "ja" ? "、" : ", ");
   const names = () => connectionSummary() || t("app.sharing.noConnections");
   createEffect(() => { void connectionSummary(); setConsent(false); });
@@ -102,6 +125,45 @@ export default function AppSharingSection(props: {
       const active = document.activeElement;
       if (active && active !== document.body && active !== document.documentElement) return;
       (resolveTarget() ?? document.getElementById("sharing-title"))?.focus({ preventScroll: true });
+    });
+  };
+  let connectionsRetryFocused = false;
+  createEffect(() => {
+    const ready = props.connectionNames !== undefined;
+    const failed = Boolean(props.connectionsFailed);
+    const loading = Boolean(props.connectionsLoading);
+    if (!connectionsRetryFocused || loading) return;
+    if (ready || failed) {
+      connectionsRetryFocused = false;
+      restoreFocusIfLost(() =>
+        ready
+          ? document.querySelector<HTMLElement>('#sharing input[name="sharing-consent"]')
+          : document.querySelector<HTMLElement>(
+              '[data-testid="app-sharing-connections-error"] button:not([disabled])',
+            ),
+      );
+    }
+  });
+  const retrySharing = (button: HTMLButtonElement) => {
+    if (sharing.loading || lifetime.signal.aborted) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetch()).finally(() => {
+      if (!hadFocus || lifetime.signal.aborted) return;
+      restoreFocusIfLost(() => (button.isConnected ? button : document.getElementById("sharing-title")));
+    });
+  };
+  const retryTransfers = (button: HTMLButtonElement) => {
+    if (transfers.loading || lifetime.signal.aborted) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetchTransfers()).finally(() => {
+      if (!hadFocus || lifetime.signal.aborted) return;
+      restoreFocusIfLost(() =>
+        button.isConnected
+          ? button
+          : document.querySelector<HTMLElement>(
+              '#sharing select[name="transfer-recipient"], #sharing [data-sharing-cancel-transfer]',
+            ),
+      );
     });
   };
   const action = async (
@@ -151,7 +213,7 @@ export default function AppSharingSection(props: {
         <Show when={sharing.error}>
           <Toast tone="error">
             {friendlyError(sharing.error, t).message}
-            <Button type="button" variant="secondary" busy={sharing.loading} onClick={() => void refetch()}>{t("common.retry")}</Button>
+            <Button type="button" variant="secondary" busy={sharing.loading} onClick={(event) => retrySharing(event.currentTarget)}>{t("common.retry")}</Button>
           </Toast>
         </Show>
         <Show when={!sharing.loading && !sharing.error && !members()}>
@@ -227,7 +289,13 @@ export default function AppSharingSection(props: {
                         {t("conn.list.error")}
                         <Show when={props.onRetryConnections}>
                           {(retry) => (
-                            <Button type="button" variant="secondary" onClick={() => retry()()} busy={props.connectionsLoading}>
+                            <Button
+                              type="button" variant="secondary" onClick={() => retry()()} busy={props.connectionsLoading}
+                              onFocus={() => { connectionsRetryFocused = true; }}
+                              onBlur={(event) => {
+                                if (event.relatedTarget) connectionsRetryFocused = false;
+                              }}
+                            >
                               {t("common.retry")}
                             </Button>
                           )}
@@ -250,7 +318,7 @@ export default function AppSharingSection(props: {
           <Show when={transfers.error}>
             <Toast tone="error">
               {friendlyError(transfers.error, t).message}
-              <Button type="button" variant="secondary" busy={transfers.loading} onClick={() => void refetchTransfers()}>{t("common.retry")}</Button>
+              <Button type="button" variant="secondary" busy={transfers.loading} onClick={(event) => retryTransfers(event.currentTarget)}>{t("common.retry")}</Button>
             </Toast>
           </Show>
           <Show when={!transfers.error && !transfers.loading && isSettled(transfers) && transfersValue() === undefined}>

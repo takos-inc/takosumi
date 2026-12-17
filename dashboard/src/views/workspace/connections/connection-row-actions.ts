@@ -224,7 +224,7 @@ export async function confirmAndRemoveConnection(options: {
       signal: options.signal,
     });
   } finally {
-    if (options.getPreparingRemoveId() === connection.id) {
+    if (options.isCurrent() && options.getPreparingRemoveId() === connection.id) {
       options.setPreparingRemoveId(null);
     }
   }
@@ -271,7 +271,9 @@ export async function confirmAndRemoveConnection(options: {
     }
   } finally {
     forgetConnectionsReturn();
-    options.setRemovingId(null);
+    if (options.isCurrent()) {
+      options.setRemovingId(null);
+    }
   }
 }
 

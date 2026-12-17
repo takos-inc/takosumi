@@ -267,6 +267,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
                 void import("./install-screen.ts").then(({ InstallScreen }) => InstallScreen.preload()).catch(() => {});
                 if (existingAttemptId) {
                   void import("./InstallExecution.tsx").catch(() => {});
+                  void ensurePageMessages("install-execution").catch(() => {});
                   void ensurePageMessages("runs").catch(() => {});
                 }
               }

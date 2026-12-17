@@ -15,7 +15,6 @@ import { isAppLaunchEntry, SHELL_ENTRY_PATH } from "./lib/shell-entry.ts";
 import { AppManagePage } from "./views/app/lazy-management.ts";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import {
-  hasPlatformExtensionCapability,
   initializeTakosumiRuntimeCapabilities,
 } from "./lib/runtime-capabilities.ts";
 import {
@@ -87,7 +86,13 @@ const InstallView = lazy(
     return mod;
   }),
 );
-const InstallDetailView = page(() => import("./views/new/InstallView.tsx"), "install");
+const InstallDetailView = page(async () => {
+  const [mod] = await Promise.all([
+    import("./views/new/InstallView.tsx"),
+    import("./views/new/AppInstallPage.tsx"),
+  ]);
+  return mod;
+}, "install");
 const RunView = page(() => import("./views/runs/RunView.tsx"), "runs");
 const RunGroupView = page(() => import("./views/runs/RunGroupView.tsx"), "runs");
 const NotificationsView = page(
@@ -337,9 +342,13 @@ function App() {
       <Route path="/services/:id/:tab" component={RedirectLegacyAppPage} />
       <Route path="/capsules/:id" component={RedirectLegacyAppPage} />
       <Route path="/capsules/:id/:tab" component={RedirectLegacyAppPage} />
-      <Route path="/settings" component={() => <Navigate href="/account" />} />
       <Route
-        path="/settings/account"
+        path={[
+          "/settings", "/settings/account", "/settings/manage",
+          "/advanced/workspace", "/workspace/settings",
+          "/members", "/backups", "/output-shares",
+          "/account/settings", "/account/profile", "/account/sessions",
+        ]}
         component={() => <Navigate href="/account" />}
       />
       <Route
@@ -347,40 +356,16 @@ function App() {
         component={() => <RedirectWithQuery to="/account/usage" />}
       />
       <Route
-        path="/settings/manage"
-        component={() => <Navigate href="/account" />}
-      />
-      <Route
         path="/settings/manage/hosted-resources"
         component={() => <Navigate href="/" />}
-      />
-      <Route
-        path="/advanced/workspace"
-        component={() => <Navigate href="/account" />}
       />
       <Route
         path="/advanced/workspace/:tab"
         component={RedirectLegacyWorkspaceSettingsTab}
       />
       <Route
-        path="/workspace/settings"
-        component={() => <Navigate href="/account" />}
-      />
-      <Route
         path="/workspace/settings/:tab"
         component={RedirectLegacyWorkspaceSettingsTab}
-      />
-      <Route
-        path="/members"
-        component={() => <Navigate href="/account" />}
-      />
-      <Route
-        path="/backups"
-        component={() => <Navigate href="/account" />}
-      />
-      <Route
-        path="/output-shares"
-        component={() => <Navigate href="/account" />}
       />
       <Route
         path="/providers"
@@ -389,18 +374,6 @@ function App() {
       <Route
         path="/billing"
         component={() => <RedirectWithQuery to="/account/usage" />}
-      />
-      <Route
-        path="/account/settings"
-        component={() => <Navigate href="/account" />}
-      />
-      <Route
-        path="/account/profile"
-        component={() => <Navigate href="/account" />}
-      />
-      <Route
-        path="/account/sessions"
-        component={() => <Navigate href="/account" />}
       />
       {/* Anything else is a real 404 — no silent bounce to home. */}
       <Route path="*" component={NotFoundView} />
@@ -458,35 +431,6 @@ if (signedInEntry) {
     "run-groups": RunGroupView,
   };
   const section = entryPath.split("/")[1]?.toLowerCase() as keyof typeof entryScreen;
-  const preloadColdAccountSection = (pathname: string) => {
-    const normalized = pathname.replace(/\/+$/u, "").toLowerCase();
-    if (normalized === "/account") {
-      void preload(() => import("./views/account/sections/ProfileSection.tsx")).catch(() => {});
-    } else if (normalized === "/account/usage" || normalized === "/account/billing") {
-      void preload(() => import("./views/workspace/tabs/BillingTab.tsx")).catch(() => {});
-      void preload(() => import("./views/workspace/tabs/BillingCloudUsageSection.tsx")).catch(() => {});
-      void runtimeReady
-        .then((capabilities) => {
-          if (
-            capabilities &&
-            window.location.pathname === entryPath &&
-            hasPlatformExtensionCapability("billing.commercial.v1")
-          ) {
-            void preload(() =>
-              Promise.all([
-                import("./components/billing/CommercialBillingPanel.tsx"),
-                ensurePageMessages("commercial-billing"),
-              ]),
-            ).catch(() => {});
-          }
-        })
-        .catch(() => {});
-    } else if (normalized === "/account/cli") {
-      void preload(() => import("./views/account/components/TakosumiApiKeysCard.tsx")).catch(() => {});
-    } else if (normalized === "/account/devices") {
-      void preload(() => import("./views/account/components/NotificationDevicesCard.tsx")).catch(() => {});
-    }
-  };
   // Give the session request a chance to leave before the larger screen
   // imports fill the browser's queue. Never wait for its response. A slow
   // discovery must not block screen downloads once the shell code is ready.
@@ -494,12 +438,24 @@ if (signedInEntry) {
     if (window.location.pathname !== entryPath) return;
     const screen = entryScreen[section];
     if (screen) void preload(() => screen.preload()).catch(() => {});
-    if (screen === AccountView) preloadColdAccountSection(entryPath);
     if (screen === AppManagement && !isAppLaunchEntry(window.location)) {
       void preload(() => AppManagePage.preload()).catch(() => {});
       void ensurePageMessages("app-overview").catch(() => {});
     }
   });
+} else if (
+  document.visibilityState === "visible" &&
+  (typeof navigator === "undefined" || navigator.onLine !== false)
+) {
+  const normalizedPublicPath = entryPath.replace(/\/+$/u, "").toLowerCase();
+  if (normalizedPublicPath === "/sign-in") {
+    void SignInView.preload().catch(() => {});
+  } else if (
+    normalizedPublicPath === "/support" ||
+    /^\/legal\/[^/]+$/u.test(normalizedPublicPath)
+  ) {
+    void LegalView.preload().catch(() => {});
+  }
 }
 
 if (entryPath === "/new" && !window.location.search) {
@@ -508,9 +464,8 @@ if (entryPath === "/new" && !window.location.search) {
   void Promise.all([
     runtimeReady,
     import("./lib/tcs-aggregate.ts"),
-    import("./lib/tcs-servers.ts"),
-  ]).then(([capabilities, catalog, stores]) => {
-    if (capabilities) return catalog.prefetchDefaultTcsPage(stores.normalizeBase(stores.defaultStoreUrl()));
+  ]).then(([capabilities, catalog]) => {
+    if (capabilities) catalog.prefetchDefaultStorePage();
   }).catch(() => {});
 }
 

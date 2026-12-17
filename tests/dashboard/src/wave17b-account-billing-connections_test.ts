@@ -158,6 +158,7 @@ describe("Wave 17B — Rank 2 & C10A-05: Account subpage decoupling, CSS hygiene
   const cloudUsageSection = readSrc("views/workspace/tabs/BillingCloudUsageSection.tsx");
   const devicesCard = readSrc("views/account/components/NotificationDevicesCard.tsx");
   const settingsSurfaceCss = readSrc("styles/settings-surface.css");
+  const accountViewCss = readSrc("views/account/AccountView.css");
   const accountViewsCss = readSrc("styles/account-views.css");
   const accountSubpagesCss = readSrc("styles/account-subpages.css");
   const apiKeysCss = readSrc("styles/api-keys.css");
@@ -194,10 +195,6 @@ describe("Wave 17B — Rank 2 & C10A-05: Account subpage decoupling, CSS hygiene
     expect(devicesCard).toContain('import "../../../styles/account-subpages.css";');
 
     for (const selector of [
-      ".acct-section {",
-      ".acct-stack {",
-      ".acct-list-section {",
-      ".acct-list-title {",
       ".tg-settings-back {",
       ".tg-settings-section-head {",
     ]) {
@@ -206,14 +203,28 @@ describe("Wave 17B — Rank 2 & C10A-05: Account subpage decoupling, CSS hygiene
       expect(accountSubpagesCss).not.toContain(selector);
     }
 
-    // .acct-account overrides must appear after base .tg-settings-group :first-child/:last-child
-    // rules (and before the 640px media query) so border-radius: 0 wins the specificity tie.
-    const lastChildRadiusIdx = settingsSurfaceCss.indexOf(".tg-settings-group > :last-child");
-    const acctAccountOverrideIdx = settingsSurfaceCss.indexOf(".acct-account .tg-settings-group > * {");
-    const media640Idx = settingsSurfaceCss.indexOf("@media (max-width: 640px)");
-    expect(lastChildRadiusIdx).toBeGreaterThan(-1);
-    expect(acctAccountOverrideIdx).toBeGreaterThan(lastChildRadiusIdx);
-    expect(media640Idx).toBeGreaterThan(acctAccountOverrideIdx);
+    // Account-only .acct-* layout/override rules split into AccountView.css (imported after
+    // settings-surface.css by AccountView.tsx) so /connections & DeferredSettings skip them
+    // while .acct-account overrides still beat .tg-settings-group :first-child/:last-child.
+    expect(accountView.indexOf('import "./AccountView.css";')).toBeGreaterThan(
+      accountView.indexOf('import "../../styles/settings-surface.css";'),
+    );
+    for (const selector of [
+      ".acct-section {",
+      ".acct-stack {",
+      ".acct-list-section {",
+      ".acct-list-title {",
+      ".acct-account .tg-settings-group > * {",
+    ]) {
+      expect(accountViewCss).toContain(selector);
+      expect(settingsSurfaceCss).not.toContain(selector);
+      expect(accountViewsCss).not.toContain(selector);
+      expect(accountSubpagesCss).not.toContain(selector);
+    }
+    expect(settingsSurfaceCss).toContain(".tg-settings-group > :last-child");
+    expect(accountViewCss.indexOf(".acct-account .acct-stack {")).toBeGreaterThan(
+      accountViewCss.indexOf(".acct-stack {"),
+    );
 
     expect(accountUsageCss).toContain(".acct-row-amount {");
     expect(accountSubpagesCss).not.toContain(".acct-row-amount");
@@ -225,15 +236,19 @@ describe("Wave 17B — Rank 2 & C10A-05: Account subpage decoupling, CSS hygiene
   });
 
   test("C10A-05: ProfileSection upgrades SignInMethodsCard ErrorBoundary with offline and stale-asset recovery", () => {
+    const lazyChunkError = readSrc("lib/lazy-chunk-error.ts");
     expect(profileSection).toContain("function SignInMethodsLoadError(");
     expect(profileSection).toContain("<SignInMethodsLoadError error={error} retry={retry} />");
-    expect(profileSection).toContain("props.error instanceof OfflineRouteError");
-    expect(profileSection).toContain("failedRouteModule(props.error)");
-    expect(profileSection).toContain("isLikelyStaleAssetError(props.error)");
-    expect(profileSection).toContain("reloadForStaleAsset(props.error)");
-    expect(profileSection).toContain("reloadDashboard(props.error)");
-    expect(profileSection).toContain("checkingDashboardAsset(props.error)");
-    expect(profileSection).toContain("cancelDashboardRecovery(props.error)");
+    expect(profileSection).toContain("useLazyChunkError(props.error, { autoReloadStaleAsset: true })");
+    expect(profileSection).toContain("chunkError.isCheckingReload()");
+    expect(profileSection).toContain("onClick={chunkError.reload}");
+    expect(lazyChunkError).toContain("error instanceof OfflineRouteError");
+    expect(lazyChunkError).toContain("failedRouteModule(error)");
+    expect(lazyChunkError).toContain("isLikelyStaleAssetError(error)");
+    expect(lazyChunkError).toContain("reloadForStaleAsset(error)");
+    expect(lazyChunkError).toContain("reloadDashboard(error)");
+    expect(lazyChunkError).toContain("checkingDashboardAsset(error)");
+    expect(lazyChunkError).toContain("cancelDashboardRecovery(error)");
   });
 });
 
@@ -389,6 +404,7 @@ describe("Wave 17B — Rank 8 part 1: control-api-connections Read/Manage split"
       "components/billing/CommercialBillingDetails.css",
       "views/workspace/tabs/account-usage.css",
       "styles/settings-surface.css",
+      "views/account/AccountView.css",
       "styles/account-views.css",
       "styles/account-subpages.css",
       "styles/api-keys.css",

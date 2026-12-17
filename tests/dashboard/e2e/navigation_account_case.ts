@@ -2546,7 +2546,7 @@ export function registerNavigationAccountCases(mode: string): void {
       releaseRevoke();
       await expect(keyRow1.getByText("無効", { exact: true })).toBeVisible();
       await expect(keyRow1Trigger).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "キーを作成", exact: true })).toBeFocused();
+      await expect(keyRow2Trigger).toBeFocused();
 
       // Part 2: /account/devices notification pushers
       let pushers = [
@@ -2669,6 +2669,15 @@ export function registerNavigationAccountCases(mode: string): void {
       await accountFixture(page);
       for (const [from, to] of [
         ["/settings", "/account"],
+        ["/settings/account", "/account"],
+        ["/settings/account?from=legacy", "/account"],
+        ["/workspace/settings", "/account"],
+        ["/members", "/account"],
+        ["/backups", "/account"],
+        ["/output-shares", "/account"],
+        ["/account/settings", "/account"],
+        ["/account/profile", "/account"],
+        ["/account/sessions", "/account"],
         ["/settings/billing", "/account/usage"],
         ["/settings/manage", "/account"],
         ["/advanced/workspace", "/account"],
@@ -2686,6 +2695,10 @@ export function registerNavigationAccountCases(mode: string): void {
         await expect(page, `${from} → ${to}`).toHaveURL(
           new RegExp(`${to.replace(/\//gu, "\\/")}$`, "u"),
         );
+      }
+      for (const from of ["/billing", "/account/billing", "/settings/billing"]) {
+        await page.goto(from + "?workspaceId=ws_alpha", { waitUntil: "domcontentloaded" });
+        await expect(page).toHaveURL(/\/account\/usage\?workspaceId=ws_alpha$/u);
       }
       expect(errors).toEqual([]);
     });

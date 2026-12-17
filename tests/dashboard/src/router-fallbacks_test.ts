@@ -21,12 +21,13 @@ const source = readFileSync(
   "utf8",
 );
 
-/** Collect the `path="..."` values in document order from the route table. */
+/** Collect both standalone paths and literal alias groups in document order. */
 function routePaths(src: string): string[] {
   const paths: string[] = [];
-  const re = /<Route\s+path="([^"]+)"/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src)) !== null) paths.push(m[1]);
+  for (const match of src.matchAll(/<Route\s+path=(?:"([^"]+)"|\{\[([^\]]+)\]\})/gu)) {
+    if (match[1]) paths.push(match[1]);
+    else for (const path of match[2]!.matchAll(/"([^"]+)"/gu)) paths.push(path[1]!);
+  }
   return paths;
 }
 
@@ -137,7 +138,16 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
       ["/account/profile", "/account"],
       ["/account/sessions", "/account"],
     ];
+    // The aliases all discard the old query. Billing and the Workspace
+    // tab routes below must remain separate because they preserve it.
+    const account = source.match(
+      /<Route\s+path=\{\[[^\]]+\]\}\s+component=\{\(\)\s*=>\s*<Navigate\s+href="\/account"\s*\/>\}\s*\/>/u,
+    );
+    expect(routePaths(account?.[0] ?? "")).toEqual(
+      redirects.filter(([, to]) => to === "/account").map(([from]) => from),
+    );
     for (const [from, to] of redirects) {
+      if (to === "/account") continue;
       expect(source).toMatch(
         new RegExp(
           `<Route\\s+path="${from.replace(/[/]/gu, "\\/")}"\\s+component=\\{\\(\\)\\s*=>\\s*<Navigate\\s+href="${to.replace(/[/]/gu, "\\/")}"\\s*\\/>\\}\\s*\\/>`,

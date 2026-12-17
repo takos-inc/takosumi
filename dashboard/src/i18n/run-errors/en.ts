@@ -2,12 +2,21 @@ import type { jaRunErrors } from "./ja.ts";
 
 // Run failure hints and cold run/notification control error copy.
 export const enRunErrors: Record<keyof typeof jaRunErrors, string> = {
+  "app.problem.healthyStillRunning": "This app is still running and can be opened as usual.",
+  "app.review.notStarted": "Couldn't confirm the review started. Check History.",
+  "app.uninstall.replacementReviewUnconfirmed": "Couldn't confirm the removal review for the new connection. Refresh to check its status.",
   "controlError.dependencyRetired": "This app still has retired links to other apps. Move needed values into this app's own settings or Git configuration, then ask an operator to remove the old records before reviewing another change.",
   "controlError.freeQuotaCapsules": "You have reached the app limit. Uninstall an unused app from Home to make room for a new one.",
   "controlError.runQuotaConcurrency": "Another app operation is currently running. Wait for it to finish, then try again.",
   "controlError.runQuotaDaily": "You have reached the rolling 24-hour operation limit. Your limit recovers automatically over time; try again shortly.",
   "controlError.runQuotaMonthly": "You have reached the rolling 30-day operation limit. Your limit recovers over time; check Billing and usage for current headroom.",
   "controlError.stateGenerationMismatch": "Another change was applied first. Review again before applying.",
+  "installStore.problem.requiredOutput": "This version is missing a required output. Choose a compatible version or check the output mapping.",
+  "run.appHandoff.open": "Open in {app}",
+  "run.applyUnconfirmed": "We couldn't confirm the result. Retry checks for the existing operation without sending it again.",
+  "run.cost.retry": "Reload costs",
+  "run.summary.failedHint": "See the diagnostic logs for the cause.",
+  "run.viewExecution": "View execution",
   "runError.allowanceExhausted": "Your connected cloud is out of allowance or remaining balance. Check your balance in Connections or remove unused apps, then try again.",
   "runError.applyFailed": "Check the reason and logs, then try again.",
   "runError.backupFailed": "The restore point could not be created. Please try again.",

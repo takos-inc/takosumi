@@ -87,7 +87,8 @@
   min-width: 0;
   overflow-x: auto;
   scroll-snap-type: inline proximity;
-  padding: 3px 3px var(--tg-s-2);
+  scroll-padding-inline: 6px;
+  padding: 6px 6px 10px;
 }
 
 .tcs-product-media li {
@@ -97,6 +98,7 @@
 
 .tcs-product-media button {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   place-items: center;
   width: max-content;
   max-width: min(74vw, 26rem);
@@ -111,9 +113,13 @@
 }
 
 .tcs-product-media img {
+  display: block;
   width: auto;
   max-width: 100%;
   height: 100%;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
   object-fit: contain;
 }
 

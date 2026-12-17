@@ -54,7 +54,7 @@ import {
 } from "../../lib/control-api-apps-read.ts";
 import { getInstallConfig } from "../../lib/control-api-source-read.ts";
 import type { CapsuleCurrentResourceInventory } from "../../lib/control-api-apps-manage.ts";
-import type { CapsuleRunPage } from "../../lib/control-api-runs.ts";
+import type { CapsuleRunPage } from "../../lib/control-api-runs-read.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
@@ -125,8 +125,9 @@ import type {
 
 const loadSecondaryActions = routeModule(() => import("./app-secondary-actions.ts"));
 const loadAppsManageApi = routeModule(() => import("../../lib/control-api-apps-manage.ts"));
-const loadRunsApi = routeModule(() => import("../../lib/control-api-runs.ts"));
-const loadConnectionsApi = routeModule(() => import("../../lib/control-api-connections.ts"));
+const loadRunsReadApi = routeModule(() => import("../../lib/control-api-runs-read.ts"));
+const loadRunsManageApi = routeModule(() => import("../../lib/control-api-runs-manage.ts"));
+const loadConnectionsReadApi = routeModule(() => import("../../lib/control-api-connections-read.ts"));
 const loadNotifications = routeModule(() => import("../../lib/notifications.ts"));
 
 const createCapsuleDestroyRecoveryPlan = async (
@@ -146,15 +147,15 @@ const getCurrentResourceInventory = async (
   ...args: Parameters<typeof import("../../lib/control-api-apps-manage.ts").getCurrentResourceInventory>
 ) => (await loadAppsManageApi()).getCurrentResourceInventory(...args);
 const getRun = async (
-  ...args: Parameters<typeof import("../../lib/control-api-runs.ts").getRun>
-) => (await loadRunsApi()).getRun(...args);
+  ...args: Parameters<typeof import("../../lib/control-api-runs-read.ts").getRun>
+) => (await loadRunsReadApi()).getRun(...args);
 const listCapsuleRuns = async (
-  ...args: Parameters<typeof import("../../lib/control-api-runs.ts").listCapsuleRuns>
-) => (await loadRunsApi()).listCapsuleRuns(...args);
+  ...args: Parameters<typeof import("../../lib/control-api-runs-manage.ts").listCapsuleRuns>
+) => (await loadRunsManageApi()).listCapsuleRuns(...args);
 const planCapsule = async (
-  ...args: Parameters<typeof import("../../lib/control-api-runs.ts").planCapsule>
+  ...args: Parameters<typeof import("../../lib/control-api-runs-manage.ts").planCapsule>
 ) => {
-  const { planCapsule: run } = await loadRunsApi();
+  const { planCapsule: run } = await loadRunsManageApi();
   if (args[1]?.isCurrent && !args[1].isCurrent()) return undefined;
   return await run(...args);
 };
@@ -342,6 +343,8 @@ export interface AppManageWorkspaceProps {
   readonly principalId?: string;
   readonly accountId?: string;
   readonly section?: AppPageSection | undefined;
+  readonly initialHashSection?: AppPageSection | undefined;
+  readonly onInitialSectionSettled?: () => void;
   readonly initialAction?: "uninstall" | undefined;
   readonly reads: AppManagementReads;
   readonly panes: AppWorkspacePanes;
@@ -427,9 +430,54 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     backToOverview,
     sectionLoading,
   } = props;
+  const [failedPaneLoaders, setFailedPaneLoaders] = createSignal<ReadonlySet<() => Promise<unknown>>>(new Set());
+  const trackedPanePreloads = (() => {
+    const wrapped = new Map<() => Promise<unknown>, () => Promise<unknown>>();
+    const next: PaneLoaders = {};
+    for (const [section, load] of Object.entries(appPanePreloads) as [
+      AppPageSection,
+      (() => Promise<unknown>) | undefined,
+    ][]) {
+      if (!load) continue;
+      let wrapper = wrapped.get(load);
+      if (!wrapper) {
+        let latestAttempt = 0;
+        const tracked: () => Promise<unknown> = async () => {
+          const attempt = ++latestAttempt;
+          if (!disposed) {
+            setFailedPaneLoaders((seen) => {
+              if (!seen.has(tracked)) return seen;
+              const copy = new Set(seen);
+              copy.delete(tracked);
+              return copy;
+            });
+          }
+          try {
+            return await load();
+          } catch (cause) {
+            if (!disposed && attempt === latestAttempt) {
+              setFailedPaneLoaders((seen) => (seen.has(tracked) ? seen : new Set(seen).add(tracked)));
+            }
+            throw cause;
+          }
+        };
+        wrapper = tracked;
+        wrapped.set(load, wrapper);
+      }
+      next[section] = wrapper;
+    }
+    return next;
+  })();
   const { paneLoaded, requestedSection, waitingForCode, focusPaneReady, paneStatus } = createAppPaneLoading(
-    appPanePreloads, activeSection, ownsPage, hasSettingsDraft,
+    trackedPanePreloads, activeSection, ownsPage, hasSettingsDraft,
   );
+  const paneFailure = (): boolean => {
+    const section = waitingForCode();
+    if (!section) return false;
+    if (!requestedSection()) return true;
+    const load = trackedPanePreloads[section];
+    return Boolean(load && failedPaneLoaders().has(load));
+  };
   const [visited, setVisited] = createSignal<{
     readonly capsuleId: string;
     readonly sections: ReadonlySet<AppPageSection>;
@@ -518,7 +566,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       ? (workspaceId() ?? "")
       : null),
     async (key) => {
-      const { listProviderConnections } = await loadConnectionsApi();
+      const { listProviderConnections } = await loadConnectionsReadApi();
       return listProviderConnections(key || undefined, { reuseRecentSharedAuthProbe: true });
     },
   );
@@ -1680,7 +1728,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     void startReview("attention", purpose, async (isCurrent) => {
       if (!runId) {
         if (!applied()) {
-          const { planCapsule } = await loadRunsApi();
+          const { planCapsule } = await loadRunsManageApi();
           if (!isCurrent()) return;
           return extractRunId(await planCapsule(capsuleId(), { isCurrent }));
         }
@@ -1754,7 +1802,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       async (isCurrent) => {
         const attempt = app()?.progress.installPlanId;
         if (!attempt) {
-          const { planCapsule } = await loadRunsApi();
+          const { planCapsule } = await loadRunsManageApi();
           if (!isCurrent()) return;
           return extractRunId(await planCapsule(capsuleId(), { isCurrent }));
         }
@@ -2236,6 +2284,111 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     }
   });
 
+  const [settingsInitialReady, setSettingsInitialReady] = createSignal(false);
+  const [sharingInitialReady, setSharingInitialReady] = createSignal(false);
+  let initialSectionNotified = false;
+  const settleInitialSection = () => {
+    if (initialSectionNotified) return;
+    initialSectionNotified = true;
+    props.onInitialSectionSettled?.();
+  };
+  const resourceSettled = (resource: { readonly loading: boolean; readonly state: string }) =>
+    !resource.loading && (resource.state === "ready" || resource.state === "errored");
+  createEffect(() => {
+    const initial = props.initialHashSection;
+    if (initialSectionNotified || !initial || !props.onInitialSectionSettled) return;
+    if (activeSection() !== initial) {
+      settleInitialSection();
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false && !paneLoaded(initial)) {
+      settleInitialSection();
+      return;
+    }
+    const view = app();
+    if (!view || !capsule()) return;
+    const canShowUninstall =
+      !destroyed() && isOwner() && !view.uninstall.scheduled &&
+      view.state !== "uninstalling" && view.state !== "uninstall_scheduled";
+    const sectionAvailable = (): boolean => {
+      switch (initial) {
+        case "attention":
+          return showAttention();
+        case "version":
+        case "settings":
+        case "connections":
+        case "links":
+        case "created":
+          return managed();
+        case "phone":
+          return (view.primaryAction === "open" || secondaryScreens(view)) && Boolean(chooserScreen());
+        case "history":
+          return true;
+        case "sharing":
+          return !destroyed();
+        case "danger":
+          return canShowUninstall || showAttention();
+      }
+    };
+    if (!(initial === "danger" && appRole() === undefined && props.roleLoading()) && !sectionAvailable()) {
+      settleInitialSection();
+      return;
+    }
+    if (!paneLoaded(initial)) {
+      if (paneFailure()) {
+        settleInitialSection();
+      }
+      return;
+    }
+    if (initial === "settings" || initial === "connections") {
+      if (
+        !props.roleLoading() &&
+        settingsInitialReady() &&
+        (!isOwner() || resourceSettled(connections)) &&
+        (appRole() !== "member" || resourceSettled(memberChoices))
+      ) {
+        settleInitialSection();
+      }
+      return;
+    }
+    if (initial === "sharing") {
+      if (
+        !props.roleLoading() &&
+        sharingInitialReady() &&
+        (!isOwner() || resourceSettled(connections))
+      ) {
+        settleInitialSection();
+      }
+      return;
+    }
+    if (initial === "history") {
+      if (Boolean(historyFirstValue()) || historyFailed() || resourceSettled(historyFirst)) {
+        settleInitialSection();
+      }
+      return;
+    }
+    if (initial === "created") {
+      if (
+        !managed() ||
+        (resourceSettled(inventory) &&
+          resourceSettled(usage) &&
+          (!capsule()?.workspaceId || resourceSettled(hosted)) &&
+          resourceSettled(bindingSet) &&
+          (!isOwner() || resourceSettled(connections)))
+      ) {
+        settleInitialSection();
+      }
+      return;
+    }
+    if (initial === "version") {
+      if (!capsule()?.currentStateVersionId || resourceSettled(currentVersionFact)) {
+        settleInitialSection();
+      }
+      return;
+    }
+    settleInitialSection();
+  });
+
   const dangerController: AppDangerController = {
     capsuleId,
     displayName,
@@ -2533,6 +2686,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                   <Suspense fallback={sectionLoading(settingsPane())}>
                     <AppSettingsSection
                       onReloadRiskChange={setHasSettingsDraft}
+                      onInitialSettled={() => setSettingsInitialReady(true)}
                       capsuleId={capsuleId()}
                       pane={settingsPane()}
                       workspaceId={inst().workspaceId}
@@ -2657,6 +2811,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                   capsuleId={capsuleId()}
                   routeIsCurrent={props.routeIsCurrent}
                   role={appRole()}
+                  roleLoading={props.roleLoading()}
+                  onInitialSettled={() => setSharingInitialReady(true)}
                   accountId={props.accountId ?? props.principalId}
                   connectionNames={!connections.error && isSettled(connections)
                     ? (settledValue(connections) ?? []).filter((connection) => connection.scope !== "operator").map((connection) => connection.displayName || connection.id)

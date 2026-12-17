@@ -1,0 +1,239 @@
+/* Install configuration sheet (`InstallSheet`), planned resource summary
+   (`PlannedResources`), and Plan review/apply execution (`InstallExecution`).
+   Split out of `install-view.css` so cold `/new?git=...` and `/new?tcsBase=...`
+   app detail pages only download pre-install detail and attempt-runner rules. */
+
+.iv-status span, .iv-review-head p, .iv-review-warning p { margin: var(--tg-s-2) 0 0; color: var(--tg-fg-muted); }
+.iv-advanced { margin-top: var(--tg-s-5); border-top: 1px solid var(--tg-line); padding-top: var(--tg-s-4); }
+.iv-advanced summary { min-height: 2.75rem; cursor: pointer; color: var(--tg-fg-muted); font-weight: 650; }
+.iv-fields { display: grid; gap: var(--tg-s-4); }
+.iv-review-warning { display: flex; gap: var(--tg-s-3); width: min(100%, 46rem); margin: 0 auto var(--tg-s-4); padding: var(--tg-s-4); border: 1px solid var(--tg-danger-border); border-radius: var(--tg-r-lg); background: var(--tg-danger-soft); color: var(--tg-fg); }
+.iv-execution { display: grid; gap: var(--tg-s-5); }
+.iv-review-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--tg-s-4); }
+.iv-status { display: flex; align-items: flex-start; gap: var(--tg-s-3); padding: var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: var(--tg-bg-subtle); }
+.iv-status strong, .iv-status span { display: block; }
+.iv-change-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin: 0; border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: var(--tg-line); overflow: hidden; }
+.iv-change-counts > div { padding: var(--tg-s-3) var(--tg-s-4); border: 0; border-radius: 0; background: var(--tg-bg-elev); }
+.iv-change-counts dt { color: var(--tg-fg-muted); font-size: var(--tg-fs-xs); font-weight: 600; }
+.iv-change-counts dd { margin: var(--tg-s-1) 0 0; font-family: var(--tg-font-mono); font-size: var(--tg-fs-xl); font-weight: 650; font-variant-numeric: tabular-nums; }
+.iv-install-target { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--tg-s-1) var(--tg-s-3); margin: 0; }
+.iv-install-target:empty { display: none; }
+.iv-install-target dt { color: var(--tg-fg-muted); }
+.iv-install-target dd { margin: 0; overflow-wrap: anywhere; }
+.iv-log-lines { max-height: 18rem; overflow: auto; padding: var(--tg-s-3) var(--tg-s-4); background: var(--tg-bg-elev); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); font-family: var(--tg-font-mono); font-size: var(--tg-fs-xs); font-variant-numeric: tabular-nums; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (min-width: 40rem) {
+  .iv-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 39.99rem) {
+  .iv-review-head { align-items: flex-start; flex-direction: column; }
+}
+
+/* The install sheet: what the app will create, the connections it needs and
+   its settings, in one place before anything is applied. */
+.iv-sheet { display: grid; gap: var(--tg-s-3); }
+.iv-sheet > [hidden] { display: none; }
+.iv-sheet > .iv-section-head { margin-bottom: 0; }
+.iv-sheet > .iv-error { margin: 0; }
+/* Live status is portalled here from the same Run controller instance, before
+   the locked settings in both visual and assistive-technology reading order. */
+.iv-install-live:empty { display: none; }
+.iv-install-live .iv-status, .iv-install-live .iv-error { margin: 0; }
+.iv-install-live .iv-status { flex-wrap: nowrap; }
+.iv-install-live .iv-status > div { flex: 1; min-width: 0; }
+.iv-install-live .iv-status .tg-btn { margin-top: var(--tg-s-2); }
+.iv-sheet-block { display: grid; gap: var(--tg-s-3); min-width: 0; padding-top: var(--tg-s-4); border-top: 1px solid var(--tg-line); }
+.iv-sheet-block h3 { margin: 0; font-size: var(--tg-fs-lg); letter-spacing: -0.01em; }
+.iv-sheet-block > .iv-muted { margin: 0; }
+.iv-sheet .iv-action-row { margin-top: 0; }
+.iv-setup-note { display: grid; gap: var(--tg-s-1); padding: var(--tg-s-3) var(--tg-s-4); border: 1px solid var(--tg-warn-border); border-radius: var(--tg-r-lg); background: var(--tg-warn-soft); }
+.iv-setup-note p { margin: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
+.iv-planned-resources { display: grid; gap: var(--tg-s-2); margin: 0; padding: 0; list-style: none; }
+.iv-planned-resources li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); min-width: 0; }
+.iv-planned-resources code { padding: 0.2rem 0.4rem; border-radius: var(--tg-r-sm); background: var(--tg-bg-subtle); font-family: var(--tg-font-mono); font-size: var(--tg-fs-xs); overflow-wrap: anywhere; }
+.iv-planned-count { color: var(--tg-fg-muted); font-family: var(--tg-font-mono); font-size: var(--tg-fs-xs); font-variant-numeric: tabular-nums; }
+.iv-name-proposal { margin-top: 0; }
+
+/* The one install screen: a progress line while the repository is read or
+   the Plan is made, and the reason the apply button waits. */
+.iv-progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2) var(--tg-s-3); padding: var(--tg-s-3) var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: var(--tg-bg-hi); font-weight: 600; }
+.iv-progress > span { min-width: 0; overflow-wrap: anywhere; }
+.iv-input-hint { color: var(--tg-fg-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.iv-preparing-actions .iv-input-hint { margin: 0 0 var(--tg-s-2); font-size: var(--tg-fs-sm); }
+.iv-progress .tg-btn { margin-left: auto; }
+.iv-sheet-block h4 { margin: 0; font-size: var(--tg-fs-base); }
+.iv-sheet > .iv-execution, .iv-plan-review { padding-top: var(--tg-s-4); border-top: 1px solid var(--tg-line); }
+.iv-plan-review > .iv-execution { padding-top: 0; border-top: 0; }
+.iv-execution h3 { margin: 0; font-size: var(--tg-fs-lg); letter-spacing: -0.01em; }
+.iv-apply-reason { margin: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); font-weight: 600; }
+.iv-execution > .iv-apply-reason + .iv-action-row { margin-top: calc(-1 * var(--tg-s-2)); }
+@media (max-width: 39.99rem) {
+  .iv-progress .tg-btn { width: 100%; margin-left: 0; justify-content: center; }
+}
+
+.iv-settings { min-width: 0; }
+.iv-settings > h3 { margin: 0 0 var(--tg-s-3); font-size: var(--tg-fs-lg); }
+.iv-sheet .iv-review-head h2 { margin: 0; font-size: var(--tg-fs-lg); }
+.iv-sheet [data-testid="install-basics"] { border-top: 0; padding-top: 0; }
+.iv-sheet .iv-execution { gap: var(--tg-s-3); }
+.iv-sheet .iv-advanced { margin-top: 0; padding-top: var(--tg-s-3); }
+.iv-sheet .iv-review-head { flex-direction: row; flex-wrap: wrap; }
+.iv-sheet .iv-review-head p { font-size: var(--tg-fs-sm); }
+.iv-sheet .iv-disclosure > summary:hover { color: var(--tg-fg); }
+.iv-sheet .iv-disclosure > summary:active { color: var(--tg-fg); }
+
+/* Unified collapsed disclosure for install screen details. */
+.iv-unified-details {
+  margin-top: var(--tg-s-3);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  background: var(--tg-bg-elev);
+}
+.iv-unified-details > summary {
+  padding: var(--tg-s-3) var(--iv-inset, var(--tg-s-4));
+  border-radius: var(--tg-r-lg);
+}
+@media (hover: hover) { .iv-unified-details > summary:hover { background: var(--tg-bg-subtle); } }
+.iv-unified-details[open] > summary { background: var(--tg-bg-subtle); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.iv-unified-details > .iv-unified-details-body {
+  margin-top: 0;
+  padding: var(--iv-inset, var(--tg-s-4));
+  display: grid;
+  gap: var(--tg-s-4);
+  border-top: 1px solid var(--tg-line);
+}
+.iv-details-portal { display: grid; gap: var(--tg-s-4); min-width: 0; }
+.iv-details-portal:empty { display: none; }
+
+/* One Connect row already names the provider, status and next action.
+   Preserve the live prompt and the disabled Install button's description. */
+.iv-sheet:has(.iv-connections .iv-action-row) > .iv-single-connect-hint,
+.iv-visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px !important; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* Version and configuration use compact, labelled grouped rows. */
+.iv-choices { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; border: 1px solid var(--tg-line); border-radius: var(--tg-r-lg); background: var(--tg-bg-elev); }
+.iv-choices > * + * { border-top: 1px solid var(--tg-line); }
+.iv-configuration-summary,
+.iv-configure-page .iv-resource-disclosure > summary { display: flex; align-items: center; gap: var(--tg-s-3); min-height: 2.75rem; list-style: none; }
+.iv-configure-page .iv-resource-disclosure > summary { cursor: pointer; }
+.iv-configure-page .iv-resource-disclosure > summary::-webkit-details-marker { display: none; }
+.iv-configuration-summary { padding: var(--tg-s-3) var(--iv-inset); border-radius: var(--tg-r-lg); font-size: var(--tg-fs-sm); }
+.iv-configuration-summary > span:first-child { flex: 0 1 auto; color: var(--tg-fg-muted); overflow-wrap: anywhere; }
+.iv-choice-selection { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 0 var(--tg-s-2); min-width: 0; margin-inline-start: auto; overflow-wrap: anywhere; text-align: end; }
+.iv-choice-context { color: var(--tg-fg-muted); }
+.iv-configuration-summary strong { min-width: 0; overflow-wrap: anywhere; font-weight: 550; }
+.iv-configure-page .iv-resource-disclosure > summary > svg { flex: none; margin-inline-start: auto; color: var(--tg-fg-muted); }
+.iv-configure-page .iv-resource-disclosure[open] > summary > svg { transform: rotate(180deg); }
+
+.iv-configuration-content { display: grid; gap: 0; min-width: 0; }
+.iv-configuration-content > :is(.iv-settings, .iv-sheet-block, .iv-disclosure) { padding: var(--tg-s-4) 0; border: 0; border-top: 1px solid var(--tg-line); border-radius: 0; background: transparent; }
+.iv-configuration-content > :is(.iv-settings, .iv-sheet-block, .iv-disclosure):first-child { padding-top: 0; border-top: 0; }
+.iv-configuration-content > .iv-disclosure { padding-block: 0; }
+.iv-configuration-content > .iv-disclosure[open] { padding-bottom: var(--tg-s-4); }
+.iv-configuration-content .iv-connection-row,
+.iv-configuration-content .iv-connection-row[data-connection-state="missing"] { padding: var(--tg-s-3) 0; border: 0; border-radius: 0; background: transparent; }
+.iv-configuration-content .iv-connection-row + .iv-connection-row { border-top: 1px solid var(--tg-line); }
+.iv-configuration-content .iv-connection-row:last-child { padding-bottom: 0; }
+.iv-configuration-content :is(h3, .iv-settings > h3) { margin: 0; font-size: var(--tg-fs-sm); font-weight: 600; }
+.iv-configuration-content .iv-fields { margin-top: var(--tg-s-3); }
+.iv-configuration-content .iv-fields > * { min-width: 0; }
+
+.iv-module-options { display: grid; min-width: 0; gap: var(--tg-s-2); margin: 0; padding: 0; border: 0; }
+.iv-module-options p { margin: 0 0 var(--tg-s-1); }
+.iv-module-option { width: 100%; min-height: 2.75rem; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--tg-s-3); padding: var(--tg-s-3); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.iv-module-option[aria-pressed="true"] { background: var(--tg-accent-soft); border-color: var(--tg-accent); }
+.iv-module-option:active { background: var(--tg-bg-subtle); }
+.iv-module-options:disabled .iv-module-option, .iv-module-options[aria-busy="true"] .iv-module-option, .iv-module-option[aria-disabled="true"] { cursor: wait; opacity: 0.65; }
+@media (hover: hover) { .iv-module-option:hover { background: var(--tg-bg-subtle); } }
+.iv-module-option:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+.iv-module-mark { width: 1rem; height: 1rem; border: 1px solid var(--tg-line-strong); border-radius: 50%; }
+.iv-module-option[aria-pressed="true"] .iv-module-mark { border-color: var(--tg-accent); background: var(--tg-accent); }
+.iv-module-providers { display: block; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
+
+.iv-public-url { display: grid; gap: var(--tg-s-2); min-width: 0; }
+.iv-public-url-options > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-1);
+  width: fit-content;
+  padding: var(--tg-s-2) 0;
+  color: var(--tg-fg-muted);
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--tg-fs-sm);
+}
+.iv-public-url-options > summary::-webkit-details-marker { display: none; }
+.iv-public-url-options > summary > svg { flex: none; transition: transform var(--tg-dur) var(--tg-ease); }
+.iv-public-url-options[open] > summary > svg { transform: rotate(180deg); }
+.iv-public-url-options > summary:hover { color: var(--tg-fg); }
+.iv-public-url-options > summary:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+.iv-public-url-options[open] > summary { margin-bottom: var(--tg-s-2); }
+.iv-public-url-modes, .iv-public-url-pending { display: flex; gap: var(--tg-s-2); flex-wrap: wrap; align-items: center; }
+.iv-public-url-modes .tg-btn[aria-pressed="true"] { color: var(--tg-accent-text); border-color: var(--tg-accent); background: var(--tg-bg-subtle); }
+.iv-public-url-value { display: block; padding: var(--tg-s-3); border-radius: var(--tg-r-md); background: var(--tg-bg-subtle); overflow-wrap: anywhere; }
+.iv-public-url > .tg-btn { justify-self: start; }
+.iv-public-url-pending { color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
+.iv-recommendation {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: var(--tg-s-2);
+  padding: 0.1rem 0.5rem;
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-full);
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+  font-weight: 600;
+}
+
+.iv-configure-page .iv-sheet, .iv-configure-page .iv-execution { gap: var(--tg-s-3); }
+.iv-configure-page .iv-plan-review, .iv-configure-page .iv-execution, .iv-configure-page .iv-decision > .iv-sheet-block { border-top: 0; padding-top: 0; }
+.iv-configure-page .iv-progress { padding: var(--tg-s-2) var(--tg-s-3); border: 0; background: var(--tg-bg-subtle); font-size: var(--tg-fs-sm); }
+.iv-execution-contents:not(.iv-decision) { display: contents; }
+.iv-decision .iv-sheet-block > .iv-muted, .iv-decision .iv-review-warning { margin: 0; }
+.iv-decision .iv-sheet-block { gap: var(--tg-s-1); }
+.iv-decision .iv-resource-disclosure > summary { padding-inline: 0; }
+.iv-decision-ordinary { border: 0; padding: 0; background: transparent; gap: var(--tg-s-2); }
+.iv-decision-ordinary .iv-action-row > .tg-btn-ghost { width: auto; align-self: center; color: var(--tg-fg-muted); }
+.iv-cost-fact { min-width: 0; }
+.iv-cost-fact > .iv-muted { margin: 0; line-height: 1.5; }
+.iv-cost-fact .wa-cost:not(.wa-cost-blocked) { margin: 0; padding: 0; border: 0; background: transparent; }
+.iv-cost-fact .wa-cost-line { margin: 0; line-height: 1.5; }
+/* Keep the available action prominent when setup is incomplete. */
+.iv-preparing-actions .tg-btn-primary:disabled:not([aria-busy="true"]) {
+  background: var(--tg-bg-hi);
+  color: var(--tg-fg-muted);
+  -webkit-text-fill-color: currentColor;
+  box-shadow: none;
+  opacity: 1;
+}
+.iv-configure-page .iv-execution > .iv-resource-disclosure + .iv-resource-disclosure { margin-top: calc(-1 * var(--tg-s-3)); }
+.iv-configure-page .iv-advanced.iv-resource-disclosure { padding-top: 0; }
+.iv-configure-page .iv-resource-disclosure > summary { padding: var(--tg-s-2) var(--tg-s-3); font-size: var(--tg-fs-sm); font-weight: 550; color: var(--tg-fg-muted); }
+.iv-configure-page .iv-resource-disclosure > summary:hover { color: var(--tg-fg); }
+.iv-configure-page .iv-resource-disclosure > summary:active { background: var(--tg-bg-subtle); }
+.iv-configure-page .iv-resource-disclosure > summary:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+
+@media (max-width: 46rem) {
+  .iv-choices { grid-template-columns: minmax(0, 1fr); }
+}
+
+.iv-page :is(.iv-status, .iv-review-warning) { min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
+.iv-page :is(.iv-status, .iv-review-warning) > div { min-width: 0; }
+
+@container dashboard-shell (width < 18rem) {
+  .iv-connections .iv-connection-row:only-of-type { padding-top: 0; }
+}
+
+@media (min-width: 30rem) and (max-height: 27rem) {
+  .iv-connection-row:has(> .iv-connection-head + .iv-action-row) {
+    padding-top: 0;
+    grid-template-columns: minmax(0, 1fr) fit-content(48%);
+    align-items: start;
+    column-gap: 8px;
+  }
+  .iv-connection-row > .iv-action-row ~ * { grid-column: 1 / -1; }
+  .iv-configure-page .iv-connection-head { min-height: 44px; column-gap: 4px; }
+  .iv-connection-row .iv-action-row .tg-btn { padding-inline: 8px; column-gap: 4px; }
+}

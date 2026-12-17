@@ -26,6 +26,10 @@ const completedLaunchSectionSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/runs/RunCompletedLaunchSection.tsx"),
   "utf8",
 );
+const approvalPanelSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/runs/RunApprovalPanel.tsx"),
+  "utf8",
+);
 const controlApiSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/lib/control-api.ts"),
   "utf8",
@@ -210,7 +214,7 @@ describe("Run review ProviderConnection evidence", () => {
     // and the summary renders an explicit unavailable line for it.
     expect(runViewSource).toMatch(/readRunCost\(\(\) => getRunCostInfo\(/u);
     expect(runViewSource).toContain("runCostDisplayState(read)");
-    expect(runViewSource).toContain("<CostSummary state={state()} />");
+    expect(approvalPanelSource).toContain("<CostSummary state={state()} />");
     expect(runViewSource).not.toContain("hasCostToShow");
     expect(runCostSource).toContain('return { status: "unavailable" };');
     expect(costSummarySource).toContain('t("run.cost.unavailable")');

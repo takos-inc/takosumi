@@ -27,10 +27,7 @@ import {
 import { t } from "../../../../i18n/index.ts";
 import Button from "../../../../components/ui/Button.tsx";
 import { isHostedSessionUnavailable } from "../../../../lib/shared-auth-session-preflight.ts";
-import {
-  canStartHostedBrowserLoginDirectly,
-  startHostedBrowserLogin,
-} from "../../../../lib/hosted-browser-login.ts";
+import { canStartHostedBrowserLoginDirectly } from "../../../../lib/sign-in-redirect.ts";
 import { appPathForSignIn } from "../../../../lib/app-url.ts";
 
 interface Props {
@@ -125,7 +122,15 @@ export default function AuthGuard(props: Props) {
     const target = "/sign-in?return=" + encodeURIComponent(returnPath);
     if (canStartHostedBrowserLoginDirectly()) {
       setRedirectingToLogin(true);
-      void startHostedBrowserLogin({ returnPath, fallbackHref: target });
+      void import("../../../../lib/hosted-browser-login.ts")
+        .then(({ startHostedBrowserLogin }) => {
+          if (!active || !redirectingToLogin()) return;
+          return startHostedBrowserLogin({ returnPath, fallbackHref: target });
+        })
+        .catch(() => {
+          if (!active || !redirectingToLogin()) return;
+          window.location.assign(target);
+        });
       return;
     }
     // A pending install must reach the owning server's login route; SPA
