@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
 import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../../core/domains/install-plans/source-reservation.ts";
 import type { Capsule } from "takosumi-contract/capsules";
 import type { CapsuleCompatibilityReport } from "takosumi-contract/capsules";
@@ -24,7 +24,7 @@ const sourceId = "src_migration_d1";
 const url = "https://example.test/repo.git";
 
 test("operator inventory prepares one Source per request against isolated native D1", async () => {
-  const runtime = new Miniflare({
+  const runtime = await isolatedD1Runtime({
     compatibilityDate: "2026-07-17",
     modules: [{ type: "ESModule", path: "source-ownership-inventory.mjs",
       contents: "export default {fetch(){return new Response('ok')}}" }],
@@ -80,7 +80,7 @@ test("operator inventory prepares one Source per request against isolated native
 }, 30_000);
 
 test("operator retires a 3,000-snapshot native D1 group in one bounded batch", async () => {
-  const runtime = new Miniflare({
+  const runtime = await isolatedD1Runtime({
     compatibilityDate: "2026-07-17",
     modules: [{ type: "ESModule", path: "source-ownership-bulk-retire.mjs",
       contents: "export default {fetch(){return new Response('ok')}}" }],
@@ -160,7 +160,7 @@ test("operator retires a 3,000-snapshot native D1 group in one bounded batch", a
 }, 45_000);
 
 test("native D1 splits 3,000 snapshots and producer runs in one bounded commit", async () => {
-  const runtime = new Miniflare({
+  const runtime = await isolatedD1Runtime({
     compatibilityDate: "2026-07-17",
     modules: [{ type: "ESModule", path: "source-ownership-bulk-split.mjs",
       contents: "export default {fetch(){return new Response('ok')}}" }],
