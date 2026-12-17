@@ -1,3 +1,5 @@
+import { exportOwnedState } from "../../../worker/src/owned-state-export.ts";
+import { D1AppOwnershipStore } from "../../../core/domains/app-ownership/store.ts";
 import { Decrypter, generateIdentity, identityToRecipient } from "age-encryption";
 import { CloudflareD1OpenTofuControlStore } from "../../../core/adapters/storage/control-d1/store.ts";
 import { createPrivateR2StateExportOperator, type PrivateStateExportApproval } from "../../../worker/src/private-state-export.ts";
@@ -139,6 +141,76 @@ test("frozen D1 transfer pins the age recipient, rechecks consent and only reads
   expect(f.bucket.puts).toBe(1);
   expect(f.bucket.deletes).toBe(0);
   expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("frozen");
+  get.mockRestore();
+});
+
+test("owner export binds membership and login to the persisted app owner and rejects transfer back in flight", async () => {
+  const database = new SqliteFakeD1();
+  const store = new CloudflareD1OpenTofuControlStore(database);
+  const f = await fixture(undefined, store);
+  const { workspaceId, capsuleId, environment, sourceSnapshotId, selectedTargetId, approvedOperatorId,
+    recoveryRunId, plaintextSha256 } = f.stage;
+  const owners = new D1AppOwnershipStore(database, store);
+  const owner = { capsuleId, ownerAccountId: "app_owner", ownershipEpoch: 0, managementEpoch: 0,
+    managementState: "active" as const, storageRoot: (await store.getCapsuleStorageRoot(capsuleId))! };
+  expect(await owners.initializeOwnershipIfMissing(owner)).toBeTrue();
+  f.issueCommit(await f.operator.stageRecoveryState({ approvalRef: "stage-proof", plaintext: STATE }));
+  const result = await f.operator.commitRecoveryState({ approvalRef: "commit-proof" });
+  if (result.status === "conflict") throw Error("fixture commit failed");
+  await store.beginWorkspaceDraining(workspaceId, { workspaceId, managementState: "active", managementEpoch: 1 });
+  expect((await store.freezeWorkspaceManagementIfQuiescent({ workspaceId, managementState: "draining", managementEpoch: 2 })).status).toBe("frozen");
+  const identity = await generateIdentity();
+  const approval: PrivateStateExportApproval = { format: "takosumi.private-worker-state-export/v1",
+    purpose: "export-frozen-opentofu-state", approvalRef: "export-one", selectedTargetId, approvedOperatorId,
+    ageRecipient: await identityToRecipient(identity), workspaceId, capsuleId, environment, managementEpoch: 2,
+    stateVersionId: result.stateVersionId, createdByRunId: recoveryRunId, sourceSnapshotId, generation: 1,
+    plaintextSha256, ...recoveryApprovalWindow() };
+  const session = { accountId: owner.ownerAccountId, workspaceId, capsuleId,
+    sessionProof: "sha256:" + "1".repeat(64), expiresAt: Date.now() + 60_000 };
+  const consent = { approval, ownerAccountId: owner.ownerAccountId, ownershipEpoch: 0, sessionProof: session.sessionProof };
+  let live: typeof session | null = session;
+  let grant: typeof consent | undefined = consent;
+  let opens = 0;
+  const run = () => exportOwnedState({
+    request: new Request("https://synthetic.invalid/account/state-export"),
+    approvalRef: approval.approvalRef, selectedTargetId,
+    readCurrentConsent: async () => grant,
+    sessions: { readStateExportSession: async () => live },
+    openBindings() { opens++; return { database, bucket: f.bucket, cryptoEnv: { TAKOSUMI_SECRET_STORE_PASSPHRASE: KEY } }; },
+  });
+  const deny = () => expect(run()).rejects.toThrow("private_state_export_refused");
+  for (const invalid of [null, { ...session, accountId: "stranger" }, { ...session, capsuleId: "foreign" },
+    { ...session, expiresAt: 0 }, { ...session, sessionProof: "sha256:" + "2".repeat(64) }]) {
+    live = invalid;
+    await deny();
+  }
+  expect(opens).toBe(0);
+  live = { ...session, accountId: "workspace_admin" };
+  grant = { ...consent, ownerAccountId: "workspace_admin" };
+  const get = spyOn(f.bucket, "get");
+  await deny();
+  expect(get).not.toHaveBeenCalled();
+  live = session;
+  grant = consent;
+  const recipient = new Decrypter();
+  recipient.addIdentity(identity);
+  expect(await recipient.decrypt(await run())).toEqual(STATE);
+  const original = Bucket.prototype.get.bind(f.bucket);
+  get.mockImplementationOnce(async key => { live = null; return original(key); });
+  await deny();
+  live = session;
+  get.mockImplementationOnce(async key => { grant = undefined; return original(key); });
+  await deny();
+  grant = consent;
+  get.mockImplementationOnce(async key => {
+    await owners.putOwnership({ ...owner, ownershipEpoch: 1, ownerAccountId: "second" }, 0);
+    await owners.putOwnership({ ...owner, ownershipEpoch: 2 }, 1);
+    return original(key);
+  });
+  await deny();
+  expect((await owners.getOwnership(capsuleId))?.ownershipEpoch).toBe(2);
+  expect(f.bucket.puts).toBe(1);
+  expect(f.bucket.deletes).toBe(0);
   get.mockRestore();
 });
 

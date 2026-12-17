@@ -69,6 +69,24 @@ scope, consent and revocation on every lookup. Possession of a reference alone
 is insufficient. Limit issuance and reads per owner and record the action without
 recording the State or capability. A recovery approval cannot authorize export.
 
+For a signed-in owner, call `exportOwnedState` in `worker/src/owned-state-export.ts`
+from the trusted gateway. Pass the original session through the private identity
+channel and supply a revocation-aware `readCurrentConsent` lookup. This path
+rechecks the current Workspace membership and session proof, the persisted
+Capsule owner, ownership epoch and storage root, and the same approval before
+returning the encrypted file. An absent ownership record is a refusal. A transfer
+to a different owner and back invalidates the old consent. Workspace administrator
+status alone grants no access. Keep the session proof and the consent record
+private. Never reconstruct them from browser-supplied fields.
+
+The session reader receives a fresh bodyless GET at `/account/state-export` on
+the configured origin with the original Cookie, Origin and Sec-Fetch-Site.
+It returns `accountId`, `workspaceId`, `capsuleId`, `sessionProof` and `expiresAt`
+(milliseconds), or null. The consent binds the proof, owner ID and ownership
+epoch to one approval. The gateway is responsible for explicit confirmation,
+request forgery protection, receipt storage, rate limits and revocation.
+No public handler or automatic approval is enabled here.
+
 Use the exact fields in `PrivateStateExportApproval`. Bind the current epoch, version,
 generation, writer, source snapshot, digest, time window, target and recipient.
 Obtain the native age X25519 public recipient from its owner over an authenticated

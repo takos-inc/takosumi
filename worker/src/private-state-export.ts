@@ -28,6 +28,21 @@ const keys = [...ids, "format", "purpose", "approvalRef", "ageRecipient", "comma
   "expiresAt", "managementEpoch", "generation", "plaintextSha256"].sort().join(",");
 function refuse(): never { throw new Error("private_state_export_refused"); }
 
+export function validatePrivateExportApproval(value: PrivateStateExportApproval | undefined, ref: string, selectedTargetId: string) {
+  const p = Object.freeze({ ...value });
+  const now = Date.now();
+  if (Object.keys(p).sort().join(",") !== keys || p.format !== "takosumi.private-worker-state-export/v1" ||
+    p.purpose !== "export-frozen-opentofu-state" || p.approvalRef !== ref || p.selectedTargetId !== selectedTargetId ||
+    !ids.every(k => typeof p[k] === "string" && id.test(p[k])) ||
+    typeof p.ageRecipient !== "string" || !/^age1[a-z0-9]{58}$/u.test(p.ageRecipient) ||
+    typeof p.plaintextSha256 !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(p.plaintextSha256) ||
+    ![p.managementEpoch, p.generation].every(n => typeof n === "number" && Number.isSafeInteger(n) && n > 0) ||
+    typeof p.commandTimestamp !== "string" || typeof p.expiresAt !== "string" ||
+    new Date(p.commandTimestamp).toISOString() !== p.commandTimestamp || new Date(p.expiresAt).toISOString() !== p.expiresAt ||
+    !(Date.parse(p.commandTimestamp) <= now && now < Date.parse(p.expiresAt))) refuse();
+  return p as PrivateStateExportApproval;
+}
+
 /** The trusted owner verifies the current user, owner consent and recipient
  * on every lookup. A previously signed grant alone is insufficient. */
 export function createPrivateR2StateExportOperator(input: {
@@ -38,18 +53,7 @@ export function createPrivateR2StateExportOperator(input: {
 }) {
   const { selectedTargetId, readCurrentApproval, openBindings } = input;
   async function approval(ref: string) {
-    const p = Object.freeze({ ...await readCurrentApproval(ref, selectedTargetId) });
-    const now = Date.now();
-    if (Object.keys(p).sort().join(",") !== keys || p.format !== "takosumi.private-worker-state-export/v1" ||
-      p.purpose !== "export-frozen-opentofu-state" || p.approvalRef !== ref || p.selectedTargetId !== selectedTargetId ||
-      !ids.every(k => typeof p[k] === "string" && id.test(p[k])) ||
-      typeof p.ageRecipient !== "string" || !/^age1[a-z0-9]{58}$/u.test(p.ageRecipient) ||
-      typeof p.plaintextSha256 !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(p.plaintextSha256) ||
-      ![p.managementEpoch, p.generation].every(n => typeof n === "number" && Number.isSafeInteger(n) && n > 0) ||
-      typeof p.commandTimestamp !== "string" || typeof p.expiresAt !== "string" ||
-      new Date(p.commandTimestamp).toISOString() !== p.commandTimestamp || new Date(p.expiresAt).toISOString() !== p.expiresAt ||
-      !(Date.parse(p.commandTimestamp) <= now && now < Date.parse(p.expiresAt))) refuse();
-    return p as PrivateStateExportApproval;
+    return validatePrivateExportApproval(await readCurrentApproval(ref, selectedTargetId), ref, selectedTargetId);
   }
   return Object.freeze({
     async exportState(request: unknown): Promise<Uint8Array> {
