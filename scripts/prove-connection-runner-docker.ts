@@ -1,11 +1,14 @@
 /** Optional provider-free Plan/Apply proof for createConnectionRunner through
- * real isolated Docker containers. Run with TMPDIR=/root/dev/tmp bun <this file>.
+ * real isolated Docker containers. Set TMPDIR and TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE to a scratch directory and a local image digest.
  * It uses an already-present pinned image, makes no ports or network access,
  * and transfers the saved plan through the Runner's own artifact HTTP API. */
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { createConnectionRunner, type ConnectionRunnerHost } from "../core/domains/deploy-control/mod.ts";
+import type { ApplyRun, PlanRun, RunnerProfile } from "@takosumi/internal/deploy-control-api";
+import type { OpenTofuApplyJob, OpenTofuPlanJob, OpenTofuRunner } from "../core/domains/deploy-control/mod.ts";
+import { stableJsonDigest } from "../core/shared/runtime/digest.ts";
 import type { ProviderConnection } from "takosumi-contract/connections";
 
 const OWNER = "proof-owner";
@@ -58,7 +61,7 @@ async function http(containerId: string, input: RecordValue) {
   return JSON.parse(await runText(["docker", "exec", "-i", containerId, "bun", "-e", js], JSON.stringify(input))) as { status: number; body: string };
 }
 
-async function artifact(containerId: string, path: string, bytes?: Uint8Array): Promise<Uint8Array | void> {
+async function artifact(containerId: string, path: string, bytes?: Uint8Array): Promise<Uint8Array> {
   if (bytes === undefined) {
     const js = 'const r=await fetch(`http://127.0.0.1:8080${process.argv[1]}`); if(!r.ok) throw new Error(`GET ${r.status}`); await Bun.write(Bun.stdout,new Uint8Array(await r.arrayBuffer()));';
     return run(["docker", "exec", "-i", containerId, "bun", "-e", js, path]);
@@ -129,32 +132,16 @@ async function removeOwned(container: OwnedContainer) {
   await rm(container.cidFile, { force: true });
 }
 
-function request(action: "plan" | "apply", runId: string, digest?: string) {
-  return {
-    kind: "takosumi.opentofu-run@v1", action, runId, requestedAt: new Date().toISOString(),
-    request: {
-      generatedRoot: { files: {
-        "versions.tf": 'terraform { required_version = ">= 1.9.0" }\n',
-        "main.tf": [
-          'locals { proof_value = "connection-backed-runner-ok" }',
-          'output "proof_value" { value = local.proof_value }', '',
-        ].join("\n"),
-      } },
-      planRun: {
-        id: PLAN_ID, operation: "create",
-        source: { kind: "git", url: "https://proof.invalid/never-fetched.git", commit: "0123456789abcdef0123456789abcdef01234567" },
-        requiredProviders: [],
-      },
-      runnerProfile: { id: "local-pinned-bun-tofu", allowedProviders: [], deniedProviders: [] },
-      variables: {}, credentials: { env: {}, manifest: { bindings: [] }, runtimeInputs: [] },
-      outputAllowlist: { proof_value: { from: "proof_value" } },
-      ...(action === "apply" ? { planArtifact: { kind: "runner-local", ref: `runner-local://${PLAN_ID}/tfplan`, digest } } : {}),
+async function post(containerId: string, job: OpenTofuPlanJob | OpenTofuApplyJob): Promise<RecordValue> {
+  const action = "applyRun" in job ? "apply" : "plan";
+  const runId = "applyRun" in job ? job.applyRun.id : job.planRun.id;
+  const response = await http(containerId, {
+    method: "POST", path: `/runs/${runId}`,
+    body: {
+      kind: "takosumi.opentofu-run@v1", action, runId,
+      requestedAt: new Date().toISOString(), request: job,
     },
-  };
-}
-
-async function post(containerId: string, action: "plan" | "apply", id: string, digest?: string): Promise<RecordValue> {
-  const response = await http(containerId, { method: "POST", path: `/runs/${id}`, body: request(action, id, digest) });
+  });
   assert(response.status === 200, `${action} HTTP ${response.status}`);
   const body = JSON.parse(response.body) as RecordValue;
   assert(body.status === "succeeded", `${action} failed: ${String(body.status)} ${String(body.stderr ?? "").slice(0, 500)}`);
@@ -183,10 +170,10 @@ async function main() {
       credentialVerification: { kind: "takosumi.credential-verification@v1", verifierId: "local-proof", capabilities: ["runner.oci.launch"] },
     };
     const target = { connectionId: CONNECTION, ownerAccountId: OWNER, workspaceId: WORKSPACE, executorId: EXECUTOR, imageDigest: image };
-    const owner = { capsuleId: "proof-capsule", ownerAccountId: OWNER, ownershipEpoch: 1, managementEpoch: 1, managementState: "active" };
+    const owner = { capsuleId: "proof-capsule", ownerAccountId: OWNER, ownershipEpoch: 1, managementEpoch: 1, managementState: "active" as const, storageRoot: "apps/proof-capsule" };
     const host: ConnectionRunnerHost = {
       getConnection: async (id) => id === CONNECTION ? connection : undefined,
-      getOwnership: async (id) => id === owner.capsuleId ? owner as never : undefined,
+      getOwnership: async (id) => id === owner.capsuleId ? owner : undefined,
       canRunInWorkspace: async (account, workspace) => account === OWNER && workspace === WORKSPACE,
       authorize: async (invocation, control) => ({ executionApproved: invocation.runId === control.runLease?.runId, spendingApproved: true }),
       withIsolatedRunner: async (invocation, _control, dispatch) => {
@@ -197,34 +184,37 @@ async function main() {
           await restoreSource(container.id, invocation.phase === "plan" ? PLAN_ID : APPLY_ID);
           if (invocation.phase === "apply") {
             assert(planBytes && planDigest, "Plan artifact is unavailable for transfer");
-            const receiptText = new TextDecoder().decode(await artifact(container.id, `/runs/${APPLY_ID}/artifacts/tfplan`, planBytes) as Uint8Array);
+            const receiptText = new TextDecoder().decode(await artifact(container.id, `/runs/${APPLY_ID}/artifacts/tfplan`, planBytes));
             const receipt = JSON.parse(receiptText) as { digest?: string; sizeBytes?: number };
             assert(receipt.digest === `sha256:${createHash("sha256").update(planBytes).digest("hex")}` && receipt.sizeBytes === planBytes.byteLength,
               "transferred Plan digest/size readback mismatch");
           }
-          const executor = {
+          const executor: OpenTofuRunner = {
             customerOwnerAccountId: OWNER,
-            plan: async () => {
-              const result = await post(container.id, "plan", PLAN_ID);
+            plan: async (job) => {
+              const result = await post(container.id, job);
               const artifactInfo = result.planArtifact as RecordValue | undefined;
               assert(typeof result.planDigest === "string" && artifactInfo?.kind === "runner-local", "Plan artifact receipt absent");
               const output = (result.plannedOutputs as RecordValue | undefined)?.proof_value as RecordValue | undefined;
               assert(output?.value === "connection-backed-runner-ok", "Plan output projection mismatch");
               planDigest = result.planDigest;
-              planBytes = await artifact(container.id, `/runs/${PLAN_ID}/artifacts/tfplan`) as Uint8Array;
+              planBytes = await artifact(container.id, `/runs/${PLAN_ID}/artifacts/tfplan`);
               assert(planBytes.byteLength > 0, "saved Plan was empty");
               assert(planDigest === `sha256:${createHash("sha256").update(planBytes).digest("hex")}`,
                 "Plan digest does not match independently hashed artifact bytes");
-              return { planDigest, planArtifact: artifactInfo as never, plannedOutputs: result.plannedOutputs as never };
+              const ref = `runner-local://${PLAN_ID}/tfplan`;
+              assert(artifactInfo.ref === ref && artifactInfo.digest === planDigest &&
+                artifactInfo.sizeBytes === planBytes.length, "Plan receipt does not match the saved artifact");
+              return { planDigest, planArtifact: { kind: "runner-local", ref, digest: planDigest, sizeBytes: planBytes.length } };
             },
-            apply: async () => {
-              const result = await post(container.id, "apply", APPLY_ID, planDigest);
+            apply: async (job) => {
+              const result = await post(container.id, job);
               const outputs = result.outputs as RecordValue | undefined;
               assert((outputs?.proof_value as RecordValue | undefined)?.value === "connection-backed-runner-ok", "Apply output mismatch");
-              return { outputs: outputs as never };
+              return { outputs: { proof_value: { value: "connection-backed-runner-ok" } } };
             },
           };
-          return await dispatch(executor as never, {
+          return await dispatch(executor, {
             runId: invocation.runId, profileId: invocation.profileId, imageDigest: image, isolation: "single-run",
           });
         } finally {
@@ -234,26 +224,53 @@ async function main() {
       },
     };
     const { profileId, runner } = await createConnectionRunner(target, host);
-    const profile = {
-      id: profileId, executorId: EXECUTOR, lifecycle: { state: "active" }, availability: { state: "available" },
-      executionEvidenceAuthority: { runnerArtifact: { digest: image, immutable: true } },
+    const identityArtifact = { digest: image as `sha256:${string}`, immutable: true } as const;
+    const profile: RunnerProfile = {
+      id: profileId, name: "Local Docker proof", substrate: "docker", executorId: EXECUTOR,
+      lifecycle: { state: "active" }, availability: { state: "available" }, createdAt: Date.now(),
+      stateBackend: { kind: "local", ref: "local-proof" }, allowedProviders: [], deniedProviders: [],
+      executionEvidenceAuthority: { controllerArtifact: identityArtifact, runnerArtifact: identityArtifact, executorArtifact: identityArtifact },
       secretExposurePolicy: { providerCredentials: "runner-only", tenantWorkerOperatorSecrets: "forbidden" },
-    } as never;
-    const planRun = {
-      id: PLAN_ID, operation: "create", createdBy: OWNER, capsuleId: owner.capsuleId, workspaceId: WORKSPACE,
-      runnerProfileId: profileId, ownershipEpoch: 1, appManagementEpoch: 1,
+    };
+    const source = { kind: "git", url: "https://proof.invalid/never-fetched.git", commit: "0123456789abcdef0123456789abcdef01234567" } as const;
+    const policy = { status: "passed", reasons: [], checkedAt: Date.now() } as const;
+    const variables = {};
+    const identity = {
+      createdBy: OWNER, capsuleId: owner.capsuleId, workspaceId: WORKSPACE,
+      runnerProfileId: profileId, operation: "create", status: "running",
+      createdAt: Date.now(), updatedAt: Date.now(), auditEvents: [],
+    } as const;
+    const planRun: PlanRun = {
+      ...identity, id: PLAN_ID, source, sourceDigest: await stableJsonDigest(source),
+      variablesDigest: await stableJsonDigest(variables), policy, policyDecisionDigest: await stableJsonDigest(policy),
+      requiredProviders: [], requiredProviderRequirements: [], ownershipEpoch: 1, appManagementEpoch: 1,
       runnerAssignment: { runnerProfileId: profileId, executorId: EXECUTOR, selfManaged: true, connectionBacked: true },
-    } as never;
-    const planControl = { runLease: { runId: PLAN_ID, leaseToken: "local-proof-plan-lease" } } as never;
-    const planResult = await runner.plan({ planRun, runnerProfile: profile, variables: {} } as never, planControl);
+    };
+    const job = {
+      planRun, runnerProfile: profile,
+      generatedRoot: { files: {
+        "versions.tf": 'terraform { required_version = ">= 1.9.0" }\n',
+        "main.tf": 'module "example" { source = "./module" }\noutput "proof_value" { value = module.example.proof_value }\n',
+      } },
+      outputAllowlist: { proof_value: { from: "proof_value", type: "string" as const } },
+    };
+    const planResult = await runner.plan({ ...job, variables }, {
+      runLease: { runId: PLAN_ID, leaseToken: "local-proof-plan-lease" },
+    });
     assert(planBytes && planDigest === planResult.planDigest, "Plan artifact transfer evidence mismatch");
-    const applyRun = {
-      id: APPLY_ID, createdBy: OWNER, operation: "create", planRunId: PLAN_ID, capsuleId: owner.capsuleId,
-      workspaceId: WORKSPACE, runnerProfileId: profileId,
-    } as never;
-    const applyControl = { runLease: { runId: APPLY_ID, leaseToken: "local-proof-apply-lease" } } as never;
-    const applyResult = await runner.apply({ planRun, applyRun, runnerProfile: profile, planArtifact: planResult.planArtifact } as never, applyControl);
-    const output = (applyResult.outputs as RecordValue | undefined)?.proof_value as RecordValue | undefined;
+    const applyRun: ApplyRun = {
+      ...identity, id: APPLY_ID, planRunId: PLAN_ID, stateBackend: profile.stateBackend,
+      stateLock: { status: "not_required", backendRef: "local-proof" },
+      expected: {
+        planRunId: PLAN_ID, runnerProfileId: profileId, sourceDigest: planRun.sourceDigest,
+        variablesDigest: planRun.variablesDigest, policyDecisionDigest: planRun.policyDecisionDigest,
+        planDigest, planArtifactDigest: planResult.planArtifact.digest,
+      },
+    };
+    const applyResult = await runner.apply({ ...job, applyRun, planArtifact: planResult.planArtifact }, {
+      runLease: { runId: APPLY_ID, leaseToken: "local-proof-apply-lease" },
+    });
+    const output = applyResult.outputs?.proof_value;
     assert(output?.value === "connection-backed-runner-ok", "connection-backed Apply did not complete");
     console.log(JSON.stringify({
       result: "PASS", proof: "createConnectionRunner -> isolated Docker Plan -> artifact HTTP transfer -> separate isolated Docker Apply",
