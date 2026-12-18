@@ -903,12 +903,13 @@ test("install attempts select only configured Runner IDs and pin the choice inde
     lifecycle: { state: id === "reserved" ? "reserved" : "active" },
     availability: { state: id === "offline" ? "unavailable" : "available" },
   }));
-  fixture.operations.listRunnerProfiles = async () => ({ runnerProfiles: profiles } as unknown as
+  fixture.operations.listRunnerProfiles = async (_owner, workspaceId) => ({ runnerProfiles: profiles,
+    runnerConnectionNames: { "external-1": workspaceId === "ws_install" ? "Existing cloud" : "wrong workspace", offline: "private" } } as unknown as
     Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
   const ordinary = await fixture.request(endpoint + "?open=1", "GET");
   expect(await ordinary.json()).toEqual({ installPlans: [] });
   const listing = await fixture.request(endpoint + "?open=1&runnerProfiles=1", "GET");
-  expect(await listing.json()).toEqual({ installPlans: [], runnerProfileIds: ["external-1"] });
+  expect(await listing.json()).toEqual({ installPlans: [], runnerProfileIds: ["external-1"], runnerConnectionNames: { "external-1": "Existing cloud" } });
   const request = (runnerProfileId: string) => ({ ...attemptBody(), options: { runnerProfileId } });
   for (const id of ["missing", "reserved", "offline", "https://example.invalid", ""]) {
     const rejected = await fixture.request(endpoint, "POST", request(id), { "idempotency-key": "reject-profile" });

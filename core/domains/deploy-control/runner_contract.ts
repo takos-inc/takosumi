@@ -378,6 +378,8 @@ export interface OpenTofuRestoreResult {
 export interface OpenTofuRunner {
   /** Host-injected customer executor. Never taken from Run input or a profile label. */
   readonly customerOwnerAccountId?: string;
+  /** Live validation for a customer OCI runner. Returns a display label only. */
+  readonly connectionTarget?: (profile: RunnerProfile, workspaceId?: string) => Promise<string>;
   /**
    * Whether the configured Runner image advertises that it accepts Source
    * archive keys under an app's `apps/` root (TASK-0118 P9.1-f). False when it

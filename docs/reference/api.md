@@ -901,8 +901,10 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | POST | `/api/v1/install-plans/{installPlanId}/reconcile` | Explicitly advance an install plan toward a reviewable Run |
 
 For an account credential, add `&runnerProfiles=1` to the open install
-plan listing to request `runnerProfileIds`. Only the IDs of active, available
-profiles are returned. Ordinary listings skip discovery. If the catalog is
+plan listing to request `runnerProfileIds`. The optional
+`runnerConnectionNames` map gives the existing connection label for an
+offered customer OCI profile. The selection is always the opaque profile ID.
+Only active, available profiles are returned. Ordinary listings skip discovery. If the catalog is
 unavailable, the list of attempts still works and the field is omitted.
 
 On a new attempt, `options.runnerProfileId` selects one of those IDs.

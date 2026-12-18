@@ -260,7 +260,7 @@ export async function handleWorkspaceInstallPlans(
   const now = new Date().toISOString();
   if (attempt) {
     const selected = attempt.options.runnerProfileId;
-    if (selected && (delegateCapsuleId || !(await selectableRunnerIds(ctx)).includes(selected))) {
+    if (selected && (delegateCapsuleId || !(await selectableRunners(ctx, workspaceId)).ids.includes(selected))) {
       return errorJson("invalid_request", "Choose an available Runner profile.", 400, ctx.request);
     }
     const attemptPlan: StoredGitInstallPlan = {
@@ -658,12 +658,13 @@ export async function listOpenInstallAttempts(
     }
     installPlans.push(await installPlanResponseFor(ctx, plan));
   }
-  const runnerProfileIds = ctx.url.searchParams.get("runnerProfiles") === "1"
-    ? await selectableRunnerIds(ctx)
-    : [];
+  const { ids: runnerProfileIds, names } = ctx.url.searchParams.get("runnerProfiles") === "1"
+    ? await selectableRunners(ctx, workspaceId)
+    : { ids: [], names: undefined };
   const body: ListOpenGitInstallPlansResponse = {
     installPlans,
     ...(runnerProfileIds.length ? { runnerProfileIds } : {}),
+    ...(names ? { runnerConnectionNames: names } : {}),
   };
   return json(body, 200, { "cache-control": "no-store" });
 }
@@ -672,17 +673,24 @@ const RUNNER_CHOICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
 // Keep the internal profile, backend and credential policy server-side.
 // A catalog outage must not prevent recovery of an existing attempt.
-async function selectableRunnerIds(ctx: ControlDispatchContext): Promise<string[]> {
+async function selectableRunners(ctx: ControlDispatchContext, workspaceId?: string): Promise<{
+  ids: string[]; names?: Record<string, string>;
+}> {
   if (ctx.session.appIds !== undefined || ctx.session.workspaceId !== undefined ||
-    typeof ctx.operations.listRunnerProfiles !== "function") return [];
+    typeof ctx.operations.listRunnerProfiles !== "function") return { ids: [] };
   try {
-    const { runnerProfiles } = await ctx.operations.listRunnerProfiles(ctx.session.subject);
-    return [...new Set(runnerProfiles.filter((p) =>
+    const { runnerProfiles, runnerConnectionNames } = await ctx.operations.listRunnerProfiles(ctx.session.subject, workspaceId);
+    const ids = [...new Set(runnerProfiles.filter((p) =>
       p.lifecycle.state === "active" && p.availability.state === "available" &&
       typeof p.id === "string" && RUNNER_CHOICE.test(p.id)
     ).map((p) => p.id))].sort();
+    const names = ids.flatMap((id) => {
+      const name = runnerConnectionNames?.[id];
+      return typeof name === "string" && name.trim() ? [[id, name.trim().slice(0, 128)]] : [];
+    });
+    return { ids, ...(names.length ? { names: Object.fromEntries(names) } : {}) };
   } catch {
-    return [];
+    return { ids: [] };
   }
 }
 

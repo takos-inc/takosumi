@@ -14,7 +14,7 @@ import {
   reconcileGitInstallPlan,
   resetAppOwnershipCache,
 } from "../../../../dashboard/src/lib/control-api.ts";
-import { listInstallRunnerProfileIds } from "../../../../dashboard/src/lib/control-api-install-profiles.ts";
+import { listInstallRunnerProfiles } from "../../../../dashboard/src/lib/control-api-install-profiles.ts";
 
 const ID = "gip_0123456789abcdef";
 const originalFetch = globalThis.fetch;
@@ -266,15 +266,15 @@ test("none of the attempt routes approves or applies", async () => {
 });
 
 test("Runner choices use the install collection and never accept URLs, malformed IDs or internal profile objects", async () => {
-  const calls = record(() => ({ installPlans: [], runnerProfileIds: [
+  const calls = record(() => ({ installPlans: [], runnerConnectionNames: { "team-1": "Tokyo", missing: "Other" }, runnerProfileIds: [
     "team-1", "https://example.org", "team-1", "other.local_2", "a".repeat(129), "", null, { id: "not-a-string" },
   ] }));
-  expect(await listInstallRunnerProfileIds("ws_one")).toEqual(["team-1", "other.local_2"]);
+  expect(await listInstallRunnerProfiles("ws_one")).toEqual([{ id: "team-1", connectionName: "Tokyo" }, { id: "other.local_2" }]);
   expect(calls.map(({ method, url }) => [method, url])).toEqual([
     ["GET", "/api/v1/apps?projection=home"], ["GET", "/api/v1/install-plans?open=1&runnerProfiles=1"],
   ]);
   record(() => ({ installPlans: [] }));
-  expect(await listInstallRunnerProfileIds(undefined)).toEqual([]);
+  expect(await listInstallRunnerProfiles(undefined)).toEqual([]);
 });
 
 test("legacy Runner discovery reads only the selected Workspace and never creates one", async () => {
@@ -287,7 +287,7 @@ test("legacy Runner discovery reads only the selected Workspace and never create
     }
     return Response.json({ installPlans: [], runnerProfileIds: ["workspace-runner"] });
   }) as typeof fetch;
-  expect(await listInstallRunnerProfileIds("ws_one")).toEqual(["workspace-runner"]);
+  expect(await listInstallRunnerProfiles("ws_one")).toEqual([{ id: "workspace-runner" }]);
   expect(calls).toEqual([
     "GET /api/v1/apps?projection=home",
     "GET /api/v1/workspaces/ws_one/install-plans?open=1&runnerProfiles=1",

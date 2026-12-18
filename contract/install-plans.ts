@@ -610,6 +610,7 @@ export interface GitInstallPlanResponse {
  * that stopped there can be discarded. The listing itself never writes.
  */
 export interface ListOpenGitInstallPlansResponse {
+  readonly runnerConnectionNames?: Readonly<Record<string, string>>;
   /** Active execution choices only. Omitted when the catalog is unavailable. */
   readonly runnerProfileIds?: readonly string[];
   readonly installPlans: readonly GitInstallPlanResponse[];

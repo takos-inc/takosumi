@@ -451,6 +451,7 @@ export interface InstallAttemptFixtureVariable {
 }
 
 export interface InstallAttemptFixtureOptions {
+  readonly runnerConnectionNames?: Record<string, string>;
   readonly runnerProfileIds?: () => readonly string[];
   /** Optional Run-side handoff for the first explicit install. */
   readonly backgroundInstall?: () => NonNullable<GitInstallPlanResponse["backgroundInstall"]>;
@@ -932,6 +933,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
         const includeRunners = new URLSearchParams(request.search ?? "").get("runnerProfiles") === "1";
         return { status: 200, json: {
           installPlans,
+          ...(includeRunners && options.runnerConnectionNames ? { runnerConnectionNames: options.runnerConnectionNames } : {}),
           ...(includeRunners && options.runnerProfileIds ? { runnerProfileIds: options.runnerProfileIds() } : {}),
         } };
       }

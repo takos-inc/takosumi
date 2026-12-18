@@ -937,7 +937,7 @@ export interface ControlPlaneOperations {
   // --- Providers (§7 / §8) ---
   listCredentialRecipes(): Promise<ListCredentialRecipesResponse>;
   // --- Runner profiles (read; used by Provider Connection views) ---
-  listRunnerProfiles(accountId?: string): Promise<ListRunnerProfilesResponse>;
+  listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
 }
 
 /** Loose RunGroup-with-runs projection (avoids importing the service type). */

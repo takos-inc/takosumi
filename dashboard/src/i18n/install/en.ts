@@ -171,6 +171,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.sourceAuth": "Git connection",
   "installStore.sourceConnectionsLoadFailed": "Couldn't load Git connections.",
   "installStore.runnerProfile": "Runner profile",
+  "installStore.runnerConnection": "My connection · {name} ({ref})",
   "installStore.runnerProfileDefault": "Default Runner",
   "installStore.runnerProfileHint": "Choose where to run the installation independently of the deployment destination. Check availability and pricing before running.",
   "installStore.runnerProfileUnavailable": "The selected Runner could not be verified. Choose another Runner or explicitly select the default.",

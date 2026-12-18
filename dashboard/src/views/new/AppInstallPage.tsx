@@ -546,12 +546,12 @@ export default function AppInstallPage(props: {
     async ({ workspaceId, revision }) => {
       const isCurrent = () => !disposed && sameSession() && currentWorkspaceId() === workspaceId &&
         runnerDiscovery() === revision && stage() === "candidate";
-      const { listInstallRunnerProfileIds } = await import("../../lib/control-api-install-profiles.ts");
-      return await listInstallRunnerProfileIds(workspaceId || undefined, { isCurrent });
+      const { listInstallRunnerProfiles } = await import("../../lib/control-api-install-profiles.ts");
+      return await listInstallRunnerProfiles(workspaceId || undefined, { isCurrent });
     },
   );
   const availableRunners = () => readyOrUndefined(runnerProfiles) ?? [];
-  const missingRunner = () => Boolean(runnerProfile()) && !availableRunners().includes(runnerProfile());
+  const missingRunner = () => Boolean(runnerProfile()) && !availableRunners().some((choice) => choice.id === runnerProfile());
   const [connectionsDisclosureOpened, setConnectionsDisclosureOpened] = createSignal(false);
   const [openSourceFields, setOpenSourceFields] = createSignal(false);
   const [openPrivateSource, setOpenPrivateSource] = createSignal(false);
@@ -779,7 +779,7 @@ export default function AppInstallPage(props: {
         if (disposed || !sameSession() || currentWorkspaceId() !== workspaceId ||
           installPageIdentity(location.pathname, location.search) !== candidateIdentity ||
           `${location.pathname}${location.search}` !== clickedRoute || clicked !== intent()) return;
-        if (checkRunner && !ids?.includes(selectedRunner)) {
+        if (checkRunner && !ids?.some((choice) => choice.id === selectedRunner)) {
           setOpenSourceFields(true);
           return;
         }
@@ -1665,7 +1665,11 @@ export default function AppInstallPage(props: {
                   >
                     <option value="">{t("installStore.runnerProfileDefault")}</option>
                     <Show when={missingRunner()}><option disabled value={runnerProfile()}>{runnerProfile()}</option></Show>
-                    <For each={availableRunners()}>{(id) => <option value={id}>{id}</option>}</For>
+                    <For each={availableRunners()}>{(choice) => (
+                      <option value={choice.id}>{choice.connectionName
+                        ? t("installStore.runnerConnection", { name: choice.connectionName, ref: choice.id.slice(-8) })
+                        : choice.id}</option>
+                    )}</For>
                   </Select>
                 </FormField>
               </Show>

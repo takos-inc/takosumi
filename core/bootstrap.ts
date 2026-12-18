@@ -842,7 +842,7 @@ export interface TakosumiOperations {
     readonly tag: string;
     readonly commit: string;
   }>;
-  listRunnerProfiles(accountId?: string): Promise<ListRunnerProfilesResponse>;
+  listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
   createPlanRun(request: CreatePlanRunRequest): Promise<PlanRunResponse>;
   /**
    * Canonical Capsule-driven plan: resolves the Capsule's
@@ -2024,7 +2024,7 @@ export async function createTakosumiService(
       opentofuController.readSourceSnapshotFiles(id, fileOptions),
     resolveStableSourceTag: (url, scope) =>
       opentofuController.resolveStableSourceTag(url, scope),
-    listRunnerProfiles: (accountId) => opentofuController.listRunnerProfiles(accountId),
+    listRunnerProfiles: (accountId, workspaceId) => opentofuController.listRunnerProfiles(accountId, workspaceId),
     createPlanRun: (request) => opentofuController.createPlanRun(request),
     createCapsulePlan: (capsuleId, options) =>
       opentofuController.createCapsulePlan(

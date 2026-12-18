@@ -169,6 +169,7 @@ export const jaInstall = {
   "installStore.sourceAuth": "Git接続",
   "installStore.sourceConnectionsLoadFailed": "Git接続を読み込めませんでした。",
   "installStore.runnerProfile": "Runner プロファイル",
+  "installStore.runnerConnection": "自分の接続 · {name}（{ref}）",
   "installStore.runnerProfileDefault": "既定の Runner",
   "installStore.runnerProfileHint": "デプロイ先とは別に、インストールを実行する環境を選びます。実行前に利用条件と料金を確認してください。",
   "installStore.runnerProfileUnavailable": "選んだ Runner を確認できません。別の Runner または既定の Runner を選んでください。",

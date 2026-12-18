@@ -1,0 +1,154 @@
+import type { ProviderConnection } from "takosumi-contract/connections";
+import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
+import type { CapsuleOwnership } from "../app-ownership/store.ts";
+import { stableJsonDigest } from "../../shared/runtime/digest.ts";
+import { OpenTofuControllerError } from "./errors.ts";
+import type {
+  OpenTofuRunner, OpenTofuPlanJob, OpenTofuApplyJob, OpenTofuDestroyJob, RunExecutionControl,
+} from "./runner_contract.ts";
+
+/** A host-approved execution target. The deployment binding is independent. */
+export interface ConnectionRunnerTarget {
+  readonly connectionId: string;
+  readonly ownerAccountId: string;
+  readonly workspaceId: string;
+  readonly executorId: string;
+  readonly imageDigest: string;
+}
+
+export interface ConnectionRunnerInvocation extends ConnectionRunnerTarget {
+  readonly capsuleId: string;
+  readonly planRunId: string;
+  readonly requestedBy: string;
+  readonly runId: string;
+  readonly phase: "plan" | "apply" | "destroy";
+  readonly profileId: string;
+  readonly connectionRevision: string;
+}
+
+export interface ConnectionRunnerHost {
+  getConnection(id: string): Promise<ProviderConnection | undefined>;
+  getOwnership(id: string): Promise<CapsuleOwnership | undefined>;
+  canRunInWorkspace(accountId: string, workspaceId: string): Promise<boolean>;
+  /** Check current, explicit approval for this run, target, phase and spend. */
+  authorize(input: ConnectionRunnerInvocation, control: RunExecutionControl): Promise<{
+    readonly executionApproved: boolean;
+    readonly spendingApproved: boolean;
+  }>;
+  /**
+   * The host must atomically consume the approval against the live run lease,
+   * resolve the connection in its vault, start one isolated OCI task and own
+   * cleanup. The launch credential must stay outside the job container.
+   */
+  withIsolatedRunner<T>(
+    input: ConnectionRunnerInvocation,
+    control: RunExecutionControl,
+    dispatch: (runner: OpenTofuRunner, receipt: {
+      readonly runId: string;
+      readonly profileId: string;
+      readonly imageDigest: string;
+      readonly isolation: "single-run";
+    }) => Promise<T>,
+  ): Promise<T>;
+}
+
+function unavailable(): never {
+  throw new OpenTofuControllerError("failed_precondition", "Runner connection is unavailable.",
+    { reason: "runner_connection_unavailable" });
+}
+
+export async function createConnectionRunner(
+  input: ConnectionRunnerTarget,
+  host: ConnectionRunnerHost,
+  now: () => number = Date.now,
+) {
+  const { connectionId, ownerAccountId, workspaceId, executorId, imageDigest } = input;
+  if (![connectionId, ownerAccountId, workspaceId, executorId].every((id) => id && id === id.trim()) ||
+    !/^sha256:[a-f0-9]{64}$/.test(imageDigest)) unavailable();
+  const target = { connectionId, ownerAccountId, workspaceId, executorId, imageDigest };
+  const read = async () => {
+    const connection = await host.getConnection(connectionId);
+    if (!connection || connection.id !== connectionId || connection.ownerAccountId !== ownerAccountId ||
+      connection.kind !== undefined || connection.status !== "verified" ||
+      !connection.verifiedAt || !Number.isFinite(Date.parse(connection.verifiedAt)) ||
+      (connection.expiresAt !== undefined && !(Date.parse(connection.expiresAt) > now())) ||
+      !(connection.scope === "personal" && connection.workspaceId === undefined ||
+        connection.scope === "workspace" && connection.workspaceId === workspaceId) ||
+      connection.credentialVerification?.kind !== "takosumi.credential-verification@v1" ||
+      !connection.credentialVerification.verifierId ||
+      !Array.isArray(connection.credentialVerification.capabilities) ||
+      !connection.credentialVerification.capabilities.includes("runner.oci.launch") ||
+      !(await host.canRunInWorkspace(ownerAccountId, workspaceId))) unavailable();
+    return connection;
+  };
+  const initial = await read();
+  // Reusing a friendly profile name must never reroute an existing install.
+  const revision = await stableJsonDigest(initial);
+  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
+  const current = async (profile: RunnerProfile) => {
+    if (profile.id !== profileId || profile.executorId !== executorId ||
+      profile.lifecycle.state !== "active" || profile.availability.state !== "available" ||
+      profile.executionEvidenceAuthority?.runnerArtifact.digest !== imageDigest ||
+      profile.executionEvidenceAuthority.runnerArtifact.immutable !== true ||
+      profile.secretExposurePolicy?.providerCredentials !== "runner-only" ||
+      profile.secretExposurePolicy.tenantWorkerOperatorSecrets !== "forbidden") unavailable();
+    const connection = await read();
+    if (await stableJsonDigest(connection) !== revision) unavailable();
+    return connection;
+  };
+  async function run<T>(
+    phase: ConnectionRunnerInvocation["phase"],
+    job: OpenTofuPlanJob | OpenTofuApplyJob | OpenTofuDestroyJob,
+    control: RunExecutionControl | undefined,
+    send: (executor: OpenTofuRunner) => Promise<T>,
+  ): Promise<T> {
+    const plan = job.planRun;
+    const runId = "applyRun" in job ? job.applyRun.id : plan.id;
+    const requestedBy = "applyRun" in job ? job.applyRun.createdBy : plan.createdBy;
+    if (!requestedBy?.trim() || (phase === "destroy" && plan.operation !== "destroy") ||
+      (phase === "apply" && plan.operation === "destroy") || !plan.capsuleId || plan.workspaceId !== workspaceId || plan.runnerProfileId !== profileId ||
+      plan.runnerAssignment?.runnerProfileId !== profileId || plan.runnerAssignment.executorId !== executorId ||
+      !plan.runnerAssignment.selfManaged || !plan.runnerAssignment.connectionBacked || !control?.runLease?.leaseToken ||
+      control.runLease.runId !== runId || ("applyRun" in job &&
+        (job.applyRun.operation !== plan.operation || job.applyRun.planRunId !== plan.id || job.applyRun.workspaceId !== workspaceId ||
+          job.applyRun.capsuleId !== plan.capsuleId || job.applyRun.runnerProfileId !== profileId))) unavailable();
+    const invocation = Object.freeze({ ...target, capsuleId: plan.capsuleId, runId, phase,
+      planRunId: plan.id, requestedBy, profileId, connectionRevision: revision });
+    const check = async () => {
+      control.signal?.throwIfAborted();
+      await current(job.runnerProfile);
+      const owner = await host.getOwnership(invocation.capsuleId);
+      if (owner?.capsuleId !== invocation.capsuleId || owner.ownerAccountId !== ownerAccountId ||
+        owner.managementState !== "active" || owner.ownershipEpoch !== plan.ownershipEpoch ||
+        owner.managementEpoch !== plan.appManagementEpoch ||
+        (control.deadlineAt !== undefined && now() >= control.deadlineAt)) unavailable();
+      control.signal?.throwIfAborted();
+    };
+    await check();
+    const approval = await host.authorize(invocation, control);
+    if (approval.executionApproved !== true || approval.spendingApproved !== true) unavailable();
+    await check();
+    let dispatched = false;
+    return host.withIsolatedRunner(invocation, control, async (executor, receipt) => {
+      if (dispatched || executor === runner || receipt?.runId !== runId || receipt.profileId !== profileId ||
+        receipt.imageDigest !== imageDigest || receipt.isolation !== "single-run") unavailable();
+      dispatched = true;
+      await check();
+      return send(executor);
+    });
+  }
+  const runner: OpenTofuRunner = Object.freeze({
+    customerOwnerAccountId: ownerAccountId,
+    connectionTarget: async (profile: RunnerProfile, workspace?: string) => {
+      if (workspace !== undefined && workspace !== workspaceId) unavailable();
+      const connection = await current(profile);
+      if (workspace === undefined && connection.scope !== "personal") unavailable();
+      return connection.displayName?.trim() || connection.providerSource;
+    },
+    plan: (job, control) => run("plan", job, control, (executor) => executor.plan(job, control)),
+    apply: (job, control) => run("apply", job, control, (executor) => executor.apply(job, control)),
+    destroy: (job, control) => run("destroy", job, control, (executor) =>
+      executor.destroy ? executor.destroy(job, control) : unavailable()),
+  } satisfies OpenTofuRunner);
+  return { profileId, runner };
+}

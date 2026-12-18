@@ -381,6 +381,8 @@ export function providersRequiringProviderBindings(
   return normalizeProviders(providers);
 }
 
+export { createConnectionRunner, type ConnectionRunnerHost, type ConnectionRunnerTarget } from "./connection_runner.ts";
+
 export interface OpenTofuControllerDependencies {
   readonly validateUninstallRequester?: import("../capsules/uninstall_authorization.ts").UninstallRequesterValidator;
   readonly store?: OpenTofuControlStore;
@@ -809,6 +811,10 @@ export class OpenTofuController {
         `unknown default runner profile id ${dependencies.defaultRunnerProfileId}`,
       );
     }
+    if (runnerProfiles.some((profile) => profile.id === this.#defaultRunnerProfileId &&
+      this.#runnerExecutors.get(profile.executorId)?.connectionTarget)) {
+      throw new Error("A connection-backed Runner must be selected explicitly");
+    }
     this.#configuredRunnerProfileIds = new Set(
       runnerProfiles.map((profile) => profile.id),
     );
@@ -947,22 +953,25 @@ export class OpenTofuController {
     return this.#runEngine.readRunnerExecution(input);
   }
 
-  async listRunnerProfiles(accountId?: string): Promise<ListRunnerProfilesResponse> {
+  async listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse> {
     await this.#seededProfiles;
-    return {
-      runnerProfiles: (await this.#store.listRunnerProfiles())
-        .filter((profile) => {
-          if (!this.#configuredRunnerProfileIds.has(profile.id)) return false;
-          const customer = this.#runnerExecutors.get(profile.executorId)?.customerOwnerAccountId;
-          return customer === undefined || (accountId !== undefined && customer === accountId);
-        })
-        .map((profile) =>
-          applyOperatorAllowedProvidersToProfile(
-            profile,
-            this.#operatorProviderPolicy,
-          ),
-        ),
-    };
+    const runnerProfiles: RunnerProfile[] = [];
+    const names: [string, string][] = [];
+    for (const profile of await this.#store.listRunnerProfiles()) {
+      if (!this.#configuredRunnerProfileIds.has(profile.id)) continue;
+      const runner = this.#runnerExecutors.get(profile.executorId);
+      if (runner?.customerOwnerAccountId !== undefined && runner.customerOwnerAccountId !== accountId) continue;
+      if (runner?.connectionTarget) {
+        if (!accountId || runner.customerOwnerAccountId !== accountId) continue;
+        try {
+          names.push([profile.id, await runner.connectionTarget(profile, workspaceId)]);
+        } catch {
+          continue;
+        }
+      }
+      runnerProfiles.push(applyOperatorAllowedProvidersToProfile(profile, this.#operatorProviderPolicy));
+    }
+    return { runnerProfiles, ...(names.length ? { runnerConnectionNames: Object.fromEntries(names) } : {}) };
   }
 
   listCredentialRecipes(): Promise<ListCredentialRecipesResponse> {

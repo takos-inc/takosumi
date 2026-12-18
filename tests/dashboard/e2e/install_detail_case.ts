@@ -3990,11 +3990,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.setViewportSize({ width: 390, height: 844 });
       const f = await detailFixture(page, base, true, false, "not_applicable", {
         runnerProfileIds: () => ["team-a", "team-b"],
+        runnerConnectionNames: { "team-a": "Existing cloud" },
       });
       await page.goto(sourceUrl);
       await expandDetails(page, "install-source-fields");
       const choices = page.getByRole("combobox", { name: "Runner profile" });
       await expect(choices).toHaveValue("");
+      await expect(choices.locator('option[value="team-a"]')).toHaveText("My connection · Existing cloud (team-a)");
       await choices.selectOption("team-a");
       await choices.selectOption("team-b");
       await expect(choices).toHaveValue("team-b");

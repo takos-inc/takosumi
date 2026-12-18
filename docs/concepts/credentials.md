@@ -206,6 +206,30 @@ Non-secret values such as an endpoint or a region belong in module variables or 
 `providerConfig`, not in a Connection. Writing a credential-shaped field there (a token,
 a password, or a private key) **is rejected**.
 
+## Reuse a connection for an OCI Runner
+
+A host may register a connection-backed execution profile with
+`createConnectionRunner` in `core/domains/deploy-control/mod.ts`. Use the
+returned `profileId` for a non-default profile and register the returned
+adapter under the target's distinct `executorId`. Set the profile's immutable
+Runner artifact to the approved OCI image digest. The profile ID includes
+the connection revision, owner, Workspace, executor and image. A replaced
+connection requires a fresh choice. Deployment ProviderBindings remain
+independent. An execution profile alone never injects a cloud credential into
+the module.
+
+Only a trusted verification driver that proves container launch permission
+may attest `runner.oci.launch`. The reference drivers do not assert this for
+ordinary deployment accounts. A host must provide live access checks, a
+per-operation execution and spending decision, and a single-run OCI launcher.
+The launcher must validate the Run lease, caller, connection revision and
+approval together at launch, deduplicate the operation and clean up even on
+cancellation or lost responses. It resolves the credential inside its vault.
+It must establish the actual image and isolation before returning the launch
+receipt and must keep the launch credential outside the guest. Plan, Apply
+and Destroy use independent admissions. A customer profile does not grant a
+paid official Runner entitlement.
+
 ## Running one module against different credentials
 
 Modules carry no credentials. Which Connection is used is decided by the Capsule's

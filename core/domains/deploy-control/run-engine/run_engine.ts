@@ -2956,7 +2956,17 @@ export class RunEngine {
       appOwnership.managementState !== "active" || !this.#runnerProfilesById.has(profile.id))) {
       throw new OpenTofuControllerError("failed_precondition", "Runner is not available to this app owner.");
     }
-    const runnerAssignment = { runnerProfileId: profile.id, executorId: profile.executorId, selfManaged: customer !== undefined };
+    const connectionTarget = this.#runnerExecutors.get(profile.executorId)?.connectionTarget;
+    if (connectionTarget) {
+      if (!customer || request.runnerProfileId !== profile.id) {
+        throw new OpenTofuControllerError("failed_precondition", "Select the Runner connection explicitly.");
+      }
+      await connectionTarget(profile, workspaceId);
+    }
+    const runnerAssignment = {
+      runnerProfileId: profile.id, executorId: profile.executorId, selfManaged: customer !== undefined,
+      ...(connectionTarget ? { connectionBacked: true as const } : {}),
+    };
     const planRunInputs: PlanRunInputs = {
       runnerAssignment,
       planRunId,
@@ -13209,7 +13219,9 @@ export class RunEngine {
     const customer = this.#runnerExecutors.get(profile.executorId)?.customerOwnerAccountId;
     const ownership = customer !== undefined && plan.capsuleId
       ? await this.#appOwnership?.getOwnership(plan.capsuleId) : undefined;
+    const connectionTarget = this.#runnerExecutors.get(profile.executorId)?.connectionTarget;
     if (id !== plan.runnerProfileId ||
+      (assignment?.connectionBacked === true) !== Boolean(connectionTarget) ||
       (assignment !== undefined && (assignment.runnerProfileId !== id ||
         assignment.executorId !== profile.executorId || assignment.selfManaged !== (customer !== undefined) ||
         !this.#runnerProfilesById.has(id))) ||
@@ -13219,6 +13231,7 @@ export class RunEngine {
       throw new OpenTofuControllerError("failed_precondition", "Runner assignment changed. Create a new Plan.",
         { reason: "runner_assignment_changed" });
     }
+    if (connectionTarget) await connectionTarget(profile, plan.workspaceId);
     return profile;
   }
 

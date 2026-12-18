@@ -276,6 +276,7 @@ export interface PlanRun {
     readonly runnerProfileId: string;
     readonly executorId: string;
     readonly selfManaged: boolean;
+    readonly connectionBacked?: true;
   };
   /** Private reference to the verified settings used by a historical rollback. */
   readonly rollbackInstallConfig?: { readonly id: string; readonly digest: string };
@@ -615,6 +616,7 @@ export type OpenTofuOutputEnvelope = Readonly<
 >;
 
 export interface ListRunnerProfilesResponse {
+  readonly runnerConnectionNames?: Readonly<Record<string, string>>;
   readonly runnerProfiles: readonly RunnerProfile[];
 }
 
