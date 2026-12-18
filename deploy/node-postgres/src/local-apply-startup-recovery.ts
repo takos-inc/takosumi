@@ -1,4 +1,5 @@
 /** Two bounded startup passes; never a general Run queue or provider retry loop. */
+import type { dockerStartupRecovery } from "./docker-startup-recovery.ts";
 import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import type { buildComposedApp } from "./composed-app.ts";
 import type { OpenTofuControlStore } from "../../../core/domains/deploy-control/store.ts";
@@ -23,6 +24,7 @@ export async function recoverLocalAppliesAtStartup(input: {
   readonly runner?: OpenTofuRunner;
   readonly profiles: readonly RunnerProfile[];
   readonly executors?: OpenTofuRunnerExecutorRegistry;
+  readonly dockerRecoveries?: ReadonlyMap<string, ReturnType<typeof dockerStartupRecovery>>;
   readonly startedAt: number;
 }): Promise<void> {
   if (!input.runner && !input.executors?.size) return;
@@ -88,6 +90,18 @@ async function recoverPass(input: Parameters<typeof recoverLocalAppliesAtStartup
         }),
       };
       if (Date.now() >= deadlineAt) return;
+      const recover = input.dockerRecoveries?.get(profile.id);
+      if (recover && runner) {
+        if (!runner.connectionTarget || prepared.operatorModule) continue;
+        await runner.connectionTarget(profile, run.workspaceId);
+        await recover(runner, run, stateScope, async (receipt) => {
+          if (Date.now() >= deadlineAt) return;
+          await input.operations.dispatchQueuedRun(
+            { action: "apply", runId: run.id, workspaceId: run.workspaceId }, { deadlineAt, ...receipt },
+          );
+        });
+        continue;
+      }
       if (destroy) {
         const probe = await readCommittedLocalDestroyProbe(runner, { runId: run.id, stateScope });
         if (probe && Date.now() < deadlineAt) {

@@ -1,3 +1,4 @@
+import { dockerStartupRecovery, type DockerReceiptRecovery } from "./docker-startup-recovery.ts";
 import { claimConnectionLaunch, type LaunchApproval } from "./connection-launch.ts";
 import type { SqlClient } from "../../../core/adapters/storage/sql.ts";
 import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
@@ -9,6 +10,7 @@ import {
 /** Operator code supplies the launcher. Connection and app records always come from the service. */
 export interface ConnectionRunnerRegistration {
   readonly target: ConnectionRunnerTarget;
+  readonly dockerRecovery?: DockerReceiptRecovery;
   readonly profile: Omit<RunnerProfile, "id" | "executorId">;
   readonly host: Omit<ConnectionRunnerHost<LaunchApproval>, "getConnection" | "getOwnership">;
 }
@@ -24,7 +26,8 @@ export async function composeConnectionRunners(
   const reserved = new Set([DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID, ...runnerExecutors.keys(),
     ...runnerProfiles.map((profile) => profile.executorId)]);
   const unavailable: string[] = [];
-  for (const { target, profile, host } of registrations) {
+  const dockerRecoveries = new Map<string, ReturnType<typeof dockerStartupRecovery>>();
+  for (const { target, profile, host, dockerRecovery } of registrations) {
     const { executorId } = target;
     const artifact = profile.executionEvidenceAuthority?.runnerArtifact;
     if (reserved.has(executorId) || !artifact?.immutable || artifact.digest !== target.imageDigest ||
@@ -54,6 +57,9 @@ export async function composeConnectionRunners(
     }
     runnerProfiles.push({ ...profile, id: binding.profileId, executorId });
     runnerExecutors.set(executorId, binding.runner);
+    if (dockerRecovery) {
+      dockerRecoveries.set(binding.profileId, dockerStartupRecovery(records.sqlClient, target, binding, dockerRecovery));
+    }
   }
-  return { runnerProfiles, runnerExecutors, unavailable };
+  return { runnerProfiles, runnerExecutors, unavailable, dockerRecoveries };
 }

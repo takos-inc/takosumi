@@ -216,6 +216,16 @@ not cover private files, lifecycle actions, legacy operator modules or a
 host process that already exited. Without a matching receipt the original
 error propagates and the container stays available for reconciliation.
 
+For restart recovery, set the registration's `dockerRecovery.reader` to a
+local adapter using the same encrypted State store and keys. The startup
+passes below match the current connection revision, execution profile,
+requester, image and Run to the original SQL launch. They read only local
+receipts. Core settles the existing Apply or Destroy under its original
+identity. Docker cleanup requires a terminal ledger row and a matching
+State generation and digest. A missing receipt, revoked connection or
+mismatch leaves the Run and container untouched. Without this optional
+reader the server cannot reconcile a Docker mutation after a restart.
+
 On lost create/start responses, call `recoverDockerRunner(sqlClient, runId)`
 on the same Docker host. Recovery fences an unfinished startup before
 removing the container by full ID after verifying its name, image and
@@ -391,9 +401,9 @@ once more after Core's existing ten-minute heartbeat window. Each pass examines
 at most 25 recoverable rows using the existing durable sweep cursor, excluding
 queued and terminal accounting work, and admits work for at most five seconds;
 this is a bounded window, not a full-ledger sweep. It considers only stale
-Capsule Apply runs whose last heartbeat predates this startup. Fresh running
-work, queued work, accounting tails, Destroy, lifecycle commands, and private
-Run file grants stay with their existing consumers.
+Capsule Apply and Destroy runs whose last heartbeat predates this startup.
+Fresh running work, queued work, accounting tails, lifecycle commands and
+private Run file grants stay with their existing consumers.
 
 Before an HTTP local Apply dispatch, the file artifact store also encrypts
 only the original receipt lookup identity and execution-evidence projection.

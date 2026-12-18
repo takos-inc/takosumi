@@ -689,11 +689,11 @@ class LocalOpenTofuRunner implements OpenTofuRunner {
   }
 
   private async recoverCommittedApply(
-    input: { readonly runId: string; readonly stateScope: DispatchStateScope },
+    input: { readonly runId: string; readonly stateScope: DispatchStateScope; readonly localOnly?: true },
     consume: (command: CommittedApplyReceiptCommand) => Promise<void>,
   ): Promise<boolean> {
     const receipt = await this.adoptCommittedStateMutation(input.runId, "apply", input.stateScope)
-      ?? await this.adoptCompletedApplyDispatch(input);
+      ?? (input.localOnly ? undefined : await this.adoptCompletedApplyDispatch(input));
     if (!receipt) return false;
     const result = receipt.result as OpenTofuApplyResult;
     if (result.providerExecutionFailure && result.providerExecutionFailure.statePersistence !== "persisted") return false;

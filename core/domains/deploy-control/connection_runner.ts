@@ -153,5 +153,5 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
     destroy: (job, control) => run("destroy", job, control, (executor) =>
       executor.destroy ? executor.destroy(job, control) : unavailable()),
   } satisfies OpenTofuRunner);
-  return { profileId, runner };
+  return { profileId, runner, connectionRevision: revision };
 }

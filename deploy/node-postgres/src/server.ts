@@ -167,7 +167,7 @@ export async function buildComposedServer(
   const sqlClient = overrides.sqlClient ?? wrapServiceSqlClient(pool);
   const controlStore = overrides.opentofuControlStore ?? new SqlOpenTofuControlStore({ client: sqlClient });
   const ownership = new SqlAppOwnershipStore(sqlClient, controlStore);
-  const { runnerProfiles, runnerExecutors, unavailable } = await composeConnectionRunners(
+  const { runnerProfiles, runnerExecutors, unavailable, dockerRecoveries } = await composeConnectionRunners(
     overrides.connectionRunners ?? [], overrides.runnerProfiles ?? createDefaultRunnerProfiles(),
     overrides.opentofuRunnerExecutors, {
       sqlClient,
@@ -281,6 +281,7 @@ export async function buildComposedServer(
     store: controlStore,
     runner,
     profiles: runnerProfiles,
+    dockerRecoveries,
     executors: runnerExecutors,
     startedAt: Date.now(),
     log: structuredLog,

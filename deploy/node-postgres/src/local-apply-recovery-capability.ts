@@ -4,7 +4,7 @@ import type { DispatchStateScope } from "@takosumi/internal/deploy-control-api";
 import type { CommittedApplyReceiptCommand, CommittedApplyReceiptProbeCommand } from "../../../core/domains/deploy-control/committed_apply_receipt.ts";
 
 type Recovery = (
-  input: { readonly runId: string; readonly stateScope: DispatchStateScope },
+  input: { readonly runId: string; readonly stateScope: DispatchStateScope; readonly localOnly?: true },
   consume: (command: CommittedApplyReceiptCommand) => Promise<void>,
 ) => Promise<boolean>;
 const committedRecoveries = new WeakMap<OpenTofuRunner, Recovery>();
