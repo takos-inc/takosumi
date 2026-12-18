@@ -19,6 +19,7 @@ export interface ProviderCredentialField {
   readonly name: string;
   readonly destination: "env" | "providerConfig";
   readonly endpoint?: true;
+  readonly configType?: "number" | "bool";
   readonly label: string;
   readonly required: boolean;
   readonly secret: boolean;
@@ -135,11 +136,13 @@ export function providerSetupOptionsFromCredentialRecipes(
         );
         for (const [name, text] of Object.entries(presentation.providerConfigFields ?? {})) {
           if (!isOpenTofuIdentifier(name)) continue;
+          const config = presentation.providerConfigOptions?.[name];
           fields.push({
             name,
+            ...(config?.type === "number" || config?.type === "bool" ? { configType: config.type } : {}),
             destination: "providerConfig",
             label: credentialRecipePresentationText(text, locale) ?? readableToken(name),
-            required: true,
+            required: config?.required ?? true,
             secret: false,
           });
         }
@@ -275,4 +278,17 @@ function safeHttpsUrl(value: string | undefined): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Blank optional inputs are omitted by the caller. Never coerce env secrets. */
+export function providerConfigValue(
+  field: ProviderCredentialField,
+  raw: string,
+): string | number | boolean | undefined {
+  if (field.destination !== "providerConfig" || !field.configType) return raw;
+  if (field.configType === "bool") return raw === "true" ? true : raw === "false" ? false : undefined;
+  if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(raw)) return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value))
+    ? value : undefined;
 }

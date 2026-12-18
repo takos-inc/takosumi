@@ -2806,7 +2806,19 @@ function providerConnectionAndRecipeSchemas(): Record<
         providerConfigFields: {
           type: "object",
           additionalProperties: ref("CredentialRecipePresentationText"),
-          description: "Required non-secret fields for scopeHints.providerConfig.",
+          description: "Non-secret fields for scopeHints.providerConfig. Required strings by default.",
+        },
+        providerConfigOptions: {
+          type: "object",
+          additionalProperties: {
+            type: "object",
+            required: ["type", "required"],
+            properties: {
+              type: { type: "string", enum: ["string", "number", "bool"] },
+              required: { type: "boolean" },
+            },
+            additionalProperties: false,
+          },
         },
         setupGuide: {
           type: "object",

@@ -155,6 +155,51 @@ Recipe or Connection in by itself. Actual renewal during a Run is enabled only b
 explicit renewal descriptor on a run-issued Credential Recipe. It also requires selecting
 the corresponding Connection and meeting that provider's version requirement.
 
+## Generate connection settings from an OpenTofu schema
+
+An operator can add a guided form without writing dashboard code. In a clean,
+isolated workspace with an already verified provider package, collect
+[`tofu providers schema -json`](https://opentofu.org/docs/cli/commands/providers/schema/)
+without credentials. Verify the package source and exact version against the
+lock file or the reviewed build first. The schema's own version describes its
+structure and cannot establish the package version. The snapshot command reads
+JSON from stdin and never installs or executes a plugin.
+
+```bash
+bun scripts/provider-config-snapshot.ts registry.example.com/team/cloud 2.1.0 \
+  < schema.json > recipes/provider-schemas/cloud-2.1.0.json
+```
+
+Review the snapshot, then add a selection under the auth mode's
+`presentation` in `recipes/providers/*.yaml`. Keep the recipe's credential
+delivery rules separate. Use an existing recipe driver for the auth mode or
+register an implementation before enabling it.
+
+```yaml
+provider_schema:
+  snapshot: cloud-2.1.0.json
+  source: registry.example.com/team/cloud
+  version: "2.1.0"
+  public_fields: [region, replicas, enabled]
+  require: [region]
+  labels:
+    region: { en: Region, ja: リージョン }
+```
+
+Only select settings safe to expose in connection metadata and generated
+OpenTofu configuration. The importer excludes sensitive, write-only, computed,
+deprecated and complex attributes. A provider can omit a sensitivity marker,
+so each public field still needs review. Optional inputs can be made mandatory
+by the deployment profile. Blank optional fields are omitted. Numbers and
+booleans retain their JSON types. Token, OAuth and file handling remain the
+recipe's responsibility. No environment names are inferred from field names.
+
+Run `bun run credential-recipes:assets` and `bun run credential-recipes:check`.
+The snapshot records a reviewed version for form generation. It does not
+authorize a provider release or prove compatibility with other releases.
+The Takoform 5.0.0 example uses a source candidate and additionally requires
+Space and the remote intent store slot for this deployment profile.
+
 ## Keep non-secret settings out
 
 Non-secret values such as an endpoint or a region belong in module variables or in

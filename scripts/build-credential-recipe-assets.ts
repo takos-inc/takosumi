@@ -1,6 +1,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { providerConfigPresentation, type ProviderConfigSelection } from "./lib/provider-config-schema.ts";
 import { parse } from "yaml";
 import { isCredentialRecipeRenewableEnv } from "../contract/credential-recipes.ts";
 
@@ -63,6 +64,7 @@ interface ParsedAuthModePresentation {
   readonly show_in_connection_setup?: boolean;
   readonly display_name?: ParsedPresentationText;
   readonly description?: ParsedPresentationText;
+  readonly provider_schema?: ProviderConfigSelection;
   readonly provider_config_fields?: Readonly<Record<string, ParsedPresentationText>>;
   readonly setup_guide?: {
     readonly url: string;
@@ -128,6 +130,17 @@ for (const name of names) {
       terraformSource: parsed.terraform_source,
       renewableEnv,
     });
+  }
+  const schemaInputs = new Map<string, ReturnType<typeof providerConfigPresentation>>();
+  for (const [id, mode] of Object.entries(parsed.auth_modes ?? {})) {
+    const selection = mode.presentation?.provider_schema;
+    if (!selection) continue;
+    if (mode.presentation?.provider_config_fields !== undefined ||
+      typeof selection.snapshot !== "string" || !/^[a-z0-9][a-z0-9_.-]*\.json$/.test(selection.snapshot)) {
+      throw new TypeError(`Invalid provider schema selection for ${name}/${id}`);
+    }
+    const snapshot = JSON.parse(await readFile(join(root, "recipes/provider-schemas", selection.snapshot), "utf8"));
+    schemaInputs.set(id, providerConfigPresentation(snapshot, selection, parsed.terraform_source));
   }
   recipes.push({
     id: parsed.id,
@@ -209,6 +222,7 @@ for (const name of names) {
                   ...(mode.presentation.description !== undefined
                     ? { description: mode.presentation.description }
                     : {}),
+                  ...schemaInputs.get(id),
                   ...(mode.presentation.provider_config_fields
                     ? { providerConfigFields: mode.presentation.provider_config_fields }
                     : {}),

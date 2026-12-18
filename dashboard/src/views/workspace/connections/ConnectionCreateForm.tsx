@@ -42,6 +42,7 @@ import {
   filterProviderSetupOptionsByAllowedProviders,
   isProviderAllowedByPolicy,
   groupProviderSetupOptions,
+  providerConfigValue,
   providerSetupOptionsFromCredentialRecipes,
   type ProviderConnectionSetupGroup,
   type ProviderCredentialField,
@@ -885,10 +886,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     const sessionIsCurrent = currentSessionCheck();
     const option = setupOption();
     if (!option) throw new Error(t("conn.error.invalidProvider"));
-    const submitted: Record<
-      ProviderCredentialField["destination"],
-      [string, string][]
-    > = { env: [], providerConfig: [] };
+    const submitted = {
+      env: [] as [string, string][],
+      providerConfig: [] as [string, string | boolean | number][],
+    };
     const nextFieldErrors: Record<string, string> = {};
     let firstInvalidKey: string | undefined;
     for (const field of option.fields) {
@@ -900,7 +901,18 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         });
         firstInvalidKey ??= key;
       }
-      if (raw.length > 0) submitted[field.destination].push([field.name, raw]);
+      if (!raw) continue;
+      if (field.destination === "env") {
+        submitted.env.push([field.name, raw]);
+      } else {
+        const parsed = providerConfigValue(field, raw);
+        if (parsed === undefined) {
+          nextFieldErrors[key] = t("conn.error.invalidSetting", { field: field.label });
+          firstInvalidKey ??= key;
+        } else {
+          submitted.providerConfig.push([field.name, parsed]);
+        }
+      }
     }
     const hostKey = option.credentialRecipe.id === "takoform-v1"
       ? option.fields.find(field => field.endpoint)?.name : undefined;
@@ -1492,24 +1504,44 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                         required={field().required}
                         error={recipeFieldErrors()[credentialFieldKey(field())]}
                       >
-                        <Input
-                          id={`connection-field-${credentialFieldKey(field())}`}
-                          name={`field:${credentialFieldKey(field())}`}
-                          type={field().secret ? "password" : "text"}
-                          value={values()[credentialFieldKey(field())] ?? ""}
-                          invalid={Boolean(
-                            recipeFieldErrors()[credentialFieldKey(field())],
-                          )}
-                          disabled={createFromRecipe.busy()}
-                          onInput={(e) => {
-                            const key = credentialFieldKey(field());
-                            setFieldValue(key, e.currentTarget.value);
-                            clearRecipeFieldError(key);
-                          }}
-                          placeholder={field().placeholder}
-                          autocomplete={field().secret ? "new-password" : "off"}
-                          spellcheck={false}
-                        />
+                        <Show when={field().configType === "bool"} fallback={
+                          <Input
+                            id={`connection-field-${credentialFieldKey(field())}`}
+                            name={`field:${credentialFieldKey(field())}`}
+                            type={field().secret ? "password" : "text"}
+                            inputmode={field().configType === "number" ? "decimal" : undefined}
+                            value={values()[credentialFieldKey(field())] ?? ""}
+                            invalid={Boolean(
+                              recipeFieldErrors()[credentialFieldKey(field())],
+                            )}
+                            disabled={createFromRecipe.busy()}
+                            onInput={(e) => {
+                              const key = credentialFieldKey(field());
+                              setFieldValue(key, e.currentTarget.value);
+                              clearRecipeFieldError(key);
+                            }}
+                            placeholder={field().placeholder}
+                            autocomplete={field().secret ? "new-password" : "off"}
+                            spellcheck={false}
+                          />
+                        }>
+                          <Select
+                            id={`connection-field-${credentialFieldKey(field())}`}
+                            name={`field:${credentialFieldKey(field())}`}
+                            value={values()[credentialFieldKey(field())] ?? ""}
+                            invalid={Boolean(recipeFieldErrors()[credentialFieldKey(field())])}
+                            disabled={createFromRecipe.busy()}
+                            onChange={(event) => {
+                              const key = credentialFieldKey(field());
+                              setFieldValue(key, event.currentTarget.value);
+                              clearRecipeFieldError(key);
+                            }}
+                          >
+                            <option value="">{t("conn.config.unset")}</option>
+                            <option value="true">{t("conn.config.enabled")}</option>
+                            <option value="false">{t("conn.config.disabled")}</option>
+                          </Select>
+                        </Show>
                       </FormField>
                     )}
                   </Index>

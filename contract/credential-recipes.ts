@@ -63,8 +63,12 @@ export interface CredentialRecipeAuthModePresentation {
   readonly displayName?: CredentialRecipePresentationText;
   readonly description?: CredentialRecipePresentationText;
   readonly setupGuide?: CredentialRecipeSetupGuide;
-  /** Required non-secret fields edited by the form in scopeHints.providerConfig. */
+  /** Non-secret fields in scopeHints.providerConfig, required strings by default. */
   readonly providerConfigFields?: Readonly<Record<string, CredentialRecipePresentationText>>;
+  readonly providerConfigOptions?: Readonly<Record<string, {
+    readonly type: "string" | "number" | "bool";
+    readonly required: boolean;
+  }>>;
 }
 
 export interface CredentialRecipeAuthMode {

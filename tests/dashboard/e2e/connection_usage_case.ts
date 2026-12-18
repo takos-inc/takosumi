@@ -25,6 +25,53 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
   test.describe("Connection provider usage recovery", () => {
     test.skip(mode !== "portable", "uses the read-only portable API fixture");
 
+    test("schema fields keep false and zero separate from the credential", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const saves: unknown[] = [];
+      await page.route(url => url.pathname === "/api/v1/credential-recipes", route =>
+        route.fulfill({ json: { recipes: [{
+          id: "team", displayName: "Team Cloud", terraformSource: ["private.example/team/cloud"],
+          secretPartition: "provider-credentials",
+          authModes: { key: {
+            env: { CLOUD_KEY: { from: "secret" } },
+            presentation: {
+              showInConnectionSetup: true,
+              providerConfigFields: { replicas: "Replicas", enabled: "Enabled", region: "Region" },
+              providerConfigOptions: {
+                replicas: { type: "number", required: true },
+                enabled: { type: "bool", required: false },
+                region: { type: "string", required: false },
+              },
+            },
+          } },
+        }], oauthHelpers: [] } }));
+      await page.route(url => url.pathname === "/api/v1/connections", route => {
+        if (route.request().method() !== "POST") return route.fulfill({ json: { connections: [] } });
+        saves.push(route.request().postDataJSON());
+        return route.fulfill({ status: 400, json: { error: { code: "invalid_request" } } });
+      });
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      await page.locator("[data-add-connection]").click();
+      const key = page.locator("#connection-field-CLOUD_KEY");
+      await expect(key).toHaveAttribute("type", "password");
+      await key.fill("001");
+      const replicas = page.locator('[name="field:config:replicas"]');
+      await replicas.fill("invalid");
+      const save = page.getByRole("button", { name: "Save connection", exact: true });
+      await save.click();
+      await expect(page.getByText("Check the value for Replicas.")).toBeVisible();
+      expect(saves).toEqual([]);
+      await replicas.fill("0");
+      await page.locator('[name="field:config:enabled"]').selectOption("false");
+      await save.click();
+      await expect.poll(() => saves.length).toBe(1);
+      expect(saves[0]).toMatchObject({
+        provider: "private.example/team/cloud", values: { CLOUD_KEY: "001" },
+        scopeHints: { providerConfig: { replicas: 0, enabled: false } },
+      });
+      expect(saves[0]).not.toHaveProperty("scopeHints.providerConfig.region");
+    });
+
     test("provider finder separates private sources from public search and clears draft keys", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.setViewportSize({ width: 375, height: 740 });

@@ -1,0 +1,42 @@
+{
+  "source": "registry.terraform.io/tako0614/takoform",
+  "version": "5.0.0",
+  "fields": {
+    "endpoint": {
+      "type": "string",
+      "required": true
+    },
+    "host_api_root": {
+      "type": "string",
+      "required": true
+    },
+    "intent_store_slot": {
+      "type": "string",
+      "required": false
+    },
+    "runtime_input_form_url": {
+      "type": "string",
+      "required": false
+    },
+    "runtime_input_nonce": {
+      "type": "string",
+      "required": false
+    },
+    "runtime_input_resource": {
+      "type": "string",
+      "required": false
+    },
+    "space": {
+      "type": "string",
+      "required": false
+    },
+    "store_id": {
+      "type": "string",
+      "required": true
+    },
+    "store_path": {
+      "type": "string",
+      "required": false
+    }
+  }
+}
