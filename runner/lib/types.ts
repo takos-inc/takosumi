@@ -317,6 +317,7 @@ export interface PreparedRuntimeSecretFiles {
  * tree apart from one the runner failed to read in full.
  */
 export interface TerraformTreeProviderScan {
+  readonly versionConstraints: readonly import("../../lib/opentofu-configuration/src/mod.ts").ProviderVersionConstraint[];
   readonly providers: readonly string[];
   readonly requirements: readonly import("../../lib/opentofu-configuration/src/mod.ts").OpenTofuRootProviderRequirement[];
   readonly files: readonly import("../../lib/opentofu-configuration/src/mod.ts").OpenTofuSourceFile[];

@@ -2962,3 +2962,49 @@ output "ok" {
     ),
   ).toEqual([]);
 });
+
+test("only a compatible dependency lock resolves a provider range across the selected module tree", () => {
+  const source = "registry.example/team/cloud";
+  const analyze = (body?: string) => analyzeOpenTofuCapsuleFiles({
+    sourceId: snapshot.sourceId, sourceSnapshot: snapshot,
+    files: [
+      { path: "main.tf", text: `
+        terraform { required_providers { cloud = { source = "${source}" version = "~> 5.0" configuration_aliases = [cloud.west] } } }
+        module "child" { source = "./child" }
+        output "ok" { value = true }
+      ` },
+      { path: "child/main.tf", text: `terraform { required_providers { service = { source = "${source}" version = ">= 5.2, != 5.3.1" } } }` },
+      { path: "other/main.tf", text: `terraform { required_providers { unrelated = { source = "${source}" version = "7.0.0" } } }` },
+      ...(body === undefined ? [] : [{ path: ".terraform.lock.hcl", text: `provider "${source}" { ${body} }` }]),
+    ],
+  });
+  expect(analyze().rootProviderRequirements[0]?.version).toBeUndefined();
+  const matched = analyze('version = "5.3.2"');
+  expect(matched.level).toBe("ready");
+  expect(matched.providerPackages).toEqual([{ source, version: "5.3.2", allowed: true }]);
+  expect(matched.rootProviderRequirements).toEqual([
+    { source, moduleLocalName: "cloud", version: "5.3.2" },
+    { source, moduleLocalName: "cloud", childAlias: "west", version: "5.3.2" },
+  ]);
+  for (const body of ["", 'version = "5.1.9"', 'version = "5.3.1"', 'version = "6.0.0"']) {
+    const denied = analyze(body);
+    expect(denied.level).toBe("unsupported");
+    expect(denied.findings.map((item) => item.code)).toContain("provider_lock_version_mismatch");
+    expect(denied.rootProviderRequirements[0]?.version).toBeUndefined();
+  }
+});
+
+test("two lock observations cannot select the first release by file order", () => {
+  const result = analyzeOpenTofuCapsuleFiles({
+    sourceId: snapshot.sourceId, sourceSnapshot: snapshot,
+    files: [
+      { path: "main.tf", text: 'terraform { required_providers { cloud = { source = "team/cloud" version = ">= 2" } } }' },
+      ...["2.1.0", "2.2.0"].map((version) => ({
+        path: ".terraform.lock.hcl", text: `provider "team/cloud" { version = "${version}" }`,
+      })),
+    ],
+  });
+  expect(result.level).toBe("unsupported");
+  expect(result.findings.map((item) => item.code)).toContain("dependency_lock_incomplete");
+  expect(result.rootProviderRequirements[0]?.version).toBeUndefined();
+});

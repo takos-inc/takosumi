@@ -856,7 +856,13 @@ The declaration also carries the lowest exact version in the provider major that
 accepts the declared arguments. A different major may remove the protocol entirely.
 The wiring is attached only when the Capsule's resolved requirement for that
 provider instance pins an exact version in the declared major, at or above the
-floor. An older version, a different major, a range, or no declared version leaves
+floor. When credential-free init resolves a range, the compatibility report
+uses the selected release only after the lock agrees with the provider source
+set and every reachable module's constraints. The generated root pins that
+release. The Runner compares constraints across init and checks the resulting
+lock before Plan and Apply. This check is separate from artifact digest and
+checksum verification. An older version, a different major, an unresolved
+range, or no declared version leaves
 the path inert and records a value-free plan warning naming the release line. It never
 fails a Capsule, because a Capsule that needs no run-scoped sensitive inputs must
 still plan.

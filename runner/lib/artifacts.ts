@@ -56,20 +56,16 @@ export function planJsonPath(workspace: RunWorkspace): string {
   return join(workspace.root, "tfplan.json");
 }
 
-/** Read optional module dependency lock text for post-init provider checks. */
+/** Source, version and digest checks must observe the same post-init bytes. */
 export async function readDependencyLockIfPresent(
   moduleDir: string,
-): Promise<string | undefined> {
-  try {
-    return await readFile(join(moduleDir, ".terraform.lock.hcl"), "utf8");
-  } catch (error) {
-    const code =
-      typeof error === "object" && error !== null && "code" in error
-        ? String((error as { readonly code?: unknown }).code)
-        : "";
-    if (code === "ENOENT") return undefined;
-    throw error;
-  }
+): Promise<{ readonly text: string; readonly digest: string } | undefined> {
+  const bytes = await readProviderLockfileBytes(join(moduleDir, ".terraform.lock.hcl"));
+  if (bytes === undefined) return undefined;
+  return {
+    text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+    digest: await digestBytes(bytes),
+  };
 }
 
 function planJsonArtifactMaxBytes(): number {

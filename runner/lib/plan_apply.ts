@@ -68,7 +68,6 @@ import {
 } from "./artifacts.ts";
 import {
   captureProviderLockfile,
-  readProviderLockfileBytes,
   restoreReviewedProviderLockfile,
 } from "./provider_lockfile.ts";
 import {
@@ -804,23 +803,10 @@ export async function runReviewedPlanApply(
     }
     const postInitProviderScan =
       await requiredProviderSourcesFromTerraformTree(moduleDir);
-    assertProviderSetStableAfterInit(
-      providerScan,
-      postInitProviderScan,
-      await readDependencyLockIfPresent(moduleDir),
-    );
-    if (reviewedProviderLock.digest) {
-      const afterInitBytes = await readProviderLockfileBytes(
-        join(moduleDir, ".terraform.lock.hcl"),
-      );
-      if (
-        afterInitBytes === undefined ||
-        (await digestBytes(afterInitBytes)) !== reviewedProviderLock.digest
-      ) {
-        throw new Error(
-          "OpenTofu dependency lock differs from reviewed Plan",
-        );
-      }
+    const afterInit = await readDependencyLockIfPresent(moduleDir);
+    assertProviderSetStableAfterInit(providerScan, postInitProviderScan, afterInit?.text);
+    if (reviewedProviderLock.digest && afterInit?.digest !== reviewedProviderLock.digest) {
+      throw new Error("OpenTofu dependency lock differs from reviewed Plan");
     }
     const providerInstallation = await providerInstallationEvidence(
       moduleDir,

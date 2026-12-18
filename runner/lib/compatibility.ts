@@ -9,7 +9,6 @@ import {
 import {
   assertDirectory,
   assertPathInsideRoot,
-  digestFileIfExists,
   isRecord,
   pathExists,
   providerMatches,
@@ -128,19 +127,16 @@ async function runCompatibilityCheckInPhase(
   }
   const postInitProviderScan =
     await requiredProviderSourcesFromTerraformTree(moduleRoot);
-  const dependencyLockText = await readDependencyLockIfPresent(moduleRoot);
+  const lock = await readDependencyLockIfPresent(moduleRoot);
   assertProviderSetStableAfterInit(
     preInitProviderScan,
     postInitProviderScan,
-    dependencyLockText,
+    lock?.text,
   );
   const files = await readCapsuleCompatibilityFiles(
-    moduleRoot,
     workspace.sourceRoot,
     postInitProviderScan,
-  );
-  const providerLockDigest = await digestFileIfExists(
-    join(moduleRoot, ".terraform.lock.hcl"),
+    lock?.text,
   );
   return withPhaseTimings(
     {
@@ -149,7 +145,7 @@ async function runCompatibilityCheckInPhase(
       status: "succeeded",
       exitCode: 0,
       files,
-      ...(providerLockDigest ? { providerLockDigest } : {}),
+      ...(lock ? { providerLockDigest: lock.digest } : {}),
       stdout: redactRunnerOutput(init.stdout, commandContext.redactionValues),
       stderr: redactRunnerOutput(init.stderr, commandContext.redactionValues),
     },
@@ -162,16 +158,12 @@ export function compatibilityModulePath(request: unknown): string | undefined {
   return isRecord(source) ? stringField(source, "modulePath") : undefined;
 }
 
-export async function readCapsuleCompatibilityFiles(
-  sourceRoot: string,
-  repositoryRoot = sourceRoot,
-  configurationScan?: TerraformTreeProviderScan,
+async function readCapsuleCompatibilityFiles(
+  repositoryRoot: string,
+  scan: TerraformTreeProviderScan,
+  dependencyLockText: string | undefined,
 ): Promise<readonly { readonly path: string; readonly text: string }[]> {
-  const root = await realpath(sourceRoot);
   const repository = await realpath(repositoryRoot);
-  const scan =
-    configurationScan ??
-    (await requiredProviderSourcesFromTerraformTree(root));
   if (!scan.complete) {
     throw new Error("compatibility OpenTofu configuration scan did not complete");
   }
@@ -180,7 +172,6 @@ export async function readCapsuleCompatibilityFiles(
     (total, file) => total + new TextEncoder().encode(file.text).byteLength,
     0,
   );
-  const dependencyLockText = await readDependencyLockIfPresent(root);
   if (dependencyLockText !== undefined) {
     const lockBytes = new TextEncoder().encode(dependencyLockText).byteLength;
     if (lockBytes > CAPSULE_COMPATIBILITY_MAX_FILE_BYTES) {
