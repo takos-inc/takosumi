@@ -132,6 +132,13 @@ export const appCredentialMintLeases = sqliteTable(names.appCredentialMintLeases
   createdAt: text("created_at").notNull(),
 }, (table) => [index("app_credential_mint_leases_capsule_expiry").on(table.capsuleId, table.expiresAt)]);
 
+export const installRunnerPreferences = sqliteTable(names.installRunnerPreferences, {
+  actorSubject: text("actor_subject").notNull(),
+  scopeKey: text("scope_key").notNull(),
+  revision: integer("revision").notNull(),
+  runnerProfileId: text("runner_profile_id"),
+}, (table) => [primaryKey({ columns: [table.actorSubject, table.scopeKey] })]);
+
 // Retained independently of Workspace/Account deletion; no cascade FK.
 export const workspaceBillingIntents = sqliteTable(names.workspaceBillingIntents, {
   workspaceId: text("workspace_id").primaryKey(),

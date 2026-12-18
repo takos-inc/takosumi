@@ -20384,7 +20384,8 @@ ${D1_APP_LIST_VISIBILITY_INDEX_STATEMENTS.join("\n---\n")}`,
   {
     version: 80,
     name: "d1_install_runner_preferences",
-    checksumSource: () => `Additive account and Workspace Runner preference table. Stores only actor subject, scope key, revision, and optional Runner profile reference.`,
+    checksumSource: () => `Additive account and Workspace Runner preference table. Stores only actor subject, scope key, revision, and optional Runner profile reference.
+${D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS.join("\n---\n")}`,
     async atomicStatements() { return D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS; },
     async apply(db) { await runD1AtomicSql(db, D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS); },
   },

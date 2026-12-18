@@ -788,7 +788,7 @@ test("predeployed verification is strictly read-only", async () => {
   );
 });
 
-test("predeployed qualification verification accepts complete v75 through v79 ledgers during the additive rollout", async () => {
+test("predeployed qualification verification accepts complete v75 through v80 ledgers during the additive rollout", async () => {
   const predecessor = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(predecessor, {
     throughMigrationVersion: 62,
@@ -845,7 +845,7 @@ test("predeployed qualification verification accepts complete v75 through v79 le
   await extra
     .prepare(
       `insert into schema_migrations (version, name, checksum, applied_at)
-       values (80, 'unexpected', ?, '2026-08-05T00:00:00.000Z')`,
+      values (81, 'unexpected', ?, '2026-08-05T00:00:00.000Z')`,
     )
     .bind(`sha256:${"f".repeat(64)}`)
     .run();
@@ -854,8 +854,8 @@ test("predeployed qualification verification accepts complete v75 through v79 le
   );
 });
 
-test("predeployed v71-v79 bridge keeps billing at v72 and identity at v73 without request DDL", async () => {
-  for (const head of [71, 72, 73, 74, 75, 76, 77, 78, 79]) {
+test("predeployed v71-v80 bridge keeps billing at v72 and identity at v73 without request DDL", async () => {
+  for (const head of [71, 72, 73, 74, 75, 76, 77, 78, 79, 80]) {
     const db = new SqliteFakeD1();
     await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: head });
     await prepareInactiveBridgeMaintenance(db);
