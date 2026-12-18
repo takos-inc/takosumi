@@ -11,6 +11,7 @@ export interface InstallStartOptions {
   readonly fromStore: boolean;
   readonly isCurrent?: () => boolean;
   readonly autoApply?: boolean;
+  readonly onRunnerUnavailable?: () => void;
 }
 
 export interface InstallStartRequest {

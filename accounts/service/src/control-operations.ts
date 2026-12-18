@@ -937,6 +937,7 @@ export interface ControlPlaneOperations {
   // --- Providers (§7 / §8) ---
   listCredentialRecipes(): Promise<ListCredentialRecipesResponse>;
   // --- Runner profiles (read; used by Provider Connection views) ---
+  defaultInstallRunnerAvailable?(accountId: string): boolean;
   listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
 }
 

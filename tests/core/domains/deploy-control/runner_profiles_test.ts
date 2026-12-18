@@ -280,3 +280,14 @@ test("a secret exposure policy the runner boundary cannot enforce fails closed",
     })[0]?.secretExposurePolicy?.providerCredentials,
   ).toBe("forbidden");
 });
+
+test("a seeded profile without an executor cannot be offered as an install default", async () => {
+  const offline = new OpenTofuController();
+  expect(offline.defaultInstallRunnerAvailable("account")).toBe(false);
+  expect((await offline.listRunnerProfiles("account")).runnerProfiles).toEqual([]);
+  const runner = { plan: async () => { throw new Error("unused"); }, apply: async () => ({}) };
+  expect(new OpenTofuController({ runner }).defaultInstallRunnerAvailable("account")).toBe(true);
+  const owned = new OpenTofuController({ runner: { ...runner, customerOwnerAccountId: "owner" } });
+  expect(owned.defaultInstallRunnerAvailable("other")).toBe(false);
+  expect(owned.defaultInstallRunnerAvailable("owner")).toBe(true);
+});

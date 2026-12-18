@@ -543,6 +543,7 @@ export class OpenTofuController {
   readonly #sourcesService?: SourcesService;
   readonly #artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly #defaultRunnerProfileId: string;
+  readonly #defaultInstallRunner?: OpenTofuRunner;
   readonly #newId: (prefix: string) => string;
   readonly #now: () => number;
   readonly #enqueueRun: EnqueueRun;
@@ -815,6 +816,10 @@ export class OpenTofuController {
       this.#runnerExecutors.get(profile.executorId)?.connectionTarget)) {
       throw new Error("A connection-backed Runner must be selected explicitly");
     }
+    const defaultProfile = runnerProfiles.find((profile) => profile.id === this.#defaultRunnerProfileId);
+    if (defaultProfile?.lifecycle.state === "active" && defaultProfile.availability.state === "available") {
+      this.#defaultInstallRunner = this.#runnerExecutors.get(defaultProfile.executorId);
+    }
     this.#configuredRunnerProfileIds = new Set(
       runnerProfiles.map((profile) => profile.id),
     );
@@ -953,6 +958,12 @@ export class OpenTofuController {
     return this.#runEngine.readRunnerExecution(input);
   }
 
+  defaultInstallRunnerAvailable(accountId: string): boolean {
+    const runner = this.#defaultInstallRunner;
+    return Boolean(runner && (runner.customerOwnerAccountId === undefined ||
+      (accountId && runner.customerOwnerAccountId === accountId)));
+  }
+
   async listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse> {
     await this.#seededProfiles;
     const runnerProfiles: RunnerProfile[] = [];
@@ -960,6 +971,7 @@ export class OpenTofuController {
     for (const profile of await this.#store.listRunnerProfiles()) {
       if (!this.#configuredRunnerProfileIds.has(profile.id)) continue;
       const runner = this.#runnerExecutors.get(profile.executorId);
+      if (accountId !== undefined && !runner) continue;
       if (runner?.customerOwnerAccountId !== undefined && runner.customerOwnerAccountId !== accountId) continue;
       if (runner?.connectionTarget) {
         if (!accountId || runner.customerOwnerAccountId !== accountId) continue;

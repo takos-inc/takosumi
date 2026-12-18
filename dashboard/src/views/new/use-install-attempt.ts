@@ -1253,7 +1253,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   /** Install: the only place an attempt begins. */
   const start = async (
     candidate: InstallCandidate,
-    startOptions: { readonly fromStore: boolean; readonly isCurrent?: () => boolean; readonly autoApply?: boolean },
+    startOptions: import("./install-runner.ts").InstallStartOptions,
   ): Promise<void> => {
     // An attempt the URL already names (even one still loading) is the one
     // this page follows; Install never starts a second beside it.
@@ -1306,7 +1306,10 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     } catch (cause) {
       if (stillOpening()) {
         const message = installErrorMessage(cause);
-        if (personalStart && cause instanceof ControlApiError && !cause.isIndeterminate &&
+        if (cause instanceof ControlApiError && !cause.isIndeterminate && startOptions.onRunnerUnavailable &&
+          (cause.code === "runner_profile_unavailable" || cause.code === "runner_capability_missing")) {
+          startOptions.onRunnerUnavailable();
+        } else if (personalStart && cause instanceof ControlApiError && !cause.isIndeterminate &&
           cause.status === 403 && cause.code === "management_subscription_required") {
           setError({ message, current: stillOpening });
         } else {

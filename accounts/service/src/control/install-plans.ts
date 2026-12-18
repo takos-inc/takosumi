@@ -260,8 +260,10 @@ export async function handleWorkspaceInstallPlans(
   const now = new Date().toISOString();
   if (attempt) {
     const selected = attempt.options.runnerProfileId;
-    if (selected && (delegateCapsuleId || !(await selectableRunners(ctx, workspaceId)).ids.includes(selected))) {
-      return errorJson("invalid_request", "Choose an available Runner profile.", 400, ctx.request);
+    if (selected
+      ? delegateCapsuleId || !(await selectableRunners(ctx, workspaceId)).ids.includes(selected)
+      : ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject) === false) {
+      return errorJson("runner_profile_unavailable", "Choose an available Runner profile in settings.", 400, ctx.request);
     }
     const attemptPlan: StoredGitInstallPlan = {
       id: installPlanId(),

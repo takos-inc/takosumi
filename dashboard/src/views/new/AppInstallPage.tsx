@@ -80,6 +80,7 @@ import {
 } from "../../lib/chunk-reload.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
+import { createRunnerPreference } from "../../lib/runner-preference.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { failedRouteModule } from "../../lib/route-module.ts";
 import { InstallScreen } from "./install-screen.ts";
@@ -535,23 +536,20 @@ export default function AppInstallPage(props: {
     accountId: props.accountId,
     sessionIsCurrent: currentSessionCheck(),
   } : undefined);
-  // Only offer public profiles from this account's install collection. Keep
-  // the selection in memory and require an explicit reset if it disappears.
-  const [runnerDiscovery, setRunnerDiscovery] = createSignal(0);
-  const [runnerProfile, setRunnerProfile] = createSignal("");
-  createEffect(on(currentWorkspaceId, () => setRunnerProfile(""), { defer: true }));
-  const [runnerProfiles, { refetch: refreshRunnerProfiles }] = createResource(
-    () => runnerDiscovery() && stage() === "candidate" && sameSession()
-      ? { workspaceId: currentWorkspaceId(), revision: runnerDiscovery() } : undefined,
-    async ({ workspaceId, revision }) => {
-      const isCurrent = () => !disposed && sameSession() && currentWorkspaceId() === workspaceId &&
-        runnerDiscovery() === revision && stage() === "candidate";
-      const { listInstallRunnerProfiles } = await import("../../lib/control-api-install-profiles.ts");
-      return await listInstallRunnerProfiles(workspaceId || undefined, { isCurrent });
-    },
-  );
-  const availableRunners = () => readyOrUndefined(runnerProfiles) ?? [];
-  const missingRunner = () => Boolean(runnerProfile()) && !availableRunners().some((choice) => choice.id === runnerProfile());
+  // Settings choose the execution host. An unavailable choice never falls
+  // back to a different Runner while preparing an installation.
+  const preference = createRunnerPreference(() => ({
+    subject: props.principalId, accountId: props.accountId, workspaceId: currentWorkspaceId(),
+  }));
+  const runnerProfile = preference.value;
+  const [unavailableRunner, setUnavailableRunner] = createSignal<string>();
+  createEffect(on([preference.key, runnerProfile], () => setUnavailableRunner(undefined)));
+  const missingRunner = () => runnerProfile() === null || unavailableRunner() === runnerProfile();
+  const verifyRunner = async (workspace: string, isCurrent: () => boolean) => {
+    const { listInstallRunnerProfiles } = await import("../../lib/control-api-install-profiles.ts");
+    if (!isCurrent()) return [];
+    return listInstallRunnerProfiles(workspace || undefined, { isCurrent });
+  };
   const [connectionsDisclosureOpened, setConnectionsDisclosureOpened] = createSignal(false);
   const [openSourceFields, setOpenSourceFields] = createSignal(false);
   const [openPrivateSource, setOpenPrivateSource] = createSignal(false);
@@ -761,6 +759,10 @@ export default function AppInstallPage(props: {
     if (!canStartInstall() || attempt.mutating() || verifyingInstalled()) return;
     if (pendingStart() !== undefined) return;
     const selectedRunner = runnerProfile();
+    if (selectedRunner === null || selectedRunner !== preference.current()) {
+      if (selectedRunner !== null) setUnavailableRunner(selectedRunner);
+      return;
+    }
     const checkInventory = needsFreshInstalledBeforeStart();
     const checkRunner = selectedRunner && selectedRunner !== verifiedRunner;
     if (checkInventory || checkRunner) {
@@ -774,13 +776,14 @@ export default function AppInstallPage(props: {
       setVerifyingInstalled(true);
       void Promise.all([
         checkInventory ? refetchInstalledApps() : undefined,
-        checkRunner ? refreshRunnerProfiles() : undefined,
+        checkRunner ? verifyRunner(workspaceId, () => !disposed && sameSession() &&
+          currentWorkspaceId() === workspaceId && clicked === intent()).catch(() => []) : undefined,
       ]).then(([fresh, ids]) => {
         if (disposed || !sameSession() || currentWorkspaceId() !== workspaceId ||
           installPageIdentity(location.pathname, location.search) !== candidateIdentity ||
           `${location.pathname}${location.search}` !== clickedRoute || clicked !== intent()) return;
         if (checkRunner && !ids?.some((choice) => choice.id === selectedRunner)) {
-          setOpenSourceFields(true);
+          setUnavailableRunner(selectedRunner);
           return;
         }
         if (checkInventory) {
@@ -792,7 +795,7 @@ export default function AppInstallPage(props: {
         setVerifyingInstalled(false);
         install(separateFrom, selectedRunner);
       }).catch(() => {
-        if (!disposed && sameSession() && checkRunner && missingRunner()) setOpenSourceFields(true);
+        // Inventory errors are shown beside the existing-app list.
       }).finally(() => setVerifyingInstalled(false));
       return;
     }
@@ -831,6 +834,7 @@ export default function AppInstallPage(props: {
       {
         fromStore: fromStore(),
         autoApply: !selectedRunner,
+        onRunnerUnavailable: () => setUnavailableRunner(selectedRunner),
         isCurrent: () =>
           !disposed &&
           sameSession() &&
@@ -851,6 +855,7 @@ export default function AppInstallPage(props: {
   createEffect(() => {
     if (!directInstallPending()) return;
     if (
+      missingRunner() ||
       listingReadFailed() ||
       listingUnavailable() ||
       listingInDevelopment() ||
@@ -1500,6 +1505,20 @@ export default function AppInstallPage(props: {
                     </Show>
                   )}
                 </Show>
+                <Show when={missingRunner()}>
+                  <section class="install-status-notice" data-testid="runner-settings-required">
+                    <p role="alert">{t("installStore.runnerProfileUnavailable")}</p>
+                    <Show when={runnerProfile() !== null}>
+                      <Button type="button" variant="secondary" onClick={() => setUnavailableRunner(undefined)}>
+                        {t("common.retry")}
+                      </Button>
+                    </Show>
+                    <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+                      {t("installStore.runnerSettings")}
+                      <ExternalLink size={16} aria-hidden="true" />
+                    </Button>
+                  </section>
+                </Show>
                 <form
                   id="install-start-form"
                   class="iv-form"
@@ -1610,9 +1629,6 @@ export default function AppInstallPage(props: {
           <details
             class="iv-disclosure iv-choice iv-version-choice iv-start-version"
             data-testid="install-source-fields"
-            onToggle={(event) => {
-              if (event.currentTarget.open && !verifyingInstalled()) setRunnerDiscovery((value) => value + 1);
-            }}
             ref={(element) => {
               createEffect(() => {
                 if (!openSourceFields()) return;
@@ -1650,29 +1666,6 @@ export default function AppInstallPage(props: {
                   onInput={(event) => setRef(event.currentTarget.value)}
                 />
               </FormField>
-              <Show when={availableRunners().length > 0 || runnerProfile()}>
-                <FormField
-                  label={t("installStore.runnerProfile")}
-                  hint={t("installStore.runnerProfileHint")}
-                  error={missingRunner() && !runnerProfiles.loading ? t("installStore.runnerProfileUnavailable") : undefined}
-                >
-                  <Select
-                    id="install-runner-profile"
-                    form="install-start-form"
-                    value={runnerProfile()}
-                    disabled={verifyingInstalled() || runnerProfiles.loading || attempt.mutating() === "start"}
-                    onChange={(event) => setRunnerProfile(event.currentTarget.value)}
-                  >
-                    <option value="">{t("installStore.runnerProfileDefault")}</option>
-                    <Show when={missingRunner()}><option disabled value={runnerProfile()}>{runnerProfile()}</option></Show>
-                    <For each={availableRunners()}>{(choice) => (
-                      <option value={choice.id}>{choice.connectionName
-                        ? t("installStore.runnerConnection", { name: choice.connectionName, ref: choice.id.slice(-8) })
-                        : choice.id}</option>
-                    )}</For>
-                  </Select>
-                </FormField>
-              </Show>
               <Show when={canChooseStoreConfiguration() || choosingStoreConfiguration()}>
                 <FormField
                   label={t("installStore.configuration")}

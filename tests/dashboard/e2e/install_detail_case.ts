@@ -3986,14 +3986,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.answers).toHaveLength(1);
     });
 
-    test("Runner choices are optional and independent of the target on a narrow screen", async ({ page }) => {
+    test("Runner settings persist independently of the install destination on a narrow screen", async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       const f = await detailFixture(page, base, true, false, "not_applicable", {
         runnerProfileIds: () => ["team-a", "team-b"],
         runnerConnectionNames: { "team-a": "Existing cloud" },
       });
-      await page.goto(sourceUrl);
-      await expandDetails(page, "install-source-fields");
+      await page.goto("/account#runner-settings");
       const choices = page.getByRole("combobox", { name: "Runner profile" });
       await expect(choices).toHaveValue("");
       await expect(choices.locator('option[value="team-a"]')).toHaveText("My connection · Existing cloud (team-a)");
@@ -4001,6 +4000,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await choices.selectOption("team-b");
       await expect(choices).toHaveValue("team-b");
       expect(f.attempts.log.creates).toHaveLength(0);
+      await page.goto(sourceUrl);
+      await expandDetails(page, "install-source-fields");
+      await expect(choices).toHaveCount(0);
       await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
       await expect.poll(() => f.attempts.latest()?.options).toEqual({ modulePath: ".", runnerProfileId: "team-b" });
       await expect(page.getByTestId("install-connections")).toBeVisible();
@@ -4013,21 +4015,47 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).not.toContain(applyMutation);
     });
 
+    test("Runner refusal at submission links to settings and never retries on the service default", async ({ page }) => {
+      const f = await detailFixture(page, base);
+      let posts = 0;
+      await page.route("**/api/v1/install-plans", async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        posts++;
+        return route.fulfill({ status: 400, json: {
+          error: { code: "runner_profile_unavailable", message: "Runner unavailable" },
+        } });
+      });
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      await expect(page.getByTestId("runner-settings-required")).toBeVisible();
+      await expect(page.getByRole("combobox", { name: "Runner profile" })).toHaveCount(0);
+      expect(posts).toBe(1);
+      expect(f.attempts.log.creates).toHaveLength(0);
+    });
+
     test("a withdrawn Runner blocks installation until an explicit reset", async ({ page }) => {
       let ids = ["team-a"];
       const f = await detailFixture(page, base, true, false, "not_applicable", { runnerProfileIds: () => ids });
-      await page.goto(sourceUrl);
-      await expandDetails(page, "install-source-fields");
+      await page.goto("/account#runner-settings");
       const choices = page.getByRole("combobox", { name: "Runner profile" });
       await choices.selectOption("team-a");
+      await page.goto(sourceUrl);
+      await expect(choices).toHaveCount(0);
       ids = [];
       const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
       await start.click();
       await expect(page.getByText("The selected Runner could not be verified.", { exact: false })).toBeVisible();
-      await expect(choices).toHaveValue("team-a");
+      await expect(page.getByRole("link", { name: "Open Runner settings" })).toHaveAttribute("href", "/account#runner-settings");
       await expect(start).toBeDisabled();
       expect(f.attempts.log.creates).toHaveLength(0);
-      await choices.selectOption("");
+      const settings = await page.context().newPage();
+      await f.attach(settings);
+      await settings.goto("/account#runner-settings");
+      const reset = settings.getByRole("combobox", { name: "Runner profile" });
+      await expect(reset).toHaveValue("team-a");
+      await reset.selectOption("");
+      await settings.close();
+      await expect(start).toBeEnabled();
       await start.click();
       await expect.poll(() => f.attempts.log.creates.length).toBe(1);
       expect(f.attempts.latest()?.options.runnerProfileId).toBeUndefined();

@@ -842,6 +842,7 @@ export interface TakosumiOperations {
     readonly tag: string;
     readonly commit: string;
   }>;
+  defaultInstallRunnerAvailable?(accountId: string): boolean;
   listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
   createPlanRun(request: CreatePlanRunRequest): Promise<PlanRunResponse>;
   /**
@@ -2024,6 +2025,7 @@ export async function createTakosumiService(
       opentofuController.readSourceSnapshotFiles(id, fileOptions),
     resolveStableSourceTag: (url, scope) =>
       opentofuController.resolveStableSourceTag(url, scope),
+    defaultInstallRunnerAvailable: (accountId) => opentofuController.defaultInstallRunnerAvailable(accountId),
     listRunnerProfiles: (accountId, workspaceId) => opentofuController.listRunnerProfiles(accountId, workspaceId),
     createPlanRun: (request) => opentofuController.createPlanRun(request),
     createCapsulePlan: (capsuleId, options) =>

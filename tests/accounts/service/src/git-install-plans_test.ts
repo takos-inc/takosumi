@@ -895,6 +895,20 @@ for (const scopePath of [".", "nested/app"]) {
   });
 }
 
+test("a missing default Runner prevents a new install without invalidating a previous receipt", async () => {
+  const fixture = installFixture();
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  const body = attemptBody();
+  const accepted = await startAttempt(fixture, body, "before-offline");
+  fixture.operations.defaultInstallRunnerAvailable = () => false;
+  const replay = await fixture.request(endpoint, "POST", body, { "idempotency-key": "before-offline" });
+  expect((await replay.json()).installPlan.id).toBe(accepted);
+  const denied = await fixture.request(endpoint, "POST", body, { "idempotency-key": "after-offline" });
+  expect(denied.status).toBe(400);
+  expect((await denied.json()).error.code).toBe("runner_profile_unavailable");
+  expect(fixture.counts.capsule).toBe(0);
+});
+
 test("install attempts select only configured Runner IDs and pin the choice independently of the destination", async () => {
   const fixture = installFixture();
   const endpoint = "/api/v1/workspaces/ws_install/install-plans";

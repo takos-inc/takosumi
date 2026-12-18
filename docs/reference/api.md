@@ -907,11 +907,20 @@ offered customer OCI profile. The selection is always the opaque profile ID.
 Only active, available profiles are returned. Ordinary listings skip discovery. If the catalog is
 unavailable, the list of attempts still works and the field is omitted.
 
+The dashboard stores the selected profile ID under Account > Runner settings,
+scoped to this browser, principal, account and Workspace. The setting applies
+to new installations only. The installation screen has no Runner picker.
+It links to settings if the saved profile is unavailable, without trying a
+different execution host. A preference never stores a credential or consent.
+
 On a new attempt, `options.runnerProfileId` selects one of those IDs.
 Omit it for the configured default. The selection is part of the request
 digest and remains visible in the plan options. Choosing another profile
 requires a new attempt and idempotency key. The server checks the catalog
-before accepting a new choice. The Run owner checks the selected profile
+before accepting a new choice. An unavailable selected profile or missing
+service default returns HTTP 400 `runner_profile_unavailable` before a new
+attempt is recorded. Matching retries can still recover their original
+attempt. The Run owner checks the selected profile
 and provider policy at execution. Selecting a profile does not provide a
 Runner URL, access to credentials or approval to spend.
 
