@@ -1017,6 +1017,16 @@ their values. Historical automatic Provider Connection selection cannot be
 recovered from a committed binding, so its `autoSelected` is `null`. These
 reads do not advance Plan or Apply.
 
+For `userAction.kind: "provide_inputs"`, each connection row matches the
+analyzed provider source, including its registry. If runtime bindings require
+an exact provider release, the coordinator excludes connections declaring an
+incompatible runtime input protocol. The row carries the exact
+`runtimeInputProviderVersion` and marks `incompatibleConnectionsHidden` when
+it excluded any connections. A connection with no declaration remains a manual
+choice and cannot establish runtime input support. Confirmation rechecks the
+live candidates before creation. Recovery of an already submitted creation
+keeps its frozen bindings.
+
 For `userAction.kind: "provide_inputs"`, `interfaces` lists each `requirementKey`, exact
 type/version, permissions, value-free candidates, `choice`, and `autoSelected`. No candidates
 allows later. One is selected automatically only if it is not private and is not also a

@@ -38,6 +38,7 @@ export const jaInstall = {
   "installStore.connect": "接続する",
   "installStore.connectExistingAndReturn": "既存のアプリに接続して {product} に戻る",
   "installStore.connectGit": "Git接続を作成",
+  "installStore.connectionVersionFilter": "このアプリが使う Provider {version} で必要な設定を渡せない接続は、候補から除いています。",
   "installStore.connectionMissing": "未接続",
   "installStore.connectionNotAllowed": "この接続は、このアプリのポリシーでは使えません。別の接続を選ぶか、別のアカウントで接続してください。",
   "installStore.connectionReady": "接続済み",

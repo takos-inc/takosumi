@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
-import { userActionFor } from "../../../../accounts/service/src/control/install-attempt-facts.ts";
+import { connectionRequirements, userActionFor } from "../../../../accounts/service/src/control/install-attempt-facts.ts";
 import { handleAuthenticatedControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { defaultCapsuleInstallConfig } from "../../../../core/domains/capsules/default_install_config.ts";
@@ -3604,7 +3604,7 @@ test("a confirming exact provider binding rejects a changed sole automatic candi
   expect((await fixture.planStore.get(planId))!.options.providerBindings).toBeUndefined();
 });
 
-test("install defaults to the connection matching the known runtime-input release line", async () => {
+test("install filters incompatible runtime-input releases and rechecks manual choices", async () => {
   const provider = "registry.terraform.io/tako0614/takoform";
   const binding = {
     provider,
@@ -3655,31 +3655,57 @@ test("install defaults to the connection matching the known runtime-input releas
   const planId = await startAttempt(fixture, attemptBody({ capsuleName: "example" }));
   const paused = await reconcileUntilIdle(fixture, planId);
   expect(paused.userAction.connections[0]).toMatchObject({
-    candidates: [{ id: current.id }, { id: legacy.id }],
+    candidates: [{ id: current.id }],
+    runtimeInputProviderVersion: "5.0.0",
+    incompatibleConnectionsHidden: true,
     selectedConnectionId: current.id,
     autoSelected: true,
   });
 
-  fixture.operations.connections.listProviderConnections = async () => [legacy];
+  const otherRegistry = { ...current, id: "conn_otherRegistry", providerSource: "other.example/tako0614/takoform" };
+  fixture.operations.connections.listProviderConnections = async () => [legacy, otherRegistry];
   expect((await readPlan(fixture, planId)).userAction).toMatchObject({
     missing: ["connections"],
-    connections: [{ candidates: [{ id: legacy.id }], autoSelected: false }],
+    connections: [{ candidates: [], autoSelected: false }],
   });
 
-  fixture.operations.connections.listProviderConnections = async () => [
-    legacy, current, providerConnection(provider, "conn_takoformUnknown"),
-  ];
-  expect((await readPlan(fixture, planId)).userAction.connections[0].selectedConnectionId).toBeUndefined();
+  const unknown = providerConnection(provider, "conn_takoformUnknown");
+  fixture.operations.connections.listProviderConnections = async () => [legacy, unknown];
+  const unproven = (await readPlan(fixture, planId)).userAction.connections[0];
+  expect(unproven.candidates.map((row: { id: string }) => row.id)).toEqual([unknown.id]);
+  expect(unproven.selectedConnectionId).toBeUndefined();
 
+  fixture.operations.connections.listProviderConnections = async () => [legacy, current, unknown];
+  expect((await readPlan(fixture, planId)).userAction.connections[0].selectedConnectionId).toBeUndefined();
   const explicit = await answer(fixture, planId, {
     expectedGeneration: paused.installPlan.generation,
     providerBindings: [{ ...binding, connectionId: legacy.id }],
+    variables: { region: "eu" }, continue: true,
   });
-  expect(explicit.status).toBe(200);
-  expect((await explicit.json()).userAction.connections[0]).toMatchObject({
-    selectedConnectionId: legacy.id,
-    autoSelected: false,
+  expect(explicit.status).toBe(409);
+  expect((await explicit.json()).error.details.reason).toBe("provider_connection_required");
+  expect((await fixture.planStore.get(planId))!.options.providerBindings).toBeUndefined();
+
+  // A previously valid selection can change after the sheet was displayed.
+  fixture.operations.connections.listProviderConnections = async () => [{ ...legacy, id: current.id }];
+  const stale = await answer(fixture, planId, {
+    expectedGeneration: paused.installPlan.generation,
+    providerBindings: [{ ...binding, connectionId: current.id }],
+    variables: { region: "eu" }, continue: true,
   });
+  expect(stale.status).toBe(409);
+  expect((await stale.json()).error.details.reason).toBe("provider_connection_required");
+
+  const stored = (await fixture.planStore.get(planId))!;
+  const frozen = await connectionRequirements(fixture.operations, {
+    ...stored,
+    creationAttempted: true,
+    options: { ...stored.options, providerBindings: [{ ...binding, connectionId: current.id }] },
+  });
+  expect(frozen[0]).toMatchObject({
+    candidates: [{ id: current.id }], selectedConnectionId: current.id, autoSelected: false,
+  });
+  expect(frozen[0]?.incompatibleConnectionsHidden).toBeUndefined();
   expect(fixture.counts.capsule).toBe(0);
 });
 

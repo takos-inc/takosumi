@@ -34,6 +34,8 @@ import {
 import { Plus, Trash } from "lucide-solid";
 import {
   isProviderEnvName,
+  isProviderRuntimeInputs,
+  providerVersionMeetsRuntimeInputFloor,
   isReservedProviderEnvName,
 } from "takosumi-contract";
 import {
@@ -112,6 +114,8 @@ export interface ConnectionCreateFormProps {
    * with that provider name filled in.
    */
   readonly initialProviderSource?: string;
+  /** Exact analyzed release for this install row, if runtime inputs are required. */
+  readonly runtimeInputProviderVersion?: string;
   /**
    * Keep the form on `initialProviderSource`: no provider picker, no switch
    * between presets and the custom-key editor.
@@ -192,6 +196,15 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   };
   const restrictedProviderSource = () =>
     props.restrictToInitialProvider ? props.initialProviderSource : undefined;
+  const compatibleMode = (recipeId: string, mode: string) => {
+    const version = props.runtimeInputProviderVersion;
+    if (!version || !restrictedProviderSource()) return true;
+    const definition = installedCredentialRecipes().find((recipe) => recipe.id === recipeId)?.authModes[mode];
+    if (!definition) return false;
+    const inputs = definition.runtimeInputs;
+    return inputs === undefined || (isProviderRuntimeInputs(inputs) &&
+      providerVersionMeetsRuntimeInputFloor(version, inputs.minimumProviderVersion));
+  };
   const providerOptions = createMemo(() => {
     const recipes = installedCredentialRecipes();
     const allowed = allowedProviders();
@@ -202,7 +215,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     const restricted = restrictedProviderSource();
     if (!restricted) return options;
     const matched = options.filter((option) =>
-      setupOptionMatchesSource(option, restricted),
+      setupOptionMatchesSource(option, restricted) &&
+      compatibleMode(option.credentialRecipe.id, option.credentialRecipe.authMode),
     );
     if (matched.length > 0) return matched;
     // Legacy providers hidden from the generic "Add connection" dropdown still
@@ -212,7 +226,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         includeHidden: true,
       }),
       allowed,
-    ).filter((option) => setupOptionMatchesSource(option, restricted));
+    ).filter((option) => setupOptionMatchesSource(option, restricted) &&
+      compatibleMode(option.credentialRecipe.id, option.credentialRecipe.authMode));
   });
 
   const providerGroups = createMemo<readonly ProviderConnectionSetupGroup[]>(() =>
@@ -350,8 +365,9 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     if (!group) return undefined;
     return credentialRecipes.latest?.oauthHelpers.find(
       (helper) =>
-        helper.providerSource === group.providerSource ||
-        group.providerAliases.includes(helper.providerSource),
+        compatibleMode(helper.credentialRecipe.id, helper.credentialRecipe.authMode) &&
+        (helper.providerSource === group.providerSource ||
+          group.providerAliases.includes(helper.providerSource)),
     );
   });
   const oauthSetupFields = () => (oauthHelper()?.setupFields ?? []).filter((field) =>
@@ -363,7 +379,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     const catalog = credentialRecipes.latest?.takoformV1DirectLogin;
     const group = selectedGroup();
     if (!catalog?.enabled || !group) return undefined;
-    return group.id === catalog.recipeId ? catalog : undefined;
+    return group.id === catalog.recipeId && compatibleMode(catalog.recipeId, catalog.authMode) ? catalog : undefined;
   });
   const availableDirectLoginPresets = createMemo<readonly TakoformV1PresetHost[]>(() => {
     const catalog = directLoginCatalog();

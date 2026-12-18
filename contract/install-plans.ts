@@ -361,6 +361,10 @@ export interface GitInstallPlanConnectionRequirement {
   readonly moduleLocalName: string;
   readonly childAlias?: string;
   readonly rootAlias?: string;
+  /** Analyzed exact release when the app needs runtime binding delivery. */
+  readonly runtimeInputProviderVersion?: string;
+  /** An otherwise offerable connection declares an incompatible protocol. */
+  readonly incompatibleConnectionsHidden?: true;
   /** Eligible connections under the Workspace and install policy. */
   readonly candidates: readonly GitInstallPlanConnectionCandidate[];
   /** Explicit answer, or the only candidate when `autoSelected`. */

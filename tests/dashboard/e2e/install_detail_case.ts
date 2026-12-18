@@ -1785,6 +1785,26 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.creates).toEqual([]);
     });
 
+    test("an install without a runtime pin retains both Host API methods", async ({ page }) => {
+      const provider = "registry.terraform.io/tako0614/takoform";
+      const path = "deploy/takoform";
+      await detailFixture(page, base, false, false, "not_applicable", {
+        modules: [{ path, providers: [provider] }],
+        requirements: [{ provider, moduleLocalName: "takoform" }],
+        variables: [],
+        connections: () => [],
+      });
+      const git = "https://github.com/example/yurucommu.git";
+      await page.goto(`/new?${new URLSearchParams({ git, ref: sourceCommit, path })}`);
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      const row = connectionRows(page);
+      await row.getByRole("button", { name: "Connect", exact: true }).click();
+      await expect(row.locator("#connection-auth-method option")).toHaveText([
+        "Host API v1",
+        "Host API v2 (Provider 5)",
+      ]);
+    });
+
     test("a Host API v2 install can save its connection settings separately from the token", async ({ page }) => {
       const providerSource = "registry.terraform.io/tako0614/takoform";
       const path = "deploy/takoform-v2";
@@ -1799,7 +1819,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       let verified = false;
       const fixture = await detailFixture(page, base, false, false, "not_applicable", {
         modules: [{ path, providers: [providerSource], providerVersions: { [providerSource]: "5.0.0" } }],
-        requirements: [{ provider: providerSource, moduleLocalName: "takoform" }],
+        requirements: [{ provider: providerSource, moduleLocalName: "takoform", runtimeInputProviderVersion: "5.0.0", incompatibleConnectionsHidden: true }],
         variables: [],
         connections: () => verified && connection ? [connection] : [],
       });
@@ -1822,12 +1842,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
       const row = connectionRows(page);
       await row.getByRole("button", { name: "Connect", exact: true }).click();
-      const picker = row.locator("#connection-auth-method");
-      await expect(picker.locator("option")).toHaveText([
-        "Host API v1",
-        "Host API v2 (Provider 5)",
-      ]);
-      await picker.selectOption({ value: "recipe:takoform:host-v2-worker-token" });
+      await expect(row).toContainText("incompatible runtime settings for provider 5.0.0");
+      await expect(row.locator("#connection-auth-method")).toHaveCount(0);
+      await expect(row.getByRole("search")).toHaveCount(0);
       const token = row.locator("#connection-field-TAKOFORM_TOKEN");
       await expect(token).toHaveAttribute("type", "password");
       await token.fill("fixture-host-token");

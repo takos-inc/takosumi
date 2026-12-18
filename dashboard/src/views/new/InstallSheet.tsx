@@ -1059,6 +1059,7 @@ export function InstallScreen(props: {
         <ConnectionCreateForm
           workspaceId={props.workspaceId}
           initialProviderSource={requirement().provider}
+          runtimeInputProviderVersion={requirement().runtimeInputProviderVersion}
           restrictToInitialProvider
           existingConnections={requirement().candidates}
           onCreated={async (connection) => {
@@ -1134,6 +1135,13 @@ export function InstallScreen(props: {
               </Show>
             </Select>
           </FormField>
+        </Show>
+        <Show when={requirement().incompatibleConnectionsHidden && requirement().runtimeInputProviderVersion}>
+          {(version) => (
+            <p class="iv-muted">
+              {t("installStore.connectionVersionFilter", { version: version() })}
+            </p>
+          )}
         </Show>
         <Show when={!resubmitting() && connectionsEditable()}>
           <div class="iv-action-row">

@@ -472,12 +472,21 @@ export async function connectionRequirements(
   );
   // The committed app is owned by the person who started the install.
   return facts.requirements.map((requirement) => {
-    const eligible = connections.filter((connection) =>
+    const offered = connections.filter((connection) =>
       workspace.id === plan.workspaceId &&
       isOfferableConnection(connection, workspace, plan.createdBy, personalOwner) &&
       sameProviderSource(requirement.provider, connection.providerSource) &&
       connectionAllowed(connection, policy)
     );
+    // A resubmission replays the frozen answer. Only new choices are filtered.
+    const version = requirement.runtimeInputProviderVersion;
+    const pinned = plan.creationAttempted !== true && version !== undefined &&
+      providerVersionMeetsRuntimeInputFloor(version, version);
+    const eligible = !pinned ? offered : offered.filter((connection) => {
+      const inputs = connection.credentialRecipe?.runtimeInputs;
+      return inputs === undefined || (isProviderRuntimeInputs(inputs) &&
+        providerVersionMeetsRuntimeInputFloor(version, inputs.minimumProviderVersion));
+    });
     const candidates: GitInstallPlanConnectionCandidate[] = eligible
       .map((connection) => ({
         id: connection.id,
@@ -487,20 +496,14 @@ export async function connectionRequirements(
       }))
       .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
     const answer = explicit.find((binding) => sameRequirement(requirement, binding));
-    const providerVersion = requirement.runtimeInputProviderVersion;
-    // Known recipe versions inform automatic selection only. Retained facts
-    // without a pin and connections without a declaration keep the old choice.
-    const automatic = providerVersion !== undefined &&
-      providerVersionMeetsRuntimeInputFloor(providerVersion, providerVersion) &&
-      eligible.every((connection) => isProviderRuntimeInputs(connection.credentialRecipe?.runtimeInputs))
-      ? eligible.filter((connection) => providerVersionMeetsRuntimeInputFloor(
-          providerVersion,
-          connection.credentialRecipe?.runtimeInputs?.minimumProviderVersion ?? "",
-        ))
-      : eligible;
-    const selected = answer?.connectionId ??
-      (automatic.length === 1 ? automatic[0]!.id : undefined);
+    // A missing declaration is not evidence of compatibility. Filtering out
+    // an incompatible sibling must never promote an unproven connection.
+    const only = eligible.length === 1 ? eligible[0] : undefined;
+    const automatic = only && (!pinned || isProviderRuntimeInputs(only.credentialRecipe?.runtimeInputs));
+    const selected = answer?.connectionId ?? (automatic ? only.id : undefined);
     return {
+      ...(pinned ? { runtimeInputProviderVersion: version } : {}),
+      ...(eligible.length < offered.length ? { incompatibleConnectionsHidden: true as const } : {}),
       provider: requirement.provider,
       moduleLocalName: requirement.moduleLocalName,
       ...(requirement.childAlias !== undefined

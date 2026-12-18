@@ -40,6 +40,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.connect": "Connect",
   "installStore.connectExistingAndReturn": "Connect existing app and return to {product}",
   "installStore.connectGit": "Connect Git",
+  "installStore.connectionVersionFilter": "Connections with incompatible runtime settings for provider {version} are hidden.",
   "installStore.connectionMissing": "Not connected",
   "installStore.connectionNotAllowed": "This app's policy doesn't allow this connection. Choose another one or connect another account.",
   "installStore.connectionReady": "Connected",

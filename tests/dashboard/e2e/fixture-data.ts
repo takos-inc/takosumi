@@ -430,6 +430,8 @@ export interface InstallAttemptFixtureConnection {
 }
 
 export interface InstallAttemptFixtureRequirement {
+  readonly runtimeInputProviderVersion?: string;
+  readonly incompatibleConnectionsHidden?: true;
   readonly provider: string;
   readonly moduleLocalName: string;
   readonly childAlias?: string;
@@ -573,6 +575,8 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
         ? answer.connectionId
         : candidates.length === 1 ? candidates[0]!.id : undefined;
       return {
+        ...(requirement.runtimeInputProviderVersion ? { runtimeInputProviderVersion: requirement.runtimeInputProviderVersion } : {}),
+        ...(requirement.incompatibleConnectionsHidden ? { incompatibleConnectionsHidden: true as const } : {}),
         provider: requirement.provider,
         moduleLocalName: requirement.moduleLocalName,
         ...(requirement.childAlias !== undefined
