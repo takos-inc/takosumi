@@ -1,0 +1,286 @@
+/** Optional provider-free Plan/Apply proof for createConnectionRunner through
+ * real isolated Docker containers. Run with TMPDIR=/root/dev/tmp bun <this file>.
+ * It uses an already-present pinned image, makes no ports or network access,
+ * and transfers the saved plan through the Runner's own artifact HTTP API. */
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { join, resolve } from "node:path";
+import { createConnectionRunner, type ConnectionRunnerHost } from "../core/domains/deploy-control/mod.ts";
+import type { ProviderConnection } from "takosumi-contract/connections";
+
+const OWNER = "proof-owner";
+const WORKSPACE = "proof-workspace";
+const CONNECTION = "proof-verified-connection";
+const EXECUTOR = "proof.docker-runner";
+const PLAN_ID = "connection-proof-plan";
+const APPLY_ID = "connection-proof-apply";
+const LABEL = "takosumi.connection-runner-proof";
+const MAX_COMMAND_MS = 150_000;
+type RecordValue = Record<string, unknown>;
+class CustodyError extends Error {}
+
+function assert(value: unknown, message: string): asserts value {
+  if (!value) throw new Error(message);
+}
+
+async function run(args: string[], input?: string | Uint8Array, timeoutMs = MAX_COMMAND_MS): Promise<Uint8Array> {
+  const child = Bun.spawn(args, { stdin: input === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe" });
+  if (input !== undefined) {
+    assert(child.stdin, "stdin pipe was not created");
+    child.stdin.write(input);
+    child.stdin.end();
+  }
+  const timeout = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+  try {
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited,
+    ]);
+    if (code !== 0) throw new Error(`${args[0]} exited ${code}: ${stderr.slice(-1200)}`);
+    return new Uint8Array(stdout);
+  } finally { clearTimeout(timeout); }
+}
+
+async function runText(args: string[], input?: string | Uint8Array, timeoutMs?: number) {
+  return new TextDecoder().decode(await run(args, input, timeoutMs));
+}
+
+async function assertImage(image: string) {
+  const line = (await runText(["docker", "image", "inspect", image, "--format", "{{.Id}}|{{.Config.User}}|{{json .Config.Entrypoint}}"])).trim();
+  assert(line === `${image}|bun|["/app/runner/start.sh"]`, "pinned local image identity/runtime mismatch");
+}
+
+async function http(containerId: string, input: RecordValue) {
+  const js = [
+    'const i=JSON.parse(await Bun.stdin.text());',
+    'const r=await fetch(`http://127.0.0.1:8080${i.path}`,{method:i.method??"GET",headers:i.body===undefined?{}:{"content-type":"application/json"},body:i.body===undefined?undefined:JSON.stringify(i.body)});',
+    'console.log(JSON.stringify({status:r.status,body:await r.text()}));',
+  ].join("\n");
+  return JSON.parse(await runText(["docker", "exec", "-i", containerId, "bun", "-e", js], JSON.stringify(input))) as { status: number; body: string };
+}
+
+async function artifact(containerId: string, path: string, bytes?: Uint8Array): Promise<Uint8Array | void> {
+  if (bytes === undefined) {
+    const js = 'const r=await fetch(`http://127.0.0.1:8080${process.argv[1]}`); if(!r.ok) throw new Error(`GET ${r.status}`); await Bun.write(Bun.stdout,new Uint8Array(await r.arrayBuffer()));';
+    return run(["docker", "exec", "-i", containerId, "bun", "-e", js, path]);
+  }
+  const js = 'const b=new Uint8Array(await new Response(Bun.stdin.stream()).arrayBuffer()); const r=await fetch(`http://127.0.0.1:8080${process.argv[1]}`,{method:"PUT",body:b}); if(!r.ok) throw new Error(`PUT ${r.status}`); console.log(await r.text());';
+  return run(["docker", "exec", "-i", containerId, "bun", "-e", js, path], bytes);
+}
+
+async function restoreSource(containerId: string, runId: string) {
+  const js = 'import {mkdir} from "node:fs/promises"; const path=process.argv[1]; await mkdir(path.slice(0,path.lastIndexOf("/")),{recursive:true}); await Bun.write(path,await Bun.stdin.text());';
+  const source = [
+    'terraform {', '  required_version = ">= 1.9.0"', '}',
+    'locals { proof_value = "connection-backed-runner-ok" }',
+    'output "proof_value" { value = local.proof_value }', '',
+  ].join("\n");
+  await run(["docker", "exec", "-i", containerId, "bun", "-e", js, `/tmp/takosumi-runs/${runId}/source/main.tf`], source);
+}
+
+type OwnedContainer = { id: string; cidFile: string; label: string };
+async function launch(tempRoot: string, label: string, image: string): Promise<OwnedContainer> {
+  const cidFile = join(tempRoot, `container-${crypto.randomUUID()}.cid`);
+  const name = `takosumi-connection-proof-${crypto.randomUUID().slice(0, 12)}`;
+  try {
+    await run([
+      "docker", "run", "--pull=never", "--detach", "--name", name, "--cidfile", cidFile, "--label", `${LABEL}=${label}`,
+      "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+      "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--memory", "1g", "--cpus", "1",
+      "--pids-limit", "128", "--env", "HOME=/tmp", image,
+    ]);
+  } catch (error) {
+    let id = "";
+    try { id = (await readFile(cidFile, "utf8")).trim(); } catch { /* no container ID was written */ }
+    if (id && /^[0-9a-f]{64}$/.test(id)) {
+      try {
+        const observed = (await runText(["docker", "inspect", id, "--format", `{{.Id}}|{{index .Config.Labels "${LABEL}"}}`])).trim();
+        assert(observed === `${id}|${label}`, "partial-start ownership mismatch");
+        await run(["docker", "rm", "--force", id]);
+        await rm(cidFile, { force: true });
+      } catch (cleanupError) {
+        throw new CustodyError(`Docker start failed; owned-container cleanup needs inspection, custody file retained at ${cidFile}: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`);
+      }
+    } else if (id) {
+      throw new CustodyError(`Docker start failed; invalid container ID, custody file retained at ${cidFile}`);
+    }
+    throw error;
+  }
+  const id = (await readFile(cidFile, "utf8")).trim();
+  assert(/^[0-9a-f]{64}$/.test(id), "Docker did not return an exact container ID");
+  const owned = { id, cidFile, label };
+  try {
+    const observed = (await runText(["docker", "inspect", id, "--format", `{{.Id}}|{{index .Config.Labels "${LABEL}"}}`])).trim();
+    assert(observed === `${id}|${label}`, "container ID/owner label mismatch");
+    for (let i = 0; i < 60; i++) {
+      if ((await http(id, { path: "/healthz" }).catch(() => undefined))?.status === 200) return owned;
+      await Bun.sleep(500);
+    }
+    throw new Error("isolated Runner did not become ready");
+  } catch (error) {
+    await removeOwned(owned);
+    throw error;
+  }
+}
+
+async function removeOwned(container: OwnedContainer) {
+  const observed = (await runText(["docker", "inspect", container.id, "--format", `{{.Id}}|{{index .Config.Labels "${LABEL}"}}`])).trim();
+  assert(observed === `${container.id}|${container.label}`, "refusing cleanup: container ownership mismatch");
+  await run(["docker", "rm", "--force", container.id]);
+  await rm(container.cidFile, { force: true });
+}
+
+function request(action: "plan" | "apply", runId: string, digest?: string) {
+  return {
+    kind: "takosumi.opentofu-run@v1", action, runId, requestedAt: new Date().toISOString(),
+    request: {
+      generatedRoot: { files: {
+        "versions.tf": 'terraform { required_version = ">= 1.9.0" }\n',
+        "main.tf": [
+          'locals { proof_value = "connection-backed-runner-ok" }',
+          'output "proof_value" { value = local.proof_value }', '',
+        ].join("\n"),
+      } },
+      planRun: {
+        id: PLAN_ID, operation: "create",
+        source: { kind: "git", url: "https://proof.invalid/never-fetched.git", commit: "0123456789abcdef0123456789abcdef01234567" },
+        requiredProviders: [],
+      },
+      runnerProfile: { id: "local-pinned-bun-tofu", allowedProviders: [], deniedProviders: [] },
+      variables: {}, credentials: { env: {}, manifest: { bindings: [] }, runtimeInputs: [] },
+      outputAllowlist: { proof_value: { from: "proof_value" } },
+      ...(action === "apply" ? { planArtifact: { kind: "runner-local", ref: `runner-local://${PLAN_ID}/tfplan`, digest } } : {}),
+    },
+  };
+}
+
+async function post(containerId: string, action: "plan" | "apply", id: string, digest?: string): Promise<RecordValue> {
+  const response = await http(containerId, { method: "POST", path: `/runs/${id}`, body: request(action, id, digest) });
+  assert(response.status === 200, `${action} HTTP ${response.status}`);
+  const body = JSON.parse(response.body) as RecordValue;
+  assert(body.status === "succeeded", `${action} failed: ${String(body.status)} ${String(body.stderr ?? "").slice(0, 500)}`);
+  return body;
+}
+
+async function main() {
+  const image = process.env.TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE;
+  assert(image && /^sha256:[a-f0-9]{64}$/.test(image), "set TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE to the pinned local sha256 image ID");
+  const tempEnv = process.env.TMPDIR;
+  assert(tempEnv, "set TMPDIR to a dedicated temporary directory on local storage");
+  const tempBase = resolve(tempEnv);
+  const tempRoot = await mkdtemp(join(tempBase, "takosumi-connection-runner-proof-"));
+  const owned: OwnedContainer[] = [];
+  let planBytes: Uint8Array | undefined;
+  let planDigest: string | undefined;
+  let failure: unknown;
+  let preserveTempRoot = false;
+  try {
+    await assertImage(image);
+    const connection: ProviderConnection = {
+      id: CONNECTION, ownerAccountId: OWNER, workspaceId: WORKSPACE, scope: "workspace",
+      provider: "proof/local", providerSource: "registry.example/proof/local", displayName: "Local proof connection",
+      status: "verified", materialization: "secret", envNames: [], createdAt: "2026-12-18T00:00:00.000Z",
+      updatedAt: "2026-12-18T00:00:00.000Z", verifiedAt: "2026-12-18T00:00:00.000Z",
+      credentialVerification: { kind: "takosumi.credential-verification@v1", verifierId: "local-proof", capabilities: ["runner.oci.launch"] },
+    };
+    const target = { connectionId: CONNECTION, ownerAccountId: OWNER, workspaceId: WORKSPACE, executorId: EXECUTOR, imageDigest: image };
+    const owner = { capsuleId: "proof-capsule", ownerAccountId: OWNER, ownershipEpoch: 1, managementEpoch: 1, managementState: "active" };
+    const host: ConnectionRunnerHost = {
+      getConnection: async (id) => id === CONNECTION ? connection : undefined,
+      getOwnership: async (id) => id === owner.capsuleId ? owner as never : undefined,
+      canRunInWorkspace: async (account, workspace) => account === OWNER && workspace === WORKSPACE,
+      authorize: async (invocation, control) => ({ executionApproved: invocation.runId === control.runLease?.runId, spendingApproved: true }),
+      withIsolatedRunner: async (invocation, _control, dispatch) => {
+        const label = `${crypto.randomUUID()}:${invocation.phase}`;
+        const container = await launch(tempRoot, label, image);
+        owned.push(container);
+        try {
+          await restoreSource(container.id, invocation.phase === "plan" ? PLAN_ID : APPLY_ID);
+          if (invocation.phase === "apply") {
+            assert(planBytes && planDigest, "Plan artifact is unavailable for transfer");
+            const receiptText = new TextDecoder().decode(await artifact(container.id, `/runs/${APPLY_ID}/artifacts/tfplan`, planBytes) as Uint8Array);
+            const receipt = JSON.parse(receiptText) as { digest?: string; sizeBytes?: number };
+            assert(receipt.digest === `sha256:${createHash("sha256").update(planBytes).digest("hex")}` && receipt.sizeBytes === planBytes.byteLength,
+              "transferred Plan digest/size readback mismatch");
+          }
+          const executor = {
+            customerOwnerAccountId: OWNER,
+            plan: async () => {
+              const result = await post(container.id, "plan", PLAN_ID);
+              const artifactInfo = result.planArtifact as RecordValue | undefined;
+              assert(typeof result.planDigest === "string" && artifactInfo?.kind === "runner-local", "Plan artifact receipt absent");
+              const output = (result.plannedOutputs as RecordValue | undefined)?.proof_value as RecordValue | undefined;
+              assert(output?.value === "connection-backed-runner-ok", "Plan output projection mismatch");
+              planDigest = result.planDigest;
+              planBytes = await artifact(container.id, `/runs/${PLAN_ID}/artifacts/tfplan`) as Uint8Array;
+              assert(planBytes.byteLength > 0, "saved Plan was empty");
+              assert(planDigest === `sha256:${createHash("sha256").update(planBytes).digest("hex")}`,
+                "Plan digest does not match independently hashed artifact bytes");
+              return { planDigest, planArtifact: artifactInfo as never, plannedOutputs: result.plannedOutputs as never };
+            },
+            apply: async () => {
+              const result = await post(container.id, "apply", APPLY_ID, planDigest);
+              const outputs = result.outputs as RecordValue | undefined;
+              assert((outputs?.proof_value as RecordValue | undefined)?.value === "connection-backed-runner-ok", "Apply output mismatch");
+              return { outputs: outputs as never };
+            },
+          };
+          return await dispatch(executor as never, {
+            runId: invocation.runId, profileId: invocation.profileId, imageDigest: image, isolation: "single-run",
+          });
+        } finally {
+          await removeOwned(container);
+          owned.splice(owned.findIndex((item) => item.id === container.id), 1);
+        }
+      },
+    };
+    const { profileId, runner } = await createConnectionRunner(target, host);
+    const profile = {
+      id: profileId, executorId: EXECUTOR, lifecycle: { state: "active" }, availability: { state: "available" },
+      executionEvidenceAuthority: { runnerArtifact: { digest: image, immutable: true } },
+      secretExposurePolicy: { providerCredentials: "runner-only", tenantWorkerOperatorSecrets: "forbidden" },
+    } as never;
+    const planRun = {
+      id: PLAN_ID, operation: "create", createdBy: OWNER, capsuleId: owner.capsuleId, workspaceId: WORKSPACE,
+      runnerProfileId: profileId, ownershipEpoch: 1, appManagementEpoch: 1,
+      runnerAssignment: { runnerProfileId: profileId, executorId: EXECUTOR, selfManaged: true, connectionBacked: true },
+    } as never;
+    const planControl = { runLease: { runId: PLAN_ID, leaseToken: "local-proof-plan-lease" } } as never;
+    const planResult = await runner.plan({ planRun, runnerProfile: profile, variables: {} } as never, planControl);
+    assert(planBytes && planDigest === planResult.planDigest, "Plan artifact transfer evidence mismatch");
+    const applyRun = {
+      id: APPLY_ID, createdBy: OWNER, operation: "create", planRunId: PLAN_ID, capsuleId: owner.capsuleId,
+      workspaceId: WORKSPACE, runnerProfileId: profileId,
+    } as never;
+    const applyControl = { runLease: { runId: APPLY_ID, leaseToken: "local-proof-apply-lease" } } as never;
+    const applyResult = await runner.apply({ planRun, applyRun, runnerProfile: profile, planArtifact: planResult.planArtifact } as never, applyControl);
+    const output = (applyResult.outputs as RecordValue | undefined)?.proof_value as RecordValue | undefined;
+    assert(output?.value === "connection-backed-runner-ok", "connection-backed Apply did not complete");
+    console.log(JSON.stringify({
+      result: "PASS", proof: "createConnectionRunner -> isolated Docker Plan -> artifact HTTP transfer -> separate isolated Docker Apply",
+      imageDigest: image, planRunId: PLAN_ID, applyRunId: APPLY_ID, planBytesTransferred: planBytes.byteLength,
+      output: output.value, network: "none", credentials: "synthetic metadata only",
+    }, null, 2));
+  } catch (error) {
+    failure = error;
+    preserveTempRoot = error instanceof CustodyError;
+    throw error;
+  } finally {
+    const cleanupErrors: string[] = [];
+    for (const container of [...owned].reverse()) {
+      try { await removeOwned(container); }
+      catch (error) { cleanupErrors.push(error instanceof Error ? error.message : String(error)); }
+    }
+    if (cleanupErrors.length) preserveTempRoot = true;
+    if (!preserveTempRoot) {
+      try { await rm(tempRoot, { recursive: true, force: true }); }
+      catch (error) { cleanupErrors.push(error instanceof Error ? error.message : String(error)); }
+    }
+    if (cleanupErrors.length) {
+      console.error(`CLEANUP FAILURE: ${cleanupErrors.join("; ")}; custody retained at ${tempRoot}`);
+      if (!failure) throw new Error("owned Docker proof cleanup failed");
+    }
+    if (preserveTempRoot && !cleanupErrors.length) console.error(`CUSTODY RETAINED: ${tempRoot}`);
+  }
+}
+
+if (import.meta.main) await main();
