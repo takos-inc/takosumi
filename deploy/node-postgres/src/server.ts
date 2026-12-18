@@ -170,6 +170,7 @@ export async function buildComposedServer(
   const { runnerProfiles, runnerExecutors, unavailable } = await composeConnectionRunners(
     overrides.connectionRunners ?? [], overrides.runnerProfiles ?? createDefaultRunnerProfiles(),
     overrides.opentofuRunnerExecutors, {
+      sqlClient,
       getConnection: (id) => controlStore.getConnection(id),
       getOwnership: (id) => ownership.getOwnership(id),
     },

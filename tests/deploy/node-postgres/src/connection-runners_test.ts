@@ -5,7 +5,10 @@ import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control
 import { SqlAppOwnershipStore } from "../../../../core/domains/app-ownership/store.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
 import { composeConnectionRunners, type ConnectionRunnerRegistration } from "../../../../deploy/node-postgres/src/connection-runners.ts";
-import { FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority } from "../../../helpers/deploy-control/model_fixture.ts";
+import { OpenTofuController } from "../../../../core/domains/deploy-control/mod.ts";
+import { ObjectKeyArtifactReferenceAllocator } from "../../../../core/adapters/storage/artifact-references.ts";
+import { claimConnectionLaunch } from "../../../../deploy/node-postgres/src/connection-launch.ts";
+import { seedCapsuleModel, fakeProviderVault, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority } from "../../../helpers/deploy-control/model_fixture.ts";
 
 const profiles = createDefaultRunnerProfiles(1);
 const ownerAccountId = "user_test";
@@ -36,7 +39,7 @@ test("the Node catalog reads the service connection, respects revocation and pin
     const store = new SqlOpenTofuControlStore({ client });
     const ownership = new SqlAppOwnershipStore(client, store);
     const compose = () => composeConnectionRunners([registration], profiles, undefined, {
-      getConnection: (id) => store.getConnection(id),
+      sqlClient: client, getConnection: (id) => store.getConnection(id),
       getOwnership: (id) => ownership.getOwnership(id),
     });
     await store.putConnection(connection);
@@ -66,6 +69,7 @@ test("the Node catalog reads the service connection, respects revocation and pin
 
 test("the Node catalog reserves executor IDs even when offline and rejects mismatched artifacts", async () => {
   const compose = (...entries: ConnectionRunnerRegistration[]) => composeConnectionRunners(entries, profiles, undefined, {
+    sqlClient: { query: async () => { throw new Error(); }, transaction: async () => { throw new Error(); } },
     getConnection: async () => undefined, getOwnership: async () => undefined,
   });
   await expect(compose(registration, registration)).rejects.toThrow("conflicting");
@@ -73,4 +77,107 @@ test("the Node catalog reserves executor IDs even when offline and rejects misma
     .rejects.toThrow("conflicting");
   await expect(compose({ ...registration, target: { ...registration.target, imageDigest: authority.executorArtifact.digest } }))
     .rejects.toThrow("conflicting");
+});
+
+test("a real SQL Plan claim commits before launch and survives a lost launcher response", async () => {
+  const client = await PGliteSqlClient.create();
+  try {
+    const store = new SqlOpenTofuControlStore({ client });
+    const ownership = new SqlAppOwnershipStore(client, store);
+    await store.putConnection(connection);
+    let launches = 0;
+    const approval = { executionApproved: true, spendingApproved: true,
+      approvalId: "single-approval", expiresAt: Date.now() + 60_000 };
+    const catalog = await composeConnectionRunners([{ ...registration, host: {
+      ...registration.host, authorize: async () => approval,
+      withIsolatedRunner: async () => { launches++; throw new Error("lost launch response"); },
+    } }], profiles, undefined, {
+      sqlClient: client, getConnection: (id) => store.getConnection(id),
+      getOwnership: (id) => ownership.getOwnership(id),
+    });
+    const profileId = catalog.runnerProfiles[1]!.id;
+    const { capsule } = await seedCapsuleModel(store, {
+      workspaceId, environment: "preview", requiredProviders: [], installConfig: { runnerId: profileId },
+    });
+    await ownership.initializeOwnershipIfMissing({ capsuleId: capsule.id, ownerAccountId, ownershipEpoch: 1,
+      managementState: "active", managementEpoch: 1, storageRoot: "apps/" + capsule.id });
+    const controller = new OpenTofuController({
+      store, appOwnership: ownership, runnerProfiles: catalog.runnerProfiles, runnerExecutors: catalog.runnerExecutors,
+      artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(), vault: fakeProviderVault() as never,
+      executionEvidenceAuthority: authority, enqueueRun: async () => {},
+    });
+    const { planRun } = await controller.createCapsulePlan(capsule.id, { actor: ownerAccountId });
+    const result = await controller.runQueuedPlan(planRun.id);
+    expect(result?.status).toBe("failed");
+    expect(launches).toBe(1);
+    const records = (await client.query("select * from takosumi_connection_runner_launches")).rows;
+    expect(records).toHaveLength(1);
+    expect(records[0]?.run_id).toBe(planRun.id);
+    expect(JSON.stringify(records)).not.toContain(approval.approvalId);
+    const next = await controller.createCapsulePlan(capsule.id, { actor: ownerAccountId });
+    expect((await controller.runQueuedPlan(next.planRun.id))?.status).toBe("failed");
+    expect(launches).toBe(1);
+  } finally { await client.close(); }
+});
+
+test("SQL launch claims bind Apply and Destroy to the current lease, owner, Plan and approval", async () => {
+  const client = await PGliteSqlClient.create();
+  try {
+    const store = new SqlOpenTofuControlStore({ client });
+    const ownership = new SqlAppOwnershipStore(client, store);
+    const { capsule } = await seedCapsuleModel(store, { workspaceId, requiredProviders: [] });
+    await ownership.initializeOwnershipIfMissing({ capsuleId: capsule.id, ownerAccountId, ownershipEpoch: 1,
+      managementState: "active", managementEpoch: 1, storageRoot: "apps/" + capsule.id });
+    const profileId = "oci-test";
+    const deadline = Date.now() + 60_000;
+    for (const phase of ["apply", "destroy"] as const) {
+      const runId = "run-" + phase;
+      const planRunId = "plan-" + phase;
+      const input = { ...registration.target, runId, phase, planRunId, requestedBy: ownerAccountId,
+        capsuleId: capsule.id, profileId, connectionRevision: "revision" };
+      const approval = { executionApproved: true, spendingApproved: true, approvalId: "approval-" + phase, expiresAt: deadline };
+      const control = { runLease: { runId, leaseToken: "current" } };
+      const fields = { workspaceId, capsuleId: capsule.id, runnerProfileId: profileId, createdBy: ownerAccountId,
+        operation: phase === "destroy" ? "destroy" : "update" };
+      const plan = { ...fields, id: planRunId, status: "succeeded", ownershipEpoch: 1, appManagementEpoch: 1,
+        runnerAssignment: { runnerProfileId: profileId, executorId: input.executorId, connectionBacked: true, selfManaged: true } };
+      const run = { ...fields, id: runId, planRunId, status: "running" };
+      await client.query(`insert into takosumi_runs(id,kind,space_id,installation_id,status,lease_token,heartbeat_at,created_at,run_json)
+        values ($1,$2,$3,$4,'succeeded',null,null,'1',$5), ($6,$7,$3,$4,'running','current',1,'2',$8)`,
+        [planRunId, phase === "destroy" ? "destroy_plan" : "plan", workspaceId, capsule.id,
+          JSON.stringify(plan), runId, phase === "destroy" ? "destroy_apply" : "apply", JSON.stringify(run)]);
+      const claim = () => claimConnectionLaunch(client, input, control, approval);
+      await expect(claim()).rejects.toThrow("not admitted");
+      await client.query("update takosumi_runs set heartbeat_at=$1 where id=$2", [Date.now(), runId]);
+      for (const change of [{ ownerAccountId: "other" }, { requestedBy: "other" }, { executorId: "other" },
+        { phase: "plan" as const }, { profileId: "other" }, { planRunId: "other" }]) {
+        await expect(claimConnectionLaunch(client, { ...input, ...change }, control, approval)).rejects.toThrow("not admitted");
+      }
+      await expect(claimConnectionLaunch(client, input, { runLease: { runId, leaseToken: "old" } }, approval))
+        .rejects.toThrow("not admitted");
+      for (const change of [{ expiresAt: 0 }, { spendingApproved: false }, { executionApproved: false }, { approvalId: "" }]) {
+        await expect(claimConnectionLaunch(client, input, control, { ...approval, ...change })).rejects.toThrow("not admitted");
+      }
+      const attempts = await Promise.allSettled([claim(), claim()]);
+      expect(attempts.filter((attempt) => attempt.status === "fulfilled")).toHaveLength(1);
+      await client.query("update takosumi_runs set lease_token='replacement' where id=$1", [runId]);
+      const reopened = await PGliteSqlClient.fromDataDirSnapshot(await client.snapshotDataDir());
+      try {
+        const replacement = { runLease: { runId, leaseToken: "replacement" } };
+        await expect(claimConnectionLaunch(reopened, input, replacement,
+          { ...approval, approvalId: "fresh-" + phase })).rejects.toThrow("not admitted");
+        // A distinct, live Run proves the restored database can accept a claim,
+        // while the old approval still cannot be spent on that Run.
+        const nextId = runId + "-next";
+        await reopened.query(`insert into takosumi_runs(id,kind,space_id,installation_id,status,lease_token,heartbeat_at,created_at,run_json)
+          select $2,kind,space_id,installation_id,status,lease_token,heartbeat_at,created_at,
+            jsonb_set(run_json,'{id}',to_jsonb($2::text)) from takosumi_runs where id=$1`, [runId, nextId]);
+        const next = { ...input, runId: nextId };
+        const freshLease = { runLease: { ...replacement.runLease, runId: nextId } };
+        await expect(claimConnectionLaunch(reopened, next, freshLease, approval)).rejects.toThrow("not admitted");
+        await claimConnectionLaunch(reopened, next, freshLease, { ...approval, approvalId: "fresh-" + phase });
+      } finally { await reopened.close(); }
+    }
+    expect((await client.query("select run_id from takosumi_connection_runner_launches")).rows).toHaveLength(2);
+  } finally { await client.close(); }
 });

@@ -753,6 +753,12 @@ export const postgresStorageTableDefinitions: readonly StorageTableDefinition[] 
       indexes: [["space_id"], ["space_id", "created_at", "id"]],
     },
     {
+      name: "takosumi_connection_runner_launches",
+      domain: "deploy",
+      columns: ["run_id", "approval_digest", "invocation_digest", "claimed_at"],
+      primaryKey: ["run_id"],
+    },
+    {
       name: "takosumi_install_runner_preferences",
       domain: "deploy",
       columns: ["actor_subject", "scope_key", "revision", "runner_profile_id"],
@@ -5384,6 +5390,18 @@ create index if not exists takosumi_capsule_ownership_transfers_capsule_state_ep
   revision integer not null,
   runner_profile_id text,
   primary key (actor_subject, scope_key)
+);`,
+    },
+    {
+      id: "deploy.connection_runner_launches.create",
+      version: 127,
+      domain: "deploy",
+      description: "Consume a Node OCI launch approval and Run once, even after an uncertain launch response.",
+      sql: `create table if not exists takosumi_connection_runner_launches (
+  run_id text primary key,
+  approval_digest text not null unique,
+  invocation_digest text not null,
+  claimed_at timestamptz not null default clock_timestamp()
 );`,
     },
   ]);

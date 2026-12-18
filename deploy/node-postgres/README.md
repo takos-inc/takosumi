@@ -179,6 +179,19 @@ connection. A changed connection gets a new profile ID and the user must
 select it again in settings. The stock distribution supplies no OCI launch
 permissions or cloud-specific launcher.
 
+PostgreSQL migration 127 adds the single-use launch ledger. The trusted
+host's `authorize` must verify the exact invocation and spending decision
+and return a globally unique `approvalId` and an absolute `expiresAt`
+(epoch milliseconds) with each approval. Use the same ID on retries.
+The Node adapter commits the Run ID and digests of the approval ID and
+invocation against the current Run lease before calling `withIsolatedRunner`.
+Keep this ledger with the control database during backup and recovery.
+A crash between admission and launch can leave a consumed approval with
+no task. Reconcile uncertain launches with the execution backend by Run ID
+before authorizing a new Run. Never delete a claim to retry a launch.
+The launcher must still check live credential authority and enforce a single
+task per Run at the backend, including when its own request is retried.
+
 The `takosumi-runtime` volume preserves control and pre-destroy exports at
 `TAKOSUMI_BACKUP_ARTIFACTS_DIR` (default `/var/lib/takosumi/backups`). The image
 initializes this path for uid/gid 1000:1000 with mode 0700. Custom bind mounts

@@ -26,15 +26,17 @@ export interface ConnectionRunnerInvocation extends ConnectionRunnerTarget {
   readonly connectionRevision: string;
 }
 
-export interface ConnectionRunnerHost {
+export interface ConnectionRunnerApproval {
+  readonly executionApproved: boolean;
+  readonly spendingApproved: boolean;
+}
+
+export interface ConnectionRunnerHost<Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval> {
   getConnection(id: string): Promise<ProviderConnection | undefined>;
   getOwnership(id: string): Promise<CapsuleOwnership | undefined>;
   canRunInWorkspace(accountId: string, workspaceId: string): Promise<boolean>;
   /** Check current, explicit approval for this run, target, phase and spend. */
-  authorize(input: ConnectionRunnerInvocation, control: RunExecutionControl): Promise<{
-    readonly executionApproved: boolean;
-    readonly spendingApproved: boolean;
-  }>;
+  authorize(input: ConnectionRunnerInvocation, control: RunExecutionControl): Promise<Approval>;
   /**
    * The host must atomically consume the approval against the live run lease,
    * resolve the connection in its vault, start one isolated OCI task and own
@@ -49,6 +51,7 @@ export interface ConnectionRunnerHost {
       readonly imageDigest: string;
       readonly isolation: "single-run";
     }) => Promise<T>,
+    approval: Approval,
   ): Promise<T>;
 }
 
@@ -57,9 +60,9 @@ function unavailable(): never {
     { reason: "runner_connection_unavailable" });
 }
 
-export async function createConnectionRunner(
+export async function createConnectionRunner<Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval>(
   input: ConnectionRunnerTarget,
-  host: ConnectionRunnerHost,
+  host: ConnectionRunnerHost<Approval>,
   now: () => number = Date.now,
 ) {
   const { connectionId, ownerAccountId, workspaceId, executorId, imageDigest } = input;
@@ -125,7 +128,7 @@ export async function createConnectionRunner(
       control.signal?.throwIfAborted();
     };
     await check();
-    const approval = await host.authorize(invocation, control);
+    const approval = Object.freeze({ ...await host.authorize(invocation, control) });
     if (approval.executionApproved !== true || approval.spendingApproved !== true) unavailable();
     await check();
     let dispatched = false;
@@ -135,7 +138,7 @@ export async function createConnectionRunner(
       dispatched = true;
       await check();
       return send(executor);
-    });
+    }, approval);
   }
   const runner: OpenTofuRunner = Object.freeze({
     customerOwnerAccountId: ownerAccountId,

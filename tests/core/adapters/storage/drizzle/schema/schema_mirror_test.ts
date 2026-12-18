@@ -1865,7 +1865,7 @@ test("Postgres v112 adds nullable compatibility declarations without upgrading l
     expect(result.rows).toEqual([
       { root_module_variable_declarations_json: null },
     ]);
-    expect(postgresStorageMigrationStatements.slice(-5).map((entry) => entry.version)).toEqual([122, 123, 124, 125, 126]);
+    expect(postgresStorageMigrationStatements.slice(-5).map((entry) => entry.version)).toEqual([123, 124, 125, 126, 127]);
   } finally {
     await client.close();
   }

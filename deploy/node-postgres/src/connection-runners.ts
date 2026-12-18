@@ -1,3 +1,5 @@
+import { claimConnectionLaunch, type LaunchApproval } from "./connection-launch.ts";
+import type { SqlClient } from "../../../core/adapters/storage/sql.ts";
 import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import {
   createConnectionRunner, DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID, OpenTofuControllerError,
@@ -8,14 +10,14 @@ import {
 export interface ConnectionRunnerRegistration {
   readonly target: ConnectionRunnerTarget;
   readonly profile: Omit<RunnerProfile, "id" | "executorId">;
-  readonly host: Omit<ConnectionRunnerHost, "getConnection" | "getOwnership">;
+  readonly host: Omit<ConnectionRunnerHost<LaunchApproval>, "getConnection" | "getOwnership">;
 }
 
 export async function composeConnectionRunners(
   registrations: readonly ConnectionRunnerRegistration[],
   profiles: readonly RunnerProfile[],
   executors: OpenTofuRunnerExecutorRegistry | undefined,
-  records: Pick<ConnectionRunnerHost, "getConnection" | "getOwnership">,
+  records: { readonly sqlClient: SqlClient } & Pick<ConnectionRunnerHost, "getConnection" | "getOwnership">,
 ) {
   const runnerProfiles = profiles.map((profile) => ({ ...profile }));
   const runnerExecutors = new Map(executors);
@@ -33,12 +35,15 @@ export async function composeConnectionRunners(
     reserved.add(executorId);
     let binding;
     try {
-      binding = await createConnectionRunner(target, {
+      binding = await createConnectionRunner<LaunchApproval>(target, {
         getConnection: (id) => records.getConnection(id),
         getOwnership: (id) => records.getOwnership(id),
         canRunInWorkspace: (account, workspace) => host.canRunInWorkspace(account, workspace),
         authorize: (invocation, control) => host.authorize(invocation, control),
-        withIsolatedRunner: (invocation, control, dispatch) => host.withIsolatedRunner(invocation, control, dispatch),
+        withIsolatedRunner: async (invocation, control, dispatch, approval) => {
+          await claimConnectionLaunch(records.sqlClient, invocation, control, approval);
+          return host.withIsolatedRunner(invocation, control, dispatch, approval);
+        },
       });
     } catch (error) {
       // One withdrawn customer connection must not prevent other accounts from starting.
