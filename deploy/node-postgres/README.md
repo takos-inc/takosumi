@@ -179,6 +179,29 @@ connection. A changed connection gets a new profile ID and the user must
 select it again in settings. The stock distribution supplies no OCI launch
 permissions or cloud-specific launcher.
 
+For reviewed Docker variants, `createDockerImagePolicy` in
+`src/docker-image-policy.ts` implements the registration's `host.imagePolicy`.
+First verify the image source and local identity through your release process.
+Run the compatibility probe only on an already trusted Linux/amd64 image
+on a dedicated Docker host. It runs provider-free Plan, Apply, Destroy Plan
+and Destroy in four containers without external networking. It transfers
+the saved plans and State and checks State lineage, serial and outputs.
+
+```sh
+TMPDIR="$PRIVATE_SCRATCH" TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE="$LOCAL_IMAGE_ID" \
+  bun scripts/prove-connection-runner-docker.ts > "$PRIVATE_SCRATCH/compatibility.json"
+```
+
+Use the report only after the command exits successfully. Pass its exact bytes
+as `report`, with the standard executor ID, standard image digest and display
+label. Supply `lookupApproval(target)` from the operator's independent, current
+review records. Each approval binds the connection, account, Workspace,
+executor, local image ID, reviewed manifest descriptor digest, SHA-256 of
+the exact report bytes (including the final newline, prefixed with `sha256:`)
+and `expiresAt` in epoch milliseconds. Removing the approval withdraws the
+choice. Never derive the approval automatically from the report. A passing
+compatibility test alone cannot attest provenance or grant launch permission.
+
 PostgreSQL migration 127 adds the single-use launch ledger. The trusted
 host's `authorize` must verify the exact invocation and spending decision
 and return a globally unique `approvalId` and an absolute `expiresAt`

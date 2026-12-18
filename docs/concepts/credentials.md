@@ -248,7 +248,8 @@ compatible}`. Check provenance and job, State and artifact compatibility
 before approval. A failed or withdrawn review blocks discovery and execution.
 Use per-profile evidence authorities for distinct images. A global artifact
 pin still rejects conflicting profiles. No user-supplied image reference,
-tag or label can authorize execution.
+tag or label can authorize execution. See the Docker review procedure in
+`deploy/node-postgres/README.md` for the local adapter.
 
 Only a trusted verification driver that proves container launch permission
 may attest `runner.oci.launch`. The reference drivers do not assert this for

@@ -14,7 +14,7 @@ import {
   DEFAULT_PLAN_JSON_ARTIFACT_MAX_BYTES,
   DEFAULT_PROVIDER_LOCKFILE_ARTIFACT_MAX_BYTES,
 } from "./constants.ts";
-import { isRecord, safeRunId, digestBytes } from "./util.ts";
+import { isRecord, recordField, safeRunId, digestBytes } from "./util.ts";
 import { readResponseBytesWithCap } from "./transport.ts";
 import {
   providerLockfilePath,
@@ -340,11 +340,28 @@ export async function readModuleDir(workspace: RunWorkspace): Promise<string> {
 export async function restoreUploadedState(
   workspace: RunWorkspace,
   moduleDir: string,
+  request?: unknown,
 ): Promise<void> {
+  const prior = [recordField(request, "priorState"), recordField(recordField(request, "stateScope"), "priorState")]
+    .filter((value) => value !== undefined);
+  let bytes: Uint8Array;
   try {
-    const bytes = await readFile(workspace.restoredStatePath);
-    await writeFile(join(moduleDir, "terraform.tfstate"), bytes);
-  } catch {
-    // No previous state exists for first create plans.
+    bytes = await readFile(workspace.restoredStatePath);
+  } catch (error) {
+    // First creation has no upload. A failed copy must never look like one.
+    if (!prior.length && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
   }
+  if (!bytes.byteLength) throw new Error("Uploaded OpenTofu State is empty");
+  if (prior.length) {
+    const digest = await digestBytes(bytes);
+    for (const descriptor of prior) {
+      if (!isRecord(descriptor) || (descriptor.digest === undefined
+        ? descriptor.legacyDigestMissing !== true
+        : descriptor.digest !== digest || descriptor.legacyDigestMissing !== undefined)) {
+        throw new Error("Uploaded OpenTofu State does not match the requested prior State");
+      }
+    }
+  }
+  await writeFile(join(moduleDir, "terraform.tfstate"), bytes);
 }

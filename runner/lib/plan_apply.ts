@@ -212,7 +212,7 @@ export async function runGeneratedRootPlan(
       generatedRoot,
     );
   }
-  await restoreUploadedState(workspace, workspace.generatedRootDir);
+  await restoreUploadedState(workspace, workspace.generatedRootDir, request);
   const preparedCredentials = await prepareProviderCredentialFiles(
     commandContext,
     workspace,
@@ -318,7 +318,7 @@ export async function runDirectRootPlan(
     workspace.sourceRoot,
     "source module directory",
   );
-  await restoreUploadedState(workspace, moduleDir);
+  await restoreUploadedState(workspace, moduleDir, request);
   await writeModuleInfo(workspace, moduleDir);
   const variableFilePath = join(workspace.root, "run-inputs.tfvars.json");
   await writeFile(
@@ -719,6 +719,7 @@ export async function runReviewedPlanApply(
         operatorModule,
         sourceBuild,
         timer,
+        request,
       )
     : await restoreDirectRootApplyWorkspace(
         runId,
@@ -726,6 +727,7 @@ export async function runReviewedPlanApply(
         commandContext,
         sourceBuild,
         timer,
+        request,
       );
   const reviewedProviderLock = await timer.measure(
     "provider_lockfile_restore",
@@ -915,6 +917,7 @@ export async function restoreGeneratedRootApplyWorkspace(
   operatorModule?: OperatorModule,
   sourceBuild?: SourceBuildConfig,
   timer?: RunnerPhaseTimer,
+  request?: unknown,
 ): Promise<string> {
   const workspace = workspaceForRun(runId);
   await mkdir(workspace.root, { recursive: true });
@@ -959,7 +962,7 @@ export async function restoreGeneratedRootApplyWorkspace(
       generatedRoot,
     );
   }
-  await restoreUploadedState(workspace, workspace.generatedRootDir);
+  await restoreUploadedState(workspace, workspace.generatedRootDir, request);
   return workspace.generatedRootDir;
 }
 
@@ -969,6 +972,7 @@ export async function restoreDirectRootApplyWorkspace(
   context: CommandContext,
   sourceBuild?: SourceBuildConfig,
   timer?: RunnerPhaseTimer,
+  request?: unknown,
 ): Promise<string> {
   const workspace = workspaceForRun(runId);
   await mkdir(workspace.root, { recursive: true });
@@ -989,7 +993,7 @@ export async function restoreDirectRootApplyWorkspace(
     workspace.sourceRoot,
     "source module directory",
   );
-  await restoreUploadedState(workspace, moduleDir);
+  await restoreUploadedState(workspace, moduleDir, request);
   await writeModuleInfo(workspace, moduleDir);
   return moduleDir;
 }
