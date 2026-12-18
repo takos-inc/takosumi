@@ -6,6 +6,7 @@ import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-co
 import { RUN_HEARTBEAT_STALE_MS, type OpenTofuRunner, type RunExecutionControl } from "../../../core/domains/deploy-control/mod.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import type { ConnectionRunnerRegistration } from "./connection-runners.ts";
+import { dockerMutationTransport } from "./docker-mutation-receipt.ts";
 
 type DockerCommand = (args: string[]) => Promise<string>;
 const execute = promisify(execFile);
@@ -131,7 +132,7 @@ export function dockerConnectionLauncher(
       if (won.rows.length !== 1) throw new Error("Docker Runner dispatch refused");
       check();
       readyForCleanup = false;
-      const result = await dispatch(runner, {
+      const result = await dispatch(dockerMutationTransport(runner, input), {
         runId: input.runId, profileId: input.profileId, imageDigest: row.docker_image, isolation: "single-run",
       });
       // A cleanup failure cannot turn a confirmed Apply into a failed Apply.

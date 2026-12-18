@@ -1,14 +1,22 @@
-import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
+import { sha256Digest } from "../../../../core/adapters/source/digest.ts";
+import { PartitionedSecretBoundaryCrypto } from "../../../../core/adapters/secret-store/memory.ts";
+import { createFileOpenTofuStateArtifactStore, createHttpOpenTofuRunner } from "../../../../deploy/node-postgres/src/local-opentofu-runner.ts";
+import { dockerConnectionLauncher } from "../../../../deploy/node-postgres/src/docker-connection-runner.ts";
+
+import { expect, spyOn, test } from "bun:test";
 import { createTakosumiService } from "../../../../core/bootstrap.ts";
 import { createDefaultRunnerProfiles } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control/store_sql.ts";
 import { SqlAppOwnershipStore } from "../../../../core/domains/app-ownership/store.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
 import { composeConnectionRunners, type ConnectionRunnerRegistration } from "../../../../deploy/node-postgres/src/connection-runners.ts";
-import { OpenTofuController } from "../../../../core/domains/deploy-control/mod.ts";
+import { OpenTofuController, applyExpectedGuardFromPlanRun } from "../../../../core/domains/deploy-control/mod.ts";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../../core/adapters/storage/artifact-references.ts";
 import { claimConnectionLaunch } from "../../../../deploy/node-postgres/src/connection-launch.ts";
-import { seedCapsuleModel, fakeProviderVault, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority } from "../../../helpers/deploy-control/model_fixture.ts";
+import { seedCapsuleModel, fakeProviderVault, fixtureExecutionEvidence, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority } from "../../../helpers/deploy-control/model_fixture.ts";
 
 const profiles = createDefaultRunnerProfiles(1);
 const ownerAccountId = "user_test";
@@ -181,3 +189,113 @@ test("SQL launch claims bind Apply and Destroy to the current lease, owner, Plan
     expect((await client.query("select run_id from takosumi_connection_runner_launches")).rows).toHaveLength(2);
   } finally { await client.close(); }
 });
+
+for (const outcome of ["committed", "wrong-plan", "provider-failed"] as const) {
+  test("Docker mutation loses its reply after encrypted State commit: " + outcome, async () => {
+    const client = await PGliteSqlClient.create();
+    const root = await mkdtemp(join(runnerTestDirectory(), "docker-receipt-"));
+    try {
+      const store = new SqlOpenTofuControlStore({ client });
+      const ownership = new SqlAppOwnershipStore(client, store);
+      await store.putConnection(connection);
+      const stateStore = createFileOpenTofuStateArtifactStore(root,
+        new PartitionedSecretBoundaryCrypto({ globalPassphrase: "docker-receipt-synthetic-passphrase-32-bytes" }));
+      const calls: string[] = [];
+      const pending: string[] = [];
+      const id = "d".repeat(64);
+      let name = "", digest = "";
+      const launcher = dockerConnectionLauncher(client, async (_, invocation) => {
+        const adapter = createHttpOpenTofuRunner({ stateStore, baseUrl: "http://127.0.0.1:1/unused",
+          archiveStore: { write: async () => {}, read: async () => { throw new Error("unexpected read"); } } });
+        const hash = "sha256:" + "7".repeat(64);
+        spyOn(adapter, "plan").mockImplementation(async () => ({
+          planDigest: hash, planArtifact: { kind: "runner-local", digest: hash, ref: "opaque-fixture-plan" },
+        }));
+        for (const action of ["apply", "destroy"] as const) {
+          spyOn(adapter, action).mockImplementation(async (job) => {
+            calls.push(action);
+            const stateBytes = new TextEncoder().encode(JSON.stringify({
+              version: 4, serial: job.stateScope!.generation, lineage: "docker-receipt", outputs: {}, resources: [],
+            }));
+            const stateDigest = await sha256Digest(stateBytes);
+            const failed = outcome === "provider-failed";
+            const executionEvidence = { ...fixtureExecutionEvidence(job, action,
+              failed ? { outcome: "provider_failed_state_persisted" } : {}), committedAt: new Date().toISOString(),
+              ...(outcome === "wrong-plan" ? { planRunId: "different-plan" } : {}) };
+            await stateStore.commit({ ...job.stateScope!, action, createdByRunId: invocation.runId,
+              stateDigest, stateBytes, result: { stateDigest, executionEvidence,
+                ...(failed ? { providerExecutionFailure: { kind: "provider_execution_failed" as const,
+                  statePersistence: "persisted" as const } } : action === "apply" ? { outputs: {} } : {}) } });
+            throw new Error("simulated response loss after state commit");
+          });
+        }
+        return adapter;
+      }, async (args) => {
+        if (args[1] === "create") {
+          name = args[args.indexOf("--name") + 1];
+          digest = args[args.indexOf("--label") + 1].split("=")[1];
+        }
+        if (args[1] === "inspect") return [id, "/" + name, registration.target.imageDigest, digest, "running"].join("|");
+        return id;
+      }, (runId) => pending.push(runId));
+      const catalog = await composeConnectionRunners([{ ...registration, host: {
+        ...registration.host, authorize: async (input) => ({ executionApproved: true, spendingApproved: true,
+          approvalId: "approval-" + input.runId, expiresAt: Date.now() + 60_000 }),
+        withIsolatedRunner: launcher,
+      } }], profiles, undefined, { sqlClient: client, getConnection: (key) => store.getConnection(key),
+        getOwnership: (key) => ownership.getOwnership(key) });
+      const { capsule } = await seedCapsuleModel(store, {
+        workspaceId, environment: "preview", requiredProviders: [], installConfig: { runnerId: catalog.runnerProfiles[1]!.id },
+      });
+      await ownership.initializeOwnershipIfMissing({ capsuleId: capsule.id, ownerAccountId, ownershipEpoch: 1,
+        managementState: "active", managementEpoch: 1, storageRoot: "apps/" + capsule.id });
+      const controller = new OpenTofuController({
+        store, appOwnership: ownership, runnerProfiles: catalog.runnerProfiles, runnerExecutors: catalog.runnerExecutors,
+        artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(), vault: fakeProviderVault() as never,
+        executionEvidenceAuthority: authority, enqueueRun: async () => {},
+      });
+      const actor = { actor: ownerAccountId };
+      for (const action of ["apply", "destroy"] as const) {
+        const { planRun } = action === "apply" ? await controller.createCapsulePlan(capsule.id, actor)
+          : await controller.createCapsuleDestroyPlan(capsule.id, actor);
+        const plan = await controller.runQueuedPlan(planRun.id);
+        expect(plan.status).toBe(action === "destroy" ? "waiting_approval" : "succeeded");
+        if (action === "destroy") await controller.approveRun(plan.id, { approvedBy: ownerAccountId });
+        const { applyRun } = await controller.createApplyRun({ planRunId: plan.id, expected: applyExpectedGuardFromPlanRun(plan) }, actor);
+        const { applyRun: final } = await controller.runQueuedApply(applyRun.id);
+        if (outcome === "wrong-plan") {
+          expect(final.status).toBe("failed");
+          expect(final.stateVersionId).toBeUndefined();
+          expect(final.outputId).toBeUndefined();
+          expect(pending).toEqual([final.id]);
+          expect(calls).toEqual(["apply"]);
+          return;
+        }
+        if (outcome === "provider-failed") {
+          expect(final.status).toBe("failed");
+          expect(final.outputId).toBeUndefined();
+          expect((await store.getStateVersion(final.stateVersionId!))?.createdByRunId).toBe(final.id);
+          expect((await store.getCapsule(capsule.id))?.status).toBe("error");
+          expect(pending).toEqual([]);
+          expect(calls).toEqual(["apply"]);
+          return;
+        }
+        expect(final.status).toBe("succeeded");
+        expect(final.executionEvidence?.action).toBe(action);
+        const state = await store.getStateVersion(final.stateVersionId!);
+        expect(state?.createdByRunId).toBe(final.id);
+        expect(state?.generation).toBe(action === "apply" ? 1 : 2);
+        expect((await stateStore.read(state!.stateRef))?.stateDigest).toBe(state!.digest);
+        if (action === "apply") expect((await store.getOutput(final.outputId!))?.rawArtifactRef).toBeTruthy();
+        else expect(final.outputId).toBeUndefined();
+        expect((await controller.runQueuedApply(final.id)).applyRun.status).toBe("succeeded");
+      }
+      expect(calls).toEqual(["apply", "destroy"]);
+      expect(pending).toEqual([]);
+      expect((await client.query("select run_id from takosumi_connection_runner_launches where docker_state='removed'")).rows).toHaveLength(4);
+    } finally {
+      await client.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}

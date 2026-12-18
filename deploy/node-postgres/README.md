@@ -205,6 +205,17 @@ container ID. Submit jobs only through the returned executor. It must save
 the Plan, State and other required artifacts outside the guest before it
 returns a successful result.
 
+If the local executor loses its Apply or Destroy reply, the Docker
+launcher asks that exact adapter for a committed receipt while it still
+owns the dispatch. An authenticated encrypted State and matching Run,
+Plan, execution artifacts and commit coordinates are required. A successful
+Apply also confirms the allocated raw-output reference. A provider failure
+with persisted State remains a failure. Core performs its usual evidence
+checks and ledger commit. This path never sends another mutation. It does
+not cover private files, lifecycle actions, legacy operator modules or a
+host process that already exited. Without a matching receipt the original
+error propagates and the container stays available for reconciliation.
+
 On lost create/start responses, call `recoverDockerRunner(sqlClient, runId)`
 on the same Docker host. Recovery fences an unfinished startup before
 removing the container by full ID after verifying its name, image and
