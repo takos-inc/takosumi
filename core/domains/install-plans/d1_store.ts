@@ -87,10 +87,10 @@ export class D1GitInstallPlanStore implements GitInstallPlanStore {
     assertRunnerPreferenceInput(input.actorSubject, input.expectedRevision, input.runnerProfileId);
     const scope = runnerPreferenceScope(input.workspaceId);
     const result = await this.#db.prepare(`insert into install_runner_preferences (actor_subject, scope_key, revision, runner_profile_id)
-      values (?, ?, 1, ?) on conflict (actor_subject, scope_key) do update set revision = revision + 1, runner_profile_id = excluded.runner_profile_id
-      where install_runner_preferences.revision = ?`).bind(input.actorSubject, scope, input.runnerProfileId, input.expectedRevision).run();
+      select ?, ?, 1, ? where ? = 0 or exists (select 1 from install_runner_preferences where actor_subject = ? and scope_key = ? and revision = ?) on conflict (actor_subject, scope_key) do update set revision = revision + 1, runner_profile_id = excluded.runner_profile_id
+      where install_runner_preferences.revision = ? and install_runner_preferences.revision < 2147483647`).bind(input.actorSubject, scope, input.runnerProfileId, input.expectedRevision, input.actorSubject, scope, input.expectedRevision, input.expectedRevision).run();
     if ((result.meta?.changes ?? 0) !== 1) return undefined;
-    return await this.readRunnerPreference(input.actorSubject, input.workspaceId);
+    return { revision: input.expectedRevision + 1, runnerProfileId: input.runnerProfileId };
   }
 
   async create(

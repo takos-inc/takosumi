@@ -2272,16 +2272,19 @@ test("Runner preference persistence has scoped revision CAS parity", async () =>
     for (const store of stores) {
       expect(await store.supportsRunnerPreferences()).toBe(true);
       expect(await store.readRunnerPreference("actor")).toEqual({ revision: 0, runnerProfileId: null });
-      expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 0, runnerProfileId: "runner:one" }))
-        .toEqual({ revision: 1, runnerProfileId: "runner:one" });
-      expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 0, runnerProfileId: "runner:stale" })).toBeUndefined();
-      expect(await store.readRunnerPreference("actor")).toEqual({ revision: 1, runnerProfileId: "runner:one" });
+      expect(await store.saveRunnerPreference({ actorSubject: "missing", expectedRevision: 2, runnerProfileId: "runner" })).toBeUndefined();
+      expect(await store.readRunnerPreference("missing")).toEqual({ revision: 0, runnerProfileId: null });
+      expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 0, runnerProfileId: "runner_one" }))
+        .toEqual({ revision: 1, runnerProfileId: "runner_one" });
+      expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 0, runnerProfileId: "runner_stale" })).toBeUndefined();
+      expect(await store.readRunnerPreference("actor")).toEqual({ revision: 1, runnerProfileId: "runner_one" });
       expect(await store.saveRunnerPreference({ actorSubject: "actor", workspaceId: "ws", expectedRevision: 0, runnerProfileId: null }))
         .toEqual({ revision: 1, runnerProfileId: null });
       expect(await store.readRunnerPreference("actor", "ws")).toEqual({ revision: 1, runnerProfileId: null });
       expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 1, runnerProfileId: null }))
         .toEqual({ revision: 2, runnerProfileId: null });
       await expect(store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 2, runnerProfileId: "bad id" })).rejects.toBeInstanceOf(TypeError);
+      await expect(store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 2, runnerProfileId: "runner:colon" })).rejects.toBeInstanceOf(TypeError);
     }
   } finally {
     await postgres.close();

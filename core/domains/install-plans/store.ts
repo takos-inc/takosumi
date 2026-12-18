@@ -558,7 +558,7 @@ export interface RunnerPreference {
 export function assertRunnerPreferenceInput(actorSubject: string, revision?: number, profileId?: string | null): void {
   if (typeof actorSubject !== "string" || actorSubject.trim() === "") throw new TypeError("Runner preference actor is invalid");
   if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0)) throw new TypeError("Runner preference revision is invalid");
-  if (profileId !== undefined && profileId !== null && (typeof profileId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(profileId))) throw new TypeError("Runner profile ID is invalid");
+  if (profileId !== undefined && profileId !== null && (typeof profileId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(profileId))) throw new TypeError("Runner profile ID is invalid");
 }
 
 export function runnerPreferenceScope(workspaceId?: string): string {
@@ -568,11 +568,12 @@ export function runnerPreferenceScope(workspaceId?: string): string {
 }
 
 export function parseRunnerPreference(revision: unknown, runnerProfileId: unknown): RunnerPreference {
-  if (!Number.isSafeInteger(Number(revision)) || Number(revision) < 1 ||
-    (runnerProfileId !== null && (typeof runnerProfileId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(runnerProfileId)))) {
+  const numericRevision = typeof revision === "number" ? revision : typeof revision === "string" && /^(0|[1-9][0-9]*)$/.test(revision) ? Number(revision) : NaN;
+  if (!Number.isSafeInteger(numericRevision) || numericRevision < 1 ||
+    (runnerProfileId !== null && (typeof runnerProfileId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(runnerProfileId)))) {
     throw new TypeError("Stored Runner preference is invalid");
   }
-  return { revision: Number(revision), runnerProfileId: runnerProfileId as string | null };
+  return { revision: numericRevision, runnerProfileId: runnerProfileId as string | null };
 }
 
 function clone<T>(value: T): T {
@@ -611,7 +612,7 @@ export class InMemoryGitInstallPlanStore implements GitInstallPlanStore {
     assertRunnerPreferenceInput(input.actorSubject, input.expectedRevision, input.runnerProfileId);
     const key = `${input.actorSubject}\0${runnerPreferenceScope(input.workspaceId)}`;
     const current = this.#runnerPreferences.get(key) ?? { revision: 0, runnerProfileId: null };
-    if (current.revision !== input.expectedRevision) return undefined;
+    if (current.revision !== input.expectedRevision || current.revision >= Number.MAX_SAFE_INTEGER) return undefined;
     const next = { revision: current.revision + 1, runnerProfileId: input.runnerProfileId };
     this.#runnerPreferences.set(key, next);
     return clone(next);

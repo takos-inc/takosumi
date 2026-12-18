@@ -82,9 +82,9 @@ export class SqlGitInstallPlanStore implements GitInstallPlanStore {
   async saveRunnerPreference(input: { actorSubject: string; workspaceId?: string; expectedRevision: number; runnerProfileId: string | null }): Promise<RunnerPreference | undefined> {
     assertRunnerPreferenceInput(input.actorSubject, input.expectedRevision, input.runnerProfileId);
     const result = await this.#client.query(
-      `insert into takosumi_install_runner_preferences (actor_subject, scope_key, revision, runner_profile_id) values ($1, $2, 1, $3)
+      `insert into takosumi_install_runner_preferences (actor_subject, scope_key, revision, runner_profile_id) select $1, $2, 1, $3 where $4 = 0 or exists (select 1 from takosumi_install_runner_preferences where actor_subject = $1 and scope_key = $2 and revision = $4)
        on conflict (actor_subject, scope_key) do update set revision = takosumi_install_runner_preferences.revision + 1, runner_profile_id = excluded.runner_profile_id
-       where takosumi_install_runner_preferences.revision = $4 returning revision, runner_profile_id`,
+       where takosumi_install_runner_preferences.revision = $4 and takosumi_install_runner_preferences.revision < 2147483647 returning revision, runner_profile_id`,
       [input.actorSubject, runnerPreferenceScope(input.workspaceId), input.runnerProfileId, input.expectedRevision],
     );
     if (!result.rows[0]) return undefined;
