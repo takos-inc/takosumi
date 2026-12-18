@@ -135,6 +135,13 @@ export const appCredentialMintLeases = pgTable(names.appCredentialMintLeases, {
   createdAt: text("created_at").notNull(),
 }, (table) => [index("takosumi_app_credential_mint_leases_capsule_expiry").on(table.capsuleId, table.expiresAt)]);
 
+export const installRunnerPreferences = pgTable(names.installRunnerPreferences, {
+  actorSubject: text("actor_subject").notNull(),
+  scopeKey: text("scope_key").notNull(),
+  revision: integer("revision").notNull(),
+  runnerProfileId: text("runner_profile_id"),
+}, (table) => [primaryKey({ columns: [table.actorSubject, table.scopeKey] })]);
+
 // Retained independently of Workspace/Account deletion; no cascade FK.
 export const workspaceBillingIntents = pgTable(names.workspaceBillingIntents, {
   workspaceId: text("workspace_id").primaryKey(),

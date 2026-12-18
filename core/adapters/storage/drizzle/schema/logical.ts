@@ -108,6 +108,7 @@ export const deployControlPostgresTableNames = {
   capsuleMembers: "takosumi_capsule_members",
   capsuleOwnershipTransfers: "takosumi_capsule_ownership_transfers",
   appCredentialMintLeases: "takosumi_app_credential_mint_leases",
+  installRunnerPreferences: "takosumi_install_runner_preferences",
   accountBillingBindings: "takosumi_account_billing_bindings",
   workspaceBillingIntents: "takosumi_workspace_billing_intents",
   workspaceBillingBindings: "takosumi_workspace_billing_bindings",

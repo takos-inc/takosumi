@@ -5367,4 +5367,17 @@ create index if not exists takosumi_connections_owner_created_idx
 create index if not exists takosumi_capsule_ownership_transfers_capsule_state_epoch_idx
   on takosumi_capsule_ownership_transfers (capsule_id, state, ownership_epoch);`,
     },
+    {
+      id: "deploy.install_runner_preferences.create",
+      version: 126,
+      domain: "deploy",
+      description: "Add server-side account and Workspace Runner preference storage. Stores only scope, revision, and optional Runner profile reference.",
+      sql: `create table if not exists takosumi_install_runner_preferences (
+  actor_subject text not null,
+  scope_key text not null,
+  revision integer not null,
+  runner_profile_id text,
+  primary key (actor_subject, scope_key)
+);`,
+    },
   ]);
