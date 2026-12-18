@@ -25,6 +25,58 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
   test.describe("Connection provider usage recovery", () => {
     test.skip(mode !== "portable", "uses the read-only portable API fixture");
 
+    test("provider finder separates private sources from public search and clears draft keys", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 740 });
+      const queries: string[] = [];
+      await page.route("https://api.opentofu.org/**", route => {
+        queries.push(route.request().url());
+        return route.fulfill({ json: [{ type: "provider", addr: "hashicorp/aws" }] });
+      });
+      await page.route(url => url.pathname === "/api/v1/credential-recipes", route =>
+        route.fulfill({ json: { recipes: REFERENCE_CREDENTIAL_RECIPES, oauthHelpers: [] } }));
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      await page.locator("[data-add-connection]").click();
+      const finder = page.getByRole("search", { name: "Find a provider or enter its source" });
+      const input = finder.getByRole("textbox");
+      await input.fill("private.example/hashicorp/aws");
+      await input.press("Enter");
+      const source = page.locator("#connection-generic-provider");
+      await expect(source).toHaveValue("private.example/hashicorp/aws");
+      const key = page.locator("#connection-generic-env-value-0");
+      await key.fill("demo-only");
+      await source.fill("second.example/hashicorp/aws");
+      await expect(key).toHaveValue("");
+      await input.fill("aws");
+      expect(queries).toEqual([]);
+      await finder.getByRole("button", { name: "Search", exact: true }).click();
+      await finder.getByRole("button", { name: "registry.opentofu.org/hashicorp/aws" }).click();
+      await expect(page.locator("#connection-provider")).toHaveValue("aws");
+      expect(queries).toEqual(["https://api.opentofu.org/registry/docs/search?q=aws"]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    });
+
+    test("provider finder cannot override the workspace allowlist", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.route(url => url.pathname === "/api/v1/credential-recipes", route =>
+        route.fulfill({ json: {
+          recipes: REFERENCE_CREDENTIAL_RECIPES,
+          allowedProviders: ["hashicorp/aws"],
+          oauthHelpers: [],
+        } }));
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      await page.locator("[data-add-connection]").click();
+      const finder = page.getByRole("search", { name: "Find a provider or enter its source" });
+      const input = finder.getByRole("textbox");
+      for (const address of ["other.example/hashicorp/aws", "cloudflare/cloudflare"]) {
+        await input.fill(address);
+        await input.press("Enter");
+        await expect(finder).toContainText("No authentication method is available");
+        await expect(page.locator("#connection-provider")).toHaveValue("aws");
+        await expect(page.locator("#connection-generic-provider")).toHaveCount(0);
+      }
+    });
+
     test("saved connections open while setup is pending and opening Add is cancellable", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.setViewportSize({ width: 375, height: 740 });

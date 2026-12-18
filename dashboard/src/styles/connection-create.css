@@ -65,3 +65,17 @@
     align-items: stretch;
   }
 }
+
+.wc-provider-results {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tg-s-2);
+  margin-block-start: var(--tg-s-2);
+}
+.wc-provider-results button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}

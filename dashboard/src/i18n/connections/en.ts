@@ -2,6 +2,15 @@ import type { jaConnections } from "./ja.ts";
 
 // Provider connections list and inline connection setup.
 export const enConnections: Record<keyof typeof jaConnections, string> = {
+  "conn.find.label": "Find a provider or enter its source",
+  "conn.find.hint": "Search the OpenTofu Registry by name. For a custom registry, enter registry.example.com/team/cloud. Source addresses stay out of public searches.",
+  "conn.find.search": "Search",
+  "conn.find.loading": "Searching…",
+  "conn.find.use": "Use this source",
+  "conn.find.invalid": "Enter a name or a source such as namespace/name.",
+  "conn.find.unavailable": "No authentication method is available for this source.",
+  "conn.find.empty": "No matches. You can enter a source directly.",
+  "conn.find.failed": "Search failed. You can enter a source directly.",
   "conn.add.displayName": "Connection name (optional)",
   "conn.add.displayNameHint": "Helps tell connections to the same cloud apart.",
   "conn.add.displayNamePlaceholder": "e.g. Production",

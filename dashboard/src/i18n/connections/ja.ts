@@ -1,5 +1,14 @@
 // Provider connections list and inline connection setup.
 export const jaConnections = {
+  "conn.find.label": "Provider を検索・直接指定",
+  "conn.find.hint": "名前で OpenTofu Registry を検索します。独自 Registry は registry.example.com/team/cloud の形式で入力してください。アドレスは検索に送信しません。",
+  "conn.find.search": "検索",
+  "conn.find.loading": "検索中…",
+  "conn.find.use": "この接続先を使う",
+  "conn.find.invalid": "名前または namespace/name 形式のアドレスを入力してください。",
+  "conn.find.unavailable": "この接続先で利用できる認証方法がありません。",
+  "conn.find.empty": "候補がありません。アドレスを直接指定できます。",
+  "conn.find.failed": "検索できませんでした。アドレスを直接指定できます。",
   "conn.add.displayName": "接続の名前（任意）",
   "conn.add.displayNameHint": "同じクラウドに複数つなぐときの見分けに使います。",
   "conn.add.displayNamePlaceholder": "例: 本番用",

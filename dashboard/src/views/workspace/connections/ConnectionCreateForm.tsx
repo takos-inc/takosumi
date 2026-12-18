@@ -16,6 +16,8 @@
  * lifetime.
  */
 import "../../../styles/connection-create.css";
+import { sameProviderSource } from "takosumi-contract/provider-env-rules";
+import { ProviderFinder } from "./ProviderFinder.tsx";
 import {
   createEffect,
   createMemo,
@@ -36,6 +38,7 @@ import {
 } from "takosumi-contract";
 import {
   filterProviderSetupOptionsByAllowedProviders,
+  isProviderAllowedByPolicy,
   groupProviderSetupOptions,
   providerSetupOptionsFromCredentialRecipes,
   type ProviderConnectionSetupGroup,
@@ -144,8 +147,8 @@ function setupOptionMatchesSource(
   providerSource: string,
 ): boolean {
   return (
-    option.providerSource === providerSource ||
-    option.providerAliases.includes(providerSource)
+    sameProviderSource(option.providerSource, providerSource) ||
+    option.providerAliases.some((alias) => sameProviderSource(alias, providerSource))
   );
 }
 
@@ -841,6 +844,25 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     createGenericEnvProvider.clearError();
   };
 
+  const selectProviderSource = (source: string): boolean => {
+    if (restrictedProviderSource() || !isProviderAllowedByPolicy(source, allowedProviders())) return false;
+    // A recipe alias may point to another registry. Never silently substitute
+    // its primary address for a source explicitly chosen by the user.
+    const group = providerGroups().find((item) => sameProviderSource(item.providerSource, source));
+    if (group) {
+      clearForm();
+      setProvider(group.id);
+      setAuthMethod(group.options[0]?.id ?? "");
+    } else if (genericEnvAvailable()) {
+      setDisplayName("");
+      openByokEditor();
+      setGenericEnvProvider(source);
+    } else {
+      return false;
+    }
+    return true;
+  };
+
   // One generic submit path for every service-described setup option.
   const createFromRecipe = createAction(async () => {
     if (!scopeReady()) return;
@@ -1140,6 +1162,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 </For>
               </Select>
             </FormField>
+          </Show>
+
+          <Show when={!restrictedProviderSource() && !credentialRecipes.loading}>
+            <ProviderFinder disabled={formBusy()} select={selectProviderSource} />
           </Show>
 
           <FormField
@@ -1549,6 +1575,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                     invalid={Boolean(genericProviderError())}
                     disabled={createGenericEnvProvider.busy()}
                     onInput={(e) => {
+                      if (!sameProviderSource(genericEnvProvider(), e.currentTarget.value)) {
+                        setEnvPairs([{ name: "", value: "" }]);
+                        setEnvPairErrors({});
+                      }
                       setGenericEnvProvider(e.currentTarget.value);
                       setGenericProviderError(undefined);
                     }}
