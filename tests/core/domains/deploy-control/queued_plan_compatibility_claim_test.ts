@@ -1084,3 +1084,20 @@ test("an interrupted Plan cannot use a plain customer executor under a connectio
   });
   expect(other.planJobs).toHaveLength(0);
 });
+
+test("billing admission for a connection Runner uses the live target and cannot switch to official funding", async () => {
+  const f = await connectedFixture();
+  const { planRun } = await f.create();
+  const request = { workspaceId: f.target.workspaceId, planRunId: planRun.id, phase: "admit" } as const;
+  expect(await f.controller.readRunnerExecution(request)).toEqual({
+    workspaceId: f.target.workspaceId, planRunId: planRun.id, capsuleId: f.owner.capsuleId,
+    billingSubjectId: f.owner.ownerAccountId, runnerProfileId: f.profile.id, funding: "self", authorized: true,
+  });
+  f.access.allowed = false;
+  await expect(f.controller.readRunnerExecution(request)).rejects.toMatchObject({
+    details: { reason: "runner_connection_unavailable" },
+  });
+  expect((await f.controller.listRunnerProfiles(f.target.ownerAccountId, f.target.workspaceId))
+    .runnerProfiles.some((profile) => profile.id === f.profile.id)).toBe(false);
+  expect(f.events).toEqual([]);
+});
