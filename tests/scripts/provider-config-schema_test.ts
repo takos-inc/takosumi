@@ -1,3 +1,4 @@
+import { collectMirrorSnapshot } from "../../scripts/lib/provider-config-mirror.ts";
 import { expect, test } from "bun:test";
 import { providerConfigPresentation, providerConfigSnapshot } from "../../scripts/lib/provider-config-schema.ts";
 import { providerConfigValue, providerSetupOptionsFromCredentialRecipes } from "../../dashboard/src/views/account/lib/connections.ts";
@@ -70,4 +71,43 @@ test("third-party config fields preserve scalar types and never convert the cred
   for (const bad of ["0xff", "1e999", "Infinity", "9007199254740993", "NaN", ""]) {
     expect(providerConfigValue(replicas!, bad)).toBeUndefined();
   }
+});
+
+const image = "sha256:" + "b".repeat(64);
+const release = { ...raw, digest: "zh:" + "a".repeat(64), platform: "linux_amd64", selected: { [source]: version } };
+
+test("offline collection returns reviewed scalar candidates and the exact package identity", async () => {
+  const collected = await collectMirrorSnapshot(source, version, image, async (args) => {
+    for (const flag of ["--pull=never", "--network=none", "--read-only", "--user=bun", "--cap-drop=ALL", "--rm"]) {
+      expect(args).toContain(flag);
+    }
+    expect(args.slice(args.indexOf(image), args.indexOf(image) + 2)).toEqual([image, "-i"]);
+    expect(args.slice(-2)).toEqual([source, version]);
+    expect(args.some((value) => /^(-v|--volume|--mount|--env|--publish)/.test(value))).toBe(false);
+    return JSON.stringify(release);
+  });
+  expect(collected).toEqual({ ...snapshot, package: { image, platform: release.platform, digest: release.digest } });
+  expect(providerConfigPresentation(collected, selection, [source])).toEqual(providerConfigPresentation(snapshot, selection, [source]));
+});
+
+test("collection refuses invalid identifiers before Docker and mismatched provider selections after it", async () => {
+  let invocations = 0;
+  for (const [address, pin, id] of [
+    ["team/cloud", version, image], ["terraform.io/builtin/terraform", version, image],
+    ["private.example/../cloud", version, image], [source, ">= 1.0", image], [source, version, "latest"],
+    [source, version + "\n", image],
+  ]) {
+    await expect(collectMirrorSnapshot(address, pin, id, async () => { invocations++; return ""; })).rejects.toThrow();
+  }
+  expect(invocations).toBe(0);
+  for (const override of [
+    { selected: { [source]: "2.1.1" } }, { selected: { "other.example/team/cloud": version } },
+    { selected: { [source]: version, "other.example/team/cloud": version } }, { digest: "unverified" },
+    { platform: "unknown" },
+  ]) {
+    await expect(collectMirrorSnapshot(source, version, image, async () => JSON.stringify({ ...release, ...override })))
+      .rejects.toThrow("identity mismatch");
+  }
+  await expect(collectMirrorSnapshot(source, version, image, async () => "plugin-supplied message"))
+    .rejects.toThrow("Invalid schema collection response");
 });

@@ -162,13 +162,33 @@ isolated workspace with an already verified provider package, collect
 [`tofu providers schema -json`](https://opentofu.org/docs/cli/commands/providers/schema/)
 without credentials. Verify the package source and exact version against the
 lock file or the reviewed build first. The schema's own version describes its
-structure and cannot establish the package version. The snapshot command reads
-JSON from stdin and never installs or executes a plugin.
+structure and cannot establish the package version. The default snapshot command reads
+JSON from stdin without installing or executing a plugin.
 
 ```bash
 bun scripts/provider-config-snapshot.ts registry.example.com/team/cloud 2.1.0 \
   < schema.json > recipes/provider-schemas/cloud-2.1.0.json
 ```
+
+Alternatively, collect a release already present in a trusted local Runner
+image's packed filesystem mirror. Use the immutable local Docker image ID
+after verifying the image and its package provenance. This operator command
+executes the plugin on a local Docker host. Never pass a user-selected image
+or execute unreviewed packages.
+
+```bash
+bun scripts/provider-config-snapshot.ts registry.example.com/team/cloud 2.1.0 \
+  --mirror-image "$REVIEWED_RUNNER_IMAGE_ID" > cloud-candidate.json
+```
+
+The collector uses an empty temporary filesystem without external network
+access or host mounts. It clears the guest environment, verifies the archive
+against the mirror's SHA-256, initializes only from the mirror, and checks
+the selected source and version before reading the configuration schema.
+The candidate records the platform, image and package digest. The digest
+comes from the reviewed image and cannot independently prove its origin.
+A missing package fails without a Registry fallback. Review the candidate
+before copying it into `recipes/provider-schemas/`.
 
 Review the snapshot, then add a selection under the auth mode's
 `presentation` in `recipes/providers/*.yaml`. Keep the recipe's credential
