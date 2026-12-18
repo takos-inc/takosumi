@@ -6903,3 +6903,26 @@ function repositoryManifest(
     },
   } as NonNullable<SourceSnapshot["repositoryManifest"]>;
 }
+
+test("Runner image settings expose reviewed choices only with their available standard target", async () => {
+  const fixture = installFixture();
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  const standard = { standardProfileId: "base", label: "Standard", digest: "sha256:" + "a".repeat(64) };
+  const custom = { standardProfileId: "base", label: "Team", digest: "sha256:" + "b".repeat(64) };
+  let available = true;
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: ["base", "custom", "unrelated"].map((id) => ({
+      id, lifecycle: { state: "active" }, availability: { state: id === "base" && !available ? "unavailable" : "available" },
+    })),
+    runnerConnectionNames: { base: "My cloud", custom: "My cloud", unrelated: "Other" },
+    runnerImages: { base: standard, custom: { ...custom, internal: "private" }, unrelated: custom },
+  } as unknown as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  const list = async () => (await fixture.request(endpoint + "?open=1&runnerProfiles=1", "GET")).json();
+  expect(await list()).toEqual({ installPlans: [], runnerProfileIds: ["base", "custom"],
+    runnerConnectionNames: { base: "My cloud", custom: "My cloud" }, runnerImages: { base: standard, custom } });
+  available = false;
+  expect(await list()).toEqual({ installPlans: [] });
+  const refused = await fixture.request(endpoint, "POST", { ...attemptBody(), options: { runnerProfileId: "custom" } },
+    { "idempotency-key": "no-base" });
+  expect(refused.status).toBe(400);
+});

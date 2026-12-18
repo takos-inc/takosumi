@@ -949,7 +949,7 @@ test("an executor cannot take over an old Plan by changing from official to cust
   expect(replacement.planJobs).toHaveLength(0);
 });
 
-async function connectedFixture() {
+async function connectedFixture(imagePolicy?: ConnectionRunnerHost["imagePolicy"]) {
   const store = new CompatibilityReadPauseStore();
   const ownerAccountId = "user_test";
   const workspaceId = "workspace_test";
@@ -970,6 +970,7 @@ async function connectedFixture() {
   const events: string[] = [];
   const access = { allowed: true, spend: true, execute: true, revokeOnLaunch: false, wrongImage: false };
   const host: ConnectionRunnerHost = {
+    imagePolicy,
     getConnection: (id) => store.getConnection(id),
     getOwnership: async (id) => store.getCapsuleOwnership(id),
     canRunInWorkspace: async (account, workspace) => access.allowed && account === ownerAccountId && workspace === workspaceId,
@@ -1099,5 +1100,20 @@ test("billing admission for a connection Runner uses the live target and cannot 
   });
   expect((await f.controller.listRunnerProfiles(f.target.ownerAccountId, f.target.workspaceId))
     .runnerProfiles.some((profile) => profile.id === f.profile.id)).toBe(false);
+  expect(f.events).toEqual([]);
+});
+
+
+test("withdrawing a reviewed custom image after queuing never launches the standard or custom Runner", async () => {
+  let trusted = true;
+  const f = await connectedFixture({
+    standardExecutorId: "standard.host", standardImageDigest: PLAN_DIGEST, label: "Custom",
+    verify: async (target) => ({ imageDigest: target.imageDigest, compatible: true, trusted }),
+  });
+  const { planRun } = await f.create();
+  expect(planRun.runnerProfileId).toBe(f.profile.id);
+  trusted = false;
+  await expect(f.controller.runQueuedPlan(planRun.id)).rejects.toThrow("unavailable");
+  expect(f.isolated.planJobs).toHaveLength(0);
   expect(f.events).toEqual([]);
 });

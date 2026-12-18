@@ -32,6 +32,11 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     const remote = catalog()?.preference;
     return remote?.revision ? remote.runnerProfileId ?? "" : preference.value();
   };
+  const active = () => options().find((item) => item.id === selected());
+  const destination = () => active()?.image?.standardProfileId ?? selected();
+  const destinations = () => options().filter((item) => !item.image || item.image.standardProfileId === item.id);
+  const variants = () => options().filter((item) => item.image && item.image.standardProfileId === destination())
+    .sort((a, b) => Number(b.id === destination()) - Number(a.id === destination()));
   const missing = () => selected() === null ||
     Boolean(selected() && !options().some((item) => item.id === selected()));
   const save = async (next: string) => {
@@ -71,18 +76,18 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       <label class="tg-settings-row tg-settings-row-wrap">
         <span class="tg-settings-label">{t("account.runner.label")}</span>
         <Select class="tg-settings-select" aria-label={t("account.runner.label")}
-          disabled={!catalog() || saving()} value={selected() ?? "!"}
+          disabled={!catalog() || saving()} value={destination() ?? "!"}
           onChange={(event) => {
             const next = event.currentTarget.value;
-            event.currentTarget.value = selected() ?? "!";
+            event.currentTarget.value = destination() ?? "!";
             void save(next);
           }}>
           <option value="" selected={selected() === ""}>{t("account.runner.default")}</option>
           <Show when={missing()}>
             <option value={selected() ?? "!"} disabled selected>{t("account.runner.missing")}</option>
           </Show>
-          <For each={options()}>{(choice) => (
-            <option value={choice.id} selected={selected() === choice.id}>
+          <For each={destinations()}>{(choice) => (
+            <option value={choice.id} selected={destination() === choice.id}>
               {choice.connectionName
                 ? t("account.runner.connection", { name: choice.connectionName, ref: choice.id.slice(-8) })
                 : choice.id}
@@ -90,6 +95,30 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
           )}</For>
         </Select>
       </label>
+      <Show when={active()?.image}>
+        <details class="tg-settings-section" data-testid="runner-image-settings">
+          <summary class="tg-settings-heading">{t("account.runner.advanced")}</summary>
+          <label class="tg-settings-row tg-settings-row-wrap">
+            <span class="tg-settings-label">{t("account.runner.image")}</span>
+            <Select class="tg-settings-select" aria-label={t("account.runner.image")}
+              disabled={saving() || variants().length < 2} value={selected() ?? ""}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                event.currentTarget.value = selected() ?? "";
+                if (variants().some((item) => item.id === next)) void save(next);
+              }}>
+              <For each={variants()}>{(choice) => (
+                <option value={choice.id} selected={selected() === choice.id}>
+                  {choice.id === destination() ? t("account.runner.standard") : choice.image!.label}
+                  {" · "}{choice.image!.digest.slice(7, 19)}
+                </option>
+              )}</For>
+            </Select>
+          </label>
+          <p class="tg-settings-note">{t("account.runner.reviewed")}</p>
+          <code style={{ "overflow-wrap": "anywhere" }}>{active()?.image?.digest}</code>
+        </details>
+      </Show>
       <Show when={catalog()?.preference?.revision === 0 && selected() && !missing()}>
         <Button type="button" variant="secondary" size="sm" disabled={saving()}
           onClick={() => void save(selected()!)}>{t("account.runner.sync")}</Button>

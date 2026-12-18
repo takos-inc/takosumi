@@ -16,7 +16,11 @@ function checkedPreference(value: Preference | undefined): Preference {
 }
 
 export interface InstallRunnerSettings {
-  readonly profiles: readonly { id: string; connectionName?: string }[];
+  readonly profiles: readonly {
+    id: string;
+    connectionName?: string;
+    image?: NonNullable<ListOpenGitInstallPlansResponse["runnerImages"]>[string];
+  }[];
   readonly preference?: Preference;
   readonly save?: (id: string | null, expectedRevision: number, scope: Scope) => Promise<Preference>;
 }
@@ -38,7 +42,20 @@ export async function readInstallRunnerSettings(
     typeof id === "string" && profileId.test(id)
   ))].map((id) => {
     const name = body.runnerConnectionNames?.[id];
-    return typeof name === "string" && name.trim() ? { id, connectionName: name.trim().slice(0, 128) } : { id };
+    const image = body.runnerImages && Object.hasOwn(body.runnerImages, id) ? body.runnerImages[id] : undefined;
+    if (image !== undefined && (!image || !profileId.test(image.standardProfileId) ||
+        !/^sha256:[a-f0-9]{64}$/.test(image.digest) || !/^[a-zA-Z0-9][a-zA-Z0-9 ._+-]{0,63}$/.test(image.label))) {
+      throw new Error("Invalid Runner image");
+    }
+    return { id, ...(typeof name === "string" && name.trim() ? { connectionName: name.trim().slice(0, 128) } : {}),
+      ...(image ? { image } : {}) };
+  });
+  const byId = new Map(profiles.map((profile) => [profile.id, profile]));
+  profiles.forEach(({ id, image, connectionName }) => {
+    if (!image) return;
+    const standard = byId.get(image.standardProfileId);
+    if (!connectionName || standard?.connectionName !== connectionName || standard.image?.standardProfileId !== standard.id ||
+        (id === standard.id) !== (image.digest === standard.image.digest)) throw new Error("Invalid Runner image group");
   });
   if (body.runnerPreference === undefined) return { profiles };
   return {

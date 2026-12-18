@@ -616,6 +616,7 @@ export type OpenTofuOutputEnvelope = Readonly<
 >;
 
 export interface ListRunnerProfilesResponse {
+  readonly runnerImages?: import("./install-plans.ts").ListOpenGitInstallPlansResponse["runnerImages"];
   readonly runnerConnectionNames?: Readonly<Record<string, string>>;
   readonly runnerProfiles: readonly RunnerProfile[];
 }

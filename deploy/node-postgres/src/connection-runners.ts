@@ -39,6 +39,7 @@ export async function composeConnectionRunners(
     let binding;
     try {
       binding = await createConnectionRunner<LaunchApproval>(target, {
+        ...(host.imagePolicy ? { imagePolicy: host.imagePolicy } : {}),
         getConnection: (id) => records.getConnection(id),
         getOwnership: (id) => records.getOwnership(id),
         canRunInWorkspace: (account, workspace) => host.canRunInWorkspace(account, workspace),

@@ -238,6 +238,18 @@ connection requires a fresh choice. Deployment ProviderBindings remain
 independent. An execution profile alone never injects a cloud credential into
 the module.
 
+To offer reviewed images under one destination, register a separate
+executor and immutable profile per image on the same connection. Set
+`host.imagePolicy` on the standard and custom registrations to the same
+`standardExecutorId` and `standardImageDigest`. Give each image a short
+public `label`. The host's `verify(target)` must consult its own trusted
+review records for the exact image digest and return `{imageDigest, trusted,
+compatible}`. Check provenance and job, State and artifact compatibility
+before approval. A failed or withdrawn review blocks discovery and execution.
+Use per-profile evidence authorities for distinct images. A global artifact
+pin still rejects conflicting profiles. No user-supplied image reference,
+tag or label can authorize execution.
+
 Only a trusted verification driver that proves container launch permission
 may attest `runner.oci.launch`. The reference drivers do not assert this for
 ordinary deployment accounts. A host must provide live access checks, a

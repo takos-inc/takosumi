@@ -32,6 +32,17 @@ export interface ConnectionRunnerApproval {
 }
 
 export interface ConnectionRunnerHost<Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval> {
+  /** Trusted operator catalog, never taken from a user request or an image label. */
+  readonly imagePolicy?: {
+    readonly standardExecutorId: string;
+    readonly standardImageDigest: string;
+    readonly label: string;
+    verify(target: ConnectionRunnerTarget): Promise<{
+      readonly imageDigest: string;
+      readonly trusted: boolean;
+      readonly compatible: boolean;
+    }>;
+  };
   getConnection(id: string): Promise<ProviderConnection | undefined>;
   getOwnership(id: string): Promise<CapsuleOwnership | undefined>;
   canRunInWorkspace(accountId: string, workspaceId: string): Promise<boolean>;
@@ -68,7 +79,13 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
   const { connectionId, ownerAccountId, workspaceId, executorId, imageDigest } = input;
   if (![connectionId, ownerAccountId, workspaceId, executorId].every((id) => id && id === id.trim()) ||
     !/^sha256:[a-f0-9]{64}$/.test(imageDigest)) unavailable();
-  const target = { connectionId, ownerAccountId, workspaceId, executorId, imageDigest };
+  const target = Object.freeze({ connectionId, ownerAccountId, workspaceId, executorId, imageDigest });
+  const policy = host.imagePolicy;
+  const standard = policy && { ...target, executorId: policy.standardExecutorId, imageDigest: policy.standardImageDigest };
+  if (policy && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(policy.standardExecutorId) ||
+      !/^sha256:[a-f0-9]{64}$/.test(policy.standardImageDigest) ||
+      (executorId === policy.standardExecutorId) !== (imageDigest === policy.standardImageDigest) ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9 ._+-]{0,63}$/.test(policy.label))) unavailable();
   const read = async () => {
     const connection = await host.getConnection(connectionId);
     if (!connection || connection.id !== connectionId || connection.ownerAccountId !== ownerAccountId ||
@@ -82,6 +99,10 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
       !Array.isArray(connection.credentialVerification.capabilities) ||
       !connection.credentialVerification.capabilities.includes("runner.oci.launch") ||
       !(await host.canRunInWorkspace(ownerAccountId, workspaceId))) unavailable();
+    if (policy) {
+      const review = await policy.verify(target).catch(() => undefined);
+      if (review?.imageDigest !== imageDigest || review.trusted !== true || review.compatible !== true) unavailable();
+    }
     return connection;
   };
   const initial = await read();
@@ -140,7 +161,12 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
       return send(executor);
     }, approval);
   }
+  const connectionImage = policy && standard ? Object.freeze({
+    standardProfileId: "oci-" + (await stableJsonDigest({ ...standard, revision })).slice(7),
+    digest: imageDigest, label: policy.label,
+  }) : undefined;
   const runner: OpenTofuRunner = Object.freeze({
+    ...(connectionImage ? { connectionImage } : {}),
     customerOwnerAccountId: ownerAccountId,
     connectionTarget: async (profile: RunnerProfile, workspace?: string) => {
       if (workspace !== undefined && workspace !== workspaceId) unavailable();

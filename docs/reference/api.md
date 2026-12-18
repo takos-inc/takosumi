@@ -905,7 +905,12 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 For an account credential, add `&runnerProfiles=1` to the open install
 plan listing to request `runnerProfileIds`. The optional
 `runnerConnectionNames` map gives the existing connection label for an
-offered customer OCI profile. The selection is always the opaque profile ID.
+offered customer OCI profile. For connections with reviewed image variants,
+`runnerImages` maps each offered ID to `{standardProfileId, digest, label}`.
+The standard profile references itself. Group variants by standard ID, never
+by a display name. The dashboard lists the connection once and exposes the
+image choice in its advanced settings. Saving a choice sends only the opaque
+profile ID. A withdrawn choice requires an explicit change in settings.
 Only active, available profiles are returned. Ordinary listings skip discovery. If the catalog is
 unavailable, the list of attempts still works and the field is omitted.
 

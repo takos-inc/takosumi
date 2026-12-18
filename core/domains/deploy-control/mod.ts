@@ -968,6 +968,7 @@ export class OpenTofuController {
     await this.#seededProfiles;
     const runnerProfiles: RunnerProfile[] = [];
     const names: [string, string][] = [];
+    const images: [string, NonNullable<OpenTofuRunner["connectionImage"]>][] = [];
     for (const profile of await this.#store.listRunnerProfiles()) {
       if (!this.#configuredRunnerProfileIds.has(profile.id)) continue;
       const runner = this.#runnerExecutors.get(profile.executorId);
@@ -977,13 +978,15 @@ export class OpenTofuController {
         if (!accountId || runner.customerOwnerAccountId !== accountId) continue;
         try {
           names.push([profile.id, await runner.connectionTarget(profile, workspaceId)]);
+          if (runner.connectionImage) images.push([profile.id, runner.connectionImage]);
         } catch {
           continue;
         }
       }
       runnerProfiles.push(applyOperatorAllowedProvidersToProfile(profile, this.#operatorProviderPolicy));
     }
-    return { runnerProfiles, ...(names.length ? { runnerConnectionNames: Object.fromEntries(names) } : {}) };
+    return { runnerProfiles, ...(names.length ? { runnerConnectionNames: Object.fromEntries(names) } : {}),
+      ...(images.length ? { runnerImages: Object.fromEntries(images) } : {}) };
   }
 
   listCredentialRecipes(): Promise<ListCredentialRecipesResponse> {

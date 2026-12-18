@@ -3986,6 +3986,51 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.answers).toHaveLength(1);
     });
 
+    test("Runner settings group reviewed images by destination and preserve a withdrawn choice", async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const fixture = await detailFixture(page, base);
+      let current = { revision: 1, runnerProfileId: "base" };
+      let available = true;
+      const writes: unknown[] = [];
+      const standard = { standardProfileId: "base", label: "Standard", digest: "sha256:" + "a".repeat(64) };
+      const custom = { standardProfileId: "base", label: "Team tools", digest: "sha256:" + "b".repeat(64) };
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: available ? ["extra", "base", "second"] : ["base", "second"],
+          runnerConnectionNames: { base: "Tokyo", extra: "Tokyo", second: "Osaka" },
+          runnerImages: { base: standard, ...(available ? { extra: custom } : {}) }, runnerPreference: current } }));
+      await page.route("**/api/v1/install-plans/runner-preference", route => {
+        const body = route.request().postDataJSON();
+        writes.push(body);
+        current = { revision: current.revision + 1, runnerProfileId: body.runnerProfileId };
+        return route.fulfill({ json: { runnerPreference: current } });
+      });
+      await page.goto("/account#runner-settings");
+      const destination = page.getByRole("combobox", { name: "Runner profile" });
+      await expect(destination).toHaveValue("base");
+      await expect(destination.locator("option")).toHaveCount(3);
+      const details = page.getByTestId("runner-image-settings");
+      await details.locator("summary").click();
+      const images = page.getByRole("combobox", { name: "Runner image" });
+      await expect(images).toHaveValue("base");
+      await expect(images.locator("option").first()).toContainText("Takosumi default");
+      await images.selectOption("extra");
+      await expect(details.locator("code")).toHaveText(custom.digest);
+      await expect(destination).toHaveValue("base");
+      expect(writes).toEqual([{ runnerProfileId: "extra", expectedRevision: 1 }]);
+      await page.reload();
+      await expect(destination).toHaveValue("base");
+      await details.locator("summary").click();
+      await expect(images).toHaveValue("extra");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      available = false;
+      await page.reload();
+      await expect(destination).toHaveValue("extra");
+      await expect(page.getByRole("alert").filter({ hasText: "The selected Runner is unavailable." })).toBeVisible();
+      await expect(details).toHaveCount(0);
+      expect(writes).toHaveLength(1);
+      expect(fixture.attempts.log.creates).toHaveLength(0);
+    });
+
     test("Runner settings sync from the server and a stale browser cannot overwrite a newer choice", async ({ page }) => {
       const fixture = await detailFixture(page, base);
       let saved: { revision: number; runnerProfileId: string | null } = { revision: 0, runnerProfileId: null };

@@ -382,3 +382,47 @@ for (const outcome of ["committed", "wrong-plan", "provider-failed"] as const) {
     }
   });
 }
+
+test("reviewed Runner image variants share the connection and refuse an expired or mismatched review", async () => {
+  const client = await PGliteSqlClient.create();
+  try {
+    const store = new SqlOpenTofuControlStore({ client });
+    await store.putConnection(connection);
+    const customDigest = ("sha256:" + "e".repeat(64)) as `sha256:${string}`;
+    const approval = { imageDigest: customDigest, trusted: true, compatible: true };
+    const imagePolicy = { standardExecutorId: registration.target.executorId,
+      standardImageDigest: registration.target.imageDigest, label: "Standard",
+      verify: async () => ({ imageDigest: registration.target.imageDigest, trusted: true, compatible: true }) };
+    const standard = { ...registration, host: { ...registration.host, imagePolicy } };
+    const custom = {
+      ...registration,
+      target: { ...registration.target, executorId: "custom.docker", imageDigest: customDigest },
+      profile: { ...registration.profile, executionEvidenceAuthority: {
+        ...authority, runnerArtifact: { digest: customDigest, immutable: true as const },
+      } },
+      host: { ...registration.host, imagePolicy: { ...imagePolicy, label: "Team tools", verify: async () => approval } },
+    };
+    const catalog = await composeConnectionRunners([standard, custom], profiles, undefined, {
+      sqlClient: client, getConnection: (key) => store.getConnection(key), getOwnership: async () => undefined,
+    });
+    const base = catalog.runnerProfiles[1]!, variant = catalog.runnerProfiles[2]!;
+    expect(variant.id).not.toBe(base.id);
+    const { operations } = await createTakosumiService({
+      authorizeInterfaceBearer: () => undefined, runtimeEnv: { TAKOSUMI_ENVIRONMENT: "test" },
+      sqlClient: client, opentofuControlStore: store, runnerProfiles: catalog.runnerProfiles,
+      opentofuRunnerExecutors: catalog.runnerExecutors,
+    });
+    const list = () => operations.listRunnerProfiles(ownerAccountId);
+    expect((await list()).runnerImages).toEqual({
+      [base.id]: { standardProfileId: base.id, digest: registration.target.imageDigest, label: "Standard" },
+      [variant.id]: { standardProfileId: base.id, digest: customDigest, label: "Team tools" },
+    });
+    expect((await operations.listRunnerProfiles("other")).runnerImages).toBeUndefined();
+    for (const patch of [{ trusted: false }, { compatible: false }, { imageDigest: authority.runnerArtifact.digest }]) {
+      Object.assign(approval, { trusted: true, compatible: true, imageDigest: customDigest }, patch);
+      expect((await list()).runnerProfiles.map((profile) => profile.id)).toEqual([base.id]);
+      await expect(catalog.runnerExecutors.get("custom.docker")!.connectionTarget!(variant, workspaceId))
+        .rejects.toThrow("unavailable");
+    }
+  } finally { await client.close(); }
+});
