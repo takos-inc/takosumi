@@ -755,7 +755,8 @@ export const postgresStorageTableDefinitions: readonly StorageTableDefinition[] 
     {
       name: "takosumi_connection_runner_launches",
       domain: "deploy",
-      columns: ["run_id", "approval_digest", "invocation_digest", "claimed_at"],
+      columns: ["run_id", "approval_digest", "invocation_digest", "claimed_at", "docker_attempt", "docker_image", "docker_state"],
+      uniqueConstraints: [["approval_digest"]],
       primaryKey: ["run_id"],
     },
     {
@@ -5403,5 +5404,20 @@ create index if not exists takosumi_capsule_ownership_transfers_capsule_state_ep
   invocation_digest text not null,
   claimed_at timestamptz not null default clock_timestamp()
 );`,
+    },
+    {
+      id: "deploy.connection_runner_launches.docker",
+      version: 128,
+      domain: "deploy",
+      description: "Record a single Docker container identity before creation and fence recovery before dispatch.",
+      sql: `alter table takosumi_connection_runner_launches
+  add column docker_attempt uuid,
+  add column docker_image text,
+  add column docker_state text,
+  add constraint takosumi_connection_runner_docker_state check (
+    (docker_attempt is null and docker_image is null and docker_state is null) or
+    (docker_attempt is not null and docker_image is not null and docker_state is not null
+      and docker_state in ('starting','dispatched','retiring','removed'))
+  );`,
     },
   ]);

@@ -192,6 +192,33 @@ before authorizing a new Run. Never delete a claim to retry a launch.
 The launcher must still check live credential authority and enforce a single
 task per Run at the backend, including when its own request is retried.
 
+For a trusted, offline Docker host with PostgreSQL migration 128, use
+`dockerConnectionLauncher(sqlClient, connect)` from
+`src/docker-connection-runner.ts` as the registration's `withIsolatedRunner`.
+Use the same service SQL database and a local immutable image ID. The host
+must already have permission to use the local Docker daemon. The adapter
+never pulls images, publishes ports or mounts host directories. The guest
+has no external network. This adapter is for offline jobs with trusted
+images. Cloud deployments need their own authorized transport and egress.
+The host's `connect` prepares an OpenTofuRunner transport to the exact
+container ID. Submit jobs only through the returned executor. It must save
+the Plan, State and other required artifacts outside the guest before it
+returns a successful result.
+
+On lost create/start responses, call `recoverDockerRunner(sqlClient, runId)`
+on the same Docker host. Recovery fences an unfinished startup before
+removing the container by full ID after verifying its name, image and
+invocation digest. A `dispatched` result means the job may have run. Retain
+the guest and reconcile the job and artifacts before manual intervention.
+An error or `unconfirmed` result requires inspection. Neither authorizes
+another launch. Supply the fourth callback to queue unresolved Run IDs for
+operator review. No background sweep is enabled by default.
+
+The optional local check `bun tests/deploy/node-postgres/src/prove-docker-launch.ts`
+uses `TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE` set to a local Runner image ID.
+It simulates loss of the create and start responses, reloads SQL snapshots
+and runs a provider-free OpenTofu Plan in the successful case.
+
 The `takosumi-runtime` volume preserves control and pre-destroy exports at
 `TAKOSUMI_BACKUP_ARTIFACTS_DIR` (default `/var/lib/takosumi/backups`). The image
 initializes this path for uid/gid 1000:1000 with mode 0700. Custom bind mounts
