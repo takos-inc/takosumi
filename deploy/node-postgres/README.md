@@ -165,6 +165,20 @@ This reference composition has no OpenTofu runner. Git sync, plan, and apply
 fail with `runner_capability_missing` until an operator composition supplies
 one (see `deploy/local-substrate/`).
 
+A custom host can pass `connectionRunners` to `buildComposedServer`. Each
+registration supplies a target, a profile with the approved immutable image
+digest, and a host implementing Workspace checks, spending approval and
+single-run OCI launch. The server reads the connection and app owner from
+its own stores. Use a distinct executor ID for each registration. See the
+[connection Runner requirements](../../docs/concepts/credentials.md#reuse-a-connection-for-an-oci-runner).
+
+At startup the server omits withdrawn or unverified connections. The same
+catalog serves requests and startup recovery. Access is checked again on
+listing and dispatch. Restart the composition to register a new or replaced
+connection. A changed connection gets a new profile ID and the user must
+select it again in settings. The stock distribution supplies no OCI launch
+permissions or cloud-specific launcher.
+
 The `takosumi-runtime` volume preserves control and pre-destroy exports at
 `TAKOSUMI_BACKUP_ARTIFACTS_DIR` (default `/var/lib/takosumi/backups`). The image
 initializes this path for uid/gid 1000:1000 with mode 0700. Custom bind mounts
