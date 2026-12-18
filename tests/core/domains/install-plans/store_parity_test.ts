@@ -2255,3 +2255,35 @@ test("D1 revision Plan lookup does not treat an absent SELECT result array as no
   const store = new D1GitInstallPlanStore({ prepare: () => statement });
   await expect(store.revisionForPlanRun("cap_fixture", "ws_fixture", "plan_fixture")).rejects.toThrow("did not return rows");
 });
+
+test("Runner preference persistence has scoped revision CAS parity", async () => {
+  const postgres = await PGliteSqlClient.create();
+  const d1 = new SqliteFakeD1();
+  await postgres.query(`create table if not exists takosumi_install_runner_preferences (
+    actor_subject text not null, scope_key text not null, revision integer not null,
+    runner_profile_id text null, primary key (actor_subject, scope_key))`);
+  await d1.prepare(`create table if not exists install_runner_preferences (
+    actor_subject text not null, scope_key text not null, revision integer not null,
+    runner_profile_id text null, primary key (actor_subject, scope_key))`).run();
+  try {
+    const stores: readonly GitInstallPlanStore[] = [
+      new InMemoryGitInstallPlanStore(), new SqlGitInstallPlanStore(postgres), new D1GitInstallPlanStore(d1),
+    ];
+    for (const store of stores) {
+      expect(await store.supportsRunnerPreferences()).toBe(true);
+      expect(await store.readRunnerPreference("actor")).toEqual({ revision: 0, runnerProfileId: null });
+      expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 0, runnerProfileId: "runner:one" }))
+        .toEqual({ revision: 1, runnerProfileId: "runner:one" });
+      expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 0, runnerProfileId: "runner:stale" })).toBeUndefined();
+      expect(await store.readRunnerPreference("actor")).toEqual({ revision: 1, runnerProfileId: "runner:one" });
+      expect(await store.saveRunnerPreference({ actorSubject: "actor", workspaceId: "ws", expectedRevision: 0, runnerProfileId: null }))
+        .toEqual({ revision: 1, runnerProfileId: null });
+      expect(await store.readRunnerPreference("actor", "ws")).toEqual({ revision: 1, runnerProfileId: null });
+      expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 1, runnerProfileId: null }))
+        .toEqual({ revision: 2, runnerProfileId: null });
+      await expect(store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 2, runnerProfileId: "bad id" })).rejects.toBeInstanceOf(TypeError);
+    }
+  } finally {
+    await postgres.close();
+  }
+});

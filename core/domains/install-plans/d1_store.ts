@@ -12,6 +12,10 @@ import {
   type FailUnclaimedGitInstallPlanInput,
   type GitInstallPlanScope,
   type GitInstallPlanStore,
+  type RunnerPreference,
+  assertRunnerPreferenceInput,
+  parseRunnerPreference,
+  runnerPreferenceScope,
   type ListOpenGitInstallAttemptsInput,
   type PreparingGitPlanCoordinator,
   type StoredGitInstallPlan,
@@ -65,6 +69,28 @@ export class D1GitInstallPlanStore implements GitInstallPlanStore {
 
   constructor(db: GitInstallPlanD1Database) {
     this.#db = db;
+  }
+
+  async supportsRunnerPreferences(): Promise<boolean> {
+    const row = await this.#db.prepare("select name from sqlite_master where type = 'table' and name = 'install_runner_preferences'").first<{ name: string }>();
+    return row !== null;
+  }
+
+  async readRunnerPreference(actorSubject: string, workspaceId?: string): Promise<RunnerPreference> {
+    assertRunnerPreferenceInput(actorSubject);
+    const row = await this.#db.prepare("select revision, runner_profile_id from install_runner_preferences where actor_subject = ? and scope_key = ?")
+      .bind(actorSubject, runnerPreferenceScope(workspaceId)).first<{ revision: number; runner_profile_id: string | null }>();
+    return row ? parseRunnerPreference(row.revision, row.runner_profile_id) : { revision: 0, runnerProfileId: null };
+  }
+
+  async saveRunnerPreference(input: { actorSubject: string; workspaceId?: string; expectedRevision: number; runnerProfileId: string | null }): Promise<RunnerPreference | undefined> {
+    assertRunnerPreferenceInput(input.actorSubject, input.expectedRevision, input.runnerProfileId);
+    const scope = runnerPreferenceScope(input.workspaceId);
+    const result = await this.#db.prepare(`insert into install_runner_preferences (actor_subject, scope_key, revision, runner_profile_id)
+      values (?, ?, 1, ?) on conflict (actor_subject, scope_key) do update set revision = revision + 1, runner_profile_id = excluded.runner_profile_id
+      where install_runner_preferences.revision = ?`).bind(input.actorSubject, scope, input.runnerProfileId, input.expectedRevision).run();
+    if ((result.meta?.changes ?? 0) !== 1) return undefined;
+    return await this.readRunnerPreference(input.actorSubject, input.workspaceId);
   }
 
   async create(

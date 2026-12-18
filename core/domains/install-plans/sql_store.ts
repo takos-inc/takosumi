@@ -20,6 +20,10 @@ import {
   type FailUnclaimedGitInstallPlanInput,
   type GitInstallPlanScope,
   type GitInstallPlanStore,
+  type RunnerPreference,
+  assertRunnerPreferenceInput,
+  parseRunnerPreference,
+  runnerPreferenceScope,
   type ListOpenGitInstallAttemptsInput,
   type PreparingGitPlanCoordinator,
   type StoredGitInstallPlan,
@@ -54,6 +58,37 @@ export class SqlGitInstallPlanStore implements GitInstallPlanStore {
 
   constructor(client: SqlClient) {
     this.#client = client;
+  }
+
+  async supportsRunnerPreferences(): Promise<boolean> {
+    const result = await this.#client.query<{ present: boolean }>(
+      "select exists (select 1 from information_schema.tables where table_schema = current_schema() and table_name = $1) as present",
+      ["takosumi_install_runner_preferences"],
+    );
+    if (result.rows.length !== 1 || typeof result.rows[0]?.present !== "boolean") throw new TypeError("Runner preference schema discovery is indeterminate");
+    return result.rows[0].present;
+  }
+
+  async readRunnerPreference(actorSubject: string, workspaceId?: string): Promise<RunnerPreference> {
+    assertRunnerPreferenceInput(actorSubject);
+    const result = await this.#client.query<{ revision: number | string; runner_profile_id: string | null }>(
+      "select revision, runner_profile_id from takosumi_install_runner_preferences where actor_subject = $1 and scope_key = $2",
+      [actorSubject, runnerPreferenceScope(workspaceId)],
+    );
+    const row = result.rows[0];
+    return row ? parseRunnerPreference(row.revision, row.runner_profile_id) : { revision: 0, runnerProfileId: null };
+  }
+
+  async saveRunnerPreference(input: { actorSubject: string; workspaceId?: string; expectedRevision: number; runnerProfileId: string | null }): Promise<RunnerPreference | undefined> {
+    assertRunnerPreferenceInput(input.actorSubject, input.expectedRevision, input.runnerProfileId);
+    const result = await this.#client.query(
+      `insert into takosumi_install_runner_preferences (actor_subject, scope_key, revision, runner_profile_id) values ($1, $2, 1, $3)
+       on conflict (actor_subject, scope_key) do update set revision = takosumi_install_runner_preferences.revision + 1, runner_profile_id = excluded.runner_profile_id
+       where takosumi_install_runner_preferences.revision = $4 returning revision, runner_profile_id`,
+      [input.actorSubject, runnerPreferenceScope(input.workspaceId), input.runnerProfileId, input.expectedRevision],
+    );
+    if (!result.rows[0]) return undefined;
+    return parseRunnerPreference(result.rows[0].revision, result.rows[0].runner_profile_id);
   }
 
   async create(
