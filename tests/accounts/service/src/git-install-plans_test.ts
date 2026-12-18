@@ -895,6 +895,52 @@ for (const scopePath of [".", "nested/app"]) {
   });
 }
 
+test("Runner settings sync per account and Workspace and stay pinned across a replay", async () => {
+  const fixture = installFixture();
+  const account = "/api/v1/install-plans";
+  const workspace = "/api/v1/workspaces/ws_install/install-plans";
+  const route = account + "/runner-preference";
+  fixture.operations.workspaces.listWorkspacesByOwner = async (accountId) =>
+    accountId === WORKSPACE.ownerUserId ? [WORKSPACE] : [];
+  let available = true;
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: available ? [{ id: "team", lifecycle: { state: "active" }, availability: { state: "available" } }] : [],
+  } as unknown as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  const read = async (path: string, user = WORKSPACE.ownerUserId) =>
+    (await (await fixture.requestAsSession(path + "?open=1&runnerProfiles=1", "GET", undefined, user)).json()).runnerPreference;
+  const save = { expectedRevision: 0, runnerProfileId: "team" };
+  expect(await read(account)).toEqual({ revision: 0, runnerProfileId: null });
+  expect((await fixture.request(route, "PUT", save)).status).toBe(403);
+  expect((await fixture.requestAsSession(route, "PUT", save, undefined, async () => "denied")).status).toBe(403);
+  expect((await fixture.requestAsSession(route, "PUT", { ...save, actorSubject: "other" })).status).toBe(400);
+  expect((await fixture.requestAsSession(route, "PUT", save)).status).toBe(200);
+  expect((await fixture.requestAsSession(route, "PUT", save)).status).toBe(409);
+  expect(await read(account)).toEqual({ revision: 1, runnerProfileId: "team" });
+  expect(await read(account, "other")).toEqual({ revision: 0, runnerProfileId: null });
+  const personal = await fixture.requestAsSession(account, "POST", attemptBody(), undefined, undefined, "personal-profile");
+  expect(personal.status).toBe(201);
+  expect((await personal.json()).installPlan.options.runnerProfileId).toBe("team");
+  expect(await read(workspace)).toEqual({ revision: 0, runnerProfileId: null });
+  expect((await fixture.requestAsSession(workspace + "/runner-preference", "PUT", save)).status).toBe(200);
+  expect(await read(workspace)).toEqual({ revision: 1, runnerProfileId: "team" });
+  const start = (key: string) => fixture.requestAsSession(workspace, "POST", attemptBody(), undefined, undefined, key);
+  const first = await start("runner-cross-device");
+  expect(first.status).toBe(201);
+  const plan = (await first.json()).installPlan;
+  expect(plan.options.runnerProfileId).toBe("team");
+  available = false;
+  expect((await start("withdrawn-runner")).status).toBe(400);
+  expect((await fixture.requestAsSession(workspace + "/runner-preference", "PUT", {
+    expectedRevision: 1, runnerProfileId: null,
+  })).status).toBe(200);
+  expect(await read(workspace)).toEqual({ revision: 2, runnerProfileId: null });
+  const replay = await start("runner-cross-device");
+  expect((await replay.json()).installPlan).toMatchObject({ id: plan.id, options: { runnerProfileId: "team" } });
+  expect((await (await start("after-reset")).json()).installPlan.options.runnerProfileId).toBeUndefined();
+  expect(fixture.counts.capsule).toBe(0);
+  expect(fixture.applyCalls).toBe(0);
+});
+
 test("a missing default Runner prevents a new install without invalidating a previous receipt", async () => {
   const fixture = installFixture();
   const endpoint = "/api/v1/workspaces/ws_install/install-plans";
@@ -6737,6 +6783,7 @@ function installFixture(
     body?: unknown,
     subject = WORKSPACE.ownerUserId,
     reauthorizeBearer?: () => Promise<"current" | "denied" | "signed_out">,
+    idempotencyKey?: string,
   ): Promise<Response> {
     // Trusted composition seam: the test supplies already-authenticated
     // session context, never an HTTP bearer or fabricated account credential.
@@ -6744,7 +6791,8 @@ function installFixture(
     const response = await handleAuthenticatedControlRoute({
       request: new Request(url, {
         method,
-        headers: body === undefined ? {} : { "content-type": "application/json" },
+        headers: { ...(body === undefined ? {} : { "content-type": "application/json" }),
+          ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
       url,

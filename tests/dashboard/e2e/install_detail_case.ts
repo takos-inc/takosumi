@@ -3986,6 +3986,40 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.answers).toHaveLength(1);
     });
 
+    test("Runner settings sync from the server and a stale browser cannot overwrite a newer choice", async ({ page }) => {
+      const fixture = await detailFixture(page, base);
+      let saved: { revision: number; runnerProfileId: string | null } = { revision: 0, runnerProfileId: null };
+      const writes: unknown[] = [];
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["home", "other"], runnerPreference: saved } }));
+      await page.route("**/api/v1/install-plans/runner-preference", (route) => {
+        const body = route.request().postDataJSON();
+        writes.push(body);
+        if (body.expectedRevision !== saved.revision) {
+          return route.fulfill({ status: 409, json: { error: { code: "runner_preference_conflict" } } });
+        }
+        saved = { revision: saved.revision + 1, runnerProfileId: body.runnerProfileId };
+        return route.fulfill({ json: { runnerPreference: saved } });
+      });
+      await page.goto("/account#runner-settings");
+      const choices = page.getByRole("combobox", { name: "Runner profile" });
+      await choices.selectOption("home");
+      await expect(choices).toHaveValue("home");
+      expect(writes).toEqual([{ expectedRevision: 0, runnerProfileId: "home" }]);
+      await page.evaluate(() => {
+        for (const key of Object.keys(localStorage)) if (key.startsWith("takosumi.runner.")) localStorage.removeItem(key);
+      });
+      await page.reload();
+      await expect(choices).toHaveValue("home");
+      saved = { revision: 2, runnerProfileId: "other" };
+      await choices.selectOption("");
+      await expect(choices).toHaveValue("other");
+      await expect(page.getByText("Could not save the Runner setting.")).toBeVisible();
+      expect(saved).toEqual({ revision: 2, runnerProfileId: "other" });
+      expect(writes).toHaveLength(2);
+      expect(fixture.attempts.log.creates).toHaveLength(0);
+    });
+
     test("Runner settings persist independently of the install destination on a narrow screen", async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       const f = await detailFixture(page, base, true, false, "not_applicable", {

@@ -543,12 +543,12 @@ export default function AppInstallPage(props: {
   }));
   const runnerProfile = preference.value;
   const [unavailableRunner, setUnavailableRunner] = createSignal<string>();
-  createEffect(on([preference.key, runnerProfile], () => setUnavailableRunner(undefined)));
+  createEffect(on([preference.key, runnerProfile, preference.revision], () => setUnavailableRunner(undefined)));
   const missingRunner = () => runnerProfile() === null || unavailableRunner() === runnerProfile();
   const verifyRunner = async (workspace: string, isCurrent: () => boolean) => {
-    const { listInstallRunnerProfiles } = await import("../../lib/control-api-install-profiles.ts");
-    if (!isCurrent()) return [];
-    return listInstallRunnerProfiles(workspace || undefined, { isCurrent });
+    const { readInstallRunnerSettings } = await import("../../lib/control-api-install-profiles.ts");
+    if (!isCurrent()) return undefined;
+    return readInstallRunnerSettings(workspace || undefined, { isCurrent });
   };
   const [connectionsDisclosureOpened, setConnectionsDisclosureOpened] = createSignal(false);
   const [openSourceFields, setOpenSourceFields] = createSignal(false);
@@ -752,7 +752,7 @@ export default function AppInstallPage(props: {
     void InstallScreen.preload().catch(() => {});
   };
 
-  const install = (separateFrom = "", verifiedRunner?: string) => {
+  const install = (separateFrom = "", verifiedRunner?: string, useAccountRunner = false) => {
     // A Store tap or an outstanding inventory refresh must not bypass a
     // newly discovered receipt. Only the separate-app action opts into this.
     if (separateFrom !== relatedIds()) return;
@@ -777,12 +777,13 @@ export default function AppInstallPage(props: {
       void Promise.all([
         checkInventory ? refetchInstalledApps() : undefined,
         checkRunner ? verifyRunner(workspaceId, () => !disposed && sameSession() &&
-          currentWorkspaceId() === workspaceId && clicked === intent()).catch(() => []) : undefined,
-      ]).then(([fresh, ids]) => {
+          currentWorkspaceId() === workspaceId && clicked === intent()).catch(() => undefined) : undefined,
+      ]).then(([fresh, settings]) => {
         if (disposed || !sameSession() || currentWorkspaceId() !== workspaceId ||
           installPageIdentity(location.pathname, location.search) !== candidateIdentity ||
           `${location.pathname}${location.search}` !== clickedRoute || clicked !== intent()) return;
-        if (checkRunner && !ids?.some((choice) => choice.id === selectedRunner)) {
+        const synchronized = Boolean(settings?.preference?.revision);
+        if (checkRunner && !synchronized && !settings?.profiles.some((choice) => choice.id === selectedRunner)) {
           setUnavailableRunner(selectedRunner);
           return;
         }
@@ -793,7 +794,7 @@ export default function AppInstallPage(props: {
         }
         if (matches !== existingApps().map((app) => app.capsuleId).sort().join("\n")) return;
         setVerifyingInstalled(false);
-        install(separateFrom, selectedRunner);
+        install(separateFrom, selectedRunner, synchronized);
       }).catch(() => {
         // Inventory errors are shown beside the existing-app list.
       }).finally(() => setVerifyingInstalled(false));
@@ -829,7 +830,7 @@ export default function AppInstallPage(props: {
         sourcePath: candidateSourcePath(),
         modulePath: candidateModulePath() ?? "",
         ...(selected ? { authConnectionId: selected.id } : {}),
-        ...(selectedRunner ? { runnerProfileId: selectedRunner } : {}),
+        ...(selectedRunner && !useAccountRunner ? { runnerProfileId: selectedRunner } : {}),
       },
       {
         fromStore: fromStore(),

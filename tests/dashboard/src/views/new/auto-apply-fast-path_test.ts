@@ -39,7 +39,7 @@ if (process.env.TAKOSUMI_BROWSER_SUBTEST !== "1") {
       new Response(child.stderr).text(),
     ]);
     expect({ exitCode, stdout, stderr }).toMatchObject({ exitCode: 0 });
-    expect(stderr).toContain("9 pass");
+    expect(stderr).toContain("10 pass");
     expect(stderr).toContain("0 fail");
   }, 90_000);
 } else {
@@ -187,6 +187,34 @@ if (process.env.TAKOSUMI_BROWSER_SUBTEST !== "1") {
         "answerGitInstallAttempt",
       ]);
       expect(attempt.view().stage).toBe("review");
+    } finally {
+      dispose();
+    }
+  });
+
+  test("a server-selected Runner cannot inherit a browser fast-path approval", async () => {
+    calls.length = 0;
+    const response = respond(readyInputs, 1);
+    handlers = {
+      createGitInstallAttempt: async () => ({
+        ...response,
+        installPlan: { ...response.installPlan, options: { runnerProfileId: "team" } },
+      }),
+    };
+    let dispose!: () => void;
+    const attempt = solid.createRoot((d: () => void) => {
+      dispose = d;
+      const [attemptId, setAttemptId] = solid.createSignal<string | undefined>(undefined);
+      return useInstallAttempt({
+        principalId: "sub_me", accountId: "ws_alpha", attemptId,
+        onStarted: (id) => setAttemptId(id), onLeft: () => setAttemptId(undefined), settleMs: 10_000,
+      });
+    });
+    try {
+      await attempt.start(candidate, { fromStore: false, autoApply: true });
+      await flush();
+      expect(attempt.autoApplyArmed()).toBe(false);
+      expect(calls.map((call) => call.name)).toEqual(["createGitInstallAttempt"]);
     } finally {
       dispose();
     }

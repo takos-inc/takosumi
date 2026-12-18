@@ -753,6 +753,12 @@ export const postgresStorageTableDefinitions: readonly StorageTableDefinition[] 
       indexes: [["space_id"], ["space_id", "created_at", "id"]],
     },
     {
+      name: "takosumi_install_runner_preferences",
+      domain: "deploy",
+      columns: ["actor_subject", "scope_key", "revision", "runner_profile_id"],
+      primaryKey: ["actor_subject", "scope_key"],
+    },
+    {
       name: "takosumi_git_install_plans",
       domain: "deploy",
       columns: [

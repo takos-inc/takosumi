@@ -895,6 +895,8 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | --- | --- | --- |
 | POST | `/api/v1/workspaces/{workspaceId}/install-plans` | Create or replay an idempotent Git install plan or install attempt |
 | GET | `/api/v1/workspaces/{workspaceId}/install-plans` | List the caller's unfinished installs (`open=1`) |
+| PUT | `/api/v1/install-plans/runner-preference` | Save the signed-in account's Runner choice |
+| PUT | `/api/v1/workspaces/{workspaceId}/install-plans/runner-preference` | Save the signed-in user's Runner choice in this Workspace |
 | GET | `/api/v1/install-plans/{installPlanId}` | Read an install plan without advancing it |
 | PATCH | `/api/v1/install-plans/{installPlanId}` | Answer an install attempt that is waiting for input (generation CAS) |
 | DELETE | `/api/v1/install-plans/{installPlanId}` | Discard an install attempt, or an install plan before it recorded its app |
@@ -907,16 +909,27 @@ offered customer OCI profile. The selection is always the opaque profile ID.
 Only active, available profiles are returned. Ordinary listings skip discovery. If the catalog is
 unavailable, the list of attempts still works and the field is omitted.
 
-The dashboard stores the selected profile ID under Account > Runner settings,
-scoped to this browser, principal, account and Workspace. The setting applies
-to new installations only. The installation screen has no Runner picker.
-It links to settings if the saved profile is unavailable, without trying a
-different execution host. A preference never stores a credential or consent.
+Account > Runner settings controls new installations across devices using
+the same account session identity. The legacy Workspace route keeps a
+separate choice per account and Workspace. The installation screen links to
+settings when a profile is unavailable. No credential or spending approval
+is stored in the preference.
 
-On a new attempt, `options.runnerProfileId` selects one of those IDs.
-Omit it for the configured default. The selection is part of the request
-digest and remains visible in the plan options. Choosing another profile
-requires a new attempt and idempotency key. The server checks the catalog
+A signed-in session requesting `open=1&runnerProfiles=1` receives
+`runnerPreference: {revision, runnerProfileId}` on D1 v80 or PostgreSQL v126.
+Revision zero means there is no saved choice. PUT to the matching collection's
+`runner-preference` path with `{expectedRevision, runnerProfileId}`. Use
+`null` to restore the service default. A successful PUT advances the revision.
+HTTP 409 requires a fresh read. An unconfirmed write must be reconciled by
+reading the settings before trying another change. A previous schema omits
+the preference, retaining browser-local selection. Once synchronization is
+available the owner can explicitly adopt an existing browser choice.
+
+For a new attempt, an explicit `options.runnerProfileId` takes precedence.
+If omitted, the account session uses the saved choice or the configured
+default. The server resolves that choice after checking for an idempotent
+retry, then pins the selected ID in the new attempt. A saved profile cannot
+arm automatic Apply. The server checks the catalog
 before accepting a new choice. An unavailable selected profile or missing
 service default returns HTTP 400 `runner_profile_unavailable` before a new
 attempt is recorded. Matching retries can still recover their original

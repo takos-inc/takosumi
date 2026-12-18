@@ -2,25 +2,59 @@ import type { ListOpenGitInstallPlansResponse } from "takosumi-contract";
 import { appOwnershipAvailable, BASE, legacyWorkspaceFor404 } from "./control-api-core.ts";
 import { controlFetch, type RequestOpts } from "./control-transport.ts";
 
-/** Optional public IDs on the same collection that accepts this install.
- * Reading settings must never bootstrap a Workspace or fetch internal profiles. */
-export async function listInstallRunnerProfiles(
+type Preference = NonNullable<ListOpenGitInstallPlansResponse["runnerPreference"]>;
+type Scope = Pick<RequestOpts, "isCurrent" | "signal">;
+const profileId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+
+function checkedPreference(value: Preference | undefined): Preference {
+  if (!value || !Number.isSafeInteger(value.revision) || value.revision < 0 ||
+    (value.runnerProfileId !== null && (typeof value.runnerProfileId !== "string" ||
+      !profileId.test(value.runnerProfileId) || !value.revision))) {
+    throw new Error("Invalid Runner preference");
+  }
+  return value;
+}
+
+export interface InstallRunnerSettings {
+  readonly profiles: readonly { id: string; connectionName?: string }[];
+  readonly preference?: Preference;
+  readonly save?: (id: string | null, expectedRevision: number, scope: Scope) => Promise<Preference>;
+}
+
+/** Resolve the settings endpoint once. A save cannot switch to another namespace. */
+export async function readInstallRunnerSettings(
   workspaceId: string | undefined,
-  scope: Pick<RequestOpts, "isCurrent" | "signal"> = {},
-): Promise<readonly { id: string; connectionName?: string }[]> {
+  scope: Scope = {},
+): Promise<InstallRunnerSettings> {
   const personal = await appOwnershipAvailable(scope.signal);
   const legacyId = personal ? undefined : await legacyWorkspaceFor404(workspaceId, scope);
-  if (!personal && !legacyId) return [];
+  if (!personal && !legacyId) return { profiles: [] };
   const prefix = legacyId ? `${BASE}/workspaces/${encodeURIComponent(legacyId)}` : BASE;
   const body = await controlFetch<Partial<ListOpenGitInstallPlansResponse>>(
     `${prefix}/install-plans?open=1&runnerProfiles=1`, { ...scope, cache: "no-store" },
   );
-  const ids = body.runnerProfileIds;
-  if (!Array.isArray(ids)) return [];
-  return [...new Set(ids.filter((id): id is string =>
-    typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(id)
+  const ids = Array.isArray(body.runnerProfileIds) ? body.runnerProfileIds : [];
+  const profiles = [...new Set(ids.filter((id): id is string =>
+    typeof id === "string" && profileId.test(id)
   ))].map((id) => {
     const name = body.runnerConnectionNames?.[id];
     return typeof name === "string" && name.trim() ? { id, connectionName: name.trim().slice(0, 128) } : { id };
   });
+  if (body.runnerPreference === undefined) return { profiles };
+  return {
+    profiles,
+    preference: checkedPreference(body.runnerPreference),
+    async save(runnerProfileId, expectedRevision, requestScope) {
+      const result = await controlFetch<{ runnerPreference: Preference }>(
+        `${prefix}/install-plans/runner-preference`, {
+          ...requestScope, method: "PUT", body: { runnerProfileId, expectedRevision },
+        },
+      );
+      const saved = checkedPreference(result.runnerPreference);
+      if (saved.revision !== expectedRevision + 1 || saved.runnerProfileId !== runnerProfileId) {
+        throw new Error("Runner preference was not confirmed");
+      }
+      return saved;
+    },
+  };
 }

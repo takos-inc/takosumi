@@ -1212,7 +1212,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     if (created.userAction.kind !== "review_run") {
       setStartedInSessionId(created.installPlan.id);
     }
-    if (adoptOptions.autoApply && created.userAction.kind !== "review_run") {
+    if (adoptOptions.autoApply && !created.installPlan.options.runnerProfileId && created.userAction.kind !== "review_run") {
       setAutoApplyArmed(true);
     }
     setLoadFailed(false);
@@ -1307,7 +1307,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (stillOpening()) {
         const message = installErrorMessage(cause);
         if (cause instanceof ControlApiError && !cause.isIndeterminate && startOptions.onRunnerUnavailable &&
-          (cause.code === "runner_profile_unavailable" || cause.code === "runner_capability_missing")) {
+          (cause.code === "runner_profile_unavailable" || cause.code === "runner_capability_missing" ||
+            cause.code === "runner_settings_unavailable")) {
           startOptions.onRunnerUnavailable();
         } else if (personalStart && cause instanceof ControlApiError && !cause.isIndeterminate &&
           cause.status === 403 && cause.code === "management_subscription_required") {

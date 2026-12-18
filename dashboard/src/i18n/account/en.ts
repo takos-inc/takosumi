@@ -70,6 +70,8 @@ export const enAccount: Record<keyof typeof jaAccount, string> = {
   "account.passkey.session": "Your account session could not be confirmed. Sign in again and retry.",
   "account.passkey.title": "Passkey",
   "account.passkey.unavailable": "Passkey enrollment is temporarily unavailable. Try again later.",
+  "account.runner.synced": "New installations use this Runner across your devices. Changing it does not move existing apps or approve spending.",
+  "account.runner.sync": "Use this browser’s choice on all devices",
   "account.runner.title": "Runner settings",
   "account.runner.hint": "Choose where new installations run in this browser, independently of the deployment destination. This does not change existing apps or approve spending.",
   "account.runner.label": "Runner profile",

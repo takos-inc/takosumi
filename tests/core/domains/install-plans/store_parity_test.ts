@@ -2259,12 +2259,9 @@ test("D1 revision Plan lookup does not treat an absent SELECT result array as no
 test("Runner preference persistence has scoped revision CAS parity", async () => {
   const postgres = await PGliteSqlClient.create();
   const d1 = new SqliteFakeD1();
-  await postgres.query(`create table if not exists takosumi_install_runner_preferences (
-    actor_subject text not null, scope_key text not null, revision integer not null,
-    runner_profile_id text null, primary key (actor_subject, scope_key))`);
-  await d1.prepare(`create table if not exists install_runner_preferences (
-    actor_subject text not null, scope_key text not null, revision integer not null,
-    runner_profile_id text null, primary key (actor_subject, scope_key))`).run();
+  await ensureD1OpenTofuLedgerSchema(d1, { throughMigrationVersion: 79 });
+  expect(await new D1GitInstallPlanStore(d1).supportsRunnerPreferences()).toBe(false);
+  await ensureD1OpenTofuLedgerSchema(d1);
   try {
     const stores: readonly GitInstallPlanStore[] = [
       new InMemoryGitInstallPlanStore(), new SqlGitInstallPlanStore(postgres), new D1GitInstallPlanStore(d1),
@@ -2283,6 +2280,16 @@ test("Runner preference persistence has scoped revision CAS parity", async () =>
       expect(await store.readRunnerPreference("actor", "ws")).toEqual({ revision: 1, runnerProfileId: null });
       expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 1, runnerProfileId: null }))
         .toEqual({ revision: 2, runnerProfileId: null });
+      const concurrent = await Promise.all(["a", "b"].map((id) =>
+        store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 2, runnerProfileId: id })));
+      const accepted = concurrent.filter((result) => result !== undefined);
+      expect(accepted).toHaveLength(1);
+      expect(accepted[0]?.revision).toBe(3);
+      expect(await store.readRunnerPreference("actor")).toEqual(accepted[0]!);
+      const restarted = store instanceof D1GitInstallPlanStore ? new D1GitInstallPlanStore(d1)
+        : store instanceof SqlGitInstallPlanStore ? new SqlGitInstallPlanStore(postgres) : store;
+      expect(await restarted.readRunnerPreference("actor")).toEqual(accepted[0]!);
+      expect(await restarted.readRunnerPreference("other")).toEqual({ revision: 0, runnerProfileId: null });
       await expect(store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 2, runnerProfileId: "bad id" })).rejects.toBeInstanceOf(TypeError);
       await expect(store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 2, runnerProfileId: "runner:colon" })).rejects.toBeInstanceOf(TypeError);
     }

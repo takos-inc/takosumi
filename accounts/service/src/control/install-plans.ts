@@ -155,6 +155,8 @@ export async function handleWorkspaceInstallPlans(
      * so a key replays per account even if the namespace changed.
      */
     readonly idempotencyWorkspaceIds?: readonly string[];
+    /** A retained personal namespace is not a Workspace-scoped preference. */
+    readonly accountInstall?: true;
     /** The delegate app whose own token creates the plan for its user (POST /install-plans only). */
     readonly delegateCapsuleId?: string;
   } = {},
@@ -259,7 +261,17 @@ export async function handleWorkspaceInstallPlans(
     await ctx.operations.workspaces.captureManagementAuthority(workspaceId);
   const now = new Date().toISOString();
   if (attempt) {
-    const selected = attempt.options.runnerProfileId;
+    // Resolve once after replay detection. A retry must return the original
+    // assignment even after the owner changes settings on another device.
+    let selected = attempt.options.runnerProfileId;
+    if (!selected && !delegateCapsuleId && canUseRunnerPreference(ctx)) {
+      try {
+        const preference = await readRunnerPreference(ctx, options.accountInstall ? undefined : workspaceId);
+        selected = preference?.runnerProfileId ?? undefined;
+      } catch {
+        return runnerSettingsUnavailable(ctx);
+      }
+    }
     if (selected
       ? delegateCapsuleId || !(await selectableRunners(ctx, workspaceId)).ids.includes(selected)
       : ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject) === false) {
@@ -278,7 +290,7 @@ export async function handleWorkspaceInstallPlans(
       mode: "attempt",
       source: attempt.source,
       capsule: { ...attempt.capsule, name: attempt.capsule.name ?? newInstallName() },
-      options: attempt.options,
+      options: selected ? { ...attempt.options, runnerProfileId: selected } : attempt.options,
       phase: "syncing_source",
       generation: 0,
       createdAt: now,
@@ -451,6 +463,9 @@ export async function handleInstallPlans(
   segments: readonly string[],
   method: string,
 ): Promise<Response | undefined> {
+  if (segments.length === 2 && segments[0] === "install-plans" && segments[1] === "runner-preference") {
+    return saveInstallRunnerPreference(ctx, method);
+  }
   if (segments[0] === "install-plans" && segments.length === 1) {
     if (method !== "POST") return methodNotAllowed("POST");
     // An account credential installs for its account. The one other credential
@@ -497,6 +512,7 @@ export async function handleInstallPlans(
       .map((workspace) => workspace.id);
     return await handleWorkspaceInstallPlans(ctx, namespace.id, method, {
       idempotencyWorkspaceIds: ownNamespaces,
+      accountInstall: true,
       ...(delegated ? { delegateCapsuleId: ctx.session.appIds![0] } : {}),
     });
   }
@@ -663,7 +679,16 @@ export async function listOpenInstallAttempts(
   const { ids: runnerProfileIds, names } = ctx.url.searchParams.get("runnerProfiles") === "1"
     ? await selectableRunners(ctx, workspaceId)
     : { ids: [], names: undefined };
+  let preference;
+  if (ctx.url.searchParams.get("runnerProfiles") === "1" && canUseRunnerPreference(ctx)) {
+    try {
+      preference = await readRunnerPreference(ctx, workspaceId);
+    } catch {
+      return runnerSettingsUnavailable(ctx);
+    }
+  }
   const body: ListOpenGitInstallPlansResponse = {
+    ...(preference ? { runnerPreference: preference } : {}),
     installPlans,
     ...(runnerProfileIds.length ? { runnerProfileIds } : {}),
     ...(names ? { runnerConnectionNames: names } : {}),
@@ -672,6 +697,57 @@ export async function listOpenInstallAttempts(
 }
 
 const RUNNER_CHOICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+
+function canUseRunnerPreference(ctx: ControlDispatchContext): boolean {
+  const session = ctx.session;
+  return session.credential === "session" && session.workspaceId === undefined && session.appIds === undefined;
+}
+
+function runnerSettingsUnavailable(ctx: ControlDispatchContext): Response {
+  return errorJson("runner_settings_unavailable", "Runner settings are temporarily unavailable.", 503, ctx.request);
+}
+
+async function readRunnerPreference(ctx: ControlDispatchContext, workspaceId?: string) {
+  const store = ctx.operations.gitInstallPlans;
+  if (!await store.supportsRunnerPreferences()) return undefined;
+  return store.readRunnerPreference(ctx.session.subject, workspaceId);
+}
+
+export async function saveInstallRunnerPreference(
+  ctx: ControlDispatchContext,
+  method: string,
+  workspaceId?: string,
+): Promise<Response> {
+  if (method !== "PUT") return methodNotAllowed("PUT");
+  if (!canUseRunnerPreference(ctx)) {
+    return errorJson("forbidden", "An account session is required to update Runner settings.", 403, ctx.request);
+  }
+  const body = await readJsonObject(ctx.request);
+  const id = body?.runnerProfileId;
+  const expectedRevision = body?.expectedRevision;
+  if (!body || !hasOnlyKeys(body, ["expectedRevision", "runnerProfileId"]) ||
+    typeof expectedRevision !== "number" || !Number.isSafeInteger(expectedRevision) ||
+    expectedRevision < 0 || (id !== null && (typeof id !== "string" || !RUNNER_CHOICE.test(id)))) {
+    return errorJson("invalid_request", "Supply the current revision and one Runner ID or null.", 400, ctx.request);
+  }
+  if (id && !(await selectableRunners(ctx, workspaceId)).ids.includes(id)) {
+    return errorJson("runner_profile_unavailable", "Choose an available Runner profile in settings.", 400, ctx.request);
+  }
+  const store = ctx.operations.gitInstallPlans;
+  try {
+    if (!await store.supportsRunnerPreferences()) return runnerSettingsUnavailable(ctx);
+    if (ctx.session.reauthorizeBearer && await ctx.session.reauthorizeBearer() !== "current") {
+      return errorJson("forbidden", "The account session is no longer current.", 403, ctx.request);
+    }
+    const saved = await store.saveRunnerPreference({
+      actorSubject: ctx.session.subject, workspaceId, runnerProfileId: id, expectedRevision,
+    });
+    if (!saved) return errorJson("runner_preference_conflict", "Reload Runner settings before saving.", 409, ctx.request);
+    return json({ runnerPreference: saved }, 200, { "cache-control": "no-store" });
+  } catch {
+    return runnerSettingsUnavailable(ctx);
+  }
+}
 
 // Keep the internal profile, backend and credential policy server-side.
 // A catalog outage must not prevent recovery of an existing attempt.
@@ -2981,7 +3057,7 @@ function canRequestBackgroundInstall(ctx: ControlDispatchContext, plan: StoredGi
   const { session, operations } = ctx;
   return session.credential === "session" && !!session.reauthorizeBearer &&
     session.appIds === undefined && session.workspaceId === undefined && !plan.delegateCapsuleId &&
-    plan.mode === "attempt" && (plan.operation ?? "install") === "install" &&
+    plan.mode === "attempt" && !plan.options.runnerProfileId && (plan.operation ?? "install") === "install" &&
     plan.createdBy === session.subject && plan.actorSubject === session.subject &&
     plan.phase === "awaiting_input" && plan.awaitingInput === "inputs" &&
     !plan.creationAttempted && !plan.planRunId && !plan.capsuleId &&

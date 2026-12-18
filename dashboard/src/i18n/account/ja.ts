@@ -68,6 +68,8 @@ export const jaAccount = {
   "account.passkey.session": "アカウントのセッションを確認できませんでした。サインインし直して再試行してください。",
   "account.passkey.title": "パスキー",
   "account.passkey.unavailable": "現在パスキーを登録できません。時間をおいて再試行してください。",
+  "account.runner.synced": "このアカウントで新しく導入するアプリの実行先を端末間で共有します。既存のアプリや支出の承認には影響しません。",
+  "account.runner.sync": "このブラウザの選択をほかの端末でも使う",
   "account.runner.title": "Runner の設定",
   "account.runner.hint": "このブラウザで新しく導入するアプリの実行先です。配備先とは別に選べます。設定を変えても、既存のアプリや支出の承認には影響しません。",
   "account.runner.label": "実行先",

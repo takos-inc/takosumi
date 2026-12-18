@@ -14,7 +14,7 @@ import {
   reconcileGitInstallPlan,
   resetAppOwnershipCache,
 } from "../../../../dashboard/src/lib/control-api.ts";
-import { listInstallRunnerProfiles } from "../../../../dashboard/src/lib/control-api-install-profiles.ts";
+import { readInstallRunnerSettings } from "../../../../dashboard/src/lib/control-api-install-profiles.ts";
 
 const ID = "gip_0123456789abcdef";
 const originalFetch = globalThis.fetch;
@@ -269,12 +269,12 @@ test("Runner choices use the install collection and never accept URLs, malformed
   const calls = record(() => ({ installPlans: [], runnerConnectionNames: { "team-1": "Tokyo", missing: "Other" }, runnerProfileIds: [
     "team-1", "https://example.org", "team-1", "other.local_2", "a".repeat(129), "", null, { id: "not-a-string" },
   ] }));
-  expect(await listInstallRunnerProfiles("ws_one")).toEqual([{ id: "team-1", connectionName: "Tokyo" }, { id: "other.local_2" }]);
+  expect((await readInstallRunnerSettings("ws_one")).profiles).toEqual([{ id: "team-1", connectionName: "Tokyo" }, { id: "other.local_2" }]);
   expect(calls.map(({ method, url }) => [method, url])).toEqual([
     ["GET", "/api/v1/apps?projection=home"], ["GET", "/api/v1/install-plans?open=1&runnerProfiles=1"],
   ]);
   record(() => ({ installPlans: [] }));
-  expect(await listInstallRunnerProfiles(undefined)).toEqual([]);
+  expect((await readInstallRunnerSettings(undefined)).profiles).toEqual([]);
 });
 
 test("legacy Runner discovery reads only the selected Workspace and never creates one", async () => {
@@ -287,9 +287,27 @@ test("legacy Runner discovery reads only the selected Workspace and never create
     }
     return Response.json({ installPlans: [], runnerProfileIds: ["workspace-runner"] });
   }) as typeof fetch;
-  expect(await listInstallRunnerProfiles("ws_one")).toEqual([{ id: "workspace-runner" }]);
+  expect((await readInstallRunnerSettings("ws_one")).profiles).toEqual([{ id: "workspace-runner" }]);
   expect(calls).toEqual([
     "GET /api/v1/apps?projection=home",
     "GET /api/v1/workspaces/ws_one/install-plans?open=1&runnerProfiles=1",
   ]);
+});
+
+test("Runner settings save only the chosen ID with the observed revision and check the response", async () => {
+  const calls = record(({ method }) => method === "PUT"
+    ? { runnerPreference: { revision: 4, runnerProfileId: "team" } }
+    : { runnerProfileIds: ["team"], runnerPreference: { revision: 3, runnerProfileId: null } });
+  const settings = await readInstallRunnerSettings(undefined);
+  expect(await settings.save!("team", settings.preference!.revision, {})).toEqual({ revision: 4, runnerProfileId: "team" });
+  expect(calls.at(-1)).toMatchObject({
+    method: "PUT", url: "/api/v1/install-plans/runner-preference",
+    body: { expectedRevision: 3, runnerProfileId: "team" },
+  });
+  await expect(settings.save!(null, 3, {})).rejects.toThrow("not confirmed");
+});
+
+test("malformed synchronized preferences never become a browser-only selection", async () => {
+  record(() => ({ runnerPreference: { runnerProfileId: "team", revision: -1 } }));
+  await expect(readInstallRunnerSettings(undefined)).rejects.toThrow("Invalid Runner preference");
 });

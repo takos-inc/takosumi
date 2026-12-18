@@ -2281,7 +2281,7 @@ test("control D1 CLI verify reports a ready remote ledger", async () => {
       mode: "verify",
       environment: "staging",
       status: "ready",
-      verification: { latestMigrationVersion: 79 },
+      verification: { latestMigrationVersion: 80 },
     });
   } finally {
     database.close();

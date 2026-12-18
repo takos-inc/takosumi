@@ -27,7 +27,7 @@ export function createRunnerPreference(scope: () => Scope) {
   const [revision, notify] = createSignal(0);
   const refresh = () => notify((value) => value + 1);
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === key()) refresh();
+    if (event.key === null || event.key === key() || event.key === key() + ":revision") refresh();
   };
   window.addEventListener("storage", onStorage);
   window.addEventListener("pageshow", refresh);
@@ -40,7 +40,17 @@ export function createRunnerPreference(scope: () => Scope) {
     return readRunnerPreference(key());
   });
   return {
-    value, key,
+    value, key, revision,
+    synchronized(savedRevision: number) {
+      try {
+        window.localStorage.removeItem(key());
+        window.localStorage.setItem(key() + ":revision", String(savedRevision));
+      } catch {
+        // Browser storage is optional once the service has confirmed the write.
+      } finally {
+        refresh();
+      }
+    },
     save(next: string) {
       if (!valid(next)) return false;
       try {

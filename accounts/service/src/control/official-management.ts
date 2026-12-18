@@ -10,6 +10,11 @@ export type OfficialManagementAuthorization = (session: ControlSession, workspac
 
 function exempt(method: string, parts: readonly string[]): boolean {
   const [root, id, detail] = parts;
+  // A personal preference never creates an attempt or grants spending authority.
+  if (method === "PUT" && (
+    (parts.length === 2 && root === "install-plans" && id === "runner-preference") ||
+    (parts.length === 4 && root === "workspaces" && detail === "install-plans" && parts[3] === "runner-preference")
+  )) return true;
   // Signup, Workspace choice, discovery, billing and data recovery remain usable.
   if (method === "GET" && (
     (root === "dashboard" && (["bootstrap", "overview"].includes(id ?? "") ||
