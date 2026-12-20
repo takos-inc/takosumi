@@ -30,6 +30,7 @@ import {
   runPlatformWorkerApiKeyActivation,
   runPlatformWorkerHostedAuthMaintenanceActivation,
   runPlatformWorkerCodeRelease,
+  runPlatformWorkspaceDirectoryRelease,
   runPlatformWorkerLoginAdmissionRelease,
   runPlatformStartupRead,
   selectRecoveredVersion,
@@ -555,6 +556,7 @@ async function exerciseCodeLane(options: {
   readonly postActivationCandidateReadFailures?: number;
   readonly resume?: "valid" | "wrong-tag" | "wrong-digest" | "wrong-version" | "wrong-predecessor" | "already-serving" | "unhealthy" | "source-drift";
   readonly confirm?: "valid" | "wrong-tag" | "wrong-digest" | "wrong-pins" | "not-serving" | "serving-drift";
+  readonly directory?: "add" | "intervening" | "wrong-pin" | "extra" | "ordinary" | "existing";
   readonly loginAdmission?: "transition" | "normal" | "missing" | "partial" | "already-present";
   readonly apiKeys?: "transition" | "routine" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
     "issuer-changed" | "issuer-split" | "issuer-changed-after-upload" | "product-changed-after-upload" |
@@ -659,6 +661,12 @@ async function exerciseCodeLane(options: {
     tag,
     message: options.resume === "wrong-digest" ? `takosumi-platform-staging-code sha256:${"0".repeat(64)}` : message,
   }));
+  if (options.directory) {
+    const entry = { name: "PrivateWorkspaceBindingWorker", handlers: ["fetch", "currentWorkspace"] };
+    deployed.resources.script.named_handlers.push(entry);
+    if (options.directory === "existing") predecessor.resources.script.named_handlers.push(entry);
+    if (options.directory === "extra") entry.handlers.push("mutate");
+  }
   const rateBindings = [
     { name: "HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER", type: "ratelimit", namespace_id: "2026111401", simple: { limit: 60, period: 60 } },
     { name: "HOSTED_OIDC_LOGIN_IP_RATE_LIMITER", type: "ratelimit", namespace_id: "2026111402", simple: { limit: 10, period: 60 } },
@@ -846,10 +854,13 @@ async function exerciseCodeLane(options: {
   try {
     const apiKeyTransition = options.apiKeys && options.apiKeys !== "routine";
     const maintenanceTransition = maintenance && maintenance !== "routine";
-    await (maintenanceTransition ? runPlatformWorkerHostedAuthMaintenanceActivation
+    const directoryTransition = options.directory && options.directory !== "ordinary";
+    await (directoryTransition ? runPlatformWorkspaceDirectoryRelease
+      : maintenanceTransition ? runPlatformWorkerHostedAuthMaintenanceActivation
       : apiKeyTransition ? runPlatformWorkerApiKeyActivation
       : options.loginAdmission && options.loginAdmission !== "normal" && options.loginAdmission !== "missing" ? runPlatformWorkerLoginAdmissionRelease : runPlatformWorkerCodeRelease)(
-      options.confirm
+      directoryTransition ? ["apply", "--config", configPath, "--predecessor",
+        options.directory === "wrong-pin" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID] : options.confirm
         ? [
           "confirm", "--config", configPath, "--version", CODE_DEPLOYED_ID,
           "--tag", options.confirm === "wrong-tag" ? `tks-stg-code-${"2".repeat(32)}` : tag,
@@ -897,7 +908,7 @@ async function exerciseCodeLane(options: {
           if (options.scopedGateFails) throw new Error("synthetic Worker build unavailable");
         },
         nativeRead: async (path) => {
-          if (pinnedActivation && path === "/workers/scripts/takosumi-staging/versions?page=1&per_page=2") {
+          if ((pinnedActivation || directoryTransition) && path === "/workers/scripts/takosumi-staging/versions?page=1&per_page=2") {
             if (options.hostedHistoryCustodyDrift === "config") {
               writeFileSync(configPath, source + "\n# changed during upload history read\n");
             } else if (options.hostedHistoryCustodyDrift === "assets") {
@@ -907,7 +918,7 @@ async function exerciseCodeLane(options: {
               writeFileSync(dryRunEntry, "changed during upload history read");
             }
             const ids = [CODE_PREDECESSOR_ID];
-            if (pinnedActivation === "unserved-secret-version" ||
+            if ((options.directory === "intervening" && uploadCount > 0) || pinnedActivation === "unserved-secret-version" ||
               (pinnedActivation === "intervening-secret-version" && uploadCount > 0)) {
               ids.push(STATUS_VERSION_ID);
             }
@@ -4385,4 +4396,15 @@ test("legacy Hosted profile refuses a bound foreign public-origin authority", ()
   expect(() => platformExtensionRoutes({ TAKOSUMI_PLATFORM_EXTENSIONS: values })).not.toThrow();
   const selected = render(values).replace('[vars]', '[[services]]\nbinding = "OTHER"\nservice = "other-origin"\n[vars]');
   expect(() => assertConfigTargetsSource(selected, "staging")).toThrow("platform_worker_release_config_source_invalid");
+});
+
+test("only the pinned staging directory transition adds the two private handlers", async () => {
+  expect(await exerciseCodeLane({ directory: "add" })).toMatchObject({ error: undefined, uploadCount: 1, activationCount: 1 });
+  for (const directory of ["wrong-pin", "existing", "extra", "ordinary", "intervening"] as const) {
+    const result = await exerciseCodeLane({ directory });
+    expect(result.error).toBeDefined();
+    expect(result.activationCount).toBe(0);
+    expect(result.uploadCount).toBe(directory === "extra" || directory === "ordinary" || directory === "intervening" ? 1 : 0);
+  }
+  await expect(runPlatformWorkspaceDirectoryRelease(["apply", "--config", "/fixture", "--predecessor", CODE_PREDECESSOR_ID], "production")).rejects.toThrow();
 });

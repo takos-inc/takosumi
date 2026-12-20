@@ -1,3 +1,4 @@
+import { readCurrentWorkspaceBinding } from "./current-workspace-binding.ts";
 import { readRunnerRequests } from "../../worker/src/runner-request-observations.ts";
 import platformWorker, {
   CoordinationObject,
@@ -86,6 +87,16 @@ export class PrivateRunnerExecutionWorker extends WorkerEntrypoint<VersionedPlat
     } catch {
       throw new Error("Runner execution proof unavailable");
     }
+  }
+}
+
+/** Dedicated service binding. Never expose the directory through default fetch. */
+export class PrivateWorkspaceBindingWorker extends WorkerEntrypoint<VersionedPlatformEnv> {
+  fetch(): Response { return new Response(null, { status: 404 }); }
+
+  async currentWorkspace(input: unknown) {
+    try { return await readCurrentWorkspaceBinding(this.env, input); }
+    catch { throw new Error("Workspace directory unavailable"); }
   }
 }
 

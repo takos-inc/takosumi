@@ -66,6 +66,8 @@ const PLATFORM_STAGING_CODE = {
   target: "cloudflare-worker:takosumi-staging",
 };
 
+const WORKSPACE_DIRECTORY = "takosumi-platform-staging-workspace-directory";
+
 const PLATFORM_STAGING_LOGIN_ADMISSION = {
   surface: "takosumi-platform-staging-login-admission",
   environment: "staging",
@@ -238,6 +240,19 @@ const CONTRACT = {
         "post-conditions": "requires the exact issuer Version at readiness and verifies the updated immutable product Version and unchanged bindings, settings, secret names and Runner with the existing anonymous smoke",
         reversal: "the preceding product Version disables API-key admission while retaining the repaired writer",
         "failure-handling": "refuses a changed Version or artifact without activation; reports an incomplete publication without retrying any mutation",
+      },
+    },
+    {
+      surface: WORKSPACE_DIRECTORY,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pins the clean shared staging source and the exact predecessor Version",
+        "independent-review": "review the read-only directory and its denial cases before activation",
+        "post-conditions": "verify only PrivateWorkspaceBindingWorker with currentWorkspace and fetch was added, retaining all previous handlers, bindings, secrets, routes and Runner",
+        reversal: "return to the preceding Worker Version before connecting any caller",
+        "failure-handling": "do not activate unexpected handler changes or retry uncertain writes",
       },
     },
     {
@@ -615,6 +630,12 @@ if (controlSchema) {
     controlSchema.environment,
     ...args,
   ]));
+}
+
+if (selected === WORKSPACE_DIRECTORY) {
+  const { runPlatformWorkspaceDirectoryRelease } = await import("./platform-worker-release.ts");
+  await runPlatformWorkspaceDirectoryRelease(process.argv.slice(3), "staging");
+  process.exit(0);
 }
 
 if (

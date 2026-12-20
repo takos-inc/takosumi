@@ -1179,3 +1179,20 @@ cleanup, records only its SHA-256 digest, and writes `--out-file` once to a new
 owner-private path outside the source checkout. Session-token files follow the
 same owner-private boundary. Cloud extension, payment, and Cloud-capacity
 evidence belongs to the hosting layer, not this OSS runbook.
+
+### Staging Workspace directory
+
+The named `PrivateWorkspaceBindingWorker` accepts only a private
+`currentWorkspace({account, workspaceId})` call. HTTP returns 404. It reads
+the predeployed Accounts and Control stores, checks the staging issuer's
+existing binding and acknowledgement, and returns no roles or payment
+authority. It does not enroll a Workspace. Bind only to an authenticated
+operator service that separately checks Organization permissions.
+
+Use `bun run deploy -- takosumi-platform-staging-workspace-directory apply
+--config <absolute-path> --predecessor <serving-version-id>` once, after
+reviewing the private reader and confirming the staging issuer and platform
+share both databases. The clean pinned candidate may add only that handler
+pair. Version history must confirm direct succession before activation.
+Subsequent code releases preserve the handlers. Keep the prior Version for
+rollback and disconnect consumers before reverting the directory.

@@ -2131,6 +2131,38 @@ export async function runPlatformWorkerLoginAdmissionRelease(
   return runPlatformWorkerCodePublication(argv, environment, runtime, "login-admission");
 }
 
+/** Add only the read-only directory RPC. Routine code releases still forbid any handler change. */
+export async function runPlatformWorkspaceDirectoryRelease(
+  argv: readonly string[],
+  environment: PlatformEnvironment = "staging",
+  runtime: PlatformWorkerCodeRuntime = {},
+): Promise<void> {
+  if (environment !== "staging" || argv.length !== 5 || argv[0] !== "apply" ||
+    argv[1] !== "--config" || !isAbsolute(argv[2]!) || argv[3] !== "--predecessor" ||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(argv[4]!)) {
+    throw new Error("platform_workspace_directory_arguments_invalid");
+  }
+  return runPlatformWorkerCodePublication(argv.slice(0, 3), environment, runtime,
+    { kind: "workspace-directory", predecessor: argv[4]! });
+}
+
+const workspaceDirectoryName = "PrivateWorkspaceBindingWorker";
+
+function withWorkspaceDirectory(
+  baseline: PlatformWorkerCodeVersionAuthority,
+  uploaded: PlatformWorkerCodeVersionAuthority,
+): PlatformWorkerCodeVersionAuthority {
+  const additions = uploaded.namedHandlers.filter((item) => record(item) && item.name === workspaceDirectoryName);
+  const added = additions[0];
+  if (additions.length !== 1 || !record(added) || !Array.isArray(added.handlers) ||
+    !platformWorkerCodeEqual([...added.handlers].sort(), ["currentWorkspace", "fetch"])) {
+    throw new Error("platform_workspace_directory_handlers_invalid");
+  }
+  const namedHandlers = [...baseline.namedHandlers, added].sort((a, b) =>
+    codePointCompare((a as { name: string }).name, (b as { name: string }).name));
+  return { ...baseline, namedHandlers };
+}
+
 type PinnedPlatformActivation = Readonly<{
   kind: "api-key" | "hosted-auth-maintenance";
   predecessor: string;
@@ -2426,15 +2458,17 @@ async function runPlatformWorkerCodePublication(
   argv: readonly string[],
   environment: PlatformEnvironment,
   runtime: PlatformWorkerCodeRuntime,
-  transition?: "login-admission" | PinnedPlatformActivation,
+  transition?: "login-admission" | PinnedPlatformActivation | { kind: "workspace-directory"; predecessor: string },
 ): Promise<void> {
   const addLoginAdmission = transition === "login-admission";
-  const activation = typeof transition === "object" ? transition : undefined;
+  const directory = typeof transition === "object" && transition.kind === "workspace-directory" ? transition : undefined;
+  const activation = typeof transition === "object" && transition.kind !== "workspace-directory" ? transition : undefined;
   const hostedMaintenance = activation?.kind === "hosted-auth-maintenance";
-  const resultKind = hostedMaintenance ? "takosumi.platform-worker-staging-hosted-auth-maintenance@v1"
+  const resultKind = directory ? "takosumi.platform-worker-staging-workspace-directory@v1"
+    : hostedMaintenance ? "takosumi.platform-worker-staging-hosted-auth-maintenance@v1"
     : activation ? "takosumi.platform-worker-staging-api-keys@v1"
     : addLoginAdmission ? "takosumi.platform-worker-staging-login-admission@v1" : "takosumi.platform-worker-staging-code@v1";
-  const activationError = (reason: string) => `platform_worker_${
+  const activationError = (reason: string) => directory ? `platform_workspace_directory_${reason}` : `platform_worker_${
     hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
   }_activation_${reason}`;
   if (environment !== "staging" ||
@@ -2479,11 +2513,11 @@ async function runPlatformWorkerCodePublication(
     if (sourceProvenance && !platformWorkerCodeEqual(sourceProvenance, readCleanSource())) {
       sourceProvenance = undefined;
     }
-    if (activation && !runtime.assertSelectedSource && !sourceProvenance) {
+    if ((activation || directory) && !runtime.assertSelectedSource && !sourceProvenance) {
       throw new Error(activationError("source_drift"));
     }
   };
-  if (activation && !runtime.assertSelectedSource && !sourceProvenance) {
+  if ((activation || directory) && !runtime.assertSelectedSource && !sourceProvenance) {
     throw new Error(activationError("source_drift"));
   }
 
@@ -2514,7 +2548,7 @@ async function runPlatformWorkerCodePublication(
         platformContainerAccountIdFromConfig(initialConfig.path),
         workerName,
         command,
-        activation?.kind,
+        directory?.kind ?? activation?.kind,
       ));
     const assertActivationDependency = async () => {
       if (!activation) return;
@@ -2548,6 +2582,10 @@ async function runPlatformWorkerCodePublication(
       );
     let baseline = await readAuthority(initialConfig.path, predecessorSource, true);
     predecessorVersionId = baseline.versionId;
+    if (directory && (directory.predecessor !== baseline.versionId ||
+      baseline.version.namedHandlers.some(item => record(item) && item.name === workspaceDirectoryName))) {
+      throw new Error("platform_workspace_directory_predecessor_invalid");
+    }
     if (!transition && !resume && isPlatformCodeRunnerStarting(baseline.container, runnerImage)) {
       const ready = await waitForPlatformCodeRunnerStartup(
         initialConfig.path,
@@ -2661,7 +2699,7 @@ async function runPlatformWorkerCodePublication(
       if (resume && assertSource() !== sourceFence) {
         throw new Error("platform_worker_code_resume_source_drift");
       }
-      if (activation && assertSource() !== sourceFence) {
+      if ((activation || directory) && assertSource() !== sourceFence) {
         throw new Error(activationError("source_drift"));
       }
       await assertActivationDependency();
@@ -2673,10 +2711,11 @@ async function runPlatformWorkerCodePublication(
 
     const releaseMessage = `takosumi-platform-staging-code ${entryDigest}`;
     const assertActivationUploadHistory = async (candidate?: string) => {
-      if (!activation) return;
+      const pinned = activation ?? directory;
+      if (!pinned) return;
       const { result: versions } = await nativeRead(pinnedPlatformActivationVersions);
       assertPinnedPlatformActivationUploadHistory(
-        versions, activation.predecessor, candidate, activationError("secret_predecessor_changed"),
+        versions, pinned.predecessor, candidate, activationError("secret_predecessor_changed"),
       );
     };
     let deployedVersionId: string;
@@ -2684,7 +2723,7 @@ async function runPlatformWorkerCodePublication(
       releaseTag = resume.tag;
       deployedVersionId = resume.version;
     } else {
-      if (!hostedMaintenance) await assertActivationUploadHistory();
+      if (!hostedMaintenance && !directory) await assertActivationUploadHistory();
       await assertPredecessorUnchanged();
       const nonce = (runtime.nonce ?? (() => randomBytes(16).toString("hex")))();
       if (!/^[0-9a-f]{32}$/u.test(nonce)) {
@@ -2692,7 +2731,7 @@ async function runPlatformWorkerCodePublication(
       }
       releaseTag = `tks-stg-code-${nonce}`;
       // Hosted inherits from the latest upload, so Version history must be the final provider read.
-      if (hostedMaintenance) {
+      if (hostedMaintenance || directory) {
         await assertActivationUploadHistory();
         assertLocalReleaseInputsUnchanged();
       }
@@ -2743,17 +2782,18 @@ async function runPlatformWorkerCodePublication(
       releaseTag,
       releaseMessage,
     );
-    assertPlatformWorkerCodeStableVersion(baseline.version, uploaded);
+    const expectedVersion = directory ? withWorkspaceDirectory(baseline.version, uploaded) : baseline.version;
+    assertPlatformWorkerCodeStableVersion(expectedVersion, uploaded);
     candidateVersionId = deployedVersionId;
     // Resume and delayed upload readback can outlive the preceding authority check.
-    if (!hostedMaintenance) await assertActivationUploadHistory(deployedVersionId);
-    if (resume || activation || candidate.retried) await assertPredecessorUnchanged();
+    if (!hostedMaintenance && !directory) await assertActivationUploadHistory(deployedVersionId);
+    if (resume || activation || directory || candidate.retried) await assertPredecessorUnchanged();
 
     activationConfig = createPlatformWorkerCodeActivationConfig(
       workerName,
       platformContainerAccountIdFromConfig(initialConfig.path),
     );
-    if (hostedMaintenance) {
+    if (hostedMaintenance || directory) {
       await assertActivationUploadHistory(deployedVersionId);
       assertLocalReleaseInputsUnchanged();
       activationConfig.assertUnchanged();
@@ -2795,7 +2835,7 @@ async function runPlatformWorkerCodePublication(
       id: servingVersionId, source: activatedVersion.source,
     });
     observedServingVersionId = deployed.versionId;
-    assertPlatformWorkerCodeAuthorityUnchanged(baseline, deployed, false);
+    assertPlatformWorkerCodeAuthorityUnchanged({ ...baseline, version: expectedVersion }, deployed, false);
     if (activatedVersion.retried) {
       observedServingVersionId = await readServingVersion(finalConfig.path, command);
       if (observedServingVersionId !== servingVersionId) {
@@ -7123,7 +7163,7 @@ async function platformWorkerCodeNativeReader(
   accountId: string,
   workerName: string,
   command: PlatformReleaseCommand,
-  activation?: PinnedPlatformActivation["kind"],
+  activation?: PinnedPlatformActivation["kind"] | "workspace-directory",
 ): Promise<PlatformWorkerCodeNativeRead> {
   const encoded = encodeURIComponent(workerName);
   const paths = new Set([
@@ -7134,7 +7174,7 @@ async function platformWorkerCodeNativeReader(
     `/workers/domains?service=${encoded}&environment=production`,
   ]);
   if (activation) {
-    paths.add(activation === "api-key" ? apiKeyIssuerDeployments : hostedAuthMaintenanceDeployments);
+    if (activation !== "workspace-directory") paths.add(activation === "api-key" ? apiKeyIssuerDeployments : hostedAuthMaintenanceDeployments);
     paths.add(pinnedPlatformActivationVersions);
   }
   return platformNativeReader(
