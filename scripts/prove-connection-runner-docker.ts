@@ -2,10 +2,11 @@
  * real isolated Docker containers. Set TMPDIR and TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE to a scratch directory and a local image digest.
  * It uses an already-present pinned image, makes no ports or network access,
  * and transfers plans and State through the Runner's own artifact HTTP API. */
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { PGliteSqlClient } from "../tests/helpers/deploy-control/pglite_sql_client.ts";
+import { claimConnectionLaunch, type LaunchApproval } from "../deploy/node-postgres/src/connection-launch.ts";
+import { dockerConnectionLauncher, localDockerCommand, type DockerRunnerTiming } from "../deploy/node-postgres/src/docker-connection-runner.ts";
 import { parseLocalRunnerImageIdentity } from "./lib/runner-image-native-proof.ts";
 import { createHash } from "node:crypto";
-import { join, resolve } from "node:path";
 import { createConnectionRunner, type ConnectionRunnerHost } from "../core/domains/deploy-control/mod.ts";
 import type { ApplyRun, PlanRun, RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import type { OpenTofuApplyJob, OpenTofuPlanJob, OpenTofuRunner } from "../core/domains/deploy-control/mod.ts";
@@ -17,17 +18,16 @@ const CONNECTION = "proof-verified-connection";
 const EXECUTOR = "proof.docker-runner";
 const DESTROY_PLAN_ID = "connection-proof-destroy-plan";
 const DESTROY_ID = "connection-proof-destroy";
-const LABEL = "takosumi.connection-runner-proof";
 const MAX_COMMAND_MS = 150_000;
 type RecordValue = Record<string, unknown>;
-class CustodyError extends Error {}
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
 async function run(args: string[], input?: string | Uint8Array, timeoutMs = MAX_COMMAND_MS): Promise<Uint8Array> {
-  const child = Bun.spawn(args, { stdin: input === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe" });
+  assert(args[0] === "docker", "expected Docker command");
+  const child = Bun.spawn(["docker", "--host", "unix:///var/run/docker.sock", ...args.slice(1)], { stdin: input === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe" });
   if (input !== undefined) {
     assert(child.stdin, "stdin pipe was not created");
     child.stdin.write(input);
@@ -82,56 +82,12 @@ async function restoreSource(containerId: string, runId: string) {
   await run(["docker", "exec", "-i", containerId, "bun", "-e", js, `/tmp/takosumi-runs/${runId}/source/main.tf`], source);
 }
 
-type OwnedContainer = { id: string; cidFile: string; label: string };
-async function launch(tempRoot: string, label: string, image: string): Promise<OwnedContainer> {
-  const cidFile = join(tempRoot, `container-${crypto.randomUUID()}.cid`);
-  const name = `takosumi-connection-proof-${crypto.randomUUID().slice(0, 12)}`;
-  try {
-    await run([
-      "docker", "run", "--pull=never", "--detach", "--name", name, "--cidfile", cidFile, "--label", `${LABEL}=${label}`,
-      "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-      "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--memory", "1g", "--cpus", "1",
-      "--pids-limit", "128", "--env", "HOME=/tmp", image,
-    ]);
-  } catch (error) {
-    let id = "";
-    try { id = (await readFile(cidFile, "utf8")).trim(); } catch { /* no container ID was written */ }
-    if (id && /^[0-9a-f]{64}$/.test(id)) {
-      try {
-        const observed = (await runText(["docker", "inspect", id, "--format", `{{.Id}}|{{index .Config.Labels "${LABEL}"}}`])).trim();
-        assert(observed === `${id}|${label}`, "partial-start ownership mismatch");
-        await run(["docker", "rm", "--force", id]);
-        await rm(cidFile, { force: true });
-      } catch (cleanupError) {
-        throw new CustodyError(`Docker start failed; owned-container cleanup needs inspection, custody file retained at ${cidFile}: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`);
-      }
-    } else if (id) {
-      throw new CustodyError(`Docker start failed; invalid container ID, custody file retained at ${cidFile}`);
-    }
-    throw error;
+async function ready(id: string) {
+  for (let i = 0; i < 60; i++) {
+    if ((await http(id, { path: "/healthz" }).catch(() => undefined))?.status === 200) return;
+    await Bun.sleep(500);
   }
-  const id = (await readFile(cidFile, "utf8")).trim();
-  assert(/^[0-9a-f]{64}$/.test(id), "Docker did not return an exact container ID");
-  const owned = { id, cidFile, label };
-  try {
-    const observed = (await runText(["docker", "inspect", id, "--format", `{{.Id}}|{{index .Config.Labels "${LABEL}"}}`])).trim();
-    assert(observed === `${id}|${label}`, "container ID/owner label mismatch");
-    for (let i = 0; i < 60; i++) {
-      if ((await http(id, { path: "/healthz" }).catch(() => undefined))?.status === 200) return owned;
-      await Bun.sleep(500);
-    }
-    throw new Error("isolated Runner did not become ready");
-  } catch (error) {
-    await removeOwned(owned);
-    throw error;
-  }
-}
-
-async function removeOwned(container: OwnedContainer) {
-  const observed = (await runText(["docker", "inspect", container.id, "--format", `{{.Id}}|{{index .Config.Labels "${LABEL}"}}`])).trim();
-  assert(observed === `${container.id}|${container.label}`, "refusing cleanup: container ownership mismatch");
-  await run(["docker", "rm", "--force", container.id]);
-  await rm(container.cidFile, { force: true });
+  throw new Error("isolated Runner did not become ready");
 }
 
 type Window = { runId: string; startedAt: number; durationMs: number };
@@ -184,14 +140,12 @@ async function main() {
   assert(image && /^sha256:[a-f0-9]{64}$/.test(image), "set TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE to the pinned local sha256 image ID");
   const tempEnv = process.env.TMPDIR;
   assert(tempEnv, "set TMPDIR to a dedicated temporary directory on local storage");
-  const tempBase = resolve(tempEnv);
-  const tempRoot = await mkdtemp(join(tempBase, "takosumi-connection-runner-proof-"));
-  const owned: OwnedContainer[] = [];
+  const client = await PGliteSqlClient.create();
+  const timings: DockerRunnerTiming[] = [];
+  const pending: string[] = [];
   let planBytes: Uint8Array | undefined;
   let planDigest: string | undefined;
   let state: Uint8Array | undefined;
-  let failure: unknown;
-  let preserveTempRoot = false;
   try {
     await assertImage(image);
     const descriptor = parseLocalRunnerImageIdentity(await runText(["docker", "image", "inspect", image,
@@ -206,80 +160,100 @@ async function main() {
     };
     const target = { ...(trial ? { computeProvider: "operator" as const } : {}), connectionId: CONNECTION, ownerAccountId: OWNER, workspaceId: WORKSPACE, executorId: EXECUTOR, imageDigest: image };
     const owner = { capsuleId: "proof-capsule", ownerAccountId: OWNER, ownershipEpoch: 1, managementEpoch: 1, managementState: "active" as const, storageRoot: "apps/proof-capsule" };
-    const host: ConnectionRunnerHost = {
+    await client.query(`insert into takosumi_capsules
+      (id, space_id, project_id, name, environment, source_id, install_config_id, status, installation_json,
+       created_at, updated_at, owner_account_id, ownership_epoch, management_state, management_epoch)
+      values ($1,$2,'proof-project','proof','preview','source','config','active','{}',1,1,$3,1,'active',1)`,
+      [owner.capsuleId, WORKSPACE, OWNER]);
+    const launch = dockerConnectionLauncher(client, async (id, invocation) => {
+          await ready(id);
+      const runId = invocation.runId;
+      await restoreSource(id, runId);
+      if (invocation.planRunId === DESTROY_PLAN_ID) {
+        assert(state, "State artifact absent");
+        const receipt = JSON.parse(new TextDecoder().decode(await artifact(id, `/runs/${runId}/artifacts/tfstate`, state)));
+        assert(receipt.digest === `sha256:${createHash("sha256").update(state).digest("hex")}` &&
+          receipt.sizeBytes === state.byteLength, "State transfer mismatch");
+      }
+      if (invocation.phase !== "plan") {
+        assert(planBytes && planDigest, "Plan artifact is unavailable for transfer");
+        const receiptText = new TextDecoder().decode(await artifact(id, `/runs/${runId}/artifacts/tfplan`, planBytes));
+        const receipt = JSON.parse(receiptText) as { digest?: string; sizeBytes?: number };
+        assert(receipt.digest === `sha256:${createHash("sha256").update(planBytes).digest("hex")}` && receipt.sizeBytes === planBytes.byteLength,
+          "transferred Plan digest/size readback mismatch");
+      }
+      const executor: OpenTofuRunner = {
+        customerOwnerAccountId: OWNER,
+        plan: async (job) => {
+          const result = await post(id, job, windows);
+          const artifactInfo = result.planArtifact as RecordValue | undefined;
+          assert(typeof result.planDigest === "string" && artifactInfo?.kind === "runner-local", "Plan artifact receipt absent");
+          const output = (result.plannedOutputs as RecordValue | undefined)?.proof_value as RecordValue | undefined;
+          if (runId === PLAN_ID) assert(output?.value === "connection-backed-runner-ok", "Plan output projection mismatch");
+          planDigest = result.planDigest;
+          planBytes = await artifact(id, `/runs/${runId}/artifacts/tfplan`);
+          assert(planBytes.byteLength > 0, "saved Plan was empty");
+          assert(planDigest === `sha256:${createHash("sha256").update(planBytes).digest("hex")}`,
+            "Plan digest does not match independently hashed artifact bytes");
+          const ref = `runner-local://${runId}/tfplan`;
+          assert(artifactInfo.ref === ref && artifactInfo.digest === planDigest &&
+            artifactInfo.sizeBytes === planBytes.length, "Plan receipt does not match the saved artifact");
+          return { planDigest, planArtifact: { kind: "runner-local", ref, digest: planDigest, sizeBytes: planBytes.length } };
+        },
+        apply: async (job) => {
+          const result = await post(id, job, windows);
+          const outputs = result.outputs as RecordValue | undefined;
+          assert((outputs?.proof_value as RecordValue | undefined)?.value === "connection-backed-runner-ok", "Apply output mismatch");
+          state = await artifact(id, `/runs/${runId}/artifacts/tfstate`);
+          const applied = JSON.parse(new TextDecoder().decode(state));
+          assert(applied.version === 4 && applied.lineage && applied.outputs?.proof_value?.value === "connection-backed-runner-ok",
+            "Apply State mismatch");
+          return { outputs: { proof_value: { value: "connection-backed-runner-ok" } },
+            stateDigest: `sha256:${createHash("sha256").update(state).digest("hex")}` };
+        },
+        destroy: async (job) => {
+          assert(state, "Apply State missing");
+          const applied = JSON.parse(new TextDecoder().decode(state));
+          await post(id, job);
+          const bytes = await artifact(id, `/runs/${runId}/artifacts/tfstate`);
+          const destroyed = JSON.parse(new TextDecoder().decode(bytes));
+          assert(destroyed.version === 4 && destroyed.lineage === applied.lineage && destroyed.serial > applied.serial &&
+            Object.keys(destroyed.outputs).length === 0 && destroyed.resources.length === 0, "Destroy State mismatch");
+          return { stateDigest: `sha256:${createHash("sha256").update(bytes).digest("hex")}` };
+        },
+      };
+      return executor;
+    }, localDockerCommand, (runId) => pending.push(runId), (event) => { timings.push(event); });
+    const host: ConnectionRunnerHost<LaunchApproval> = {
       getConnection: async (id) => id === CONNECTION ? connection : undefined,
       getOwnership: async (id) => id === owner.capsuleId ? owner : undefined,
       canRunInWorkspace: async (account, workspace) => account === OWNER && workspace === WORKSPACE,
-      authorize: async (invocation, control) => ({ executionApproved: invocation.runId === control.runLease?.runId, spendingApproved: true }),
-      withIsolatedRunner: async (invocation, _control, dispatch) => {
-        const label = `${crypto.randomUUID()}:${invocation.phase}`;
-        const container = await launch(tempRoot, label, image);
-        owned.push(container);
-        try {
-          const runId = invocation.runId;
-          await restoreSource(container.id, runId);
-          if (invocation.planRunId === DESTROY_PLAN_ID) {
-            assert(state, "State artifact absent");
-            const receipt = JSON.parse(new TextDecoder().decode(await artifact(container.id, `/runs/${runId}/artifacts/tfstate`, state)));
-            assert(receipt.digest === `sha256:${createHash("sha256").update(state).digest("hex")}` &&
-              receipt.sizeBytes === state.byteLength, "State transfer mismatch");
-          }
-          if (invocation.phase !== "plan") {
-            assert(planBytes && planDigest, "Plan artifact is unavailable for transfer");
-            const receiptText = new TextDecoder().decode(await artifact(container.id, `/runs/${runId}/artifacts/tfplan`, planBytes));
-            const receipt = JSON.parse(receiptText) as { digest?: string; sizeBytes?: number };
-            assert(receipt.digest === `sha256:${createHash("sha256").update(planBytes).digest("hex")}` && receipt.sizeBytes === planBytes.byteLength,
-              "transferred Plan digest/size readback mismatch");
-          }
-          const executor: OpenTofuRunner = {
-            customerOwnerAccountId: OWNER,
-            plan: async (job) => {
-              const result = await post(container.id, job, windows);
-              const artifactInfo = result.planArtifact as RecordValue | undefined;
-              assert(typeof result.planDigest === "string" && artifactInfo?.kind === "runner-local", "Plan artifact receipt absent");
-              const output = (result.plannedOutputs as RecordValue | undefined)?.proof_value as RecordValue | undefined;
-              if (runId === PLAN_ID) assert(output?.value === "connection-backed-runner-ok", "Plan output projection mismatch");
-              planDigest = result.planDigest;
-              planBytes = await artifact(container.id, `/runs/${runId}/artifacts/tfplan`);
-              assert(planBytes.byteLength > 0, "saved Plan was empty");
-              assert(planDigest === `sha256:${createHash("sha256").update(planBytes).digest("hex")}`,
-                "Plan digest does not match independently hashed artifact bytes");
-              const ref = `runner-local://${runId}/tfplan`;
-              assert(artifactInfo.ref === ref && artifactInfo.digest === planDigest &&
-                artifactInfo.sizeBytes === planBytes.length, "Plan receipt does not match the saved artifact");
-              return { planDigest, planArtifact: { kind: "runner-local", ref, digest: planDigest, sizeBytes: planBytes.length } };
-            },
-            apply: async (job) => {
-              const result = await post(container.id, job, windows);
-              const outputs = result.outputs as RecordValue | undefined;
-              assert((outputs?.proof_value as RecordValue | undefined)?.value === "connection-backed-runner-ok", "Apply output mismatch");
-              state = await artifact(container.id, `/runs/${runId}/artifacts/tfstate`);
-              const applied = JSON.parse(new TextDecoder().decode(state));
-              assert(applied.version === 4 && applied.lineage && applied.outputs?.proof_value?.value === "connection-backed-runner-ok",
-                "Apply State mismatch");
-              return { outputs: { proof_value: { value: "connection-backed-runner-ok" } },
-                stateDigest: `sha256:${createHash("sha256").update(state).digest("hex")}` };
-            },
-            destroy: async (job) => {
-              assert(state, "Apply State missing");
-              const applied = JSON.parse(new TextDecoder().decode(state));
-              await post(container.id, job);
-              const bytes = await artifact(container.id, `/runs/${runId}/artifacts/tfstate`);
-              const destroyed = JSON.parse(new TextDecoder().decode(bytes));
-              assert(destroyed.version === 4 && destroyed.lineage === applied.lineage && destroyed.serial > applied.serial &&
-                Object.keys(destroyed.outputs).length === 0 && destroyed.resources.length === 0, "Destroy State mismatch");
-              return { stateDigest: `sha256:${createHash("sha256").update(bytes).digest("hex")}` };
-            },
-          };
-          return await dispatch(executor, {
-            runId: invocation.runId, profileId: invocation.profileId, imageDigest: image, isolation: "single-run",
-          });
-        } finally {
-          await removeOwned(container);
-          owned.splice(owned.findIndex((item) => item.id === container.id), 1);
-        }
+      authorize: async (invocation, control) => ({
+        executionApproved: invocation.runId === control.runLease?.runId, spendingApproved: true,
+        approvalId: crypto.randomUUID(), expiresAt: Date.now() + 120_000,
+      }),
+      withIsolatedRunner: async (invocation, control, dispatch, approval) => {
+        await claimConnectionLaunch(client, invocation, control, approval);
+        const result = await launch(invocation, control, dispatch, approval);
+        const observed = timings.at(-1);
+        assert(!pending.length && observed?.removed && observed.outcome === "confirmed" &&
+          observed.runId === invocation.runId && observed.invocationDigest === await stableJsonDigest(invocation),
+          "Docker launch or cleanup unconfirmed");
+        await client.query(`update takosumi_runs set status='succeeded', lease_token=null,
+          run_json=jsonb_set(run_json,'{status}','"succeeded"') where id=$1`, [invocation.runId]);
+        return result;
       },
     };
+    // Synthetic Run records only. Claim, lease checks, Docker dispatch and
+    // retirement below use the Node launcher's real implementation.
+    async function lease(run: PlanRun | ApplyRun, kind: string) {
+      const leaseToken = crypto.randomUUID();
+      await client.query(`insert into takosumi_runs
+        (id,kind,space_id,installation_id,status,lease_token,heartbeat_at,created_at,run_json)
+        values ($1,$2,$3,$4,'running',$5,$6::bigint,$6::bigint::text,$7)`,
+        [run.id, kind, WORKSPACE, owner.capsuleId, leaseToken, Date.now(), JSON.stringify(run)]);
+      return { runId: run.id, leaseToken };
+    }
     const { profileId, runner } = await createConnectionRunner(target, host);
     const identityArtifact = { digest: image as `sha256:${string}`, immutable: true } as const;
     const profile: RunnerProfile = {
@@ -312,7 +286,7 @@ async function main() {
       outputAllowlist: { proof_value: { from: "proof_value", type: "string" as const } },
     };
     const planResult = await runner.plan({ ...job, variables }, {
-      runLease: { runId: PLAN_ID, leaseToken: "local-proof-plan-lease" },
+      runLease: await lease(planRun, "plan"),
     });
     assert(planBytes && planDigest === planResult.planDigest, "Plan artifact transfer evidence mismatch");
     const applyRun: ApplyRun = {
@@ -325,7 +299,7 @@ async function main() {
       },
     };
     const applyResult = await runner.apply({ ...job, applyRun, planArtifact: planResult.planArtifact }, {
-      runLease: { runId: APPLY_ID, leaseToken: "local-proof-apply-lease" },
+      runLease: await lease(applyRun, "apply"),
     });
     const output = applyResult.outputs?.proof_value;
     assert(output?.value === "connection-backed-runner-ok", "connection-backed Apply did not complete");
@@ -333,25 +307,25 @@ async function main() {
       assert(runner.computeProvider === "operator" && windows?.length === 2 &&
         windows[0]?.runId === PLAN_ID && windows[1]?.runId === APPLY_ID &&
         windows[0].startedAt + windows[0].durationMs <= windows[1].startedAt &&
-        owned.length === 0 && applyResult.stateDigest, "missing operator proof");
+        timings.length === 2 && applyResult.stateDigest, "missing operator proof");
       // The module only creates an output. No provider resources survive.
       console.log(JSON.stringify({
         kind: "takosumi.docker-runner-operator-trial@v1", imageDigest: image,
         descriptorDigest: descriptor.descriptorDigest, computeProvider: runner.computeProvider,
-        profileId, network: "none", windows, planDigest, stateDigest: applyResult.stateDigest,
+        profileId, network: "none", windows, timings, planDigest, stateDigest: applyResult.stateDigest,
       }));
       return;
     }
     const priorState = { generation: 1, stateRef: "proof-state", createdByRunId: APPLY_ID, digest: applyResult.stateDigest };
     const destroyPlan = { ...planRun, id: DESTROY_PLAN_ID, operation: "destroy" as const };
     const removal = await runner.plan({ ...job, priorState, planRun: destroyPlan, variables }, {
-      runLease: { runId: DESTROY_PLAN_ID, leaseToken: "local-proof-destroy-plan-lease" },
+      runLease: await lease(destroyPlan, "destroy_plan"),
     });
     const destroyRun = { ...applyRun, id: DESTROY_ID, operation: "destroy" as const, planRunId: DESTROY_PLAN_ID,
       expected: { ...applyRun.expected, planRunId: DESTROY_PLAN_ID, planDigest: removal.planDigest,
         planArtifactDigest: removal.planArtifact.digest } };
     const destroyed = await runner.destroy!({ ...job, priorState, applyRun: destroyRun, planRun: destroyPlan, planArtifact: removal.planArtifact }, {
-      runLease: { runId: DESTROY_ID, leaseToken: "local-proof-destroy-lease" },
+      runLease: await lease(destroyRun, "destroy_apply"),
     });
     assert(destroyed.stateDigest && applyResult.stateDigest, "State receipts missing");
     console.log(JSON.stringify({
@@ -361,26 +335,27 @@ async function main() {
       planDigest: planResult.planDigest, stateDigest: applyResult.stateDigest,
       destroyPlanDigest: removal.planDigest, destroyedStateDigest: destroyed.stateDigest,
     }, null, 2));
-  } catch (error) {
-    failure = error;
-    preserveTempRoot = error instanceof CustodyError;
-    throw error;
   } finally {
-    const cleanupErrors: string[] = [];
-    for (const container of [...owned].reverse()) {
-      try { await removeOwned(container); }
-      catch (error) { cleanupErrors.push(error instanceof Error ? error.message : String(error)); }
-    }
-    if (cleanupErrors.length) preserveTempRoot = true;
-    if (!preserveTempRoot) {
-      try { await rm(tempRoot, { recursive: true, force: true }); }
-      catch (error) { cleanupErrors.push(error instanceof Error ? error.message : String(error)); }
-    }
-    if (cleanupErrors.length) {
-      console.error(`CLEANUP FAILURE: ${cleanupErrors.join("; ")}; custody retained at ${tempRoot}`);
-      if (!failure) throw new Error("owned Docker proof cleanup failed");
-    }
-    if (preserveTempRoot && !cleanupErrors.length) console.error(`CUSTODY RETAINED: ${tempRoot}`);
+    try {
+      if (pending.length) {
+        // The synthetic module has no external effects. Only remove this
+        // proof's exact, locally owned attempt, even after a lost reply.
+        for (const runId of pending) {
+          const { rows } = await client.query<{docker_attempt:string; invocation_digest:string}>(
+            "select docker_attempt, invocation_digest from takosumi_connection_runner_launches where run_id=$1",[runId]);
+          const row = rows[0];
+          assert(row && /^[a-f0-9-]{36}$/.test(row.docker_attempt), "missing proof identity");
+          const name = "takosumi-run-" + row.docker_attempt;
+          const id = await localDockerCommand(["container","ls","-aq","--no-trunc","--filter","name=^/" + name + "$"]);
+          if (!id) continue;
+          assert(/^[0-9a-f]{64}$/.test(id), "ambiguous proof identity");
+          const observed = await localDockerCommand(["container","inspect","--format",
+            '{{.Name}}|{{.Image}}|{{index .Config.Labels "takosumi.runner.invocation"}}',id]);
+          assert(observed === "/" + name + "|" + image + "|" + row.invocation_digest, "unexpected proof container");
+          assert(await localDockerCommand(["container","rm","--force",id]) === id, "proof cleanup failed");
+        }
+      }
+    } finally { await client.close(); }
   }
 }
 

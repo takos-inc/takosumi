@@ -75,6 +75,21 @@ export async function recoverDockerRunner(
   return result.rows.length === 1 ? "removed" : "unconfirmed";
 }
 
+/** Host-side resource occupancy only. Dispatch can include transport,
+ * local validation and receipt recovery. Never bill these durations. */
+export type DockerRunnerTiming = Readonly<{
+  runId: string;
+  attempt: string;
+  invocationDigest: string;
+  phase: ConnectionRunnerInvocation["phase"];
+  outcome: "not-sent" | "unknown" | "confirmed";
+  removed: boolean;
+  prepareMs: number;
+  dispatchStartedAt: number | null;
+  dispatchMs: number;
+  cleanupMs: number;
+}>;
+
 /** A trusted, provider-free, offline Docker host. connect must only prepare
  * the transport, never submit a job or expose Docker access to the guest. */
 export function dockerConnectionLauncher(
@@ -82,6 +97,7 @@ export function dockerConnectionLauncher(
   connect: (id: string, invocation: ConnectionRunnerInvocation, control: RunExecutionControl) => Promise<OpenTofuRunner>,
   command: DockerCommand = localDockerCommand,
   onCleanupPending: (runId: string) => void = () => console.error("Docker Runner cleanup pending"),
+  observe?: (timing: DockerRunnerTiming) => void | Promise<void>,
 ): ConnectionRunnerRegistration["host"]["withIsolatedRunner"] {
   return async (input, control, dispatch, approval) => {
     const deadline = Math.min(approval.expiresAt, control.deadlineAt ?? Infinity);
@@ -107,7 +123,11 @@ export function dockerConnectionLauncher(
     );
     const row = rows[0];
     if (!row || row.docker_attempt !== attempt) throw new Error("Docker Runner already claimed or unavailable");
-    let readyForCleanup = true;
+    const anchor = Date.now();
+    const start = performance.now();
+    let claimed = false;
+    let sentAt: number | undefined;
+    let confirmed = false;
     try {
       check();
       const id = await command(["container", "create", "--pull=never", "--name", name(row),
@@ -130,22 +150,41 @@ export function dockerConnectionLauncher(
          returning run_id`, [input.runId, attempt, lease.leaseToken, RUN_HEARTBEAT_STALE_MS],
       );
       if (won.rows.length !== 1) throw new Error("Docker Runner dispatch refused");
+      claimed = true;
       check();
-      readyForCleanup = false;
-      const result = await dispatch(dockerMutationTransport(runner, input), {
+      const transport = dockerMutationTransport(runner, input);
+      sentAt = performance.now();
+      const result = await dispatch(transport, {
         runId: input.runId, profileId: input.profileId, imageDigest: row.docker_image, isolation: "single-run",
       });
-      // A cleanup failure cannot turn a confirmed Apply into a failed Apply.
-      // The durable row remains recoverable even if the host loses this reply.
-      try {
-        const retired = await client.query(`update takosumi_connection_runner_launches set docker_state='retiring'
-          where run_id=$1 and docker_attempt=$2 and docker_state='dispatched' returning run_id`, [input.runId, attempt]);
-        readyForCleanup = retired.rows.length === 1;
-      } catch { /* leave the last confirmed state intact */ }
+      confirmed = true;
       return result;
     } finally {
+      const end = performance.now();
+      // Once the dispatch fence is won only this attempt can prove that
+      // cancellation happened before dispatch. Never retire an unknown job.
+      let readyForCleanup = !claimed;
+      if (claimed && (confirmed || sentAt === undefined)) {
+        try {
+          const retired = await client.query(`update takosumi_connection_runner_launches set docker_state='retiring'
+            where run_id=$1 and docker_attempt=$2 and docker_state='dispatched' returning run_id`, [input.runId, attempt]);
+          readyForCleanup = retired.rows.length === 1;
+        } catch { /* retain the last confirmed state for reconciliation */ }
+      }
       const removed = readyForCleanup &&
         await recoverDockerRunner(client, input.runId, command).catch(() => "unconfirmed") === "removed";
+      if (observe) {
+        const timing: DockerRunnerTiming = {
+          runId: input.runId, attempt, invocationDigest: row.invocation_digest, phase: input.phase,
+          outcome: confirmed ? "confirmed" : sentAt === undefined ? "not-sent" : "unknown",
+          removed, prepareMs: (sentAt ?? end) - start,
+          dispatchStartedAt: sentAt === undefined ? null : anchor + Math.floor(sentAt - start),
+          dispatchMs: end - (sentAt ?? end),
+          cleanupMs: performance.now() - end,
+        };
+        // Diagnostics must never delay cleanup or change a confirmed result.
+        try { void Promise.resolve(observe(timing)).catch(() => {}); } catch { /* diagnostic only */ }
+      }
       if (!removed) {
         try { onCleanupPending(input.runId); } catch { /* reporting must not erase the job outcome */ }
       }

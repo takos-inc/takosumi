@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { dockerLaunchFixture } from "./docker-launch-fixture.ts";
-import { dockerConnectionLauncher, recoverDockerRunner } from "../../../../deploy/node-postgres/src/docker-connection-runner.ts";
+import type { SqlParameters } from "../../../../core/adapters/storage/sql.ts";
+import { dockerConnectionLauncher, recoverDockerRunner, type DockerRunnerTiming } from "../../../../deploy/node-postgres/src/docker-connection-runner.ts";
 
 const image = "sha256:" + "1".repeat(64);
 const id = "a".repeat(64);
@@ -97,3 +98,61 @@ test("a lease takeover during preparation prevents Docker job dispatch and retir
     expect(f.pending).toEqual([]);
   } finally { await f.client.close(); }
 });
+
+test("cancellation immediately after the SQL dispatch fence retires only the unsent attempt", async () => {
+  const f = await fixture();
+  const abort = new AbortController();
+  const query = f.client.query.bind(f.client);
+  const observed: DockerRunnerTiming[] = [];
+  let sends = 0;
+  try {
+    const launch = dockerConnectionLauncher({
+      transaction: f.client.transaction.bind(f.client),
+      query: async <Row extends Record<string, unknown>>(sql: string, params?: SqlParameters) => {
+        const result = await query<Row>(sql, params);
+        if (sql.includes("set docker_state='dispatched'")) abort.abort(new Error("revoked"));
+        return result;
+      },
+    }, async () => ({
+      plan: async () => { throw new Error(); }, apply: async () => { throw new Error(); },
+    }), f.command, (id) => f.pending.push(id), (timing) => { observed.push(timing); });
+    await expect(launch(f.input, { ...f.control, signal: abort.signal }, async () => { sends++; }, f.approval))
+      .rejects.toThrow("revoked");
+    expect(sends).toBe(0);
+    expect(f.events.filter((event) => event === "rm")).toHaveLength(1);
+    expect(f.pending).toEqual([]);
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({ outcome: "not-sent", removed: true, dispatchStartedAt: null, dispatchMs: 0, invocationDigest: f.digest });
+    expect(await recoverDockerRunner(f.client, f.runId, f.command)).toBe("removed");
+  } finally { await f.client.close(); }
+});
+
+for (const outcome of ["confirmed", "unknown"] as const) {
+  test("host timing distinguishes " + outcome + " dispatch without trusting guest data", async () => {
+    const f = await fixture();
+    try {
+      let observed: DockerRunnerTiming | undefined;
+      const launch = dockerConnectionLauncher(f.client, async () => ({
+        plan: async () => { throw new Error(); }, apply: async () => { throw new Error(); },
+      }), f.command, (id) => f.pending.push(id), async (timing) => {
+        observed = timing;
+        throw new Error("observer failed");
+      });
+      const run = launch(f.input, f.control, async () => {
+        await Bun.sleep(8);
+        if (outcome === "unknown") throw new Error("lost");
+        return { durationMs: -1 };
+      }, f.approval);
+      if (outcome === "unknown") await expect(run).rejects.toThrow("lost");
+      else expect(await run).toEqual({ durationMs: -1 });
+      expect(observed).toMatchObject({ outcome, removed: outcome === "confirmed", runId: f.runId, phase: "plan" });
+      expect(Number.isSafeInteger(observed!.dispatchStartedAt)).toBe(true);
+      expect(observed!.dispatchMs).toBeGreaterThan(0);
+      expect(observed!.prepareMs).toBeGreaterThanOrEqual(0);
+      expect(observed!.cleanupMs).toBeGreaterThanOrEqual(0);
+      expect(JSON.stringify(observed)).not.toContain(f.control.runLease.leaseToken);
+      expect(JSON.stringify(observed)).not.toContain(f.approval.approvalId);
+      expect(f.pending).toEqual(outcome === "confirmed" ? [] : [f.runId]);
+    } finally { await f.client.close(); }
+  });
+}
