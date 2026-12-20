@@ -252,9 +252,9 @@ const CONTRACT = {
       triggers: ["authority"],
       obligations: {
         provenance: "pins the existing staging and Hosted Versions, entry module and dashboard digests",
-        "independent-review": "review the single Workspace Account contribution, private receiver and any separate allow-checkout action against the operator-approved checkout origin",
+        "independent-review": "review the single Workspace Account contribution, private receiver and separately pinned checkout origin or explicit Workspace Host preset against its approved receiver",
         "post-conditions": "read back the sole Account link and retain the current authentication, data, Runner and core discovery",
-        reversal: "restore the preceding staging Worker Version to undo the selected Account link or checkout origin change",
+        reversal: "restore the preceding staging Worker Version to undo the selected Account link, checkout origin or Host preset change",
         "failure-handling": "reject drift and do not repeat uploads or promotions on ambiguous responses",
       },
     },

@@ -566,6 +566,7 @@ async function exerciseCodeLane(options: {
   readonly apiKeys?: "transition" | "routine" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
     "issuer-changed" | "issuer-split" | "issuer-changed-after-upload" | "product-changed-after-upload" |
     "workspace-assets-changed" | "unserved-secret-version" | "intervening-secret-version";
+  readonly hostPreset?: "scoped" | "auto" | "foreign" | "unscoped" | "duplicate" | "changed" | "extra";
   readonly checkout?: "stripe" | "foreign" | "extra";
   readonly nextAccount?: "transition" | "wrong-entry" | "dependency-changed" | "already-present" | "foreign-link";
   readonly hostedMaintenance?: "transition" | "routine" | "wrong-flag" | "missing-cron" |
@@ -662,7 +663,19 @@ async function exerciseCodeLane(options: {
     : options.loginAdmission
     ? sharedSource + (options.loginAdmission === "missing" ? "" : rateSource)
     : codeConfigSource();
-  const source = options.checkout
+  const host = options.hostPreset;
+  const approvedOrigin = "https://workspace.example";
+  const preset = { id: "workspace", label: "Workspace Host",
+    endpoint: host === "foreign" ? "https://foreign.example" : approvedOrigin,
+    requiresWorkspaceAllowance: host !== "unscoped", ...(host === "auto" ? { autoConnect: true } : {}) };
+  const legacy = { id: "legacy", label: "Legacy",
+    endpoint: host === "duplicate" ? approvedOrigin + "/" : "https://legacy.example" };
+  const withPresets = (presets: unknown[]) => linkSource.replace("[vars]\n",
+    `[vars]\nTAKOSUMI_TAKOFORM_V1_PRESET_HOSTS = '${JSON.stringify(presets)}'\n`);
+  const source = host
+    ? withPresets([host === "changed" ? { ...legacy, label: "changed" } : legacy,
+      ...(host === "extra" ? [{ ...legacy, id: "extra" }] : []), preset])
+    : options.checkout
     ? linkSource.replace("[vars]\n", `[vars]\nTAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN = "${options.checkout === "foreign" ? "https://checkout.example" : "https://checkout.stripe.com"}"\n${options.checkout === "extra" ? 'EXTRA = "invalid"\n' : ""}`)
     : linkSource;
   writeFileSync(configPath, source, { mode: 0o600 });
@@ -671,7 +684,7 @@ async function exerciseCodeLane(options: {
   const tag = `tks-stg-code-${"1".repeat(32)}`;
   const message = `takosumi-platform-staging-code ${pins.controllerArtifactDigest}`;
   const predecessorSource = maintenance
-    ? injectPlatformExecutionEvidencePins(maintenance === "already-present" ? source : options.checkout ? linkSource : options.nextAccount ? accountBaseline : maintenanceBaseline, pins)
+    ? injectPlatformExecutionEvidencePins(maintenance === "already-present" ? source : host ? withPresets([legacy]) : options.checkout ? linkSource : options.nextAccount ? accountBaseline : maintenanceBaseline, pins)
     : options.apiKeys ? injectPlatformExecutionEvidencePins(apiKeyBaseline, pins)
     : options.loginAdmission && options.loginAdmission !== "normal" && options.loginAdmission !== "already-present" ? sharedSource : source;
   const predecessor = JSON.parse(codeVersionSource(predecessorSource, CODE_PREDECESSOR_ID, {
@@ -923,7 +936,7 @@ async function exerciseCodeLane(options: {
           "--predecessor", options.resume === "wrong-predecessor" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID,
         ]
         : maintenanceTransition
-        ? [...(options.checkout ? ["allow-checkout", "--checkout-origin", "https://checkout.stripe.com"] : ["apply"]), "--config", configPath, "--predecessor", CODE_PREDECESSOR_ID, "--hosted-version", STATUS_VERSION_ID,
+        ? [...(host ? ["add-host", "--host-origin", approvedOrigin, "--host-id", "workspace", "--host-label", "Workspace Host"] : options.checkout ? ["allow-checkout", "--checkout-origin", "https://checkout.stripe.com"] : ["apply"]), "--config", configPath, "--predecessor", CODE_PREDECESSOR_ID, "--hosted-version", STATUS_VERSION_ID,
           "--entry-digest", maintenance === "wrong-entry" ? `sha256:${"0".repeat(64)}` : pins.controllerArtifactDigest,
           "--dashboard-digest", maintenance === "wrong-dashboard"
             ? `sha256:${"0".repeat(64)}` : dashboardAssetTreeSeal(dashboardPath).digest,
@@ -4530,4 +4543,21 @@ test("the staging Runner reader adds only observations and cannot resume a Plan"
     expect(result.uploadCount).toBe(["no-control", "wrong-pin"].includes(runnerReader) ? 0 : 1);
   }
   await expect(runPlatformRunnerReaderRelease(["apply", "--config", "/fixture", "--predecessor", CODE_PREDECESSOR_ID], "production")).rejects.toThrow();
+});
+
+test("Account adds only one independently pinned Workspace Host without automatic login", async () => {
+  const allowed = await exerciseCodeLane({ nextAccount: "transition", hostPreset: "scoped" });
+  expect(allowed.error).toBeUndefined();
+  expect(allowed.activationCount).toBe(1);
+  for (const hostPreset of ["auto", "foreign", "unscoped", "duplicate", "changed", "extra"] as const) {
+    const refused = await exerciseCodeLane({ nextAccount: "transition", hostPreset });
+    expect(refused.error).toBeDefined();
+    expect(refused.uploadCount).toBe(0);
+    expect(refused.activationCount).toBe(0);
+  }
+  for (const nextAccount of ["dependency-changed", "wrong-entry", "wrong-dashboard", "already-present"] as const) {
+    const refused = await exerciseCodeLane({ nextAccount, hostPreset: "scoped" });
+    expect(refused.uploadCount).toBe(0);
+    expect(refused.error).toBeDefined();
+  }
 });

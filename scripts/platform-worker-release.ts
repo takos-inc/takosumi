@@ -2205,8 +2205,9 @@ function withStagingHandlers(
 }
 
 type PinnedPlatformActivation = Readonly<{
-  kind: "api-key" | "hosted-auth-maintenance" | "next-account" | "checkout-origin";
-  checkoutOrigin?: string;
+  kind: "api-key" | "hosted-auth-maintenance" | "next-account" | "checkout-origin" | "host-preset";
+  reviewedOrigin?: string;
+  hostPreset?: Readonly<{ id: string; label: string }>;
   predecessor: string;
   dependencyVersion: string;
   entryDigest: string;
@@ -2252,21 +2253,28 @@ export async function runPlatformNextAccountActivation(
   runtime: PlatformWorkerCodeRuntime = {},
 ): Promise<void> {
   const checkout = argv[0] === "allow-checkout";
-  // The operator pins the independently reviewed receiver separately from
-  // the proposed configuration. Never infer permission from the file itself.
-  const checkoutOrigin = checkout ? argv[2] : undefined;
-  if (checkout && (argv[1] !== "--checkout-origin" || !checkoutOrigin ||
-    !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(checkoutOrigin) ||
-    /\.(?:localhost|local|internal)$/u.test(checkoutOrigin) || !URL.canParse(checkoutOrigin) ||
-    new URL(checkoutOrigin).origin !== checkoutOrigin ||
-    checkoutOrigin === platformTargetForEnvironment(environment).origin))
-    throw new Error("platform_worker_next_account_activation_arguments_invalid");
+  const host = argv[0] === "add-host";
+  const reviewedOrigin = checkout || host ? argv[2] : undefined;
+  const invalid = () => new Error("platform_worker_next_account_activation_arguments_invalid");
+  if ((checkout || host) && (argv[1] !== (host ? "--host-origin" : "--checkout-origin") || !reviewedOrigin ||
+    !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(reviewedOrigin) ||
+    /\.(?:localhost|local|internal)$/u.test(reviewedOrigin) || !URL.canParse(reviewedOrigin) ||
+    new URL(reviewedOrigin).origin !== reviewedOrigin ||
+    reviewedOrigin === platformTargetForEnvironment(environment).origin)) throw invalid();
+  const hostPreset = host ? { id: argv[4] ?? "", label: argv[6] ?? "" } : undefined;
+  if (hostPreset && (argv[3] !== "--host-id" || argv[5] !== "--host-label" ||
+    !/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(hostPreset.id) ||
+    !/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,119}$/u.test(hostPreset.label) ||
+    hostPreset.label.trim() !== hostPreset.label)) throw invalid();
   const { config, ...pins } = parsePinnedPlatformActivationArgs(
-    checkout ? ["apply", ...argv.slice(3)] : argv, environment, "--hosted-version",
+    host || checkout ? ["apply", ...argv.slice(host ? 7 : 3)] : argv, environment, "--hosted-version",
     "platform_worker_next_account_activation_arguments_invalid",
   );
   return runPlatformWorkerCodePublication(
-    ["apply", "--config", config], environment, runtime, { kind: checkout ? "checkout-origin" : "next-account", ...pins, ...(checkoutOrigin ? { checkoutOrigin } : {}) },
+    ["apply", "--config", config], environment, runtime, {
+      kind: host ? "host-preset" : checkout ? "checkout-origin" : "next-account", ...pins,
+      ...(reviewedOrigin ? { reviewedOrigin } : {}), ...(hostPreset ? { hostPreset } : {}),
+    },
   );
 }
 
@@ -2300,7 +2308,8 @@ function platformPinnedActivationPredecessorSource(
   source: string,
   kind: PinnedPlatformActivation["kind"],
   errorCode: string,
-  checkoutOrigin?: string,
+  reviewedOrigin?: string,
+  hostPreset?: PinnedPlatformActivation["hostPreset"],
 ): string {
   const apiKey = kind === "api-key";
   const name = apiKey ? "TAKOSUMI_SHARED_AUTH_API_KEYS" : hostedAuthMaintenanceFlag;
@@ -2311,15 +2320,38 @@ function platformPinnedActivationPredecessorSource(
   };
   const config = parse(source);
   const origin = platformTargetForEnvironment("staging").origin;
-  if (kind === "next-account" || kind === "checkout-origin") {
+  if (kind === "next-account" || kind === "checkout-origin" || kind === "host-preset") {
     if (!record(config) || !record(config.vars) || config.vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
       config.vars.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
       config.vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== origin ||
       !nextAccountOnly(JSON.parse(String(config.vars.TAKOSUMI_PLATFORM_EXTENSIONS)))) throw invalid();
+    if (kind === "host-preset") {
+      const key = "TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS";
+      const raw = config.vars[key];
+      if (!hostPreset || !reviewedOrigin || typeof raw !== "string" ||
+        reviewedOrigin === config.vars[checkoutOriginFlag]) throw invalid();
+      let presets: unknown;
+      try { presets = JSON.parse(raw); } catch { throw invalid(); }
+      if (!Array.isArray(presets) || JSON.stringify(presets) !== raw ||
+        !platformWorkerCodeEqual(presets.at(-1), {
+          ...hostPreset, endpoint: reviewedOrigin, requiresWorkspaceAllowance: true,
+        })) throw invalid();
+      const previous = presets.slice(0, -1);
+      for (const preset of previous) {
+        if (!record(preset) || typeof preset.id !== "string" || preset.id.trim() === hostPreset.id ||
+          typeof preset.endpoint !== "string" || !URL.canParse(preset.endpoint) ||
+          new URL(preset.endpoint).origin === reviewedOrigin) throw invalid();
+      }
+      const prior = JSON.stringify(previous);
+      const before = source.replace(/^TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS[ \t]*=[ \t]*'[^'\r\n]*'[ \t]*$/mu,
+        () => `${key} = '${prior}'`);
+      if (!platformWorkerCodeEqual(parse(before), { ...config, vars: { ...config.vars, [key]: prior } })) throw invalid();
+      return before;
+    }
     if (kind === "checkout-origin") {
-      if (!checkoutOrigin || config.vars[checkoutOriginFlag] !== checkoutOrigin) throw invalid();
+      if (!reviewedOrigin || config.vars[checkoutOriginFlag] !== reviewedOrigin) throw invalid();
       const before = source.replace(/^TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN[ \t]*=[ \t]*"([^"\r\n]+)"[ \t]*\r?\n/mu,
-        (line, value) => value === checkoutOrigin ? "" : line);
+        (line, value) => value === reviewedOrigin ? "" : line);
       const vars = { ...config.vars };
       delete vars[checkoutOriginFlag];
       if (!platformWorkerCodeEqual(parse(before), { ...config, vars })) throw invalid();
@@ -2558,15 +2590,17 @@ async function runPlatformWorkerCodePublication(
   const nextAccount = activation?.kind === "next-account";
   const hostedMaintenance = activation?.kind === "hosted-auth-maintenance";
   const checkoutOrigin = activation?.kind === "checkout-origin";
-  const hostedDependency = hostedMaintenance || nextAccount || checkoutOrigin;
+  const hostPreset = activation?.kind === "host-preset";
+  const hostedDependency = hostedMaintenance || nextAccount || checkoutOrigin || hostPreset;
   const resultKind = handlerChange ? `takosumi.platform-worker-staging-${handlerChange.kind}@v1`
+    : hostPreset ? "takosumi.platform-worker-staging-host-preset@v1"
     : checkoutOrigin ? "takosumi.platform-worker-staging-checkout-origin@v1"
     : nextAccount ? "takosumi.platform-worker-staging-next-account@v1"
     : hostedMaintenance ? "takosumi.platform-worker-staging-hosted-auth-maintenance@v1"
     : activation ? "takosumi.platform-worker-staging-api-keys@v1"
     : addLoginAdmission ? "takosumi.platform-worker-staging-login-admission@v1" : "takosumi.platform-worker-staging-code@v1";
   const activationError = (reason: string) => handlerChange ? `platform_${handlerChange.kind.replace("-", "_")}_${reason}` : `platform_worker_${
-    checkoutOrigin ? "checkout_origin" : nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
+    hostPreset ? "host_preset" : checkoutOrigin ? "checkout_origin" : nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
   }_activation_${reason}`;
   if (environment !== "staging" ||
     (argv[0] !== "apply" && (argv[0] !== "resume" || transition))) {
@@ -2593,7 +2627,7 @@ async function runPlatformWorkerCodePublication(
   const predecessorSource = addLoginAdmission
     ? platformLoginAdmissionPredecessorSource(configSource, platformTargetForEnvironment(environment).origin)
     : activation
-    ? platformPinnedActivationPredecessorSource(configSource, activation.kind, activationError("config_invalid"), activation.checkoutOrigin)
+    ? platformPinnedActivationPredecessorSource(configSource, activation.kind, activationError("config_invalid"), activation.reviewedOrigin, activation.hostPreset)
     : configSource;
   const assertSource = () => {
     if (runtime.assertSelectedSource) return runtime.assertSelectedSource(parsed.config);
@@ -2706,6 +2740,7 @@ async function runPlatformWorkerCodePublication(
       throw new Error("platform_worker_code_resume_predecessor_changed");
     }
     if (activation && (predecessorVersionId !== activation.predecessor ||
+      (hostPreset && baseline.secrets.includes("TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS")) ||
       (checkoutOrigin && baseline.secrets.includes(checkoutOriginFlag)) ||
       (hostedMaintenance && baseline.secrets.includes(hostedAuthMaintenanceFlag)))) {
       throw new Error(activationError("predecessor_changed"));
