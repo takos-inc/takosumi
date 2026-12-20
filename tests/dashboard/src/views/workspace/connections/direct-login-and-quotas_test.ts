@@ -109,8 +109,7 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     expect(form).toContain("directLoginPending");
     expect(form).toContain("verificationUrl");
     expect(form).toContain("parseHttpsVerificationUrl");
-    expect(form).toContain("popup.opener = null");
-    expect(form).toContain("popup.location.replace(verifiedUrl)");
+    expect(form).toContain("popupModule.navigateDirectLoginPopup(popup, verifiedUrl)");
     expect(form).toContain('.replace(/\\/+$/u, "")');
     expect(form).toContain("userCode");
     expect(form).toContain("conn.directLogin.openVerification");

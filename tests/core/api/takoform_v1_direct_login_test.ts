@@ -128,7 +128,8 @@ describe("Takoform v1 login and explicit Allowance binding", () => {
     const direct = service(host.fetchImpl);
     const started = await direct.start({ subject: "user_1", endpoint: origin, scope: "personal" });
     expect(started.state).not.toContain("poll_secret_1");
-    expect(started.verificationUrl).toBe(`${origin}/verify?userCode=ABCD-1234`);
+    expect(started.userCode).toBe("ABCD-1234");
+    expect(started.verificationUrl).toBe(`${origin}/verify`);
     await expect(direct.poll({ subject: "other_user", state: started.state })).rejects.toThrow();
     const tampered = started.state.slice(0, -1) + (started.state.endsWith("A") ? "B" : "A");
     await expect(direct.poll({ subject: "user_1", state: tampered })).rejects.toThrow();
@@ -412,9 +413,7 @@ describe("Direct Login route and origin safeguards", () => {
       verificationUrl: string;
     };
     expect(startJson.userCode).toBe("ROUT-1111");
-    expect(startJson.verificationUrl).toBe(
-      `${HOST_ORIGIN}/verify?userCode=ROUT-1111`,
-    );
+    expect(startJson.verificationUrl).toBe(`${HOST_ORIGIN}/verify`);
 
     // 3. POST /api/v1/connections/takoform-v1/login/poll creates & tests connection
     const pollRes = await call(
@@ -897,6 +896,19 @@ describe("Direct Login hostile Host responses", () => {
       ok: false, status: 0, type: "opaqueredirect", body: null, text: async () => "",
     }) as unknown as Response);
     await expect(opaque.start({ subject: "user_1", endpoint: origin, scope: "personal" })).rejects.toThrow(/redirect/iu);
+  });
+
+  test("a Host-owned verification URL retains its query and fragment without adding the displayed code", async () => {
+    const start = (verificationUrl: string) => service(async (input) =>
+      String(input).endsWith("/.well-known/takoform") ? json(baseDiscovery()) : json({
+        id: "login_2", status: "pending", pollSecret: "secret_2", userCode: "ABCD-9999",
+        verificationUrl, expiresAt: "2026-12-08T18:10:00Z",
+      })).start({ subject: "user_1", endpoint: origin, scope: "personal" });
+    const link = origin + "/verify?name=a%20b&opaque=one%2Ftwo#step";
+    expect((await start(link)).verificationUrl).toBe(link);
+    for (const invalid of ["/a/../verify", "/%2E/verify", "/.%2e/verify", "/verify\n", "/verify?" + "a".repeat(2048)]) {
+      await expect(start(origin + invalid)).rejects.toThrow(/verificationUrl/u);
+    }
   });
 
   test("preserves an existing verification userCode and rejects a missing Bearer credential", async () => {

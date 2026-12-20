@@ -98,9 +98,9 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     const rowDetailsSrc = read("views/workspace/connections/ConnectionRowDetails.tsx");
     const rowActionsSrc = read("views/workspace/connections/connection-row-actions.ts");
     const popupSrc = read("lib/connection-oauth-popup.ts");
-    // Validates verificationUrl BEFORE popup.location.replace and uses validated URL on fallback button.
+    // Validates verificationUrl before popup navigation and uses validated URL on fallback button.
     expect(popupSrc).toContain("const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);");
-    expect(popupSrc).toContain("popup.location.replace(safeVerificationUrl);");
+    expect(popupSrc).toContain("navigateDirectLoginPopup(popup, safeVerificationUrl);");
     expect(rowDetailsSrc).toContain("href={pending().verificationUrl}");
     expect(rowDetailsSrc).not.toContain("href={pending().started.verificationUrl}");
     expect(tabSrc).not.toContain("href={pending().started.verificationUrl}");

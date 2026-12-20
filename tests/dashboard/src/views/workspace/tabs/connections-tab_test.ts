@@ -430,7 +430,7 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(popupSource).toContain('return "conn.directLogin.denied";');
     expect(popupSource).toContain('return "conn.directLogin.expired";');
     expect(popupSource).toContain("const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);");
-    expect(popupSource).toContain("popup.location.replace(safeVerificationUrl);");
+    expect(popupSource).toContain("navigateDirectLoginPopup(popup, safeVerificationUrl);");
     expect(popupSource).toContain("let approved = false;");
     expect(popupSource).toContain("if (!approved) {");
     const reconnectDirectLoginLoop = popupSource.slice(
@@ -675,10 +675,15 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
       // 4b. Survives up to 4 transient poll errors then resolves approved; clears popup.opener and navigates to validated URL.
       let polls = 0;
       let navigatedTo = "";
+      const link = {
+        href: "", rel: "", referrerPolicy: "",
+        click() { navigatedTo = this.href; },
+      };
       const popup = {
         closed: false,
         opener: {},
-        location: { replace: (url: string) => { navigatedTo = url; } },
+        location: { href: "about:blank" },
+        document: { createElement: () => link },
       };
       globalThis.fetch = (async (input: RequestInfo | URL) => {
         const path = String(input);
@@ -708,6 +713,8 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
       expect(polls).toBe(5);
       expect(popup.opener).toBeNull();
       expect(navigatedTo).toBe("https://edge.example.test/verify?code=ABCD-1234");
+      expect(link.rel).toBe("noopener noreferrer");
+      expect(link.referrerPolicy).toBe("no-referrer");
 
       // 4c. Bounded transient retries stop on the 5th consecutive failure and denied maps cleanly.
       let failPolls = 0;

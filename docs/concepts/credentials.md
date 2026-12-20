@@ -55,7 +55,10 @@ deleting it. A revoked Connection cannot be used by later Runs, and the records 
 Runs remain.
 
 Takoform v1 Direct Login exchanges a Host credential and can connect to a Core-only or
-free Host without billing. Login and federated auto-connect do not request, purchase,
+free Host without billing. Open the Host's verification page and confirm the code
+shown in Takosumi. Takosumi preserves the Host's query and fragment and does not
+append the code to that URL. If a popup is blocked, use the verification link.
+Login and federated auto-connect do not request, purchase,
 select, or renew an Allowance. A Host integration that sells metered use must obtain
 separate approval with the organization Principal, payment method, currency, spending
 cap, exact Host origin, and charge rights. A trusted server-only resolver supplies

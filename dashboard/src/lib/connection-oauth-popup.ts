@@ -28,6 +28,22 @@ export function parseHttpsVerificationUrl(raw: string): string | undefined {
   }
 }
 
+/** Navigate the reserved blank tab without disclosing the dashboard URL.
+ * If the tab moved or closed, the verified manual link remains available. */
+export function navigateDirectLoginPopup(popup: Window, href: string): void {
+  try {
+    if (popup.closed || popup.location.href !== "about:blank") return;
+    popup.opener = null;
+    const link = popup.document.createElement("a");
+    link.href = href;
+    link.rel = "noopener noreferrer";
+    link.referrerPolicy = "no-referrer";
+    link.click();
+  } catch {
+    // The user may have navigated the popup to a different origin.
+  }
+}
+
 export type ProviderOAuthPopupErrorCode = "cancelled" | "failed" | "timeout";
 
 const OAUTH_POPUP_ERROR_MESSAGES: Readonly<
@@ -486,14 +502,7 @@ export async function completeDirectLoginReconnect(input: {
   }
   input.onStarted?.(started, safeVerificationUrl);
   const popup = input.popup;
-  if (popup && !popup.closed) {
-    try {
-      popup.opener = null;
-      popup.location.replace(safeVerificationUrl);
-    } catch {
-      // Blocked/cross-origin popup: fallback link stays visible below.
-    }
-  }
+  if (popup) navigateDirectLoginPopup(popup, safeVerificationUrl);
   const deadline = Math.min(
     Date.now() + 10 * 60_000,
     Date.parse(started.expiresAt) || Date.now() + 10 * 60_000,

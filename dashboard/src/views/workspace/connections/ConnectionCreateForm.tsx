@@ -725,14 +725,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         return;
       }
       setDirectLoginPending({ ...started, verificationUrl: verifiedUrl });
-      if (popup && !popup.closed) {
-        try {
-          popup.opener = null;
-          popup.location.replace(verifiedUrl);
-        } catch {
-          // Cross-origin or blocked popup: user can use the explicit fallback link.
-        }
-      }
+      if (popup) popupModule.navigateDirectLoginPopup(popup, verifiedUrl);
       const intervalMs = Math.max(1_000, started.pollIntervalSeconds * 1_000);
       const expiresAtMs = Date.parse(started.expiresAt);
       let consecutivePollFailures = 0;

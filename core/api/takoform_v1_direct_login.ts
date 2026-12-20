@@ -1004,7 +1004,7 @@ async function startHostLogin(
   const expiresAt =
     typeof body.expiresAt === "string" ? body.expiresAt.trim() : "";
   const rawVerificationUrl =
-    typeof body.verificationUrl === "string" ? body.verificationUrl.trim() : "";
+    typeof body.verificationUrl === "string" ? body.verificationUrl : "";
   if (
     body.status !== "pending" ||
     !isValidLoginId(loginId) ||
@@ -1018,10 +1018,9 @@ async function startHostLogin(
       "Host Direct Login response is missing required fields.",
     );
   }
-  const verificationUrl = appendUserCodeToSameOriginVerificationUrl(
+  const verificationUrl = validateVerificationUrl(
     rawVerificationUrl,
     origin,
-    userCode,
   );
   const rawInterval =
     typeof body.pollIntervalSeconds === "number" &&
@@ -1072,11 +1071,18 @@ function validateSameOriginUrl(
   return url.toString();
 }
 
-function appendUserCodeToSameOriginVerificationUrl(
+function validateVerificationUrl(
   raw: string,
   expectedOrigin: string,
-  userCode: string,
 ): string {
+  // Check path segments before URL parsing normalizes them away.
+  const path = raw.split(/[?#]/u, 1)[0]!;
+  if (!/^https:\/\/[^/@]+(?:\/|$)/iu.test(path) ||
+    /[\u0000-\u0020\u007f\\]/u.test(raw) ||
+    /\/(?:\.|%2e){1,2}(?:\/|$)/iu.test(path) ||
+    new TextEncoder().encode(raw).length > 2048) {
+    throw new OpenTofuControllerError("failed_precondition", "Host verificationUrl is not a safe browser URL.");
+  }
   let url: URL;
   try {
     url = new URL(raw);
@@ -1088,6 +1094,7 @@ function appendUserCodeToSameOriginVerificationUrl(
   }
   if (
     url.protocol !== "https:" ||
+    url.href.length > 2048 ||
     url.origin !== expectedOrigin ||
     url.username ||
     url.password
@@ -1097,9 +1104,8 @@ function appendUserCodeToSameOriginVerificationUrl(
       "Host verificationUrl must stay on the same HTTPS origin.",
     );
   }
-  if (!url.searchParams.has("userCode")) {
-    url.searchParams.set("userCode", userCode);
-  }
+  // The Host owns this URL. Adding a query can break signed or query-free
+  // verification routes. The dashboard presents the code separately.
   return url.toString();
 }
 
