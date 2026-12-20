@@ -143,11 +143,16 @@ describe("Takoform v1 login and explicit Allowance binding", () => {
     });
     const started = await direct.start({ subject: "user_1", endpoint: origin, scope: "personal" });
     expect(started).toMatchObject({ pollIntervalSeconds: 45, retryAfterSeconds: 3, verificationUrl: origin + "/verify" });
-    const poll = () => direct.poll({ subject: "user_1", state: started.state });
+    let reads = 0;
+    const poll = () => direct.poll({ subject: "user_1", state: started.state }, async () => {
+      reads++;
+      return approval;
+    });
     for (const delay of [42, 7, undefined, undefined, 600]) {
       expect(await poll()).toEqual(delay === undefined ? { status: "pending" } : { status: "pending", retryAfterSeconds: delay });
     }
     expect(await poll()).toEqual({ status: "denied" });
+    expect(reads).toBe(0);
   });
 
   test("login stores only endpoint and credential, including on a Settlement Host", async () => {
@@ -180,6 +185,36 @@ describe("Takoform v1 login and explicit Allowance binding", () => {
     if (result.status !== "approved") throw new Error("Expected approval");
     expect(result.request.values?.TAKOFORM_ALLOWANCE_ID).toBeUndefined();
     expect(host.calls.some(({ url }) => url.includes("allowances"))).toBe(false);
+  });
+
+  test("resolves spending approval only after the Host issues the credential", async () => {
+    const host = hostFetch();
+    const direct = service(host.fetchImpl);
+    const started = await direct.start({ subject: "user_1", endpoint: origin, scope: "personal" });
+    let reads = 0;
+    const result = await direct.poll({ subject: "user_1", state: started.state }, async () => {
+      expect(host.calls.at(-1)?.url).toBe(baseUrl + "/login/login_1/poll");
+      reads++;
+      return approval;
+    });
+    expect(reads).toBe(1);
+    expect(result).toMatchObject({ status: "approved", allowanceId: "alw_1" });
+  });
+
+  test("does not use a credential if the login expires while resolving the allowance", async () => {
+    const host = hostFetch();
+    let clock = nowMs;
+    const direct = createTakoformV1DirectLoginService({
+      stateSecret: secret, credentialRecipes: REFERENCE_CREDENTIAL_RECIPES,
+      fetchImpl: host.fetchImpl, now: () => clock,
+    });
+    const started = await direct.start({ subject: "user_1", endpoint: origin, scope: "personal" });
+    const result = await direct.poll({ subject: "user_1", state: started.state }, async () => {
+      clock = Date.parse(started.expiresAt);
+      return approval;
+    });
+    expect(result).toEqual({ status: "expired" });
+    expect(host.calls.at(-1)?.url).toBe(baseUrl + "/login/login_1/poll");
   });
 
   test("trusted explicit approval binds the same Host, Principal, method, currency, cap and Offering", async () => {
@@ -292,6 +327,7 @@ describe("Direct Login route and origin safeguards", () => {
   });
 
   test("control routes expose descriptor and complete end-to-end connection creation with Cache-Control: no-store", async () => {
+    let pendingResponse: Response | undefined;
     const otherOrigin = "https://self-host.example";
     const fetchMock: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -327,6 +363,7 @@ describe("Direct Login route and origin safeguards", () => {
         });
       }
       if (url === `${HOST_ORIGIN}/v1/login/login_route_1/poll` && method === "POST") {
+        if (pendingResponse) return pendingResponse;
         return jsonResponse({
           status: "approved",
           credential: { scheme: "Bearer", token: "tf_tok_route_1" },
@@ -517,6 +554,14 @@ describe("Direct Login route and origin safeguards", () => {
     expect(workspaceStart?.status).toBe(200);
     const workspaceState = (await workspaceStart!.json() as { state: string }).state;
     let resolverCalls = 0;
+    for (const status of [202, 429]) {
+      pendingResponse = new Response(null, { status, headers: { "Retry-After": "5" } });
+      const pending = await call("/api/v1/connections/takoform-v1/login/poll", "POST",
+        { state: workspaceState }, async () => { resolverCalls++; return approval; });
+      expect(await pending!.json()).toEqual({ status: "pending", retryAfterSeconds: 5 });
+      expect(resolverCalls).toBe(0);
+    }
+    pendingResponse = undefined;
     const workspacePoll = await call("/api/v1/connections/takoform-v1/login/poll", "POST",
       { state: workspaceState }, async (_request, session, selectedWorkspaceId) => {
         resolverCalls += 1;

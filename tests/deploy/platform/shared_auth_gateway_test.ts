@@ -1414,6 +1414,7 @@ test("Direct Login reads the private runtime grant only for the current browser 
   const fingerprint = "Ab09".repeat(16);
   const calls: unknown[][] = [];
   const polls: unknown[] = [];
+  let waiting = true;
   const operations = {
     workspaces: {
       captureManagementAuthority: async () => ({}),
@@ -1424,7 +1425,11 @@ test("Direct Login reads the private runtime grant only for the current browser 
     }) },
     takoformV1DirectLogin: {
       inspectState: async () => ({ scope: "workspace", workspaceId: "ws_live", endpoint }),
-      poll: async (input: unknown) => { polls.push(input); return { status: "pending" }; },
+      poll: async (_input: unknown, resolve: () => Promise<unknown>) => {
+        if (waiting) return { status: "pending" };
+        polls.push(await resolve());
+        return { status: "denied" };
+      },
     },
   } as unknown as ControlPlaneOperations;
   const deps = { store: new InMemoryAccountsStore(), resolveOperations: async () => operations };
@@ -1456,18 +1461,21 @@ test("Direct Login reads the private runtime grant only for the current browser 
     } as CloudflareWorkerEnv, deps);
   }
   expect((await poll("valid"))?.status).toBe(200);
+  expect(calls).toHaveLength(0);
+  waiting = false;
+  expect((await poll("valid"))?.status).toBe(200);
   expect(calls).toHaveLength(1);
   const [forwarded, ...args] = calls[0]!;
   expect(args).toEqual([{ authKind: "session", subject: "tsub_canonical" }, "ws_live",
     { clientCertificateSha256: fingerprint.toLowerCase() }]);
   expect((forwarded as Request).body).toBeNull();
   expect((forwarded as Request).headers.get("cf-cert-fingerprint-sha256")).toBeNull();
-  expect(polls[0]).toMatchObject({ approvedAllowance: { hostOrigin: endpoint } });
+  expect(polls[0]).toMatchObject({ hostOrigin: endpoint });
   await poll("changed");
   await poll("bearer");
   expect(calls).toHaveLength(1);
   expect((await poll("wrong-host"))?.status).toBe(200);
-  expect(polls.at(-1)).not.toHaveProperty("approvedAllowance");
+  expect(polls.at(-1)).toBeUndefined();
   expect((await poll("header"))?.status).toBe(200);
   expect(calls).toHaveLength(3);
   expect(calls.at(-1)).toHaveLength(3);

@@ -135,6 +135,9 @@ export type TakoformV1DirectLoginPollResult =
       readonly workspaceId?: string;
     };
 
+/** In-process authority only. Never part of the browser request or sealed state. */
+type ResolveLoginAllowance = () => Promise<TakoformV1ApprovedAllowance | undefined>;
+
 export interface TakoformV1DirectLoginService {
   descriptor(): TakoformV1DirectLoginDescriptor;
   /**
@@ -150,6 +153,7 @@ export interface TakoformV1DirectLoginService {
   ): Promise<TakoformV1DirectLoginStateSummary>;
   poll(
     input: TakoformV1DirectLoginPollInput,
+    resolveAllowance?: ResolveLoginAllowance,
   ): Promise<TakoformV1DirectLoginPollResult>;
 }
 
@@ -695,6 +699,7 @@ export function createTakoformV1DirectLoginService(
 
     async poll(
       input: TakoformV1DirectLoginPollInput,
+      resolveAllowance?: ResolveLoginAllowance,
     ): Promise<TakoformV1DirectLoginPollResult> {
       const state = await decodeState(input);
       const currentMs = now();
@@ -774,19 +779,26 @@ export function createTakoformV1DirectLoginService(
           ? session.expiresAt
           : undefined;
 
-      if (input.approvedAllowance && !mapping.allowanceEnvName) {
+      // Waiting, throttled and refused attempts never need a funding lookup.
+      if (now() >= state.expiresAt) return { status: "expired" };
+      const approvedAllowance = resolveAllowance ? await resolveAllowance() : input.approvedAllowance;
+      const verifiedAt = now();
+      if (verifiedAt >= state.expiresAt) return { status: "expired" };
+      if (approvedAllowance && !mapping.allowanceEnvName) {
         throw new OpenTofuControllerError("failed_precondition", "Credential recipe has no Allowance binding.");
       }
-      const allowanceId = input.approvedAllowance && mapping.allowanceEnvName
+      const allowanceId = approvedAllowance && mapping.allowanceEnvName
         ? await verifyApprovedTakoformV1Allowance({
             endpoint: state.endpoint,
             baseUrl: state.baseUrl,
             token,
-            approval: input.approvedAllowance,
-            nowMs: currentMs,
+            approval: approvedAllowance,
+            nowMs: verifiedAt,
             fetchImpl,
           })
         : undefined;
+
+      if (now() >= state.expiresAt) return { status: "expired" };
 
       const values: Record<string, string> = {
         [mapping.endpointEnvName]: state.endpoint,

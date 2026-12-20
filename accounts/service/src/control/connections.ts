@@ -1730,12 +1730,14 @@ async function pollTakoformV1DirectLogin(
       .catch(() => undefined);
     return candidate?.hostOrigin === stateMeta.endpoint ? candidate : undefined;
   };
-  const approvedAllowance = await currentApprovalForHost();
-  const result = await operations.takoformV1DirectLogin.poll({
-    subject: session.subject,
-    state,
-    ...(approvedAllowance ? { approvedAllowance } : {}),
-  });
+  let approvedAllowance: Awaited<ReturnType<typeof currentApprovalForHost>>;
+  const result = await operations.takoformV1DirectLogin.poll(
+    { subject: session.subject, state },
+    async () => {
+      approvedAllowance = await currentApprovalForHost();
+      return approvedAllowance;
+    },
+  );
   if (result.status !== "approved") {
     return json(result, 200, { "cache-control": "no-store" });
   }
