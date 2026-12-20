@@ -4,7 +4,7 @@
  * Split from `SignInView.tsx` so cold `/sign-in` never downloads the upstream
  * OAuth callback exchange (`auth.ts` / `http.ts`) or signed-in `session.ts`.
  */
-import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { setDocumentTitle, t } from "../../i18n/index.ts";
 import { ApiError } from "../../lib/account-api-error.ts";
@@ -120,9 +120,9 @@ export function SignInCallbackView() {
   });
   createEffect(
     on(
-      () => Boolean(error()),
-      (hasError) => {
-        if (!hasError) return;
+      () => Boolean(error()) || recheckingSession(),
+      (hasErrorPanel) => {
+        if (!hasErrorPanel) return;
         queueMicrotask(() => {
           if (active && errorHeadingRef?.isConnected) {
             errorHeadingRef.focus({ preventScroll: true });
@@ -140,7 +140,8 @@ export function SignInCallbackView() {
   const navigateTo = (returnTo: string) => {
     const destination =
       returnTo === "/sign-in/callback" ||
-      returnTo.startsWith("/sign-in/callback?")
+      returnTo.startsWith("/sign-in/callback?") ||
+      returnTo.startsWith("/sign-in/callback#")
         ? "/"
         : returnTo;
     if (requiresDocumentNavigation(destination)) {
@@ -152,7 +153,10 @@ export function SignInCallbackView() {
 
   const recheckSession = async () => {
     if (recheckingSession()) return;
-    setRecheckingSession(true);
+    batch(() => {
+      setRecheckingSession(true);
+      setError(null);
+    });
     try {
       const session = await refreshSession();
       if (!active) return;
@@ -216,11 +220,7 @@ export function SignInCallbackView() {
           setError(t("auth.passkeySessionFailed"));
           return;
         }
-        if (requiresDocumentNavigation(returnTo)) {
-          location.assign(returnTo);
-          return;
-        }
-        nav(returnTo, { replace: true });
+        navigateTo(returnTo);
       })
       .catch(async (err: unknown) => {
         if (!active) return;
@@ -240,15 +240,26 @@ export function SignInCallbackView() {
   return (
     <main class="auth-page">
       <Show
-        when={!error()}
+        when={!error() && !recheckingSession()}
         fallback={
           <div class="sign-in-panel">
             <h1 ref={errorHeadingRef} class="sign-in-title" tabindex="-1">
               {t("auth.failed")}
             </h1>
-            <p class="sign-in-error" role="alert">
-              {error()}
-            </p>
+            <Show
+              when={error()}
+              fallback={
+                <p class="sign-in-sub" role="status">
+                  {t("auth.processing")}
+                </p>
+              }
+            >
+              {(message) => (
+                <p class="sign-in-error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
             <div class="sign-in-actions" style="display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px;">
               <a
                 href={retryHref()}

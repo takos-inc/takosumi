@@ -1157,6 +1157,33 @@ describe("dashboard session bootstrap", () => {
     });
   }
 
+  test("sign-out still notifies other tabs if refresh confirmed revocation first", async () => {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const pending = Promise.withResolvers<Response>();
+    const keys: string[] = [];
+    let signedIn = true;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true, value: { setItem(key: string) { keys.push(key); } },
+    });
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "DELETE" ? pending.promise : signedIn
+        ? Response.json({ session: { subject: "account-a" } })
+        : new Response(null, { status: 401 })) as typeof fetch;
+    try {
+      await refreshSession();
+      const signingOut = signOutSession();
+      signedIn = false;
+      expect(await refreshSession()).toBeNull();
+      pending.resolve(new Response(null, { status: 204 }));
+      expect(await signingOut).toBe(true);
+      expect(keys.filter(key => key === "takosumi.session-check")).toHaveLength(1);
+    } finally {
+      pending.resolve(new Response(null, { status: 204 }));
+      if (prior) Object.defineProperty(globalThis, "localStorage", prior);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+
   test("confirmed sign-out emits only a non-authoritative cross-tab check hint", async () => {
     const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
     const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");

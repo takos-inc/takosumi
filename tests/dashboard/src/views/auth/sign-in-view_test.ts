@@ -182,8 +182,9 @@ describe("SignInView disabled OAuth guidance", () => {
       "function requiresDocumentNavigation(returnTo: string): boolean",
     );
     expect(signInCallbackViewSource).toContain('returnTo.startsWith("/oauth/")');
-    expect(signInCallbackViewSource).toContain("location.assign(returnTo);");
-    expect(signInCallbackViewSource).toContain("nav(returnTo, { replace: true });");
+    expect(signInCallbackViewSource).toContain("location.assign(destination);");
+    expect(signInCallbackViewSource).toContain("nav(destination, { replace: true });");
+    expect(signInCallbackViewSource).toContain("navigateTo(returnTo);");
   });
 
   test("keeps legal policy links native and outside SPA interception with provider-neutral OSS fallbacks", () => {
@@ -367,7 +368,7 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(thenBlock).toContain("if (!session) {");
     expect(thenBlock).toContain('setError(t("auth.passkeySessionFailed"));');
     expect(thenBlock.indexOf("if (!session) {")).toBeLessThan(
-      thenBlock.indexOf("location.assign(returnTo);"),
+      thenBlock.indexOf("navigateTo(returnTo);"),
     );
     expect(catchBlock).toContain("setRetryHref(retryHrefFor(intendedReturn));");
     expect(catchBlock).not.toContain("recallOAuthReturnTo()");

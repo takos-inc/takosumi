@@ -708,7 +708,10 @@ export async function readSharedAccountProfile(
 /** Confirm explicit sign-out before the browser leaves the authenticated view. */
 export function signOutSession(): Promise<boolean> {
   if (signOutInFlight) return signOutInFlight.request;
+  const epoch = sessionEpoch;
   const stillCurrent = currentSessionCheck();
+  const revokedInSameEpoch = () =>
+    epoch === sessionEpoch && cachedSession === null;
   const request = (async () => {
     let confirmed = false;
     try {
@@ -723,7 +726,7 @@ export function signOutSession(): Promise<boolean> {
     } catch {
       // A transport failure can follow a committed revocation.
     }
-    if (!stillCurrent()) return false;
+    if (!stillCurrent() && !revokedInSameEpoch()) return false;
     if (!confirmed) {
       try {
         confirmed = (await withSessionDeadline(8_000, signal => fetchAccountSessionMe({ signal }))) === null;
@@ -731,14 +734,32 @@ export function signOutSession(): Promise<boolean> {
         return false;
       }
     }
-    if (!confirmed || !stillCurrent()) return false;
-    clearLocalSession();
-    signalOtherTabsToCheckSession();
-    return true;
+    if (!confirmed) return false;
+    if (stillCurrent()) {
+      clearLocalSession();
+      signalOtherTabsToCheckSession();
+      return true;
+    }
+    // A concurrent background refresh in the same epoch can observe the server
+    // revocation and clear cachedSession to null before DELETE returns. Keep
+    // cross-tab invalidation intact without disturbing a newer epoch/subject.
+    if (revokedInSameEpoch()) {
+      if (cachedError !== null) {
+        clearLocalSession();
+      } else {
+        clearSharedAuthSessionPreflight();
+      }
+      signalOtherTabsToCheckSession();
+      return true;
+    }
+    return false;
   })().finally(() => {
     signOutInFlight = null;
   });
-  signOutInFlight = { request, stillCurrent };
+  signOutInFlight = {
+    request,
+    stillCurrent: () => stillCurrent() || revokedInSameEpoch(),
+  };
   return request;
 }
 
