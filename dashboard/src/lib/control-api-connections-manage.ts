@@ -306,11 +306,12 @@ export interface TakoformV1DirectLoginStartResponse {
   readonly verificationUrl: string;
   readonly expiresAt: string;
   readonly pollIntervalSeconds: number;
+  readonly retryAfterSeconds?: number;
   readonly hostName?: string;
 }
 
 export type TakoformV1DirectLoginPollResponse =
-  | { readonly status: "pending" }
+  | { readonly status: "pending"; readonly retryAfterSeconds?: number }
   | { readonly status: "denied" }
   | { readonly status: "expired" }
   | {

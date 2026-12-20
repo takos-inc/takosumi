@@ -41,7 +41,6 @@ const DIRECT_LOGIN_STATE_PREFIX = "tf1l.";
 const DIRECT_LOGIN_CLIENT_NAME = "Takosumi";
 const DEFAULT_POLL_INTERVAL_SECONDS = 2;
 const MIN_POLL_INTERVAL_SECONDS = 1;
-const MAX_POLL_INTERVAL_SECONDS = 30;
 const MAX_LOGIN_TTL_MS = 10 * 60 * 1000;
 const OUTBOUND_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -104,6 +103,7 @@ export interface TakoformV1DirectLoginStartResponse {
   readonly verificationUrl: string;
   readonly expiresAt: string;
   readonly pollIntervalSeconds: number;
+  readonly retryAfterSeconds?: number;
   readonly hostName?: string;
 }
 
@@ -124,7 +124,7 @@ export interface TakoformV1DirectLoginStateSummary {
 }
 
 export type TakoformV1DirectLoginPollResult =
-  | { readonly status: "pending" }
+  | { readonly status: "pending"; readonly retryAfterSeconds?: number }
   | { readonly status: "denied" }
   | { readonly status: "expired" }
   | {
@@ -672,6 +672,9 @@ export function createTakoformV1DirectLoginService(
         verificationUrl: loginStart.verificationUrl,
         expiresAt: new Date(expiresAtMs).toISOString(),
         pollIntervalSeconds: loginStart.pollIntervalSeconds,
+        ...(loginStart.retryAfterSeconds !== undefined
+          ? { retryAfterSeconds: loginStart.retryAfterSeconds }
+          : {}),
         ...(discovery.hostName ? { hostName: discovery.hostName } : {}),
       };
     },
@@ -722,8 +725,10 @@ export function createTakoformV1DirectLoginService(
         markNonceConsumed(state.nonce, state.expiresAt);
         return { status: "expired" };
       }
-      if (response.status === 202) {
-        return { status: "pending" };
+      if (response.status === 202 || response.status === 429) {
+        return response.retryAfterSeconds === undefined
+          ? { status: "pending" }
+          : { status: "pending", retryAfterSeconds: response.retryAfterSeconds };
       }
       if (!response.ok || !isRecord(response.json)) {
         throw new OpenTofuControllerError(
@@ -973,6 +978,7 @@ async function startHostLogin(
   readonly pollSecret: string;
   readonly expiresAt: string;
   readonly pollIntervalSeconds: number;
+  readonly retryAfterSeconds?: number;
 }> {
   const response = await safeJsonFetch(
     `${baseUrl}/login`,
@@ -1029,7 +1035,7 @@ async function startHostLogin(
       : DEFAULT_POLL_INTERVAL_SECONDS;
   const pollIntervalSeconds = Math.max(
     MIN_POLL_INTERVAL_SECONDS,
-    Math.min(MAX_POLL_INTERVAL_SECONDS, rawInterval),
+    Math.min(MAX_LOGIN_TTL_MS / 1000, rawInterval),
   );
   return {
     loginId,
@@ -1038,6 +1044,9 @@ async function startHostLogin(
     pollSecret,
     expiresAt,
     pollIntervalSeconds,
+    ...(response.retryAfterSeconds !== undefined
+      ? { retryAfterSeconds: response.retryAfterSeconds }
+      : {}),
   };
 }
 
@@ -1209,6 +1218,7 @@ async function safeJsonFetch(
   readonly ok: boolean;
   readonly status: number;
   readonly json: unknown;
+  readonly retryAfterSeconds?: number;
 }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OUTBOUND_TIMEOUT_MS);
@@ -1236,7 +1246,16 @@ async function safeJsonFetch(
         json = undefined;
       }
     }
-    return { ok: response.ok, status: response.status, json };
+    // Takoform specifies delay-seconds. Longer delays outlive the sealed login.
+    const retry = response.status === 202 || response.status === 429
+      ? response.headers.get("Retry-After")
+      : null;
+    return {
+      ok: response.ok, status: response.status, json,
+      ...(retry !== null && /^[0-9]+$/u.test(retry)
+        ? { retryAfterSeconds: Math.min(Number(retry), MAX_LOGIN_TTL_MS / 1000) }
+        : {}),
+    };
   } catch (error) {
     if (error instanceof OpenTofuControllerError) throw error;
     throw new OpenTofuControllerError(

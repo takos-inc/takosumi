@@ -640,26 +640,6 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     );
   };
 
-  const waitForPollDelay = (
-    ms: number,
-    signal: AbortSignal,
-  ): Promise<boolean> =>
-    new Promise((resolve) => {
-      if (signal.aborted) {
-        resolve(false);
-        return;
-      }
-      const timer = setTimeout(() => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(true);
-      }, ms);
-      const onAbort = () => {
-        clearTimeout(timer);
-        resolve(false);
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-
   const parseHttpsVerificationUrl = (raw: string): string | undefined => {
     try {
       const parsed = new URL(raw);
@@ -726,16 +706,19 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       }
       setDirectLoginPending({ ...started, verificationUrl: verifiedUrl });
       if (popup) popupModule.navigateDirectLoginPopup(popup, verifiedUrl);
-      const intervalMs = Math.max(1_000, started.pollIntervalSeconds * 1_000);
+      let retryAfterSeconds = started.retryAfterSeconds;
       const expiresAtMs = Date.parse(started.expiresAt);
       let consecutivePollFailures = 0;
       while (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
-        if (Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs) {
+        const ready = await popupModule.waitForDirectLoginPoll(
+          started.pollIntervalSeconds, retryAfterSeconds, expiresAtMs, controller.signal,
+        );
+        retryAfterSeconds = undefined;
+        if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) return;
+        if (!ready) {
           setDirectLoginError(t("conn.directLogin.expired"));
           return;
         }
-        const keepGoing = await waitForPollDelay(intervalMs, controller.signal);
-        if (!keepGoing || disposed || !sessionIsCurrent() || workspaceId() !== targetWorkspace) return;
         let polled: TakoformV1DirectLoginPollResponse;
         try {
           polled = await pollTakoformV1DirectLogin(
@@ -757,7 +740,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) {
           return;
         }
-        if (polled.status === "pending") continue;
+        if (polled.status === "pending") {
+          retryAfterSeconds = polled.retryAfterSeconds;
+          continue;
+        }
         if (polled.status === "denied") {
           setDirectLoginError(t("conn.directLogin.denied"));
           return;

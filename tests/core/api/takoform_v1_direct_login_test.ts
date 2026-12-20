@@ -123,6 +123,33 @@ describe("Takoform v1 login and explicit Allowance binding", () => {
     expect(started.verificationUrl).toStartWith(origin + "/");
   });
 
+  test("Direct Login forwards only the next 202/429 delay and keeps the Host fallback interval", async () => {
+    const replies = [
+      new Response(null, { status: 429, headers: { "Retry-After": "42" } }),
+      new Response(null, { status: 202, headers: { "Retry-After": "7" } }),
+      new Response(null, { status: 429 }),
+      new Response(null, { status: 202, headers: { "Retry-After": "-5" } }),
+      new Response(null, { status: 429, headers: { "Retry-After": "9".repeat(40) } }),
+      json({ status: "denied" }),
+    ];
+    const direct = service(async (input) => {
+      if (String(input).endsWith("/.well-known/takoform")) return json({ api: "takoform.com/v1", baseUrl, login: true });
+      if (String(input) === baseUrl + "/login") return Response.json({
+        id: "login_retry", status: "pending", pollSecret: "secret_retry", userCode: "CODE",
+        verificationUrl: origin + "/verify", expiresAt: "2026-12-08T18:10:00Z", pollIntervalSeconds: 45,
+      }, { status: 202, headers: { "Retry-After": "3" } });
+      expect(String(input)).toBe(baseUrl + "/login/login_retry/poll");
+      return replies.shift()!;
+    });
+    const started = await direct.start({ subject: "user_1", endpoint: origin, scope: "personal" });
+    expect(started).toMatchObject({ pollIntervalSeconds: 45, retryAfterSeconds: 3, verificationUrl: origin + "/verify" });
+    const poll = () => direct.poll({ subject: "user_1", state: started.state });
+    for (const delay of [42, 7, undefined, undefined, 600]) {
+      expect(await poll()).toEqual(delay === undefined ? { status: "pending" } : { status: "pending", retryAfterSeconds: delay });
+    }
+    expect(await poll()).toEqual({ status: "denied" });
+  });
+
   test("login stores only endpoint and credential, including on a Settlement Host", async () => {
     const host = hostFetch();
     const direct = service(host.fetchImpl);

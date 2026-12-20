@@ -420,6 +420,30 @@ export async function connectProviderWithPopup(input: {
 
 export const MAX_TRANSIENT_DIRECT_LOGIN_POLL_FAILURES = 5;
 
+/** Each Retry-After applies only to the next poll. Never send one at expiry. */
+export function waitForDirectLoginPoll(
+  intervalSeconds: number,
+  retryAfterSeconds: number | undefined,
+  deadline: number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const remaining = deadline - Date.now();
+  if (signal.aborted || !Number.isFinite(remaining) || remaining <= 0) return Promise.resolve(false);
+  const seconds = retryAfterSeconds ?? intervalSeconds;
+  const delay = Number.isSafeInteger(seconds) ? Math.max(1, seconds) * 1000 : 2000;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve(delay < remaining && Date.now() < deadline);
+    }, Math.min(delay, remaining));
+    const abort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
 export type DirectLoginReconnectErrorCode = "invalid_url" | "denied" | "expired";
 
 export class DirectLoginReconnectError extends Error {
@@ -507,30 +531,17 @@ export async function completeDirectLoginReconnect(input: {
     Date.now() + 10 * 60_000,
     Date.parse(started.expiresAt) || Date.now() + 10 * 60_000,
   );
-  const intervalMs = Math.max(1500, (started.pollIntervalSeconds ?? 2) * 1000);
+  let retryAfterSeconds = started.retryAfterSeconds;
   let approved = false;
   let consecutivePollFailures = 0;
   while (Date.now() < deadline) {
     if (input.signal.aborted || !input.isCurrent()) return false;
-    await new Promise<void>((resolve, reject) => {
-      if (input.signal.aborted) {
-        reject(input.signal.reason);
-        return;
-      }
-      const abort = () => {
-        clearTimeout(timer);
-        reject(input.signal.reason);
-      };
-      const timer = setTimeout(() => {
-        input.signal.removeEventListener("abort", abort);
-        resolve();
-      }, intervalMs);
-      input.signal.addEventListener("abort", abort, { once: true });
-    });
+    const ready = await waitForDirectLoginPoll(
+      started.pollIntervalSeconds, retryAfterSeconds, deadline, input.signal,
+    );
+    retryAfterSeconds = undefined;
     if (input.signal.aborted || !input.isCurrent()) return false;
-    if (Date.now() >= deadline) {
-      throw new DirectLoginReconnectError("expired");
-    }
+    if (!ready) throw new DirectLoginReconnectError("expired");
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       await waitUntilOnline(deadline, input.signal);
       if (input.signal.aborted || !input.isCurrent()) return false;
@@ -555,6 +566,10 @@ export async function completeDirectLoginReconnect(input: {
       throw pollError;
     }
     if (input.signal.aborted || !input.isCurrent()) return false;
+    if (polled.status === "pending") {
+      retryAfterSeconds = polled.retryAfterSeconds;
+      continue;
+    }
     if (polled.status === "approved") {
       approved = true;
       break;

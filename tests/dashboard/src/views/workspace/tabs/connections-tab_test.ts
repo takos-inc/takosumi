@@ -12,6 +12,7 @@ import { ja } from "../../../../../../dashboard/src/i18n/ja.ts";
 import { startTakoformV1DirectLogin } from "../../../../../../dashboard/src/lib/control-api-connections.ts";
 import {
   completeDirectLoginReconnect,
+  waitForDirectLoginPoll,
   DirectLoginReconnectError,
   isTransientPollError,
   ProviderOAuthPopupError,
@@ -434,10 +435,15 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(popupSource).toContain("let approved = false;");
     expect(popupSource).toContain("if (!approved) {");
     const reconnectDirectLoginLoop = popupSource.slice(
-      popupSource.indexOf("while (Date.now() < deadline)"),
+      popupSource.indexOf("export async function completeDirectLoginReconnect("),
       popupSource.indexOf("if (!approved)"),
     );
-    const delayIdx = reconnectDirectLoginLoop.indexOf("setTimeout(");
+    const delayIdx = reconnectDirectLoginLoop.indexOf("await waitForDirectLoginPoll(");
+    expect(formSource).toContain("await popupModule.waitForDirectLoginPoll(");
+    for (const source of [formSource, reconnectDirectLoginLoop]) {
+      expect(source).toContain("let retryAfterSeconds = started.retryAfterSeconds;");
+      expect(source).toContain("retryAfterSeconds = polled.retryAfterSeconds;");
+    }
     const pollIdx = reconnectDirectLoginLoop.indexOf("pollTakoformV1DirectLogin(");
     expect(delayIdx).toBeGreaterThan(0);
     expect(pollIdx).toBeGreaterThan(delayIdx);
@@ -503,6 +509,49 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
       runReconnectBody.indexOf("try {"),
     );
     expect(runReconnectBody).toMatch(/finally \{\s*forgetConnectionsReturn\(\);/u);
+  });
+
+  test("Direct Login waits once per Host hint, then falls back and stops at expiry or cancellation", async () => {
+    const realFetch = globalThis.fetch;
+    const realTimeout = globalThis.setTimeout;
+    const waits: number[] = [];
+    const input = {
+      connection: { id: "conn_wait", providerSource: "registry.opentofu.org/takos-inc/edge" },
+      config: { presetId: "fixture" },
+      signal: new AbortController().signal,
+      isCurrent: () => true,
+    };
+    let polls = 0;
+    let expiresAt = "2099-01-01T00:00:00Z";
+    try {
+      globalThis.setTimeout = ((cb: TimerHandler, ms?: number, ...args: unknown[]) => {
+        waits.push(ms ?? 0);
+        return realTimeout(cb, 0, ...args);
+      }) as typeof setTimeout;
+      globalThis.fetch = (async (url: RequestInfo | URL) => {
+        if (String(url).endsWith("/start")) return Response.json({
+          state: "pending", verificationUrl: "https://host.example/verify", userCode: "CODE",
+          expiresAt, retryAfterSeconds: 9, pollIntervalSeconds: 3,
+        });
+        polls++;
+        if (polls === 1) return Response.json({ status: "pending", retryAfterSeconds: 44 });
+        if (polls === 2) return Response.json({ status: "pending" });
+        return Response.json({ status: "approved" });
+      }) as typeof fetch;
+      expect(await completeDirectLoginReconnect(input)).toBe(true);
+      expect(waits).toEqual([9000, 44000, 3000]);
+      expiresAt = new Date(Date.now() + 1500).toISOString();
+      await expect(completeDirectLoginReconnect(input)).rejects.toMatchObject({ code: "expired" });
+      expect(waits.at(-1)).toBeLessThanOrEqual(1500);
+      expect(polls).toBe(3);
+      const controller = new AbortController();
+      const pending = waitForDirectLoginPoll(3, 60, Date.now() + 120_000, controller.signal);
+      controller.abort();
+      expect(await pending).toBe(false);
+    } finally {
+      globalThis.fetch = realFetch;
+      globalThis.setTimeout = realTimeout;
+    }
   });
 
   test("Wave 9A: Direct Login transient retry & signal forwarding, install-return fixes, reconnect fencing, form a11y/validation, and bundle trim", async () => {
