@@ -13,11 +13,8 @@ import { stableJsonDigest } from "../core/shared/runtime/digest.ts";
 import type { ProviderConnection } from "takosumi-contract/connections";
 
 const OWNER = "proof-owner";
-const WORKSPACE = "proof-workspace";
 const CONNECTION = "proof-verified-connection";
 const EXECUTOR = "proof.docker-runner";
-const PLAN_ID = "connection-proof-plan";
-const APPLY_ID = "connection-proof-apply";
 const DESTROY_PLAN_ID = "connection-proof-destroy-plan";
 const DESTROY_ID = "connection-proof-destroy";
 const LABEL = "takosumi.connection-runner-proof";
@@ -58,10 +55,12 @@ async function assertImage(image: string) {
 async function http(containerId: string, input: RecordValue) {
   const js = [
     'const i=JSON.parse(await Bun.stdin.text());',
+    'const startedAt=Date.now(); const start=performance.now();',
     'const r=await fetch(`http://127.0.0.1:8080${i.path}`,{method:i.method??"GET",headers:i.body===undefined?{}:{"content-type":"application/json"},body:i.body===undefined?undefined:JSON.stringify(i.body)});',
-    'console.log(JSON.stringify({status:r.status,body:await r.text()}));',
+    'const durationMs=Math.ceil(performance.now()-start);',
+    'console.log(JSON.stringify({status:r.status,body:await r.text(),startedAt,durationMs}));',
   ].join("\n");
-  return JSON.parse(await runText(["docker", "exec", "-i", containerId, "bun", "-e", js], JSON.stringify(input))) as { status: number; body: string };
+  return JSON.parse(await runText(["docker", "exec", "-i", containerId, "bun", "-e", js], JSON.stringify(input))) as { status: number; body: string; startedAt: number; durationMs: number };
 }
 
 async function artifact(containerId: string, path: string, bytes?: Uint8Array): Promise<Uint8Array> {
@@ -135,9 +134,11 @@ async function removeOwned(container: OwnedContainer) {
   await rm(container.cidFile, { force: true });
 }
 
-async function post(containerId: string, job: OpenTofuPlanJob | OpenTofuApplyJob): Promise<RecordValue> {
+type Window = { runId: string; startedAt: number; durationMs: number };
+async function post(containerId: string, job: OpenTofuPlanJob | OpenTofuApplyJob, windows?: Window[]): Promise<RecordValue> {
   const action = "applyRun" in job ? (job.applyRun.operation === "destroy" ? "destroy" : "apply") : "plan";
   const runId = "applyRun" in job ? job.applyRun.id : job.planRun.id;
+  const before = Date.now();
   const response = await http(containerId, {
     method: "POST", path: `/runs/${runId}`,
     body: {
@@ -148,10 +149,37 @@ async function post(containerId: string, job: OpenTofuPlanJob | OpenTofuApplyJob
   assert(response.status === 200, `${action} HTTP ${response.status}`);
   const body = JSON.parse(response.body) as RecordValue;
   assert(body.status === "succeeded", `${action} failed: ${String(body.status)} ${String(body.stderr ?? "").slice(0, 500)}`);
+  if (windows) {
+    // A loopback client times the synthetic API request, not the entire
+    // container lifetime. This is not a trusted provider measurement.
+    const { startedAt, durationMs } = response;
+    assert(Number.isSafeInteger(startedAt) && Number.isSafeInteger(durationMs) &&
+      durationMs > 0 && startedAt >= before && startedAt + durationMs <= Date.now() + 1,
+      "Runner request outside the host dispatch window");
+    windows.push({ runId, startedAt, durationMs });
+  }
   return body;
 }
 
+type OperatorTrial = { workspaceId: string; planRunId: string; applyRunId: string };
+function parseTrial(input: unknown): OperatorTrial {
+  const keys = ["applyRunId", "planRunId", "workspaceId"];
+  assert(input && typeof input === "object" && Object.keys(input).sort().join() === keys.join() &&
+    Object.values(input).every(value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)),
+    "invalid local trial");
+  const trial = input as OperatorTrial;
+  assert(trial.planRunId !== trial.applyRunId && trial.planRunId !== DESTROY_PLAN_ID, "invalid trial runs");
+  return trial;
+}
+
 async function main() {
+  const args = process.argv.slice(2);
+  assert(!args.length || (args.length === 1 && args[0] === "--operator-rehearsal"), "invalid proof mode");
+  const trial = args.length ? parseTrial(JSON.parse(await Bun.stdin.text())) : undefined;
+  const WORKSPACE = trial?.workspaceId ?? "proof-workspace";
+  const PLAN_ID = trial?.planRunId ?? "connection-proof-plan";
+  const APPLY_ID = trial?.applyRunId ?? "connection-proof-apply";
+  const windows: Window[] | undefined = trial ? [] : undefined;
   const image = process.env.TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE;
   assert(image && /^sha256:[a-f0-9]{64}$/.test(image), "set TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE to the pinned local sha256 image ID");
   const tempEnv = process.env.TMPDIR;
@@ -176,7 +204,7 @@ async function main() {
       updatedAt: "2026-12-18T00:00:00.000Z", verifiedAt: "2026-12-18T00:00:00.000Z",
       credentialVerification: { kind: "takosumi.credential-verification@v1", verifierId: "local-proof", capabilities: ["runner.oci.launch"] },
     };
-    const target = { connectionId: CONNECTION, ownerAccountId: OWNER, workspaceId: WORKSPACE, executorId: EXECUTOR, imageDigest: image };
+    const target = { ...(trial ? { computeProvider: "operator" as const } : {}), connectionId: CONNECTION, ownerAccountId: OWNER, workspaceId: WORKSPACE, executorId: EXECUTOR, imageDigest: image };
     const owner = { capsuleId: "proof-capsule", ownerAccountId: OWNER, ownershipEpoch: 1, managementEpoch: 1, managementState: "active" as const, storageRoot: "apps/proof-capsule" };
     const host: ConnectionRunnerHost = {
       getConnection: async (id) => id === CONNECTION ? connection : undefined,
@@ -206,7 +234,7 @@ async function main() {
           const executor: OpenTofuRunner = {
             customerOwnerAccountId: OWNER,
             plan: async (job) => {
-              const result = await post(container.id, job);
+              const result = await post(container.id, job, windows);
               const artifactInfo = result.planArtifact as RecordValue | undefined;
               assert(typeof result.planDigest === "string" && artifactInfo?.kind === "runner-local", "Plan artifact receipt absent");
               const output = (result.plannedOutputs as RecordValue | undefined)?.proof_value as RecordValue | undefined;
@@ -222,7 +250,7 @@ async function main() {
               return { planDigest, planArtifact: { kind: "runner-local", ref, digest: planDigest, sizeBytes: planBytes.length } };
             },
             apply: async (job) => {
-              const result = await post(container.id, job);
+              const result = await post(container.id, job, windows);
               const outputs = result.outputs as RecordValue | undefined;
               assert((outputs?.proof_value as RecordValue | undefined)?.value === "connection-backed-runner-ok", "Apply output mismatch");
               state = await artifact(container.id, `/runs/${runId}/artifacts/tfstate`);
@@ -273,7 +301,7 @@ async function main() {
       ...identity, id: PLAN_ID, source, sourceDigest: await stableJsonDigest(source),
       variablesDigest: await stableJsonDigest(variables), policy, policyDecisionDigest: await stableJsonDigest(policy),
       requiredProviders: [], requiredProviderRequirements: [], ownershipEpoch: 1, appManagementEpoch: 1,
-      runnerAssignment: { runnerProfileId: profileId, executorId: EXECUTOR, selfManaged: true, connectionBacked: true },
+      runnerAssignment: { runnerProfileId: profileId, executorId: EXECUTOR, selfManaged: !trial, connectionBacked: true },
     };
     const job = {
       planRun, runnerProfile: profile,
@@ -301,6 +329,19 @@ async function main() {
     });
     const output = applyResult.outputs?.proof_value;
     assert(output?.value === "connection-backed-runner-ok", "connection-backed Apply did not complete");
+    if (trial) {
+      assert(runner.computeProvider === "operator" && windows?.length === 2 &&
+        windows[0]?.runId === PLAN_ID && windows[1]?.runId === APPLY_ID &&
+        windows[0].startedAt + windows[0].durationMs <= windows[1].startedAt &&
+        owned.length === 0 && applyResult.stateDigest, "missing operator proof");
+      // The module only creates an output. No provider resources survive.
+      console.log(JSON.stringify({
+        kind: "takosumi.docker-runner-operator-trial@v1", imageDigest: image,
+        descriptorDigest: descriptor.descriptorDigest, computeProvider: runner.computeProvider,
+        profileId, network: "none", windows, planDigest, stateDigest: applyResult.stateDigest,
+      }));
+      return;
+    }
     const priorState = { generation: 1, stateRef: "proof-state", createdByRunId: APPLY_ID, digest: applyResult.stateDigest };
     const destroyPlan = { ...planRun, id: DESTROY_PLAN_ID, operation: "destroy" as const };
     const removal = await runner.plan({ ...job, priorState, planRun: destroyPlan, variables }, {
