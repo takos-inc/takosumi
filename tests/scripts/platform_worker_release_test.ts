@@ -441,6 +441,7 @@ function codeNativeRead(
     readonly routes?: readonly Readonly<Record<string, unknown>>[];
     readonly unknownSetting?: boolean;
     readonly cronDrift?: boolean;
+    readonly invalidCron?: boolean;
     readonly domainDrift?: boolean;
     readonly scriptContainers?: unknown;
     readonly omitScriptContainers?: boolean;
@@ -506,7 +507,7 @@ function codeNativeRead(
         ...config.triggers.crons,
         ...(options.cronDrift ? ["0 0 * * *"] : []),
       ].map((cron: string) => ({
-        cron,
+        cron: options.invalidCron ? [cron] : cron,
         created_on: "2026-01-01T00:00:00Z",
         modified_on: "2026-01-02T00:00:00Z",
       })) },
@@ -1251,6 +1252,16 @@ test("routine code Version matcher accepts the observed shape and only three pri
       CODE_SECRETS,
     )
   ).not.toThrow();
+  const invalidNamespace = JSON.parse(finalVersion);
+  const binding = invalidNamespace.resources.bindings.find(
+    (item: { type: string }) => item.type === "durable_object_namespace",
+  );
+  binding.namespace_id = [binding.namespace_id];
+  expect(() =>
+    assertPlatformWorkerCodeVersionMatchesConfig(
+      JSON.stringify(invalidNamespace), finalSource, "takosumi-hosted-staging", CODE_SECRETS,
+    )
+  ).toThrow("platform_worker_code_binding_mismatch");
   const changedPin = JSON.parse(finalVersion);
   changedPin.resources.bindings.find(
     (binding: any) => binding.name === "TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST",
@@ -1433,6 +1444,13 @@ test("routine code preserves the known route and rejects malformed provider stat
       codeNativeRead(source, { unknownSetting: true }),
     ),
   ).rejects.toThrow("platform_worker_code_native_field_unsupported");
+  await expect(
+    readPlatformWorkerCodeTopology(
+      source,
+      "takosumi-staging",
+      codeNativeRead(source, { invalidCron: true }),
+    ),
+  ).rejects.toThrow("platform_worker_code_topology_shape_unsupported");
   for (const drift of [{ cronDrift: true }, { domainDrift: true }]) {
     await expect(
       readPlatformWorkerCodeTopology(

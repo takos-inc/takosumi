@@ -6162,8 +6162,9 @@ export function assertPlatformWorkerStatusVersion(
   if (!record(resources) || !Array.isArray(resources.bindings)) {
     throw new Error("platform_worker_release_status_version_invalid");
   }
+  const bindings: unknown[] = resources.bindings;
   return REQUIRED_BINDINGS.map((name) => {
-    const binding = resources.bindings.find(
+    const binding = bindings.find(
       (entry) =>
         record(entry) && (entry.name === name || entry.binding === name),
     );
@@ -6321,7 +6322,7 @@ export function assertPlatformWorkerCodeVersionMatchesConfig(
     }
     if (
       options.allowPriorPins === true &&
-      EXECUTION_EVIDENCE_DIGEST_ENV_NAMES.includes(binding.name)
+      (EXECUTION_EVIDENCE_DIGEST_ENV_NAMES as readonly string[]).includes(binding.name)
     ) {
       platformWorkerCodeExactKeys(binding, ["name", "text", "type"]);
       const expectedPin = options.expectedPriorPins?.[
@@ -6344,15 +6345,17 @@ export function assertPlatformWorkerCodeVersionMatchesConfig(
       ]);
       if (
         binding.type !== wanted.type ||
+        typeof binding.class_name !== "string" ||
         binding.class_name !== wanted.class_name ||
-        !/^[0-9a-f]{32}$/u.test(String(binding.namespace_id))
+        typeof binding.namespace_id !== "string" ||
+        !/^[0-9a-f]{32}$/u.test(binding.namespace_id)
       ) {
         throw new Error("platform_worker_code_binding_mismatch");
       }
       namespaces.push({
         name: binding.name,
         className: binding.class_name,
-        namespaceId: binding.namespace_id as string,
+        namespaceId: binding.namespace_id,
       });
       continue;
     }
@@ -6633,6 +6636,7 @@ export async function readPlatformWorkerCodeTopology(
   const crons = schedules.result.schedules.map((value) => {
     if (!record(value)) throw new Error("platform_worker_code_topology_shape_unsupported");
     platformWorkerCodeExactKeys(value, ["created_on", "cron", "modified_on"]);
+    if (typeof value.cron !== "string") throw new Error("platform_worker_code_topology_shape_unsupported");
     return value.cron;
   }).sort(codePointCompare);
   const expectedCrons = Array.isArray(config.triggers.crons)
