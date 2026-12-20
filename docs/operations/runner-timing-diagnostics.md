@@ -164,8 +164,11 @@ and operator-funded assignment. The table contains run and profile references,
 the execution input digest, the attempt, time and conflict flag. It stores
 no job body, credential, lease token or payment information.
 
-The private execution RPC checks the Plan measurement before Apply. The
-`readClosedRunnerRequests` method requires the historical payer and an
+Before Apply the private execution RPC checks that the successful Plan has
+released its lease, its stored identity and status agree with the ledger,
+and its observation names that Plan and has already ended (allowing 1 ms
+for clock resolution). A mismatch stops admission before any provider work.
+The `readClosedRunnerRequests` method requires the historical payer and a
 matching Plan and Apply pair. If Output projection failed after the provider
 committed State, the recorded State version must match the projection failure
 and the audit history must carry the pending or completed capture marker.

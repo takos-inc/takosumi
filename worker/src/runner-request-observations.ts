@@ -108,22 +108,26 @@ export async function readRunnerRequests(db: D1Database, execution: Execution) {
 // verify the required table is reachable and an Apply has a usable Plan.
 export async function runnerObservationReady(db: D1Database, execution: Execution, phase: "admit" | "apply") {
   if (execution.authorized !== true || execution.funding !== "official") return false;
-  const row = await storedOwnerDatabase(db).prepare(`select p.status, o.started_at, o.duration_ms, o.disputed,
+  const row = await storedOwnerDatabase(db).prepare(`select p.status, o.plan_id, o.started_at, o.duration_ms, o.disputed,
     o.attempt_id, o.action, o.run_id, o.inputs_digest, o.executor_id, o.profile_id, o.workspace_id, o.capsule_id,
     json_extract(p.run_json,'$.executionInputsDigest') as current_inputs,
     json_extract(p.run_json,'$.runnerAssignment.executorId') as current_executor
     from runs p left join runner_request_observations o on p.id=o.run_id
     where p.id=? and p.space_id=? and p.installation_id=? and p.type in ('plan','destroy_plan')
+      and json_extract(p.run_json,'$.id')=p.id and json_extract(p.run_json,'$.status')=p.status
+      and json_extract(p.run_json,'$.workspaceId')=p.space_id and json_extract(p.run_json,'$.capsuleId')=p.installation_id
+      and (p.status<>'succeeded' or p.lease_token is null)
       and json_type(p.run_json,'$.runnerAssignment.selfManaged')='false'
       and json_extract(p.run_json,'$.runnerProfileId')=?
       and json_extract(p.run_json,'$.runnerAssignment.runnerProfileId')=?`)
     .bind(execution.planRunId,execution.workspaceId,execution.capsuleId,execution.runnerProfileId,execution.runnerProfileId)
-    .first<Row & { status:string;disputed:number;inputs_digest:string;current_inputs:string;executor_id:string;
+    .first<Row & { status:string;plan_id:string;disputed:number;inputs_digest:string;current_inputs:string;executor_id:string;
       current_executor:string;profile_id:string;workspace_id:string;capsule_id:string }>();
   if (!row || !row.current_inputs || !row.current_executor) return false;
   if (!row.run_id) return phase==="admit" && (row.status==="queued" || row.status==="running");
-  return (phase==="admit" || row.status==="succeeded") && row.disputed===0 && row.action==="plan" &&
+  return (phase==="admit" || row.status==="succeeded") && row.plan_id===execution.planRunId && row.disputed===0 && row.action==="plan" &&
     id(row.attempt_id) && row.inputs_digest===row.current_inputs && row.executor_id===row.current_executor &&
     row.profile_id===execution.runnerProfileId && row.workspace_id===execution.workspaceId &&
-    row.capsule_id===execution.capsuleId && validTime(row.started_at,row.duration_ms);
+    row.capsule_id===execution.capsuleId && validTime(row.started_at,row.duration_ms) &&
+    row.started_at + row.duration_ms <= Date.now() + 1;
 }

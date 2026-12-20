@@ -102,3 +102,21 @@ test("only a committed projection failure with matching State and capture histor
   await db.prepare("update runs set lease_token='busy' where id='apply'").run();
   expect(await read([projection,pending])).toBeNull();
 });
+
+test("Apply requires the same closed Plan evidence as settlement", async () => {
+  const invalid = [
+    "update runner_request_observations set plan_id='other'",
+    "update runner_request_observations set started_at=" + (Date.now() + 60000),
+    "update runs set lease_token='still-held' where id='plan'",
+    ...["id", "workspaceId", "capsuleId", "status"].map(field =>
+      "update runs set run_json=json_set(run_json,'$." + field + "','other') where id='plan'"),
+  ];
+  for (const sql of invalid) {
+    const db = await fixture();
+    expect(await recordRunnerRequest(db, lease, "plan", plan)).toBe(true);
+    await done(db, "plan");
+    expect(await runnerObservationReady(db, execution, "apply")).toBe(true);
+    await db.exec(sql);
+    expect(await runnerObservationReady(db, execution, "apply"), sql).toBe(false);
+  }
+});
