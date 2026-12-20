@@ -6,7 +6,7 @@ import type { InstallAttempt } from "./use-install-attempt.ts";
 
 type Review = { readonly href: string; readonly state: "review" | "resume" | "blocked" };
 
-// The quote can arrive after the first queue delivery. Space out only
+// The quote can arrive after the first queue delivery. Retry only
 // read-only probes, bounded to the normal five-minute approval window.
 const retryDelays = [1500, 5000, 10000, 20000, 30000, 45000, 60000, 60000, 30000];
 

@@ -189,7 +189,7 @@ the saved plans and State and checks State lineage, serial and outputs.
 
 ```sh
 TMPDIR="$PRIVATE_SCRATCH" TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE="$LOCAL_IMAGE_ID" \
-  bun scripts/prove-connection-runner-docker.ts > "$PRIVATE_SCRATCH/compatibility.json"
+  bun tests/runner/prove-connection-runner-docker.ts > "$PRIVATE_SCRATCH/compatibility.json"
 ```
 
 Use the report only after the command exits successfully. Pass its exact bytes

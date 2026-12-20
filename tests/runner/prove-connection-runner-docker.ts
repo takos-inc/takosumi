@@ -2,19 +2,19 @@
  * real isolated Docker containers. Set TMPDIR and TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE to a scratch directory and a local image digest.
  * It uses an already-present pinned image, makes no ports or network access,
  * and transfers plans and State through the Runner's own artifact HTTP API. */
-import { readDockerRequest } from "../deploy/node-postgres/src/docker-request-record.ts";
-import type { ConnectionRunnerInvocation } from "../core/domains/deploy-control/connection_runner.ts";
-import { startRunnerRequest, type RunnerRequestObservation } from "../deploy/node-postgres/src/runner-request-clock.ts";
-import { PGliteSqlClient } from "../tests/helpers/deploy-control/pglite_sql_client.ts";
-import { claimConnectionLaunch, type LaunchApproval } from "../deploy/node-postgres/src/connection-launch.ts";
-import { dockerConnectionLauncher, localDockerCommand, type DockerRunnerTiming } from "../deploy/node-postgres/src/docker-connection-runner.ts";
-import { parseLocalRunnerImageIdentity } from "./lib/runner-image-native-proof.ts";
+import { readDockerRequest } from "../../deploy/node-postgres/src/docker-request-record.ts";
+import type { ConnectionRunnerInvocation } from "../../core/domains/deploy-control/connection_runner.ts";
+import { startRunnerRequest, type RunnerRequestObservation } from "../../deploy/node-postgres/src/runner-request-clock.ts";
+import { PGliteSqlClient } from "../helpers/deploy-control/pglite_sql_client.ts";
+import { claimConnectionLaunch, type LaunchApproval } from "../../deploy/node-postgres/src/connection-launch.ts";
+import { dockerConnectionLauncher, localDockerCommand, type DockerRunnerTiming } from "../../deploy/node-postgres/src/docker-connection-runner.ts";
+import { parseLocalRunnerImageIdentity } from "../../scripts/lib/runner-image-native-proof.ts";
 import { createHash } from "node:crypto";
-import { SqlOpenTofuControlStore } from "../core/domains/deploy-control/store_sql.ts";
-import { OpenTofuController, createConnectionRunner, type ConnectionRunnerHost } from "../core/domains/deploy-control/mod.ts";
+import { SqlOpenTofuControlStore } from "../../core/domains/deploy-control/store_sql.ts";
+import { OpenTofuController, createConnectionRunner, type ConnectionRunnerHost } from "../../core/domains/deploy-control/mod.ts";
 import type { ApplyRun, PlanRun, RunnerProfile } from "@takosumi/internal/deploy-control-api";
-import type { OpenTofuApplyJob, OpenTofuPlanJob, OpenTofuRunner } from "../core/domains/deploy-control/mod.ts";
-import { stableJsonDigest } from "../core/shared/runtime/digest.ts";
+import type { OpenTofuApplyJob, OpenTofuPlanJob, OpenTofuRunner } from "../../core/domains/deploy-control/mod.ts";
+import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import type { ProviderConnection } from "takosumi-contract/connections";
 
 const OWNER = "proof-owner";
