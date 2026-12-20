@@ -606,6 +606,17 @@ processor allowlist in the payment service. Missing or invalid configuration
 blocks setup before a session starts. Account reads and existing billing
 routes do not require this variable.
 
+For the shared staging Account link, the owning surface
+`takosumi-platform-staging-next-account` supports a separate
+`allow-checkout` action. Start with the current private configuration and
+add only `TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN = "https://checkout.stripe.com"`
+under `[vars]`. Pass `--config`, `--predecessor`, `--hosted-version`,
+`--entry-digest` and `--dashboard-digest` from the current serving releases.
+This action requires an existing Account-only link, a clean source pin and
+the same Worker and dashboard artifacts. It does not enable registration or
+sales on the organization service. Remove permission by restoring the
+immediately preceding Worker version and the previous private configuration.
+
 ### Realized Hosted extension descriptors
 
 `TAKOSUMI_PLATFORM_EXTENSIONS` is operator-realized config outside this

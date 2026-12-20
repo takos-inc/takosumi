@@ -2194,7 +2194,7 @@ function withStagingHandlers(
 }
 
 type PinnedPlatformActivation = Readonly<{
-  kind: "api-key" | "hosted-auth-maintenance" | "next-account";
+  kind: "api-key" | "hosted-auth-maintenance" | "next-account" | "checkout-origin";
   predecessor: string;
   dependencyVersion: string;
   entryDigest: string;
@@ -2231,17 +2231,21 @@ export async function runPlatformWorkerHostedAuthMaintenanceActivation(
   );
 }
 
-/** Enable only the Account document on an extensionless shared staging Worker. */
+const checkoutOriginFlag = "TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN";
+
+/** Add the Account link first. A separate pinned action permits Stripe Checkout redirects. */
 export async function runPlatformNextAccountActivation(
   argv: readonly string[],
   environment: PlatformEnvironment = "staging",
   runtime: PlatformWorkerCodeRuntime = {},
 ): Promise<void> {
+  const checkout = argv[0] === "allow-checkout";
   const { config, ...pins } = parsePinnedPlatformActivationArgs(
-    argv, environment, "--hosted-version", "platform_worker_next_account_activation_arguments_invalid",
+    checkout ? ["apply", ...argv.slice(1)] : argv, environment, "--hosted-version",
+    "platform_worker_next_account_activation_arguments_invalid",
   );
   return runPlatformWorkerCodePublication(
-    ["apply", "--config", config], environment, runtime, { kind: "next-account", ...pins },
+    ["apply", "--config", config], environment, runtime, { kind: checkout ? "checkout-origin" : "next-account", ...pins },
   );
 }
 
@@ -2285,11 +2289,20 @@ function platformPinnedActivationPredecessorSource(
   };
   const config = parse(source);
   const origin = platformTargetForEnvironment("staging").origin;
-  if (kind === "next-account") {
+  if (kind === "next-account" || kind === "checkout-origin") {
     if (!record(config) || !record(config.vars) || config.vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
       config.vars.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
       config.vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== origin ||
       !nextAccountOnly(JSON.parse(String(config.vars.TAKOSUMI_PLATFORM_EXTENSIONS)))) throw invalid();
+    if (kind === "checkout-origin") {
+      if (config.vars[checkoutOriginFlag] !== "https://checkout.stripe.com") throw invalid();
+      const before = source.replace(/^TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN[ \t]*=[ \t]*"https:\/\/checkout\.stripe\.com"[ \t]*\r?\n/mu, "");
+      const vars = { ...config.vars };
+      delete vars[checkoutOriginFlag];
+      if (!platformWorkerCodeEqual(parse(before), { ...config, vars })) throw invalid();
+      return before;
+    }
+    if (checkoutOriginFlag in config.vars) throw invalid();
     const before = source.replace(/^TAKOSUMI_PLATFORM_EXTENSIONS[ \t]*=[ \t]*'[^'\r\n]+'[ \t]*$/mu,
       'TAKOSUMI_PLATFORM_EXTENSIONS = "[]"');
     const vars = { ...config.vars, TAKOSUMI_PLATFORM_EXTENSIONS: "[]" };
@@ -2521,14 +2534,16 @@ async function runPlatformWorkerCodePublication(
   const activation = typeof transition === "object" && "dependencyVersion" in transition ? transition : undefined;
   const nextAccount = activation?.kind === "next-account";
   const hostedMaintenance = activation?.kind === "hosted-auth-maintenance";
-  const hostedDependency = hostedMaintenance || nextAccount;
+  const checkoutOrigin = activation?.kind === "checkout-origin";
+  const hostedDependency = hostedMaintenance || nextAccount || checkoutOrigin;
   const resultKind = handlerChange ? `takosumi.platform-worker-staging-${handlerChange.kind}@v1`
+    : checkoutOrigin ? "takosumi.platform-worker-staging-checkout-origin@v1"
     : nextAccount ? "takosumi.platform-worker-staging-next-account@v1"
     : hostedMaintenance ? "takosumi.platform-worker-staging-hosted-auth-maintenance@v1"
     : activation ? "takosumi.platform-worker-staging-api-keys@v1"
     : addLoginAdmission ? "takosumi.platform-worker-staging-login-admission@v1" : "takosumi.platform-worker-staging-code@v1";
   const activationError = (reason: string) => handlerChange ? `platform_${handlerChange.kind.replace("-", "_")}_${reason}` : `platform_worker_${
-    nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
+    checkoutOrigin ? "checkout_origin" : nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
   }_activation_${reason}`;
   if (environment !== "staging" ||
     (argv[0] !== "apply" && (argv[0] !== "resume" || transition))) {
@@ -2666,6 +2681,7 @@ async function runPlatformWorkerCodePublication(
       throw new Error("platform_worker_code_resume_predecessor_changed");
     }
     if (activation && (predecessorVersionId !== activation.predecessor ||
+      (checkoutOrigin && baseline.secrets.includes(checkoutOriginFlag)) ||
       (hostedMaintenance && baseline.secrets.includes(hostedAuthMaintenanceFlag)))) {
       throw new Error(activationError("predecessor_changed"));
     }

@@ -564,6 +564,7 @@ async function exerciseCodeLane(options: {
   readonly apiKeys?: "transition" | "routine" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
     "issuer-changed" | "issuer-split" | "issuer-changed-after-upload" | "product-changed-after-upload" |
     "workspace-assets-changed" | "unserved-secret-version" | "intervening-secret-version";
+  readonly checkout?: "stripe" | "foreign" | "extra";
   readonly nextAccount?: "transition" | "wrong-entry" | "dependency-changed" | "already-present" | "foreign-link";
   readonly hostedMaintenance?: "transition" | "routine" | "wrong-flag" | "missing-cron" |
     "already-present" | "predecessor-secret" | "wrong-entry" | "wrong-dashboard" | "changed-bundle" | "bundle-changed-before-upload" |
@@ -649,7 +650,7 @@ async function exerciseCodeLane(options: {
       href: options.nextAccount === "foreign-link" ? "/api/v1/billing" : "/api/v1/billing/account",
       presentation: "link", label: "使用量と課金", labels: { en: "Usage and billing", ja: "使用量と課金" } }],
   };
-  const source = options.nextAccount
+  const linkSource = options.nextAccount
     ? accountBaseline.replace('TAKOSUMI_PLATFORM_EXTENSIONS = "[]"',
       `TAKOSUMI_PLATFORM_EXTENSIONS = '${JSON.stringify([accountDescriptor])}'`)
     : maintenance
@@ -659,13 +660,16 @@ async function exerciseCodeLane(options: {
     : options.loginAdmission
     ? sharedSource + (options.loginAdmission === "missing" ? "" : rateSource)
     : codeConfigSource();
+  const source = options.checkout
+    ? linkSource.replace("[vars]\n", `[vars]\nTAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN = "${options.checkout === "foreign" ? "https://checkout.example" : "https://checkout.stripe.com"}"\n${options.checkout === "extra" ? 'EXTRA = "invalid"\n' : ""}`)
+    : linkSource;
   writeFileSync(configPath, source, { mode: 0o600 });
   const pins = platformExecutionEvidenceReleasePins(CODE_BUNDLE, STATUS_CONTAINER_IMAGE);
   const finalSource = injectPlatformExecutionEvidencePins(source, pins);
   const tag = `tks-stg-code-${"1".repeat(32)}`;
   const message = `takosumi-platform-staging-code ${pins.controllerArtifactDigest}`;
   const predecessorSource = maintenance
-    ? injectPlatformExecutionEvidencePins(maintenance === "already-present" ? source : options.nextAccount ? accountBaseline : maintenanceBaseline, pins)
+    ? injectPlatformExecutionEvidencePins(maintenance === "already-present" ? source : options.checkout ? linkSource : options.nextAccount ? accountBaseline : maintenanceBaseline, pins)
     : options.apiKeys ? injectPlatformExecutionEvidencePins(apiKeyBaseline, pins)
     : options.loginAdmission && options.loginAdmission !== "normal" && options.loginAdmission !== "already-present" ? sharedSource : source;
   const predecessor = JSON.parse(codeVersionSource(predecessorSource, CODE_PREDECESSOR_ID, {
@@ -905,7 +909,7 @@ async function exerciseCodeLane(options: {
           "--predecessor", options.resume === "wrong-predecessor" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID,
         ]
         : maintenanceTransition
-        ? ["apply", "--config", configPath, "--predecessor", CODE_PREDECESSOR_ID, "--hosted-version", STATUS_VERSION_ID,
+        ? [options.checkout ? "allow-checkout" : "apply", "--config", configPath, "--predecessor", CODE_PREDECESSOR_ID, "--hosted-version", STATUS_VERSION_ID,
           "--entry-digest", maintenance === "wrong-entry" ? `sha256:${"0".repeat(64)}` : pins.controllerArtifactDigest,
           "--dashboard-digest", maintenance === "wrong-dashboard"
             ? `sha256:${"0".repeat(64)}` : dashboardAssetTreeSeal(dashboardPath).digest,
@@ -4466,4 +4470,20 @@ test("only the two Next exports can be registered on the pinned shared staging g
     expect(result.uploadCount).toBe(["wrong-pin", "existing", "no-directory"].includes(nextHandlers) ? 0 : 1);
   }
   await expect(runPlatformNextHandlersRelease(["apply", "--config", "/fixture", "--predecessor", CODE_PREDECESSOR_ID], "production")).rejects.toThrow();
+});
+
+
+test("the existing Account link permits only the pinned staging Stripe Checkout origin", async () => {
+  const allowed = await exerciseCodeLane({ nextAccount: "transition", checkout: "stripe" });
+  expect(allowed.error).toBeUndefined();
+  expect(allowed.activationCount).toBe(1);
+  for (const [nextAccount, checkout] of [
+    ["transition", "foreign"], ["transition", "extra"], ["already-present", "stripe"],
+    ["dependency-changed", "stripe"], ["wrong-entry", "stripe"], ["foreign-link", "stripe"],
+  ] as const) {
+    const refused = await exerciseCodeLane({ nextAccount, checkout });
+    expect(refused.error).toBeDefined();
+    expect(refused.uploadCount).toBe(0);
+    expect(refused.activationCount).toBe(0);
+  }
 });
