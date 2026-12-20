@@ -1,7 +1,7 @@
 // Provider connections list and inline connection setup.
 export const jaConnections = {
   "conn.find.label": "Provider を検索・直接指定",
-  "conn.find.hint": "名前で OpenTofu Registry を検索します。独自 Registry は registry.example.com/team/cloud の形式で入力してください。アドレスは検索に送信しません。",
+  "conn.find.hint": "名前で registry.opentofu.org を検索します。独自 Registry は registry.example.com/team/cloud の形式で入力してください。アドレスは検索に送信しません。",
   "conn.find.search": "検索",
   "conn.find.loading": "検索中…",
   "conn.find.use": "この接続先を使う",

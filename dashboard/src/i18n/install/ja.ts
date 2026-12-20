@@ -174,7 +174,7 @@ export const jaInstall = {
   "installStore.runnerBlocked": "Runner を開始できません。月間上限と支払い状況をご確認ください。",
   "installStore.runnerReturn": "料金確認は別のタブで開きます。確認後、この画面に戻ると導入を続けられます。",
   "installStore.runnerReview": "Runner の料金を確認",
-  "installStore.runnerOperatorCost": "この導入にはサービス提供者の Runner を使います。Takoserver の場合は組織ごとに月 $2 ＋実行1分あたり $0.01 です。基本料はアプリの稼働と共通です。",
+  "installStore.runnerOperatorCost": "インストールには運営側の Runner を使います。Takoserver の場合は組織ごとに月 $2 ＋実行1分あたり $0.01 です。基本料はアプリの稼働と共通で、稼働の従量料金は別途かかります。",
   "installStore.runnerCustomerCost": "この導入には自前の Runner を使います。Takoserver の実行料はかかりません。接続先の利用料は別途ご確認ください。",
   "installStore.runnerProfile": "Runner プロファイル",
   "installStore.runnerSettings": "Runner の設定を開く",

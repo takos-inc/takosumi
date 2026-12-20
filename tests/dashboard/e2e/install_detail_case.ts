@@ -4101,7 +4101,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const destination = page.getByRole("combobox", { name: "Runner profile" });
       await expect(destination).toHaveValue("base");
       await expect(destination.locator("option")).toHaveCount(3);
-      await expect(destination.locator('option[value="base"]')).toContainText("Service Runner");
+      await expect(destination.locator('option[value="base"]')).toContainText("Managed Runner");
       await expect(destination.locator('option[value="second"]')).toContainText("My connection");
       await expect(page.getByText(/Paid execution requires approval/)).toBeVisible();
       const details = page.getByTestId("runner-image-settings");

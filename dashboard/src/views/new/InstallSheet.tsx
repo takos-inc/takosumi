@@ -1599,9 +1599,6 @@ export function InstallScreen(props: {
       <ProgressLine attempt={props.attempt} hidden={!!runnerReview() || progressOwned() || holdInitialReview()} handoff={props.handoff} />
 
       <div class="iv-configuration-content" id="iv-configuration-editor" hidden={holdInitialReview()}>
-        <Show when={!locked() && !moduleAction() && runnerCostHint(props.attempt)}>
-          {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
-        </Show>
         <Show when={resubmitting()}>
           <aside class="iv-setup-note" role="status" data-testid="install-resubmit">
             <strong>{t("installStore.resubmitTitle")}</strong>
@@ -1615,9 +1612,6 @@ export function InstallScreen(props: {
               id="iv-connections-title"
               classList={{ "iv-visually-hidden": view().applyBlock === "connections" && prominentConnectionKeys().length === 1 }}
             >{t("installStore.cloudConnection")}</h3>
-            <Show when={!moduleAction() && !runnerCostHint(props.attempt) && view().applyBlock === "connections"}>
-              <p class="iv-muted">{t("installStore.moduleHint")}</p>
-            </Show>
             <For each={prominentConnectionKeys()}>
               {(key) => (
                 <Show when={requirementFor(key)}>
@@ -1641,9 +1635,15 @@ export function InstallScreen(props: {
                 </article>
               )}
             </For>
+            <Show when={!moduleAction() && !runnerCostHint(props.attempt) && view().applyBlock === "connections"}>
+              <p class="iv-muted">{t("installStore.moduleHint")}</p>
+            </Show>
           </section>
         </Show>
 
+        <Show when={!locked() && !moduleAction() && runnerCostHint(props.attempt)}>
+          {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
+        </Show>
         <Show when={showPrimaryInterfaces()}>
           <section class="iv-sheet-block" aria-labelledby="iv-interfaces-title" data-testid="install-interfaces">
             <h3 id="iv-interfaces-title">{t("installStore.interfaces.title")}</h3>

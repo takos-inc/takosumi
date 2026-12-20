@@ -269,7 +269,7 @@ export const enAppManage: Record<keyof typeof jaAppManage, string> = {
   "app.uninstall.unconfirmed": "The response could not be confirmed. Check this app’s current uninstall status before taking another action.",
   "app.uninstall.viewConnections": "View cloud connections",
   "app.version.appliedAt": "Applied",
-  "app.version.exportState": "Export OpenTofu State",
+  "app.version.exportState": "Export State file",
   "app.version.appliedLabel": "Applied",
   "app.version.autoCheckSaved": "Check saved setting",
   "app.version.autoHint": "Changes that replace or delete resources are never applied automatically; they wait for your review.",

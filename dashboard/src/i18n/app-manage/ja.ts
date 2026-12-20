@@ -267,7 +267,7 @@ export const jaAppManage = {
   "app.uninstall.unconfirmed": "応答を確認できませんでした。次の操作の前に、このアプリの現在のアンインストール状態を確認してください。",
   "app.uninstall.viewConnections": "クラウド接続を確認",
   "app.version.appliedAt": "適用",
-  "app.version.exportState": "OpenTofu の State を持ち出す",
+  "app.version.exportState": "State ファイルを持ち出す",
   "app.version.appliedLabel": "適用:",
   "app.version.autoCheckSaved": "保存済みの設定を確認",
   "app.version.autoHint": "作り直しや削除を含む変更は自動では行わず、確認を待ちます。",
