@@ -125,6 +125,7 @@ import {
   controllerErrorCode,
   installedAppTokenDelegates,
   isInstalledAppToken,
+  requireWorkspaceAccess,
   resolveProviderBindings,
   type ControlDispatchContext,
 } from "./shared.ts";
@@ -690,6 +691,8 @@ export async function listOpenInstallAttempts(
   if (ctx.url.searchParams.get("runnerProfiles") === "1" && canUseRunnerPreference(ctx)) {
     try {
       preference = await readRunnerPreference(ctx, workspaceId);
+      const denied = await recheckRunnerSettingsAccess(ctx, workspaceId);
+      if (denied) return denied;
     } catch {
       return runnerSettingsUnavailable(ctx);
     }
@@ -710,6 +713,18 @@ const RUNNER_CHOICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 function canUseRunnerPreference(ctx: ControlDispatchContext): boolean {
   const session = ctx.session;
   return session.credential === "session" && session.workspaceId === undefined && session.appIds === undefined;
+}
+
+// Catalog and preference reads can outlive either the session or Workspace membership.
+async function recheckRunnerSettingsAccess(ctx: ControlDispatchContext, workspaceId?: string): Promise<Response | undefined> {
+  const { operations, store, session } = ctx;
+  if (session.reauthorizeBearer && await session.reauthorizeBearer() !== "current") {
+    return errorJson("forbidden", "The account session is no longer current.", 403, ctx.request);
+  }
+  if (workspaceId !== undefined) {
+    const access = await requireWorkspaceAccess({ operations, store, session, workspaceId });
+    if (!access.ok) return access.response;
+  }
 }
 
 function runnerSettingsUnavailable(ctx: ControlDispatchContext): Response {
@@ -745,9 +760,8 @@ export async function saveInstallRunnerPreference(
   const store = ctx.operations.gitInstallPlans;
   try {
     if (!await store.supportsRunnerPreferences()) return runnerSettingsUnavailable(ctx);
-    if (ctx.session.reauthorizeBearer && await ctx.session.reauthorizeBearer() !== "current") {
-      return errorJson("forbidden", "The account session is no longer current.", 403, ctx.request);
-    }
+    const denied = await recheckRunnerSettingsAccess(ctx, workspaceId);
+    if (denied) return denied;
     const saved = await store.saveRunnerPreference({
       actorSubject: ctx.session.subject, workspaceId, runnerProfileId: id, expectedRevision,
     });
