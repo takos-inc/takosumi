@@ -86,7 +86,7 @@ test.each(["lost", "incomplete", "legacy-after-upgrade", "no-runner"])("install 
     expect(stdout).toEqual([]);
     if (mode === "no-runner") {
       expect(statuses).toEqual([400]);
-      expect(stderr.join("\n")).toContain("Runner");
+      expect(stderr.join("\n")).toMatch(/CLI.*Runner.*Web/);
       expect(stderr.join("\n")).not.toContain("--idempotency-key");
       expect(stderr.join("\n")).not.toContain(TOKEN);
       expect(await plans.listOpenAttempts({ actorSubject: SUBJECT })).toHaveLength(0);

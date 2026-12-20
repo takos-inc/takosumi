@@ -32,6 +32,8 @@ Use `apps list` to find the app ID for update, history, and uninstall commands. 
 ## Retain the first install attempt key
 
 `apps install --git <url>` is a helper that submits a first install attempt. It does not complete Plan, approval, or Apply.
+The CLI uses the service's default Runner for new attempts. A personal access token does not inherit the Runner selected in Web settings. If the default is unavailable, install from the Web dashboard using an available Runner or ask the administrator to configure the default. A retry of an accepted request still returns the saved attempt, even after the Runner becomes unavailable.
+
 Before sending, the CLI writes one JSON line to stderr with `kind: "install_attempt_key"` and `idempotencyKey`.
 With `--json`, stdout remains the server response as one object. Printing a key does not prove that the server accepted the request.
 
