@@ -56,8 +56,9 @@ export async function openRunnerRehearsal(
   env: Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB">, initialize: boolean,
   ports: BillingExtensionFactoryResult,
   onPlan?: (runId: string, leaseToken: string) => Promise<void>,
+  schemaMode: "bootstrap" | "verify-bootstrap" = "bootstrap",
 ) {
-  const store = createCloudflareD1OpenTofuControlStore(env.TAKOSUMI_CONTROL_DB);
+  const store = createCloudflareD1OpenTofuControlStore(env.TAKOSUMI_CONTROL_DB, { schemaMode });
   const ownership = new D1AppOwnershipStore(env.TAKOSUMI_CONTROL_DB, store);
   if (initialize && !await store.getConnection(connectionId)) await store.putConnection({
     id: connectionId, ownerAccountId, scope: "personal", provider: "team/cloud",

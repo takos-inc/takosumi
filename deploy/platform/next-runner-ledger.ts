@@ -7,8 +7,19 @@ import type { CloudflareWorkerEnv } from "../../worker/src/bindings.ts";
 type Env = Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB" | "TAKOSUMI_BILLING_REQUIRED">;
 type Decision = { planRunId: string; reasons: string[] };
 const denied = async (): Promise<never> => { throw new Error("runner_rehearsal_refused"); };
-function open(env: Env, initialize: boolean, decisions?: Decision[]) {
+async function open(env: Env, initialize: boolean, decisions?: Decision[]) {
   if (env.TAKOSUMI_BILLING_REQUIRED !== "1" || !env.TAKOSUMI_CONTROL_DB) return denied();
+  // Only a brand-new rehearsal database can bootstrap. An RPC must never
+  // migrate an existing ledger, including during a rollback.
+  const db = env.TAKOSUMI_CONTROL_DB;
+  const existing = await db.prepare(
+    "select 1 as present from sqlite_master where type='table' and name not glob 'sqlite_*' and name not glob '_cf_*' limit 1",
+  ).first();
+  if (!existing && !initialize) return denied();
+  if (existing) {
+    const head = await db.prepare("select max(version) as head from schema_migrations").first<number>("head");
+    if (head !== 80 && head !== 81) return denied();
+  }
   return openRunnerRehearsal(env, initialize, {
     quotaPolicy: {
       async evaluatePlanQuota(ctx) {
@@ -26,7 +37,7 @@ function open(env: Env, initialize: boolean, decisions?: Decision[]) {
         ? { reasons: [] } : denied(),
       captureRunBilling: denied, releaseReservation: denied, assertReservationSatisfied: denied,
     },
-  });
+  }, undefined, existing ? "verify-bootstrap" : "bootstrap");
 }
 
 export class RunnerLedger extends WorkerEntrypoint<Env> {

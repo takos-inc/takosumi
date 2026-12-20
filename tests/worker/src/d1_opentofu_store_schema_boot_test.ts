@@ -1634,3 +1634,23 @@ test("applyD1GuardedTableRenames is a no-op when the target already exists", asy
     .first<{ v: string }>();
   expect(row?.v).toBe("final");
 });
+
+test("existing bootstrap verification never migrates and observes a fence acquired after warmup", async () => {
+  const db = new SqliteFakeD1();
+  const store = createCloudflareD1OpenTofuControlStore(db, { schemaMode: "verify-bootstrap" });
+  await expect(store.getWorkspace("missing")).rejects.toThrow("predeployed schema verification failed");
+  expect((await tableNames(db)).has("schema_migrations")).toBe(false);
+  await ensureD1OpenTofuLedgerSchema(db);
+  await db.prepare("drop table runner_request_observations").run();
+  await db.prepare("delete from schema_migrations where version = 81").run();
+  expect(await store.getWorkspace("missing")).toBeUndefined();
+  expect((await tableNames(db)).has("runner_request_observations")).toBe(false);
+  await acquireControlD1MaintenanceFence(db, {
+    sourceCommit: "a".repeat(40),
+    manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test",
+    databaseRole: "in_place",
+    releasePolicy: "in_place",
+  }, "2026-07-16T00:00:00.000Z");
+  await expect(store.getWorkspace("missing")).rejects.toThrow("maintenance_fence_active");
+});

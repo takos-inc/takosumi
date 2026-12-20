@@ -2679,7 +2679,10 @@ function d1WorkspaceUpdatedDescKeysetWhere(
   return filter === undefined ? keyset : and(filter, keyset);
 }
 
-export type D1OpenTofuControlSchemaMode = "bootstrap" | "predeployed";
+// Existing bootstrap installations lack the out-of-band maintenance singleton
+// required by optimized predeployed reads. Verify their catalog without DDL,
+// retaining the bootstrap store's per-operation fence checks.
+export type D1OpenTofuControlSchemaMode = "bootstrap" | "predeployed" | "verify-bootstrap";
 
 export interface CloudflareD1OpenTofuControlStoreOptions {
   readonly schemaMode?: D1OpenTofuControlSchemaMode;
@@ -2814,7 +2817,7 @@ export function initializeD1OpenTofuLedgerSchemaBinding(
   db: D1Database,
   schemaMode: D1OpenTofuControlSchemaMode,
 ): Promise<void> {
-  return schemaMode === "predeployed"
+  return schemaMode !== "bootstrap"
     ? ensurePredeployedD1SchemaReady(db)
     : ensureBootstrapD1SchemaReady(db);
 }
@@ -12671,7 +12674,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     // promise stays cached and bootstrap runs exactly once.
     if (this.#initialized === undefined) {
       const attempt = (
-        this.#schemaMode === "predeployed"
+        this.#schemaMode !== "bootstrap"
           ? ensurePredeployedD1SchemaReady(this.db).then(() => {
               this.#predeployedSchemaVerified = true;
             })
