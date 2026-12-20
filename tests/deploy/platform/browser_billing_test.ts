@@ -1713,7 +1713,7 @@ test("only direct verified shared-staging Account and payment requests carry the
     const calls: unknown[][] = [];
     const record = async (...args: unknown[]) => {
       calls.push(args);
-      return new Response("ok");
+      return new Response("ok", { headers: path === hostLogin ? { ...hostHeaders, "set-cookie": issuedCookie } : {} });
     };
     f.rpc.fetchWorkspaceDashboard = record;
     f.rpc.fetchNextPaymentMethod = record;
@@ -1750,6 +1750,7 @@ test("only direct verified shared-staging Account and payment requests carry the
     ]) await verify(path, { tlsClientAuth: { ...tls, ...change } }, false);
   }
   await verify(statement, valid, true);
+  await verify(hostLogin, valid, true);
   await verify(root + "?workspaceId=ws_selected", valid, false);
 });
 
@@ -1886,4 +1887,140 @@ test("a late SQLite attachment is cancelled after the single dispatch deadline",
   } finally {
     globalThis.setTimeout = original;
   }
+});
+
+const hostAttempt = "abcd".repeat(12);
+const hostLogin = root + "/account/host-login/" + hostAttempt;
+const hostCookie = "__Host-tsn-confirm-" + hostAttempt + "=";
+const hostProof = "a".repeat(32) + "." + "b".repeat(64);
+const hostFlags = "; HttpOnly; SameSite=Strict; Secure";
+const issuedCookie = hostCookie + hostProof + "; Path=/; Max-Age=900" + hostFlags;
+const clearedCookie = hostCookie + "; Path=/; Max-Age=0" + hostFlags;
+const hostForm = "csrf=" + hostProof + "&userCode=ABCD1234&organization=org1&action=approve";
+const hostHeaders = { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store" };
+
+test("host sign-in keeps the attempt private to the exact path across navigation and sign-in", async () => {
+  const f = portalFixture();
+  expect((await fetch(request(hostLogin), f.env)).status).toBe(503);
+  f.enable();
+  const headers = { accept: "text/html", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  const landing = await fetch(request(hostLogin, { headers }), f.env);
+  expect(landing.status).toBe(200);
+  expect(landing.headers.has("set-cookie")).toBe(false);
+  expect(landing.headers.get("cache-control")).toContain("no-store");
+  const html = await landing.text();
+  expect(html).toContain(`href="${hostLogin}">Continue`);
+  expect(html).not.toContain("<form");
+  expect(f.seen.auth).toHaveLength(0);
+  const signIn = await fetch(request("/sign-in?return=" + encodeURIComponent(hostLogin)), f.env);
+  expect(signIn.status).toBe(302);
+  expect(signIn.headers.get("location")).toBe(origin + "/auth/oidc/login?return=" + encodeURIComponent(hostLogin));
+  f.rpc.authenticateSharedAuth = async () => ({ kind: "unauthenticated" });
+  for (const value of [new Request(origin + hostLogin), download(hostForm, hostLogin)]) {
+    const result = await fetch(value, f.env);
+    expect(result.status).toBe(401);
+    expect(result.headers.has("location")).toBe(false);
+    expect(await result.text()).toContain(`href="/sign-in?return=${encodeURIComponent(hostLogin)}"`);
+  }
+  expect(f.seen.dashboard).toHaveLength(0);
+  expect(f.seen.generic).toHaveLength(0);
+});
+
+test("host sign-in forwards the RP and exact form to Hosted without browser grant or Workspace", async () => {
+  const f = portalFixture();
+  f.enable();
+  f.rpc.fetchWorkspaceDashboard = async (value, session) => {
+    f.seen.dashboard.push({ request: value, session });
+    return new Response("confirmation", { headers: {
+      ...hostHeaders, "set-cookie": value.method === "GET" ? issuedCookie : clearedCookie,
+      "access-control-allow-origin": "*", "x-extra": "private",
+    } });
+  };
+  const cookies = cookie + "; " + hostCookie + hostProof;
+  for (const body of [undefined, hostForm, hostForm.replace("org1", "").replace("approve", "deny")]) {
+    const value = body ? download(body, hostLogin, { cookie: cookies, "sec-fetch-site": "same-origin" })
+      : request(hostLogin, { headers: { "x-extra": "strip", accept: "text/html" } });
+    const result = await fetch(value, f.env);
+    expect(result.status).toBe(200);
+    expect(await result.text()).toBe("confirmation");
+    expect(result.headers.get("set-cookie")).toBe(body ? clearedCookie : issuedCookie);
+    expect(result.headers.get("referrer-policy")).toBe("same-origin");
+    expect(result.headers.has("access-control-allow-origin")).toBe(false);
+    expect(result.headers.has("x-extra")).toBe(false);
+    const forwarded = f.seen.dashboard.at(-1)!;
+    expect(forwarded.request.url).toBe(origin + hostLogin);
+    expect(forwarded.request.headers.get("cookie")).toBe(body ? cookies : cookie);
+    expect(forwarded.request.headers.has("x-extra")).toBe(false);
+    expect(forwarded.session).toEqual({ authKind: "session", subject: "tsub_canonical" });
+    expect(await forwarded.request.text()).toBe(body ?? "");
+    expect(f.seen.auth.at(-1)?.body).toBeNull();
+  }
+  expect(f.seen.selected).toBe(0);
+  expect(f.seen.generic).toHaveLength(0);
+});
+
+test("host sign-in refuses noncanonical paths, authority headers and invalid forms before RP access", async () => {
+  const f = portalFixture();
+  f.enable();
+  for (const value of [
+    ...["?workspaceId=ws_leak", "?", "#data", "/", "a"].map(suffix => request(hostLogin + suffix)),
+    request(hostLogin.replace(hostAttempt, hostAttempt.toUpperCase())),
+    request(hostLogin.replace(hostAttempt, "ws/" + hostAttempt)),
+    request(hostLogin, { method: "DELETE" }),
+    request(hostLogin, { headers: { authorization: "Bearer synthetic" } }),
+    request(hostLogin, { headers: { "x-takosumi-grant": "synthetic" } }),
+    request(hostLogin, { headers: { "sec-fetch-site": "cross-site" } }),
+    download(hostForm, hostLogin, { origin: "https://foreign.example.test" }),
+    download(hostForm, hostLogin, { "sec-fetch-site": "none" }),
+    download(hostForm, hostLogin, { "content-encoding": "gzip" }),
+    post(hostLogin, { action: "approve" }),
+    ...["&grant=true", "&csrf=extra", "&workspaceId=x", "x", "a".repeat(4096)].map(extra => download(hostForm + extra, hostLogin)),
+    download(hostForm.replace("organization", "grant"), hostLogin),
+  ]) expect((await fetch(value, f.env)).status).toBeGreaterThanOrEqual(400);
+  expect(f.seen.auth).toHaveLength(0);
+  expect(f.seen.dashboard).toHaveLength(0);
+  expect(f.seen.generic).toHaveLength(0);
+});
+
+test("host sign-in blocks redirects, cookie substitution and non-HTML replies", async () => {
+  const f = portalFixture();
+  f.enable();
+  const multiple = new Headers({ ...hostHeaders, "set-cookie": issuedCookie });
+  multiple.append("set-cookie", "unexpected=yes");
+  for (const headers of [
+    hostHeaders, multiple, { ...hostHeaders, "set-cookie": issuedCookie.replace(hostAttempt, "0".repeat(48)) },
+    { ...hostHeaders, "set-cookie": issuedCookie.replace("; Secure", "") },
+    { ...hostHeaders, "content-type": "application/json" }, { ...hostHeaders, "cache-control": "public" },
+    { ...hostHeaders, location: "https://foreign.example.test" },
+  ]) {
+    f.rpc.fetchWorkspaceDashboard = async () => new Response("private", { headers });
+    const result = await fetch(request(hostLogin), f.env);
+    expect(result.status).toBe(503);
+    expect(result.headers.has("set-cookie")).toBe(false);
+    expect(await result.text()).not.toContain("private");
+  }
+  f.rpc.fetchWorkspaceDashboard = async () => new Response(null, { status: 303, headers: { location: origin } });
+  const result = await fetch(download(hostForm, hostLogin), f.env);
+  expect(result.status).toBe(503);
+  expect(result.headers.has("location")).toBe(false);
+  expect(await result.text()).not.toContain("subscriptions");
+});
+
+test("host confirmation can refresh only its own proof on a retryable rejection", async () => {
+  const f = portalFixture();
+  f.enable();
+  f.rpc.fetchWorkspaceDashboard = async () => new Response("retry", {
+    status: 429, headers: { ...hostHeaders, "set-cookie": issuedCookie, "retry-after": "15" },
+  });
+  const result = await fetch(download(hostForm, hostLogin), f.env);
+  expect(result.status).toBe(429);
+  expect(result.headers.get("set-cookie")).toBe(issuedCookie);
+  expect(result.headers.get("retry-after")).toBe("15");
+  expect(await result.text()).toBe("retry");
+  f.rpc.fetchWorkspaceDashboard = async () => new Response("select organization", {
+    status: 400, headers: { ...hostHeaders, "set-cookie": issuedCookie },
+  });
+  const invalid = await fetch(download(hostForm.replace("org1", ""), hostLogin), f.env);
+  expect(invalid.status).toBe(400);
+  expect(await invalid.text()).toBe("select organization");
 });

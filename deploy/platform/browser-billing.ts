@@ -15,6 +15,7 @@ const basePath = "/api/v1/billing";
 const failurePhaseHeader = "x-takosumi-failure-phase";
 export const paymentMethodPath = "/account/payment-method";
 export const accountPath = "/api/v1/billing/account";
+const hostLoginPrefix = `${accountPath}/host-login/`;
 const statementPath = `${accountPath}/statement`;
 const exportsPath = `${accountPath}/exports`;
 const exportUid = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -222,6 +223,66 @@ function viewNavigationRecovery(workspaceId: string, locale: BillingLanguage, st
   });
 }
 
+// A cross-site redirect must end before reading the RP session. Both links
+// use only a locally validated path and cannot authorize an attempt.
+function hostLoginPage(path: string, locale: BillingLanguage, status: number): Response {
+  const ja = locale === "ja";
+  const signIn = status === 401;
+  const label = signIn ? billingViewText[locale].signIn : ja ? "接続の確認へ進む" : "Continue to connection details";
+  const title = status === 200 ? (ja ? "Takoserver に接続" : "Connect to Takoserver")
+    : signIn ? (ja ? "サインインしてください" : "Sign in to continue")
+    : (ja ? "ログインを確認できませんでした" : "Could not confirm sign-in");
+  const href = signIn ? "/sign-in?return=" + encodeURIComponent(path) : path;
+  const message = status === 200
+    ? (ja ? "Takosumi で接続を始めた方は、次の画面で確認コードを入力してください。心当たりがなければ、この画面を閉じてください。"
+      : "If you started this connection in Takosumi, enter your code on the next screen. Otherwise, close this window.")
+    : signIn ? (ja ? "Takosumi にログインしてから、この接続の確認に戻ります。" : "Sign in to Takosumi to return to this connection.")
+    : (ja ? "接続元の画面で結果を確認し、必要な場合だけ確認画面を開き直してください。" : "Check Takosumi for the result before reopening the confirmation page.");
+  return new Response(`<!doctype html><html lang="${locale}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{margin:0;padding:1.25rem;background:#f4f7fa;color:#17212b;font:1rem/1.6 system-ui,sans-serif}main{max-width:32rem;margin:8vh auto;padding:clamp(1.25rem,5vw,2rem);background:white;border:1px solid #d6dee7;border-radius:1rem}h1{font-size:1.5rem;margin:0}p{margin:1rem 0 1.5rem}a{display:block;padding:.8rem;text-align:center;text-decoration:none;background:#1657c5;color:white;font-weight:650;border-radius:.5rem}a:focus-visible{outline:3px solid #17212b;outline-offset:4px}</style><main><h1>${title}</h1><p>${message}</p><a href="${href}">${label}</a></main></html>`, {
+    status, headers: {
+      "content-type": "text/html; charset=utf-8", "content-language": locale,
+      "cache-control": "private, no-store", "referrer-policy": "no-referrer",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+function hostLoginResponse(result: Response, attempt: string, post: boolean): Response | undefined {
+  const source = result.headers;
+  if (result.redirected || !result.body || result.bodyUsed || result.body.locked ||
+    ![200, 400, 403, 404, 413, 415, 429, 503].includes(result.status) ||
+    ["location", "refresh", "content-disposition", "content-encoding", "content-range"].some(name => source.has(name)) ||
+    !/^text\/html(?:;\s*charset=utf-8)?$/iu.test(source.get("content-type") ?? "") ||
+    !source.get("cache-control")?.split(",").some(value => value.trim().toLowerCase() === "no-store")) return;
+  const headers = new Headers({
+    "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store",
+    "referrer-policy": "same-origin", "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  });
+  const language = source.get("content-language");
+  if (language === "ja" || language === "en") headers.set("content-language", language);
+  headers.set("cross-origin-opener-policy", "same-origin");
+  headers.set("x-frame-options", "DENY");
+  const retry = source.get("retry-after");
+  if (result.status === 429 && retry && /^[1-9][0-9]{0,8}$/u.test(retry)) headers.set("retry-after", retry);
+  const cookies = typeof source.getSetCookie === "function" ? source.getSetCookie()
+    : (source as Headers & { getAll(name: string): string[] }).getAll("Set-Cookie");
+  if (cookies.length > 1 || (result.status === 200 && cookies.length !== 1)) return;
+  const cookie = cookies[0];
+  if (cookie !== undefined) {
+    const prefix = `__Host-tsn-confirm-${attempt}=`;
+    const clear = post && result.status === 200;
+    const suffix = `; Path=/; Max-Age=${clear ? 0 : 900}; HttpOnly; SameSite=Strict; Secure`;
+    if (!(result.status === 200 || (post && [400, 403, 429].includes(result.status))) ||
+      !cookie.startsWith(prefix) || !cookie.endsWith(suffix)) return;
+    const value = cookie.slice(prefix.length, -suffix.length);
+    if (clear ? value !== "" : !/^[a-f0-9]{32}\.[a-f0-9]{64}$/u.test(value)) return;
+    headers.set("set-cookie", cookie);
+  }
+  return new Response(result.body, { status: result.status, headers });
+}
+
 /**
  * Optional browser-only private-RP bridge, before generic credential stripping.
  * The session is a canonical assertion, not membership or financial authority.
@@ -236,7 +297,13 @@ export async function handlePlatformBrowserBillingRequest(
   const url = new URL(request.url);
   const payment = url.pathname === paymentMethodPath;
   const exporting = url.pathname === exportsPath;
-  if ((payment || exporting) && !sharedAuthConfigured(env)) return response(404, "not_found");
+  const login = url.pathname.startsWith(hostLoginPrefix);
+  const attempt = login ? url.pathname.slice(hostLoginPrefix.length) : "";
+  if (login && (!/^[a-f0-9]{48}$/u.test(attempt) ||
+    request.url !== url.origin + url.pathname || request.headers.has("content-encoding"))) {
+    return response(400, "invalid_login_request");
+  }
+  if ((payment || exporting || login) && !sharedAuthConfigured(env)) return response(404, "not_found");
   const account = payment || url.pathname === accountPath || url.pathname.startsWith(`${accountPath}/`);
   if (!(payment || url.pathname === basePath || url.pathname.startsWith(`${basePath}/`)) ||
     !sharedAuthConfigured(env)) return undefined;
@@ -246,14 +313,14 @@ export async function handlePlatformBrowserBillingRequest(
   const method = request.method;
   const headers = new Headers(request.headers);
   const signal = request.signal;
-  if (!readPaths.has(url.pathname) && !actionPaths.has(url.pathname)) {
+  const loginPage = (status: number) => hostLoginPage(url.pathname, billingLanguageFromHeader(headers.get("accept-language")), status);
+  if (!login && !readPaths.has(url.pathname) && !actionPaths.has(url.pathname)) {
     return response(404, "not_found");
   }
-  const allow = [readPaths.has(url.pathname) ? "GET" : "", actionPaths.has(url.pathname) ? "POST" : ""]
-    .filter(Boolean).join(", ");
-  if (!(method === "GET" && readPaths.has(url.pathname)) &&
-    !(method === "POST" && actionPaths.has(url.pathname))) {
-    return response(405, "method_not_allowed", allow);
+  const allow = [login || readPaths.has(url.pathname) ? "GET" : "", login || actionPaths.has(url.pathname) ? "POST" : ""]
+    .filter(Boolean);
+  if (!allow.includes(method)) {
+    return response(405, "method_not_allowed", allow.join(", "));
   }
 
   // Capture all binding methods, configuration and original headers before any
@@ -292,7 +359,7 @@ export async function handlePlatformBrowserBillingRequest(
     (route.authMode ?? "platform") !== "platform" || route.authDelivery !== "context" ||
     !binding || typeof binding !== "object" ||
     Reflect.get(env, route.handlerKey) !== binding) {
-    return failed("preflight", response(503, "billing_unavailable"));
+    return failed("preflight", login ? loginPage(503) : response(503, "billing_unavailable"));
   }
   const candidate = binding as Partial<BrowserBillingRpc>;
   const authenticate = candidate.authenticateSharedAuth;
@@ -301,7 +368,7 @@ export async function handlePlatformBrowserBillingRequest(
   const dashboard = candidate.fetchWorkspaceDashboard;
   if (typeof authenticate !== "function" || typeof authFetch !== "function" ||
     typeof resolve !== "function" || typeof dashboard !== "function") {
-    return failed("preflight", response(503, "billing_unavailable"));
+    return failed("preflight", login ? loginPage(503) : response(503, "billing_unavailable"));
   }
   // RPC method properties are proxies: looking up their `.bind` would invoke
   // a remote method named "bind". Reflect.apply captures the real local call
@@ -315,7 +382,7 @@ export async function handlePlatformBrowserBillingRequest(
   const dispatch = (value: Request, session: Parameters<BrowserBillingRpc["fetchWorkspaceDashboard"]>[1]) =>
     Reflect.apply(dashboard, binding, certificate ? [value, session, certificate] : [value, session]);
   const capturedEnv = Object.freeze({ ...selected, HOSTED: rpc });
-  if (!selectedStaging) return response(503, "billing_unavailable");
+  if (!selectedStaging) return login ? response(404, "not_found") : response(503, "billing_unavailable");
   if (url.origin !== selected.TAKOSUMI_SHARED_AUTH_ORIGIN) return response(404, "not_found");
   // Explicit credentials cannot fall back to cookies. Public authority-shaped
   // headers are rejected, not interpreted as private caller identity.
@@ -339,8 +406,13 @@ export async function handlePlatformBrowserBillingRequest(
   const foreignSite = site !== null && site !== "same-origin" && site !== "none";
   const query = url.searchParams;
   const language = query.get("lang");
+  // Only the attempt identifies a host sign-in. Hosted resolves the Workspace privately.
   const selectedWorkspace = query.get("workspaceId");
   const acceptsHtml = headers.get("accept")?.split(",").some((type) => type.trim() === "text/html");
+  if (login && method === "GET" && acceptsHtml && !signal.aborted && !foreignOrigin &&
+    (site === "cross-site" || site === "same-site") && headers.get("sec-fetch-mode") === "navigate" &&
+    headers.get("sec-fetch-dest") === "document") return loginPage(200);
+  if (login && method === "POST" && site !== null && site !== "same-origin") return response(403, "csrf_failed");
   // An OIDC redirect chain may still be cross-site after the local callback.
   // Only this data-free landing is available there. The link starts a fresh
   // same-origin GET subject to the ordinary billing and RP checks.
@@ -375,7 +447,7 @@ export async function handlePlatformBrowserBillingRequest(
       return response(400, "invalid_billing_request");
     }
   }
-  if (account && (!exactViewWorkspace(selectedWorkspace) ||
+  if (account && !login && (!exactViewWorkspace(selectedWorkspace) ||
     (query.has("orderId") && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(query.get("orderId") ?? "")))) {
     return response(400, "invalid_billing_request");
   }
@@ -390,16 +462,18 @@ export async function handlePlatformBrowserBillingRequest(
     return response(400, "invalid_billing_request");
   }
   if ((selectedWorkspace !== null && !safeWorkspace.test(selectedWorkspace)) ||
-    (method === "GET" && selectedWorkspace === null) ||
+    (method === "GET" && !login && selectedWorkspace === null) ||
     (method === "POST" && url.pathname === basePath && !exactViewWorkspace(selectedWorkspace))) {
     return response(400, "invalid_billing_request");
   }
-  if (signal.aborted) return response(400, "invalid_billing_request");
+  if (signal.aborted) return response(400, login ? "invalid_login_request" : "invalid_billing_request");
 
   const contentType = headers.get("content-type")?.split(";")[0];
   let body: Uint8Array<ArrayBuffer> | undefined;
   let downloadUid: string | undefined;
   if (method === "POST") {
+    if (login && !/^application\/x-www-form-urlencoded(?:\s*;\s*charset=utf-8)?$/iu.test(headers.get("content-type") ?? ""))
+      return response(415, "unsupported_media_type");
     if (language !== null && contentType !== "application/x-www-form-urlencoded") {
       return response(400, "invalid_billing_request");
     }
@@ -407,16 +481,20 @@ export async function handlePlatformBrowserBillingRequest(
       return response(415, "unsupported_media_type");
     }
     if (account && contentType !== "application/x-www-form-urlencoded") return response(415, "unsupported_media_type");
-    const limit = account ? 8192 : bodyLimit;
+    const limit = account && !login ? 8192 : bodyLimit;
     const length = headers.get("content-length");
     if (length !== null && (!/^(0|[1-9][0-9]*)$/u.test(length) || Number(length) > limit)) {
-      return response(413, "billing_body_too_large");
+      return response(413, login ? "login_body_too_large" : "billing_body_too_large");
     }
     try {
       body = await readBoundedBody(request, signal, limit);
       const text = new TextDecoder("utf-8", { fatal: true }).decode(body);
       const fields = contentType === "application/json" ? flatJson(text) : formFields(text);
-      if (exporting) {
+      if (login) {
+        // The Host handles empty selections and user input, including denial without a choice.
+        if (Object.keys(fields).length !== 4 || !["csrf", "userCode", "organization"].every(key => Object.hasOwn(fields, key)) ||
+          (fields.action !== "approve" && fields.action !== "deny")) return response(400, "invalid_login_request");
+      } else if (exporting) {
         if (Object.keys(fields).length !== 2 ||
           typeof fields.uid !== "string" || !exportUid.test(fields.uid) ||
           typeof fields.generation !== "string" || !/^[1-9][0-9]{0,14}$/u.test(fields.generation)) {
@@ -429,6 +507,7 @@ export async function handlePlatformBrowserBillingRequest(
         return response(400, "invalid_billing_request");
       }
     } catch (error) {
+      if (login) return response(error instanceof BillingBodyTimeout ? 408 : error instanceof RangeError ? 413 : 400, "invalid_login_request");
       if (error instanceof BillingBodyTimeout) return response(408, "billing_body_timeout");
       return error instanceof RangeError
         ? response(413, "billing_body_too_large")
@@ -436,7 +515,7 @@ export async function handlePlatformBrowserBillingRequest(
     }
   }
 
-  const accountFailure = account && method === "POST" && acceptsHtml && exactViewWorkspace(selectedWorkspace)
+  const accountFailure = account && !login && method === "POST" && acceptsHtml && exactViewWorkspace(selectedWorkspace)
     ? (status: number) => {
       const locale = billingLanguageFromHeader(headers.get("accept-language"));
       return exporting ? billingReturnPage(selectedWorkspace, locale, status,
@@ -447,12 +526,12 @@ export async function handlePlatformBrowserBillingRequest(
     }
     : undefined;
   const acceptLanguage = baseView ? language ?? headers.get("accept-language") : null;
-  const accountAcceptLanguage = account && (method === "GET" || exporting) ? headers.get("accept-language") : null;
+  const accountAcceptLanguage = account && (method === "GET" || exporting || login) ? headers.get("accept-language") : null;
   const recoveryWorkspace = (baseView || (account && method === "GET")) &&
     (method === "GET" ? !query.has("format") : contentType === "application/x-www-form-urlencoded") &&
     acceptsHtml &&
     exactViewWorkspace(selectedWorkspace) ? selectedWorkspace : undefined;
-  const signInRequired = () => accountFailure ? accountFailure(401) : recoveryWorkspace === undefined
+  const signInRequired = () => login ? loginPage(401) : accountFailure ? accountFailure(401) : recoveryWorkspace === undefined
     ? response(401, "unauthenticated")
     : viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(accountAcceptLanguage ?? acceptLanguage), 401, account);
 
@@ -463,15 +542,16 @@ export async function handlePlatformBrowserBillingRequest(
   }
   // Authentication gets a headers-only snapshot, so no tee or duplicate body
   // read exists. Only the narrow dashboard RPC receives the bounded body bytes.
-  if (signal.aborted) return response(400, "invalid_billing_request");
+  if (signal.aborted) return response(400, login ? "invalid_login_request" : "invalid_billing_request");
   const timings: ServerTimingBucket = baseView && method === "GET" && !query.has("format") ? [] : undefined;
   const identity = await measureServerTiming(timings, "tk_billing_rp_auth", () =>
     authenticateSharedAuthRequest(new Request(url, {
       method, headers: privateHeaders, redirect: "manual",
     }), capturedEnv, billingTrace));
-  if (signal.aborted) return response(400, "invalid_billing_request");
+  if (signal.aborted) return response(400, login ? "invalid_login_request" : "invalid_billing_request");
   if (identity?.kind === "unauthenticated") return signInRequired();
   if (identity?.kind !== "authenticated") {
+    if (login) return failed("auth-unavailable", loginPage(503));
     if (account && recoveryWorkspace !== undefined)
       return failed("auth-unavailable", viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(accountAcceptLanguage), 503, true));
     return failed("auth-unavailable", accountFailure?.(503) ?? response(503, "billing_unavailable"));
@@ -487,7 +567,7 @@ export async function handlePlatformBrowserBillingRequest(
   } else if (acceptLanguage !== null) {
     privateHeaders.set("accept-language", acceptLanguage);
   }
-  const dispatchUnavailable = () => accountFailure ? accountFailure(503) : recoveryWorkspace === undefined
+  const dispatchUnavailable = () => login ? loginPage(503) : accountFailure ? accountFailure(503) : recoveryWorkspace === undefined
     ? response(503, "billing_unavailable")
     : viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(accountAcceptLanguage ?? acceptLanguage), 503, account);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -512,6 +592,12 @@ export async function handlePlatformBrowserBillingRequest(
     awaitingDispatch = false;
     if (!(result instanceof Response)) {
       return failed("dispatch-nonresponse", dispatchUnavailable());
+    }
+    if (login) {
+      const safe = !signal.aborted && hostLoginResponse(result, attempt, method === "POST");
+      if (safe) return safe;
+      void result.body?.cancel().catch(() => undefined);
+      return result.status === 401 ? signInRequired() : dispatchUnavailable();
     }
     if (result.status === 401 && recoveryWorkspace !== undefined) {
       // The selected Hosted view rechecks the RP after the gateway. Its
@@ -561,7 +647,7 @@ export async function handlePlatformBrowserBillingRequest(
   } catch (error) {
     // A lost response never retries or creates a new operation/reference.
     return failed(error === dispatchDeadline ? "dispatch-timeout" : "dispatch-rejected",
-      awaitingDispatch ? dispatchUnavailable() : response(503, "billing_unavailable"));
+      awaitingDispatch || login ? dispatchUnavailable() : response(503, "billing_unavailable"));
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
