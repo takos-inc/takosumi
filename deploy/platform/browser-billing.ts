@@ -157,12 +157,13 @@ function accountRecovery(workspaceId: string, locale: BillingLanguage, status: n
   });
 }
 
-function viewNavigationRecovery(workspaceId: string, locale: BillingLanguage, status: 200 | 401 | 503): Response {
-  const returnPath = `${basePath}?workspaceId=${encodeURIComponent(workspaceId)}&lang=${locale}`;
+function viewNavigationRecovery(workspaceId: string, locale: BillingLanguage, status: 200 | 401 | 503, account = false): Response {
+  const path = `${account ? accountPath : basePath}?workspaceId=${encodeURIComponent(workspaceId)}`;
+  const returnPath = `${path}&lang=${locale}`;
   const requiresSignIn = status === 401;
   const href = requiresSignIn
     ? `/auth/oidc/login?return=${encodeURIComponent(`${returnPath}&resume=1`)}`
-    : returnPath.replaceAll("&", "&amp;");
+    : (account ? path : returnPath).replaceAll("&", "&amp;");
   const text = billingViewText[locale];
   const title = requiresSignIn ? text.signInRequired : status === 200 ? text.title : text.unconfirmed;
   const prompt = requiresSignIn ? text.signInPrompt : text.check;
@@ -293,12 +294,12 @@ export async function handlePlatformBrowserBillingRequest(
   // An OIDC redirect chain may still be cross-site after the local callback.
   // Only this data-free landing is available there. The link starts a fresh
   // same-origin GET subject to the ordinary billing and RP checks.
-  if (baseView && method === "GET" && acceptsHtml && !signal.aborted &&
+  if ((baseView || url.pathname === accountPath) && method === "GET" && acceptsHtml && !signal.aborted &&
     !foreignOrigin && (!foreignSite || site === "cross-site") &&
     headers.get("sec-fetch-mode") === "navigate" && headers.get("sec-fetch-dest") === "document" &&
     query.size === 3 && query.get("resume") === "1" && exactViewWorkspace(selectedWorkspace) &&
     (language === "en" || language === "ja")) {
-    return viewNavigationRecovery(selectedWorkspace, language, 200);
+    return viewNavigationRecovery(selectedWorkspace, language, 200, account);
   }
   if (foreignOrigin || (method === "POST" && origin !== url.origin) || foreignSite) {
     return response(403, "csrf_failed");
@@ -376,13 +377,13 @@ export async function handlePlatformBrowserBillingRequest(
     : undefined;
   const acceptLanguage = baseView ? language ?? headers.get("accept-language") : null;
   const accountAcceptLanguage = account && method === "GET" ? headers.get("accept-language") : null;
-  const recoveryWorkspace = baseView &&
+  const recoveryWorkspace = (baseView || (account && method === "GET")) &&
     (method === "GET" ? !query.has("format") : contentType === "application/x-www-form-urlencoded") &&
     acceptsHtml &&
     exactViewWorkspace(selectedWorkspace) ? selectedWorkspace : undefined;
   const signInRequired = () => accountFailure ? accountFailure(401) : recoveryWorkspace === undefined
     ? response(401, "unauthenticated")
-    : viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(acceptLanguage), 401);
+    : viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(accountAcceptLanguage ?? acceptLanguage), 401, account);
 
   const privateHeaders = new Headers();
   for (const name of ["cookie", "origin", "sec-fetch-site", "accept", ...(method === "POST" ? ["content-type"] : [])]) {
@@ -400,6 +401,8 @@ export async function handlePlatformBrowserBillingRequest(
   if (signal.aborted) return response(400, "invalid_billing_request");
   if (identity?.kind === "unauthenticated") return signInRequired();
   if (identity?.kind !== "authenticated") {
+    if (account && recoveryWorkspace !== undefined)
+      return failed("auth-unavailable", viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(accountAcceptLanguage), 503, true));
     return failed("auth-unavailable", accountFailure?.(503) ?? response(503, "billing_unavailable"));
   }
   const dashboardUrl = new URL(url);
@@ -415,7 +418,7 @@ export async function handlePlatformBrowserBillingRequest(
   }
   const dispatchUnavailable = () => accountFailure ? accountFailure(503) : recoveryWorkspace === undefined
     ? response(503, "billing_unavailable")
-    : viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(acceptLanguage), 503);
+    : viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(accountAcceptLanguage ?? acceptLanguage), 503, account);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const dispatchDeadline = Symbol();
   let awaitingDispatch = false;

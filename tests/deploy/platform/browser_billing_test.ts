@@ -1517,3 +1517,28 @@ test("Next statements are scoped GETs with a bounded period and payment offset",
   expect(f.seen.dashboard).toHaveLength(1);
   expect(f.seen.generic).toHaveLength(0);
 });
+
+
+test("an expired Account session returns to a fresh Workspace GET without replaying an order", async () => {
+  const f = fixture();
+  const next = root + "/account";
+  f.env.TAKOSUMI_PLATFORM_EXTENSIONS = JSON.stringify([{
+    ...f.route, contributions: [{ ...f.route.contributions![0]!, href: next }],
+  }]);
+  f.rpc.authenticateSharedAuth = async () => ({ kind: "unauthenticated" });
+  const path = next + "?workspaceId=ws%3Aview";
+  const expired = await fetch(request(path + "&orderId=prior", {
+    headers: { accept: "text/html", "accept-language": "ja" },
+  }), f.env);
+  expect(expired.status).toBe(401);
+  const html = await expired.text();
+  const landing = path + "&lang=ja&resume=1";
+  expect(html).toContain('href="/auth/oidc/login?return=' + encodeURIComponent(landing) + '"');
+  expect(html).not.toContain("prior");
+  const back = await fetch(request(landing, { headers: billingReturnNavigation }), f.env);
+  expect(back.status).toBe(200);
+  expect(await back.text()).toContain('href="' + path + '"');
+  expect((await fetch(request(landing + "&orderId=prior", { headers: billingReturnNavigation }), f.env)).status).not.toBe(200);
+  expect((await fetch(request(path), f.env)).headers.get("content-type")).toContain("application/json");
+  expect(f.seen.dashboard).toHaveLength(0);
+});
