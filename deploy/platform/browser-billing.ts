@@ -16,9 +16,11 @@ const failurePhaseHeader = "x-takosumi-failure-phase";
 export const paymentMethodPath = "/account/payment-method";
 export const accountPath = "/api/v1/billing/account";
 const statementPath = `${accountPath}/statement`;
-const readPaths = new Set([paymentMethodPath, accountPath, statementPath, basePath, `${basePath}/subscription`, `${basePath}/top-up`]);
+const exportsPath = `${accountPath}/exports`;
+const exportUid = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const readPaths = new Set([exportsPath, paymentMethodPath, accountPath, statementPath, basePath, `${basePath}/subscription`, `${basePath}/top-up`]);
 const actionPaths = new Set([
-  paymentMethodPath,
+  exportsPath, paymentMethodPath,
   `${accountPath}/runner-approve`, `${accountPath}/quote`, `${accountPath}/approve`, `${accountPath}/cancel`,
   basePath,
   `${basePath}/subscription`, `${basePath}/subscription/cancel`,
@@ -233,7 +235,8 @@ export async function handlePlatformBrowserBillingRequest(
 ): Promise<Response | undefined> {
   const url = new URL(request.url);
   const payment = url.pathname === paymentMethodPath;
-  if (payment && !sharedAuthConfigured(env)) return response(404, "not_found");
+  const exporting = url.pathname === exportsPath;
+  if ((payment || exporting) && !sharedAuthConfigured(env)) return response(404, "not_found");
   const account = payment || url.pathname === accountPath || url.pathname.startsWith(`${accountPath}/`);
   if (!(payment || url.pathname === basePath || url.pathname.startsWith(`${basePath}/`)) ||
     !sharedAuthConfigured(env)) return undefined;
@@ -352,7 +355,13 @@ export async function handlePlatformBrowserBillingRequest(
     return response(403, "csrf_failed");
   }
   const statement = url.pathname === statementPath;
-  const allowedQuery = statement
+  if (exporting && (url.hash || headers.has("content-encoding") ||
+    (query.has("after") && !exportUid.test(query.get("after") ?? "")))) {
+    return response(400, "invalid_billing_request");
+  }
+  const allowedQuery = exporting
+    ? method === "GET" ? ["workspaceId", "after"] : ["workspaceId"]
+    : statement
     ? ["workspaceId", "startMs", "after"]
     : account
     ? method === "GET" ? ["workspaceId", "orderId", "runnerPlanId"] : ["workspaceId"]
@@ -389,6 +398,7 @@ export async function handlePlatformBrowserBillingRequest(
 
   const contentType = headers.get("content-type")?.split(";")[0];
   let body: Uint8Array<ArrayBuffer> | undefined;
+  let downloadUid: string | undefined;
   if (method === "POST") {
     if (language !== null && contentType !== "application/x-www-form-urlencoded") {
       return response(400, "invalid_billing_request");
@@ -406,7 +416,14 @@ export async function handlePlatformBrowserBillingRequest(
       body = await readBoundedBody(request, signal, limit);
       const text = new TextDecoder("utf-8", { fatal: true }).decode(body);
       const fields = contentType === "application/json" ? flatJson(text) : formFields(text);
-      if (account ? !accountFields(url.pathname, fields)
+      if (exporting) {
+        if (Object.keys(fields).length !== 2 ||
+          typeof fields.uid !== "string" || !exportUid.test(fields.uid) ||
+          typeof fields.generation !== "string" || !/^[1-9][0-9]{0,14}$/u.test(fields.generation)) {
+          return response(400, "invalid_billing_request");
+        }
+        downloadUid = fields.uid;
+      } else if (account ? !accountFields(url.pathname, fields)
         : !validAction(url.pathname, fields, contentType === "application/x-www-form-urlencoded") ||
         (selectedWorkspace !== null && fields.workspaceId !== selectedWorkspace)) {
         return response(400, "invalid_billing_request");
@@ -420,10 +437,17 @@ export async function handlePlatformBrowserBillingRequest(
   }
 
   const accountFailure = account && method === "POST" && acceptsHtml && exactViewWorkspace(selectedWorkspace)
-    ? (status: number) => accountRecovery(selectedWorkspace, billingLanguageFromHeader(headers.get("accept-language")), status)
+    ? (status: number) => {
+      const locale = billingLanguageFromHeader(headers.get("accept-language"));
+      return exporting ? billingReturnPage(selectedWorkspace, locale, status,
+        locale === "ja" ? "データベースをダウンロードできません" : "Database download unavailable",
+        locale === "ja" ? "ログイン状態とワークスペースの権限を確認し、一覧を開き直してください。" :
+          "Check your sign-in and workspace permissions, then reopen the list.") :
+        accountRecovery(selectedWorkspace, locale, status);
+    }
     : undefined;
   const acceptLanguage = baseView ? language ?? headers.get("accept-language") : null;
-  const accountAcceptLanguage = account && method === "GET" ? headers.get("accept-language") : null;
+  const accountAcceptLanguage = account && (method === "GET" || exporting) ? headers.get("accept-language") : null;
   const recoveryWorkspace = (baseView || (account && method === "GET")) &&
     (method === "GET" ? !query.has("format") : contentType === "application/x-www-form-urlencoded") &&
     acceptsHtml &&
@@ -473,11 +497,15 @@ export async function handlePlatformBrowserBillingRequest(
     const result = await measureServerTiming(timings, "tk_billing_rpc", () => {
       const privateRequest = new Request(dashboardUrl, { method, headers: privateHeaders, body, redirect: "manual" });
       awaitingDispatch = true;
+      const pending = Promise.resolve(dispatch(privateRequest, Object.freeze({ authKind: "session", subject: identity.accountId })));
       return Promise.race([
-        dispatch(privateRequest, Object.freeze({ authKind: "session", subject: identity.accountId })),
+        pending,
         new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(dispatchDeadline),
-            baseView ? viewDispatchTimeoutMs : financialDispatchTimeoutMs);
+          timer = setTimeout(() => {
+            reject(dispatchDeadline);
+            // A late export still owns a private stream. Never leave it unread.
+            if (exporting) void pending.then(late => late.body?.cancel()).catch(() => undefined);
+          }, baseView ? viewDispatchTimeoutMs : financialDispatchTimeoutMs);
         }),
       ]);
     });
@@ -495,6 +523,15 @@ export async function handlePlatformBrowserBillingRequest(
       void result.body?.cancel().catch(() => undefined);
       const page = accountFailure(result.status);
       return result.status === 503 ? failed("receiver-returned503", page) : page;
+    }
+    if (exporting) {
+      const safe = !signal.aborted && exportResponse(result, downloadUid);
+      if (safe) return safe;
+      void result.body?.cancel().catch(() => undefined);
+      if ([400, 401, 403, 404, 409, 410, 429].includes(result.status)) {
+        return accountFailure?.(result.status) ?? response(result.status, "export_unavailable");
+      }
+      return dispatchUnavailable();
     }
     let selectedResult = result;
     if (account && result.status >= 300 && result.status < 400) {
@@ -528,6 +565,41 @@ export async function handlePlatformBrowserBillingRequest(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+// Hosted owns the browser grant and workspace checks. Only its HTML list or
+// the requested attachment may cross the gateway, with no response credentials.
+function exportResponse(result: Response, uid?: string): Response | undefined {
+  const source = result.headers;
+  if (result.status !== 200 || result.redirected || !result.body || result.bodyUsed ||
+    result.body.locked || ["location", "refresh", "content-encoding", "content-range"].some(name => source.has(name))) return;
+  const safe = new Headers({
+    "cache-control": "private, no-store", "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  const type = source.get("content-type") ?? "";
+  if (uid === undefined) {
+    if (!/^text\/html(?:;\s*charset=utf-8)?$/iu.test(type) || source.has("content-disposition")) return;
+    safe.set("referrer-policy", "same-origin");
+    safe.set("content-type", "text/html; charset=utf-8");
+    const language = source.get("content-language");
+    if (language === "ja" || language === "en") safe.set("content-language", language);
+    safe.set("content-security-policy", source.get("content-security-policy") ??
+      "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  } else {
+    const length = source.get("content-length") ?? "";
+    const digest = source.get("x-content-sha256") ?? "";
+    const disposition = `attachment; filename="${uid}.sqlite3"`;
+    if (type !== "application/vnd.sqlite3" || source.get("content-disposition") !== disposition ||
+      !/^[1-9][0-9]*$/u.test(length) || !Number.isSafeInteger(Number(length)) ||
+      !/^[a-f0-9]{64}$/u.test(digest) || source.get("x-content-type-options") !== "nosniff" ||
+      !source.get("cache-control")?.split(",").some(item => item.trim().toLowerCase() === "no-store")) return;
+    safe.set("content-type", type);
+    safe.set("content-disposition", disposition);
+    safe.set("content-length", length);
+    safe.set("x-content-sha256", digest);
+  }
+  return new Response(result.body, { headers: safe });
 }
 
 // The private receiver checks the exact, previously displayed terms. The

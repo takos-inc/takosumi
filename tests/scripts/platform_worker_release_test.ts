@@ -909,7 +909,7 @@ async function exerciseCodeLane(options: {
           "--predecessor", options.resume === "wrong-predecessor" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID,
         ]
         : maintenanceTransition
-        ? [options.checkout ? "allow-checkout" : "apply", "--config", configPath, "--predecessor", CODE_PREDECESSOR_ID, "--hosted-version", STATUS_VERSION_ID,
+        ? [...(options.checkout ? ["allow-checkout", "--checkout-origin", "https://checkout.stripe.com"] : ["apply"]), "--config", configPath, "--predecessor", CODE_PREDECESSOR_ID, "--hosted-version", STATUS_VERSION_ID,
           "--entry-digest", maintenance === "wrong-entry" ? `sha256:${"0".repeat(64)}` : pins.controllerArtifactDigest,
           "--dashboard-digest", maintenance === "wrong-dashboard"
             ? `sha256:${"0".repeat(64)}` : dashboardAssetTreeSeal(dashboardPath).digest,
@@ -4485,5 +4485,24 @@ test("the existing Account link permits only the pinned staging Stripe Checkout 
     expect(refused.error).toBeDefined();
     expect(refused.uploadCount).toBe(0);
     expect(refused.activationCount).toBe(0);
+  }
+});
+
+test("checkout activation requires an independent canonical HTTPS origin before reading configuration", async () => {
+  for (const args of [
+    [],
+    ["--checkout-origin", "http://checkout.example"],
+    ["--checkout-origin", "https://localhost"],
+    ["--checkout-origin", "https://billing.localhost"],
+    ["--checkout-origin", "https://127.0.0.1"],
+    ["--checkout-origin", "https://checkout.example/pay"],
+    ["--checkout-origin", "https://checkout.example:443"],
+    ["--checkout-origin", "https://app-staging.takosumi.com"],
+  ]) {
+    await expect(runPlatformNextAccountActivation([
+      "allow-checkout", ...args, "--config", "/fixture", "--predecessor", CODE_PREDECESSOR_ID,
+      "--hosted-version", STATUS_VERSION_ID, "--entry-digest", `sha256:${"a".repeat(64)}`,
+      "--dashboard-digest", `sha256:${"b".repeat(64)}`,
+    ])).rejects.toThrow("platform_worker_next_account_activation_arguments_invalid");
   }
 });

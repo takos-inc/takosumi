@@ -608,7 +608,10 @@ routes do not require this variable.
 
 For the shared staging Account link, the owning surface
 `takosumi-platform-staging-next-account` supports a separate
-`allow-checkout` action. Start with the current private configuration and
+`allow-checkout --checkout-origin https://checkout.stripe.com` action.
+The origin must be reviewed separately against the private receiver and
+passed immediately after the action. Never derive this argument from the
+proposed file. Start with the current private configuration and
 add only `TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN = "https://checkout.stripe.com"`
 under `[vars]`. Pass `--config`, `--predecessor`, `--hosted-version`,
 `--entry-digest` and `--dashboard-digest` from the current serving releases.

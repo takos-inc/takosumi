@@ -2195,6 +2195,7 @@ function withStagingHandlers(
 
 type PinnedPlatformActivation = Readonly<{
   kind: "api-key" | "hosted-auth-maintenance" | "next-account" | "checkout-origin";
+  checkoutOrigin?: string;
   predecessor: string;
   dependencyVersion: string;
   entryDigest: string;
@@ -2233,19 +2234,28 @@ export async function runPlatformWorkerHostedAuthMaintenanceActivation(
 
 const checkoutOriginFlag = "TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN";
 
-/** Add the Account link first. A separate pinned action permits Stripe Checkout redirects. */
+/** Add the Account link first. A separate pinned action permits redirects to the reviewed checkout origin. */
 export async function runPlatformNextAccountActivation(
   argv: readonly string[],
   environment: PlatformEnvironment = "staging",
   runtime: PlatformWorkerCodeRuntime = {},
 ): Promise<void> {
   const checkout = argv[0] === "allow-checkout";
+  // The operator pins the independently reviewed receiver separately from
+  // the proposed configuration. Never infer permission from the file itself.
+  const checkoutOrigin = checkout ? argv[2] : undefined;
+  if (checkout && (argv[1] !== "--checkout-origin" || !checkoutOrigin ||
+    !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(checkoutOrigin) ||
+    /\.(?:localhost|local|internal)$/u.test(checkoutOrigin) || !URL.canParse(checkoutOrigin) ||
+    new URL(checkoutOrigin).origin !== checkoutOrigin ||
+    checkoutOrigin === platformTargetForEnvironment(environment).origin))
+    throw new Error("platform_worker_next_account_activation_arguments_invalid");
   const { config, ...pins } = parsePinnedPlatformActivationArgs(
-    checkout ? ["apply", ...argv.slice(1)] : argv, environment, "--hosted-version",
+    checkout ? ["apply", ...argv.slice(3)] : argv, environment, "--hosted-version",
     "platform_worker_next_account_activation_arguments_invalid",
   );
   return runPlatformWorkerCodePublication(
-    ["apply", "--config", config], environment, runtime, { kind: checkout ? "checkout-origin" : "next-account", ...pins },
+    ["apply", "--config", config], environment, runtime, { kind: checkout ? "checkout-origin" : "next-account", ...pins, ...(checkoutOrigin ? { checkoutOrigin } : {}) },
   );
 }
 
@@ -2279,6 +2289,7 @@ function platformPinnedActivationPredecessorSource(
   source: string,
   kind: PinnedPlatformActivation["kind"],
   errorCode: string,
+  checkoutOrigin?: string,
 ): string {
   const apiKey = kind === "api-key";
   const name = apiKey ? "TAKOSUMI_SHARED_AUTH_API_KEYS" : hostedAuthMaintenanceFlag;
@@ -2295,8 +2306,9 @@ function platformPinnedActivationPredecessorSource(
       config.vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== origin ||
       !nextAccountOnly(JSON.parse(String(config.vars.TAKOSUMI_PLATFORM_EXTENSIONS)))) throw invalid();
     if (kind === "checkout-origin") {
-      if (config.vars[checkoutOriginFlag] !== "https://checkout.stripe.com") throw invalid();
-      const before = source.replace(/^TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN[ \t]*=[ \t]*"https:\/\/checkout\.stripe\.com"[ \t]*\r?\n/mu, "");
+      if (!checkoutOrigin || config.vars[checkoutOriginFlag] !== checkoutOrigin) throw invalid();
+      const before = source.replace(/^TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN[ \t]*=[ \t]*"([^"\r\n]+)"[ \t]*\r?\n/mu,
+        (line, value) => value === checkoutOrigin ? "" : line);
       const vars = { ...config.vars };
       delete vars[checkoutOriginFlag];
       if (!platformWorkerCodeEqual(parse(before), { ...config, vars })) throw invalid();
@@ -2570,7 +2582,7 @@ async function runPlatformWorkerCodePublication(
   const predecessorSource = addLoginAdmission
     ? platformLoginAdmissionPredecessorSource(configSource, platformTargetForEnvironment(environment).origin)
     : activation
-    ? platformPinnedActivationPredecessorSource(configSource, activation.kind, activationError("config_invalid"))
+    ? platformPinnedActivationPredecessorSource(configSource, activation.kind, activationError("config_invalid"), activation.checkoutOrigin)
     : configSource;
   const assertSource = () => {
     if (runtime.assertSelectedSource) return runtime.assertSelectedSource(parsed.config);

@@ -1752,3 +1752,138 @@ test("only direct verified shared-staging Account and payment requests carry the
   await verify(statement, valid, true);
   await verify(root + "?workspaceId=ws_selected", valid, false);
 });
+
+const exportsUrl = root + "/account/exports?workspaceId=ws_selected";
+const exportForm = "uid=db_1.a-b&generation=123456789012345";
+const downloadHeaders = {
+  "content-type": "application/vnd.sqlite3",
+  "content-disposition": 'attachment; filename="db_1.a-b.sqlite3"',
+  "content-length": "4", "x-content-sha256": "a1".repeat(32),
+  "cache-control": "private, no-store", "x-content-type-options": "nosniff",
+};
+function download(body = exportForm, path = exportsUrl, headers: Record<string, string> = {}) {
+  return post(path, body, { "content-type": "application/x-www-form-urlencoded", ...headers });
+}
+
+test("SQLite exports use the Account session for HTML pagination and stream the exact attachment", async () => {
+  const f = portalFixture();
+  expect((await fetch(request(exportsUrl), f.env)).status).toBe(503);
+  f.enable();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  f.rpc.fetchWorkspaceDashboard = async (value, session) => {
+    f.seen.dashboard.push({ request: value, session });
+    if (value.method === "GET") return new Response("<p>Exports</p>", { headers: {
+      "content-type": "text/html; charset=utf-8", "content-language": "ja", "set-cookie": "discard",
+    } });
+    return new Response(new ReadableStream<Uint8Array>({ start(c) { stream = c; } }), {
+      headers: { ...downloadHeaders, "set-cookie": "discard", "access-control-allow-origin": "*" },
+    });
+  };
+  const headers = { "accept-language": "ja-JP,en;q=0.6", "x-extra": "not forwarded" };
+  for (const suffix of ["", "&after=db_1.a-b"]) {
+    const page = await fetch(request(exportsUrl + suffix, { headers }), f.env);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-language")).toBe("ja");
+    expect(page.headers.get("cache-control")).toBe("private, no-store");
+    expect(page.headers.has("set-cookie")).toBe(false);
+    expect(page.headers.get("referrer-policy")).toBe("same-origin");
+    expect(await page.text()).toBe("<p>Exports</p>");
+    expect(f.seen.dashboard.at(-1)?.request.url).toBe(origin + exportsUrl + suffix);
+  }
+  const result = await fetch(download(exportForm, exportsUrl, headers), f.env);
+  expect(result.status).toBe(200);
+  expect(result.headers.get("referrer-policy")).toBe("no-referrer");
+  for (const [key, value] of Object.entries(downloadHeaders)) expect(result.headers.get(key)).toBe(value);
+  expect(result.headers.has("set-cookie")).toBe(false);
+  expect(result.headers.has("access-control-allow-origin")).toBe(false);
+  stream.enqueue(new Uint8Array([83, 81, 76, 0]));
+  stream.close();
+  expect(new Uint8Array(await result.arrayBuffer())).toEqual(new Uint8Array([83, 81, 76, 0]));
+  expect(await f.seen.dashboard.at(-1)!.request.text()).toBe(exportForm);
+  expect(f.seen.dashboard).toHaveLength(3);
+  for (const { request: value, session } of f.seen.dashboard) {
+    expect(session).toEqual({ authKind: "session", subject: "tsub_canonical" });
+    expect(value.headers.get("cookie")).toBe(cookie);
+    expect(value.headers.get("accept-language")).toBe("ja");
+    expect(value.headers.has("x-extra")).toBe(false);
+    expect(value.redirect).toBe("manual");
+  }
+  expect(f.seen.generic).toHaveLength(0);
+});
+
+test("exports reject extra scope, non-browser credentials and invalid form or cursor before dispatch", async () => {
+  const f = portalFixture();
+  f.enable();
+  for (const suffix of ["&after=", "&after=-bad", "&after=" + "x".repeat(129), "&after=a&after=b",
+    "&workspaceId=other", "&orderId=other", "&lang=ja", "&format=json", "&origin=https://other.test"]) {
+    expect((await fetch(request(exportsUrl + suffix), f.env)).status).toBe(400);
+  }
+  for (const body of ["uid=db", "generation=1", "uid=.bad&generation=1", exportForm + "&uid=other",
+    exportForm + "&generation=1", exportForm + "&workspaceId=ws_other", exportForm + "&role=owner",
+    ...["0", "01", "-1", "1.2", "1000000000000000", "1e2"].map(g => "uid=db&generation=" + g)]) {
+    expect((await fetch(download(body), f.env)).status).toBe(400);
+  }
+  expect((await fetch(download(exportForm, exportsUrl + "&after=db"), f.env)).status).toBe(400);
+  expect((await fetch(post(exportsUrl), f.env)).status).toBe(415);
+  expect((await fetch(request(exportsUrl, { method: "DELETE" }), f.env)).status).toBe(405);
+  for (const headers of [{ origin: "https://other.test" }, { "sec-fetch-site": "cross-site" }] as const) {
+    expect((await fetch(download(exportForm, exportsUrl, headers), f.env)).status).toBe(403);
+  }
+  expect((await fetch(request(exportsUrl, { headers: { authorization: "Bearer mobile" } }), f.env)).status).toBe(401);
+  expect(f.seen.auth).toHaveLength(0);
+  f.rpc.authenticateSharedAuth = async () => ({ kind: "unauthenticated" });
+  expect((await fetch(download(), f.env)).status).toBe(401);
+  expect(f.seen.dashboard).toHaveLength(0);
+  expect(f.seen.generic).toHaveLength(0);
+});
+
+test("export rejection cancels private bodies and never redirects or forwards a denial payload", async () => {
+  const f = portalFixture();
+  f.enable();
+  async function rejected(input: Request, status: number, patch: Record<string, string>, expected = 503) {
+    let cancelled = false;
+    f.rpc.fetchWorkspaceDashboard = async () => new Response(new ReadableStream({
+      cancel() { cancelled = true; },
+    }), { status, headers: { ...downloadHeaders, ...patch } });
+    const result = await fetch(input, f.env);
+    expect(result.status).toBe(expected);
+    expect(cancelled).toBe(true);
+    expect(result.headers.has("location")).toBe(false);
+    expect(result.headers.has("content-disposition")).toBe(false);
+    expect(result.headers.has("x-content-sha256")).toBe(false);
+  }
+  await rejected(request(exportsUrl), 200, {});
+  await rejected(download(), 303, { location: root + "/account?workspaceId=ws_selected" });
+  await rejected(download(), 403, {}, 403);
+  await rejected(download(), 206, {});
+  for (const patch of [
+    { "content-type": "text/html" }, { "content-disposition": 'attachment; filename="other.sqlite3"' },
+    { "content-length": "0" }, { "content-length": "1.5" }, { "x-content-sha256": "A".repeat(64) },
+    { "x-content-sha256": "a".repeat(63) }, { "cache-control": "public" }, { "x-content-type-options": "" },
+    { "content-encoding": "gzip" }, { location: "https://other.test/" },
+  ] as const) await rejected(download(), 200, patch);
+});
+
+test("a late SQLite attachment is cancelled after the single dispatch deadline", async () => {
+  const f = portalFixture();
+  f.enable();
+  const pending = Promise.withResolvers<Response>();
+  let dispatched = 0;
+  f.rpc.fetchWorkspaceDashboard = () => { dispatched++; return pending.promise; };
+  const original = globalThis.setTimeout;
+  globalThis.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) =>
+    original(handler, delay === 40_000 ? 0 : delay, ...args)) as typeof setTimeout;
+  try {
+    const { result } = await captureFailurePhase(() => fetch(download(), f.env));
+    expect(result.status).toBe(503);
+    let cancelled = false;
+    pending.resolve(new Response(new ReadableStream({ cancel() { cancelled = true; } }), {
+      headers: downloadHeaders,
+    }));
+    await Promise.resolve();
+    expect(cancelled).toBe(true);
+    expect(dispatched).toBe(1);
+  } finally {
+    globalThis.setTimeout = original;
+  }
+});
