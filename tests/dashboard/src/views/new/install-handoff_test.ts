@@ -47,7 +47,7 @@ describe("TASK-0146 M-14: mobile App Handoff preservation across install flow", 
     // InstallSheet propagates handoff to ProgressLine, PlanReview, recovery-unverified link, and InstallExecution.
     expect(sheetSource).toContain("appendAppHandoff(path, handoff)");
     expect(sheetSource).toContain("handoff={props.handoff}");
-    expect(sheetSource).toContain("<ProgressLine attempt={props.attempt} hidden={progressOwned() || holdInitialReview()} handoff={props.handoff} />");
+    expect(sheetSource).toContain("<ProgressLine attempt={props.attempt} hidden={!!runnerReview() || progressOwned() || holdInitialReview()} handoff={props.handoff} />");
     expect(sheetSource).toContain("href={runDetailsHref(runId(), props.handoff)}");
     expect(sheetSource).toContain("href={runDetailsHref(id(), props.handoff)}");
 
