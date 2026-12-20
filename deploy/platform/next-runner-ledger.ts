@@ -17,7 +17,7 @@ async function open(env: Env, initialize: boolean, decisions?: Decision[]) {
   ).first();
   if (!existing && !initialize) return denied();
   if (existing) {
-    const head = await db.prepare("select max(version) as head from schema_migrations").first<number>("head");
+    const head = (await db.prepare("select max(version) as head from schema_migrations").first<{head:number}>())?.head;
     if (head !== 80 && head !== 81) return denied();
   }
   return openRunnerRehearsal(env, initialize, {
