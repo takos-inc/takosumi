@@ -62,7 +62,14 @@ test("private Workspace RPC requires current membership and the issuer's retaine
     expect(await (await read()).json()).toEqual({ ...selection, workspaceRef: intent.workspaceRef, organization: ack!.organizationRef });
     expect(await (await read({ ...selection, organization: ack!.organizationRef })).json()).toBeNull();
     expect(await (await read({ ...selection, account: "tsub_other" })).json()).toBeNull();
+    const owner = { ...selection, requireOwner: true };
+    expect(await (await read(owner)).json()).toEqual({ ...selection, workspaceRef: intent.workspaceRef, organization: ack!.organizationRef });
+    expect(await (await read({ ...selection, requireOwner: false })).json()).toBeNull();
     const member = (await store.getWorkspaceMember(workspaceId, account))!;
+    await store.putWorkspaceMember({ ...member, roles: ["viewer"] });
+    expect(await (await read()).json()).toMatchObject(selection);
+    expect(await (await read(owner)).json()).toBeNull();
+    await store.putWorkspaceMember(member);
     await store.putWorkspaceMember({ ...member, status: "suspended" });
     expect(await (await read()).json()).toBeNull();
     await store.putWorkspaceMember(member);

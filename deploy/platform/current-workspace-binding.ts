@@ -14,8 +14,10 @@ type DirectoryEnv = Pick<CloudflareWorkerEnv,
 export async function readCurrentWorkspaceBinding(env: DirectoryEnv, input: unknown) {
   if (env.TAKOSUMI_ENVIRONMENT !== "staging" || env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
     env.TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE !== "predeployed" || env.TAKOSUMI_CONTROL_D1_SCHEMA_MODE !== "predeployed" ||
-    !input || typeof input !== "object" || Array.isArray(input) ||
-    Object.keys(input).sort().join(",") !== "account,workspaceId") return null;
+    !input || typeof input !== "object" || Array.isArray(input)) return null;
+  const keys = Object.keys(input).sort().join(",");
+  const owner = keys === "account,requireOwner,workspaceId" && (input as Record<string, unknown>).requireOwner === true;
+  if (!owner && keys !== "account,workspaceId") return null;
   const { account, workspaceId } = input as Record<string, unknown>;
   if (typeof account !== "string" || !/^tsub_[A-Za-z0-9_-]{1,123}$/u.test(account) ||
     typeof workspaceId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(workspaceId)) return null;
@@ -35,6 +37,8 @@ export async function readCurrentWorkspaceBinding(env: DirectoryEnv, input: unkn
     if (!snapshot || snapshot.workspace.archivedAt !== undefined || snapshot.workspace.id !== workspaceId || snapshot.member.workspaceId !== workspaceId ||
       snapshot.member.accountId !== account || snapshot.member.status !== "active" ||
       !snapshot.member.roles.some(role => ["owner", "admin", "member", "viewer"].includes(role))) return null;
+    // Select a stricter read without disclosing the owner or adding any payment authority.
+    if (owner && (snapshot.workspace.ownerUserId !== account || !snapshot.member.roles.includes("owner"))) return null;
     return snapshot;
   };
   if (!await current()) return null;
