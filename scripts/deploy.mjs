@@ -67,6 +67,7 @@ const PLATFORM_STAGING_CODE = {
 };
 
 const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
+const NEXT_HANDLERS = "takosumi-platform-staging-next-handlers";
 const WORKSPACE_DIRECTORY = "takosumi-platform-staging-workspace-directory";
 
 const PLATFORM_STAGING_LOGIN_ADMISSION = {
@@ -254,6 +255,19 @@ const CONTRACT = {
         "post-conditions": "read back the sole Account link and retain the current authentication, data, Runner and core discovery",
         reversal: "restore the preceding staging Worker Version to remove the Account link",
         "failure-handling": "reject drift and do not repeat uploads or promotions on ambiguous responses",
+      },
+    },
+    {
+      surface: NEXT_HANDLERS,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pins the clean Next source and the exact staging predecessor with Workspace directory",
+        "independent-review": "review private Runner execution and State review exports before activation",
+        "post-conditions": "verify both exact handler additions and unchanged bindings, data, routes, secrets and Runner",
+        reversal: "return to the preceding staging Version before wiring new callers or changing the schema",
+        "failure-handling": "stop on drift or ambiguous publication and inspect provider history before recovery",
       },
     },
     {
@@ -649,6 +663,12 @@ if (controlSchema) {
 if (selected === NEXT_ACCOUNT) {
   const { runPlatformNextAccountActivation } = await import("./platform-worker-release.ts");
   await runPlatformNextAccountActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === NEXT_HANDLERS) {
+  const { runPlatformNextHandlersRelease } = await import("./platform-worker-release.ts");
+  await runPlatformNextHandlersRelease(process.argv.slice(3), "staging");
   process.exit(0);
 }
 

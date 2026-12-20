@@ -1211,3 +1211,24 @@ share both databases. The clean pinned candidate may add only that handler
 pair. Version history must confirm direct succession before activation.
 Subsequent code releases preserve the handlers. Keep the prior Version for
 rollback and disconnect consumers before reverting the directory.
+
+### Register Next handlers on shared staging
+
+With an independently reviewed clean source and the existing Workspace
+directory, use the following one-time handler transition.
+
+```bash
+bun run deploy -- takosumi-platform-staging-next-handlers apply \
+  --config "$CONFIG" --predecessor "$SERVING_VERSION"
+bun run deploy -- takosumi-platform-staging status --config "$CONFIG"
+```
+
+Only the StateExportReviewObject class and the PrivateRunnerExecutionWorker
+entrypoint with fetch, readRunnerExecution, readClosedRunnerRequests and
+resumeRunnerPlan may be added. Keep the configuration, namespace bindings,
+secrets and Runner unchanged. This step does not provision a State review
+namespace, turn on purchases or apply database migrations. On Control D1
+v79, Runner selection uses browser storage. Verify the serving Version,
+discovery, login and Store install redirect. Stop on ambiguous writes and
+read provider history before recovery. Restore the preceding Version before
+introducing new callers or advancing the database schema.

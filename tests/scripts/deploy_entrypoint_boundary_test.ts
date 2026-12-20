@@ -56,6 +56,13 @@ process.stdout.write = (...args) => {
         },
       }),
       expect.objectContaining({ surface: "takosumi-platform-staging-api-keys", target: "cloudflare-worker:takosumi-staging", triggers: ["authority"] }),
+      ...["next-account", "next-handlers", "workspace-directory"].map((name) => expect.objectContaining({
+        surface: `takosumi-platform-staging-${name}`,
+        target: "cloudflare-worker:takosumi-staging",
+        lineage: "integration",
+        triggers: ["authority"],
+        obligations: expect.objectContaining({ "independent-review": expect.any(String) }),
+      })),
       expect.objectContaining({ surface: "takosumi-platform-staging-login-admission", target: "cloudflare-worker:takosumi-staging", triggers: ["authority"] }),
       expect.objectContaining({
         surface: "takosumi-platform-staging-code",

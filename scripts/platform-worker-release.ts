@@ -2137,28 +2137,58 @@ export async function runPlatformWorkspaceDirectoryRelease(
   environment: PlatformEnvironment = "staging",
   runtime: PlatformWorkerCodeRuntime = {},
 ): Promise<void> {
-  if (environment !== "staging" || argv.length !== 5 || argv[0] !== "apply" ||
-    argv[1] !== "--config" || !isAbsolute(argv[2]!) || argv[3] !== "--predecessor" ||
-    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(argv[4]!)) {
-    throw new Error("platform_workspace_directory_arguments_invalid");
-  }
-  return runPlatformWorkerCodePublication(argv.slice(0, 3), environment, runtime,
-    { kind: "workspace-directory", predecessor: argv[4]! });
+  return publishStagingHandlers(argv, environment, runtime, "workspace-directory");
+}
+
+/** Register Next exports without adding any service binding, namespace or migration. */
+export async function runPlatformNextHandlersRelease(
+  argv: readonly string[],
+  environment: PlatformEnvironment = "staging",
+  runtime: PlatformWorkerCodeRuntime = {},
+): Promise<void> {
+  return publishStagingHandlers(argv, environment, runtime, "next-handlers");
 }
 
 const workspaceDirectoryName = "PrivateWorkspaceBindingWorker";
+const stagingHandlerSets = {
+  "workspace-directory": [{ name: workspaceDirectoryName, handlers: ["currentWorkspace", "fetch"] }],
+  "next-handlers": [
+    { name: "PrivateRunnerExecutionWorker", handlers: ["fetch", "readClosedRunnerRequests", "readRunnerExecution", "resumeRunnerPlan"] },
+    { name: "StateExportReviewObject", handlers: ["class"] },
+  ],
+} as const;
+type HandlerTransition = { kind: keyof typeof stagingHandlerSets; predecessor: string };
 
-function withWorkspaceDirectory(
+async function publishStagingHandlers(
+  argv: readonly string[],
+  environment: PlatformEnvironment,
+  runtime: PlatformWorkerCodeRuntime,
+  kind: HandlerTransition["kind"],
+): Promise<void> {
+  if (environment !== "staging" || argv.length !== 5 || argv[0] !== "apply" ||
+    argv[1] !== "--config" || !isAbsolute(argv[2]!) || argv[3] !== "--predecessor" ||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(argv[4]!)) {
+    throw new Error(`platform_${kind.replace("-", "_")}_arguments_invalid`);
+  }
+  return runPlatformWorkerCodePublication(argv.slice(0, 3), environment, runtime,
+    { kind, predecessor: argv[4]! });
+}
+
+function withStagingHandlers(
+  kind: HandlerTransition["kind"],
   baseline: PlatformWorkerCodeVersionAuthority,
   uploaded: PlatformWorkerCodeVersionAuthority,
 ): PlatformWorkerCodeVersionAuthority {
-  const additions = uploaded.namedHandlers.filter((item) => record(item) && item.name === workspaceDirectoryName);
-  const added = additions[0];
-  if (additions.length !== 1 || !record(added) || !Array.isArray(added.handlers) ||
-    !platformWorkerCodeEqual([...added.handlers].sort(), ["currentWorkspace", "fetch"])) {
-    throw new Error("platform_workspace_directory_handlers_invalid");
-  }
-  const namedHandlers = [...baseline.namedHandlers, added].sort((a, b) =>
+  const additions = stagingHandlerSets[kind].map(({ name, handlers }) => {
+    const entries = uploaded.namedHandlers.filter((item) => record(item) && item.name === name);
+    const added = entries[0];
+    if (entries.length !== 1 || !record(added) || !Array.isArray(added.handlers) ||
+      !platformWorkerCodeEqual([...added.handlers].sort(), handlers)) {
+      throw new Error(`platform_${kind.replace("-", "_")}_handlers_invalid`);
+    }
+    return added;
+  });
+  const namedHandlers = [...baseline.namedHandlers, ...additions].sort((a, b) =>
     codePointCompare((a as { name: string }).name, (b as { name: string }).name));
   return { ...baseline, namedHandlers };
 }
@@ -2483,20 +2513,21 @@ async function runPlatformWorkerCodePublication(
   argv: readonly string[],
   environment: PlatformEnvironment,
   runtime: PlatformWorkerCodeRuntime,
-  transition?: "login-admission" | PinnedPlatformActivation | { kind: "workspace-directory"; predecessor: string },
+  transition?: "login-admission" | PinnedPlatformActivation | HandlerTransition,
 ): Promise<void> {
   const addLoginAdmission = transition === "login-admission";
-  const directory = typeof transition === "object" && transition.kind === "workspace-directory" ? transition : undefined;
-  const activation = typeof transition === "object" && transition.kind !== "workspace-directory" ? transition : undefined;
+  const handlerChange = typeof transition === "object" && "predecessor" in transition &&
+    !("dependencyVersion" in transition) ? transition : undefined;
+  const activation = typeof transition === "object" && "dependencyVersion" in transition ? transition : undefined;
   const nextAccount = activation?.kind === "next-account";
   const hostedMaintenance = activation?.kind === "hosted-auth-maintenance";
   const hostedDependency = hostedMaintenance || nextAccount;
-  const resultKind = directory ? "takosumi.platform-worker-staging-workspace-directory@v1"
+  const resultKind = handlerChange ? `takosumi.platform-worker-staging-${handlerChange.kind}@v1`
     : nextAccount ? "takosumi.platform-worker-staging-next-account@v1"
     : hostedMaintenance ? "takosumi.platform-worker-staging-hosted-auth-maintenance@v1"
     : activation ? "takosumi.platform-worker-staging-api-keys@v1"
     : addLoginAdmission ? "takosumi.platform-worker-staging-login-admission@v1" : "takosumi.platform-worker-staging-code@v1";
-  const activationError = (reason: string) => directory ? `platform_workspace_directory_${reason}` : `platform_worker_${
+  const activationError = (reason: string) => handlerChange ? `platform_${handlerChange.kind.replace("-", "_")}_${reason}` : `platform_worker_${
     nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
   }_activation_${reason}`;
   if (environment !== "staging" ||
@@ -2541,11 +2572,11 @@ async function runPlatformWorkerCodePublication(
     if (sourceProvenance && !platformWorkerCodeEqual(sourceProvenance, readCleanSource())) {
       sourceProvenance = undefined;
     }
-    if ((activation || directory) && !runtime.assertSelectedSource && !sourceProvenance) {
+    if ((activation || handlerChange) && !runtime.assertSelectedSource && !sourceProvenance) {
       throw new Error(activationError("source_drift"));
     }
   };
-  if ((activation || directory) && !runtime.assertSelectedSource && !sourceProvenance) {
+  if ((activation || handlerChange) && !runtime.assertSelectedSource && !sourceProvenance) {
     throw new Error(activationError("source_drift"));
   }
 
@@ -2576,7 +2607,7 @@ async function runPlatformWorkerCodePublication(
         platformContainerAccountIdFromConfig(initialConfig.path),
         workerName,
         command,
-        directory?.kind ?? activation?.kind,
+        handlerChange?.kind ?? activation?.kind,
       ));
     const assertActivationDependency = async () => {
       if (!activation) return;
@@ -2610,9 +2641,12 @@ async function runPlatformWorkerCodePublication(
       );
     let baseline = await readAuthority(initialConfig.path, predecessorSource, true);
     predecessorVersionId = baseline.versionId;
-    if (directory && (directory.predecessor !== baseline.versionId ||
-      baseline.version.namedHandlers.some(item => record(item) && item.name === workspaceDirectoryName))) {
-      throw new Error("platform_workspace_directory_predecessor_invalid");
+    if (handlerChange && (handlerChange.predecessor !== baseline.versionId ||
+      stagingHandlerSets[handlerChange.kind].some(({ name }) =>
+        baseline.version.namedHandlers.some(item => record(item) && item.name === name)) ||
+      (handlerChange.kind === "next-handlers" &&
+        !baseline.version.namedHandlers.some(item => record(item) && item.name === workspaceDirectoryName)))) {
+      throw new Error(activationError("predecessor_invalid"));
     }
     if (!transition && !resume && isPlatformCodeRunnerStarting(baseline.container, runnerImage)) {
       const ready = await waitForPlatformCodeRunnerStartup(
@@ -2727,7 +2761,7 @@ async function runPlatformWorkerCodePublication(
       if (resume && assertSource() !== sourceFence) {
         throw new Error("platform_worker_code_resume_source_drift");
       }
-      if ((activation || directory) && assertSource() !== sourceFence) {
+      if ((activation || handlerChange) && assertSource() !== sourceFence) {
         throw new Error(activationError("source_drift"));
       }
       await assertActivationDependency();
@@ -2739,7 +2773,7 @@ async function runPlatformWorkerCodePublication(
 
     const releaseMessage = `takosumi-platform-staging-code ${entryDigest}`;
     const assertActivationUploadHistory = async (candidate?: string) => {
-      const pinned = activation ?? directory;
+      const pinned = activation ?? handlerChange;
       if (!pinned) return;
       const { result: versions } = await nativeRead(pinnedPlatformActivationVersions);
       assertPinnedPlatformActivationUploadHistory(
@@ -2751,7 +2785,7 @@ async function runPlatformWorkerCodePublication(
       releaseTag = resume.tag;
       deployedVersionId = resume.version;
     } else {
-      if (!hostedDependency && !directory) await assertActivationUploadHistory();
+      if (!hostedDependency && !handlerChange) await assertActivationUploadHistory();
       await assertPredecessorUnchanged();
       const nonce = (runtime.nonce ?? (() => randomBytes(16).toString("hex")))();
       if (!/^[0-9a-f]{32}$/u.test(nonce)) {
@@ -2759,7 +2793,7 @@ async function runPlatformWorkerCodePublication(
       }
       releaseTag = `tks-stg-code-${nonce}`;
       // Hosted inherits from the latest upload, so Version history must be the final provider read.
-      if (hostedDependency || directory) {
+      if (hostedDependency || handlerChange) {
         await assertActivationUploadHistory();
         assertLocalReleaseInputsUnchanged();
       }
@@ -2810,18 +2844,18 @@ async function runPlatformWorkerCodePublication(
       releaseTag,
       releaseMessage,
     );
-    const expectedVersion = directory ? withWorkspaceDirectory(baseline.version, uploaded) : baseline.version;
+    const expectedVersion = handlerChange ? withStagingHandlers(handlerChange.kind, baseline.version, uploaded) : baseline.version;
     assertPlatformWorkerCodeStableVersion(expectedVersion, uploaded);
     candidateVersionId = deployedVersionId;
     // Resume and delayed upload readback can outlive the preceding authority check.
-    if (!hostedDependency && !directory) await assertActivationUploadHistory(deployedVersionId);
-    if (resume || activation || directory || candidate.retried) await assertPredecessorUnchanged();
+    if (!hostedDependency && !handlerChange) await assertActivationUploadHistory(deployedVersionId);
+    if (resume || activation || handlerChange || candidate.retried) await assertPredecessorUnchanged();
 
     activationConfig = createPlatformWorkerCodeActivationConfig(
       workerName,
       platformContainerAccountIdFromConfig(initialConfig.path),
     );
-    if (hostedDependency || directory) {
+    if (hostedDependency || handlerChange) {
       await assertActivationUploadHistory(deployedVersionId);
       assertLocalReleaseInputsUnchanged();
       activationConfig.assertUnchanged();
@@ -7191,7 +7225,7 @@ async function platformWorkerCodeNativeReader(
   accountId: string,
   workerName: string,
   command: PlatformReleaseCommand,
-  activation?: PinnedPlatformActivation["kind"] | "workspace-directory",
+  activation?: PinnedPlatformActivation["kind"] | HandlerTransition["kind"],
 ): Promise<PlatformWorkerCodeNativeRead> {
   const encoded = encodeURIComponent(workerName);
   const paths = new Set([
@@ -7202,7 +7236,7 @@ async function platformWorkerCodeNativeReader(
     `/workers/domains?service=${encoded}&environment=production`,
   ]);
   if (activation) {
-    if (activation !== "workspace-directory") paths.add(activation === "api-key" ? apiKeyIssuerDeployments : hostedAuthMaintenanceDeployments);
+    if (activation !== "workspace-directory" && activation !== "next-handlers") paths.add(activation === "api-key" ? apiKeyIssuerDeployments : hostedAuthMaintenanceDeployments);
     paths.add(pinnedPlatformActivationVersions);
   }
   return platformNativeReader(

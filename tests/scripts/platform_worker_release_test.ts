@@ -31,6 +31,7 @@ import {
   runPlatformWorkerHostedAuthMaintenanceActivation,
   runPlatformWorkerCodeRelease,
   runPlatformWorkspaceDirectoryRelease,
+  runPlatformNextHandlersRelease,
   runPlatformNextAccountActivation,
   runPlatformWorkerLoginAdmissionRelease,
   runPlatformStartupRead,
@@ -557,6 +558,7 @@ async function exerciseCodeLane(options: {
   readonly postActivationCandidateReadFailures?: number;
   readonly resume?: "valid" | "wrong-tag" | "wrong-digest" | "wrong-version" | "wrong-predecessor" | "already-serving" | "unhealthy" | "source-drift";
   readonly confirm?: "valid" | "wrong-tag" | "wrong-digest" | "wrong-pins" | "not-serving" | "serving-drift";
+  readonly nextHandlers?: "add" | "missing" | "changed" | "extra" | "wrong-pin" | "existing" | "ordinary" | "no-directory" | "intervening";
   readonly directory?: "add" | "intervening" | "wrong-pin" | "extra" | "ordinary" | "existing";
   readonly loginAdmission?: "transition" | "normal" | "missing" | "partial" | "already-present";
   readonly apiKeys?: "transition" | "routine" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
@@ -674,6 +676,19 @@ async function exerciseCodeLane(options: {
     tag,
     message: options.resume === "wrong-digest" ? `takosumi-platform-staging-code sha256:${"0".repeat(64)}` : message,
   }));
+  if (options.nextHandlers) {
+    const entry = { name: "PrivateWorkspaceBindingWorker", handlers: ["fetch", "currentWorkspace"] };
+    if (options.nextHandlers !== "no-directory") {
+      predecessor.resources.script.named_handlers.push(entry);
+      deployed.resources.script.named_handlers.push(entry);
+    }
+    const worker = { name: "PrivateRunnerExecutionWorker", handlers: ["fetch", "resumeRunnerPlan", "readClosedRunnerRequests", "readRunnerExecution"] };
+    if (options.nextHandlers === "changed") worker.handlers.push("other");
+    if (options.nextHandlers === "existing") predecessor.resources.script.named_handlers.push(worker);
+    deployed.resources.script.named_handlers.push(worker);
+    if (options.nextHandlers !== "missing") deployed.resources.script.named_handlers.push({name:"StateExportReviewObject",handlers:["class"]});
+    if (options.nextHandlers === "extra") deployed.resources.script.named_handlers.push({name:"Other",handlers:["fetch"]});
+  }
   if (options.directory) {
     const entry = { name: "PrivateWorkspaceBindingWorker", handlers: ["fetch", "currentWorkspace"] };
     deployed.resources.script.named_handlers.push(entry);
@@ -867,14 +882,16 @@ async function exerciseCodeLane(options: {
   try {
     const apiKeyTransition = options.apiKeys && options.apiKeys !== "routine";
     const maintenanceTransition = maintenance && maintenance !== "routine";
-    const directoryTransition = options.directory && options.directory !== "ordinary";
+    const change = options.directory ?? options.nextHandlers;
+    const directoryTransition = change && change !== "ordinary";
     await (options.nextAccount ? runPlatformNextAccountActivation
+      : directoryTransition && options.nextHandlers ? runPlatformNextHandlersRelease
       : directoryTransition ? runPlatformWorkspaceDirectoryRelease
       : maintenanceTransition ? runPlatformWorkerHostedAuthMaintenanceActivation
       : apiKeyTransition ? runPlatformWorkerApiKeyActivation
       : options.loginAdmission && options.loginAdmission !== "normal" && options.loginAdmission !== "missing" ? runPlatformWorkerLoginAdmissionRelease : runPlatformWorkerCodeRelease)(
       directoryTransition ? ["apply", "--config", configPath, "--predecessor",
-        options.directory === "wrong-pin" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID] : options.confirm
+        change === "wrong-pin" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID] : options.confirm
         ? [
           "confirm", "--config", configPath, "--version", CODE_DEPLOYED_ID,
           "--tag", options.confirm === "wrong-tag" ? `tks-stg-code-${"2".repeat(32)}` : tag,
@@ -932,7 +949,7 @@ async function exerciseCodeLane(options: {
               writeFileSync(dryRunEntry, "changed during upload history read");
             }
             const ids = [CODE_PREDECESSOR_ID];
-            if ((options.directory === "intervening" && uploadCount > 0) || pinnedActivation === "unserved-secret-version" ||
+            if ((change === "intervening" && uploadCount > 0) || pinnedActivation === "unserved-secret-version" ||
               (pinnedActivation === "intervening-secret-version" && uploadCount > 0)) {
               ids.push(STATUS_VERSION_ID);
             }
@@ -4438,4 +4455,15 @@ test("the staging Account link requires the pinned dashboard, private Hosted and
     expect(blocked.uploadCount).toBe(0);
     expect(blocked.activationCount).toBe(0);
   }
+});
+
+test("only the two Next exports can be registered on the pinned shared staging gateway", async () => {
+  expect(await exerciseCodeLane({ nextHandlers: "add" })).toMatchObject({ error: undefined, uploadCount: 1, activationCount: 1 });
+  for (const nextHandlers of ["wrong-pin", "existing", "no-directory", "missing", "changed", "extra", "ordinary", "intervening"] as const) {
+    const result = await exerciseCodeLane({ nextHandlers });
+    expect(result.error).toBeDefined();
+    expect(result.activationCount).toBe(0);
+    expect(result.uploadCount).toBe(["wrong-pin", "existing", "no-directory"].includes(nextHandlers) ? 0 : 1);
+  }
+  await expect(runPlatformNextHandlersRelease(["apply", "--config", "/fixture", "--predecessor", CODE_PREDECESSOR_ID], "production")).rejects.toThrow();
 });
