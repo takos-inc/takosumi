@@ -933,8 +933,10 @@ reading the settings before trying another change. A previous schema omits
 the preference, retaining browser-local selection. Once synchronization is
 available the owner can explicitly adopt an existing browser choice.
 
-If the browser cannot read its Runner setting, Retry can recover a saved
-non-default profile from the current account or Workspace. It shows the
+After a Runner refusal, Retry reads the current settings without creating an attempt.
+A withdrawn profile keeps Install disabled. Retry can recover a saved
+non-default profile from the current account or Workspace, even when browser
+storage is unavailable. It shows the
 profile and known compute provider before Install. The dashboard rechecks
 the revision, ID and compute provider on Install and submits the explicit
 ID. A changed or unavailable selection requires another review. Recovery

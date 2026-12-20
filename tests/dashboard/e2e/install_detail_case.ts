@@ -4261,6 +4261,62 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.creates).toHaveLength(0);
     });
 
+    test("Runner retry rechecks the saved destination without creating or silently switching an install", async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "customer" });
+      let posts = 0, reads = 0;
+      let selected = "withdrawn";
+      let revision = 1;
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route => {
+        reads++;
+        return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["home", "paid"],
+          runnerConnectionNames: { home: "My cloud" }, operatorRunnerProfileIds: ["paid"],
+          runnerPreference: { revision, runnerProfileId: selected } } });
+      });
+      await page.route("**/api/v1/install-plans", route => {
+        if (route.request().method() !== "POST" || ++posts > 1) return route.fallback();
+        return route.fulfill({ status: 400, json: {
+          error: { code: "runner_profile_unavailable", message: "Runner unavailable" },
+        } });
+      });
+      await page.goto(sourceUrl);
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      const notice = page.getByTestId("runner-settings-required");
+      const retry = notice.getByRole("button");
+      await start.click();
+      await expect(notice).toBeVisible();
+      await retry.click();
+      await expect.poll(() => reads).toBe(1);
+      await expect(notice.getByRole("status")).toContainText("Could not confirm the Runner");
+      await expectNoHorizontalOverflow(page, "Runner retry after withdrawal");
+      await expect(start).toBeDisabled();
+      expect(posts).toBe(1);
+      selected = "home";
+      revision++;
+      await retry.click();
+      const restored = page.getByTestId("runner-settings-restored");
+      await expect(restored).toContainText("My cloud");
+      await expect(restored).toContainText("no Takoserver Runner charge");
+      selected = "paid";
+      revision++;
+      await start.click();
+      await expect(notice).toBeVisible();
+      expect(posts).toBe(1);
+      await retry.click();
+      await expect(restored).toContainText("$0.01 per minute");
+      expect(posts).toBe(1);
+      selected = "home";
+      revision++;
+      await start.click();
+      await expect(notice).toBeVisible();
+      await retry.click();
+      await expect(restored).toContainText("My cloud");
+      await start.click();
+      await expect.poll(() => f.attempts.latest()?.options.runnerProfileId).toBe("home");
+      expect(posts).toBe(2);
+      expect(f.mutations).not.toContain(applyMutation);
+    });
+
     test("a withdrawn Runner blocks installation until an explicit reset", async ({ page }) => {
       let ids = ["team-a"];
       const f = await detailFixture(page, base, true, false, "not_applicable", { runnerProfileIds: () => ids });

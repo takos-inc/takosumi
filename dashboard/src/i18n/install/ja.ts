@@ -179,6 +179,7 @@ export const jaInstall = {
   "installStore.runnerProfile": "Runner プロファイル",
   "installStore.runnerSettings": "Runner の設定を開く",
   "installStore.runnerStorageUnavailable": "このブラウザの Runner 設定を読み取れません。アカウント設定で実行先を選んで保存し、ここで再試行してください。",
+  "installStore.runnerRetryFailed": "実行先を確認できませんでした。Runner の設定を保存してから、もう一度お試しください。",
   "installStore.runnerProfileUnavailable": "選んだ Runner を確認できません。別の Runner または既定の Runner を選んでください。",
   "installStore.sourceRef": "バージョン（省略可）",
   "installStore.sourceRefHint": "タグ・ブランチ・コミットを指定できます。空欄は既定のバージョンです。",

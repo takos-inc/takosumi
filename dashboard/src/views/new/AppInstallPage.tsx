@@ -541,20 +541,24 @@ export default function AppInstallPage(props: {
   const preference = createRunnerPreference(() => ({
     subject: props.principalId, accountId: props.accountId, workspaceId: currentWorkspaceId(),
   }));
-  // A blocked browser store is not consent to use the default. Recover only
-  // an explicit synchronized choice on request and pin it to this attempt.
+  // Retry can recover an explicit synchronized choice. Bind it to the
+  // browser setting we observed so a later change requires another review.
   const [restored, setRestored] = createSignal<{
-    key: string; localRevision: number; revision: number; id: string; label: string;
+    key: string; localRevision: number; localId: string | null; revision: number; id: string; label: string;
     compute?: "operator" | "customer";
   }>();
   const restoredRunner = createMemo(() => {
     const saved = restored();
-    return preference.value() === null && saved?.key === preference.key() &&
+    return saved?.key === preference.key() && preference.value() === saved.localId &&
       saved.localRevision === preference.revision() ? saved : undefined;
   });
   const runnerProfile = () => restoredRunner()?.id ?? preference.value();
   const [unavailableRunner, setUnavailableRunner] = createSignal<string>();
-  createEffect(on([preference.key, runnerProfile, preference.revision], () => setUnavailableRunner(undefined)));
+  const [runnerRetryFailed, setRunnerRetryFailed] = createSignal(false);
+  createEffect(on([preference.key, preference.value, preference.revision], () => {
+    setUnavailableRunner(undefined);
+    setRunnerRetryFailed(false);
+  }));
   const missingRunner = () => runnerProfile() === null || unavailableRunner() === runnerProfile();
   const verifyRunner = async (workspace: string, isCurrent: () => boolean) => {
     const { readInstallRunnerSettings } = await import("../../lib/control-api-install-profiles.ts");
@@ -564,26 +568,33 @@ export default function AppInstallPage(props: {
   const computeFor = (profile: { operatorCompute?: true; connectionName?: string }) =>
     profile.operatorCompute ? "operator" as const : profile.connectionName ? "customer" as const : undefined;
   const retryRunner = async () => {
-    if (preference.value() !== null) {
-      setUnavailableRunner(undefined);
-      return;
-    }
     if (verifyingInstalled()) return;
+    setRunnerRetryFailed(false);
+    const localId = preference.value();
     const key = preference.key();
     const localRevision = preference.revision();
     const current = () => !disposed && sameSession() && preference.key() === key &&
-      preference.revision() === localRevision && preference.current() === null;
+      preference.revision() === localRevision && preference.current() === localId;
     setVerifyingInstalled(true);
     try {
       const settings = await verifyRunner(currentWorkspaceId(), current);
-      const saved = settings?.preference;
-      const profile = settings?.profiles.find(item => item.id === saved?.runnerProfileId);
-      if (!current() || !saved?.revision || !profile) return;
-      setRestored({ key, localRevision, revision: saved.revision, id: profile.id,
-        label: profile.connectionName ?? profile.id, compute: computeFor(profile) });
+      if (!current()) return;
+      if (!settings) return setRunnerRetryFailed(true);
+      const saved = settings.preference;
+      const id = saved?.revision ? saved.runnerProfileId : localId;
+      const profile = settings.profiles.find(item => item.id === id);
+      if (id && !profile) return setRunnerRetryFailed(true);
+      if (saved?.revision && profile) {
+        setRestored({ key, localRevision, localId, revision: saved.revision, id: profile.id,
+          label: profile.connectionName ?? profile.id, compute: computeFor(profile) });
+      } else {
+        // Blocked storage cannot authorize a fallback to the default.
+        if (localId === null) return setRunnerRetryFailed(true);
+        setRestored(undefined);
+      }
       setUnavailableRunner(undefined);
     } catch {
-      // Keep the settings link available. Never start a job on a failed read.
+      if (current()) setRunnerRetryFailed(true);
     } finally {
       if (!disposed) setVerifyingInstalled(false);
     }
@@ -799,7 +810,7 @@ export default function AppInstallPage(props: {
     if (pendingStart() !== undefined) return;
     const selectedRunner = runnerProfile();
     const recovered = restoredRunner();
-    if (selectedRunner === null || (recovered ? preference.current() !== null : selectedRunner !== preference.current())) {
+    if (selectedRunner === null || (recovered ? preference.current() !== recovered.localId : selectedRunner !== preference.current())) {
       if (selectedRunner !== null) setUnavailableRunner(selectedRunner);
       return;
     }
@@ -826,6 +837,7 @@ export default function AppInstallPage(props: {
           settings.preference.runnerProfileId !== recovered.id || settings.preference.revision !== recovered.revision ||
           !settings.profiles.some(choice => choice.id === recovered.id && computeFor(choice) === recovered.compute))) {
           setRestored(undefined);
+          setUnavailableRunner(preference.value() ?? undefined);
           return;
         }
         const synchronized = !recovered && Boolean(settings?.preference?.revision);
@@ -1556,7 +1568,10 @@ export default function AppInstallPage(props: {
                   <section class="install-status-notice" data-testid="runner-settings-required">
                     <p role="alert">{t(preference.value() === null
                       ? "installStore.runnerStorageUnavailable" : "installStore.runnerProfileUnavailable")}</p>
-                    <Button type="button" variant="secondary" disabled={verifyingInstalled()} onClick={() => void retryRunner()}>
+                    <Show when={runnerRetryFailed()}>
+                      <p role="status">{t("installStore.runnerRetryFailed")}</p>
+                    </Show>
+                    <Button type="button" variant="secondary" busy={verifyingInstalled()} disabled={verifyingInstalled()} onClick={() => void retryRunner()}>
                       {t("common.retry")}
                     </Button>
                     <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
