@@ -1542,3 +1542,135 @@ test("an expired Account session returns to a fresh Workspace GET without replay
   expect((await fetch(request(path), f.env)).headers.get("content-type")).toContain("application/json");
   expect(f.seen.dashboard).toHaveLength(0);
 });
+
+const portalPath = "/account/payment-method?workspaceId=ws_selected";
+const proof = "a".repeat(64);
+const beginSetup = "begin=46f7a4ff-6a6b-4e02-bf8a-e665da9347ff." + proof;
+const portalPost = (body: string, headers: Record<string, string> = {}) =>
+  post(portalPath, body, { "content-type": "application/x-www-form-urlencoded", ...headers });
+
+function portalFixture() {
+  const f = fixture();
+  const calls: Request[] = [];
+  Object.assign(f.env, { TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN: "https://checkout.stripe.com" });
+  const enable = () => {
+    f.env.TAKOSUMI_PLATFORM_EXTENSIONS = JSON.stringify([{
+      ...f.route, contributions: [{ ...f.route.contributions![0], href: root + "/account" }],
+    }]);
+  };
+  const rpc = Object.assign(f.rpc, {
+    async fetchNextPaymentMethod(value: Request) {
+      expect(this).toBe(f.rpc);
+      expect(arguments.length).toBe(1);
+      calls.push(value);
+      return new Response("portal", { headers: {
+        "content-security-policy": "default-src 'none'", "set-cookie": "discard", refresh: "0", "cache-control": "public",
+      } });
+    },
+  });
+  return { ...f, calls, enable, rpc };
+}
+
+test("payment portal requires the Account link and delegates only the browser request to Hosted", async () => {
+  const f = portalFixture();
+  expect((await fetch(request(portalPath), f.env)).status).toBe(503);
+  f.enable();
+  const result = await fetch(request(portalPath, { headers: { "x-extra": "discard", "accept-language": "ja" } }), f.env);
+  expect(result.status).toBe(200);
+  expect(result.headers.get("cache-control")).toBe("private, no-store");
+  expect(result.headers.get("content-security-policy")).toBe("default-src 'none'");
+  expect(result.headers.has("set-cookie")).toBeFalse();
+  expect(result.headers.has("refresh")).toBeFalse();
+  expect(f.calls).toHaveLength(1);
+  expect(Object.fromEntries(f.calls[0]!.headers)).toEqual({ cookie, "accept-language": "ja" });
+  for (const suffix of ["&setup=" + proof, "&cancel=1"]) {
+    const value = request(portalPath + suffix, { headers: {
+      origin: "https://checkout.stripe.com", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document", "accept-language": "en",
+    } });
+    expect((await fetch(value, f.env)).status).toBe(200);
+    expect(f.calls.at(-1)!.url).toBe(value.url);
+    expect(Object.fromEntries(f.calls.at(-1)!.headers)).toEqual({ "accept-language": "en" });
+  }
+  for (const body of [beginSetup, "finish=" + proof, "authenticate=" + proof]) {
+    expect((await fetch(portalPost(body, { accept: "application/json" }), f.env)).status).toBe(200);
+    expect(await f.calls.at(-1)!.text()).toBe(body);
+    expect(f.calls.at(-1)!.headers.get("cookie")).toBe(cookie);
+    expect(f.calls.at(-1)!.redirect).toBe("manual");
+  }
+  expect(f.seen).toEqual({ auth: [], dashboard: [], generic: [], selected: 0 });
+});
+
+test("payment portal rejects noncanonical queries, authority, foreign writes and malformed or oversized forms before RPC", async () => {
+  const f = portalFixture();
+  f.enable();
+  for (const value of [
+    request(portalPath + "&setup=" + proof.toUpperCase()), request(portalPath + "&setup=" + proof + "&cancel=1"),
+    request(portalPath + "&workspaceId=ws_selected"), request(portalPath.replace("ws_", "%77s_")),
+    request(portalPath, { headers: { "x-organization-id": "org" } }),
+    request(portalPath, { headers: { "sec-fetch-site": "cross-site" } }),
+    request(portalPath, { method: "DELETE" }), new Request(origin + portalPath),
+    portalPost(beginSetup, { origin: "https://elsewhere.example" }), portalPost(beginSetup, { "sec-fetch-site": "none" }),
+    portalPost(beginSetup, { "content-encoding": "gzip" }), portalPost(beginSetup, { "content-type": "application/json" }),
+    portalPost("authenticate=" + proof), portalPost("finish=" + proof + "&payer=other"), portalPost("finish=" + proof + "\n"),
+    portalPost("begin=" + proof), portalPost("x".repeat(129)), portalPost(beginSetup, { "content-length": "129" }),
+    post(portalPath + "&cancel=1", beginSetup, { "content-type": "application/x-www-form-urlencoded" }),
+  ]) expect((await fetch(value, f.env)).status).toBeGreaterThanOrEqual(400);
+  expect(f.calls).toHaveLength(0);
+  expect(f.seen).toEqual({ auth: [], dashboard: [], generic: [], selected: 0 });
+});
+
+test("payment portal restricts 303s to checkout start or the exact original billing account", async () => {
+  const f = portalFixture();
+  f.enable();
+  const checkout = "https://checkout.stripe.com/c/pay/example#opaque";
+  const back = origin + root + "/account?workspaceId=ws_selected";
+  for (const [value, location, status, expected] of [
+    [portalPost(beginSetup), checkout, 303, 303], [portalPost("finish=" + proof), back, 303, 303],
+    [portalPost(beginSetup), checkout, 307, 503], [request(portalPath), checkout, 303, 503],
+    [portalPost("finish=" + proof), checkout, 303, 503], [portalPost(beginSetup), back + "&orderId=other", 303, 503],
+    [portalPost(beginSetup), "https://checkout.stripe.com.example.test/", 303, 503],
+    [portalPost(beginSetup), "https://user@checkout.stripe.com/", 303, 503],
+  ] as const) {
+    f.rpc.fetchNextPaymentMethod = async () => new Response(null, { status, headers: { location } });
+    const result = await fetch(value, f.env);
+    expect(result.status).toBe(expected);
+    expect(result.headers.get("location")).toBe(expected === 303 ? location : null);
+  }
+});
+
+test("payment portal returns to Account without replay after expiry or an unconfirmed form", async () => {
+  const f = portalFixture();
+  f.enable();
+  const headers = { accept: "text/html", "accept-language": "en" };
+  const missing = await fetch(new Request(origin + portalPath, { headers }), f.env);
+  expect(missing.status).toBe(401);
+  expect(await missing.text()).toContain("/auth/oidc/login?return=");
+  expect(f.calls).toHaveLength(0);
+  f.rpc.fetchNextPaymentMethod = async () => new Response(null, { status: 401 });
+  expect(await (await fetch(request(portalPath, { headers }), f.env)).text()).toContain("/auth/oidc/login?return=");
+  for (const status of [401, 403, 503]) {
+    f.rpc.fetchNextPaymentMethod = async () => Response.json({ error: "private" }, { status });
+    const result = await fetch(portalPost(beginSetup, headers), f.env);
+    const text = await result.text();
+    expect(result.status).toBe(status);
+    expect(text).toContain('href="/api/v1/billing/account?workspaceId=ws_selected"');
+    expect(text).not.toContain("private");
+    expect(text).not.toContain("<form");
+  }
+  f.rpc.fetchNextPaymentMethod = async () => new Response("operator recovery", {
+    status: 503, headers: { "content-type": "text/html; charset=utf-8" },
+  });
+  expect(await (await fetch(portalPost(beginSetup, headers), f.env)).text()).toBe("operator recovery");
+});
+
+test("setup needs an exact external HTTPS checkout origin before contacting Hosted", async () => {
+  const f = portalFixture();
+  f.enable();
+  for (const value of [undefined, "", origin, "https://checkout.example/", "http://checkout.example", "https://*.example"]) {
+    Object.assign(f.env, { TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN: value });
+    expect((await fetch(portalPost(beginSetup), f.env)).status).toBe(503);
+  }
+  expect(f.calls).toHaveLength(0);
+  expect((await fetch(request(root + "/account?workspaceId=ws_selected"), f.env)).status).toBe(200);
+});

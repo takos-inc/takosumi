@@ -129,7 +129,7 @@ import { handleSourceOwnershipMigrationOperatorRequest } from "../../worker/src/
 import { fenceControlDatabase } from "./fenced-control-database.ts";
 import { handlePlatformAppLinksRequest } from "./app-links.ts";
 import { handleStateExport, stateExportEnabled, STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH, type StateExportEnvironment } from "./state-export.ts";
-import { handlePlatformBrowserBillingRequest } from "./browser-billing.ts";
+import { accountPath, handlePlatformBrowserBillingRequest, paymentMethodPath } from "./browser-billing.ts";
 import { handleSharedAuthApiKeyRequest, matchSharedAuthApiKeyRoute } from "./shared-auth-api-keys.ts";
 import { createCloudflareD1PatWorkspaceMembershipReader } from "./pat-workspace-membership-reader.ts";
 import type {
@@ -971,8 +971,9 @@ const platformWorker = {
     } catch {
       extensionRoutes = [];
     }
+    // The payment portal requires the existing Account opt-in, never its own extension.
     const platformExtensionRoute = matchPlatformExtensionRoute(
-      url.pathname,
+      url.pathname === paymentMethodPath ? accountPath : url.pathname,
       extensionRoutes,
     );
     const browserBillingResponse = await handlePlatformBrowserBillingRequest(request, env, platformExtensionRoute);

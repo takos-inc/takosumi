@@ -13,10 +13,12 @@ import type { PlatformExtensionRoute } from "./platform_extensions.ts";
 
 const basePath = "/api/v1/billing";
 const failurePhaseHeader = "x-takosumi-failure-phase";
-const accountPath = "/api/v1/billing/account";
+export const paymentMethodPath = "/account/payment-method";
+export const accountPath = "/api/v1/billing/account";
 const statementPath = `${accountPath}/statement`;
-const readPaths = new Set([accountPath, statementPath, basePath, `${basePath}/subscription`, `${basePath}/top-up`]);
+const readPaths = new Set([paymentMethodPath, accountPath, statementPath, basePath, `${basePath}/subscription`, `${basePath}/top-up`]);
 const actionPaths = new Set([
+  paymentMethodPath,
   `${accountPath}/runner-approve`, `${accountPath}/quote`, `${accountPath}/approve`, `${accountPath}/cancel`,
   basePath,
   `${basePath}/subscription`, `${basePath}/subscription/cancel`,
@@ -42,6 +44,7 @@ function exactViewWorkspace(value: unknown): value is string {
 }
 
 interface BrowserBillingRpc extends SharedAuthRpc {
+  fetchNextPaymentMethod(request: Request): Promise<Response>;
   fetchWorkspaceDashboard(
     request: Request,
     session: { readonly authKind: "session"; readonly subject: string },
@@ -190,12 +193,14 @@ function viewNavigationRecovery(workspaceId: string, locale: BillingLanguage, st
  */
 export async function handlePlatformBrowserBillingRequest(
   request: Request,
-  env: SharedAuthEnvironment,
+  env: SharedAuthEnvironment & { readonly TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN?: string },
   route: PlatformExtensionRoute | undefined,
 ): Promise<Response | undefined> {
   const url = new URL(request.url);
-  const account = url.pathname === accountPath || url.pathname.startsWith(`${accountPath}/`);
-  if (!(url.pathname === basePath || url.pathname.startsWith(`${basePath}/`)) ||
+  const payment = url.pathname === paymentMethodPath;
+  if (payment && !sharedAuthConfigured(env)) return response(404, "not_found");
+  const account = payment || url.pathname === accountPath || url.pathname.startsWith(`${accountPath}/`);
+  if (!(payment || url.pathname === basePath || url.pathname.startsWith(`${basePath}/`)) ||
     !sharedAuthConfigured(env)) return undefined;
   // The dedicated Account link does not enable existing subscription/top-up forms.
   if (!account && route?.contributions?.length === 1 && route.contributions[0]?.href === accountPath)
@@ -282,6 +287,12 @@ export async function handlePlatformBrowserBillingRequest(
       ["x-principal", "x-payer", "x-authority", "x-source-epoch", "x-organization-id", "x-workspace-ref"].includes(name)) {
       return response(401, "unauthenticated");
     }
+  }
+  if (payment) {
+    const portal = candidate.fetchNextPaymentMethod;
+    if (route.contributions?.length !== 1 || typeof portal !== "function") return response(503, "billing_unavailable");
+    return paymentMethod(request, url, headers, env.TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN,
+      value => Reflect.apply(portal, binding, [value]));
   }
   const origin = headers.get("origin");
   const site = headers.get("sec-fetch-site");
@@ -628,4 +639,104 @@ function validAction(path: string, fields: Record<string, unknown>, form: boolea
   if (fields.consent !== (start ? "subscription-checkout" : cancel ? "cancel-subscription" : "change-subscription-plan")) return false;
   if (!cancel && (typeof fields.planKey !== "string" || !safePlan.test(fields.planKey))) return false;
   return !start || !expected || ["retry-original-subscription", "check-original-subscription"].includes(String(fields.reconcileOriginalConsent));
+}
+
+// Hosted authenticates the original browser session itself. A processor return
+// can only render a confirmation form or cancellation notice without credentials.
+async function paymentMethod(
+  request: Request, url: URL, headers: Headers, checkoutOrigin: string | undefined,
+  dispatch: (value: Request) => Promise<Response>,
+): Promise<Response> {
+  const invalid = () => response(400, "invalid_billing_request");
+  const workspace = url.searchParams.get("workspaceId");
+  if (url.protocol !== "https:" || !exactViewWorkspace(workspace) || request.signal.aborted ||
+    headers.has("content-encoding")) return invalid();
+  const query = "?workspaceId=" + encodeURIComponent(workspace);
+  const entry = url.origin + paymentMethodPath + query;
+  const post = request.method === "POST";
+  const setup = url.searchParams.get("setup");
+  const callback = !post && (request.url === entry + "&cancel=1" ||
+    (setup !== null && /^[a-f0-9]{64}$/u.test(setup) && request.url === entry + "&setup=" + setup));
+  if (!callback && request.url !== entry) return invalid();
+  const origin = headers.get("origin");
+  const site = headers.get("sec-fetch-site");
+  if (!callback && (((post || origin !== null) && origin !== url.origin) ||
+    (site !== null && site !== "same-origin" && (post || site !== "none")))) return response(403, "csrf_failed");
+  const html = !callback && headers.get("accept")?.split(",").some(type => type.trim() === "text/html");
+  const locale = billingLanguageFromHeader(headers.get("accept-language"));
+  const recovery = (status: number) => !post && status === 401
+    ? viewNavigationRecovery(workspace, locale, 401, true)
+    : accountRecovery(workspace, locale, status);
+  const unavailable = () => html ? recovery(503) : response(503, "billing_unavailable");
+  if (!callback && !headers.get("cookie")) return html ? recovery(401) : response(401, "unauthenticated");
+  const forwarded = new Headers();
+  for (const name of callback ? ["accept-language"] : ["accept-language", "accept", "cookie", "origin", "sec-fetch-site"]) {
+    const value = headers.get(name);
+    if (value !== null) forwarded.set(name, value);
+  }
+  let body: Uint8Array<ArrayBuffer> | undefined;
+  let action: string | undefined;
+  if (post) {
+    const type = "application/x-www-form-urlencoded";
+    if (headers.get("content-type")?.split(";")[0] !== type) return response(415, "unsupported_media_type");
+    forwarded.set("content-type", type);
+    const length = headers.get("content-length");
+    if (length !== null && (!/^(0|[1-9][0-9]*)$/u.test(length) || Number(length) > 128)) {
+      return response(413, "billing_body_too_large");
+    }
+    try {
+      body = await readBoundedBody(request, request.signal, 128);
+    } catch (error) {
+      if (error instanceof BillingBodyTimeout) return response(408, "billing_body_timeout");
+      return error instanceof RangeError ? response(413, "billing_body_too_large") : invalid();
+    }
+    const text = String.fromCharCode(...body);
+    if (!/^(?:begin=[a-f0-9-]{36}\.|finish=|authenticate=)[a-f0-9]{64}$/u.test(text)) return invalid();
+    action = text.split("=")[0];
+    if (action === "authenticate" && forwarded.get("accept") !== "application/json") return invalid();
+    // Refuse before creating a processor session whose redirect we would discard.
+    if (action === "begin") {
+      try {
+        if (!checkoutOrigin || checkoutOrigin === url.origin || checkoutOrigin.includes("*")) return unavailable();
+        const checkout = new URL(checkoutOrigin);
+        if (checkout.protocol !== "https:" || checkout.origin !== checkoutOrigin) return unavailable();
+      } catch { return unavailable(); }
+    }
+  }
+  if (request.signal.aborted) return invalid();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      dispatch(new Request(url, { method: request.method, headers: forwarded, body, redirect: "manual", signal: request.signal })),
+      new Promise<never>((_, reject) => { timer = setTimeout(reject, financialDispatchTimeoutMs); }),
+    ]);
+    if (!(result instanceof Response)) return unavailable();
+    if (html && [401, 403, 409, 503].includes(result.status) &&
+      result.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "text/html") {
+      void result.body?.cancel().catch(() => undefined);
+      return recovery(result.status);
+    }
+    const safe = new Headers({ "cache-control": "private, no-store", "referrer-policy": "same-origin", "x-content-type-options": "nosniff" });
+    if (result.status >= 300 && result.status < 400) {
+      void result.body?.cancel().catch(() => undefined);
+      const location = result.headers.get("location");
+      if (!post || action === "authenticate" || result.status !== 303 || !location) return unavailable();
+      if (location !== url.origin + accountPath + query) {
+        const target = new URL(location);
+        if (action !== "begin" || target.protocol !== "https:" || target.origin !== checkoutOrigin || target.origin === url.origin ||
+          target.username || target.password || target.href !== location) return unavailable();
+      }
+      safe.set("location", location);
+      return new Response(null, { status: 303, headers: safe });
+    }
+    for (const name of ["content-type", "content-security-policy", "content-language"]) {
+      const value = result.headers.get(name);
+      if (value !== null) safe.set(name, value);
+    }
+    return new Response(result.body, { status: result.status, headers: safe });
+  } catch {
+    return unavailable();
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }

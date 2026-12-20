@@ -591,6 +591,21 @@ test supplies no Financial permission. Keep the route inactive until those
 owning deployment and binding readbacks are qualified; an unavailable selected
 consumer must refuse rather than fall back to another billing path.
 
+### Optional staging payment method portal
+
+The shared-account staging Worker serves `/account/payment-method` only with
+the dedicated `workspace.billing` link to `/api/v1/billing/account` on the
+`HOSTED` billing route. The private `fetchNextPaymentMethod(request)` RPC
+authenticates the session and resolves current Workspace access. Processor
+return pages receive no cookie and require a new same-origin POST to finish.
+
+Set the platform Worker variable `TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN`
+to the operator's exact external HTTPS checkout origin, without a trailing
+slash, path, credentials or wildcard. Keep it aligned with the independent
+processor allowlist in the payment service. Missing or invalid configuration
+blocks setup before a session starts. Account reads and existing billing
+routes do not require this variable.
+
 ### Realized Hosted extension descriptors
 
 `TAKOSUMI_PLATFORM_EXTENSIONS` is operator-realized config outside this
