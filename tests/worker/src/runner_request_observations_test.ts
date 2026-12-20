@@ -79,3 +79,26 @@ test("self-managed, overlapping and disputed observations cannot become an offic
     expect(await readRunnerRequests(db,execution)).toBeNull();
   }
 });
+
+test("only a committed projection failure with matching State and capture history can settle", async () => {
+  const db = await fixture();
+  expect(await recordRunnerRequest(db,lease,"plan",plan)).toBe(true);
+  await done(db,"plan");
+  expect(await recordRunnerRequest(db,applyLease,"plan",apply)).toBe(true);
+  await done(db,"apply");
+  const projection = {type:"apply.output_projection_failed",data:{stateVersionId:"committed"}};
+  const pending = {type:"billing.capture.pending"};
+  const completed = {type:"billing.capture.completed"};
+  async function read(events:unknown, state = "committed") {
+    await db.prepare(`update runs set status='failed',run_json=json_set(run_json,'$.status','failed',
+      '$.stateVersionId',?,'$.auditEvents',json(?)) where id='apply'`).bind(state,JSON.stringify(events)).run();
+    return readRunnerRequests(db,execution);
+  }
+  expect(await read([pending])).toBeNull();
+  expect(await read([projection])).toBeNull();
+  expect(await read([projection,pending],"another")).toBeNull();
+  expect(await read([projection,pending])).toHaveLength(2);
+  expect(await read([projection,pending,completed])).toHaveLength(2);
+  await db.prepare("update runs set lease_token='busy' where id='apply'").run();
+  expect(await read([projection,pending])).toBeNull();
+});

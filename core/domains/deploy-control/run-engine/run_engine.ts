@@ -1,3 +1,4 @@
+import { committedProjectionFailure } from "../run_finalization.ts";
 import { convergeOwnedSourceLane } from "../owned_source_lane.ts";
 import { readCommittedApplyReceiptCommand, readCommittedApplyReceiptProbeCommand } from "../committed_apply_receipt.ts";
 import type { CommittedApplyReceiptCommand, CommittedApplyReceiptProbeCommand } from "../committed_apply_receipt.ts";
@@ -13184,11 +13185,7 @@ export class RunEngine {
       // A provider commit with failed Output projection still carries a
       // capture obligation. A failed mutation without it must not be billed.
       if (apply.status !== "succeeded" &&
-        !(apply.status === "failed" && apply.stateVersionId &&
-          apply.auditEvents.some((event) => event.type === "apply.output_projection_failed" &&
-            event.data?.stateVersionId === apply.stateVersionId) &&
-          (applyRunBillingCapturePending(apply) ||
-            apply.auditEvents.some((event) => event.type === APPLY_BILLING_CAPTURE_COMPLETED_EVENT)))) return null;
+        !(apply.status === "failed" && committedProjectionFailure(apply.stateVersionId, apply.auditEvents))) return null;
     }
     let billingSubjectId: string | undefined;
     if (!historical) {

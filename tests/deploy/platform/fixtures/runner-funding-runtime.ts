@@ -29,7 +29,7 @@ export class RunnerLedger extends WorkerEntrypoint<Env> {
 export default {
   async fetch(request: Request, env: Env) {
     const path = new URL(request.url).pathname;
-    if (path === "/seed-observed") {
+    if (path === "/seed-observed" || path === "/seed-projection-failure") {
       const db = env.TAKOSUMI_CONTROL_DB;
       const {controller,launches} = await open(env,true, async (runId,leaseToken) => {
         if (!await recordRunnerRequest(db,{runId,leaseToken},runId,{
@@ -51,8 +51,15 @@ export default {
         values (?,?,?,'apply','running',?,?)`).bind(run.id,workspaceId,ctx.capsuleId,lease.leaseToken,JSON.stringify(run)).run();
       if (!await recordRunnerRequest(db,lease,planRun.id,{action:"apply",attemptId:crypto.randomUUID(),
         startedAt:Date.parse("2026-12-12T00:00:00Z")+500,durationMs:100})) throw new Error("missing Apply observation");
+      const outcome = path === "/seed-projection-failure" ? {
+        ...run,status:"failed",stateVersionId:"committed_state",auditEvents:[
+          {id:"projection",type:"apply.output_projection_failed",at:2,data:{stateVersionId:"committed_state"}},
+          {id:"pending",type:"billing.capture.pending",at:2,data:{planRunId:planRun.id,providerMutationCommitted:true}},
+        ],
+      } : {...run,status:"succeeded"};
       await db.batch([
-        db.prepare("update runs set status='succeeded',lease_token=null,run_json=json_set(run_json,'$.status','succeeded') where id=?").bind(run.id),
+        db.prepare("update runs set status=?,lease_token=null,run_json=? where id=?")
+          .bind(outcome.status,JSON.stringify(outcome),run.id),
         db.prepare("update runs set run_json=json_set(run_json,'$.appliedApplyRunId',?) where id=?").bind(run.id,planRun.id),
       ]);
       return Response.json({seeded:true});

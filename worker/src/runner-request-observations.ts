@@ -1,3 +1,4 @@
+import { committedProjectionFailure } from "../../core/domains/deploy-control/run_finalization.ts";
 import type { D1Database } from "./bindings.ts";
 import type { StoredRunLease } from "./stored-service-owner-context.ts";
 import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
@@ -69,11 +70,15 @@ export async function readRunnerRequests(db: D1Database, execution: Execution) {
   if (execution.authorized !== true || execution.funding !== "official" ||
       ![workspaceId,capsuleId,runnerProfileId,planRunId,applyRunId].every(id) ||
       planRunId === applyRunId) return null;
-  const result = await storedOwnerDatabase(db).prepare(`select o.run_id,o.action,o.attempt_id,o.started_at,o.duration_ms
+  const result = await storedOwnerDatabase(db).prepare(`select o.run_id,o.action,o.attempt_id,o.started_at,o.duration_ms,
+      r.status, case when r.status='failed' then json_extract(r.run_json,'$.stateVersionId') end as state_id,
+      case when r.status='failed' and json_type(r.run_json,'$.auditEvents')='array'
+        then json_extract(r.run_json,'$.auditEvents') end as events
     from runner_request_observations o join runs p on p.id=o.plan_id join runs r on r.id=o.run_id
     where o.run_id in (?1,?2) and o.plan_id=?1 and o.workspace_id=?3 and o.capsule_id=?4 and o.profile_id=?5
       and o.disputed=0 and r.space_id=?3 and r.installation_id=?4
-      and r.status='succeeded' and r.lease_token is null
+      and (r.status='succeeded' or (r.id=?2 and r.status='failed')) and r.lease_token is null
+      and json_extract(r.run_json,'$.workspaceId')=r.space_id and json_extract(r.run_json,'$.capsuleId')=r.installation_id
       and json_extract(r.run_json,'$.id')=r.id and json_extract(r.run_json,'$.status')=r.status
       and json_extract(r.run_json,'$.runnerProfileId')=o.profile_id
       and json_extract(p.run_json,'$.appliedApplyRunId')=?2
@@ -83,14 +88,17 @@ export async function readRunnerRequests(db: D1Database, execution: Execution) {
       and json_extract(p.run_json,'$.executionInputsDigest')=o.inputs_digest
       and ((o.run_id=?1 and o.action='plan' and r.type in ('plan','destroy_plan')) or
         (o.run_id=?2 and json_extract(r.run_json,'$.planRunId')=?1 and
-         ((o.action='apply' and r.type='apply') or (o.action='destroy' and r.type='destroy_apply'))))`)
-    .bind(planRunId,applyRunId,workspaceId,capsuleId,runnerProfileId).all<Row>();
+         ((o.action='apply' and r.type='apply' and p.type='plan') or (o.action='destroy' and r.type='destroy_apply' and p.type='destroy_plan'))))`)
+    .bind(planRunId,applyRunId,workspaceId,capsuleId,runnerProfileId)
+    .all<Row & {status:string;state_id:unknown;events:string|null}>();
   const rows = result.results ?? [];
   const plan = rows.find(r => r.run_id === planRunId);
   const apply = rows.find(r => r.run_id === applyRunId);
   if (rows.length !== 2 || !plan || !apply || plan.attempt_id === apply.attempt_id ||
       !rows.every(r => id(r.attempt_id) && validTime(r.started_at,r.duration_ms)) ||
       plan.started_at + plan.duration_ms > apply.started_at || apply.started_at + apply.duration_ms > Date.now() + 1) return null;
+  if (apply.status === "failed" &&
+      !committedProjectionFailure(apply.state_id, apply.events ? JSON.parse(apply.events) : null)) return null;
   return [plan,apply].map(r => ({
     runId:r.run_id, action:r.action, startedAt:r.started_at, durationMs:r.duration_ms,
   }));

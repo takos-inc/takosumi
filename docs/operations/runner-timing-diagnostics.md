@@ -166,7 +166,10 @@ no job body, credential, lease token or payment information.
 
 The private execution RPC checks the Plan measurement before Apply. The
 `readClosedRunnerRequests` method requires the historical payer and an
-exact settled Plan and Apply pair. It returns no usable observation for a
+matching Plan and Apply pair. If Output projection failed after the provider
+committed State, the recorded State version must match the projection failure
+and the audit history must carry the pending or completed capture marker.
+Other failed operations cannot settle. It returns no usable observation for a
 self-managed, disputed, incomplete or overlapping pair. An unavailable
 record must hold settlement. Never replay Apply to recreate a measurement.
 The host must separately retain the signed receipt and the approval. This
