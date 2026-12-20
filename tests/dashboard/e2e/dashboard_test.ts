@@ -817,6 +817,35 @@ test.describe("Takosumi dashboard browser surface", () => {
     await assertNoPageErrors(errors);
   });
 
+  test("a signed-out Store link names the pending app before sign-in", async ({ browser, baseURL }) => {
+    test.skip(mode !== "portable", "signed-out Store return is portable-only");
+    const context = await browser.newContext({
+      baseURL, storageState: { cookies: [], origins: [] }, viewport: { width: 390, height: 844 },
+    });
+    try {
+      const page = await context.newPage();
+      const git = "https://github.com/takos-inc/takos-storage";
+      const path = "deploy/takoform-edge-v1";
+      const tcsBase = "https://store-staging.takosumi.com";
+      const tcsListing = "tako/takos-storage";
+      const unexpected: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().startsWith(tcsBase) || !["GET", "HEAD"].includes(request.method())) {
+          unexpected.push(new URL(request.url()).pathname);
+        }
+      });
+      await page.goto(`/install?${new URLSearchParams({ git, path, name: "storage" })}#${new URLSearchParams({ tcsBase, tcsListing })}`);
+      await expect(page).toHaveURL(/\/sign-in\?return=/u);
+      await expect(page.locator(".sign-in-return-context")).toContainText("storage");
+      const target = new URL(page.url()).searchParams.get("return")!;
+      const params = new URL(target, baseURL).searchParams;
+      expect(Object.fromEntries(params)).toEqual({ git, path, name: "storage", entry: "git", tcsBase, tcsListing });
+      expect(unexpected).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a signed-out install link keeps the chosen app through sign-in", async ({ browser, baseURL }) => {
     test.skip(mode !== "portable", "signed-out install return is portable-only");
     const context = await browser.newContext({

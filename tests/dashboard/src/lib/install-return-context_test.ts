@@ -1,3 +1,4 @@
+import { resolveInstallEntryTarget } from "../../../../dashboard/src/lib/install-route.ts";
 import { describe, expect, test } from "bun:test";
 import {
   installReturnContext,
@@ -23,6 +24,30 @@ describe("installReturnContext", () => {
       sourceLabel: "github.com/acme/worker",
       displayRef: "main",
     });
+  });
+
+  test("Store app stays visible through sign-in and the connection round trip", () => {
+    const git = "https://github.com/takos-inc/takos-storage";
+    const path = "deploy/takoform-edge-v1";
+    const store = { base: "https://store-staging.takosumi.com", listingId: "tako/takos-storage" };
+    const target = resolveInstallEntryTarget({
+      search: "?" + new URLSearchParams({ git, path, name: "storage" }),
+      hash: "#" + new URLSearchParams({ tcsBase: store.base, tcsListing: store.listingId }),
+    });
+    const context = installReturnContext(target);
+    expect(context).toMatchObject({ label: "storage", git, path, store });
+    const href = providerConnectionsHrefForInstallReturn(target);
+    const back = new URL(href, "https://app-staging.takosumi.com").searchParams.get("return");
+    expect(back).toBe(target);
+    expect(installReturnPathFromContext(installReturnContext(back)!)).toBe(target);
+    for (const invalid of [
+      target + "&tcsBase=https://other.test",
+      target + "&installPlan=gip_1234567890123456",
+      target + "&entry=git",
+      target.replace("https%3A%2F%2Fstore-", "https%3A%2F%2Fuser%40store-"),
+      target.replace("tako%2Ftakos-storage", "tako%2F.."),
+      target.replace("github.com", "user%40github.com"),
+    ]) expect(installReturnContext(invalid)).toBeUndefined();
   });
 
   test("supports packed OpenTofu module source links", () => {

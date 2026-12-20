@@ -607,6 +607,7 @@ export default function AppInstallPage(props: {
       sourcePath: candidateSourcePath(),
       path: candidateModulePath(),
       name: prefill()?.name,
+      ...(gitInstallEntry() && store() ? { store: store()! } : {}),
     });
     return providerConnectionsHrefForInstallReturn(appendAppHandoff(path, handoff()) ?? path);
   };
