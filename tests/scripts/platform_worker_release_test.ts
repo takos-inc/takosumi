@@ -31,6 +31,7 @@ import {
   runPlatformWorkerHostedAuthMaintenanceActivation,
   runPlatformWorkerCodeRelease,
   runPlatformWorkspaceDirectoryRelease,
+  runPlatformNextAccountActivation,
   runPlatformWorkerLoginAdmissionRelease,
   runPlatformStartupRead,
   selectRecoveredVersion,
@@ -561,6 +562,7 @@ async function exerciseCodeLane(options: {
   readonly apiKeys?: "transition" | "routine" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
     "issuer-changed" | "issuer-split" | "issuer-changed-after-upload" | "product-changed-after-upload" |
     "workspace-assets-changed" | "unserved-secret-version" | "intervening-secret-version";
+  readonly nextAccount?: "transition" | "wrong-entry" | "dependency-changed" | "already-present" | "foreign-link";
   readonly hostedMaintenance?: "transition" | "routine" | "wrong-flag" | "missing-cron" |
     "already-present" | "predecessor-secret" | "wrong-entry" | "wrong-dashboard" | "changed-bundle" | "bundle-changed-before-upload" |
     "dependency-changed" | "dependency-split" | "dependency-malformed" | "dependency-changed-before-upload" |
@@ -576,7 +578,7 @@ async function exerciseCodeLane(options: {
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "takosumi-code-lane-test-"));
   const configPath = join(directory, "wrangler.toml");
-  const maintenance = options.hostedMaintenance;
+  const maintenance = options.hostedMaintenance ?? options.nextAccount;
   const pinnedActivation = options.apiKeys || maintenance;
   const codeRoot = options.codeSource || pinnedActivation ? join(directory, "source") : root;
   const claimPath = join(codeRoot, "source.ts");
@@ -637,7 +639,18 @@ async function exerciseCodeLane(options: {
   const maintenanceBaseline = maintenance === "missing-cron"
     ? apiKeyConfigured.replace(', "*/5 * * * *"', "") : apiKeyConfigured;
   const maintenanceFlag = "TAKOSUMI_HOSTED_AUTH_MAINTENANCE_ENABLED";
-  const source = maintenance
+  const accountBaseline = apiKeyConfigured.replace(/^TAKOSUMI_PLATFORM_EXTENSIONS = .*$/mu, 'TAKOSUMI_PLATFORM_EXTENSIONS = "[]"');
+  const accountDescriptor = {
+    id: "hosted-workspace-billing", basePath: "/api/v1/billing", handlerKey: "HOSTED",
+    authMode: "platform", authDelivery: "context", workspaceContext: "query-required", ownsPathSubtree: true,
+    contributions: [{ id: "hosted-workspace-billing", slot: "workspace.billing",
+      href: options.nextAccount === "foreign-link" ? "/api/v1/billing" : "/api/v1/billing/account",
+      presentation: "link", label: "使用量と課金", labels: { en: "Usage and billing", ja: "使用量と課金" } }],
+  };
+  const source = options.nextAccount
+    ? accountBaseline.replace('TAKOSUMI_PLATFORM_EXTENSIONS = "[]"',
+      `TAKOSUMI_PLATFORM_EXTENSIONS = '${JSON.stringify([accountDescriptor])}'`)
+    : maintenance
     ? maintenanceBaseline.replace("[vars]\n", `[vars]\n${maintenanceFlag} = "${maintenance === "wrong-flag" ? "0" : "1"}"\n`)
     : options.apiKeys
     ? apiKeyConfigured
@@ -650,7 +663,7 @@ async function exerciseCodeLane(options: {
   const tag = `tks-stg-code-${"1".repeat(32)}`;
   const message = `takosumi-platform-staging-code ${pins.controllerArtifactDigest}`;
   const predecessorSource = maintenance
-    ? injectPlatformExecutionEvidencePins(maintenance === "already-present" ? source : maintenanceBaseline, pins)
+    ? injectPlatformExecutionEvidencePins(maintenance === "already-present" ? source : options.nextAccount ? accountBaseline : maintenanceBaseline, pins)
     : options.apiKeys ? injectPlatformExecutionEvidencePins(apiKeyBaseline, pins)
     : options.loginAdmission && options.loginAdmission !== "normal" && options.loginAdmission !== "already-present" ? sharedSource : source;
   const predecessor = JSON.parse(codeVersionSource(predecessorSource, CODE_PREDECESSOR_ID, {
@@ -855,7 +868,8 @@ async function exerciseCodeLane(options: {
     const apiKeyTransition = options.apiKeys && options.apiKeys !== "routine";
     const maintenanceTransition = maintenance && maintenance !== "routine";
     const directoryTransition = options.directory && options.directory !== "ordinary";
-    await (directoryTransition ? runPlatformWorkspaceDirectoryRelease
+    await (options.nextAccount ? runPlatformNextAccountActivation
+      : directoryTransition ? runPlatformWorkspaceDirectoryRelease
       : maintenanceTransition ? runPlatformWorkerHostedAuthMaintenanceActivation
       : apiKeyTransition ? runPlatformWorkerApiKeyActivation
       : options.loginAdmission && options.loginAdmission !== "normal" && options.loginAdmission !== "missing" ? runPlatformWorkerLoginAdmissionRelease : runPlatformWorkerCodeRelease)(
@@ -4407,4 +4421,18 @@ test("only the pinned staging directory transition adds the two private handlers
     expect(result.uploadCount).toBe(directory === "extra" || directory === "ordinary" || directory === "intervening" ? 1 : 0);
   }
   await expect(runPlatformWorkspaceDirectoryRelease(["apply", "--config", "/fixture", "--predecessor", CODE_PREDECESSOR_ID], "production")).rejects.toThrow();
+});
+
+
+test("the staging Account link requires the pinned dashboard, private Hosted and empty prior routes", async () => {
+  const result = await exerciseCodeLane({ nextAccount: "transition" });
+  expect(result.error).toBeUndefined();
+  expect(result.uploadCount).toBe(1);
+  expect(result.activationCount).toBe(1);
+  for (const nextAccount of ["already-present", "wrong-entry", "dependency-changed", "foreign-link"] as const) {
+    const blocked = await exerciseCodeLane({ nextAccount });
+    expect(blocked.error).toBeDefined();
+    expect(blocked.uploadCount).toBe(0);
+    expect(blocked.activationCount).toBe(0);
+  }
 });

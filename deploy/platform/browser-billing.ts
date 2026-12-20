@@ -196,6 +196,9 @@ export async function handlePlatformBrowserBillingRequest(
   const account = url.pathname === accountPath || url.pathname.startsWith(`${accountPath}/`);
   if (!(url.pathname === basePath || url.pathname.startsWith(`${basePath}/`)) ||
     !sharedAuthConfigured(env)) return undefined;
+  // The dedicated Account link does not enable existing subscription/top-up forms.
+  if (!account && route?.contributions?.length === 1 && route.contributions[0]?.href === accountPath)
+    return response(404, "not_found");
   const method = request.method;
   const headers = new Headers(request.headers);
   const signal = request.signal;

@@ -1347,6 +1347,9 @@ test("Next checkout uses a dedicated opted-in Workspace route and the existing p
     ...f.route,
     contributions: [contribution],
   }]);
+  expect((await fetch(request(root + selected), f.env)).status).toBe(404);
+  expect((await fetch(post(root + "/top-up", topUp), f.env)).status).toBe(404);
+  expect(f.seen.dashboard).toHaveLength(0);
   const link = billingContributionHref(contribution, "ws_selected", false, "ja");
   expect(link).toBe(next + selected);
   expect((await fetch(request(link + "&lang=ja"), f.env)).status).toBe(400);

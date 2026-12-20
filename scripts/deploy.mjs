@@ -66,6 +66,7 @@ const PLATFORM_STAGING_CODE = {
   target: "cloudflare-worker:takosumi-staging",
 };
 
+const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
 const WORKSPACE_DIRECTORY = "takosumi-platform-staging-workspace-directory";
 
 const PLATFORM_STAGING_LOGIN_ADMISSION = {
@@ -240,6 +241,19 @@ const CONTRACT = {
         "post-conditions": "requires the exact issuer Version at readiness and verifies the updated immutable product Version and unchanged bindings, settings, secret names and Runner with the existing anonymous smoke",
         reversal: "the preceding product Version disables API-key admission while retaining the repaired writer",
         "failure-handling": "refuses a changed Version or artifact without activation; reports an incomplete publication without retrying any mutation",
+      },
+    },
+    {
+      surface: NEXT_ACCOUNT,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pins the existing staging and Hosted Versions, entry module and dashboard digests",
+        "independent-review": "review the single Workspace Account contribution and private receiver before activation",
+        "post-conditions": "read back the sole Account link and retain the current authentication, data, Runner and core discovery",
+        reversal: "restore the preceding staging Worker Version to remove the Account link",
+        "failure-handling": "reject drift and do not repeat uploads or promotions on ambiguous responses",
       },
     },
     {
@@ -630,6 +644,12 @@ if (controlSchema) {
     controlSchema.environment,
     ...args,
   ]));
+}
+
+if (selected === NEXT_ACCOUNT) {
+  const { runPlatformNextAccountActivation } = await import("./platform-worker-release.ts");
+  await runPlatformNextAccountActivation(process.argv.slice(3), "staging");
+  process.exit(0);
 }
 
 if (selected === WORKSPACE_DIRECTORY) {

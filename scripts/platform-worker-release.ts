@@ -2164,7 +2164,7 @@ function withWorkspaceDirectory(
 }
 
 type PinnedPlatformActivation = Readonly<{
-  kind: "api-key" | "hosted-auth-maintenance";
+  kind: "api-key" | "hosted-auth-maintenance" | "next-account";
   predecessor: string;
   dependencyVersion: string;
   entryDigest: string;
@@ -2198,6 +2198,20 @@ export async function runPlatformWorkerHostedAuthMaintenanceActivation(
   );
   return runPlatformWorkerCodePublication(
     ["apply", "--config", config], environment, runtime, { kind: "hosted-auth-maintenance", ...pins },
+  );
+}
+
+/** Enable only the Account document on an extensionless shared staging Worker. */
+export async function runPlatformNextAccountActivation(
+  argv: readonly string[],
+  environment: PlatformEnvironment = "staging",
+  runtime: PlatformWorkerCodeRuntime = {},
+): Promise<void> {
+  const { config, ...pins } = parsePinnedPlatformActivationArgs(
+    argv, environment, "--hosted-version", "platform_worker_next_account_activation_arguments_invalid",
+  );
+  return runPlatformWorkerCodePublication(
+    ["apply", "--config", config], environment, runtime, { kind: "next-account", ...pins },
   );
 }
 
@@ -2241,6 +2255,17 @@ function platformPinnedActivationPredecessorSource(
   };
   const config = parse(source);
   const origin = platformTargetForEnvironment("staging").origin;
+  if (kind === "next-account") {
+    if (!record(config) || !record(config.vars) || config.vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
+      config.vars.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
+      config.vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== origin ||
+      !nextAccountOnly(JSON.parse(String(config.vars.TAKOSUMI_PLATFORM_EXTENSIONS)))) throw invalid();
+    const before = source.replace(/^TAKOSUMI_PLATFORM_EXTENSIONS[ \t]*=[ \t]*'[^'\r\n]+'[ \t]*$/mu,
+      'TAKOSUMI_PLATFORM_EXTENSIONS = "[]"');
+    const vars = { ...config.vars, TAKOSUMI_PLATFORM_EXTENSIONS: "[]" };
+    if (!platformWorkerCodeEqual(parse(before), { ...config, vars })) throw invalid();
+    return before;
+  }
   if (!record(config) || !record(config.vars) || config.vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
     config.vars.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
     config.vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== origin ||
@@ -2463,13 +2488,16 @@ async function runPlatformWorkerCodePublication(
   const addLoginAdmission = transition === "login-admission";
   const directory = typeof transition === "object" && transition.kind === "workspace-directory" ? transition : undefined;
   const activation = typeof transition === "object" && transition.kind !== "workspace-directory" ? transition : undefined;
+  const nextAccount = activation?.kind === "next-account";
   const hostedMaintenance = activation?.kind === "hosted-auth-maintenance";
+  const hostedDependency = hostedMaintenance || nextAccount;
   const resultKind = directory ? "takosumi.platform-worker-staging-workspace-directory@v1"
+    : nextAccount ? "takosumi.platform-worker-staging-next-account@v1"
     : hostedMaintenance ? "takosumi.platform-worker-staging-hosted-auth-maintenance@v1"
     : activation ? "takosumi.platform-worker-staging-api-keys@v1"
     : addLoginAdmission ? "takosumi.platform-worker-staging-login-admission@v1" : "takosumi.platform-worker-staging-code@v1";
   const activationError = (reason: string) => directory ? `platform_workspace_directory_${reason}` : `platform_worker_${
-    hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
+    nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
   }_activation_${reason}`;
   if (environment !== "staging" ||
     (argv[0] !== "apply" && (argv[0] !== "resume" || transition))) {
@@ -2555,11 +2583,11 @@ async function runPlatformWorkerCodePublication(
       if (activation.kind === "api-key") {
         await (runtime.apiKeyIssuerReadback ?? verifyPlatformApiKeyIssuer)(activation.dependencyVersion);
       }
-      const { result: live } = await nativeRead(hostedMaintenance ? hostedAuthMaintenanceDeployments : apiKeyIssuerDeployments);
+      const { result: live } = await nativeRead(hostedDependency ? hostedAuthMaintenanceDeployments : apiKeyIssuerDeployments);
       if (!record(live) || !Array.isArray(live.deployments) ||
         !record(live.deployments[0]) ||
         parseServingVersion(JSON.stringify(live.deployments[0])) !== activation.dependencyVersion) {
-        throw new Error(activationError(hostedMaintenance ? "hosted_changed" : "issuer_changed"));
+        throw new Error(activationError(hostedDependency ? "hosted_changed" : "issuer_changed"));
       }
     };
     const readAuthority = (
@@ -2666,7 +2694,7 @@ async function runPlatformWorkerCodePublication(
       command,
       root,
     );
-    const bundleIdentity = hostedMaintenance ? physicalTreeIdentitySeal(bundleOutput) : undefined;
+    const bundleIdentity = hostedDependency ? physicalTreeIdentitySeal(bundleOutput) : undefined;
     const assertBundleUnchanged = () => {
       if (bundleIdentity && !platformWorkerCodeEqual(bundleIdentity, physicalTreeIdentitySeal(bundleOutput))) {
         throw new Error(activationError("artifact_changed"));
@@ -2703,7 +2731,7 @@ async function runPlatformWorkerCodePublication(
         throw new Error(activationError("source_drift"));
       }
       await assertActivationDependency();
-      if (!hostedMaintenance) assertLocalReleaseInputsUnchanged();
+      if (!hostedDependency) assertLocalReleaseInputsUnchanged();
       if (activation && await readServingVersion(initialConfig.path, command) !== baseline.versionId) {
         throw new Error(activationError("predecessor_changed"));
       }
@@ -2723,7 +2751,7 @@ async function runPlatformWorkerCodePublication(
       releaseTag = resume.tag;
       deployedVersionId = resume.version;
     } else {
-      if (!hostedMaintenance && !directory) await assertActivationUploadHistory();
+      if (!hostedDependency && !directory) await assertActivationUploadHistory();
       await assertPredecessorUnchanged();
       const nonce = (runtime.nonce ?? (() => randomBytes(16).toString("hex")))();
       if (!/^[0-9a-f]{32}$/u.test(nonce)) {
@@ -2731,7 +2759,7 @@ async function runPlatformWorkerCodePublication(
       }
       releaseTag = `tks-stg-code-${nonce}`;
       // Hosted inherits from the latest upload, so Version history must be the final provider read.
-      if (hostedMaintenance || directory) {
+      if (hostedDependency || directory) {
         await assertActivationUploadHistory();
         assertLocalReleaseInputsUnchanged();
       }
@@ -2786,14 +2814,14 @@ async function runPlatformWorkerCodePublication(
     assertPlatformWorkerCodeStableVersion(expectedVersion, uploaded);
     candidateVersionId = deployedVersionId;
     // Resume and delayed upload readback can outlive the preceding authority check.
-    if (!hostedMaintenance && !directory) await assertActivationUploadHistory(deployedVersionId);
+    if (!hostedDependency && !directory) await assertActivationUploadHistory(deployedVersionId);
     if (resume || activation || directory || candidate.retried) await assertPredecessorUnchanged();
 
     activationConfig = createPlatformWorkerCodeActivationConfig(
       workerName,
       platformContainerAccountIdFromConfig(initialConfig.path),
     );
-    if (hostedMaintenance || directory) {
+    if (hostedDependency || directory) {
       await assertActivationUploadHistory(deployedVersionId);
       assertLocalReleaseInputsUnchanged();
       activationConfig.assertUnchanged();
@@ -2867,7 +2895,7 @@ async function runPlatformWorkerCodePublication(
         releaseTag,
         entryDigest,
         dashboardDigest: dashboard.digest,
-        ...(hostedMaintenance ? { hostedVersionId: activation.dependencyVersion } : {}),
+        ...(hostedDependency ? { hostedVersionId: activation.dependencyVersion } : {}),
         ...(sourceProvenance ? { sourceProvenance } : {}),
         ...(resume ? { resumedUpload: true } : {}),
         historicalRollbackOwner: "takosumi-platform-staging",
@@ -2883,7 +2911,7 @@ async function runPlatformWorkerCodePublication(
         releaseTag,
         mutation,
         ...artifacts,
-        ...(hostedMaintenance ? { expectedHostedVersionId: activation.dependencyVersion } : {}),
+        ...(hostedDependency ? { expectedHostedVersionId: activation.dependencyVersion } : {}),
         candidateVersionId,
         observedServingVersionId,
         authorityDrift: error instanceof PlatformWorkerCodeAuthorityDriftError
@@ -8056,6 +8084,13 @@ export function hasCorePlatformDiscovery(
   return true;
 }
 
+function nextAccountOnly(descriptors: unknown): boolean {
+  if (!Array.isArray(descriptors) || descriptors.length !== 1) return false;
+  const route = descriptors[0];
+  return matchesHostedWorkspaceBillingRoute(route) &&
+    route.contributions[0].href === "/api/v1/billing/account";
+}
+
 function configExpectsHostedExtensions(source: string): boolean {
   try {
     const parsed = Bun.TOML.parse(source) as Record<string, unknown>;
@@ -8063,7 +8098,7 @@ function configExpectsHostedExtensions(source: string): boolean {
     const descriptors = JSON.parse(
       String(vars?.TAKOSUMI_PLATFORM_EXTENSIONS),
     ) as unknown;
-    return Array.isArray(descriptors) && descriptors.length > 0;
+    return Array.isArray(descriptors) && descriptors.length > 0 && !nextAccountOnly(descriptors);
   } catch {
     return true;
   }
@@ -8128,11 +8163,12 @@ export function assertConfigTargetsSource(
           vars?.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
           vars?.TAKOSUMI_SHARED_AUTH_ORIGIN ===
             "https://app-staging.takosumi.com";
+        const accountOnly = sharedAuthStagingBillingEnabled && nextAccountOnly(descriptors);
         const billingRouteValid =
           hosted.length === 3 &&
           sharedAuthStagingBillingEnabled &&
           hosted.some(matchesHostedWorkspaceBillingRoute);
-        if (billingRouteValid) {
+        if (billingRouteValid || accountOnly) {
           // The runtime owns complete route parsing and merge policy. Apply it
           // only when admitting this new third route so legacy two-route configs
           // retain their established release validation behavior.
@@ -8144,10 +8180,10 @@ export function assertConfigTargetsSource(
               vars?.TAKOSUMI_SHARED_AUTH_ORIGIN as string,
           });
         }
-        hostedRouteValid =
+        hostedRouteValid = accountOnly || (
           (hosted.length === 2 || billingRouteValid) &&
           hosted.some(matchesHostedSponsorshipRoute) &&
-          hosted.some(matchesHostedAiRoute);
+          hosted.some(matchesHostedAiRoute));
         // `capsulePublicOriginFromPlatformExtensions` throws when more than one
         // route answers the public-origin question, because a Capsule has one
         // public origin and array order is not an authority for splitting it. A
@@ -8160,7 +8196,7 @@ export function assertConfigTargetsSource(
           matchesHostedSponsorshipRoute(entry) && record(entry) &&
           isHostedLegacyProviderCredentialBrokerShape(entry.providerCredentialBroker)
         );
-        publicOriginAnswerValid = exactLegacyBroker
+        publicOriginAnswerValid = accountOnly || exactLegacyBroker
           ? publicOriginAnswers === 0
           : publicOriginAnswers === 1;
         // Every descriptor dispatches through a bound service. A handlerKey with
