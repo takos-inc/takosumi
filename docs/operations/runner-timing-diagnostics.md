@@ -210,3 +210,15 @@ the class on subsequent updates. Stop the preview and repair forward if
 the upload outcome is uncertain. A fixed synthetic Plan can demonstrate
 waiting, approval and replay with one start. Prepare only when ready to
 approve within five minutes. Its synthetic observation is never billable.
+
+### Confirming cancellation before execution
+
+The private execution reader accepts `phase: "cancelled"` with only the
+Workspace and Plan IDs. Both billing and request observation settings must
+be enabled. A primary D1 read checks the recorded terminal cancellation,
+the official assignment, the end of the lease, absence of a start or Apply
+and absence of request observations. A positive result names the Workspace,
+Plan, application, profile and cancellation time. It contains no payment or
+session data. A queued Plan or a missing observation alone is insufficient.
+The operator must independently match its original reservation and payer
+before releasing any held amount.

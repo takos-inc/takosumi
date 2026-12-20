@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { ensureD1OpenTofuLedgerSchema, verifyD1OpenTofuLedgerSchemaPredeployed } from "../../../worker/src/d1_opentofu_store.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
-import { readRunnerRequests, recordRunnerRequest, runnerObservationReady } from "../../../worker/src/runner-request-observations.ts";
+import { readCancelledRunnerPlan, readRunnerRequests, recordRunnerRequest, runnerObservationReady } from "../../../worker/src/runner-request-observations.ts";
 
 const execution = {
   workspaceId:"ws", capsuleId:"app", runnerProfileId:"profile", planRunId:"plan", applyRunId:"apply",
@@ -119,4 +119,41 @@ test("Apply requires the same closed Plan evidence as settlement", async () => {
     await db.exec(sql);
     expect(await runnerObservationReady(db, execution, "apply"), sql).toBe(false);
   }
+});
+
+test("only a terminal never-started official Plan confirms cancellation",async()=>{
+  const request={workspaceId:"ws",planRunId:"plan",phase:"cancelled"} as const;
+  async function cancel(db:SqliteFakeD1){
+    await db.exec(`update runs set status='cancelled',lease_token=null,
+      run_json=json_set(run_json,'$.status','cancelled','$.finishedAt',2500,
+        '$.auditEvents',json('[{"type":"plan.cancelled","at":2500}]')) where id='plan'`);
+  }
+  const db=await fixture();
+  expect(await readCancelledRunnerPlan(db,request)).toBeNull();
+  await cancel(db);
+  expect(await readCancelledRunnerPlan(db,request)).toEqual({
+    workspaceId:"ws",planRunId:"plan",capsuleId:"app",runnerProfileId:"profile",
+    state:"cancelled-before-start",cancelledAt:2500,
+  });
+  for(const patch of [{workspaceId:"other"},{planRunId:"other"},{funding:"official"}])
+    expect(await readCancelledRunnerPlan(db,{...request,...patch})).toBeNull();
+  for(const sql of [
+    "update runs set lease_token='busy'",
+    "update runs set run_json=json_set(run_json,'$.startedAt',1000)",
+    "update runs set run_json=json_set(run_json,'$.appliedApplyRunId','apply')",
+    "update runs set run_json=json_set(run_json,'$.auditEvents',json('[]'))",
+    "update runs set run_json=json_set(run_json,'$.auditEvents',json('[{\"type\":\"plan.started\"},{\"type\":\"plan.cancelled\",\"at\":2500}]'))",
+  ]){
+    const other=await fixture();
+    await cancel(other);
+    await other.exec(sql);
+    expect(await readCancelledRunnerPlan(other,request)).toBeNull();
+  }
+  const used=await fixture();
+  expect(await recordRunnerRequest(used,lease,"plan",plan)).toBeTrue();
+  await cancel(used);
+  expect(await readCancelledRunnerPlan(used,request)).toBeNull();
+  const own=await fixture(true);
+  await cancel(own);
+  expect(await readCancelledRunnerPlan(own,request)).toBeNull();
 });

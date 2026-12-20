@@ -1,5 +1,5 @@
 import { readCurrentWorkspaceBinding } from "./current-workspace-binding.ts";
-import { readRunnerRequests } from "../../worker/src/runner-request-observations.ts";
+import { readCancelledRunnerPlan, readRunnerRequests } from "../../worker/src/runner-request-observations.ts";
 import platformWorker, {
   CoordinationObject,
   LocalSubstrateOpenTofuRunnerProxyObject,
@@ -81,9 +81,14 @@ export class PrivateRunnerExecutionWorker extends WorkerEntrypoint<VersionedPlat
     }
   }
 
-  async readRunnerExecution(input: Parameters<typeof readPlatformRunnerExecution>[1]) {
+  async readRunnerExecution(input: Parameters<typeof readPlatformRunnerExecution>[1] | Parameters<typeof readCancelledRunnerPlan>[1]) {
     try {
-      return await readPlatformRunnerExecution(composeTakoserverHostedWorkerEnv(this.env), input);
+      const env = composeTakoserverHostedWorkerEnv(this.env);
+      if (input?.phase === "cancelled") {
+        if (env.TAKOSUMI_BILLING_REQUIRED !== "1" || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1") return null;
+        return await readCancelledRunnerPlan(env.TAKOSUMI_CONTROL_DB,input);
+      }
+      return await readPlatformRunnerExecution(env, input);
     } catch {
       throw new Error("Runner execution proof unavailable");
     }

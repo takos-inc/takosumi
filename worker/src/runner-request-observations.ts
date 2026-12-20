@@ -131,3 +131,40 @@ export async function runnerObservationReady(db: D1Database, execution: Executio
     row.capsule_id===execution.capsuleId && validTime(row.started_at,row.duration_ms) &&
     row.started_at + row.duration_ms <= Date.now() + 1;
 }
+
+// A missing measurement alone is never a cancellation. The owner wins the
+// queued -> cancelled CAS before it removes inputs and notifies observers.
+// Keep this terminal proof separate from the payer's release authorization.
+export async function readCancelledRunnerPlan(db:D1Database, input:{
+  workspaceId:string; planRunId:string; phase:"cancelled";
+}) {
+  if (!input || Object.keys(input).sort().join() !== "phase,planRunId,workspaceId" ||
+    input.phase !== "cancelled" || !id(input.workspaceId) || !id(input.planRunId)) return null;
+  const {workspaceId,planRunId} = input;
+  const row = await storedOwnerDatabase(db).prepare(`select p.installation_id as capsule,
+      json_extract(p.run_json,'$.runnerProfileId') as profile,
+      json_extract(p.run_json,'$.finishedAt') as finished
+    from runs p where p.id=?1 and p.space_id=?2 and p.type='plan'
+      and p.status='cancelled' and p.lease_token is null
+      and json_extract(p.run_json,'$.id')=p.id
+      and json_extract(p.run_json,'$.status')=p.status
+      and json_extract(p.run_json,'$.workspaceId')=p.space_id
+      and json_extract(p.run_json,'$.capsuleId')=p.installation_id
+      and json_type(p.run_json,'$.startedAt') is null
+      and json_type(p.run_json,'$.appliedApplyRunId') is null
+      and json_type(p.run_json,'$.runnerAssignment.selfManaged')='false'
+      and length(json_extract(p.run_json,'$.executionInputsDigest'))>0
+      and length(json_extract(p.run_json,'$.runnerAssignment.executorId'))>0
+      and json_extract(p.run_json,'$.runnerAssignment.runnerProfileId')=json_extract(p.run_json,'$.runnerProfileId')
+      and json_type(p.run_json,'$.auditEvents')='array'
+      and json_extract(p.run_json,'$.auditEvents[#-1].type')='plan.cancelled'
+      and json_extract(p.run_json,'$.auditEvents[#-1].at')=json_extract(p.run_json,'$.finishedAt')
+      and not exists(select 1 from json_each(p.run_json,'$.auditEvents') e
+        where json_extract(e.value,'$.type')='plan.started')
+      and not exists(select 1 from runner_request_observations o where o.run_id=p.id or o.plan_id=p.id)
+    `).bind(planRunId,workspaceId).first<{capsule:string;profile:string;finished:number}>();
+  if (!row || !id(row.capsule) || !id(row.profile) || !Number.isSafeInteger(row.finished) ||
+      row.finished <= 0 || row.finished > Date.now()) return null;
+  return {workspaceId,planRunId,capsuleId:row.capsule,runnerProfileId:row.profile,
+    state:"cancelled-before-start" as const,cancelledAt:row.finished};
+}
