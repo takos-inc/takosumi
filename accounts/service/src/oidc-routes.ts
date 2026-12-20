@@ -731,6 +731,9 @@ async function handleAuthorizeUncached(input: {
     request: input.request,
     store: input.store,
   });
+  // A stale form must not restart sign-in after the user declined or signed out.
+  const sharedDecision = client.profile === "shared-account" && input.request.method === "POST";
+  if (!session.ok && sharedDecision) return json({ error: "invalid_request" }, 400);
   if (!session.ok && client.consent === "always") {
     // A POST without the session that loaded the consent page is never a sign-in.
     if (input.request.method !== "GET") return json({ error: "invalid_request" }, 400);
@@ -741,10 +744,14 @@ async function handleAuthorizeUncached(input: {
   // Consent is never remembered for these clients, so a silent request cannot succeed.
   if (nativeConsentPrompts.includes("none")) return nativeAuthorizeError(redirectUri, input.url.searchParams.get("state"), "consent_required", input.issuer ?? input.url.origin);
   const sessionRecord = await input.store.findAccountSession(session.sessionId);
-  if (!sessionRecord || sessionRecord.subject !== session.subject) return authorizeSignInRedirect(input.url);
+  if (!sessionRecord || sessionRecord.subject !== session.subject) {
+    return sharedDecision ? json({ error: "invalid_request" }, 400) : authorizeSignInRedirect(input.url);
+  }
   let reauthenticationStartedAt: number | undefined;
   if (client.profile === "shared-account") {
-    if (sessionRecord?.policy !== "hosted" || !Number.isSafeInteger(sessionRecord.authTime)) return authorizeSignInRedirect(input.url);
+    if (sessionRecord.policy !== "hosted" || !Number.isSafeInteger(sessionRecord.authTime)) {
+      return sharedDecision ? json({ error: "invalid_request" }, 400) : authorizeSignInRedirect(input.url);
+    }
     const prompt = (input.url.searchParams.get("prompt") ?? "").split(/\s+/u).filter(Boolean).join(" ");
     const maxAge = input.url.searchParams.get("max_age");
     const authAge = Math.floor(Date.now()/1000) - sessionRecord.authTime!;

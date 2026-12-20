@@ -158,6 +158,23 @@ test("hosted login reuses consent only for the current session, client and grant
   }
 });
 
+test("a shared consent submitted after sign-out never starts a new sign-in", async () => {
+  for (const approve of ["no", "yes"]) {
+    const f = await fixture();
+    const url = f.authorizeUrl();
+    const transaction = await pendingConsent(f, url);
+    await f.store.deleteAccountSession(f.session.sessionId);
+    for (const cookie of ["", f.cookie]) {
+      const response = await f.handler(new Request(url, {
+        method: "POST", headers: { cookie, origin: issuer, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ consent_transaction: transaction, approve }),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("location")).toBeNull();
+    }
+  }
+});
+
 test("declining shared login consumes the exact consent without granting access", async () => {
   const f = await fixture();
   const url = f.authorizeUrl();
