@@ -165,6 +165,21 @@ const CONTRACT = {
   kind: "takos.deploy-contract@v2",
   surfaces: [
     {
+      surface: "takosumi-runner-next-staging",
+      target: "cloudflare-worker:takosumi-runner-next-staging",
+      lineage: "rehearsal",
+      triggers: [],
+      requiresScripts: ["deploy"],
+      requiresTools: ["bun", "wrangler"],
+      requiresEnv: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
+      obligations: {
+        provenance: "Pin the isolated RPC bundle by dry-run SHA-256. Use existing Wrangler login or CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN for the account hosting the matching isolated preview.",
+        "post-conditions": "Read back a single active Worker version, dedicated D1 database and billing requirement. Check private RPC from Hosted with a synthetic unpaid account.",
+        reversal: "Restore the previous Worker version from provider history. On first install disconnect the Hosted binding. Preserve the isolated D1 ledger.",
+        "failure-handling": "Do not retry a failed create or upload until the exact Worker and database state have been inspected.",
+      },
+    },
+    {
       surface: PLATFORM_STAGING_HOSTED_AUTH_MAINTENANCE.surface,
       target: PLATFORM_STAGING_HOSTED_AUTH_MAINTENANCE.target,
       lineage: "integration",
@@ -399,6 +414,11 @@ if (!requested || !known.includes(requested)) {
 }
 
 const selected = requested;
+if (selected === "takosumi-runner-next-staging") {
+  const { deployRunnerRehearsal } = await import("./next-runner-staging.ts");
+  await deployRunnerRehearsal(process.argv.slice(3));
+  process.exit(0);
+}
 
 if (selected === OSS_GITHUB_RELEASE_CONTRACT_SURFACE.surface) {
   const { runOssGitHubRelease } = await import("./oss-github-release.ts");
