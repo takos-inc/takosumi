@@ -145,9 +145,16 @@ function accountRecovery(workspaceId: string, locale: BillingLanguage, status: n
   const advice = locale === "ja"
     ? "再送信する前に、契約と請求の状況を確認してください。"
     : "Review your subscriptions and billing before submitting again.";
+  return billingReturnPage(workspaceId, locale, status, title, message, advice);
+}
+
+function billingReturnPage(
+  workspaceId: string, locale: BillingLanguage, status: number,
+  title: string, message: string, advice?: string,
+): Response {
   const label = locale === "ja" ? "契約と請求を確認する" : "Review subscriptions and billing";
   const href = accountPath + "?workspaceId=" + encodeURIComponent(workspaceId);
-  return new Response(`<!doctype html><html lang="${locale}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><main><h1>${title}</h1><p>${message}</p><p>${advice}</p><a href="${href}">${label}</a></main></html>`, {
+  return new Response(`<!doctype html><html lang="${locale}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><main><h1>${title}</h1><p>${message}</p>${advice ? `<p>${advice}</p>` : ""}<a href="${href}">${label}</a></main></html>`, {
     status,
     headers: {
       "content-type": "text/html; charset=utf-8",
@@ -711,6 +718,16 @@ async function paymentMethod(
       new Promise<never>((_, reject) => { timer = setTimeout(reject, financialDispatchTimeoutMs); }),
     ]);
     if (!(result instanceof Response)) return unavailable();
+    // A disabled private portal returns an empty 404. Keep that status
+    // and let a browser get back to billing without replaying setup.
+    if (html && result.status === 404) {
+      void result.body?.cancel().catch(() => undefined);
+      if (post) return recovery(404);
+      return billingReturnPage(workspace, locale, 404,
+        locale === "ja" ? "お支払い方法を登録できません" : "Payment setup is unavailable",
+        locale === "ja" ? "現在、お支払い方法の登録は受け付けていません。" : "You can’t add a payment method here right now.",
+      );
+    }
     if (html && [401, 403, 409, 503].includes(result.status) &&
       result.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "text/html") {
       void result.body?.cancel().catch(() => undefined);

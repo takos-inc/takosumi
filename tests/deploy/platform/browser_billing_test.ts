@@ -1649,7 +1649,7 @@ test("payment portal returns to Account without replay after expiry or an unconf
   expect(f.calls).toHaveLength(0);
   f.rpc.fetchNextPaymentMethod = async () => new Response(null, { status: 401 });
   expect(await (await fetch(request(portalPath, { headers }), f.env)).text()).toContain("/auth/oidc/login?return=");
-  for (const status of [401, 403, 503]) {
+  for (const status of [401, 403, 404, 503]) {
     f.rpc.fetchNextPaymentMethod = async () => Response.json({ error: "private" }, { status });
     const result = await fetch(portalPost(beginSetup, headers), f.env);
     const text = await result.text();
@@ -1673,4 +1673,25 @@ test("setup needs an exact external HTTPS checkout origin before contacting Host
   }
   expect(f.calls).toHaveLength(0);
   expect((await fetch(request(root + "/account?workspaceId=ws_selected"), f.env)).status).toBe(200);
+});
+
+test("a disabled payment portal keeps the 404 and gives browser users a safe way back", async () => {
+  const f = portalFixture();
+  f.enable();
+  f.rpc.fetchNextPaymentMethod = async () => new Response(null, { status: 404 });
+  for (const [language, title] of [["ja", "お支払い方法を登録できません"], ["en", "Payment setup is unavailable"]] as const) {
+    const headers = { accept: "text/html", "accept-language": language };
+    const result = await fetch(request(portalPath, { headers }), f.env);
+    expect(result.status).toBe(404);
+    expect(result.headers.get("cache-control")).toBe("private, no-store");
+    expect(result.headers.get("content-security-policy")).toContain("form-action 'none'");
+    const text = await result.text();
+    expect(text).toContain(title);
+    expect(text).toContain('href="/api/v1/billing/account?workspaceId=ws_selected"');
+    expect(text).not.toContain("<form");
+    expect(text).not.toContain("checkout.stripe.com");
+  }
+  const json = await fetch(request(portalPath, { headers: { accept: "application/json" } }), f.env);
+  expect(json.status).toBe(404);
+  expect(await json.text()).toBe("");
 });
