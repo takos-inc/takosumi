@@ -51,6 +51,8 @@ const MAX_CONSUMED_NONCES = 4096;
 const PRESET_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 
 export interface TakoformV1PresetHost {
+  /** Bind a previously approved allowance to the selected Workspace only. */
+  readonly requiresWorkspaceAllowance?: true;
   readonly id: string;
   readonly label: string;
   readonly labels?: Readonly<Record<string, string>>;
@@ -171,6 +173,7 @@ interface RecipeEnvMapping {
 }
 
 interface SealedLoginState {
+  readonly requiresWorkspaceAllowance?: true;
   readonly nonce: string;
   readonly endpoint: string;
   readonly baseUrl: string;
@@ -409,6 +412,10 @@ export function parseTakoformV1PresetHosts(
       }
       autoConnect = entry.autoConnect;
     }
+    if (entry.requiresWorkspaceAllowance !== undefined &&
+      (entry.requiresWorkspaceAllowance !== true || autoConnect || entry.federatedAudience !== undefined)) {
+      throw new TypeError("A Workspace Allowance requires explicit Direct Login.");
+    }
     let federatedAudience: string | undefined;
     if (entry.federatedAudience !== undefined) {
       federatedAudience = validateHttpsFederatedAudience(
@@ -423,6 +430,7 @@ export function parseTakoformV1PresetHosts(
       ...(labels && Object.keys(labels).length > 0 ? { labels } : {}),
       endpoint,
       ...(autoConnect !== undefined ? { autoConnect } : {}),
+      ...(entry.requiresWorkspaceAllowance === true ? { requiresWorkspaceAllowance: true } : {}),
       ...(federatedAudience !== undefined ? { federatedAudience } : {}),
     });
   }
@@ -501,6 +509,11 @@ export function createTakoformV1DirectLoginService(
     );
   }
   const presets = [...(options.presets ?? [])];
+  const workspaceHosts = new Set(presets.filter((preset) => preset.requiresWorkspaceAllowance)
+    .map((preset) => validateTakoformV1Origin(preset.endpoint)));
+  if (presets.some((preset) => preset.autoConnect && workspaceHosts.has(validateTakoformV1Origin(preset.endpoint)))) {
+    throw new TypeError("A Workspace Allowance cannot use automatic login.");
+  }
   const presetsById = new Map(presets.map((preset) => [preset.id, preset]));
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? (() => Date.now());
@@ -633,6 +646,11 @@ export function createTakoformV1DirectLoginService(
       if (preset && input.endpoint !== undefined && validateTakoformV1Origin(input.endpoint) !== origin) {
         throw new OpenTofuControllerError("invalid_argument", "Host preset no longer matches the selected endpoint.");
       }
+      const requiresWorkspaceAllowance = workspaceHosts.has(origin);
+      if (requiresWorkspaceAllowance &&
+        (input.scope !== "workspace" || !input.workspaceId?.trim() || !mapping.allowanceEnvName)) {
+        throw new OpenTofuControllerError("failed_precondition", "This Host requires a Workspace and an approved Allowance.");
+      }
       const provider = resolveProviderSource(mapping, input.provider);
       const displayName =
         input.displayName?.trim() ||
@@ -655,6 +673,7 @@ export function createTakoformV1DirectLoginService(
       }
       const expiresAtMs = Math.min(parsedExpiry, currentMs + MAX_LOGIN_TTL_MS);
       const sealedState: SealedLoginState = {
+        ...(requiresWorkspaceAllowance ? { requiresWorkspaceAllowance: true } : {}),
         nonce: crypto.randomUUID(),
         endpoint: origin,
         baseUrl: discovery.baseUrl,
@@ -784,6 +803,12 @@ export function createTakoformV1DirectLoginService(
       const approvedAllowance = resolveAllowance ? await resolveAllowance() : input.approvedAllowance;
       const verifiedAt = now();
       if (verifiedAt >= state.expiresAt) return { status: "expired" };
+      // A catalog refresh during login must not downgrade a Workspace grant
+      // into an unscoped credential. The caller rechecks authority before saving.
+      if ((state.requiresWorkspaceAllowance || workspaceHosts.has(state.endpoint)) &&
+        (state.scope !== "workspace" || !state.workspaceId || !approvedAllowance)) {
+        throw new OpenTofuControllerError("failed_precondition", "This Host requires a current Workspace Allowance.");
+      }
       if (approvedAllowance && !mapping.allowanceEnvName) {
         throw new OpenTofuControllerError("failed_precondition", "Credential recipe has no Allowance binding.");
       }

@@ -287,6 +287,8 @@ export interface ConnectionOAuthSetup {
 }
 
 export interface TakoformV1PresetHost {
+  /** Bind a previously approved allowance to the selected Workspace only. */
+  readonly requiresWorkspaceAllowance?: true;
   readonly id: string;
   readonly label: string;
   readonly labels?: Readonly<Record<string, string>>;

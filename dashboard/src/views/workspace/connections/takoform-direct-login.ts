@@ -8,6 +8,7 @@ import type {
 export interface ExistingConnectionHint {
   readonly status?: string;
   readonly scope?: string;
+  readonly workspaceId?: string;
   readonly displayName?: string;
   readonly provider?: string;
   readonly providerSource?: string;
@@ -160,7 +161,7 @@ export function unconnectedTakoformPresets(
   presets: readonly TakoformV1PresetHost[],
   catalog: Pick<TakoformV1DirectLoginCatalog, "recipeId" | "providerSources">,
   existingConnections: readonly ExistingConnectionHint[] | undefined,
-  options?: { readonly scopedToProvider?: boolean },
+  options?: { readonly scopedToProvider?: boolean; readonly workspaceId?: string },
 ): readonly TakoformV1PresetHost[] {
   if (presets.length === 0) return [];
   const activeConnections = (existingConnections ?? []).filter(
@@ -172,6 +173,9 @@ export function unconnectedTakoformPresets(
     const presetOrigin = normalizedHttpsOrigin(preset.endpoint);
     const labels = presetLabelSet(preset);
     return !activeConnections.some((connection) =>
+      (!preset.requiresWorkspaceAllowance || (connection.scope === "workspace" &&
+        Boolean(options?.workspaceId) && connection.workspaceId === options?.workspaceId &&
+        savedHostOrigin(connection) === presetOrigin)) &&
       connectionMatchesPreset(
         connection,
         preset,

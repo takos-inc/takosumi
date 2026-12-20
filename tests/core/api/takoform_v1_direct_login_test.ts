@@ -109,6 +109,30 @@ describe("Takoform v1 login and explicit Allowance binding", () => {
     }]))).toThrow(/cannot configure a login Allowance/u);
   });
 
+  test("Workspace-only Host checks the selected owner grant even for a manually entered URL", async () => {
+    const preset = { id: "managed", label: "Managed", endpoint: origin, requiresWorkspaceAllowance: true as const };
+    expect(parseTakoformV1PresetHosts(JSON.stringify([preset]))).toEqual([preset]);
+    expect(() => parseTakoformV1PresetHosts(JSON.stringify([{ ...preset, autoConnect: true }]))).toThrow();
+    const host = hostFetch();
+    const options = { stateSecret: secret, credentialRecipes: REFERENCE_CREDENTIAL_RECIPES,
+      fetchImpl: host.fetchImpl, now: () => nowMs };
+    const direct = createTakoformV1DirectLoginService({ ...options, presets: [preset] });
+    expect(direct.descriptor().presets).toEqual([preset]);
+    const input = { subject: "user_1", scope: "personal" as const };
+    await expect(direct.start({ ...input, presetId: preset.id })).rejects.toThrow("Workspace");
+    await expect(direct.start({ ...input, endpoint: origin + "/" })).rejects.toThrow("Workspace");
+    expect(host.calls).toHaveLength(0);
+    const selected = { ...input, scope: "workspace" as const, workspaceId: "ws_1", presetId: preset.id };
+    const started = await direct.start(selected);
+    const refreshed = createTakoformV1DirectLoginService(options);
+    await expect(refreshed.poll({ subject: input.subject, state: started.state }, async () => undefined))
+      .rejects.toThrow("current Workspace Allowance");
+    const next = await direct.start(selected);
+    const result = await direct.poll({ subject: input.subject, state: next.state }, async () => approval);
+    expect(result).toMatchObject({ status: "approved", allowanceId: "alw_1",
+      request: { scope: "workspace", workspaceId: "ws_1", ownerAccountId: input.subject } });
+  });
+
   test("a changed preset stops before discovery while the original Host still works", async () => {
     const host = hostFetch();
     const direct = createTakoformV1DirectLoginService({

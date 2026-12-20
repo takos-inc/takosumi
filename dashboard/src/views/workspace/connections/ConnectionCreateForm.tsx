@@ -389,7 +389,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       catalog.presets,
       catalog,
       props.existingConnections,
-      { scopedToProvider: Boolean(props.restrictToInitialProvider) },
+      { scopedToProvider: Boolean(props.restrictToInitialProvider), workspaceId: props.workspaceId || currentWorkspaceId() || undefined },
     );
   });
   const directLoginPresetsTitleId = createUniqueId();
@@ -519,7 +519,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     cancelOAuth();
     trigger?.focus();
   };
+  const selectedWorkspace = () => props.workspaceId || currentWorkspaceId() || undefined;
+  let pendingAllowanceWorkspace: string | undefined;
   const cancelDirectLogin = () => {
+    pendingAllowanceWorkspace = undefined;
     directLoginController?.abort();
     directLoginController = undefined;
     directLoginPopup?.close();
@@ -540,6 +543,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   onCleanup(() => {
     cancelOAuth();
     cancelDirectLogin();
+  });
+  createEffect(() => {
+    const selected = selectedWorkspace();
+    if (pendingAllowanceWorkspace && pendingAllowanceWorkspace !== selected) cancelDirectLogin();
   });
   let oauthWorkspace = workspaceId();
   let oauthProvider = provider();
@@ -665,13 +672,22 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       directLoginEndpointRef?.focus();
       return;
     }
+    const requiresWorkspace = catalog.presets.some((preset) =>
+      preset.requiresWorkspaceAllowance && hostInputOrigin(preset.endpoint) === selectedOrigin
+    );
+    const loginWorkspace = requiresWorkspace ? selectedWorkspace : workspaceId;
+    const targetWorkspace = loginWorkspace();
+    if (requiresWorkspace && !targetWorkspace) {
+      setDirectLoginError(t("conn.directLogin.workspaceRequired"));
+      return;
+    }
     setDirectLoginEndpointError(undefined);
     const sessionIsCurrent = currentSessionCheck();
     cancelDirectLogin();
+    pendingAllowanceWorkspace = requiresWorkspace ? targetWorkspace : undefined;
     directLoginTrigger = trigger;
     const controller = new AbortController();
     directLoginController = controller;
-    const targetWorkspace = workspaceId();
     // Open popup synchronously inside the user gesture; if blocked, fallback link remains shown.
     const popup = window.open(
       "about:blank",
@@ -683,7 +699,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     setDirectLoginError(undefined);
     try {
       const popupModule = await loadOAuthPopup();
-      if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) {
+      if (disposed || controller.signal.aborted || !sessionIsCurrent() || loginWorkspace() !== targetWorkspace) {
         return;
       }
       const started = await startTakoformV1DirectLogin({
@@ -696,7 +712,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           : {}),
         signal: controller.signal,
       });
-      if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) {
+      if (disposed || controller.signal.aborted || !sessionIsCurrent() || loginWorkspace() !== targetWorkspace) {
         return;
       }
       const verifiedUrl = parseHttpsVerificationUrl(started.verificationUrl);
@@ -709,12 +725,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       let retryAfterSeconds = started.retryAfterSeconds;
       const expiresAtMs = Date.parse(started.expiresAt);
       let consecutivePollFailures = 0;
-      while (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
+      while (!disposed && !controller.signal.aborted && sessionIsCurrent() && loginWorkspace() === targetWorkspace) {
         const ready = await popupModule.waitForDirectLoginPoll(
           started.pollIntervalSeconds, retryAfterSeconds, expiresAtMs, controller.signal,
         );
         retryAfterSeconds = undefined;
-        if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) return;
+        if (disposed || controller.signal.aborted || !sessionIsCurrent() || loginWorkspace() !== targetWorkspace) return;
         if (!ready) {
           setDirectLoginError(t("conn.directLogin.expired"));
           return;
@@ -737,7 +753,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           }
           throw pollError;
         }
-        if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) {
+        if (disposed || controller.signal.aborted || !sessionIsCurrent() || loginWorkspace() !== targetWorkspace) {
           return;
         }
         if (polled.status === "pending") {
@@ -752,6 +768,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           setDirectLoginError(t("conn.directLogin.expired"));
           return;
         }
+        if (requiresWorkspace && (polled.connection.workspaceId !== targetWorkspace ||
+          polled.connection.scope !== "workspace" || !polled.allowanceId)) {
+          setDirectLoginError(t("conn.directLogin.workspaceRequired"));
+          return;
+        }
         setDirectLoginEndpoint("");
         directLoginPopup?.close();
         directLoginPopup = null;
@@ -759,12 +780,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           polled.connection,
           false,
           polled.connection.workspaceId,
-          sessionIsCurrent,
+          () => sessionIsCurrent() && (!requiresWorkspace || (!controller.signal.aborted && loginWorkspace() === targetWorkspace)),
         );
         return;
       }
     } catch (error) {
-      if (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
+      if (!disposed && !controller.signal.aborted && sessionIsCurrent() && loginWorkspace() === targetWorkspace) {
         setDirectLoginError(friendlyError(error, t).message);
       }
     } finally {

@@ -69,6 +69,14 @@ Offering revision; mismatches fail. The Host still checks charge permission on e
 Resource operation. A purchase screen and approval authority belong to the Host
 integration, not this OSS login route.
 
+An operator can set `requiresWorkspaceAllowance: true` for a Host in
+`TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS`. Choose the Workspace that owns the
+approved spending limit. The same rule applies when entering the Host URL
+manually. Direct Login checks the current approval before saving a
+Workspace connection. An existing personal connection or a connection
+in another Workspace cannot supply this approval. This option cannot be
+combined with automatic sign-in. Other Hosts keep their normal login flow.
+
 For some supported providers, a Connection can keep renewing a short-lived credential while
 a Run is executing (credential renewal during a Run). To use it, explicitly choose that
 Connection when setting up the Capsule's provider assignment. It works only when the

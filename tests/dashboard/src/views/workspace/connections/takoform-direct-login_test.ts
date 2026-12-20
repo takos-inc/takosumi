@@ -50,6 +50,18 @@ const catalog: TakoformV1DirectLoginCatalog = {
 };
 
 describe("unconnectedTakoformPresets", () => {
+  test("a personal or different Workspace connection cannot hide the approved Workspace target", () => {
+    const preset = { ...presetAlpha, requiresWorkspaceAllowance: true as const };
+    const connection = { credentialRecipe: { id: "takoform-v1" }, status: "verified", scope: "workspace", workspaceId: "ws_a",
+      scopeHints: { providerSettings: { endpoint: preset.endpoint } } };
+    const available = (row: ExistingConnectionHint) =>
+      unconnectedTakoformPresets([preset], catalog, [row], { workspaceId: "ws_a" });
+    expect(available(connection)).toEqual([]);
+    expect(available({ ...connection, workspaceId: "ws_b" })).toEqual([preset]);
+    expect(available({ ...connection, scope: "personal" })).toEqual([preset]);
+    expect(available({ ...connection, scopeHints: { providerSettings: { presetId: preset.id } } })).toEqual([preset]);
+  });
+
   test("returns all presets when existingConnections is omitted or empty", () => {
     expect(unconnectedTakoformPresets(catalog.presets, catalog, undefined)).toEqual(
       catalog.presets,
