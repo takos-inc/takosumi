@@ -100,6 +100,18 @@ The owning entry is `bun run deploy -- <surface>`. The surfaces are:
   public keys) is kept the same way. Replacing the signing key or session salt
   of a served issuer is a separate reviewed mode of this surface; see
   [Rotating an exposed signing key or session salt](#rotating-an-exposed-signing-key-or-session-salt).
+- `takosumi-auth-staging-login` applies the independently reviewed Next
+  sign-in cancellation transition once on the shared integration issuer. This surface
+  pins both the previous and next bundle digests. It accepts a clean Next
+  commit with that exact build, inherits the served bindings except source
+  and artifact metadata, and accepts no registration or secret inputs.
+  Run `plan PREDECESSOR PLATFORM COMMIT ARTIFACT` then
+  `apply PREDECESSOR PLATFORM COMMIT ARTIFACT REVIEWER` with the same
+  reviewed inputs. Use the existing Wrangler session, Cloudflare account
+  and Bun 1.4.3. Check the public issuer and Store login after activation.
+  Inspect provider history on any uncertain response before another action.
+  The previous issuer already supports Control 81. Preserve its Version
+  for a reviewed rollback while the schema and identity remain compatible.
 - `takosumi-auth-staging-code`: subsequent code bytes with unchanged authority
   digest, physical stores, registered clients, secret custody and topology.
 - `takosumi-auth-staging-topology`: the exact dedicated domain attachment.
