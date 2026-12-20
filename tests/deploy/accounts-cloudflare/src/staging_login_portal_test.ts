@@ -305,12 +305,12 @@ test("real Accounts navigation reaches durable GitHub callback, issuer session a
       return Response.json([{ email: "private@example.test", primary: true, verified: true }]);
     }) as typeof fetch,
   };
-  const accountsHandler = await createEphemeralAccountsHandler({ issuer, store, upstreamOAuth, hostedSessionPolicy: true, allowEphemeralKeyOnHttpsIssuer: true,
-    clients: [{ clientId: "hosted-staging", profile: "shared-account", enabled: true, clientSecret: "fixture-hosted-client-secret", tokenEndpointAuthMethod: "client_secret_basic",
+  const accountsHandler = await createEphemeralAccountsHandler({ issuer, store, upstreamOAuth, passwordAuthMode: "login", hostedSessionPolicy: true, allowEphemeralKeyOnHttpsIssuer: true,
+    clients: [{ clientId: "takosumi-hosted-staging-v1", profile: "shared-account", enabled: true, clientSecret: "fixture-hosted-client-secret", tokenEndpointAuthMethod: "client_secret_basic",
       redirectUris: ["https://app-staging.takosumi.com/auth/oidc/callback"], allowedScopes: ["openid", "email"] }] });
   const authorize = new URL("/oauth/authorize", issuer);
   const challenge = base64UrlEncodeBytes(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("v".repeat(43)))));
-  authorize.search = new URLSearchParams({ response_type: "code", client_id: "hosted-staging", redirect_uri: "https://app-staging.takosumi.com/auth/oidc/callback",
+  authorize.search = new URLSearchParams({ response_type: "code", client_id: "takosumi-hosted-staging-v1", redirect_uri: "https://app-staging.takosumi.com/auth/oidc/callback",
     scope: "openid email", state: "fixture-rp-state", nonce: "fixture-rp-nonce", code_challenge: challenge, code_challenge_method: "S256" }).toString();
   const initial = await accountsHandler(new Request(authorize));
   expect(initial.status).toBe(302);
@@ -319,7 +319,10 @@ test("real Accounts navigation reaches durable GitHub callback, issuer session a
   expect(login.searchParams.get("return")).toBe(authorize.pathname + authorize.search);
   const page = await handleStagingLoginPortal({ request: new Request(login), issuer, accountsHandler });
   expect(page?.status).toBe(200);
-  const upstream = await accountsHandler(new Request(links(await page!.text())[0]!));
+  const loginHtml = await page!.text();
+  expect(loginHtml).toContain("First time here? Continue with GitHub.");
+  expect(loginHtml).toContain("Use an existing password");
+  const upstream = await accountsHandler(new Request(links(loginHtml)[0]!));
   expect(upstream.status).toBe(302);
   const providerAuthorization = new URL(upstream.headers.get("location")!);
   expect(providerAuthorization.origin).toBe("https://github.com");
@@ -346,7 +349,19 @@ test("real Accounts navigation reaches durable GitHub callback, issuer session a
   expect((await sha256Text(verifier!)).slice(7)).toBe(providerAuthorization.searchParams.get("code_challenge"));
   const consent = await accountsHandler(new Request(new URL(callback.headers.get("location")!, issuer), { headers: { cookie: sessionCookie! } }));
   expect(consent.status).toBe(200);
-  expect(await consent.text()).toContain("Access for hosted-staging");
+  const consentHtml = await consent.text();
+  expect(consentHtml).toContain("Sign in to Takosumi");
+  const transaction = consentHtml.match(/name="consent_transaction" value="([^"]+)"/u)?.[1];
+  expect(transaction).toBeTruthy();
+  const approval = await accountsHandler(new Request(authorize, {
+    method: "POST", headers: { cookie: sessionCookie!, origin: issuer },
+    body: new URLSearchParams({ consent_transaction: transaction!, approve: "yes" }),
+  }));
+  expect(approval.status).toBe(302);
+  const destination = new URL(approval.headers.get("location")!);
+  expect(destination.origin + destination.pathname).toBe(authorize.searchParams.get("redirect_uri")!);
+  expect(destination.searchParams.get("state")).toBe("fixture-rp-state");
+  expect(destination.searchParams.get("code")).toStartWith("hcode_");
   const replay = await accountsHandler(callbackRequest);
   expect(replay.status).toBe(400);
   expect(upstreamRequests).toHaveLength(3);
@@ -410,4 +425,27 @@ test("malformed password capability fails closed and disabled capability leaves 
   expect(html).not.toContain("password-form");
   expect(html).not.toContain("<script");
   expect(links(html)).toEqual([]);
+});
+
+test("app login puts available providers first and preserves the pending install when managing credentials", async () => {
+  const page = async (providers: unknown[], params: Record<string, string> = {}) => {
+    const request = new Request(signInUrl(returnTo, params), { headers: { "accept-language": "ja" } });
+    return (await handleStagingLoginPortal({ request, issuer,
+      accountsHandler: () => Response.json({ providers, password: { enabled: true } }) }))!.text();
+  };
+  const html = await page(descriptors);
+  expect(html).toContain("初めての方は Google または GitHub で続けてください。");
+  expect(html.indexOf('class="auth-providers"')).toBeLessThan(html.indexOf("<details>"));
+  expect(html).toContain('<details><summary>設定済みのパスワードでログイン</summary><form');
+  expect(html).toContain('href="/account" target="_blank" rel="noopener noreferrer"');
+  expect(html).toContain(`data-return-path="${returnTo.replaceAll("&", "&amp;")}"`);
+  expect(links(html).map((target) => target.searchParams.get("return_to"))).toEqual([returnTo, returnTo]);
+  const single = await page([descriptors[1], { ...descriptors[0], enabled: false }]);
+  expect(single).toContain("初めての方は GitHub で続けてください。");
+  expect(single).not.toContain("Google または");
+  for (const fallback of [await page([]), await page(descriptors, { prompt: "login" })]) {
+    expect(fallback).not.toContain("<details>");
+    expect(fallback).not.toContain("初めての方");
+    expect(fallback).toContain('id="password-form"');
+  }
 });
