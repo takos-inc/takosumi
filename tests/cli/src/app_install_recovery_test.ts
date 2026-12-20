@@ -20,7 +20,7 @@ function retainedKey(lines: string[]): string | undefined {
   }
 }
 
-test.each(["lost", "incomplete", "legacy-after-upgrade"])("install acknowledgement %s: retain the key for the saved attempt", async (mode) => {
+test.each(["lost", "incomplete", "legacy-after-upgrade", "no-runner"])("install acknowledgement and recovery: %s", async (mode) => {
   // Initial identity/PAT and persistence are synthetic. Accounts authentication,
   // the public handler and the Core install coordinator are production code.
   const ledger = new InMemoryOpenTofuControlStore();
@@ -30,6 +30,10 @@ test.each(["lost", "incomplete", "legacy-after-upgrade"])("install acknowledgeme
     authorizeInterfaceBearer: () => undefined,
     role: "takosumi-api", runtimeEnv: { TAKOSUMI_DEV_MODE: "1" },
     opentofuControlStore: ledger, gitInstallPlanStore: plans,
+    ...(mode === "no-runner" ? {} : { opentofuRunner: {
+      async plan(): Promise<never> { throw new Error("Install receipt must not launch a Plan"); },
+      async apply(): Promise<never> { throw new Error("Install receipt must not launch Apply"); },
+    } }),
   });
   const legacy = mode === "legacy-after-upgrade";
   const workspace = await operations.workspaces.createWorkspace({ handle: "cli-install-recovery", displayName: "CLI install recovery", type: legacy ? "organization" : "personal", ownerUserId: SUBJECT });
@@ -67,6 +71,7 @@ test.each(["lost", "incomplete", "legacy-after-upgrade"])("install acknowledgeme
     const response = await handleControlRoute({ request, url, store: accounts, operations });
     expect(response).toBeDefined();
     statuses.push(response!.status);
+    if (mode === "no-runner") return response!;
     if (statuses.length === 1) {
       acceptedId = (await response!.json()).installPlan.id;
       if (mode === "incomplete") return Response.json({ installPlan: { phase: "syncing_source" } }, { status: 201 });
@@ -79,6 +84,15 @@ test.each(["lost", "incomplete", "legacy-after-upgrade"])("install acknowledgeme
     expect(await runAppInstall(initialArgs, io)).toBe(1);
     expect(paths).toEqual(legacy ? [directPath, path] : [path]);
     expect(stdout).toEqual([]);
+    if (mode === "no-runner") {
+      expect(statuses).toEqual([400]);
+      expect(stderr.join("\n")).toContain("Runner");
+      expect(stderr.join("\n")).not.toContain("--idempotency-key");
+      expect(stderr.join("\n")).not.toContain(TOKEN);
+      expect(await plans.listOpenAttempts({ actorSubject: SUBJECT })).toHaveLength(0);
+      expect(await ledger.listRunsByWorkspace(workspace.id)).toHaveLength(0);
+      return;
+    }
     expect(statuses).toEqual([201]);
     expect(keyReadyBeforeSend).toEqual(legacy ? [true, true] : [true]);
     const key = retainedKey(stderr);
