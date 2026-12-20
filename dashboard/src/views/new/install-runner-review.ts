@@ -1,0 +1,82 @@
+import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { billingContributionHref, isHostedBillingLink } from "../../lib/hosted-billing-link.ts";
+import { loadPlatformContributions, platformContributionsForSlot } from "../../lib/platform-contributions.ts";
+import { currentSessionCheck } from "../account/lib/session.ts";
+import type { InstallAttempt } from "./use-install-attempt.ts";
+
+type Review = { readonly href: string; readonly state: "review" | "resume" | "blocked" };
+
+/** A display hint only. The billing service independently selects a pending
+ * offer and checks the exact Plan again on navigation and submission. */
+export function useInstallRunnerReview(attempt: InstallAttempt) {
+  const target = createMemo(() => {
+    const receipt = attempt.response();
+    const plan = receipt?.installPlan;
+    if (!receipt || receipt.invalidated || !plan?.planRunId || !plan.workspaceId ||
+      plan.runnerComputeProvider === "customer" || !plan.capsuleId ||
+      !(receipt.backgroundInstall?.stage === "preparing" ||
+        (plan.phase === "planning" && receipt.userAction.kind === "wait"))) return;
+    return new URLSearchParams({ workspaceId: plan.workspaceId, runnerPlanId: plan.planRunId }).toString();
+  });
+  const [review, setReview] = createSignal<Review>();
+  createEffect(on(target, (query) => {
+    setReview(undefined);
+    if (!query) return;
+    const session = currentSessionCheck();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted && session() && query === target();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let generation = 0;
+    const read = async (round: number) => {
+      if (!current() || document.hidden) return;
+      const id = ++generation;
+      try {
+        const catalog = await loadPlatformContributions({ signal });
+        const link = platformContributionsForSlot(catalog,"workspace.billing").find(
+          item => isHostedBillingLink(item) && item.href === "/api/v1/billing/account",
+        );
+        if (!link || !current() || id !== generation) return;
+        const values = new URLSearchParams(query);
+        const href = billingContributionHref(link, values.get("workspaceId")!, false) +
+          "&runnerPlanId=" + encodeURIComponent(values.get("runnerPlanId")!);
+        const result = await fetch(href, { headers: { accept:"application/json" }, signal,
+          credentials:"same-origin", cache:"no-store", redirect:"error" });
+        if (!current() || id !== generation) return;
+        if (!result.ok || result.headers.get("content-type")?.split(";")[0] !== "application/json") {
+          setReview(undefined);
+          return;
+        }
+        const value = await result.json();
+        if (!current() || id !== generation) return;
+        if (value && Object.keys(value).join() === "state" &&
+            (value.state === "review" || value.state === "resume" || value.state === "blocked")) {
+          setReview({href, state:value.state});
+          return;
+        }
+        setReview(undefined);
+        // An offer may not exist yet immediately after the Plan is created.
+        if (value?.state !== "unavailable") return;
+      } catch {
+        if (!current() || id !== generation) return;
+        setReview(undefined);
+      }
+      if (round < 2) timer = setTimeout(() => void read(round + 1), round ? 5000 : 1500);
+    };
+    const returned = () => {
+      clearTimeout(timer);
+      generation++;
+      if (!document.hidden) timer = setTimeout(() => void read(0), 100);
+    };
+    document.addEventListener("visibilitychange", returned);
+    window.addEventListener("focus", returned);
+    onCleanup(() => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", returned);
+      window.removeEventListener("focus", returned);
+    });
+    void read(0);
+  }));
+  return () => target() ? review() : undefined;
+}

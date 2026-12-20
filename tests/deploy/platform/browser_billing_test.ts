@@ -1368,6 +1368,11 @@ test("Next checkout uses a dedicated opted-in Workspace route and the existing p
   const yen = { key: "yen-quote-00000001", paymentMethodId: "method-1", maximumYen: "200", management: "1" };
   expect((await send("/quote", yen)).status).toBe(200);
   expect(await f.seen.dashboard.at(-1)!.request.text()).toBe(new URLSearchParams(yen).toString());
+  const exact = next + selected + "&runnerPlanId=plan-42";
+  expect((await fetch(request(exact), f.env)).status).toBe(200);
+  for (const suffix of ["&orderId=foo","&runnerPlanId=plan-42","&other=x"]) {
+    expect((await fetch(request(exact + suffix), f.env)).status).toBe(400);
+  }
   const review = "sha256:" + "a".repeat(64);
   expect((await send("/runner-approve", { review })).status).toBe(200);
   expect(await f.seen.dashboard.at(-1)!.request.text()).toBe(new URLSearchParams({ review }).toString());
@@ -1389,6 +1394,10 @@ test("Next checkout uses a dedicated opted-in Workspace route and the existing p
   expect(f.seen.generic).toHaveLength(0);
   f.rpc.fetchWorkspaceDashboard = async () => new Response(null, { status: 303, headers: { location: next + selected + "&orderId=order-1" } });
   expect((await send("/approve", { order: "{}" })).status).toBe(303);
+  expect((await send("/runner-approve", {review})).status).toBe(503);
+  f.rpc.fetchWorkspaceDashboard = async () => new Response(null, { status:303, headers:{ location:exact } });
+  expect((await send("/runner-approve", {review})).status).toBe(303);
+  expect((await send("/approve", {order:"{}"})).status).toBe(503);
   for (const location of ["https://other.example/", next + "?workspaceId=other", next + selected + "&unknown=x"]) {
     f.rpc.fetchWorkspaceDashboard = async () => new Response(null, { status: 303, headers: { location } });
     expect((await send("/approve", { order: "{}" })).status).toBe(503);

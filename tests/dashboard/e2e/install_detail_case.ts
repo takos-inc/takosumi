@@ -2651,6 +2651,65 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.attempts.log.answers).toHaveLength(1);
     });
 
+    for (const provider of ["operator", "customer"] as const) {
+      test(`Runner approval return keeps the exact ${provider} installation and never submits Apply`, async ({page}) => {
+        await page.setViewportSize({width:390,height:844});
+        let reviewed = false;
+        const fixture = await detailFixture(page, base, false, false, "estimated", {
+          runnerComputeProvider: provider,
+          backgroundInstall: () => ({stage:reviewed ? "review" : "preparing"}),
+        });
+        const calls:string[]=[];
+        await page.route("**/__takosumi/platform/contributions", route=>route.fulfill({json:{
+          kind:"takosumi.platform-extension-contributions@v1",
+          contributions:[{id:"hosted-workspace-billing",slot:"workspace.billing",presentation:"link",
+            href:"/api/v1/billing/account",label:"Usage and billing"}],
+        }}));
+        const exact = "/api/v1/billing/account?workspaceId=ws_alpha&runnerPlanId="+planId;
+        await page.route("**/api/v1/billing/account?**",route=>{
+          const req=route.request();
+          const url=new URL(req.url());
+          calls.push(req.method()+" "+url.pathname+url.search);
+          return route.fulfill({json:{state:"review"}});
+        });
+        await page.context().route("**/api/v1/billing/account?**",route=>route.fulfill({
+          contentType:"text/html",body:"<h1>Review Runner charges</h1>",
+        }));
+        await page.goto(sourceUrl);
+        await openInstallSheet(page);
+        const card=page.getByTestId("install-runner-review");
+        if(provider==="customer"){
+          await expect(page.getByTestId("background-install-progress")).toBeVisible();
+          await expect(card).toHaveCount(0);
+          expect(calls).toEqual([]);
+          return;
+        }
+        const link=card.getByRole("link",{name:"Review Runner charges"});
+        await expect(link).toHaveAttribute("href",exact);
+        await expect(link).toHaveAttribute("target","_blank");
+        await expect(card).toContainText("Return here");
+        await expect(page.getByTestId("background-install-progress")).toHaveCount(0);
+        await expectNoHorizontalOverflow(page,"Runner approval");
+        const accepted=[...fixture.mutations];
+        const saved=page.url();
+        const popupPromise=page.waitForEvent("popup");
+        await link.click();
+        const popup=await popupPromise;
+        await expect(popup.getByRole("heading")).toHaveText("Review Runner charges");
+        expect(new URL(popup.url()).pathname+new URL(popup.url()).search).toBe(exact);
+        reviewed=true;
+        await popup.close();
+        await page.bringToFront();
+        await expect(card).toHaveCount(0);
+        await expect(planReview(page).getByTestId("install-plan-cost")).toContainText("$12.50");
+        expect(page.url()).toBe(saved);
+        expect(fixture.attempts.log.creates).toHaveLength(1);
+        expect(fixture.mutations).toEqual(accepted);
+        expect(calls.length).toBeGreaterThan(0);
+        expect(calls.every(call=>call==="GET "+exact)).toBe(true);
+      });
+    }
+
     test("background install returns to the same authorized app through Home and rechecks by GET", async ({ page }) => {
       let paid = false;
       const fixture = await detailFixture(page, base, false, false, "estimated", {

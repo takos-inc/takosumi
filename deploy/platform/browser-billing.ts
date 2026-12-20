@@ -304,7 +304,7 @@ export async function handlePlatformBrowserBillingRequest(
   const allowedQuery = statement
     ? ["workspaceId", "startMs", "after"]
     : account
-    ? method === "GET" ? ["workspaceId", "orderId"] : ["workspaceId"]
+    ? method === "GET" ? ["workspaceId", "orderId", "runnerPlanId"] : ["workspaceId"]
     : method === "GET" ? ["workspaceId", "format"] : ["workspaceId"];
   if (statement) {
     const period = query.get("startMs") ?? "";
@@ -317,6 +317,10 @@ export async function handlePlatformBrowserBillingRequest(
   }
   if (account && (!exactViewWorkspace(selectedWorkspace) ||
     (query.has("orderId") && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(query.get("orderId") ?? "")))) {
+    return response(400, "invalid_billing_request");
+  }
+  if (query.has("runnerPlanId") && (url.pathname !== accountPath || method !== "GET" || query.has("orderId") ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(query.get("runnerPlanId") ?? ""))) {
     return response(400, "invalid_billing_request");
   }
   if (baseView) allowedQuery.push("lang");
@@ -495,10 +499,12 @@ function validAccountReturn(location: string, source: URL, workspace: string | n
   try {
     const target = new URL(location, source);
     const query = target.searchParams;
+    const runner = source.pathname === accountPath + "/runner-approve";
+    const detail = runner ? "runnerPlanId" : "orderId";
     return target.origin === source.origin && !target.username && !target.password && !target.hash &&
       target.pathname === accountPath && query.get("workspaceId") === workspace &&
-      [...query.keys()].every(name => (name === "workspaceId" || name === "orderId") && query.getAll(name).length === 1) &&
-      (!query.has("orderId") || /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(query.get("orderId") ?? ""));
+      [...query.keys()].every(name => (name === "workspaceId" || name === detail) && query.getAll(name).length === 1) &&
+      ((!runner && !query.has(detail)) || /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(query.get(detail) ?? ""));
   } catch { return false; }
 }
 

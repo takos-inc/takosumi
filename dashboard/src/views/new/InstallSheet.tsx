@@ -45,6 +45,7 @@ import { friendlyError } from "../../lib/error-copy.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { interfaceLabel } from "../../lib/interface-labels.ts";
 import { providerConnectionStatusLabel } from "../../lib/labels.ts";
+import { useInstallRunnerReview } from "./install-runner-review.ts";
 import { installDestination } from "./install-destination.ts";
 import { readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
@@ -746,6 +747,7 @@ export function InstallScreen(props: {
   const [applyActive, setApplyActive] = createSignal(false);
   const [progressOwned, setProgressOwned] = createSignal(false);
   const attempt = () => props.attempt;
+  const runnerReview = useInstallRunnerReview(props.attempt);
   const view = () => props.attempt.view();
   const plan = () => props.attempt.response()?.installPlan;
   const sheet = () => props.attempt.sheet();
@@ -1580,7 +1582,21 @@ export function InstallScreen(props: {
       </Show>
       <ScreenError attempt={props.attempt} />
       <div class="iv-install-live" data-testid="install-live-status" ref={setStatusMount} hidden={holdInitialReview()} />
-      <ProgressLine attempt={props.attempt} hidden={progressOwned() || holdInitialReview()} handoff={props.handoff} />
+      <Show when={runnerReview()}>
+        {(review) => <aside class="iv-setup-note" data-testid="install-runner-review">
+          <strong role="status">{t(review().state === "blocked" ? "installStore.runnerBlocked"
+            : review().state === "resume" ? "installStore.runnerReserved" : "installStore.runnerPending")}</strong>
+          <p>{t("installStore.runnerReturn")}</p>
+          <div class="iv-action-row">
+            <Button href={review().href} target="_blank" rel="noopener noreferrer" variant="primary"
+              icon={<ExternalLink size={16} />}>{t("installStore.runnerReview")}</Button>
+            <Show when={view().canDiscard && !props.attempt.pendingBackgroundId()}>
+              <StopButton attempt={props.attempt} />
+            </Show>
+          </div>
+        </aside>}
+      </Show>
+      <ProgressLine attempt={props.attempt} hidden={!!runnerReview() || progressOwned() || holdInitialReview()} handoff={props.handoff} />
 
       <div class="iv-configuration-content" id="iv-configuration-editor" hidden={holdInitialReview()}>
         <Show when={!locked() && !moduleAction() && runnerCostHint(props.attempt)}>
@@ -1674,12 +1690,14 @@ export function InstallScreen(props: {
             </Button>
           </div>
         }>
-          <InstallProgressCard
-            stage="preparing"
-            accepted
-            statusText={t("installStore.progress.preparingHuman")}
-            testId="background-install-progress"
-          />
+          <Show when={!runnerReview()}>
+            <InstallProgressCard
+              stage="preparing"
+              accepted
+              statusText={t("installStore.progress.preparingHuman")}
+              testId="background-install-progress"
+            />
+          </Show>
         </Show>
       }>
         <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} detailsMount={detailsMount()} composing={!!activeComposition()} />}>
