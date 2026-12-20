@@ -17,7 +17,7 @@ const accountPath = "/api/v1/billing/account";
 const statementPath = `${accountPath}/statement`;
 const readPaths = new Set([accountPath, statementPath, basePath, `${basePath}/subscription`, `${basePath}/top-up`]);
 const actionPaths = new Set([
-  `${accountPath}/quote`, `${accountPath}/approve`, `${accountPath}/cancel`,
+  `${accountPath}/runner-approve`, `${accountPath}/quote`, `${accountPath}/approve`, `${accountPath}/cancel`,
   basePath,
   `${basePath}/subscription`, `${basePath}/subscription/cancel`,
   `${basePath}/subscription/plan`, `${basePath}/top-up`,
@@ -477,6 +477,7 @@ export async function handlePlatformBrowserBillingRequest(
 // gateway accepts only a bounded browser form with no caller-supplied scope.
 function accountFields(path: string, fields: Record<string, unknown>): boolean {
   const names = Object.keys(fields);
+  if (path === `${accountPath}/runner-approve`) return names.length === 1 && typeof fields.review === "string" && /^sha256:[a-f0-9]{64}$/u.test(fields.review);
   if (path === `${accountPath}/approve`) return names.length === 1 && typeof fields.order === "string" && !!fields.order;
   if (typeof fields.key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{15,127}$/u.test(fields.key)) return false;
   if (path === `${accountPath}/cancel`) return names.length === 2 && (fields.service === "management" || fields.service === "runtime");

@@ -1368,7 +1368,13 @@ test("Next checkout uses a dedicated opted-in Workspace route and the existing p
   const yen = { key: "yen-quote-00000001", paymentMethodId: "method-1", maximumYen: "200", management: "1" };
   expect((await send("/quote", yen)).status).toBe(200);
   expect(await f.seen.dashboard.at(-1)!.request.text()).toBe(new URLSearchParams(yen).toString());
+  const review = "sha256:" + "a".repeat(64);
+  expect((await send("/runner-approve", { review })).status).toBe(200);
+  expect(await f.seen.dashboard.at(-1)!.request.text()).toBe(new URLSearchParams({ review }).toString());
   const count = f.seen.dashboard.length;
+  expect((await send("/runner-approve", { review, amount: "1" })).status).toBe(400);
+  expect((await send("/runner-approve", { review: "bad" })).status).toBe(400);
+  expect((await send("/runner-approve", { review }, "https://other.example")).status).toBe(403);
   for (const maximumYen of ["0", "1.2", "1e3", "-1", " 2", "", "10000000000"]) {
     expect((await send("/quote", { ...yen, maximumYen })).status).toBe(400);
   }
