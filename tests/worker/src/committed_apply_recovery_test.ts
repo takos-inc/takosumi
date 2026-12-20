@@ -13,7 +13,7 @@ import { stableJsonDigest } from "../../../core/adapters/source/digest.ts";
 import { seedCapsuleModel, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY, fixtureExecutionEvidence } from "../../helpers/deploy-control/model_fixture.ts";
 
 const DIGEST = `sha256:${"a".repeat(64)}` as const;
-async function fixture(failure = false, afterWorkerUpdate = false, missingOutput = false) {
+async function fixture(failure = false, afterWorkerUpdate = false, missingOutput = false, executorId?: string) {
   const store = new InMemoryOpenTofuControlStore();
   const seeded = await seedCapsuleModel(store, {
     requiredProviders: [],
@@ -25,7 +25,7 @@ async function fixture(failure = false, afterWorkerUpdate = false, missingOutput
       },
     } : {}),
   });
-  const profile = createDefaultRunnerProfiles(1)[0]!;
+  const profile = { ...createDefaultRunnerProfiles(1)[0]!, ...(executorId ? { executorId } : {}) };
   let calls = 0, reads = 0, inspections = 0;
   let phase = "completed", status = "valid", malformed = false;
   let responseStatus = failure ? 500 : 200;
@@ -59,14 +59,20 @@ async function fixture(failure = false, afterWorkerUpdate = false, missingOutput
       fetch: async () => { calls++; throw new Error("unexpected mutation transport"); },
     }),
   } } as unknown as CloudflareWorkerEnv);
+  const planner = {
+    apply: async () => { throw new Error("planning cannot Apply"); },
+    plan: async () => ({ planDigest: DIGEST, planArtifact: { kind: "runner-local" as const, ref: "opaque-plan", digest: DIGEST }, providerLockArtifact: null }),
+  };
   const planning = new OpenTofuController({ store,
-    runner: { apply: async () => { throw new Error("planning cannot Apply"); }, plan: async () => ({ planDigest: DIGEST, planArtifact: { kind: "runner-local", ref: "opaque-plan", digest: DIGEST }, providerLockArtifact: null }) },
+    runner: planner,
+    ...(executorId ? { runnerExecutors: new Map([[executorId, planner]]) } : {}),
     runnerProfiles: [profile], defaultRunnerProfileId: profile.id,
     artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(), executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
   });
   const { planRun } = await planning.createCapsulePlan(seeded.capsule.id);
   expect(planRun.status).toBe("succeeded");
   const controller = new OpenTofuController({ store, runner, runnerProfiles: [profile], defaultRunnerProfileId: profile.id,
+    ...(executorId ? { runnerExecutors: new Map([[executorId, runner]]) } : {}),
     artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
     executionEvidenceAuthority: afterWorkerUpdate ? {
       ...FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
@@ -295,8 +301,10 @@ test("only the determined persisted provider failure HTTP 500 settles; other err
 });
 
 
-test("Core selects the configured executor, never a persisted/default observer's adapter", async () => {
-  const f = await fixture(); const profile = { ...f.job.runnerProfile!, executorId: "configured-worker-fixture" };
+for (const changed of [false, true]) test(`Core keeps the Plan executor pinned during Apply recovery (changed=${changed})`, async () => {
+  const executorId = "configured-worker-fixture";
+  const f = await fixture(false, false, false, changed ? undefined : executorId);
+  const profile = { ...f.job.runnerProfile!, executorId };
   const apply = async (job: OpenTofuApplyJob) => ({ stateDigest: DIGEST, rawOutputRef: job.rawOutputRef, outputs: {}, executionEvidence: fixtureExecutionEvidence(job, "apply") });
   const other = { apply, plan: async () => { throw new Error("not planning"); } };
   const call = spyOn(other, "apply");
@@ -307,7 +315,16 @@ test("Core selects the configured executor, never a persisted/default observer's
   const operations = { dispatchQueuedRun: controller.dispatchQueuedRun.bind(controller) };
   const dispatchOwnedRun = bindRunOwnerDispatch({ operations }, f.runner);
   try {
-    await dispatchOwnedRun({ action: "apply", runId: f.run.id, workspaceId: f.run.workspaceId });
+    const dispatch = () => dispatchOwnedRun({ action: "apply", runId: f.run.id, workspaceId: f.run.workspaceId });
+    if (changed) {
+      const saved = await f.store.getApplyRun(f.run.id);
+      await expect(dispatch()).rejects.toMatchObject({ details: { reason: "runner_assignment_changed" } });
+      expect(call).not.toHaveBeenCalled();
+      expect(f.counts()).toEqual({ calls: 0, reads: 0, inspections: 0 });
+      expect(await f.store.getApplyRun(f.run.id)).toEqual(saved);
+      return;
+    }
+    await dispatch();
     expect(call).toHaveBeenCalledTimes(1); expect(f.counts()).toEqual({ calls: 0, reads: 0, inspections: 0 });
     expect((await f.store.getApplyRun(f.run.id))?.status).toBe("succeeded");
   } finally { call.mockRestore(); }
