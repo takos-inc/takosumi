@@ -8,6 +8,7 @@ import {
 } from "../../../../core/domains/deploy-control/mod.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../../core/adapters/storage/artifact-references.ts";
+import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { SourcesService } from "../../../../core/domains/sources/mod.ts";
 import {
   FIXTURE_CLOUDFLARE_MIRROR_EVIDENCE,
@@ -204,10 +205,16 @@ test("an independent plan keeps the pre-retirement digest frame", async () => {
   const inputs = await store.getPlanRunInputs(plan.planRun.id);
   const stored = await store.getPlanRun(plan.planRun.id);
   expect(inputs).toBeDefined();
-  // Golden SHA-256 of the pre-retirement frame for this deterministic fixture:
-  // { planRunInputs: inputs, dependencySnapshot: null }. Do not derive the
-  // expectation with the production framing helper: dropping that null must fail.
-  expect(stored?.executionInputsDigest).toBe("sha256:ecaaf961558c8533d703c1d12b2df7c5a808d59ce6291edbe218b103051cdbd9");
+  if (!inputs?.runnerAssignment) throw new Error("Missing assigned Runner");
+  const { runnerAssignment, ...legacyInputs } = inputs;
+  expect(stored?.runnerAssignment).toEqual(runnerAssignment);
+  // Check both deterministic frames independently of the production helper.
+  // Older Plans have no assignment. New Plans must bind the selected Runner.
+  const legacy = await stableJsonDigest({ planRunInputs: legacyInputs, dependencySnapshot: null });
+  expect(legacy).toBe("sha256:ecaaf961558c8533d703c1d12b2df7c5a808d59ce6291edbe218b103051cdbd9");
+  const current = await stableJsonDigest({ planRunInputs: inputs, dependencySnapshot: null });
+  expect(current).toBe("sha256:0517b8fd346cdaa234efc2619e9c3f509a90702a8fc80103d9d8937096f58836");
+  expect(stored?.executionInputsDigest).toBe(current);
   expect(plan.planRun.status).toBe("succeeded");
   const applied = await controller.createApplyRun({
     planRunId: plan.planRun.id,
