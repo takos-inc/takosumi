@@ -122,3 +122,27 @@ The caller is responsible for durable retention and matching the attempt,
 lease, work approval and resulting State before using the observation.
 The Node Docker launcher's separate timing callback includes preparation,
 dispatch and retirement. Its dispatch already contains the observed request.
+
+## Node Docker request recovery
+
+Apply PostgreSQL migration 129 before using this launcher. The nullable
+`docker_request` field on the existing launch record requires no backfill.
+It is specific to the Node deployment. The Worker D1 schema is unchanged.
+
+Within a Docker dispatch the Node transport clock records one request. The
+launcher writes its projected observation and integrity digest in the same
+statement that retires the confirmed attempt. A different lease, duplicate
+request, missing clock or incomplete exchange leaves the measurement empty.
+A lost retirement acknowledgement can be reconciled by the existing
+`recoverDockerRunner` operation. If the dispatch is still uncertain, keep
+the hold and reconcile the execution and State. Never repeat Apply to
+obtain timing.
+
+Use `readDockerRequest` with the original trusted connection invocation.
+It requires a removed container and matching, successful, lease-free records
+for the run and plan. A null result is unresolved, never zero elapsed time.
+Errors reading storage also require reconciliation. The integrity digest
+detects drift within trusted storage. It does not authenticate a data source
+or authorize spending. Separately verify the historical assignment, payer,
+approval, committed State and reservation before settling a work item.
+Provider failures and ambiguous completions need separate review.

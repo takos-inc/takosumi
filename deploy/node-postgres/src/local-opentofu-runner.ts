@@ -2423,7 +2423,7 @@ async function runRunner(
     ...(signal ? { signal } : {}),
   };
   const path = `/runs/${encodeURIComponent(runId)}`;
-  const finish = transport.observeRequest && (action === "plan" || action === "apply" || action === "destroy")
+  const finish = action === "plan" || action === "apply" || action === "destroy"
     ? startRunnerRequest(runId, action, transport.observeRequest) : undefined;
   let response: Response;
   let text: string;

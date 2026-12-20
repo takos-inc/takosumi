@@ -2,13 +2,16 @@
  * real isolated Docker containers. Set TMPDIR and TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE to a scratch directory and a local image digest.
  * It uses an already-present pinned image, makes no ports or network access,
  * and transfers plans and State through the Runner's own artifact HTTP API. */
+import { readDockerRequest } from "../deploy/node-postgres/src/docker-request-record.ts";
+import type { ConnectionRunnerInvocation } from "../core/domains/deploy-control/connection_runner.ts";
 import { startRunnerRequest, type RunnerRequestObservation } from "../deploy/node-postgres/src/runner-request-clock.ts";
 import { PGliteSqlClient } from "../tests/helpers/deploy-control/pglite_sql_client.ts";
 import { claimConnectionLaunch, type LaunchApproval } from "../deploy/node-postgres/src/connection-launch.ts";
 import { dockerConnectionLauncher, localDockerCommand, type DockerRunnerTiming } from "../deploy/node-postgres/src/docker-connection-runner.ts";
 import { parseLocalRunnerImageIdentity } from "./lib/runner-image-native-proof.ts";
 import { createHash } from "node:crypto";
-import { createConnectionRunner, type ConnectionRunnerHost } from "../core/domains/deploy-control/mod.ts";
+import { SqlOpenTofuControlStore } from "../core/domains/deploy-control/store_sql.ts";
+import { OpenTofuController, createConnectionRunner, type ConnectionRunnerHost } from "../core/domains/deploy-control/mod.ts";
 import type { ApplyRun, PlanRun, RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import type { OpenTofuApplyJob, OpenTofuPlanJob, OpenTofuRunner } from "../core/domains/deploy-control/mod.ts";
 import { stableJsonDigest } from "../core/shared/runtime/digest.ts";
@@ -69,7 +72,6 @@ async function postThroughBridge(
   const reader = child.stdout.getReader();
   const timeout = setTimeout(() => child.kill("SIGKILL"), MAX_COMMAND_MS);
   let finish: ReturnType<typeof startRunnerRequest> | undefined;
-  let observation: RunnerRequestObservation | undefined;
   try {
     let header = "";
     const chunks: Buffer[] = [];
@@ -83,7 +85,7 @@ async function postThroughBridge(
         header += Buffer.from(value).toString("ascii");
         assert("ready\n".startsWith(header), "invalid bridge handshake");
         if (header !== "ready\n") continue;
-        finish = startRunnerRequest(runId, action, (event) => { observation = event; });
+        finish = startRunnerRequest(runId, action);
         child.stdin.write(input);
         await child.stdin.end();
         continue;
@@ -98,10 +100,10 @@ async function postThroughBridge(
       }
       chunks.push(Buffer.from(value));
     }
-    assert(await child.exited === 0 && complete && observation?.outcome === "response", "incomplete bridge response");
+    assert(await child.exited === 0 && complete, "incomplete bridge response");
     const response = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     assert(response && typeof response.status === "number" && typeof response.body === "string", "invalid response");
-    return { status: response.status, body: response.body, observation };
+    return { status: response.status, body: response.body };
   } finally {
     finish?.("unknown");
     clearTimeout(timeout);
@@ -136,7 +138,7 @@ async function ready(id: string) {
   assert(health === "ready", "isolated Runner did not become ready");
 }
 
-async function post(containerId: string, job: OpenTofuPlanJob | OpenTofuApplyJob, windows?: RunnerRequestObservation[]): Promise<RecordValue> {
+async function post(containerId: string, job: OpenTofuPlanJob | OpenTofuApplyJob): Promise<RecordValue> {
   const action = "applyRun" in job ? (job.applyRun.operation === "destroy" ? "destroy" : "apply") : "plan";
   const runId = "applyRun" in job ? job.applyRun.id : job.planRun.id;
   const response = await postThroughBridge(containerId, JSON.stringify({
@@ -149,13 +151,12 @@ async function post(containerId: string, job: OpenTofuPlanJob | OpenTofuApplyJob
   assert(response.status === 200, `${action} HTTP ${response.status}`);
   const body = JSON.parse(response.body) as RecordValue;
   assert(body.status === "succeeded", `${action} failed: ${String(body.status)} ${String(body.stderr ?? "").slice(0, 500)}`);
-  if (windows) windows.push(response.observation);
   return body;
 }
 
-type OperatorTrial = { workspaceId: string; planRunId: string; applyRunId: string };
+type OperatorTrial = { billingSubjectId: string; workspaceId: string; planRunId: string; applyRunId: string };
 function parseTrial(input: unknown): OperatorTrial {
-  const keys = ["applyRunId", "planRunId", "workspaceId"];
+  const keys = ["applyRunId", "billingSubjectId", "planRunId", "workspaceId"];
   assert(input && typeof input === "object" && Object.keys(input).sort().join() === keys.join() &&
     Object.values(input).every(value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)),
     "invalid local trial");
@@ -171,7 +172,7 @@ async function main() {
   const WORKSPACE = trial?.workspaceId ?? "proof-workspace";
   const PLAN_ID = trial?.planRunId ?? "connection-proof-plan";
   const APPLY_ID = trial?.applyRunId ?? "connection-proof-apply";
-  const windows: RunnerRequestObservation[] | undefined = trial ? [] : undefined;
+  const invocations: ConnectionRunnerInvocation[] = [];
   const image = process.env.TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE;
   assert(image && /^sha256:[a-f0-9]{64}$/.test(image), "set TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE to the pinned local sha256 image ID");
   const tempEnv = process.env.TMPDIR;
@@ -202,7 +203,7 @@ async function main() {
       values ($1,$2,'proof-project','proof','preview','source','config','active','{}',1,1,$3,1,'active',1)`,
       [owner.capsuleId, WORKSPACE, OWNER]);
     const launch = dockerConnectionLauncher(client, async (id, invocation) => {
-          await ready(id);
+      await ready(id);
       const runId = invocation.runId;
       await restoreSource(id, runId);
       if (invocation.planRunId === DESTROY_PLAN_ID) {
@@ -221,7 +222,7 @@ async function main() {
       const executor: OpenTofuRunner = {
         customerOwnerAccountId: OWNER,
         plan: async (job) => {
-          const result = await post(id, job, windows);
+          const result = await post(id, job);
           const artifactInfo = result.planArtifact as RecordValue | undefined;
           assert(typeof result.planDigest === "string" && artifactInfo?.kind === "runner-local", "Plan artifact receipt absent");
           const output = (result.plannedOutputs as RecordValue | undefined)?.proof_value as RecordValue | undefined;
@@ -237,7 +238,7 @@ async function main() {
           return { planDigest, planArtifact: { kind: "runner-local", ref, digest: planDigest, sizeBytes: planBytes.length } };
         },
         apply: async (job) => {
-          const result = await post(id, job, windows);
+          const result = await post(id, job);
           const outputs = result.outputs as RecordValue | undefined;
           assert((outputs?.proof_value as RecordValue | undefined)?.value === "connection-backed-runner-ok", "Apply output mismatch");
           state = await artifact(id, `/runs/${runId}/artifacts/tfstate`);
@@ -270,6 +271,7 @@ async function main() {
       }),
       withIsolatedRunner: async (invocation, control, dispatch, approval) => {
         await claimConnectionLaunch(client, invocation, control, approval);
+        invocations.push(invocation);
         const result = await launch(invocation, control, dispatch, approval);
         const observed = timings.at(-1);
         assert(!pending.length && observed?.removed && observed.outcome === "confirmed" &&
@@ -284,10 +286,18 @@ async function main() {
     // retirement below use the Node launcher's real implementation.
     async function lease(run: PlanRun | ApplyRun, kind: string) {
       const leaseToken = crypto.randomUUID();
+      // Historical funding evidence stays in the control store. Do not
+      // forward the synthetic payer identity or approval in the guest job.
+      const stored = trial && kind === "plan" ? {
+        ...run, executionInputsDigest: await stableJsonDigest({ source, variables, profileId }),
+        auditEvents: [{ id: "trial-policy", type: "plan.policy_evaluated", at: Date.now(), data: { billing: {
+          identityVersion: 1, capsuleId: owner.capsuleId, payerAccountId: trial.billingSubjectId,
+        } } }],
+      } : run;
       await client.query(`insert into takosumi_runs
         (id,kind,space_id,installation_id,status,lease_token,heartbeat_at,created_at,run_json)
         values ($1,$2,$3,$4,'running',$5,$6::bigint,$6::bigint::text,$7)`,
-        [run.id, kind, WORKSPACE, owner.capsuleId, leaseToken, Date.now(), JSON.stringify(run)]);
+        [run.id, kind, WORKSPACE, owner.capsuleId, leaseToken, Date.now(), JSON.stringify(stored)]);
       return { runId: run.id, leaseToken };
     }
     const { profileId, runner } = await createConnectionRunner(target, host);
@@ -308,7 +318,8 @@ async function main() {
       createdAt: Date.now(), updatedAt: Date.now(), auditEvents: [],
     } as const;
     const planRun: PlanRun = {
-      ...identity, id: PLAN_ID, source, sourceDigest: await stableJsonDigest(source),
+      ...identity, id: PLAN_ID,
+      source, sourceDigest: await stableJsonDigest(source),
       variablesDigest: await stableJsonDigest(variables), policy, policyDecisionDigest: await stableJsonDigest(policy),
       requiredProviders: [], requiredProviderRequirements: [], ownershipEpoch: 1, appManagementEpoch: 1,
       runnerAssignment: { runnerProfileId: profileId, executorId: EXECUTOR, selfManaged: !trial, connectionBacked: true },
@@ -340,13 +351,35 @@ async function main() {
     const output = applyResult.outputs?.proof_value;
     assert(output?.value === "connection-backed-runner-ok", "connection-backed Apply did not complete");
     if (trial) {
+      // Synthetic terminal Plan linkage, independent of the request records.
+      await client.query(`update takosumi_runs set run_json=jsonb_set(run_json,
+        '{appliedApplyRunId}',to_jsonb($2::text)) where id=$1`, [PLAN_ID,APPLY_ID]);
+      // Only persisted evidence is allowed to leave the helper. Reopen the
+      // database without any of the dispatch-time observer closures.
+      const restored = await PGliteSqlClient.fromDataDirSnapshot(await client.snapshotDataDir());
+      const windows: RunnerRequestObservation[] = [];
+      try {
+        const controller = new OpenTofuController({ store: new SqlOpenTofuControlStore({client: restored}) });
+        const execution = await controller.readRunnerExecution({
+          workspaceId: WORKSPACE, planRunId: PLAN_ID, applyRunId: APPLY_ID, phase: "settle",
+        });
+        assert(execution?.authorized && execution.funding === "official" &&
+          execution.billingSubjectId === trial.billingSubjectId && execution.capsuleId === owner.capsuleId &&
+          execution.runnerProfileId === profileId, "unconfirmed historical assignment");
+        for (const [index, invocation] of invocations.entries()) {
+          const saved = await readDockerRequest(restored, invocation);
+          assert(saved && saved.attempt === timings[index]?.attempt &&
+            saved.invocationDigest === timings[index]?.invocationDigest, "missing durable request");
+          windows.push(saved.observation);
+        }
+      } finally { await restored.close(); }
       assert(runner.computeProvider === "operator" && windows?.length === 2 &&
         windows[0]?.runId === PLAN_ID && windows[1]?.runId === APPLY_ID &&
         windows[0].startedAt < windows[1].startedAt &&
         timings.length === 2 && applyResult.stateDigest, "missing operator proof");
       // The module only creates an output. No provider resources survive.
       console.log(JSON.stringify({
-        kind: "takosumi.docker-runner-operator-trial@v2", imageDigest: image,
+        kind: "takosumi.docker-runner-operator-trial@v3", imageDigest: image,
         descriptorDigest: descriptor.descriptorDigest, computeProvider: runner.computeProvider,
         profileId, network: "none", windows, timings, planDigest, stateDigest: applyResult.stateDigest,
       }));

@@ -1865,10 +1865,33 @@ test("Postgres v112 adds nullable compatibility declarations without upgrading l
     expect(result.rows).toEqual([
       { root_module_variable_declarations_json: null },
     ]);
-    expect(postgresStorageMigrationStatements.slice(-5).map((entry) => entry.version)).toEqual([124, 125, 126, 127, 128]);
+    expect(postgresStorageMigrationStatements.slice(-6).map((entry) => entry.version)).toEqual([124, 125, 126, 127, 128, 129]);
   } finally {
     await client.close();
   }
+});
+
+test("Postgres v129 keeps prior Docker attempts and never backfills measured time", async () => {
+  const client = await PGliteSqlClient.createThroughMigrationVersion(128);
+  try {
+    await client.exec(`insert into takosumi_connection_runner_launches
+      (run_id, approval_digest, invocation_digest, docker_attempt, docker_image, docker_state)
+      values ('active','approval-1','invocation-1',gen_random_uuid(),'image','dispatched'),
+             ('done','approval-2','invocation-2',gen_random_uuid(),'image','removed')`);
+    const migration = postgresStorageMigrationStatements.find((entry) => entry.version === 129);
+    expect(migration?.id).toBe("deploy.connection_runner_launches.request");
+    await client.exec(migration!.sql);
+    const result = await client.rawQuery(
+      "select run_id, docker_state, docker_request from takosumi_connection_runner_launches order by run_id",
+    );
+    expect(result.rows).toEqual([
+      { run_id: "active", docker_state: "dispatched", docker_request: null },
+      { run_id: "done", docker_state: "removed", docker_request: null },
+    ]);
+    await expect(client.exec(
+      "update takosumi_connection_runner_launches set docker_request='{}' where run_id='active'",
+    )).rejects.toThrow("takosumi_docker_request_retired");
+  } finally { await client.close(); }
 });
 
 test("Postgres migration end-state mirrors Drizzle indexes for every deploy table", async () => {

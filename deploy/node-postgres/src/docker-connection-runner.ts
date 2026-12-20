@@ -6,6 +6,8 @@ import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-co
 import { RUN_HEARTBEAT_STALE_MS, type OpenTofuRunner, type RunExecutionControl } from "../../../core/domains/deploy-control/mod.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import type { ConnectionRunnerRegistration } from "./connection-runners.ts";
+import { withRunnerRequestRecorder } from "./runner-request-clock.ts";
+import { dockerRequestRecorder, sealDockerRequest } from "./docker-request-record.ts";
 import { dockerMutationTransport } from "./docker-mutation-receipt.ts";
 
 type DockerCommand = (args: string[]) => Promise<string>;
@@ -112,17 +114,19 @@ export function dockerConnectionLauncher(
     };
     check();
     const attempt = randomUUID();
+    const approvalDigest = await stableJsonDigest(approval.approvalId);
     const { rows } = await client.query<Attempt>(
       `update takosumi_connection_runner_launches set docker_attempt=$2, docker_image=$3, docker_state='starting'
        where run_id=$1 and docker_attempt is null and invocation_digest=$4 and approval_digest=$5
          and exists (select 1 from takosumi_runs where id=$1 and status='running' and lease_token=$6
            and heartbeat_at + $7::bigint > extract(epoch from clock_timestamp()) * 1000 for update)
        returning docker_attempt, docker_image, invocation_digest, docker_state`,
-      [input.runId, attempt, input.imageDigest, await stableJsonDigest(input), await stableJsonDigest(approval.approvalId),
+      [input.runId, attempt, input.imageDigest, await stableJsonDigest(input), approvalDigest,
         lease.leaseToken, RUN_HEARTBEAT_STALE_MS],
     );
     const row = rows[0];
     if (!row || row.docker_attempt !== attempt) throw new Error("Docker Runner already claimed or unavailable");
+    const recorder = dockerRequestRecorder(input);
     const anchor = Date.now();
     const start = performance.now();
     let claimed = false;
@@ -154,20 +158,31 @@ export function dockerConnectionLauncher(
       check();
       const transport = dockerMutationTransport(runner, input);
       sentAt = performance.now();
-      const result = await dispatch(transport, {
+      const result = await withRunnerRequestRecorder(recorder.begin, () => dispatch(transport, {
         runId: input.runId, profileId: input.profileId, imageDigest: row.docker_image, isolation: "single-run",
-      });
+      }));
       confirmed = true;
       return result;
     } finally {
       const end = performance.now();
+      const dispatchStartedAt = sentAt === undefined ? null : anchor + Math.floor(sentAt - start);
+      const dispatchMs = end - (sentAt ?? end);
+      const observation = recorder.finish(dispatchStartedAt ?? 0, dispatchMs);
       // Once the dispatch fence is won only this attempt can prove that
       // cancellation happened before dispatch. Never retire an unknown job.
       let readyForCleanup = !claimed;
       if (claimed && (confirmed || sentAt === undefined)) {
         try {
-          const retired = await client.query(`update takosumi_connection_runner_launches set docker_state='retiring'
-            where run_id=$1 and docker_attempt=$2 and docker_state='dispatched' returning run_id`, [input.runId, attempt]);
+          const record = confirmed && observation
+            ? await sealDockerRequest(attempt, row.invocation_digest, approvalDigest, observation) : null;
+          const retired = await client.query(`update takosumi_connection_runner_launches set docker_state='retiring',
+              docker_request=case when exists (
+                select 1 from takosumi_runs where id=$1 and status='running' and lease_token=$7 for update
+              ) then $3::jsonb else null end
+            where run_id=$1 and docker_attempt=$2 and docker_state='dispatched' and docker_request is null
+              and invocation_digest=$4 and docker_image=$5 and approval_digest=$6 returning run_id`,
+            [input.runId, attempt, record ? JSON.stringify(record) : null,
+              row.invocation_digest, row.docker_image, approvalDigest, lease.leaseToken]);
           readyForCleanup = retired.rows.length === 1;
         } catch { /* retain the last confirmed state for reconciliation */ }
       }
@@ -178,8 +193,7 @@ export function dockerConnectionLauncher(
           runId: input.runId, attempt, invocationDigest: row.invocation_digest, phase: input.phase,
           outcome: confirmed ? "confirmed" : sentAt === undefined ? "not-sent" : "unknown",
           removed, prepareMs: (sentAt ?? end) - start,
-          dispatchStartedAt: sentAt === undefined ? null : anchor + Math.floor(sentAt - start),
-          dispatchMs: end - (sentAt ?? end),
+          dispatchStartedAt, dispatchMs,
           cleanupMs: performance.now() - end,
         };
         // Diagnostics must never delay cleanup or change a confirmed result.

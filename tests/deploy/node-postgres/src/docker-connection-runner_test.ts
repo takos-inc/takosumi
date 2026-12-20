@@ -1,3 +1,6 @@
+import { readDockerRequest } from "../../../../deploy/node-postgres/src/docker-request-record.ts";
+import { startRunnerRequest } from "../../../../deploy/node-postgres/src/runner-request-clock.ts";
+import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
 import { expect, test } from "bun:test";
 import { dockerLaunchFixture } from "./docker-launch-fixture.ts";
 import type { SqlParameters } from "../../../../core/adapters/storage/sql.ts";
@@ -156,3 +159,84 @@ for (const outcome of ["confirmed", "unknown"] as const) {
     } finally { await f.client.close(); }
   });
 }
+
+async function finishPlan(f: Awaited<ReturnType<typeof fixture>>) {
+  const { runId, workspaceId, capsuleId, requestedBy, profileId, executorId } = f.input;
+  await f.client.query("update takosumi_runs set status='succeeded', lease_token=null, run_json=$2 where id=$1",
+    [runId, JSON.stringify({ id: runId, workspaceId, capsuleId, createdBy: requestedBy, status: "succeeded",
+      runnerProfileId: profileId, runnerAssignment: { runnerProfileId: profileId, executorId,
+        selfManaged: true, connectionBacked: true } })]);
+}
+
+test("a lost retirement acknowledgement retains the same request across restart without repeating dispatch", async () => {
+  const f = await fixture();
+  let sends = 0;
+  try {
+    const launch = dockerConnectionLauncher({
+      transaction: f.client.transaction.bind(f.client),
+      query: async <Row extends Record<string, unknown>>(sql: string, params?: SqlParameters) => {
+        const result = await f.client.query<Row>(sql, params);
+        if (sql.includes("docker_request=case")) throw new Error("lost retirement reply");
+        return result;
+      },
+    }, async () => ({
+      plan: async () => { throw new Error(); }, apply: async () => { throw new Error(); },
+    }), f.command, (runId) => f.pending.push(runId));
+    const run = () => launch(f.input, f.control, async () => {
+      sends++;
+      const end = startRunnerRequest(f.runId, "plan");
+      await Bun.sleep(5);
+      end("response");
+      end("unknown");
+      return "success";
+    }, f.approval);
+    expect(await run()).toBe("success");
+    expect(f.pending).toEqual([f.runId]);
+    await expect(run()).rejects.toThrow("already claimed");
+    expect(sends).toBe(1);
+    expect(await readDockerRequest(f.client, f.input)).toBeNull();
+    await finishPlan(f);
+    expect(await readDockerRequest(f.client, f.input)).toBeNull();
+    const restored = await PGliteSqlClient.fromDataDirSnapshot(await f.client.snapshotDataDir());
+    try {
+      expect(await recoverDockerRunner(restored, f.runId, f.command)).toBe("removed");
+      const saved = await readDockerRequest(restored, f.input);
+      expect(saved?.observation).toMatchObject({ action: "plan", runId: f.runId, outcome: "response" });
+      expect(BigInt(saved!.observation.elapsedNs)).toBeGreaterThan(0n);
+      expect(await readDockerRequest(restored, f.input)).toEqual(saved);
+      expect(await readDockerRequest(restored, { ...f.input, workspaceId: "different" })).toBeNull();
+      expect(await readDockerRequest(restored, { ...f.input, computeProvider: "operator" })).toBeNull();
+      const rows = await restored.query("select docker_request from takosumi_connection_runner_launches");
+      const serialized = JSON.stringify(rows.rows);
+      expect(serialized).not.toContain(f.approval.approvalId);
+      expect(serialized).not.toContain(f.control.runLease.leaseToken);
+      await restored.query("update takosumi_runs set run_json=jsonb_set(run_json,'{runnerAssignment,selfManaged}','false')");
+      expect(await readDockerRequest(restored, f.input)).toBeNull();
+      await restored.query("update takosumi_runs set run_json=jsonb_set(run_json,'{runnerAssignment,selfManaged}','true')");
+      expect(await readDockerRequest(restored, f.input)).toEqual(saved);
+      await restored.query(`update takosumi_connection_runner_launches
+        set docker_request=jsonb_set(docker_request,'{observation,elapsedNs}','"1"')`);
+      expect(await readDockerRequest(restored, f.input)).toBeNull();
+    } finally { await restored.close(); }
+  } finally { await f.client.close(); }
+});
+
+test("absent, incomplete, overlapping and mismatched observations cannot become a measured result", async () => {
+  for (const mode of ["missing", "unknown", "second", "wrong", "takeover"] as const) {
+    const f = await fixture();
+    try {
+      await f.launch()(f.input, f.control, async () => {
+        if (mode !== "missing") {
+          const end = startRunnerRequest(mode === "wrong" ? "other" : f.runId, "plan");
+          if (mode === "second") startRunnerRequest(f.runId, "plan");
+          end(mode === "unknown" ? "unknown" : "response");
+          if (mode === "takeover") await f.client.query("update takosumi_runs set lease_token='other'");
+        }
+        return "success";
+      }, f.approval);
+      await finishPlan(f);
+      expect(await readDockerRequest(f.client, f.input)).toBeNull();
+      expect(f.events.filter((event) => event === "rm")).toHaveLength(1);
+    } finally { await f.client.close(); }
+  }
+});

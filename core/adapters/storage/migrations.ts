@@ -755,7 +755,7 @@ export const postgresStorageTableDefinitions: readonly StorageTableDefinition[] 
     {
       name: "takosumi_connection_runner_launches",
       domain: "deploy",
-      columns: ["run_id", "approval_digest", "invocation_digest", "claimed_at", "docker_attempt", "docker_image", "docker_state"],
+      columns: ["run_id", "approval_digest", "invocation_digest", "claimed_at", "docker_attempt", "docker_image", "docker_state", "docker_request"],
       uniqueConstraints: [["approval_digest"]],
       primaryKey: ["run_id"],
     },
@@ -5418,6 +5418,20 @@ create index if not exists takosumi_capsule_ownership_transfers_capsule_state_ep
     (docker_attempt is null and docker_image is null and docker_state is null) or
     (docker_attempt is not null and docker_image is not null and docker_state is not null
       and docker_state in ('starting','dispatched','retiring','removed'))
+  );`,
+    },
+    {
+      id: "deploy.connection_runner_launches.request",
+      version: 129,
+      domain: "deploy",
+      description: "Retain a single host-observed request with the retiring Docker attempt.",
+      sql: `alter table takosumi_connection_runner_launches
+  add column docker_request jsonb,
+  add constraint takosumi_docker_request_retired check (
+    docker_request is null or (
+      docker_attempt is not null and docker_state in ('retiring','removed')
+      and jsonb_typeof(docker_request) = 'object'
+    )
   );`,
     },
   ]);
