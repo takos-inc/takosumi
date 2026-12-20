@@ -1584,9 +1584,12 @@ test("routine code publishes once and refuses production", async () => {
   // The upload keeps the realized Container declaration byte-for-value, so the
   // new Version carries the same class attachment; the lane never rolls out or
   // rewrites the Container application itself.
-  expect(Bun.TOML.parse(result.uploadConfigSource).containers).toEqual(
-    Bun.TOML.parse(codeConfigSource()).containers,
-  );
+  const uploaded = Bun.TOML.parse(result.uploadConfigSource);
+  const baseline = Bun.TOML.parse(codeConfigSource());
+  if (!("containers" in baseline) || !Array.isArray(baseline.containers) || !baseline.containers.length) {
+    throw new Error("expected a nonempty baseline Container declaration");
+  }
+  expect(uploaded).toHaveProperty("containers", baseline.containers);
   expect(result.uploadArgs).not.toContain("--containers-rollout");
   expect(Object.keys(Bun.TOML.parse(result.activationConfigSource)).sort()).toEqual([
     "account_id",
