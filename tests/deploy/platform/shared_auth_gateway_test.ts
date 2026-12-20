@@ -1407,3 +1407,68 @@ test("guarded shared-auth GET allowlist covers app, runs, usage, credential-reci
     expect(response.headers.get("cache-control"), path).toBe("no-store");
   }
 });
+
+test("Direct Login reads the private runtime grant only for the current browser subject and bound Host", async () => {
+  const staging = "https://app-staging.takosumi.com";
+  const endpoint = "https://runtime.example.test";
+  const fingerprint = "Ab09".repeat(16);
+  const calls: unknown[][] = [];
+  const polls: unknown[] = [];
+  const operations = {
+    workspaces: {
+      captureManagementAuthority: async () => ({}),
+      getWorkspace: async (id: string) => ({ id, ownerUserId: "tsub_canonical" }),
+    },
+    members: { getMember: async (workspaceId: string) => ({
+      workspaceId, accountId: "tsub_canonical", status: "active", roles: ["owner"],
+    }) },
+    takoformV1DirectLogin: {
+      inspectState: async () => ({ scope: "workspace", workspaceId: "ws_live", endpoint }),
+      poll: async (input: unknown) => { polls.push(input); return { status: "pending" }; },
+    },
+  } as unknown as ControlPlaneOperations;
+  const deps = { store: new InMemoryAccountsStore(), resolveOperations: async () => operations };
+  async function poll(mode: "valid" | "changed" | "wrong-host" | "header" | "bearer") {
+    const value = new Request(staging + "/api/v1/connections/takoform-v1/login/poll", {
+      method: "POST", body: JSON.stringify({ state: "opaque" }),
+      headers: { cookie, origin: staging, "content-type": "application/json", "sec-fetch-site": "same-origin",
+        "cf-cert-fingerprint-sha256": fingerprint, ...(mode === "bearer" ? { authorization: "Bearer invalid" } : {}) },
+    });
+    if (mode !== "header") Object.defineProperty(value, "cf", { configurable: true, value: { tlsClientAuth: {
+      certPresented: "1", certVerified: "SUCCESS", certRevoked: "0", certFingerprintSHA256: fingerprint,
+    } } });
+    let authenticated = false;
+    const binding = {
+      ...rpc,
+      authenticateSharedAuth: async () => {
+        Object.defineProperty(value, "cf", { value: undefined });
+        const changed = authenticated && mode === "changed";
+        authenticated = true;
+        return { kind: "authenticated" as const, accountId: changed ? "tsub_other" : "tsub_canonical" };
+      },
+      readNextRuntimeAuthorization: async (...args: unknown[]) => {
+        calls.push(args);
+        return { hostOrigin: mode === "wrong-host" ? origin : endpoint };
+      },
+    };
+    return await handlePlatformSharedAuthControlRequest(value, {
+      ...configured(binding), TAKOSUMI_SHARED_AUTH_ORIGIN: staging,
+    } as CloudflareWorkerEnv, deps);
+  }
+  expect((await poll("valid"))?.status).toBe(200);
+  expect(calls).toHaveLength(1);
+  const [forwarded, ...args] = calls[0]!;
+  expect(args).toEqual([{ authKind: "session", subject: "tsub_canonical" }, "ws_live",
+    { clientCertificateSha256: fingerprint.toLowerCase() }]);
+  expect((forwarded as Request).body).toBeNull();
+  expect((forwarded as Request).headers.get("cf-cert-fingerprint-sha256")).toBeNull();
+  expect(polls[0]).toMatchObject({ approvedAllowance: { hostOrigin: endpoint } });
+  await poll("changed");
+  await poll("bearer");
+  expect(calls).toHaveLength(1);
+  expect((await poll("wrong-host"))?.status).toBe(200);
+  expect(polls.at(-1)).not.toHaveProperty("approvedAllowance");
+  expect((await poll("header"))?.status).toBe(200);
+  expect(calls).toHaveLength(3);
+  expect(calls.at(-1)).toHaveLength(3);
+});

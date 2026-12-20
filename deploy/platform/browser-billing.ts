@@ -43,11 +43,39 @@ function exactViewWorkspace(value: unknown): value is string {
   return typeof value === "string" && safeWorkspace.exec(value)?.[0] === value;
 }
 
+interface BrowserCertificate {
+  readonly clientCertificateSha256: string;
+}
+
+// Only the original edge metadata can supply this private hint. Hosted still
+// checks enrollment, the session and financial authority independently.
+export function stagingCertificate(request: Request, env: SharedAuthEnvironment): BrowserCertificate | undefined {
+  if (env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" || env.TAKOSUMI_ENVIRONMENT !== "staging" ||
+    env.TAKOSUMI_SHARED_AUTH_ORIGIN !== "https://app-staging.takosumi.com" ||
+    new URL(request.url).origin !== env.TAKOSUMI_SHARED_AUTH_ORIGIN) return undefined;
+  const { cf } = request as Request & { readonly cf?: {
+    readonly worker?: unknown;
+    readonly tlsClientAuth?: {
+      readonly certPresented?: unknown;
+      readonly certVerified?: unknown;
+      readonly certRevoked?: unknown;
+      readonly certFingerprintSHA256?: unknown;
+    };
+  } };
+  if (cf?.worker !== undefined || request.headers.has("cf-worker")) return undefined;
+  const tls = cf?.tlsClientAuth;
+  const fingerprint = tls?.certFingerprintSHA256;
+  if (tls?.certPresented !== "1" || tls.certVerified !== "SUCCESS" || tls.certRevoked !== "0" ||
+    typeof fingerprint !== "string" || !/^[a-fA-F0-9]{64}$/u.test(fingerprint)) return undefined;
+  return Object.freeze({ clientCertificateSha256: fingerprint.toLowerCase() });
+}
+
 interface BrowserBillingRpc extends SharedAuthRpc {
-  fetchNextPaymentMethod(request: Request): Promise<Response>;
+  fetchNextPaymentMethod(request: Request, certificate?: BrowserCertificate): Promise<Response>;
   fetchWorkspaceDashboard(
     request: Request,
     session: { readonly authKind: "session"; readonly subject: string },
+    certificate?: BrowserCertificate,
   ): Promise<Response>;
 }
 
@@ -280,8 +308,9 @@ export async function handlePlatformBrowserBillingRequest(
     authenticateSharedAuth: (value: Request) => Reflect.apply(authenticate, binding, [value]),
     resolveSharedAuthWorkspace: (value: Request, id: string) => Reflect.apply(resolve, binding, [value, id]),
   });
+  const certificate = account ? stagingCertificate(request, selected) : undefined;
   const dispatch = (value: Request, session: Parameters<BrowserBillingRpc["fetchWorkspaceDashboard"]>[1]) =>
-    Reflect.apply(dashboard, binding, [value, session]);
+    Reflect.apply(dashboard, binding, certificate ? [value, session, certificate] : [value, session]);
   const capturedEnv = Object.freeze({ ...selected, HOSTED: rpc });
   if (!selectedStaging) return response(503, "billing_unavailable");
   if (url.origin !== selected.TAKOSUMI_SHARED_AUTH_ORIGIN) return response(404, "not_found");
@@ -299,7 +328,7 @@ export async function handlePlatformBrowserBillingRequest(
     const portal = candidate.fetchNextPaymentMethod;
     if (route.contributions?.length !== 1 || typeof portal !== "function") return response(503, "billing_unavailable");
     return paymentMethod(request, url, headers, env.TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN,
-      value => Reflect.apply(portal, binding, [value]));
+      value => Reflect.apply(portal, binding, certificate ? [value, certificate] : [value]));
   }
   const origin = headers.get("origin");
   const site = headers.get("sec-fetch-site");

@@ -1695,3 +1695,60 @@ test("a disabled payment portal keeps the 404 and gives browser users a safe way
   expect(json.status).toBe(404);
   expect(await json.text()).toBe("");
 });
+
+test("only direct verified shared-staging Account and payment requests carry the private certificate argument", async () => {
+  const staging = "https://app-staging.takosumi.com";
+  const fingerprint = "Ab09".repeat(16);
+  const tls = { certPresented: "1", certVerified: "SUCCESS", certRevoked: "0", certFingerprintSHA256: fingerprint };
+  const account = root + "/account?workspaceId=ws_selected";
+  const statement = root + "/account/statement?workspaceId=ws_selected&startMs=1769860800000&after=20";
+  async function verify(path: string, cf: object | undefined, expected: boolean, host = staging, worker = false) {
+    const f = portalFixture();
+    f.env.TAKOSUMI_SHARED_AUTH_ORIGIN = host;
+    if (!path.startsWith(root + "?")) f.enable();
+    const value = new Request(host + path, { headers: {
+      cookie, "cf-cert-fingerprint-sha256": fingerprint, ...(worker ? { "cf-worker": "example.test" } : {}),
+    } });
+    Object.defineProperty(value, "cf", { value: cf, configurable: true });
+    const calls: unknown[][] = [];
+    const record = async (...args: unknown[]) => {
+      calls.push(args);
+      return new Response("ok");
+    };
+    f.rpc.fetchWorkspaceDashboard = record;
+    f.rpc.fetchNextPaymentMethod = record;
+    const authenticate = f.rpc.authenticateSharedAuth;
+    f.rpc.authenticateSharedAuth = async function(input) {
+      Object.defineProperty(value, "cf", { value: undefined });
+      return authenticate.call(this, input);
+    };
+    const result = await fetch(value, f.env);
+    expect(result.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    const [forwarded, ...extra] = calls[0]!;
+    expect(extra).toEqual([
+      ...(path === portalPath ? [] : [{ authKind: "session", subject: "tsub_canonical" }]),
+      ...(expected ? [{ clientCertificateSha256: fingerprint.toLowerCase() }] : []),
+    ]);
+    for (const req of [...f.seen.auth, forwarded as Request]) {
+      expect([...req.headers.keys()].filter(name => name !== "x-takosumi-internal-billing-trace")).toEqual(["cookie"]);
+      expect(Reflect.get(req, "cf")).toBeUndefined();
+    }
+    expect(await result.text()).toBe("ok");
+    expect(JSON.stringify([...result.headers])).not.toContain(fingerprint.toLowerCase());
+  }
+  const valid = { tlsClientAuth: tls };
+  for (const path of [account, portalPath]) {
+    await verify(path, valid, true);
+    await verify(path, undefined, false);
+    await verify(path, valid, false, origin);
+    await verify(path, { ...valid, worker: { upstreamZone: "example.test" } }, false);
+    await verify(path, valid, false, staging, true);
+    for (const change of [
+      { certPresented: "0" }, { certVerified: "FAILED" }, { certRevoked: "1" }, { certRevoked: undefined },
+      { certFingerprintSHA256: "g".repeat(64) }, { certFingerprintSHA256: fingerprint.slice(1) },
+    ]) await verify(path, { tlsClientAuth: { ...tls, ...change } }, false);
+  }
+  await verify(statement, valid, true);
+  await verify(root + "?workspaceId=ws_selected", valid, false);
+});

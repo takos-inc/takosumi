@@ -129,7 +129,7 @@ import { handleSourceOwnershipMigrationOperatorRequest } from "../../worker/src/
 import { fenceControlDatabase } from "./fenced-control-database.ts";
 import { handlePlatformAppLinksRequest } from "./app-links.ts";
 import { handleStateExport, stateExportEnabled, STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH, type StateExportEnvironment } from "./state-export.ts";
-import { accountPath, handlePlatformBrowserBillingRequest, paymentMethodPath } from "./browser-billing.ts";
+import { accountPath, handlePlatformBrowserBillingRequest, paymentMethodPath, stagingCertificate } from "./browser-billing.ts";
 import { handleSharedAuthApiKeyRequest, matchSharedAuthApiKeyRoute } from "./shared-auth-api-keys.ts";
 import { createCloudflareD1PatWorkspaceMembershipReader } from "./pat-workspace-membership-reader.ts";
 import type {
@@ -2294,19 +2294,9 @@ export async function handlePlatformSharedAuthControlRequest(
   const runtimeAuthorizationMethod = hostedBinding && typeof hostedBinding === "object"
     ? Reflect.get(hostedBinding, "readNextRuntimeAuthorization")
     : undefined;
-  const resolveTakoformV1ApprovedAllowance = typeof runtimeAuthorizationMethod === "function"
-    ? async (originalRequest: Request, session: ControlSession, workspaceId: string, endpoint: string): Promise<TakoformV1ApprovedAllowance | undefined> => {
-        if (session.credential !== "session" || session.workspaceId !== undefined || session.appIds !== undefined ||
-          originalRequest.url !== request.url || originalRequest.method !== request.method) return undefined;
-        const approved = await Reflect.apply(runtimeAuthorizationMethod, hostedBinding, [
-          new Request(request.url, { method: request.method, headers: runtimeAuthHeaders, signal: request.signal }),
-          { authKind: "session", subject: session.subject }, workspaceId,
-        ]) as unknown;
-        if (!approved || typeof approved !== "object") return undefined;
-        const grant = approved as TakoformV1ApprovedAllowance;
-        return grant.hostOrigin === endpoint ? grant : undefined;
-      }
-    : undefined;
+  const runtimeCertificate = request.method === "POST" && url.pathname === "/api/v1/connections/takoform-v1/login/poll" &&
+    !request.headers.has("authorization") && !request.headers.has("x-takosumi-account-session")
+    ? stagingCertificate(request, env) : undefined;
   const resource = controlInventoryResourceKey(url.pathname);
   if (!resource || !CONTROL_DISPATCH_RESOURCE_KEYS.includes(resource)) return undefined;
   const appPartitionAuthorizationOnly = dependencies.appPartitionAuthorizationOnly === true &&
@@ -2329,7 +2319,6 @@ export async function handlePlatformSharedAuthControlRequest(
     const controlOptions = () => ({
       ...platformLegacyWorkspaceSunsetOption(env),
       ...(officialManagementAuthorization && !appPartitionAuthorizationOnly ? { officialManagementAuthorization } : {}),
-      ...(resolveTakoformV1ApprovedAllowance ? { resolveTakoformV1ApprovedAllowance } : {}),
       ...(parseAppOwnershipMutationsFrozen(env.TAKOSUMI_APP_OWNERSHIP_MUTATIONS) ? { appOwnershipMutationsFrozen: true } : {}),
       trustedNativeClients: trustedNativeClientsFromEnv(env.TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS),
       ...platformActivityCursorSealerOption(env),
@@ -2449,6 +2438,23 @@ export async function handlePlatformSharedAuthControlRequest(
         header.startsWith("x-auth-")) headers.delete(header);
     }
     const authenticatedRequest = clonePlatformExtensionRequest(request, headers);
+    const resolveTakoformV1ApprovedAllowance = typeof runtimeAuthorizationMethod === "function"
+      ? async (originalRequest: Request, session: ControlSession, workspaceId: string, endpoint: string): Promise<TakoformV1ApprovedAllowance | undefined> => {
+          if (session.credential !== "session" || session.workspaceId !== undefined || session.appIds !== undefined ||
+            session.requireCurrentMembership !== true || session.subject !== verifiedSessionSubject ||
+            originalRequest !== authenticatedRequest || request.signal.aborted ||
+            originalRequest.url !== request.url || originalRequest.method !== request.method) return undefined;
+          if (session.reauthorizeBearer && await session.reauthorizeBearer() !== "current") return undefined;
+          const approved = await Reflect.apply(runtimeAuthorizationMethod, hostedBinding, [
+            new Request(request.url, { method: request.method, headers: runtimeAuthHeaders, signal: request.signal }),
+            { authKind: "session", subject: session.subject }, workspaceId,
+            ...(runtimeCertificate ? [runtimeCertificate] : []),
+          ]) as unknown;
+          if (!approved || typeof approved !== "object") return undefined;
+          const grant = approved as TakoformV1ApprovedAllowance;
+          return grant.hostOrigin === endpoint ? grant : undefined;
+        }
+      : undefined;
     const sharedIssuer =
       typeof env.TAKOSUMI_ACCOUNTS_ISSUER === "string" &&
       env.TAKOSUMI_ACCOUNTS_ISSUER.trim() !== ""
@@ -2488,6 +2494,7 @@ export async function handlePlatformSharedAuthControlRequest(
       requireCurrentMembership: true,
       entry: "shared_auth",
       ...(initialDashboardSession ? { initialDashboardSession: true } : {}),
+      ...(resolveTakoformV1ApprovedAllowance ? { resolveTakoformV1ApprovedAllowance } : {}),
       ...controlOptions(),
       reauthorizeBearer: async () => {
         const current = await authenticateSharedAuthRequest(request, env);
