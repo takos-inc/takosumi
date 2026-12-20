@@ -6915,10 +6915,12 @@ test("Runner image settings expose reviewed choices only with their available st
       id, lifecycle: { state: "active" }, availability: { state: id === "base" && !available ? "unavailable" : "available" },
     })),
     runnerConnectionNames: { base: "My cloud", custom: "My cloud", unrelated: "Other" },
+    operatorRunnerProfileIds: ["base", "custom", "missing"],
     runnerImages: { base: standard, custom: { ...custom, internal: "private" }, unrelated: custom },
   } as unknown as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
   const list = async () => (await fixture.request(endpoint + "?open=1&runnerProfiles=1", "GET")).json();
   expect(await list()).toEqual({ installPlans: [], runnerProfileIds: ["base", "custom"],
+    operatorRunnerProfileIds: ["base", "custom"],
     runnerConnectionNames: { base: "My cloud", custom: "My cloud" }, runnerImages: { base: standard, custom } });
   available = false;
   expect(await list()).toEqual({ installPlans: [] });

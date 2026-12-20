@@ -81,6 +81,8 @@ export const enAccount: Record<keyof typeof jaAccount, string> = {
   "account.runner.label": "Runner profile",
   "account.runner.default": "Service default Runner",
   "account.runner.missing": "The selected Runner is unavailable.",
+  "account.runner.operator": "Service Runner · {name} ({ref})",
+  "account.runner.operatorHint": "This connection uses service-provided compute. Paid execution requires approval before it starts.",
   "account.runner.connection": "My connection · {name} ({ref})",
   "account.runner.failed": "Could not save the Runner setting.",
   "account.preferences.title": "Display & language",

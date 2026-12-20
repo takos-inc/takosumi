@@ -79,6 +79,8 @@ export const jaAccount = {
   "account.runner.label": "実行先",
   "account.runner.default": "サービスの既定の Runner",
   "account.runner.missing": "選択した実行先を確認できません。",
+  "account.runner.operator": "サービス提供の Runner · {name}（{ref}）",
+  "account.runner.operatorHint": "この接続はサービス提供者の計算資源を使います。料金が発生する場合は、実行前に承認が必要です。",
   "account.runner.connection": "自分の接続 · {name}（{ref}）",
   "account.runner.failed": "設定を保存できませんでした。",
   "account.preferences.title": "表示と言語",

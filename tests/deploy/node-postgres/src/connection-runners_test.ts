@@ -192,7 +192,7 @@ test("SQL launch claims bind Apply and Destroy to the current lease, owner, Plan
 });
 
 async function restartWithReceipt(snapshot: Blob, directory: string, runId: string, name: string, digest: string,
-  outcome: "committed" | "wrong-plan" | "provider-failed", action: "apply" | "destroy") {
+  outcome: "committed" | "wrong-plan" | "provider-failed", action: "apply" | "destroy", target = registration.target) {
   const client = await PGliteSqlClient.fromDataDirSnapshot(snapshot);
   const resumeAt = Date.now() + RUN_HEARTBEAT_STALE_MS + 2000;
   const clock = spyOn(Date, "now").mockReturnValue(resumeAt);
@@ -204,7 +204,7 @@ async function restartWithReceipt(snapshot: Blob, directory: string, runId: stri
     const reader = createHttpOpenTofuRunner({ stateStore, baseUrl: "http://127.0.0.1:1/unused",
       archiveStore: { write: async () => {}, read: async () => { throw new Error("unexpected read"); } } });
     const commands: string[] = [];
-    const catalog = await composeConnectionRunners([{ ...registration, dockerRecovery: {
+    const catalog = await composeConnectionRunners([{ ...registration, target, dockerRecovery: {
       reader, command: async (args) => {
         commands.push(args[1]);
         const id = "d".repeat(64);
@@ -266,14 +266,17 @@ async function restartWithReceipt(snapshot: Blob, directory: string, runId: stri
   } finally { clock.mockRestore(); await client.close(); }
 }
 
-for (const outcome of ["committed", "wrong-plan", "provider-failed"] as const) {
-  test("Docker mutation loses its reply after encrypted State commit: " + outcome, async () => {
+for (const [outcome, computeProvider] of [
+  ["committed", "customer"], ["committed", "operator"], ["wrong-plan", "customer"], ["provider-failed", "customer"],
+] as const) {
+  test("Docker mutation loses its reply after encrypted State commit: " + outcome + " " + computeProvider, async () => {
     const client = await PGliteSqlClient.create();
     const root = await mkdtemp(join(runnerTestDirectory(), "docker-receipt-"));
     try {
       const store = new SqlOpenTofuControlStore({ client });
       const ownership = new SqlAppOwnershipStore(client, store);
       await store.putConnection(connection);
+      const target = { ...registration.target, computeProvider };
       const liveDirectory = join(root, "live");
       let snapshot: Blob | undefined;
       const stateStore = createFileOpenTofuStateArtifactStore(liveDirectory,
@@ -318,7 +321,7 @@ for (const outcome of ["committed", "wrong-plan", "provider-failed"] as const) {
         if (args[1] === "inspect") return [id, "/" + name, registration.target.imageDigest, digest, "running"].join("|");
         return id;
       }, (runId) => pending.push(runId));
-      const catalog = await composeConnectionRunners([{ ...registration, host: {
+      const catalog = await composeConnectionRunners([{ ...registration, target, host: {
         ...registration.host, authorize: async (input) => ({ executionApproved: true, spendingApproved: true,
           approvalId: "approval-" + input.runId, expiresAt: Date.now() + 60_000 }),
         withIsolatedRunner: launcher,
@@ -338,6 +341,7 @@ for (const outcome of ["committed", "wrong-plan", "provider-failed"] as const) {
       for (const action of ["apply", "destroy"] as const) {
         const { planRun } = action === "apply" ? await controller.createCapsulePlan(capsule.id, actor)
           : await controller.createCapsuleDestroyPlan(capsule.id, actor);
+        expect((await store.getPlanRun(planRun.id))?.runnerAssignment?.selfManaged).toBe(computeProvider === "customer");
         const plan = await controller.runQueuedPlan(planRun.id);
         expect(plan.status).toBe(action === "destroy" ? "waiting_approval" : "succeeded");
         if (action === "destroy") await controller.approveRun(plan.id, { approvedBy: ownerAccountId });
@@ -345,7 +349,7 @@ for (const outcome of ["committed", "wrong-plan", "provider-failed"] as const) {
         snapshot = undefined;
         const { applyRun: final } = await controller.runQueuedApply(applyRun.id);
         expect(snapshot).toBeDefined();
-        await restartWithReceipt(snapshot!, join(root, action), applyRun.id, name, digest, outcome, action);
+        await restartWithReceipt(snapshot!, join(root, action), applyRun.id, name, digest, outcome, action, target);
         if (outcome === "wrong-plan") {
           expect(final.status).toBe("failed");
           expect(final.stateVersionId).toBeUndefined();

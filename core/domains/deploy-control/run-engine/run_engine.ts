@@ -1613,6 +1613,11 @@ async function outputIdForApplyRun(applyRunId: string): Promise<string> {
   return `out_${digest.slice("sha256:".length)}`;
 }
 
+function selfManagedRunner(runner: OpenTofuRunner | undefined): boolean {
+  return runner?.customerOwnerAccountId !== undefined &&
+    (runner.computeProvider === undefined || runner.computeProvider === "customer");
+}
+
 function sameRunExecutionCommit(
   left: RunExecutionCommit,
   right: RunExecutionCommit,
@@ -2964,7 +2969,7 @@ export class RunEngine {
       await connectionTarget(profile, workspaceId);
     }
     const runnerAssignment = {
-      runnerProfileId: profile.id, executorId: profile.executorId, selfManaged: customer !== undefined,
+      runnerProfileId: profile.id, executorId: profile.executorId, selfManaged: selfManagedRunner(this.#runnerExecutors.get(profile.executorId)),
       ...(connectionTarget ? { connectionBacked: true as const } : {}),
     };
     const planRunInputs: PlanRunInputs = {
@@ -13223,7 +13228,7 @@ export class RunEngine {
     if (id !== plan.runnerProfileId ||
       (assignment?.connectionBacked === true) !== Boolean(connectionTarget) ||
       (assignment !== undefined && (assignment.runnerProfileId !== id ||
-        assignment.executorId !== profile.executorId || assignment.selfManaged !== (customer !== undefined) ||
+        assignment.executorId !== profile.executorId || assignment.selfManaged !== selfManagedRunner(this.#runnerExecutors.get(profile.executorId)) ||
         !this.#runnerProfilesById.has(id))) ||
       (customer !== undefined && (!assignment || !ownership || ownership.ownerAccountId !== customer ||
         ownership.ownershipEpoch !== plan.ownershipEpoch || ownership.managementEpoch !== plan.appManagementEpoch ||

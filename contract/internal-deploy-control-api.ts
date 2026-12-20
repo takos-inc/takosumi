@@ -618,6 +618,8 @@ export type OpenTofuOutputEnvelope = Readonly<
 export interface ListRunnerProfilesResponse {
   readonly runnerImages?: import("./install-plans.ts").ListOpenGitInstallPlansResponse["runnerImages"];
   readonly runnerConnectionNames?: Readonly<Record<string, string>>;
+  /** Account-scoped connections using operator compute. Display only. */
+  readonly operatorRunnerProfileIds?: readonly string[];
   readonly runnerProfiles: readonly RunnerProfile[];
 }
 

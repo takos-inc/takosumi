@@ -376,8 +376,10 @@ export interface OpenTofuRestoreResult {
 }
 
 export interface OpenTofuRunner {
-  /** Host-injected customer executor. Never taken from Run input or a profile label. */
+  /** Host-injected account restriction. It does not imply who provides compute. */
   readonly customerOwnerAccountId?: string;
+  /** Pinned by the host. Legacy account-restricted executors used customer compute. */
+  readonly computeProvider?: "customer" | "operator";
   readonly connectionImage?: NonNullable<import("takosumi-contract").ListOpenGitInstallPlansResponse["runnerImages"]>[string];
   /** Live validation for a customer OCI runner. Returns a display label only. */
   readonly connectionTarget?: (profile: RunnerProfile, workspaceId?: string) => Promise<string>;

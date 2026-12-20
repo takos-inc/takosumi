@@ -610,6 +610,12 @@ export class OpenTofuController {
         dependencies.runner,
       );
     }
+    for (const runner of runnerExecutors.values()) {
+      if (runner.computeProvider !== undefined && (runner.computeProvider !== "operator" &&
+          (runner.computeProvider !== "customer" || !runner.customerOwnerAccountId?.trim()))) {
+        throw new TypeError("Invalid Runner compute provider");
+      }
+    }
     this.#runnerExecutors = runnerExecutors;
     this.#vault = dependencies.vault;
     this.#credentialRecipes = normalizeCredentialRecipeCatalog(
@@ -968,6 +974,7 @@ export class OpenTofuController {
     await this.#seededProfiles;
     const runnerProfiles: RunnerProfile[] = [];
     const names: [string, string][] = [];
+    const operatorConnections: string[] = [];
     const images: [string, NonNullable<OpenTofuRunner["connectionImage"]>][] = [];
     for (const profile of await this.#store.listRunnerProfiles()) {
       if (!this.#configuredRunnerProfileIds.has(profile.id)) continue;
@@ -978,6 +985,7 @@ export class OpenTofuController {
         if (!accountId || runner.customerOwnerAccountId !== accountId) continue;
         try {
           names.push([profile.id, await runner.connectionTarget(profile, workspaceId)]);
+          if (runner.computeProvider === "operator") operatorConnections.push(profile.id);
           if (runner.connectionImage) images.push([profile.id, runner.connectionImage]);
         } catch {
           continue;
@@ -986,6 +994,7 @@ export class OpenTofuController {
       runnerProfiles.push(applyOperatorAllowedProvidersToProfile(profile, this.#operatorProviderPolicy));
     }
     return { runnerProfiles, ...(names.length ? { runnerConnectionNames: Object.fromEntries(names) } : {}),
+      ...(operatorConnections.length ? { operatorRunnerProfileIds: operatorConnections } : {}),
       ...(images.length ? { runnerImages: Object.fromEntries(images) } : {}) };
   }
 

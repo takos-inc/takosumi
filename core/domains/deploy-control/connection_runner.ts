@@ -9,6 +9,8 @@ import type {
 
 /** A host-approved execution target. The deployment binding is independent. */
 export interface ConnectionRunnerTarget {
+  /** Host registration only. Existing customer targets keep their profile identity. */
+  readonly computeProvider?: "customer" | "operator";
   readonly connectionId: string;
   readonly ownerAccountId: string;
   readonly workspaceId: string;
@@ -79,7 +81,10 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
   const { connectionId, ownerAccountId, workspaceId, executorId, imageDigest } = input;
   if (![connectionId, ownerAccountId, workspaceId, executorId].every((id) => id && id === id.trim()) ||
     !/^sha256:[a-f0-9]{64}$/.test(imageDigest)) unavailable();
-  const target = Object.freeze({ connectionId, ownerAccountId, workspaceId, executorId, imageDigest });
+  const computeProvider = input.computeProvider === undefined ? "customer" : input.computeProvider;
+  if (computeProvider !== "customer" && computeProvider !== "operator") unavailable();
+  const target = Object.freeze({ connectionId, ownerAccountId, workspaceId, executorId, imageDigest,
+    ...(computeProvider === "operator" ? { computeProvider } : {}) });
   const policy = host.imagePolicy;
   const standard = policy && { ...target, executorId: policy.standardExecutorId, imageDigest: policy.standardImageDigest };
   if (policy && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(policy.standardExecutorId) ||
@@ -132,7 +137,7 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
     if (!requestedBy?.trim() || (phase === "destroy" && plan.operation !== "destroy") ||
       (phase === "apply" && plan.operation === "destroy") || !plan.capsuleId || plan.workspaceId !== workspaceId || plan.runnerProfileId !== profileId ||
       plan.runnerAssignment?.runnerProfileId !== profileId || plan.runnerAssignment.executorId !== executorId ||
-      !plan.runnerAssignment.selfManaged || !plan.runnerAssignment.connectionBacked || !control?.runLease?.leaseToken ||
+      plan.runnerAssignment.selfManaged !== (computeProvider === "customer") || !plan.runnerAssignment.connectionBacked || !control?.runLease?.leaseToken ||
       control.runLease.runId !== runId || ("applyRun" in job &&
         (job.applyRun.operation !== plan.operation || job.applyRun.planRunId !== plan.id || job.applyRun.workspaceId !== workspaceId ||
           job.applyRun.capsuleId !== plan.capsuleId || job.applyRun.runnerProfileId !== profileId))) unavailable();
@@ -168,6 +173,7 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
   const runner: OpenTofuRunner = Object.freeze({
     ...(connectionImage ? { connectionImage } : {}),
     customerOwnerAccountId: ownerAccountId,
+    computeProvider,
     connectionTarget: async (profile: RunnerProfile, workspace?: string) => {
       if (workspace !== undefined && workspace !== workspaceId) unavailable();
       const connection = await current(profile);

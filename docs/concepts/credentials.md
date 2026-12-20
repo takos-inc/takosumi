@@ -233,7 +233,10 @@ A host may register a connection-backed execution profile with
 returned `profileId` for a non-default profile and register the returned
 adapter under the target's distinct `executorId`. Set the profile's immutable
 Runner artifact to the approved OCI image digest. The profile ID includes
-the connection revision, owner, Workspace, executor and image. A replaced
+the connection revision, owner, Workspace, compute provider, executor and
+image. Use `computeProvider: "operator"` for service-provided compute even
+when the connection belongs to an individual account. Existing customer
+targets retain their assignment when this field is omitted. A replaced
 connection requires a fresh choice. Deployment ProviderBindings remain
 independent. An execution profile alone never injects a cloud credential into
 the module.

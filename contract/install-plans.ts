@@ -613,6 +613,8 @@ export interface ListOpenGitInstallPlansResponse {
   /** Only for the signed-in user on an explicit Runner settings read. */
   readonly runnerPreference?: { readonly revision: number; readonly runnerProfileId: string | null };
   readonly runnerConnectionNames?: Readonly<Record<string, string>>;
+  /** Account-scoped connections using operator compute. Display only. */
+  readonly operatorRunnerProfileIds?: readonly string[];
   /** Reviewed images only, keyed by the opaque profile used for saving a choice. */
   readonly runnerImages?: Readonly<Record<string, {
     readonly standardProfileId: string;

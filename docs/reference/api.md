@@ -905,7 +905,10 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 For an account credential, add `&runnerProfiles=1` to the open install
 plan listing to request `runnerProfileIds`. The optional
 `runnerConnectionNames` map gives the existing connection label for an
-offered customer OCI profile. For connections with reviewed image variants,
+offered account-scoped OCI profile. The optional `operatorRunnerProfileIds`
+lists the connection profiles using service-provided compute. This is a
+display hint only. It cannot authorize spending or change who pays.
+For connections with reviewed image variants,
 `runnerImages` maps each offered ID to `{standardProfileId, digest, label}`.
 The standard profile references itself. Group variants by standard ID, never
 by a display name. The dashboard lists the connection once and exposes the

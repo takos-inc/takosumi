@@ -3996,6 +3996,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const custom = { standardProfileId: "base", label: "Team tools", digest: "sha256:" + "b".repeat(64) };
       await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: available ? ["extra", "base", "second"] : ["base", "second"],
+          operatorRunnerProfileIds: available ? ["base", "extra"] : ["base"],
           runnerConnectionNames: { base: "Tokyo", extra: "Tokyo", second: "Osaka" },
           runnerImages: { base: standard, ...(available ? { extra: custom } : {}) }, runnerPreference: current } }));
       await page.route("**/api/v1/install-plans/runner-preference", route => {
@@ -4008,6 +4009,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const destination = page.getByRole("combobox", { name: "Runner profile" });
       await expect(destination).toHaveValue("base");
       await expect(destination.locator("option")).toHaveCount(3);
+      await expect(destination.locator('option[value="base"]')).toContainText("Service Runner");
+      await expect(destination.locator('option[value="second"]')).toContainText("My connection");
+      await expect(page.getByText(/Paid execution requires approval/)).toBeVisible();
       const details = page.getByTestId("runner-image-settings");
       await details.locator("summary").click();
       const images = page.getByRole("combobox", { name: "Runner image" });

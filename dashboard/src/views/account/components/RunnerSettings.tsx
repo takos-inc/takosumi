@@ -89,12 +89,15 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
           <For each={destinations()}>{(choice) => (
             <option value={choice.id} selected={destination() === choice.id}>
               {choice.connectionName
-                ? t("account.runner.connection", { name: choice.connectionName, ref: choice.id.slice(-8) })
+                ? t(choice.operatorCompute ? "account.runner.operator" : "account.runner.connection", { name: choice.connectionName, ref: choice.id.slice(-8) })
                 : choice.id}
             </option>
           )}</For>
         </Select>
       </label>
+      <Show when={active()?.operatorCompute}>
+        <p class="tg-settings-note" role="status">{t("account.runner.operatorHint")}</p>
+      </Show>
       <Show when={active()?.image}>
         <details class="tg-settings-section" data-testid="runner-image-settings">
           <summary class="tg-settings-heading">{t("account.runner.advanced")}</summary>

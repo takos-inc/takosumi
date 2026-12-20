@@ -36,6 +36,7 @@ export function dockerStartupRecovery(
     const phase = run.operation === "destroy" ? "destroy" : "apply";
     const digest = await stableJsonDigest({
       connectionId, ownerAccountId, workspaceId, executorId, imageDigest, phase,
+      ...(target.computeProvider === "operator" ? { computeProvider: "operator" } : {}),
       runId: run.id, planRunId: run.planRunId, capsuleId: run.capsuleId, requestedBy: run.createdBy,
       profileId: binding.profileId, connectionRevision: binding.connectionRevision,
     });

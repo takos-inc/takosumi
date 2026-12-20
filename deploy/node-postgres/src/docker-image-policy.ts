@@ -53,6 +53,7 @@ export function createDockerImagePolicy(input: Omit<Policy, "verify"> & {
       if (!approval || approval.ownerAccountId !== target.ownerAccountId ||
           approval.workspaceId !== target.workspaceId || approval.connectionId !== target.connectionId ||
           approval.executorId !== target.executorId || approval.imageDigest !== imageDigest ||
+          (approval.computeProvider ?? "customer") !== (target.computeProvider ?? "customer") ||
           approval.descriptorDigest !== report.descriptor || approval.reportDigest !== report.hash ||
           !Number.isSafeInteger(approval.expiresAt) || approval.expiresAt <= Date.now()) return refused;
       return { imageDigest, trusted: true, compatible: true };

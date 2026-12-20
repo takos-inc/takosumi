@@ -676,9 +676,9 @@ export async function listOpenInstallAttempts(
     }
     installPlans.push(await installPlanResponseFor(ctx, plan));
   }
-  const { ids: runnerProfileIds, names, images } = ctx.url.searchParams.get("runnerProfiles") === "1"
+  const { ids: runnerProfileIds, names, images, operatorIds } = ctx.url.searchParams.get("runnerProfiles") === "1"
     ? await selectableRunners(ctx, workspaceId)
-    : { ids: [], names: undefined, images: undefined };
+    : { ids: [], names: undefined, images: undefined, operatorIds: undefined };
   let preference;
   if (ctx.url.searchParams.get("runnerProfiles") === "1" && canUseRunnerPreference(ctx)) {
     try {
@@ -693,6 +693,7 @@ export async function listOpenInstallAttempts(
     ...(runnerProfileIds.length ? { runnerProfileIds } : {}),
     ...(names ? { runnerConnectionNames: names } : {}),
     ...(images ? { runnerImages: images } : {}),
+    ...(operatorIds?.length ? { operatorRunnerProfileIds: operatorIds } : {}),
   };
   return json(body, 200, { "cache-control": "no-store" });
 }
@@ -753,12 +754,14 @@ export async function saveInstallRunnerPreference(
 // Keep the internal profile, backend and credential policy server-side.
 // A catalog outage must not prevent recovery of an existing attempt.
 async function selectableRunners(ctx: ControlDispatchContext, workspaceId?: string): Promise<{
-  ids: string[]; names?: Record<string, string>; images?: ListOpenGitInstallPlansResponse["runnerImages"];
+  ids: string[]; operatorIds?: string[]; names?: Record<string, string>; images?: ListOpenGitInstallPlansResponse["runnerImages"];
 }> {
   if (ctx.session.appIds !== undefined || ctx.session.workspaceId !== undefined ||
     typeof ctx.operations.listRunnerProfiles !== "function") return { ids: [] };
   try {
-    const { runnerProfiles, runnerConnectionNames, runnerImages } = await ctx.operations.listRunnerProfiles(ctx.session.subject, workspaceId);
+    const { runnerProfiles, runnerConnectionNames, runnerImages, operatorRunnerProfileIds } =
+      await ctx.operations.listRunnerProfiles(ctx.session.subject, workspaceId);
+    const operator = new Set(operatorRunnerProfileIds);
     const active = [...new Set(runnerProfiles.filter((p) =>
       p.lifecycle.state === "active" && p.availability.state === "available" &&
       typeof p.id === "string" && RUNNER_CHOICE.test(p.id)
@@ -770,6 +773,7 @@ async function selectableRunners(ctx: ControlDispatchContext, workspaceId?: stri
       const standard = image && runnerImages[image.standardProfileId];
       if (!image || !standard || !active.includes(image.standardProfileId) ||
           standard.standardProfileId !== image.standardProfileId ||
+          operator.has(id) !== operator.has(image.standardProfileId) ||
           !/^sha256:[a-f0-9]{64}$/.test(image.digest) || !/^sha256:[a-f0-9]{64}$/.test(standard.digest) ||
           (id === image.standardProfileId) !== (image.digest === standard.digest) ||
           !runnerConnectionNames?.[id] || runnerConnectionNames[id] !== runnerConnectionNames[image.standardProfileId] ||
@@ -782,7 +786,7 @@ async function selectableRunners(ctx: ControlDispatchContext, workspaceId?: stri
       const name = runnerConnectionNames?.[id];
       return typeof name === "string" && name.trim() ? [[id, name.trim().slice(0, 128)]] : [];
     });
-    return { ids, ...(names.length ? { names: Object.fromEntries(names) } : {}),
+    return { ids, operatorIds: ids.filter((id) => operator.has(id)), ...(names.length ? { names: Object.fromEntries(names) } : {}),
       ...(images.size ? { images: Object.fromEntries(images) } : {}) };
   } catch {
     return { ids: [] };

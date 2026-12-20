@@ -24,7 +24,7 @@ test("Docker review requires an independent live approval for this exact report 
   const { policy, approval, live } = fixture();
   expect(await policy.verify(target)).toEqual({ imageDigest: target.imageDigest, trusted: true, compatible: true });
   for (const patch of [{ expiresAt: Date.now() }, { ownerAccountId: "other" }, { workspaceId: "other" },
-    { connectionId: "other" }, { executorId: "other" }, { descriptorDigest: hash("1") },
+    { computeProvider: "operator" as const }, { connectionId: "other" }, { executorId: "other" }, { descriptorDigest: hash("1") },
     { imageDigest: hash("1") }, { reportDigest: hash("1") }]) {
     live.current = { ...approval, ...patch };
     expect((await policy.verify(target)).trusted).toBe(false);

@@ -45,7 +45,7 @@ export async function claimConnectionLaunch(
            and p.run_json #>> '{runnerAssignment,runnerProfileId}' = $5
            and p.run_json #>> '{runnerAssignment,executorId}' = $9
            and p.run_json #> '{runnerAssignment,connectionBacked}' = 'true'::jsonb
-           and p.run_json #> '{runnerAssignment,selfManaged}' = 'true'::jsonb
+           and p.run_json #> '{runnerAssignment,selfManaged}' = to_jsonb($15::boolean)
            and p.run_json ->> 'ownershipEpoch' = owner.ownership_epoch::text
            and p.run_json ->> 'appManagementEpoch' = owner.management_epoch::text
            and ($7 = 'plan' or (p.status = 'succeeded'
@@ -67,7 +67,8 @@ export async function claimConnectionLaunch(
          and heartbeat_at is not null
        on conflict do nothing returning run_id`,
     [input.runId, lease.leaseToken, input.workspaceId, input.capsuleId, input.profileId, input.requestedBy,
-      input.phase, input.planRunId, input.executorId, approvalDigest, invocationDigest, Math.floor(deadline), RUN_HEARTBEAT_STALE_MS, input.ownerAccountId],
+      input.phase, input.planRunId, input.executorId, approvalDigest, invocationDigest, Math.floor(deadline), RUN_HEARTBEAT_STALE_MS, input.ownerAccountId,
+      input.computeProvider !== "operator"],
   );
   if (result.rows.length !== 1 || result.rows[0]?.run_id !== input.runId || Date.now() >= deadline) refused();
   control.signal?.throwIfAborted();

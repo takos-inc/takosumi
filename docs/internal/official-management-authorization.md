@@ -103,11 +103,20 @@ separately owned target.
 ## Runner assignment and private proof
 
 New Plans retain the profile ID, executor ID and funding classification on
-the private Plan and in its digest-protected inputs. Configure a customer
-executor only through the operator's registry and bind its
-`customerOwnerAccountId` to the verified owner of that machine. Never
-populate this field from an install request. The profile and owner must
-still match before dispatch. The public Plan omits the private assignment.
+the private Plan and in its digest-protected inputs. Configure executors
+only through the operator's registry. The `customerOwnerAccountId` restricts
+access to the verified account. For an account-scoped connection, set
+`computeProvider` to `customer` for the user's own infrastructure or
+`operator` for service-provided capacity. The latter still requires the
+same account and connection checks. The operator-v2 billing reader returns
+`self` or `official` from the pinned assignment. An image choice, connection
+label or deployment destination cannot decide funding.
+
+Legacy customer executors retain their old ID and customer classification.
+Moving a connection to operator compute gives it a different profile ID
+and requires an explicit new selection. A queued Plan cannot switch funding
+on restart. Never populate ownership or compute classification from an
+install request. The public Plan omits the private assignment.
 Old Plans without an assignment must use the historical billing path.
 
 When explicitly configuring the matching operator-v2 billing service, its
