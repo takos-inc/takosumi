@@ -1229,12 +1229,19 @@ async function releaseStagingLogin(args: readonly string[]) {
   const changes = new Map([["TAKOSUMI_AUTH_SOURCE_COMMIT", commit], ["TAKOSUMI_AUTH_ARTIFACT_DIGEST", expected]]);
   for (const name of changes.keys()) if (exactNamed(prior,"name",name).type !== "plain_text") throw new Error("auth_staging_login_metadata_invalid");
   const bindings = prior.map(item => changes.has(String(item.name)) ? { ...item, text: changes.get(String(item.name)) } : item);
+  const releaseTag = "login-" + commit.slice(0,12);
+  const checkMonitoring = async () => {
+    const settings = await api.request("GET", script + "/script-settings");
+    if (!record(settings) || settings.observability !== null)
+      throw new Error("auth_staging_login_monitoring_changed");
+  };
+  await checkMonitoring();
   const form = new FormData();
   form.set("metadata", JSON.stringify({
     main_module:"auth.mjs", compatibility_date:AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags:["nodejs_compat"],
-    annotations:{"workers/commit_sha":commit, "workers/tag":"login-" + commit.slice(0,12)},
+    annotations:{"workers/commit_sha":commit, "workers/tag":releaseTag},
     bindings: bindings.map(b => changes.has(String(b.name)) ? b : {name:b.name,type:"inherit"}),
-    observability:{enabled:true,head_sampling_rate:1}, placement:AUTH_STAGING_PLACEMENT,
+    placement:AUTH_STAGING_PLACEMENT,
   }));
   form.set("auth.mjs",new Blob([artifact],{type:"application/javascript+module"}),"auth.mjs");
   await check(predecessor);
@@ -1243,22 +1250,34 @@ async function releaseStagingLogin(args: readonly string[]) {
     console.log(JSON.stringify({status:"ready",predecessor,platform,commit,artifactDigest:expected}));
     return;
   }
-  const upload = await api.request("POST",script+"/versions",form);
-  if (!record(upload) || typeof upload.id !== "string" || !UUID.test(upload.id)) throw new Error("auth_staging_upload_identity_invalid");
-  const next = upload.id;
-  process.stdout.write(JSON.stringify({ uploaded:next, predecessor })+"\n");
-  const version = await api.request("GET",script+"/versions/"+next);
-  const actual = predecessorBindings(version);
-  const { isDeepStrictEqual } = await import("node:util");
-  if (actual.length !== bindings.length || !bindings.every(b => isDeepStrictEqual(exactNamed(actual,"name",String(b.name)),b)))
-    throw new Error("auth_staging_login_binding_mismatch");
-  const target = validate(version);
-  await check(predecessor);
-  await latest(next);
-  await api.request("POST",script+"/deployments",JSON.stringify({strategy:"percentage", versions:[{version_id:next,percentage:100}]}));
-  await check(next);
-  assertAuthStagingPlacement(await api.request("GET",script+"/settings"),target);
-  await verify(next, expected);
-  await check(next);
-  process.stdout.write(JSON.stringify({ status:"activated", reviewer, version:next, artifactDigest:expected })+"\n");
+  let uploadedVersion: string | undefined;
+  try {
+    const upload = await api.request("POST",script+"/versions",form);
+    if (!record(upload) || typeof upload.id !== "string" || !UUID.test(upload.id)) throw new Error("auth_staging_upload_identity_invalid");
+    const next = upload.id;
+    uploadedVersion = next;
+    process.stdout.write(JSON.stringify({ uploaded:next, predecessor })+"\n");
+    const version = await api.request("GET",script+"/versions/"+next);
+    const actual = predecessorBindings(version);
+    const { isDeepStrictEqual } = await import("node:util");
+    if (actual.length !== bindings.length || !bindings.every(b => isDeepStrictEqual(exactNamed(actual,"name",String(b.name)),b)))
+      throw new Error("auth_staging_login_binding_mismatch");
+    const target = validate(version);
+    await check(predecessor);
+    await latest(next);
+    await checkMonitoring();
+    await api.request("POST",script+"/deployments",JSON.stringify({strategy:"percentage", versions:[{version_id:next,percentage:100}]}));
+    await check(next);
+    assertAuthStagingPlacement(await api.request("GET",script+"/settings"),target);
+    await checkMonitoring();
+    await verify(next, expected);
+    await check(next);
+    process.stdout.write(JSON.stringify({ status:"activated", reviewer, version:next, artifactDigest:expected })+"\n");
+  } catch (error) {
+    const reason = error instanceof Error && /^auth_staging_[a-z0-9_]+$/u.test(error.message) ? error.message : "dependency_failed";
+    const incomplete = new AuthStagingIncompleteError({ action: "login", predecessor, uploadedVersion, releaseTag, reason });
+    console.log(JSON.stringify({ status: "incomplete", ...incomplete.recovery,
+      next: "Read exact provider version and deployment history. Do not retry the mutation." }));
+    throw incomplete;
+  }
 }
