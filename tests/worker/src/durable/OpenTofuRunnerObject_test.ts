@@ -9489,7 +9489,7 @@ test("OpenTofu runner Durable Object releases pre-dispatch preparation on transi
   assert.equal(providerCalls, 1);
 });
 
-for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "failed-provider", "apply", "destroy"] as const) {
+for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "failed-provider", "apply", "destroy", "lost-observation", "denied-observation"] as const) {
   test(`Runner storage reservation before provider dispatch: ${mode}`, async () => {
     const action = mode === "destroy" ? "destroy" : "apply";
     const planRunId = "plan_reservation";
@@ -9506,7 +9506,9 @@ for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "faile
         if (sql.includes("insert into runner_request_observations")) return {
           bind(...args: unknown[]) { return { async first() {
             observations.push(args);
-            if (mode === "destroy") throw new Error("observation acknowledgement lost");
+            if (mode === "destroy" || (mode === "lost-observation" && observations.length === 1))
+              throw new Error("observation acknowledgement lost");
+            if (mode === "denied-observation") return null;
             return {disputed:0};
           } }; },
         };
@@ -9578,13 +9580,16 @@ for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "faile
     const request = signedMutationRequest(planRunId, token, { action, stateScope: scope, ...(action === "apply" ? { rawOutputRef: rawOutputRefFor(planRunId) } : {}) });
     request.headers.set(STORED_RUN_LEASE_HEADER, storedRunLeaseHeaderValue({ runId, leaseToken: lease })!);
     const response = await runner.fetch(request);
-    assert.equal(observations.length, mode === "apply" || mode === "destroy" ? 1 : 0);
+    const retried = mode === "destroy" || mode === "lost-observation";
+    const recorded = mode === "apply" || mode === "denied-observation";
+    assert.equal(observations.length, retried ? 2 : recorded ? 1 : 0);
+    if (retried) assert.deepEqual(observations[1], observations[0]);
     if (observations.length) {
       assert.equal(observations[0]![0],action);
       assert.deepEqual(observations[0]!.slice(4),[planRunId,runId,lease]);
       assert.equal(mutationAuthorityPhase(storage),"completed");
     }
-    const admitted = ["apply", "destroy", "failed-provider", "lost-provider"].includes(mode);
+    const admitted = recorded || retried || mode === "failed-provider" || mode === "lost-provider";
     assert.deepEqual(calls, ["reserve:preparing", ...(admitted ? ["provider"] : []), ...(mode === "failed-provider" ? ["release"] : [])]);
     assert.deepEqual(requestSlots.map(slot => slot.maxBytes), [16 * 1024 ** 2 + 33, 6 * 1024 ** 2, ...(action === "apply" ? [4 * 1024 ** 2 + 33] : [])]);
     if (mode === "lost-provider") {
@@ -9603,10 +9608,29 @@ for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "faile
   });
 }
 
-test("private Runner observation times only the last container attempt with a matching D1 lease", async () => {
+test("private Runner observation survives a lost D1 response and counts only the final container attempt", async () => {
   const { SqliteFakeD1 } = await import("../../../helpers/deploy-control/sqlite_fake_d1.ts");
   const { ensureD1OpenTofuLedgerSchema } = await import("../../../../worker/src/d1_opentofu_store.ts");
-  const db = new SqliteFakeD1();
+  let saves = 0;
+  class LostReply extends SqliteFakeD1 {
+    override prepare(query: string) {
+      const statement = super.prepare(query);
+      if (!query.includes("insert into runner_request_observations") || ++saves !== 1)
+        return statement;
+      const bind = statement.bind.bind(statement);
+      statement.bind = (...values) => {
+        const bound = bind(...values);
+        const commit = bound.first.bind(bound);
+        bound.first = async () => {
+          await commit();
+          throw new Error("Lost response after D1 commit");
+        };
+        return bound;
+      };
+      return statement;
+    }
+  }
+  const db = new LostReply();
   await ensureD1OpenTofuLedgerSchema(db);
   const runId = "plan_meter";
   const planRun = { id:runId,workspaceId:"ws",capsuleId:"app",status:"running",runnerProfileId:"profile",
@@ -9637,6 +9661,8 @@ test("private Runner observation times only the last container attempt with a ma
   }));
   assert.equal(result.status,200);
   assert.equal(attempts,2);
+  assert.equal(saves,2);
+  assert.equal((await db.prepare("select count(*) n from runner_request_observations").first<{n:number}>())?.n,1);
   const stored = await db.prepare("select run_id, duration_ms, disputed from runner_request_observations").first<{run_id:string;duration_ms:number;disputed:number}>();
   assert.equal(stored?.run_id,runId);
   assert.equal(stored?.disputed,0);

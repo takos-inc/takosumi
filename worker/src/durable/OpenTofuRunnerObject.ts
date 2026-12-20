@@ -3161,9 +3161,14 @@ const createOpenTofuRunnerObjectClass = (
       const planId = plan && stringField(plan, "id");
       if (!planId) return result;
       try {
-        await recordRunnerRequest(this.env.TAKOSUMI_CONTROL_DB, observationLease, planId, {
-          action, attemptId: crypto.randomUUID(), startedAt: requestStartedAt, durationMs,
-        });
+        // Only replay the conditional D1 write. The exact attempt and timing
+        // must survive an unknown acknowledgement or it becomes a dispute.
+        const window = { action, attemptId: crypto.randomUUID(), startedAt: requestStartedAt, durationMs } as const;
+        const save = () => recordRunnerRequest(
+          this.env.TAKOSUMI_CONTROL_DB, observationLease, planId, window,
+        );
+        const accepted = await save().catch(() => save());
+        if (!accepted) console.warn("Runner request observation requires reconciliation");
       } catch {
         console.warn("Runner request observation requires reconciliation");
       }

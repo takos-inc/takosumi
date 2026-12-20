@@ -164,6 +164,13 @@ and operator-funded assignment. The table contains run and profile references,
 the execution input digest, the attempt, time and conflict flag. It stores
 no job body, credential, lease token or payment information.
 
+If the conditional write throws, the container owner makes at most one
+additional D1 attempt using the same observation ID, interval and original
+lease. A negative acknowledgement (including lease loss or dispute) is
+final for that request. Neither outcome repeats the provider command or
+changes the committed result. An unresolved observation emits a generic
+reconciliation warning. Check the durable record before settling.
+
 Before Apply the private execution RPC checks that the successful Plan has
 released its lease, its stored identity and status agree with the ledger,
 and its observation names that Plan and has already ended (allowing 1 ms
