@@ -32,6 +32,7 @@ import {
   runPlatformWorkerCodeRelease,
   runPlatformWorkspaceDirectoryRelease,
   runPlatformNextHandlersRelease,
+  runPlatformRunnerReaderRelease,
   runPlatformNextAccountActivation,
   runPlatformWorkerLoginAdmissionRelease,
   runPlatformStartupRead,
@@ -558,6 +559,7 @@ async function exerciseCodeLane(options: {
   readonly postActivationCandidateReadFailures?: number;
   readonly resume?: "valid" | "wrong-tag" | "wrong-digest" | "wrong-version" | "wrong-predecessor" | "already-serving" | "unhealthy" | "source-drift";
   readonly confirm?: "valid" | "wrong-tag" | "wrong-digest" | "wrong-pins" | "not-serving" | "serving-drift";
+  readonly runnerReader?: "add" | "resume" | "no-control" | "ordinary" | "wrong-pin";
   readonly nextHandlers?: "add" | "missing" | "changed" | "extra" | "wrong-pin" | "existing" | "ordinary" | "no-directory" | "intervening";
   readonly directory?: "add" | "intervening" | "wrong-pin" | "extra" | "ordinary" | "existing";
   readonly loginAdmission?: "transition" | "normal" | "missing" | "partial" | "already-present";
@@ -680,6 +682,17 @@ async function exerciseCodeLane(options: {
     tag,
     message: options.resume === "wrong-digest" ? `takosumi-platform-staging-code sha256:${"0".repeat(64)}` : message,
   }));
+  if (options.runnerReader) {
+    const execution = { name:"PrivateRunnerExecutionWorker", handlers:["fetch","readClosedRunnerRequests","readRunnerExecution","resumeRunnerPlan"] };
+    if (options.runnerReader !== "no-control") {
+      predecessor.resources.script.named_handlers.push(execution);
+      deployed.resources.script.named_handlers.push(execution);
+    }
+    deployed.resources.script.named_handlers.push({
+      name: "PrivateRunnerObservationWorker",
+      handlers: ["fetch", "readClosedRunnerRequests", "readRunnerExecution", ...(options.runnerReader === "resume" ? ["resumeRunnerPlan"] : [])],
+    });
+  }
   if (options.nextHandlers) {
     const entry = { name: "PrivateWorkspaceBindingWorker", handlers: ["fetch", "currentWorkspace"] };
     if (options.nextHandlers !== "no-directory") {
@@ -886,9 +899,10 @@ async function exerciseCodeLane(options: {
   try {
     const apiKeyTransition = options.apiKeys && options.apiKeys !== "routine";
     const maintenanceTransition = maintenance && maintenance !== "routine";
-    const change = options.directory ?? options.nextHandlers;
+    const change = options.directory ?? options.nextHandlers ?? options.runnerReader;
     const directoryTransition = change && change !== "ordinary";
     await (options.nextAccount ? runPlatformNextAccountActivation
+      : directoryTransition && options.runnerReader ? runPlatformRunnerReaderRelease
       : directoryTransition && options.nextHandlers ? runPlatformNextHandlersRelease
       : directoryTransition ? runPlatformWorkspaceDirectoryRelease
       : maintenanceTransition ? runPlatformWorkerHostedAuthMaintenanceActivation
@@ -4505,4 +4519,15 @@ test("checkout activation requires an independent canonical HTTPS origin before 
       "--dashboard-digest", `sha256:${"b".repeat(64)}`,
     ])).rejects.toThrow("platform_worker_next_account_activation_arguments_invalid");
   }
+});
+
+test("the staging Runner reader adds only observations and cannot resume a Plan", async () => {
+  expect(await exerciseCodeLane({ runnerReader: "add" })).toMatchObject({ error: undefined, uploadCount: 1, activationCount: 1 });
+  for (const runnerReader of ["resume", "no-control", "ordinary", "wrong-pin"] as const) {
+    const result = await exerciseCodeLane({ runnerReader });
+    expect(result.error).toBeDefined();
+    expect(result.activationCount).toBe(0);
+    expect(result.uploadCount).toBe(["no-control", "wrong-pin"].includes(runnerReader) ? 0 : 1);
+  }
+  await expect(runPlatformRunnerReaderRelease(["apply", "--config", "/fixture", "--predecessor", CODE_PREDECESSOR_ID], "production")).rejects.toThrow();
 });

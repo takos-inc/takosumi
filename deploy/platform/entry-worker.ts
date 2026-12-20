@@ -68,30 +68,51 @@ export class PrivateRunnerExecutionWorker extends WorkerEntrypoint<VersionedPlat
     }
   }
 
-  async readClosedRunnerRequests(input: Parameters<typeof readPlatformRunnerExecution>[1]) {
-    try {
-      const env = composeTakoserverHostedWorkerEnv(this.env);
-      if (env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" || input?.phase !== "settle") return null;
-      const execution = await readPlatformRunnerExecution(env, input);
-      if (!execution) return null;
-      const windows = await readRunnerRequests(env.TAKOSUMI_CONTROL_DB, execution);
-      return windows ? { execution, windows } : null;
-    } catch {
-      throw new Error("Runner observations unavailable");
-    }
+  async readClosedRunnerRequests(input: Parameters<typeof closedRunnerRequests>[1]) {
+    return closedRunnerRequests(this.env, input);
   }
 
-  async readRunnerExecution(input: Parameters<typeof readPlatformRunnerExecution>[1] | Parameters<typeof readCancelledRunnerPlan>[1]) {
-    try {
-      const env = composeTakoserverHostedWorkerEnv(this.env);
-      if (input?.phase === "cancelled") {
-        if (env.TAKOSUMI_BILLING_REQUIRED !== "1" || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1") return null;
-        return await readCancelledRunnerPlan(env.TAKOSUMI_CONTROL_DB,input);
-      }
-      return await readPlatformRunnerExecution(env, input);
-    } catch {
-      throw new Error("Runner execution proof unavailable");
+  async readRunnerExecution(input: Parameters<typeof runnerExecution>[1]) {
+    return runnerExecution(this.env, input);
+  }
+}
+
+// The metering service must not receive the dispatcher's resume capability.
+export class PrivateRunnerObservationWorker extends WorkerEntrypoint<VersionedPlatformEnv> {
+  fetch(): Response { return new Response(null, { status: 404 }); }
+
+  async readClosedRunnerRequests(input: Parameters<typeof closedRunnerRequests>[1]) {
+    return closedRunnerRequests(this.env, input);
+  }
+
+  async readRunnerExecution(input: Parameters<typeof runnerExecution>[1]) {
+    return runnerExecution(this.env, input);
+  }
+}
+
+async function closedRunnerRequests(bindings: VersionedPlatformEnv, input: Parameters<typeof readPlatformRunnerExecution>[1]) {
+  try {
+    const env = composeTakoserverHostedWorkerEnv(bindings);
+    if (env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" || input?.phase !== "settle") return null;
+    const execution = await readPlatformRunnerExecution(env, input);
+    if (!execution) return null;
+    const windows = await readRunnerRequests(env.TAKOSUMI_CONTROL_DB, execution);
+    return windows ? { execution, windows } : null;
+  } catch {
+    throw new Error("Runner observations unavailable");
+  }
+}
+
+async function runnerExecution(bindings: VersionedPlatformEnv, input: Parameters<typeof readPlatformRunnerExecution>[1] | Parameters<typeof readCancelledRunnerPlan>[1]) {
+  try {
+    const env = composeTakoserverHostedWorkerEnv(bindings);
+    if (input?.phase === "cancelled") {
+      if (env.TAKOSUMI_BILLING_REQUIRED !== "1" || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1") return null;
+      return await readCancelledRunnerPlan(env.TAKOSUMI_CONTROL_DB,input);
     }
+    return await readPlatformRunnerExecution(env, input);
+  } catch {
+    throw new Error("Runner execution proof unavailable");
   }
 }
 

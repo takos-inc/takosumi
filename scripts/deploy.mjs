@@ -67,6 +67,7 @@ const PLATFORM_STAGING_CODE = {
 };
 
 const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
+const RUNNER_READER = "takosumi-platform-staging-runner-reader";
 const NEXT_HANDLERS = "takosumi-platform-staging-next-handlers";
 const WORKSPACE_DIRECTORY = "takosumi-platform-staging-workspace-directory";
 
@@ -255,6 +256,19 @@ const CONTRACT = {
         "post-conditions": "read back the sole Account link and retain the current authentication, data, Runner and core discovery",
         reversal: "restore the preceding staging Worker Version to undo the selected Account link or checkout origin change",
         "failure-handling": "reject drift and do not repeat uploads or promotions on ambiguous responses",
+      },
+    },
+    {
+      surface: RUNNER_READER,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the clean staging source and serving predecessor with the existing Runner execution service",
+        "independent-review": "review the private read-only projection before connecting the metering service",
+        "post-conditions": "verify only PrivateRunnerObservationWorker with fetch and the two reads was added, preserving existing handlers and bindings",
+        reversal: "disconnect the metering caller before restoring the preceding Worker Version",
+        "failure-handling": "stop on unexpected handlers or ambiguous publication and reconcile provider history before recovery",
       },
     },
     {
@@ -668,6 +682,12 @@ if (controlSchema) {
 if (selected === NEXT_ACCOUNT) {
   const { runPlatformNextAccountActivation } = await import("./platform-worker-release.ts");
   await runPlatformNextAccountActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === RUNNER_READER) {
+  const { runPlatformRunnerReaderRelease } = await import("./platform-worker-release.ts");
+  await runPlatformRunnerReaderRelease(process.argv.slice(3), "staging");
   process.exit(0);
 }
 

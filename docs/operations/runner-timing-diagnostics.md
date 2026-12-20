@@ -222,3 +222,14 @@ Plan, application, profile and cancellation time. It contains no payment or
 session data. A queued Plan or a missing observation alone is insufficient.
 The operator must independently match its original reservation and payer
 before releasing any held amount.
+
+### Read-only metering connection
+
+Bind the Account meter to `PrivateRunnerObservationWorker`. Its two RPC
+methods share the execution checks described above. Only the separate
+`PrivateRunnerExecutionWorker` can resume an approved Plan. Both refuse HTTP.
+To register only the reader on shared staging, use the reviewed predecessor
+with `bun run deploy -- takosumi-platform-staging-runner-reader apply --config
+"$CONFIG" --predecessor "$SERVING_VERSION"`. Check that all previous
+handlers and bindings are preserved. Remove downstream callers before a
+rollback. Registration leaves execution and observation settings unchanged.

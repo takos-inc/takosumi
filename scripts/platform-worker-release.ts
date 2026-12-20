@@ -2149,8 +2149,19 @@ export async function runPlatformNextHandlersRelease(
   return publishStagingHandlers(argv, environment, runtime, "next-handlers");
 }
 
+export async function runPlatformRunnerReaderRelease(
+  argv: readonly string[],
+  environment: PlatformEnvironment = "staging",
+  runtime: PlatformWorkerCodeRuntime = {},
+): Promise<void> {
+  return publishStagingHandlers(argv, environment, runtime, "runner-reader");
+}
+
 const workspaceDirectoryName = "PrivateWorkspaceBindingWorker";
 const stagingHandlerSets = {
+  "runner-reader": [
+    { name: "PrivateRunnerObservationWorker", handlers: ["fetch", "readClosedRunnerRequests", "readRunnerExecution"] },
+  ],
   "workspace-directory": [{ name: workspaceDirectoryName, handlers: ["currentWorkspace", "fetch"] }],
   "next-handlers": [
     { name: "PrivateRunnerExecutionWorker", handlers: ["fetch", "readClosedRunnerRequests", "readRunnerExecution", "resumeRunnerPlan"] },
@@ -2671,6 +2682,8 @@ async function runPlatformWorkerCodePublication(
     if (handlerChange && (handlerChange.predecessor !== baseline.versionId ||
       stagingHandlerSets[handlerChange.kind].some(({ name }) =>
         baseline.version.namedHandlers.some(item => record(item) && item.name === name)) ||
+      (handlerChange.kind === "runner-reader" &&
+        !baseline.version.namedHandlers.some(item => record(item) && item.name === "PrivateRunnerExecutionWorker")) ||
       (handlerChange.kind === "next-handlers" &&
         !baseline.version.namedHandlers.some(item => record(item) && item.name === workspaceDirectoryName)))) {
       throw new Error(activationError("predecessor_invalid"));
@@ -7264,7 +7277,7 @@ async function platformWorkerCodeNativeReader(
     `/workers/domains?service=${encoded}&environment=production`,
   ]);
   if (activation) {
-    if (activation !== "workspace-directory" && activation !== "next-handlers") paths.add(activation === "api-key" ? apiKeyIssuerDeployments : hostedAuthMaintenanceDeployments);
+    if (!Object.hasOwn(stagingHandlerSets, activation)) paths.add(activation === "api-key" ? apiKeyIssuerDeployments : hostedAuthMaintenanceDeployments);
     paths.add(pinnedPlatformActivationVersions);
   }
   return platformNativeReader(
