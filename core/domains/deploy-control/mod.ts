@@ -960,6 +960,10 @@ export class OpenTofuController {
   }
 
   /** Private service composition only. Not registered on the Control API. */
+  resumeRunnerPlan(input: Parameters<RunEngine["resumeRunnerPlan"]>[0]) {
+    return this.#runEngine.resumeRunnerPlan(input);
+  }
+
   readRunnerExecution(input: Parameters<RunEngine["readRunnerExecution"]>[0]) {
     return this.#runEngine.readRunnerExecution(input);
   }

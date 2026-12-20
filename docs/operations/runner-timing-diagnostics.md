@@ -174,3 +174,13 @@ self-managed, disputed, incomplete or overlapping pair. An unavailable
 record must hold settlement. Never replay Apply to recreate a measurement.
 The host must separately retain the signed receipt and the approval. This
 feature does not enable a paid service by itself.
+
+An enforcement host may return the single reason `runner_approval_pending`
+while a user reviews an unexpired quote. For an operator-funded Plan that
+has never started, Core leaves the existing row queued and cancellable.
+It takes no lease and issues no credentials. Stale takeovers, retries and
+background drift checks do not enter this path. The private observed
+Runner binding accepts `resumeRunnerPlan` only with the exact Workspace,
+Plan and payer. It sends the existing Plan through the configured dispatcher.
+The consumer checks admission again after claiming and before delivery.
+A wake-up is neither a purchase nor Apply approval.

@@ -42,6 +42,9 @@ type PlanBillingResourceProjection = {
   readonly planResourceChanges?: readonly PlanResourceChange[];
 };
 
+/** Internal signal only for an unclaimed Plan. No execution or purchase authority. */
+export class PlanSpendApprovalPending extends Error {}
+
 export const DISABLED_BILLING_SETTINGS: BillingSettings = {
   mode: "disabled",
 };
@@ -159,7 +162,7 @@ export class BillingService {
     if (!this.#enforcementRequired || planSkipsBillingReservation(plan)) return undefined;
     const { capsuleId, workspaceId } = plan;
     const { identity, ownershipEpoch } = await this.resolveAppBillingOwnership(capsuleId);
-    const check = async () => {
+    const check = async (initial = false) => {
       const decision = await this.#quota.evaluatePlanQuota({
         ...identity,
         workspaceId,
@@ -171,6 +174,11 @@ export class BillingService {
         estimatedUsdMicros: 0,
         planResourceChanges: [],
       });
+      if (initial && plan.status === "queued" && plan.startedAt === undefined &&
+        plan.runnerAssignment?.selfManaged === false && Array.isArray(decision?.reasons) &&
+        decision.reasons.length === 1 && decision.reasons[0] === "runner_approval_pending") {
+        throw new PlanSpendApprovalPending();
+      }
       if (!Array.isArray(decision?.reasons) || decision.reasons.length !== 0) {
         throw new OpenTofuControllerError(
           "failed_precondition", "The host did not authorize this Plan.",
@@ -189,8 +197,8 @@ export class BillingService {
         );
       }
     };
-    await check();
-    return check;
+    await check(true);
+    return () => check();
   }
 
   async evaluatePlanBilling(input: {

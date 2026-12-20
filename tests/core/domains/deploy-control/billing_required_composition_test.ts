@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ApplyRun, PlanRun } from "@takosumi/internal/deploy-control-api";
 import type { BillingRpcService, BillingSettings } from "takosumi-contract/billing";
 import { InMemoryAppOwnershipStore } from "../../../../core/domains/app-ownership/store.ts";
-import { BillingService } from "../../../../core/domains/deploy-control/billing_service.ts";
+import { BillingService, PlanSpendApprovalPending } from "../../../../core/domains/deploy-control/billing_service.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 
 const now = 1_700_000_000_000;
@@ -386,4 +386,20 @@ test("missing Core Run evidence never falls back to the current owner", async ()
   });
   expect(rating).toEqual({ ratingStatus: "unrated", usdMicros: 0 });
   expect(calls).toEqual([]);
+});
+
+test("only the initial explicit spend review parks a queued operator Plan", async () => {
+  const {billing,port}=await fixture(true);
+  const queued=planRun({status:"queued",runnerAssignment:{runnerProfileId:"opentofu-default",executorId:"host",selfManaged:false}});
+  const pending="runner_approval_pending";
+  const dispatch=await billing.preparePlanAdmission(queued);
+  port.evaluatePlanQuota=async()=>({reasons:[pending]});
+  await expect(billing.preparePlanAdmission(queued)).rejects.toBeInstanceOf(PlanSpendApprovalPending);
+  await expect(dispatch!()).rejects.toMatchObject({details:{reason:"plan_billing_denied"}});
+  for(const plan of [{...queued,startedAt:now}, {...queued,status:"running" as const},
+    {...queued,runnerAssignment:{...queued.runnerAssignment!,selfManaged:true}}]){
+    await expect(billing.preparePlanAdmission(plan)).rejects.toMatchObject({details:{reason:"plan_billing_denied"}});
+  }
+  port.evaluatePlanQuota=async()=>({reasons:[pending,"payment_required"]});
+  await expect(billing.preparePlanAdmission(queued)).rejects.toMatchObject({details:{reason:"plan_billing_denied"}});
 });

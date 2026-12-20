@@ -294,7 +294,7 @@ import {
 } from "./capsule_plan_source_selection.ts";
 import { planCreationStage } from "./plan_creation_stage.ts";
 import type { RunQueryService } from "../run_query.ts";
-import type { BillingService } from "../billing_service.ts";
+import { PlanSpendApprovalPending, type BillingService } from "../billing_service.ts";
 import type { DriftService } from "../drift_service.ts";
 import {
   type ResolvedRunEnvironment,
@@ -5989,6 +5989,20 @@ export class RunEngine {
     } catch (error) {
       return (await this.#failUnclaimedPlanRun(planRun, error)).run;
     }
+    // A user can still be reviewing the quoted cost when the first message
+    // arrives. Leave the original queue row cancellable, without a lease,
+    // credential mint, retry event or automatic purchase.
+    const beforeClaim = planRun.status === "queued" && !planRun.driftCheck && planRun.startedAt === undefined &&
+      planRun.runnerAssignment?.selfManaged === false;
+    let preparedAdmission: (() => Promise<void>) | undefined;
+    if (beforeClaim) {
+      try {
+        preparedAdmission = await this.#billing.preparePlanAdmission(planRun);
+      } catch (error) {
+        if (error instanceof PlanSpendApprovalPending) return await this.#store.getPlanRun(runId);
+        return (await this.#failUnclaimedPlanRun(planRun, error)).run;
+      }
+    }
     const claimStartedAt = performance.now();
     const preClaimPreparationMs = finiteElapsedMs(
       preClaimStartedAt,
@@ -6006,7 +6020,10 @@ export class RunEngine {
     const running = claim.run;
     let completed: PlanRun;
     try {
-      const admission = await this.#billing.preparePlanAdmission(running);
+      // Ownership and spend authority can change while taking the lease.
+      // Retain the same owner epoch across the claim, mint and dispatch.
+      if (preparedAdmission) await preparedAdmission();
+      const admission = beforeClaim ? preparedAdmission : await this.#billing.preparePlanAdmission(running);
       const environmentStartedAt = performance.now();
       const runEnvironment = await this.#runEnv.resolveRunEnvironment({
         planRun,
@@ -13158,6 +13175,30 @@ export class RunEngine {
     }
   }
 
+  /** A private host can wake the original queued Plan, never supply a new
+   * assignment or bypass the consumer's current admission and lease checks. */
+  async resumeRunnerPlan(input: {
+    readonly workspaceId: string;
+    readonly planRunId: string;
+    readonly billingSubjectId: string;
+  }): Promise<boolean> {
+    const { workspaceId, planRunId, billingSubjectId } = input;
+    const proof = await this.readRunnerExecution({ workspaceId, planRunId, phase: "admit" });
+    if (!proof || proof.funding !== "official" || proof.billingSubjectId !== billingSubjectId) return false;
+    const plan = await this.#store.getPlanRun(planRunId);
+    if (!plan || plan.workspaceId !== workspaceId || plan.capsuleId !== proof.capsuleId ||
+      plan.runnerProfileId !== proof.runnerProfileId || plan.runnerAssignment?.selfManaged !== false ||
+      plan.operation === "destroy" || plan.refreshOnly || plan.driftCheck) return false;
+    if (plan.status !== "queued" || plan.startedAt !== undefined) {
+      return ["running", "succeeded", "waiting_approval"].includes(plan.status);
+    }
+    if (!proof.awaitingDispatch || !await this.#queuedRunHasCurrentManagementAuthority({
+      id: planRunId, workspaceId, kind: "plan",
+    })) return false;
+    await this.#enqueueRun({ action: "plan", runId: planRunId, workspaceId });
+    return true;
+  }
+
   /** Private, read-only proof for the operator's Runner accounting binding.
    * Never expose this method through public Control routes or Run projections. */
   async readRunnerExecution(input: {
@@ -13210,6 +13251,11 @@ export class RunEngine {
       workspaceId, planRunId, capsuleId, billingSubjectId,
       runnerProfileId: assignment.runnerProfileId,
       funding: assignment.selfManaged ? "self" as const : "official" as const,
+      ...(phase === "admit" && !assignment.selfManaged ? {
+        awaitingDispatch: plan.status === "queued" && plan.startedAt === undefined &&
+          plan.operation !== "destroy" && !plan.refreshOnly && !plan.driftCheck &&
+          await this.#queuedRunHasCurrentManagementAuthority({id:planRunId, workspaceId, kind:"plan"}),
+      } : {}),
       authorized: true as const,
       ...(applyRunId ? { applyRunId } : {}),
     };

@@ -483,6 +483,20 @@ export async function handlePlatformDestroyRecoveryRequest(
   );
 }
 
+/** Private wake-up only. Never route through request-controlled HTTP fields. */
+export async function resumePlatformRunnerPlan(
+  env: CloudflareWorkerEnv,
+  input: Parameters<TakosumiOperations["controller"]["resumeRunnerPlan"]>[0],
+  operationsFor: (env: CloudflareWorkerEnv) => Promise<Pick<TakosumiOperations, "controller">> = takosumiOperationsFor,
+) {
+  if (env.TAKOSUMI_BILLING_REQUIRED !== "1" || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" ||
+    !input || typeof input !== "object" || Array.isArray(input) ||
+    Object.keys(input).sort().join(",") !== "billingSubjectId,planRunId,workspaceId" ||
+    !Object.values(input).every(value=>typeof value==="string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u.test(value))) return false;
+  const {controller}=await operationsFor(env);
+  return controller.resumeRunnerPlan(input);
+}
+
 /** Private binding only. The caller cannot select the executor, payer or funding. */
 export async function readPlatformRunnerExecution(
   env: CloudflareWorkerEnv,

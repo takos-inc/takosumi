@@ -1,18 +1,26 @@
 // Local workerd only. Synthetic ownership, no cloud credentials or real executor.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { readRunnerExecutionWith } from "../../../../deploy/platform/worker.ts";
+import { readRunnerExecutionWith, resumePlatformRunnerPlan } from "../../../../deploy/platform/worker.ts";
 import { recordRunnerRequest, readRunnerRequests } from "../../../../worker/src/runner-request-observations.ts";
 import { workerBillingComposition } from "../../../../worker/src/billing_rpc.ts";
 import type { CloudflareWorkerEnv } from "../../../../worker/src/bindings.ts";
 import { cases, ownerAccountId, workspaceId, openRunnerRehearsal } from "../../../../deploy/platform/next-runner-model.ts";
 
-type Env = Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB" | "TAKOSUMI_BILLING" | "TAKOSUMI_BILLING_REQUIRED">;
+type Env = Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB" | "TAKOSUMI_BILLING" | "TAKOSUMI_BILLING_REQUIRED" | "TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS"> & {FIXTURE_START:number;DISPATCH:{fetch(request: Request):Promise<Response>}};
 async function open(env: Env, initialize: boolean, onPlan?: Parameters<typeof openRunnerRehearsal>[3]) {
   const ports = await workerBillingComposition(env).billingExtensionFactory!.create();
   return openRunnerRehearsal(env, initialize, ports, onPlan);
 }
 
 export class RunnerLedger extends WorkerEntrypoint<Env> {
+  async resumeRunnerPlan(input: Parameters<typeof resumePlatformRunnerPlan>[1]) {
+    const ports=await workerBillingComposition(this.env).billingExtensionFactory!.create();
+    const ops=await openRunnerRehearsal(this.env,false,ports,undefined,"verify-bootstrap",async id=>{
+      const ack=await this.env.DISPATCH.fetch(new Request("https://queue.invalid/plan",{method:"POST",body:id}));
+      if(ack.status!==202) throw Error("dispatch unavailable");
+    });
+    return resumePlatformRunnerPlan(this.env,input,async()=>ops);
+  }
   async readRunnerExecution(input: Parameters<typeof readRunnerExecutionWith>[1]) {
     return readRunnerExecutionWith(this.env, input, async () => open(this.env, false));
   }
@@ -29,16 +37,32 @@ export class RunnerLedger extends WorkerEntrypoint<Env> {
 export default {
   async fetch(request: Request, env: Env) {
     const path = new URL(request.url).pathname;
-    if (path === "/seed-observed" || path === "/seed-projection-failure") {
-      const db = env.TAKOSUMI_CONTROL_DB;
-      const {controller,launches} = await open(env,true, async (runId,leaseToken) => {
-        if (!await recordRunnerRequest(db,{runId,leaseToken},runId,{
-          action:"plan",attemptId:crypto.randomUUID(),startedAt:Date.parse("2026-12-12T00:00:00Z"),durationMs:100,
+    if(path==="/consume"){
+      const id=await request.text();
+      if(id!=="plan_test")throw new Error("unexpected dispatch");
+      const {controller,launches}=await open(env,false,async(runId,leaseToken)=>{
+        if(!await recordRunnerRequest(env.TAKOSUMI_CONTROL_DB,{runId,leaseToken},runId,{
+          action:"plan",attemptId:crypto.randomUUID(),startedAt:env.FIXTURE_START,durationMs:100,
         })) throw new Error("missing Plan observation");
       });
-      const {planRun} = await controller.createCapsulePlan("cap_operator",{actor:ownerAccountId},{planRunId:"plan_test"});
-      const finished = await controller.runQueuedPlan(planRun.id);
-      if (finished.status !== "succeeded" || launches.join(",") !== "operator") throw new Error("Plan not admitted");
+      const result=await controller.runQueuedPlan(id);
+      return Response.json({launches,status:result.status});
+    }
+    if(path==="/await-review"){
+      const {controller,launches,store}=await open(env,true);
+      const {planRun}=await controller.createCapsulePlan("cap_operator",{actor:ownerAccountId},{planRunId:"plan_test"});
+      for(let i=0;i<2;i++)await controller.runQueuedPlan(planRun.id);
+      const held=await store.getPlanRun(planRun.id);
+      if(!held || held.status!=="queued" || held.startedAt!==undefined || launches.length ||
+         held.auditEvents.some(e=>e.type==="plan.started"))throw new Error("unapproved Plan claimed");
+      return Response.json({queued:true});
+    }
+    if (path === "/seed-observed" || path === "/seed-projection-failure") {
+      const db = env.TAKOSUMI_CONTROL_DB;
+      const {store} = await open(env,false);
+      const planRun=await store.getPlanRun("plan_test");
+      if(planRun?.status!=="succeeded" || planRun.auditEvents.filter(e=>e.type==="plan.started").length!==1)
+        throw new Error("approved Plan not completed once");
       const ctx = {workspaceId,billingSubjectId:ownerAccountId,payerAccountId:ownerAccountId,runId:planRun.id,
         capsuleId:"cap_operator",runnerProfileId:planRun.runnerProfileId,now:Date.now()};
       await env.TAKOSUMI_BILLING!.assertReservationSatisfied(ctx);
@@ -50,7 +74,7 @@ export default {
       await db.prepare(`insert into runs (id,space_id,installation_id,type,status,lease_token,run_json)
         values (?,?,?,'apply','running',?,?)`).bind(run.id,workspaceId,ctx.capsuleId,lease.leaseToken,JSON.stringify(run)).run();
       if (!await recordRunnerRequest(db,lease,planRun.id,{action:"apply",attemptId:crypto.randomUUID(),
-        startedAt:Date.parse("2026-12-12T00:00:00Z")+500,durationMs:100})) throw new Error("missing Apply observation");
+        startedAt:env.FIXTURE_START+500,durationMs:100})) throw new Error("missing Apply observation");
       const outcome = path === "/seed-projection-failure" ? {
         ...run,status:"failed",stateVersionId:"committed_state",auditEvents:[
           {id:"projection",type:"apply.output_projection_failed",at:2,data:{stateVersionId:"committed_state"}},

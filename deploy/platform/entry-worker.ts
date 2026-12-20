@@ -6,6 +6,7 @@ import platformWorker, {
   type CloudflareWorkerEnv,
   type PlatformExecutionContext,
   readPlatformRunnerExecution,
+  resumePlatformRunnerPlan,
 } from "./worker.ts";
 import {
   type PlatformWorkerVersionMetadata,
@@ -57,6 +58,14 @@ function runtimeBindingMaterializerFor(
 /** Named RPC only. No HTTP access or browser-selectable funding source. */
 export class PrivateRunnerExecutionWorker extends WorkerEntrypoint<VersionedPlatformEnv> {
   fetch(): Response { return new Response(null, { status: 404 }); }
+
+  async resumeRunnerPlan(input: Parameters<typeof resumePlatformRunnerPlan>[1]) {
+    try {
+      return await resumePlatformRunnerPlan(composeTakoserverHostedWorkerEnv(this.env),input);
+    } catch {
+      throw new Error("Runner dispatch unavailable");
+    }
+  }
 
   async readClosedRunnerRequests(input: Parameters<typeof readPlatformRunnerExecution>[1]) {
     try {

@@ -1133,7 +1133,7 @@ test("an account-owned connection can use operator compute without inheriting a 
   const { planRun } = await f.create();
   const proof = { workspaceId, planRunId: planRun.id, phase: "admit" as const };
   expect(await f.controller.readRunnerExecution(proof)).toMatchObject({
-    authorized: true, billingSubjectId: ownerAccountId, funding: "official", runnerProfileId: f.profile.id,
+    authorized: true, billingSubjectId: ownerAccountId, funding: "official", runnerProfileId: f.profile.id, awaitingDispatch: true,
   });
   expect(planRun).not.toHaveProperty("runnerAssignment");
   expect((await f.store.getPlanRun(planRun.id))?.runnerAssignment).toMatchObject({ selfManaged: false, connectionBacked: true });

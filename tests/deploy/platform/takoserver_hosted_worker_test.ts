@@ -476,3 +476,20 @@ test("private execution lookup rejects caller funding and resolves only exact Pl
   await readPlatformRunnerExecution(env, close, operations);
   expect(calls).toEqual([lookup, close]);
 });
+
+test("private Runner dispatch requires observed billing and only exact opaque identifiers",async()=>{
+  const {resumePlatformRunnerPlan}=await import("../../../deploy/platform/worker.ts");
+  const calls:unknown[]=[];
+  const operations=async()=>({controller:{resumeRunnerPlan(input:unknown){calls.push(input);return true;}}} as never);
+  const input={workspaceId:"workspace",planRunId:"plan",billingSubjectId:"payer"};
+  const env={TAKOSUMI_BILLING_REQUIRED:"1",TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS:"1"};
+  for(const patch of [{TAKOSUMI_BILLING_REQUIRED:undefined},{TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS:undefined}]){
+    expect(await resumePlatformRunnerPlan({...env,...patch} as never,input,operations)).toBe(false);
+  }
+  for(const patch of [{funding:"official"},{amount:0},{planRunId:""},{workspaceId:".."}]){
+    expect(await resumePlatformRunnerPlan(env as never,{...input,...patch},operations)).toBe(false);
+  }
+  expect(calls).toEqual([]);
+  expect(await resumePlatformRunnerPlan(env as never,input,operations)).toBe(true);
+  expect(calls).toEqual([input]);
+});
