@@ -180,6 +180,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.runnerCustomerCost": "This install uses your own Runner. There is no Takoserver Runner charge. Your provider may charge for compute.",
   "installStore.runnerProfile": "Runner profile",
   "installStore.runnerSettings": "Open Runner settings",
+  "installStore.runnerStorageUnavailable": "This browser could not read the Runner setting. Save a specific Runner in your account settings, then retry here.",
   "installStore.runnerProfileUnavailable": "The selected Runner could not be verified. Choose another Runner or explicitly select the default.",
   "installStore.sourceRef": "Version (optional)",
   "installStore.sourceRefHint": "Enter a tag, branch, or commit. Leave blank to use the default version.",

@@ -4161,6 +4161,59 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.attempts.log.creates).toHaveLength(0);
     });
 
+    test("unreadable local Runner settings require an explicit current account choice before install", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "customer" });
+      await page.addInitScript(() => {
+        const get = Storage.prototype.getItem;
+        Storage.prototype.getItem = function (key) {
+          if (key.startsWith("takosumi.runner.")) throw new Error("storage blocked");
+          return get.call(this, key);
+        };
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      let preference: { revision: number; runnerProfileId: string | null } = { revision: 1, runnerProfileId: null };
+      let reads = 0;
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route => {
+        reads++;
+        return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["home", "paid"],
+          operatorRunnerProfileIds: ["paid"], runnerConnectionNames: { home: "My cloud" }, runnerPreference: preference } });
+      });
+      await page.goto(sourceUrl);
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      const notice = page.getByTestId("runner-settings-required");
+      const retry = notice.getByRole("button");
+      await expect(notice).toContainText("Save a specific Runner");
+      await expect(start).toBeDisabled();
+      await retry.click();
+      await expect.poll(() => reads).toBe(1);
+      await expect(retry).toBeEnabled();
+      await expect(start).toBeDisabled();
+      preference = { revision: 2, runnerProfileId: "home" };
+      await retry.click();
+      const restored = page.getByTestId("runner-settings-restored");
+      await expect(restored).toContainText("My cloud");
+      await expect(restored).toContainText("no Takoserver Runner charge");
+      await expectNoHorizontalOverflow(page, "Runner settings recovery");
+      expect(f.attempts.log.creates).toHaveLength(0);
+      preference = { revision: 3, runnerProfileId: "paid" };
+      await start.click();
+      await expect(notice).toBeVisible();
+      expect(f.attempts.log.creates).toHaveLength(0);
+      await retry.click();
+      await expect(restored).toContainText("$0.01 per minute");
+      expect(f.attempts.log.creates).toHaveLength(0);
+      preference = { revision: 4, runnerProfileId: "home" };
+      await start.click();
+      await expect(notice).toBeVisible();
+      await retry.click();
+      await expect(start).toBeEnabled();
+      await start.click();
+      await expect.poll(() => f.attempts.latest()?.options.runnerProfileId).toBe("home");
+      await expect(page.getByTestId("install-runner-funding")).toContainText("no Takoserver Runner charge");
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.mutations).not.toContain(applyMutation);
+    });
+
     test("Runner settings persist independently of the install destination on a narrow screen", async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       const f = await detailFixture(page, base, true, false, "not_applicable", {

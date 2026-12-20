@@ -178,6 +178,7 @@ export const jaInstall = {
   "installStore.runnerCustomerCost": "この導入には自前の Runner を使います。Takoserver の実行料はかかりません。接続先の利用料は別途ご確認ください。",
   "installStore.runnerProfile": "Runner プロファイル",
   "installStore.runnerSettings": "Runner の設定を開く",
+  "installStore.runnerStorageUnavailable": "このブラウザの Runner 設定を読み取れません。アカウント設定で実行先を選んで保存し、ここで再試行してください。",
   "installStore.runnerProfileUnavailable": "選んだ Runner を確認できません。別の Runner または既定の Runner を選んでください。",
   "installStore.sourceRef": "バージョン（省略可）",
   "installStore.sourceRefHint": "タグ・ブランチ・コミットを指定できます。空欄は既定のバージョンです。",

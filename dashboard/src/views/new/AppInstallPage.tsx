@@ -541,7 +541,18 @@ export default function AppInstallPage(props: {
   const preference = createRunnerPreference(() => ({
     subject: props.principalId, accountId: props.accountId, workspaceId: currentWorkspaceId(),
   }));
-  const runnerProfile = preference.value;
+  // A blocked browser store is not consent to use the default. Recover only
+  // an explicit synchronized choice on request and pin it to this attempt.
+  const [restored, setRestored] = createSignal<{
+    key: string; localRevision: number; revision: number; id: string; label: string;
+    compute?: "operator" | "customer";
+  }>();
+  const restoredRunner = createMemo(() => {
+    const saved = restored();
+    return preference.value() === null && saved?.key === preference.key() &&
+      saved.localRevision === preference.revision() ? saved : undefined;
+  });
+  const runnerProfile = () => restoredRunner()?.id ?? preference.value();
   const [unavailableRunner, setUnavailableRunner] = createSignal<string>();
   createEffect(on([preference.key, runnerProfile, preference.revision], () => setUnavailableRunner(undefined)));
   const missingRunner = () => runnerProfile() === null || unavailableRunner() === runnerProfile();
@@ -549,6 +560,33 @@ export default function AppInstallPage(props: {
     const { readInstallRunnerSettings } = await import("../../lib/control-api-install-profiles.ts");
     if (!isCurrent()) return undefined;
     return readInstallRunnerSettings(workspace || undefined, { isCurrent });
+  };
+  const computeFor = (profile: { operatorCompute?: true; connectionName?: string }) =>
+    profile.operatorCompute ? "operator" as const : profile.connectionName ? "customer" as const : undefined;
+  const retryRunner = async () => {
+    if (preference.value() !== null) {
+      setUnavailableRunner(undefined);
+      return;
+    }
+    if (verifyingInstalled()) return;
+    const key = preference.key();
+    const localRevision = preference.revision();
+    const current = () => !disposed && sameSession() && preference.key() === key &&
+      preference.revision() === localRevision && preference.current() === null;
+    setVerifyingInstalled(true);
+    try {
+      const settings = await verifyRunner(currentWorkspaceId(), current);
+      const saved = settings?.preference;
+      const profile = settings?.profiles.find(item => item.id === saved?.runnerProfileId);
+      if (!current() || !saved?.revision || !profile) return;
+      setRestored({ key, localRevision, revision: saved.revision, id: profile.id,
+        label: profile.connectionName ?? profile.id, compute: computeFor(profile) });
+      setUnavailableRunner(undefined);
+    } catch {
+      // Keep the settings link available. Never start a job on a failed read.
+    } finally {
+      if (!disposed) setVerifyingInstalled(false);
+    }
   };
   const [connectionsDisclosureOpened, setConnectionsDisclosureOpened] = createSignal(false);
   const [openSourceFields, setOpenSourceFields] = createSignal(false);
@@ -759,7 +797,8 @@ export default function AppInstallPage(props: {
     if (!canStartInstall() || attempt.mutating() || verifyingInstalled()) return;
     if (pendingStart() !== undefined) return;
     const selectedRunner = runnerProfile();
-    if (selectedRunner === null || selectedRunner !== preference.current()) {
+    const recovered = restoredRunner();
+    if (selectedRunner === null || (recovered ? preference.current() !== null : selectedRunner !== preference.current())) {
       if (selectedRunner !== null) setUnavailableRunner(selectedRunner);
       return;
     }
@@ -782,7 +821,13 @@ export default function AppInstallPage(props: {
         if (disposed || !sameSession() || currentWorkspaceId() !== workspaceId ||
           installPageIdentity(location.pathname, location.search) !== candidateIdentity ||
           `${location.pathname}${location.search}` !== clickedRoute || clicked !== intent()) return;
-        const synchronized = Boolean(settings?.preference?.revision);
+        if (recovered && (restoredRunner() !== recovered || !settings?.preference ||
+          settings.preference.runnerProfileId !== recovered.id || settings.preference.revision !== recovered.revision ||
+          !settings.profiles.some(choice => choice.id === recovered.id && computeFor(choice) === recovered.compute))) {
+          setRestored(undefined);
+          return;
+        }
+        const synchronized = !recovered && Boolean(settings?.preference?.revision);
         if (checkRunner && !synchronized && !settings?.profiles.some((choice) => choice.id === selectedRunner)) {
           setUnavailableRunner(selectedRunner);
           return;
@@ -1508,17 +1553,24 @@ export default function AppInstallPage(props: {
                 </Show>
                 <Show when={missingRunner()}>
                   <section class="install-status-notice" data-testid="runner-settings-required">
-                    <p role="alert">{t("installStore.runnerProfileUnavailable")}</p>
-                    <Show when={runnerProfile() !== null}>
-                      <Button type="button" variant="secondary" onClick={() => setUnavailableRunner(undefined)}>
-                        {t("common.retry")}
-                      </Button>
-                    </Show>
+                    <p role="alert">{t(preference.value() === null
+                      ? "installStore.runnerStorageUnavailable" : "installStore.runnerProfileUnavailable")}</p>
+                    <Button type="button" variant="secondary" disabled={verifyingInstalled()} onClick={() => void retryRunner()}>
+                      {t("common.retry")}
+                    </Button>
                     <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
                       {t("installStore.runnerSettings")}
                       <ExternalLink size={16} aria-hidden="true" />
                     </Button>
                   </section>
+                </Show>
+                <Show when={!missingRunner() && restoredRunner()}>
+                  {(profile) => <p role="status" class="iv-setup-note" data-testid="runner-settings-restored">
+                    {t("installStore.runnerProfile")} · <bdi style={{ "overflow-wrap": "anywhere" }}>{profile().label}</bdi>
+                    <Show when={profile().compute}>
+                      <br />{t(profile().compute === "operator" ? "installStore.runnerOperatorCost" : "installStore.runnerCustomerCost")}
+                    </Show>
+                  </p>}
                 </Show>
                 <form
                   id="install-start-form"
