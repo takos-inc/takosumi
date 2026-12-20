@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  assertStagingIssuerReader,
   AUTH_STAGING_DEFAULT_HANDLERS,
   AUTH_STAGING_NAMED_HANDLERS,
   AUTH_STAGING_SIGNING_KEY_MIN_OVERLAP_MS,
@@ -961,4 +962,23 @@ test("retirement needs a verifiable serving deployment time and changes nothing 
   const plain = harness({ active: true });
   await expect(plain.execute("authority", { retirePreviousKeys: [keyId.replace("key", "old")] })).rejects.toThrow("auth_staging_previous_key_absent");
   expect(writes(plain.requests)).toHaveLength(0);
+});
+
+test("shared Control migration checks the issuer artifact, database and predeployed mode", () => {
+  const db = "00000000-0000-0000-0000-000000000001";
+  const artifact = "sha256:" + "a".repeat(64);
+  const bindings = [
+    { name: "TAKOSUMI_CONTROL_DB", type: "d1", id: db },
+    { name: "TAKOSUMI_AUTH_ARTIFACT_DIGEST", type: "plain_text", text: artifact },
+    { name: "TAKOSUMI_ACCOUNTS_ISSUER", type: "plain_text", text: "https://auth-staging.takos.jp" },
+    { name: "TAKOSUMI_CONTROL_D1_SCHEMA_MODE", type: "plain_text", text: "predeployed" },
+  ];
+  const version = { resources: { bindings } };
+  expect(() => assertStagingIssuerReader(version, db, artifact)).not.toThrow();
+  expect(() => assertStagingIssuerReader(version, db, "sha256:" + "b".repeat(64))).toThrow();
+  expect(() => assertStagingIssuerReader(version, db.replace(/1$/, "2"), artifact)).toThrow();
+  for (const row of bindings) {
+    const missing = { resources: { bindings: bindings.filter(item => item !== row) } };
+    expect(() => assertStagingIssuerReader(missing, db, artifact)).toThrow();
+  }
 });

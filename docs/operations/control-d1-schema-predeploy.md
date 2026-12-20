@@ -23,6 +23,18 @@ bun run deploy -- takosumi-control-d1-schema-staging release \
 bun run deploy -- takosumi-control-d1-schema-staging verify
 ```
 
+Before staging apply, deploy compatible readers to both the platform and
+the staging issuer. They share Control D1. Verify that the two active
+Versions accept both the current and proposed heads. The staging owner
+checks the issuer's single active Version, Control database, predeployed
+mode and locally rebuilt artifact before taking the maintenance fence.
+Use the same build toolchain as the issuer release and a credential with
+Worker read access. An unconfirmed reader stops apply with
+`staging_issuer_schema_reader_unconfirmed`. Record the recovery bookmark
+and check for active runs before applying. After release verify issuer
+`/readyz` and the Store sign-in redirect as well as the platform.
+An issuer built for v79 will return 503 on v81 even after fence release.
+
 Selecting this surface fixes the staging environment; caller-supplied
 `--environment` arguments are refused. There is no official production in-place
 schema surface in the generic lane. A temporary, explicit production owner lane

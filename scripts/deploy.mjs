@@ -657,7 +657,12 @@ if (controlSchema) {
     "--environment",
     controlSchema.environment,
     ...args,
-  ]));
+  ], process.env, console.log, {
+    async verifySharedStagingReader(env) {
+      const { verifySharedStagingIssuerReader } = await import("./auth-staging-release.ts");
+      await verifySharedStagingIssuerReader(env);
+    },
+  }));
 }
 
 if (selected === NEXT_ACCOUNT) {

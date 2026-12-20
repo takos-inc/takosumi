@@ -857,9 +857,6 @@ function privateFile(path: string): Uint8Array {
 }
 
 export async function runAuthStagingRelease(surface: string, argv: readonly string[]): Promise<void> {
-  if (surface === "takosumi-auth-staging-code" && argv[0] === "schema-repair") {
-    return repairStagingIssuer(argv.slice(1));
-  }
   const action = argv[0];
   const actions: Record<string, string> = { "takosumi-auth-staging-bootstrap": "bootstrap", "takosumi-auth-staging-authority": "authority", "takosumi-auth-staging-code": "code", "takosumi-auth-staging-topology": "topology" };
   if (!actions[surface] || (action !== "plan" && action !== "apply")) throw new Error("auth_staging_action_invalid");
@@ -1119,94 +1116,36 @@ async function boundedJson(response: Response): Promise<unknown> {
   catch { throw new Error("auth_staging_response_invalid"); }
 }
 
-/** Forward-only repair when the shared Control ledger has advanced past the
- * issuer. Inherit the served bindings, without reading any secret values. */
-async function repairStagingIssuer(args: readonly string[]) {
-  const [predecessor, platform, commit, expected] = args;
-  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-  if (args.length !== 4 || !accountId || !ID.test(accountId) || !predecessor || !UUID.test(predecessor) ||
-      !platform || !UUID.test(platform) || !commit || !/^[a-f0-9]{40}$/u.test(commit) ||
-      !expected || !SHA.test(expected)) throw new Error("auth_staging_repair_inputs_invalid");
-  const clean = () => {
-    if (command(["git", "rev-parse", "HEAD"]).trim() !== commit || command(["git", "status", "--porcelain"]).trim())
-      throw new Error("auth_staging_source_mismatch");
-  };
-  clean();
+/** The shared issuer checks the Control ledger on every cold start. A green
+ * readyz on the old schema says nothing about accepting the new head. */
+export function assertStagingIssuerReader(
+  version: unknown, databaseId: string, expectedArtifact: string,
+): void {
+  const bindings = predecessorBindings(version);
+  const db = exactNamed(bindings, "name", "TAKOSUMI_CONTROL_DB");
+  if (!UUID.test(databaseId) || db.type !== "d1" || db.id !== databaseId ||
+      !SHA.test(expectedArtifact) || plainText(bindings, "TAKOSUMI_AUTH_ARTIFACT_DIGEST") !== expectedArtifact ||
+      plainText(bindings, "TAKOSUMI_ACCOUNTS_ISSUER") !== AUTH_STAGING_ISSUER ||
+      plainText(bindings, "TAKOSUMI_CONTROL_D1_SCHEMA_MODE") !== "predeployed") {
+    throw new Error("auth_staging_control_reader_mismatch");
+  }
+}
+
+export async function verifySharedStagingIssuerReader(
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<void> {
+  const accountId = env.TAKOSUMI_CONTROL_D1_STAGING_CLOUDFLARE_ACCOUNT_ID;
+  const databaseId = env.TAKOSUMI_CONTROL_D1_STAGING_DATABASE_ID;
+  const token = env.TAKOSUMI_CONTROL_D1_STAGING_CLOUDFLARE_API_TOKEN;
+  if (!accountId || !ID.test(accountId) || !databaseId || !UUID.test(databaseId) || !token)
+    throw new Error("auth_staging_control_reader_inputs_missing");
   const build = await buildAuthStagingWorker(ROOT, AUTH_STAGING_WORKER_ENTRY);
   assertAuthStagingWorkerOutput(build, "auth_staging_build_failed");
-  const artifact = new Uint8Array(await build.outputs[0]!.arrayBuffer());
-  if (digest(artifact) !== expected) throw new Error("auth_staging_repair_build_mismatch");
-  const token = await authToken(accountId);
-  const api = nativeProvider({ accountId, zoneId: "" }, token);
+  const artifact = digest(new Uint8Array(await build.outputs[0]!.arrayBuffer()));
+  const api = nativeProvider({accountId, zoneId: ""}, token);
   const script = "/workers/scripts/" + AUTH_STAGING_WORKER;
-  const gateway = "/workers/scripts/takosumi-staging";
-  const serving = async (path: string) => servingVersion(await api.request("GET", path + "/deployments"));
-  const check = async (version: string) => {
-    clean();
-    if (await serving(gateway) !== platform || await serving(script) !== version)
-      throw new Error("auth_staging_concurrent_deployment");
-  };
-  const latest = async (id: string) => {
-    const result = await api.request("GET", script + "/versions?per_page=1");
-    if (!record(result) || !Array.isArray(result.items) || result.items[0]?.id !== id)
-      throw new Error("auth_staging_repair_history_changed");
-  };
-  await check(predecessor);
-  const before = await api.request("GET", script + "/versions/" + predecessor);
-  const prior = predecessorBindings(before);
-  if (!prior.every(record)) throw new Error("auth_staging_binding_invalid");
-  const canonical = predecessorBindings(await api.request("GET", gateway + "/versions/" + platform));
-  const vars = Object.fromEntries(prior.filter(x => x.type === "plain_text").map(x => [String(x.name), x.text]));
-  assertAuthStagingVariables(vars);
-  if (!SHA.test(String(vars[IDENTITY_CONTINUITY_BINDING])) || !SHA.test(String(vars.TAKOSUMI_AUTH_AUTHORITY_DIGEST)))
-    throw new Error("auth_staging_repair_identity_missing");
-  const database = (name: string) => {
-    const db = exactNamed(prior, "name", name);
-    if (db.type !== "d1" || typeof db.id !== "string" || !UUID.test(db.id) ||
-        db.id !== exactNamed(canonical, "name", name).id) throw new Error("auth_staging_repair_store_mismatch");
-    return new CloudflareD1RestTransport({ accountId, databaseId: db.id, apiToken: token, fetch });
-  };
-  const control = database("TAKOSUMI_CONTROL_DB");
-  await verifyD1OpenTofuLedgerSchemaPredeployed(control);
-  await assertControlD1MaintenanceInactive(control);
-  const evidence = await ensureAccountsD1WorkerSchema(database("TAKOSUMI_ACCOUNTS_DB"));
-  if (Number(evidence.headVersion) !== 5) throw new Error("auth_staging_accounts_v5_required");
-  const validate = (v: unknown) => {
-    if (!record(v) || !record(v.resources) || !record(v.resources.script) ||
-        !exactHandlerSurface(v.resources.script) || !record(v.resources.script_runtime) ||
-        v.resources.script_runtime.compatibility_date !== AUTH_STAGING_COMPATIBILITY_DATE ||
-        !sameNames(v.resources.script_runtime.compatibility_flags, ["nodejs_compat"])) throw new Error("auth_staging_repair_runtime_invalid");
-    return uploadedPlacementTarget(v);
-  };
-  const placement = validate(before);
-  await assertAuthStagingPlacement(await api.request("GET", script + "/settings"), placement);
-  const changes = new Map([["TAKOSUMI_AUTH_SOURCE_COMMIT", commit], ["TAKOSUMI_AUTH_ARTIFACT_DIGEST", expected]]);
-  for (const name of changes.keys()) if (exactNamed(prior,"name",name).type !== "plain_text") throw new Error("auth_staging_repair_metadata_invalid");
-  const bindings = prior.map(item => changes.has(String(item.name)) ? { ...item, text: changes.get(String(item.name)) } : item);
-  const form = new FormData();
-  form.set("metadata", JSON.stringify({
-    main_module:"auth.mjs", compatibility_date:AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags:["nodejs_compat"],
-    annotations:{"workers/commit_sha":commit, "workers/tag":"schema81-" + commit.slice(0,12)},
-    bindings: bindings.map(b => changes.has(String(b.name)) ? b : {name:b.name,type:"inherit"}),
-    observability:{enabled:true,head_sampling_rate:1}, placement:AUTH_STAGING_PLACEMENT,
-  }));
-  form.set("auth.mjs",new Blob([artifact],{type:"application/javascript+module"}),"auth.mjs");
-  await check(predecessor);
-  await latest(predecessor);
-  const upload = await api.request("POST",script+"/versions",form);
-  if (!record(upload) || typeof upload.id !== "string" || !UUID.test(upload.id)) throw new Error("auth_staging_upload_identity_invalid");
-  const next = upload.id;
-  process.stdout.write(JSON.stringify({ uploaded:next, predecessor })+"\n");
-  const version = await api.request("GET",script+"/versions/"+next);
-  const actual = predecessorBindings(version);
-  const { isDeepStrictEqual } = await import("node:util");
-  if (actual.length !== bindings.length || !bindings.every(b => isDeepStrictEqual(exactNamed(actual,"name",String(b.name)),b)))
-    throw new Error("auth_staging_repair_binding_mismatch");
-  const target = validate(version);
-  await check(predecessor);
-  await latest(next);
-  await api.request("POST",script+"/deployments",JSON.stringify({strategy:"percentage", versions:[{version_id:next,percentage:100}]}));
-  await check(next);
-  assertAuthStagingPlacement(await api.request("GET",script+"/settings"),target);
-  process.stdout.write(JSON.stringify({ status:"activated", version:next, artifactDigest:expected })+"\n");
+  const current = async () => servingVersion(await api.request("GET", script + "/deployments"));
+  const id = await current();
+  assertStagingIssuerReader(await api.request("GET", script + "/versions/" + id), databaseId, artifact);
+  if (await current() !== id) throw new Error("auth_staging_concurrent_deployment");
 }

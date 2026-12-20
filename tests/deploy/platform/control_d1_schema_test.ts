@@ -4742,3 +4742,35 @@ test("control D1 REST failures expose only a stable code", async () => {
   expect(String(failure)).not.toContain("secret-token");
   expect(String(failure)).not.toContain("remote detail");
 });
+
+test("shared staging refuses an unconfirmed issuer before fencing or advancing Control D1", async () => {
+  const db = new SqliteControlD1Database();
+  try {
+    const plan = await buildControlD1SchemaPlan();
+    const old = await buildControlD1SchemaPlan({ throughMigrationVersion: 79 });
+    await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 79 });
+    const out: string[] = [];
+    let checked = 0;
+    const result = await runControlD1SchemaCli(
+      ["apply", "--environment", "staging", "--confirm-manifest", plan.manifestDigest, "--retain-maintenance-fence"],
+      {},
+      text => out.push(text),
+      {
+        sourceCommit: SOURCE_COMMIT,
+        inspectSourceCheckout: async () => ({ head: SOURCE_COMMIT, clean: true }),
+        createRemoteDatabase: () => ({ database: db, configurationDigest: "sha256:" + "1".repeat(64), databaseId: "database_staging" }),
+        verifySharedStagingReader: async () => {
+          checked++;
+          throw new Error("old issuer");
+        },
+      },
+    );
+    expect(checked).toBe(1);
+    expect(result).toBe(1);
+    expect(JSON.parse(out.at(-1)!)).toMatchObject({ failureCode: "staging_issuer_schema_reader_unconfirmed" });
+    expect((await verifyControlD1Schema(db, old)).status).toBe("ready");
+    expect((await readControlD1MaintenanceState(db)).status).not.toBe("active");
+  } finally {
+    db.close();
+  }
+});

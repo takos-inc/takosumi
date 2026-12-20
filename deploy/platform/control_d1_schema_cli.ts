@@ -84,6 +84,7 @@ interface ControlD1RemoteTarget {
 }
 
 interface CliDependencies {
+  readonly verifySharedStagingReader?: (env: Readonly<Record<string, string | undefined>>) => Promise<void>;
   readonly createRemoteDatabase?: (
     environment: Environment,
     env: Readonly<Record<string, string | undefined>>,
@@ -582,6 +583,13 @@ export async function runControlD1SchemaCli(
             manifestDigest: args.confirmPredecessorManifest,
           }
         : undefined;
+    if (args.environment === "staging" && args.command === "apply" && dependencies.verifySharedStagingReader) {
+      try {
+        await dependencies.verifySharedStagingReader(env);
+      } catch {
+        throw new ControlD1SchemaError("staging_issuer_schema_reader_unconfirmed");
+      }
+    }
     const applied = await applyControlD1Schema(remote.database, plan, {
       sourceCommit: provenance.sourceCommit,
       environment: args.environment,
