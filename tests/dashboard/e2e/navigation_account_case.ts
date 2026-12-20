@@ -719,6 +719,9 @@ export function registerNavigationAccountCases(mode: string): void {
       } }));
       await page.route("**/api/v1/connections/takoform-v1/login/start", (route) => {
         starts.push(route.request().postDataJSON());
+        if (starts.length === 1) return route.fulfill({ status: 409, json: {
+          error: { code: "failed_precondition", message: "This Host requires a current Workspace Allowance.", details: { reason: "workspace_allowance_required" } },
+        } });
         return route.fulfill({ json: {
           state: "workspace-attempt", userCode: "FIXTURE", verificationUrl: endpoint + "/approve",
           expiresAt: "2099-01-01T00:00:00.000Z", pollIntervalSeconds: 30,
@@ -728,13 +731,18 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.getByRole("button", { name: "Add a connection" }).click();
       await page.getByLabel("Cloud to connect").selectOption("takoform-v1");
       const form = page.getByTestId("takoform-v1-direct-login");
-      await form.getByRole("button", { name: "Connect to Workspace Host" }).click();
+      const connectHost = form.getByRole("button", { name: "Connect to Workspace Host" });
+      await connectHost.click();
+      await expect(form.getByText(/requires an approved allowance/u)).toBeVisible();
+      await expect(form.getByTestId("direct-login-user-code")).toHaveCount(0);
+      await connectHost.click();
       await expect(form.getByTestId("direct-login-user-code")).toHaveText("FIXTURE");
       await form.getByRole("button", { name: "Cancel", exact: true }).click();
       await form.getByLabel("Host URL").fill(endpoint + "/");
       await form.getByLabel("Host URL").press("Enter");
       await expect(form.getByTestId("direct-login-user-code")).toHaveText("FIXTURE");
       expect(starts).toEqual([
+        { presetId: "scoped", endpoint, provider, workspaceId: "ws_alpha" },
         { presetId: "scoped", endpoint, provider, workspaceId: "ws_alpha" },
         { endpoint, provider, workspaceId: "ws_alpha" },
       ]);

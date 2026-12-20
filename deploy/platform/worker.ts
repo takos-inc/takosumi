@@ -2294,7 +2294,9 @@ export async function handlePlatformSharedAuthControlRequest(
   const runtimeAuthorizationMethod = hostedBinding && typeof hostedBinding === "object"
     ? Reflect.get(hostedBinding, "readNextRuntimeAuthorization")
     : undefined;
-  const runtimeCertificate = request.method === "POST" && url.pathname === "/api/v1/connections/takoform-v1/login/poll" &&
+  const runtimeCertificate = request.method === "POST" &&
+    (url.pathname === "/api/v1/connections/takoform-v1/login/start" ||
+      url.pathname === "/api/v1/connections/takoform-v1/login/poll") &&
     !request.headers.has("authorization") && !request.headers.has("x-takosumi-account-session")
     ? stagingCertificate(request, env) : undefined;
   const resource = controlInventoryResourceKey(url.pathname);

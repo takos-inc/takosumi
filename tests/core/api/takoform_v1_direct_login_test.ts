@@ -123,11 +123,15 @@ describe("Takoform v1 login and explicit Allowance binding", () => {
     await expect(direct.start({ ...input, endpoint: origin + "/" })).rejects.toThrow("Workspace");
     expect(host.calls).toHaveLength(0);
     const selected = { ...input, scope: "workspace" as const, workspaceId: "ws_1", presetId: preset.id };
-    const started = await direct.start(selected);
+    await expect(direct.start(selected)).rejects.toThrow("current Workspace Allowance");
+    await expect(direct.start({ ...selected, presetId: undefined, endpoint: origin + "/" }, async () => false))
+      .rejects.toThrow("current Workspace Allowance");
+    expect(host.calls).toHaveLength(0);
+    const started = await direct.start(selected, async (host) => host === origin);
     const refreshed = createTakoformV1DirectLoginService(options);
     await expect(refreshed.poll({ subject: input.subject, state: started.state }, async () => undefined))
       .rejects.toThrow("current Workspace Allowance");
-    const next = await direct.start(selected);
+    const next = await direct.start(selected, async () => true);
     const result = await direct.poll({ subject: input.subject, state: next.state }, async () => approval);
     expect(result).toMatchObject({ status: "approved", allowanceId: "alw_1",
       request: { scope: "workspace", workspaceId: "ws_1", ownerAccountId: input.subject } });

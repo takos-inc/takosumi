@@ -62,6 +62,7 @@ import {
   startTakoformV1DirectLogin,
 } from "../../../lib/control-api-connections.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
+import { ControlApiError } from "../../../lib/control-api-error.ts";
 import { friendlyError } from "../../../lib/error-copy.ts";
 import { isImeComposing } from "../../../lib/ime.ts";
 import { routeModule } from "../../../lib/route-module.ts";
@@ -786,7 +787,9 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       }
     } catch (error) {
       if (!disposed && !controller.signal.aborted && sessionIsCurrent() && loginWorkspace() === targetWorkspace) {
-        setDirectLoginError(friendlyError(error, t).message);
+        setDirectLoginError(error instanceof ControlApiError && error.reason === "workspace_allowance_required"
+          ? t("conn.directLogin.workspaceRequired")
+          : friendlyError(error, t).message);
       }
     } finally {
       if (directLoginController === controller) {

@@ -229,6 +229,7 @@ export async function handleConnections(
         operations,
         store,
         ctx.session,
+        ctx.resolveTakoformV1ApprovedAllowance,
         () => ctx.legacyWorkspace?.mark(legacyWorkspaceBodyUse(method, segments)),
       );
     }
@@ -1510,6 +1511,7 @@ async function startTakoformV1DirectLogin(
   operations: ControlPlaneOperations,
   store: AccountsStore,
   session: ControlSession,
+  resolveApprovedAllowance: ControlDispatchContext["resolveTakoformV1ApprovedAllowance"],
   markWorkspaceBody?: () => void,
 ): Promise<Response> {
   if (!operations.takoformV1DirectLogin) {
@@ -1613,6 +1615,10 @@ async function startTakoformV1DirectLogin(
     ...(endpoint ? { endpoint } : {}),
     ...(provider ? { provider } : {}),
     ...(signedDisplayName ? { displayName: signedDisplayName } : {}),
+  }, async (origin) => {
+    if (personal || !workspaceId || session.credential !== "session" || !resolveApprovedAllowance) return false;
+    const grant = await resolveApprovedAllowance(request, session, workspaceId, origin).catch(() => undefined);
+    return grant?.hostOrigin === origin;
   });
   if (reconnectTarget) {
     const stateDigest = await stableJsonDigest(started.state);

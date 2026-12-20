@@ -1424,6 +1424,9 @@ test("Direct Login reads the private runtime grant only for the current browser 
       workspaceId, accountId: "tsub_canonical", status: "active", roles: ["owner"],
     }) },
     takoformV1DirectLogin: {
+      start: async (_input: unknown, check: (origin: string) => Promise<boolean>) => ({
+        allowed: await check(endpoint),
+      }),
       inspectState: async () => ({ scope: "workspace", workspaceId: "ws_live", endpoint }),
       poll: async (_input: unknown, resolve: () => Promise<unknown>) => {
         if (waiting) return { status: "pending" };
@@ -1433,9 +1436,9 @@ test("Direct Login reads the private runtime grant only for the current browser 
     },
   } as unknown as ControlPlaneOperations;
   const deps = { store: new InMemoryAccountsStore(), resolveOperations: async () => operations };
-  async function poll(mode: "valid" | "changed" | "wrong-host" | "header" | "bearer") {
-    const value = new Request(staging + "/api/v1/connections/takoform-v1/login/poll", {
-      method: "POST", body: JSON.stringify({ state: "opaque" }),
+  async function login(mode: "valid" | "changed" | "wrong-host" | "header" | "bearer", action = "poll") {
+    const value = new Request(staging + "/api/v1/connections/takoform-v1/login/" + action, {
+      method: "POST", body: JSON.stringify(action === "start" ? { workspaceId: "ws_live", endpoint } : { state: "opaque" }),
       headers: { cookie, origin: staging, "content-type": "application/json", "sec-fetch-site": "same-origin",
         "cf-cert-fingerprint-sha256": fingerprint, ...(mode === "bearer" ? { authorization: "Bearer invalid" } : {}) },
     });
@@ -1460,10 +1463,10 @@ test("Direct Login reads the private runtime grant only for the current browser 
       ...configured(binding), TAKOSUMI_SHARED_AUTH_ORIGIN: staging,
     } as CloudflareWorkerEnv, deps);
   }
-  expect((await poll("valid"))?.status).toBe(200);
+  expect((await login("valid"))?.status).toBe(200);
   expect(calls).toHaveLength(0);
   waiting = false;
-  expect((await poll("valid"))?.status).toBe(200);
+  expect((await login("valid"))?.status).toBe(200);
   expect(calls).toHaveLength(1);
   const [forwarded, ...args] = calls[0]!;
   expect(args).toEqual([{ authKind: "session", subject: "tsub_canonical" }, "ws_live",
@@ -1471,12 +1474,12 @@ test("Direct Login reads the private runtime grant only for the current browser 
   expect((forwarded as Request).body).toBeNull();
   expect((forwarded as Request).headers.get("cf-cert-fingerprint-sha256")).toBeNull();
   expect(polls[0]).toMatchObject({ hostOrigin: endpoint });
-  await poll("changed");
-  await poll("bearer");
+  await login("changed");
+  await login("bearer");
   expect(calls).toHaveLength(1);
-  expect((await poll("wrong-host"))?.status).toBe(200);
+  expect((await login("wrong-host"))?.status).toBe(200);
   expect(polls.at(-1)).toBeUndefined();
-  expect((await poll("header"))?.status).toBe(200);
+  expect((await login("header"))?.status).toBe(200);
   expect(calls).toHaveLength(3);
   expect(calls.at(-1)).toHaveLength(3);
   const count = polls.length;
@@ -1486,10 +1489,18 @@ test("Direct Login reads the private runtime grant only for the current browser 
     actorAccountId: "tsub_canonical", workspaceId: "ws_other", createdAt: Date.now(), expiresAt: Date.now() + 60000,
   }));
   try {
-    expect((await poll("valid"))?.status).toBe(409);
+    expect((await login("valid"))?.status).toBe(409);
     expect(calls).toHaveLength(3);
     expect(polls).toHaveLength(count);
   } finally {
     mismatch.mockRestore();
   }
+  const start = await login("valid", "start");
+  expect(await start?.json()).toEqual({ allowed: true });
+  expect(calls.at(-1)?.slice(1)).toEqual(args);
+  expect((calls.at(-1)?.[0] as Request).body).toBeNull();
+  expect(await (await login("wrong-host", "start"))?.json()).toEqual({ allowed: false });
+  const beforeChange = calls.length;
+  await login("changed", "start");
+  expect(calls).toHaveLength(beforeChange);
 });

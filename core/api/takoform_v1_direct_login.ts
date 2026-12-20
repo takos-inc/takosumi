@@ -149,6 +149,7 @@ export interface TakoformV1DirectLoginService {
   autoConnectPresets?(): readonly TakoformV1PresetHost[];
   start(
     input: TakoformV1DirectLoginStartInput,
+    hasWorkspaceAllowance?: (origin: string) => Promise<boolean>,
   ): Promise<TakoformV1DirectLoginStartResponse>;
   inspectState(
     input: TakoformV1DirectLoginPollInput,
@@ -606,6 +607,7 @@ export function createTakoformV1DirectLoginService(
 
     async start(
       input: TakoformV1DirectLoginStartInput,
+      hasWorkspaceAllowance?: (origin: string) => Promise<boolean>,
     ): Promise<TakoformV1DirectLoginStartResponse> {
       const subject = input.subject.trim();
       if (!subject) {
@@ -657,6 +659,14 @@ export function createTakoformV1DirectLoginService(
         preset?.label ||
         undefined;
 
+      // Only operator-marked Hosts need a preflight. Never persist this result:
+      // the final credential still needs a fresh approval and Host verification.
+      if (requiresWorkspaceAllowance && await hasWorkspaceAllowance?.(origin) !== true) {
+        throw new OpenTofuControllerError(
+          "failed_precondition", "This Host requires a current Workspace Allowance.",
+          { reason: "workspace_allowance_required" },
+        );
+      }
       const discovery = await fetchDiscovery(origin, fetchImpl);
       const loginStart = await startHostLogin(
         origin,
