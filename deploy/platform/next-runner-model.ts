@@ -55,6 +55,7 @@ async function prepareApp(store: OpenTofuControlStore, name: typeof cases[number
 export async function openRunnerRehearsal(
   env: Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB">, initialize: boolean,
   ports: BillingExtensionFactoryResult,
+  onPlan?: (runId: string, leaseToken: string) => Promise<void>,
 ) {
   const store = createCloudflareD1OpenTofuControlStore(env.TAKOSUMI_CONTROL_DB);
   const ownership = new D1AppOwnershipStore(env.TAKOSUMI_CONTROL_DB, store);
@@ -81,7 +82,13 @@ export async function openRunnerRehearsal(
         launches.push(computeProvider);
         const hash = "sha256:" + "7".repeat(64);
         return await dispatch({
-          plan: async () => ({ planDigest: hash, planArtifact: { kind: "runner-local", ref: "fixture-plan", digest: hash } }),
+          plan: async () => {
+            if (onPlan) {
+              if (!_control.runLease || _control.runLease.runId !== input.runId) throw new Error("missing trial lease");
+              await onPlan(input.runId, _control.runLease.leaseToken);
+            }
+            return { planDigest: hash, planArtifact: { kind: "runner-local", ref: "fixture-plan", digest: hash } };
+          },
           apply: async () => { throw new Error("No mutation in this rehearsal"); },
         }, { runId: input.runId, profileId: input.profileId, imageDigest: input.imageDigest, isolation: "single-run" });
       },

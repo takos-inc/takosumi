@@ -668,10 +668,10 @@ test("control D1 plan captures the full OSS schema and migration ledger", async 
   expect(plan.manifestDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
   expect(plan.schemaDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
   expect(plan.ledgerDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
-  expect(plan.migrations.at(-1)?.version).toBe(80);
-  expect(plan.migrations).toHaveLength(77);
+  expect(plan.migrations.at(-1)?.version).toBe(81);
+  expect(plan.migrations).toHaveLength(78);
   expect(plan.migrations.at(-1)?.name).toBe(
-    "d1_install_runner_preferences",
+    "d1_runner_request_observations",
   );
   expect(plan.tables.some((table) => table.name === "target_pools")).toBe(false);
   expect(
@@ -799,7 +799,7 @@ test("control D1 verify is read-only and accepts host extension tables", async (
     const verification = await verifyControlD1Schema(database, plan);
     expect(verification.status).toBe("ready");
     expect(verification.issues).toEqual([]);
-    expect(verification.latestMigrationVersion).toBe(80);
+    expect(verification.latestMigrationVersion).toBe(81);
   } finally {
     database.close();
   }
@@ -2281,7 +2281,7 @@ test("control D1 CLI verify reports a ready remote ledger", async () => {
       mode: "verify",
       environment: "staging",
       status: "ready",
-      verification: { latestMigrationVersion: 80 },
+      verification: { latestMigrationVersion: 81 },
     });
   } finally {
     database.close();
@@ -3889,7 +3889,7 @@ test("control D1 CLI reports the exact predecessor fence transition on recovery"
   const database = new SqliteControlD1Database();
   try {
     await ensureD1OpenTofuLedgerSchema(database, {
-      throughMigrationVersion: 79,
+      throughMigrationVersion: 80,
     });
     const predecessorFence = await acquireControlD1MaintenanceFence(
       database,
@@ -3942,7 +3942,7 @@ test("control D1 CLI reports the exact predecessor fence transition on recovery"
     expect(code, JSON.stringify(transcript)).toBe(0);
     expect(transcript).toMatchObject({
       status: "ready",
-      appliedMigrationVersions: [80],
+      appliedMigrationVersions: [81],
       maintenanceFenceTransition: {
         predecessorSourceCommit: PREDECESSOR_SOURCE_COMMIT,
         predecessorManifestDigest: PREDECESSOR_MANIFEST_DIGEST,
@@ -3973,7 +3973,7 @@ test("control D1 CLI preserves the fence transition on post-apply schema mismatc
   const database = new SqliteControlD1Database();
   try {
     await ensureD1OpenTofuLedgerSchema(database, {
-      throughMigrationVersion: 79,
+      throughMigrationVersion: 80,
     });
     await database
       .prepare(
@@ -4059,7 +4059,7 @@ test("control D1 CLI preserves the fence transition on post-apply schema mismatc
       await database
         .prepare(`select max(version) as version from schema_migrations`)
         .first(),
-    ).toEqual({ version: 80 });
+    ).toEqual({ version: 81 });
     await expect(
       database
         .prepare(

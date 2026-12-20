@@ -1,6 +1,6 @@
 /** No routes. Only the isolated Hosted rehearsal may bind this named RPC. */
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { readPlatformRunnerExecution } from "./worker.ts";
+import { readRunnerExecutionWith } from "./worker.ts";
 import { cases, ownerAccountId, workspaceId, openRunnerRehearsal, planId } from "./next-runner-model.ts";
 import type { CloudflareWorkerEnv } from "../../worker/src/bindings.ts";
 
@@ -49,10 +49,10 @@ export class RunnerLedger extends WorkerEntrypoint<Env> {
     return plans;
   }
 
-  async readRunnerExecution(input: Parameters<typeof readPlatformRunnerExecution>[1]) {
+  async readRunnerExecution(input: Parameters<typeof readRunnerExecutionWith>[1]) {
     if (input?.workspaceId !== workspaceId || input.phase !== "admit" ||
         !cases.some((provider) => planId(provider) === input.planRunId)) return null;
-    return readPlatformRunnerExecution(this.env as CloudflareWorkerEnv, input, () => open(this.env, false));
+    return readRunnerExecutionWith(this.env, input, () => open(this.env, false));
   }
 
   async finishRunnerCheck(decisions: Decision[]) {

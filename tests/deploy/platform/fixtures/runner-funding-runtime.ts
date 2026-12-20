@@ -1,19 +1,27 @@
 // Local workerd only. Synthetic ownership, no cloud credentials or real executor.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { readPlatformRunnerExecution } from "../../../../deploy/platform/worker.ts";
+import { readRunnerExecutionWith } from "../../../../deploy/platform/worker.ts";
+import { recordRunnerRequest, readRunnerRequests } from "../../../../worker/src/runner-request-observations.ts";
 import { workerBillingComposition } from "../../../../worker/src/billing_rpc.ts";
 import type { CloudflareWorkerEnv } from "../../../../worker/src/bindings.ts";
 import { cases, ownerAccountId, workspaceId, openRunnerRehearsal } from "../../../../deploy/platform/next-runner-model.ts";
 
 type Env = Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB" | "TAKOSUMI_BILLING" | "TAKOSUMI_BILLING_REQUIRED">;
-async function open(env: Env, initialize: boolean) {
+async function open(env: Env, initialize: boolean, onPlan?: Parameters<typeof openRunnerRehearsal>[3]) {
   const ports = await workerBillingComposition(env).billingExtensionFactory!.create();
-  return openRunnerRehearsal(env, initialize, ports);
+  return openRunnerRehearsal(env, initialize, ports, onPlan);
 }
 
 export class RunnerLedger extends WorkerEntrypoint<Env> {
-  async readRunnerExecution(input: Parameters<typeof readPlatformRunnerExecution>[1]) {
-    return readPlatformRunnerExecution(this.env as CloudflareWorkerEnv, input, async () => open(this.env, false));
+  async readRunnerExecution(input: Parameters<typeof readRunnerExecutionWith>[1]) {
+    return readRunnerExecutionWith(this.env, input, async () => open(this.env, false));
+  }
+  async readClosedRunnerRequests(input: Parameters<typeof readRunnerExecutionWith>[1]) {
+    if (input.phase !== "settle") return null;
+    const execution = await this.readRunnerExecution(input);
+    if (!execution) return null;
+    const windows = await readRunnerRequests(this.env.TAKOSUMI_CONTROL_DB, execution);
+    return windows ? { execution, windows } : null;
   }
   async fetch() { return new Response(null, { status: 404 }); }
 }
@@ -21,6 +29,44 @@ export class RunnerLedger extends WorkerEntrypoint<Env> {
 export default {
   async fetch(request: Request, env: Env) {
     const path = new URL(request.url).pathname;
+    if (path === "/seed-observed") {
+      const db = env.TAKOSUMI_CONTROL_DB;
+      const {controller,launches} = await open(env,true, async (runId,leaseToken) => {
+        if (!await recordRunnerRequest(db,{runId,leaseToken},runId,{
+          action:"plan",attemptId:crypto.randomUUID(),startedAt:Date.parse("2026-12-12T00:00:00Z"),durationMs:100,
+        })) throw new Error("missing Plan observation");
+      });
+      const {planRun} = await controller.createCapsulePlan("cap_operator",{actor:ownerAccountId},{planRunId:"plan_test"});
+      const finished = await controller.runQueuedPlan(planRun.id);
+      if (finished.status !== "succeeded" || launches.join(",") !== "operator") throw new Error("Plan not admitted");
+      const ctx = {workspaceId,billingSubjectId:ownerAccountId,payerAccountId:ownerAccountId,runId:planRun.id,
+        capsuleId:"cap_operator",runnerProfileId:planRun.runnerProfileId,now:Date.now()};
+      await env.TAKOSUMI_BILLING!.assertReservationSatisfied(ctx);
+      // Local synthetic mutation only. No provider or customer State is touched.
+      const run = {workspaceId,capsuleId:ctx.capsuleId,runnerProfileId:ctx.runnerProfileId,status:"running",
+        id:"apply_test",planRunId:planRun.id,expected:{planRunId:planRun.id,runnerProfileId:ctx.runnerProfileId},
+        createdBy:ownerAccountId,operation:"create",createdAt:1,updatedAt:1,auditEvents:[]};
+      const lease = {runId:run.id,leaseToken:crypto.randomUUID()};
+      await db.prepare(`insert into runs (id,space_id,installation_id,type,status,lease_token,run_json)
+        values (?,?,?,'apply','running',?,?)`).bind(run.id,workspaceId,ctx.capsuleId,lease.leaseToken,JSON.stringify(run)).run();
+      if (!await recordRunnerRequest(db,lease,planRun.id,{action:"apply",attemptId:crypto.randomUUID(),
+        startedAt:Date.parse("2026-12-12T00:00:00Z")+500,durationMs:100})) throw new Error("missing Apply observation");
+      await db.batch([
+        db.prepare("update runs set status='succeeded',lease_token=null,run_json=json_set(run_json,'$.status','succeeded') where id=?").bind(run.id),
+        db.prepare("update runs set run_json=json_set(run_json,'$.appliedApplyRunId',?) where id=?").bind(run.id,planRun.id),
+      ]);
+      return Response.json({seeded:true});
+    }
+    if (path === "/capture-observed") {
+      const { store } = await open(env,false);
+      const plan = await store.getPlanRun("plan_test");
+      if (!plan) throw new Error("missing Plan");
+      await env.TAKOSUMI_BILLING!.captureRunBilling({
+        workspaceId,billingSubjectId:ownerAccountId,payerAccountId:ownerAccountId,runId:plan.id,capsuleId:"cap_operator",
+        runnerProfileId:plan.runnerProfileId,applyRunId:"apply_test",capturedUsdMicros:0,ratingStatus:"rated",now:Date.now(),
+      });
+      return Response.json({captured:true});
+    }
     if (path === "/prepare") {
       const { controller } = await open(env, true);
       const plans = [];

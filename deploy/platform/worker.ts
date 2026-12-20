@@ -1,3 +1,4 @@
+import { runnerObservationReady } from "../../worker/src/runner-request-observations.ts";
 import { runSourceMaintenanceSchedule } from "../../worker/src/source_maintenance_schedule.ts";
 import { disabledInventoryResponse } from "../../core/api/inventory_response.ts";
 import {
@@ -488,6 +489,14 @@ export async function readPlatformRunnerExecution(
   input: Parameters<TakosumiOperations["controller"]["readRunnerExecution"]>[0],
   operationsFor: (env: CloudflareWorkerEnv) => Promise<Pick<TakosumiOperations, "controller">> = takosumiOperationsFor,
 ) {
+  return readRunnerExecutionWith(env, input, () => operationsFor(env));
+}
+
+export async function readRunnerExecutionWith(
+  env: Pick<CloudflareWorkerEnv, "TAKOSUMI_BILLING_REQUIRED" | "TAKOSUMI_CONTROL_DB" | "TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS">,
+  input: Parameters<TakosumiOperations["controller"]["readRunnerExecution"]>[0],
+  open: () => Promise<Pick<TakosumiOperations, "controller">>,
+) {
   if (env.TAKOSUMI_BILLING_REQUIRED !== "1" || !input || typeof input !== "object" ||
     Array.isArray(input)) return null;
   const { workspaceId, planRunId, phase, applyRunId } = input;
@@ -497,8 +506,13 @@ export async function readPlatformRunnerExecution(
     (phase === "settle"
       ? !id(applyRunId) || keys !== "applyRunId,phase,planRunId,workspaceId"
       : applyRunId !== undefined || keys !== "phase,planRunId,workspaceId")) return null;
-  const { controller } = await operationsFor(env);
-  return controller.readRunnerExecution({ workspaceId, planRunId, phase, ...(applyRunId ? { applyRunId } : {}) });
+  const { controller } = await open();
+  const execution = await controller.readRunnerExecution({ workspaceId, planRunId, phase, ...(applyRunId ? { applyRunId } : {}) });
+  if (execution?.funding === "official" && env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS === "1" &&
+      (phase === "admit" || phase === "apply")) {
+    return { ...execution, requestObservationReady: await runnerObservationReady(env.TAKOSUMI_CONTROL_DB, execution, phase) };
+  }
+  return execution;
 }
 
 async function controlPlaneOperationsFor(

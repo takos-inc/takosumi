@@ -9500,8 +9500,17 @@ for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "faile
     const plan = { id: planRunId, workspaceId, capsuleId, capsuleCurrentStateVersionId: null, capsuleExecutionAuthorityEpoch: 1, capsuleContext: { workspaceId, capsuleId, environment } };
     const apply = { id: runId, workspaceId, capsuleId, status: "running", planRunId, expected: { planRunId, currentStateVersionId: null, capsuleExecutionAuthorityEpoch: 1 } };
     let lease = "original";
+    const observations: unknown[][] = [];
     const database = {
-      prepare(sql: string) { return { bind(id: string) { return { async all() {
+      prepare(sql: string) {
+        if (sql.includes("insert into runner_request_observations")) return {
+          bind(...args: unknown[]) { return { async first() {
+            observations.push(args);
+            if (mode === "destroy") throw new Error("observation acknowledgement lost");
+            return {disputed:0};
+          } }; },
+        };
+        return { bind(id: string) { return { async all() {
         const ids = { id, space_id: workspaceId, installation_id: capsuleId, environment };
         const results = sql.includes("pragma_table_info") ? [] : sql.includes("from capsules")
           ? [{ ...ids, current_state_generation: 0, current_state_version_id: null, execution_authority_epoch: 1, record_json: JSON.stringify({ id, workspaceId, environment }) }]
@@ -9523,6 +9532,7 @@ for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "faile
       async containerFetch(request) {
         const response = await successful.containerFetch(request);
         if (request.method !== "POST") return response;
+        await Bun.sleep(5);
         if (mode === "lost-provider") throw new Error("lost response");
         if (mode !== "failed-provider") return response;
         return Response.json({
@@ -9533,6 +9543,7 @@ for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "faile
     }, {
       storage, stateBucket: new FakeR2Bucket(), env: {
         TAKOSUMI_CONTROL_DB: database,
+        TAKOSUMI_BILLING_REQUIRED: "1", TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "1",
         TAKOSUMI_RUN_CREDENTIAL_TOKEN_SECRET: RUN_CREDENTIAL_SIGNING_SECRET,
         TAKOSUMI_STORED_OBJECT_OWNERS: { async resolveStoredObjectOwner() { return { workspaceId }; } },
         TAKOSUMI_STORED_SERVICE_USAGE: {
@@ -9567,6 +9578,12 @@ for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "faile
     const request = signedMutationRequest(planRunId, token, { action, stateScope: scope, ...(action === "apply" ? { rawOutputRef: rawOutputRefFor(planRunId) } : {}) });
     request.headers.set(STORED_RUN_LEASE_HEADER, storedRunLeaseHeaderValue({ runId, leaseToken: lease })!);
     const response = await runner.fetch(request);
+    assert.equal(observations.length, mode === "apply" || mode === "destroy" ? 1 : 0);
+    if (observations.length) {
+      assert.equal(observations[0]![0],action);
+      assert.deepEqual(observations[0]!.slice(4),[planRunId,runId,lease]);
+      assert.equal(mutationAuthorityPhase(storage),"completed");
+    }
     const admitted = ["apply", "destroy", "failed-provider", "lost-provider"].includes(mode);
     assert.deepEqual(calls, ["reserve:preparing", ...(admitted ? ["provider"] : []), ...(mode === "failed-provider" ? ["release"] : [])]);
     assert.deepEqual(requestSlots.map(slot => slot.maxBytes), [16 * 1024 ** 2 + 33, 6 * 1024 ** 2, ...(action === "apply" ? [4 * 1024 ** 2 + 33] : [])]);
@@ -9585,3 +9602,43 @@ for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "faile
     }
   });
 }
+
+test("private Runner observation times only the last container attempt with a matching D1 lease", async () => {
+  const { SqliteFakeD1 } = await import("../../../helpers/deploy-control/sqlite_fake_d1.ts");
+  const { ensureD1OpenTofuLedgerSchema } = await import("../../../../worker/src/d1_opentofu_store.ts");
+  const db = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(db);
+  const runId = "plan_meter";
+  const planRun = { id:runId,workspaceId:"ws",capsuleId:"app",status:"running",runnerProfileId:"profile",
+    executionInputsDigest:"inputs",runnerAssignment:{selfManaged:false,executorId:"executor",runnerProfileId:"profile"} };
+  await db.prepare("insert into runs(id,space_id,installation_id,type,status,lease_token,run_json) values(?,'ws','app','plan','running','lease',?)")
+    .bind(runId,JSON.stringify(planRun)).run();
+  let attempts = 0;
+  const runner = runnerWithContainer(new FakeR2Bucket(), {
+    async containerFetch(request) {
+      if (request.method === "POST") {
+        assert.equal(request.headers.has(STORED_RUN_LEASE_HEADER),false);
+        attempts++;
+        if (attempts === 1) {
+          throw new Error("The container is not running, consider calling start()");
+        }
+        await Bun.sleep(8);
+        return Response.json({status:"succeeded",exitCode:0,durationMs:999999,planDigest:PLAN_DIGEST,
+          planArtifact:{kind:"runner-local",ref:"runner-local://plan_meter/tfplan",digest:PLAN_DIGEST}});
+      }
+      if (new URL(request.url).pathname.endsWith("/artifacts/tfplan")) return new Response(PLAN_BYTES);
+      return new Response(null,{status:404});
+    },
+  },{env:{TAKOSUMI_CONTROL_DB:db,TAKOSUMI_BILLING_REQUIRED:"1",TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS:"1"}});
+  const result = await runner.fetch(new Request("https://runner/runs/plan_meter",{
+    method:"POST",headers:{"content-type":"application/json",
+      [STORED_RUN_LEASE_HEADER]:storedRunLeaseHeaderValue({runId,leaseToken:"lease"})!},
+    body:JSON.stringify({kind:"takosumi.opentofu-run@v1",action:"plan",runId,request:{planRun}}),
+  }));
+  assert.equal(result.status,200);
+  assert.equal(attempts,2);
+  const stored = await db.prepare("select run_id, duration_ms, disputed from runner_request_observations").first<{run_id:string;duration_ms:number;disputed:number}>();
+  assert.equal(stored?.run_id,runId);
+  assert.equal(stored?.disputed,0);
+  assert.ok(stored && stored.duration_ms>0 && stored.duration_ms<999999);
+});

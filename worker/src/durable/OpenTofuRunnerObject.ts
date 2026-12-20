@@ -1,3 +1,4 @@
+import { recordRunnerRequest } from "../runner-request-observations.ts";
 import type {
   CloudflareWorkerEnv,
   R2Bucket,
@@ -2442,7 +2443,10 @@ const createOpenTofuRunnerObjectClass = (
   }
 
   async #fetchWithDurablePlanArtifacts(request: Request): Promise<Response> {
+    const recordRequests = this.env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS === "1" &&
+      this.env.TAKOSUMI_BILLING_REQUIRED === "1";
     const originalLease = storedServiceCompositionFromEnv(this.env) ? readStoredRunLeaseHeader(request.headers.get(STORED_RUN_LEASE_HEADER)) : undefined;
+    const observationLease = recordRequests ? originalLease ?? readStoredRunLeaseHeader(request.headers.get(STORED_RUN_LEASE_HEADER)) : undefined;
     const url = new URL(request.url);
     if (url.pathname === "/runner-capabilities" && request.method === "GET") {
       // Owner-free probe of what this Runner image accepts (TASK-0118 P9.1-f):
@@ -3039,6 +3043,8 @@ const createOpenTofuRunnerObjectClass = (
               : `Running OpenTofu ${envelope.action}...`;
     }
     const containerExecutionResponseBufferStartedAt = monotonicNow();
+    let requestStartedAt = Date.now();
+    let requestClock = containerExecutionResponseBufferStartedAt;
     let unboundedRunnerResponse: Response;
     if (mutationDispatch && mutationRequest) {
       unboundedRunnerResponse = await this.#dispatchMutationOnce(
@@ -3080,6 +3086,10 @@ const createOpenTofuRunnerObjectClass = (
           assertDispatchBudget(
             minRunnerDispatchBudgetMs(envelope.action, quotaMaxDurationMs),
           );
+          // Only the final attempt counts. Container startup and restart
+          // waits remain in the operating cost, outside the request window.
+          requestStartedAt = Date.now();
+          requestClock = monotonicNow();
           return dispatchRequest();
         },
         url,
@@ -3105,6 +3115,7 @@ const createOpenTofuRunnerObjectClass = (
       }
       throw error;
     }
+    const durationMs = Math.floor(elapsedMilliseconds(requestClock));
     const doContainerExecutionResponseBufferMs = elapsedMilliseconds(
       containerExecutionResponseBufferStartedAt,
     );
@@ -3139,6 +3150,25 @@ const createOpenTofuRunnerObjectClass = (
         );
       }
     }
+    // Retain the observation only after artifact/State custody is complete.
+    // A lost write cannot invalidate a committed mutation or permit a retry.
+    const observed = async (result: Response) => {
+      const action = envelope.action;
+      if (!observationLease || !result.ok || !runnerResponse.ok ||
+          (action !== "plan" && action !== "apply" && action !== "destroy") ||
+          observationLease.runId !== (action === "plan" ? runId : applyRunId)) return result;
+      const plan = recordField(envelope.request, "planRun");
+      const planId = plan && stringField(plan, "id");
+      if (!planId) return result;
+      try {
+        await recordRunnerRequest(this.env.TAKOSUMI_CONTROL_DB, observationLease, planId, {
+          action, attemptId: crypto.randomUUID(), startedAt: requestStartedAt, durationMs,
+        });
+      } catch {
+        console.warn("Runner request observation requires reconciliation");
+      }
+      return result;
+    };
     const providerExecutionFailed =
       (envelope.action === "apply" || envelope.action === "destroy") &&
       !runnerResponse.ok &&
@@ -3153,7 +3183,7 @@ const createOpenTofuRunnerObjectClass = (
       (runnerResponse.ok || providerExecutionFailed)
     ) {
       if (stateScope) {
-        return await this.#persistStateToR2State(
+        return observed(await this.#persistStateToR2State(
           runId,
           applyRunId!,
           envelope.request,
@@ -3166,7 +3196,7 @@ const createOpenTofuRunnerObjectClass = (
           mutationDispatch!,
           originalLease?.leaseToken,
           reservation,
-        );
+        ));
       }
       if (runnerResponse.ok && stateKeys.length > 0) {
         const indeterminate = await this.#persistStateArtifact(
@@ -3193,9 +3223,9 @@ const createOpenTofuRunnerObjectClass = (
           releaseDispatch?.actionIds,
         );
       }
-      return runnerResponse;
+      return observed(runnerResponse);
     }
-    return await this.#persistPlanArtifact(
+    return observed(await this.#persistPlanArtifact(
       runId,
       runnerResponse,
       url,
@@ -3205,7 +3235,7 @@ const createOpenTofuRunnerObjectClass = (
         doContainerExecutionResponseBufferMs,
       },
       originalLease?.leaseToken,
-    );
+    ));
   }
 
   #stateCrypto(): StateArtifactCrypto {

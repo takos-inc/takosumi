@@ -146,3 +146,28 @@ detects drift within trusted storage. It does not authenticate a data source
 or authorize spending. Separately verify the historical assignment, payer,
 approval, committed State and reservation before settling a work item.
 Provider failures and ambiguous completions need separate review.
+
+## Private Cloudflare request observations
+
+Control D1 migration 81 adds `runner_request_observations` without copying
+or repricing historical runs. Keep recording off until the serving code
+accepts both schema heads, the migration has been applied and verified by
+the owner, and the operator has prepared the private measurement reader.
+Older Workers with a maximum supported head of 80 cannot verify head 81.
+
+With `TAKOSUMI_BILLING_REQUIRED=1` and
+`TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS=1`, the container Durable Object
+times the final request through response buffering. It excludes readiness,
+pre-dispatch restart and subsequent artifact persistence. It writes after
+successful custody. One conditional D1 statement checks the original lease
+and operator-funded assignment. The table contains run and profile references,
+the execution input digest, the attempt, time and conflict flag. It stores
+no job body, credential, lease token or payment information.
+
+The private execution RPC checks the Plan measurement before Apply. The
+`readClosedRunnerRequests` method requires the historical payer and an
+exact settled Plan and Apply pair. It returns no usable observation for a
+self-managed, disputed, incomplete or overlapping pair. An unavailable
+record must hold settlement. Never replay Apply to recreate a measurement.
+The host must separately retain the signed receipt and the approval. This
+feature does not enable a paid service by itself.

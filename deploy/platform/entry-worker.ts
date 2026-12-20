@@ -1,3 +1,4 @@
+import { readRunnerRequests } from "../../worker/src/runner-request-observations.ts";
 import platformWorker, {
   CoordinationObject,
   LocalSubstrateOpenTofuRunnerProxyObject,
@@ -56,6 +57,19 @@ function runtimeBindingMaterializerFor(
 /** Named RPC only. No HTTP access or browser-selectable funding source. */
 export class PrivateRunnerExecutionWorker extends WorkerEntrypoint<VersionedPlatformEnv> {
   fetch(): Response { return new Response(null, { status: 404 }); }
+
+  async readClosedRunnerRequests(input: Parameters<typeof readPlatformRunnerExecution>[1]) {
+    try {
+      const env = composeTakoserverHostedWorkerEnv(this.env);
+      if (env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" || input?.phase !== "settle") return null;
+      const execution = await readPlatformRunnerExecution(env, input);
+      if (!execution) return null;
+      const windows = await readRunnerRequests(env.TAKOSUMI_CONTROL_DB, execution);
+      return windows ? { execution, windows } : null;
+    } catch {
+      throw new Error("Runner observations unavailable");
+    }
+  }
 
   async readRunnerExecution(input: Parameters<typeof readPlatformRunnerExecution>[1]) {
     try {

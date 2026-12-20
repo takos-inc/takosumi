@@ -1,0 +1,81 @@
+import { expect, test } from "bun:test";
+import { ensureD1OpenTofuLedgerSchema, verifyD1OpenTofuLedgerSchemaPredeployed } from "../../../worker/src/d1_opentofu_store.ts";
+import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
+import { readRunnerRequests, recordRunnerRequest, runnerObservationReady } from "../../../worker/src/runner-request-observations.ts";
+
+const execution = {
+  workspaceId:"ws", capsuleId:"app", runnerProfileId:"profile", planRunId:"plan", applyRunId:"apply",
+  authorized:true, funding:"official",
+};
+const lease = { runId:"plan", leaseToken:"private-plan-lease" };
+const applyLease = { runId:"apply", leaseToken:"private-apply-lease" };
+const plan = {action:"plan",startedAt:1000,durationMs:20,attemptId:"attempt-1"} as const;
+const apply = {action:"apply",startedAt:2000,durationMs:40,attemptId:"attempt-2"} as const;
+async function fixture(selfManaged = false) {
+  const db = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(db,{throughMigrationVersion:80});
+  const base = {workspaceId:"ws", capsuleId:"app", runnerProfileId:"profile",status:"running"};
+  const row = {...base,id:"plan",executionInputsDigest:"inputs",runnerAssignment:{
+    runnerProfileId:"profile",executorId:"executor",selfManaged,
+  }};
+  for (const [run,auth] of [[row,lease],[{...base,id:"apply",planRunId:"plan"},applyLease]] as const)
+    await db.prepare("insert into runs(id,space_id,installation_id,type,status,lease_token,run_json) values(?,'ws','app',?,'running',?,?)")
+      .bind(run.id,run.id,auth.leaseToken,JSON.stringify(run)).run();
+  await ensureD1OpenTofuLedgerSchema(db);
+  return db;
+}
+async function done(db:SqliteFakeD1,run:string) {
+  await db.prepare(`update runs set status='succeeded',lease_token=null,
+    run_json=json_set(run_json,'$.status','succeeded') where id=?`).bind(run).run();
+  if (run==="apply") await db.prepare("update runs set run_json=json_set(run_json,'$.appliedApplyRunId','apply') where id='plan'").run();
+}
+
+test("v81 authenticates physical shape and leaves historical runs unmeasured",async()=>{
+  const db = await fixture();
+  await verifyD1OpenTofuLedgerSchemaPredeployed(db);
+  expect(await db.prepare("select count(*) n from runner_request_observations").first()).toEqual({n:0});
+  await db.exec("alter table runner_request_observations drop column disputed");
+  await expect(verifyD1OpenTofuLedgerSchemaPredeployed(db)).rejects.toThrow();
+});
+
+test("D1 isolates the original lease, funding and approved plan through settlement",async()=>{
+  const db = await fixture();
+  expect(await runnerObservationReady(db,execution,"admit")).toBe(true);
+  expect(await runnerObservationReady(db,execution,"apply")).toBe(false);
+  expect(await recordRunnerRequest(db,{...lease,leaseToken:"wrong"},"plan",plan)).toBe(false);
+  expect(await recordRunnerRequest(db,applyLease,"plan",apply)).toBe(false);
+  expect(await recordRunnerRequest(db,lease,"plan",plan)).toBe(true);
+  expect(await recordRunnerRequest(db,lease,"plan",plan)).toBe(true);
+  await done(db,"plan");
+  expect(await runnerObservationReady(db,execution,"apply")).toBe(true);
+  expect(await recordRunnerRequest(db,lease,"plan",plan)).toBe(false);
+  expect(await recordRunnerRequest(db,applyLease,"plan",apply)).toBe(true);
+  expect(await readRunnerRequests(db,execution)).toBeNull();
+  await done(db,"apply");
+  const expected=[
+    {runId:"plan",action:"plan",startedAt:1000,durationMs:20},
+    {runId:"apply",action:"apply",startedAt:2000,durationMs:40},
+  ];
+  expect(await readRunnerRequests(db,execution)).toEqual(expected);
+  for(const patch of [{workspaceId:"other"},{runnerProfileId:"other"},{capsuleId:"other"},{funding:"self"},{authorized:false},{applyRunId:"plan"}])
+    expect(await readRunnerRequests(db,{...execution,...patch})).toBeNull();
+  const rows = await db.prepare("select * from runner_request_observations").all();
+  expect(JSON.stringify(rows.results)).not.toContain("lease");
+  await db.prepare("update runs set run_json=json_set(run_json,'$.executionInputsDigest','changed') where id='plan'").run();
+  expect(await readRunnerRequests(db,execution)).toBeNull();
+});
+test("self-managed, overlapping and disputed observations cannot become an official measurement",async()=>{
+  expect(await recordRunnerRequest(await fixture(true),lease,"plan",plan)).toBe(false);
+  for(const conflict of [true,false]){
+    const db = await fixture();
+    expect(await recordRunnerRequest(db,lease,"plan",plan)).toBe(true);
+    if(conflict){
+      expect(await recordRunnerRequest(db,lease,"plan",{...plan,attemptId:"other"})).toBe(false);
+      expect(await recordRunnerRequest(db,lease,"plan",plan)).toBe(false);
+    }
+    await done(db,"plan");
+    expect(await recordRunnerRequest(db,applyLease,"plan",{...apply,startedAt:conflict?2000:1019})).toBe(true);
+    await done(db,"apply");
+    expect(await readRunnerRequests(db,execution)).toBeNull();
+  }
+});

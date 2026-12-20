@@ -20389,7 +20389,32 @@ ${D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS.join("\n---\n")}`,
     async atomicStatements() { return D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS; },
     async apply(db) { await runD1AtomicSql(db, D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS); },
   },
+  {
+    version: 81,
+    name: "d1_runner_request_observations",
+    checksumSource: () => `Additive Runner host request observations. No backfill of earlier runs.
+${D1_RUNNER_REQUEST_STATEMENTS.join("\n---\n")}`,
+    async atomicStatements() { return D1_RUNNER_REQUEST_STATEMENTS; },
+    async apply(db) { await runD1AtomicSql(db, D1_RUNNER_REQUEST_STATEMENTS); },
+  },
 ] as const satisfies readonly D1OpenTofuSchemaMigration[];
+
+const D1_RUNNER_REQUEST_STATEMENTS = [
+  `create table if not exists runner_request_observations (
+    run_id text not null primary key,
+    plan_id text not null,
+    workspace_id text not null,
+    capsule_id text not null,
+    profile_id text not null,
+    executor_id text not null,
+    inputs_digest text not null,
+    action text not null,
+    attempt_id text not null,
+    started_at integer not null,
+    duration_ms integer not null,
+    disputed integer not null
+  )`,
+] as const;
 
 const D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS = [
   `create table if not exists install_runner_preferences (
@@ -21354,7 +21379,7 @@ const D1_RUNTIME_STRUCTURE_PROJECTION = `(
     'workspace_billing_intents', 'workspace_billing_bindings',
     'identity_reconciliation_operations', 'identity_reconciliation_events', 'backups',
     'workspace_financial_sources','workspace_financial_events','workspace_financial_materializations','workspace_financial_receipts',
-    'install_runner_preferences')
+    'install_runner_preferences', 'runner_request_observations')
 )`;
 
 type D1RuntimeIndex = {
@@ -21572,6 +21597,13 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
     }
   }
 
+  if (head >= 81) {
+    check("runner_request_observations", [
+      ["run_id", "text", 1, 1], ["plan_id", "text", 1], ["workspace_id", "text", 1], ["capsule_id", "text", 1],
+      ["profile_id", "text", 1], ["executor_id", "text", 1], ["inputs_digest", "text", 1], ["action", "text", 1],
+      ["attempt_id", "text", 1], ["started_at", "integer", 1], ["duration_ms", "integer", 1], ["disputed", "integer", 1],
+    ]);
+  }
   if (head >= 80) {
     check("install_runner_preferences", [["actor_subject", "text", 1, 1], ["scope_key", "text", 1, 2], ["revision", "integer", 1], ["runner_profile_id", "text", 0]]);
   }
@@ -21586,7 +21618,7 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
  * Strict read-only readiness check for hosts that predeploy the OSS control
  * schema. Unlike {@link ensureD1OpenTofuLedgerSchema}, this function never
  * executes DDL or data migration. During the additive TASK-0118 rollout it
- * accepts complete v75 through v79 catalogs with exact names/checksums and
+ * accepts complete v75 through v81 catalogs with exact names/checksums and
  * physical shape.
  */
 export async function verifyD1OpenTofuLedgerSchemaPredeployed(
@@ -21597,7 +21629,7 @@ export async function verifyD1OpenTofuLedgerSchemaPredeployed(
 }
 
 /** Runtime floors never weaken complete catalog and physical qualification. */
-async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80): Promise<void> {
+async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81): Promise<void> {
   let columns: readonly D1TableInfoRow[];
   let rows: readonly D1SchemaMigrationRow[];
   let structures: string | null;
@@ -21627,11 +21659,11 @@ async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion:
 async function validateD1OpenTofuLedgerSchemaPredeployed(
   columns: readonly D1TableInfoRow[],
   rows: readonly D1SchemaMigrationRow[],
-  minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 = 76,
+  minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 = 76,
 ): Promise<void> {
   assertD1SchemaMigrationLedgerShape(columns);
   const head = rows.at(-1)?.version;
-  if ((head !== 71 && head !== 72 && head !== 73 && head !== 74 && head !== 75 && head !== 76 && head !== 77 && head !== 78 && head !== 79 && head !== 80) || head < minimumVersion) throw new Error("D1 OpenTofu predeployed schema verification failed");
+  if ((head !== 71 && head !== 72 && head !== 73 && head !== 74 && head !== 75 && head !== 76 && head !== 77 && head !== 78 && head !== 79 && head !== 80 && head !== 81) || head < minimumVersion) throw new Error("D1 OpenTofu predeployed schema verification failed");
   const catalog = D1_OPEN_TOFU_SCHEMA_MIGRATIONS.filter((migration) => migration.version <= head);
   if (rows.length !== catalog.length) {
     throw new Error("D1 OpenTofu predeployed schema verification failed");
