@@ -21,6 +21,13 @@ export const AUTH_STAGING_RELEASE_SURFACES = [
     },
   },
   {
+    surface: "takosumi-auth-staging-login", target: "cloudflare-worker:takosumi-auth-staging", lineage: "integration", triggers: ["authority"],
+    obligations: { ...common,
+      provenance: "one exact reviewed Next sign-in artifact from a clean commit, pinned predecessor source and artifact, exact serving auth and platform Versions, inherited settings and credentials only",
+      "independent-review": "review the four changed runtime inputs and the immutable staging transition independently before apply, confirm both Versions, clean source and exact candidate digest, and name the reviewer",
+    },
+  },
+  {
     surface: "takosumi-auth-staging-code", target: "cloudflare-worker:takosumi-auth-staging", lineage: "integration", triggers: [], obligations: common,
   },
   {

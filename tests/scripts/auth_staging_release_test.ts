@@ -982,3 +982,15 @@ test("shared Control migration checks the issuer artifact, database and predeplo
     expect(() => assertStagingIssuerReader(missing, db, artifact)).toThrow();
   }
 });
+
+test("reviewed staging login refuses arbitrary artifacts, missing review and other release modes", async () => {
+  const surface = "takosumi-auth-staging-login";
+  const versions = ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"];
+  const candidate = "sha256:b10ff5bb102682f0a9b6879cd4d1290d37259ce8ea7689c5a7b031d29cbdb063";
+  for (const args of [
+    ["apply", ...versions, "a".repeat(40), candidate],
+    ["apply", ...versions, "a".repeat(40), "sha256:" + "b".repeat(64), "reviewer"],
+    ["plan", ...versions, "a".repeat(40), candidate, "extra"],
+    ["rotate", ...versions, "a".repeat(40), candidate, "reviewer"],
+  ]) await expect(runAuthStagingRelease(surface, args)).rejects.toThrow("auth_staging_login_inputs_invalid");
+});
