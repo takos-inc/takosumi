@@ -1192,7 +1192,7 @@ test("[P0-5] 15m poll deadline transitions queued ledger row to failed and preve
 async function start(
   owner: OpenTofuRunOwnerObject,
   action: "plan" | "apply" | "destroy" | "source_sync",
-  cause?: "controller_retry",
+  cause?: "controller_retry" | "scheduled_repair" | "approval_received",
 ): Promise<void> {
   const response = await owner.fetch(
     new Request("https://run-owner/start", {
@@ -1240,3 +1240,96 @@ class FakeDoStorage {
     return Promise.resolve();
   }
 }
+
+test("an observed Plan sleeps until consent or expiry without consuming the retry budget", async () => {
+  const storage = new FakeDoStorage();
+  let now = 1_800_000_000_000;
+  const expires = now + 300_000;
+  let deliveries = 0;
+  const reopen = () => new OpenTofuRunOwnerObject({ storage }, {
+    TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "1",
+  } as CloudflareWorkerEnv, {
+    now: () => now,
+    dispatch: async (_input, _env, control) => {
+      if (++deliveries === 1) control!.onPlanApprovalPending!(expires);
+    },
+    readRunStatus: async () => deliveries === 1 ? "queued" : "succeeded",
+  });
+  const owner = reopen();
+  await start(owner, "plan");
+  await owner.alarm();
+  assert.equal(storage.alarmAt, expires);
+  const record = await storage.get<Record<string, unknown>>("run");
+  assert.equal(record?.attempts, 0);
+  assert.equal(record?.pollAttempts, undefined);
+  now += 2000;
+  const next = reopen();
+  await start(next, "plan", "scheduled_repair");
+  await next.alarm();
+  assert.equal(storage.alarmAt, expires);
+  assert.equal(deliveries, 1);
+  await start(next, "plan", "approval_received");
+  assert.equal(storage.alarmAt, now);
+  await next.alarm();
+  assert.equal(deliveries, 2);
+  assert.equal(storage.alarmAt, undefined);
+  assert.equal((await storage.get<Record<string, unknown>>("run"))?.status, "succeeded");
+});
+
+test("approval racing a pending read wakes once and does not start a parallel dispatch", async () => {
+  const storage = new FakeDoStorage();
+  const now = 1_800_000_000_000;
+  let deliveries = 0;
+  const owner: OpenTofuRunOwnerObject = new OpenTofuRunOwnerObject({ storage }, {
+    TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "1",
+  } as CloudflareWorkerEnv, {
+    now: () => now,
+    dispatch: async (_input, _env, control) => {
+      if (++deliveries === 1) {
+        await start(owner, "plan", "approval_received");
+        control!.onPlanApprovalPending!(now+300000);
+      }
+    },
+    readRunStatus: async () => deliveries === 1 ? "queued" : "succeeded",
+  });
+  await start(owner,"plan");
+  await owner.alarm();
+  assert.equal(storage.alarmAt,now);
+  assert.equal(deliveries,1);
+  await owner.alarm();
+  assert.equal(deliveries,2);
+  assert.equal(storage.alarmAt,undefined);
+});
+
+test("an expired offer rechecks once and never grants dispatch by elapsed time", async () => {
+  const storage = new FakeDoStorage();
+  let now = 1_800_000_000_000;
+  const expiresAt = now + 300_000;
+  let reads = 0;
+  const owner = new OpenTofuRunOwnerObject({ storage }, {
+    TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "1",
+  } as CloudflareWorkerEnv, {
+    now: () => now,
+    dispatch: async (_input, _env, control) => {
+      reads++;
+      if (now < expiresAt) control!.onPlanApprovalPending!(expiresAt);
+    },
+    readRunStatus: async () => now < expiresAt ? "queued" : "failed",
+  });
+  await start(owner, "plan");
+  await owner.alarm();
+  for (const patch of [{runId:"other"},{workspaceId:"other"},{action:"apply"}]) {
+    const reply = await owner.fetch(new Request("https://run-owner/start", {
+      method:"POST", body:JSON.stringify({kind:"takosumi.opentofu-run-owner.start@v1",
+        runId:"run_1",workspaceId:"space_1",action:"plan",cause:"approval_received",...patch}),
+    }));
+    assert.equal(reply.status,400);
+    assert.equal(storage.alarmAt,expiresAt);
+  }
+  now = expiresAt;
+  await owner.alarm();
+  await owner.alarm();
+  assert.equal(reads,2);
+  assert.equal((await storage.get<Record<string,unknown>>("run"))?.status,"failed");
+  assert.equal(storage.alarmAt,undefined);
+});

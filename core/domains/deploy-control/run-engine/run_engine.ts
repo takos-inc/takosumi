@@ -1918,7 +1918,7 @@ export interface OpenTofuRunDispatch {
   readonly action: "plan" | "apply" | "source_sync" | "restore";
   readonly runId: string;
   readonly workspaceId: string;
-  readonly cause?: "controller_retry";
+  readonly cause?: "controller_retry" | "approval_received";
 }
 
 export type EnqueueRun = (dispatch: OpenTofuRunDispatch) => Promise<void>;
@@ -1928,6 +1928,8 @@ export type EnqueueRun = (dispatch: OpenTofuRunDispatch) => Promise<void>;
  * Only the host that runs the dispatch knows its own invocation limit.
  */
 export interface RunDispatchControl {
+  /** Host-local scheduler hint. This never grants authority to run. */
+  readonly onPlanApprovalPending?: (expiresAt: number) => void;
   readonly deadlineAt?: number;
   /** Trusted in-process adoption of one exact adapter/Run receipt; no public boolean. */
   readonly committedApplyReceipt?: CommittedApplyReceiptCommand;
@@ -5999,7 +6001,10 @@ export class RunEngine {
       try {
         preparedAdmission = await this.#billing.preparePlanAdmission(planRun);
       } catch (error) {
-        if (error instanceof PlanSpendApprovalPending) return await this.#store.getPlanRun(runId);
+        if (error instanceof PlanSpendApprovalPending) {
+          if (error.expiresAt !== undefined) control.onPlanApprovalPending?.(error.expiresAt);
+          return await this.#store.getPlanRun(runId);
+        }
         return (await this.#failUnclaimedPlanRun(planRun, error)).run;
       }
     }
@@ -13195,7 +13200,7 @@ export class RunEngine {
     if (!proof.awaitingDispatch || !await this.#queuedRunHasCurrentManagementAuthority({
       id: planRunId, workspaceId, kind: "plan",
     })) return false;
-    await this.#enqueueRun({ action: "plan", runId: planRunId, workspaceId });
+    await this.#enqueueRun({ action: "plan", runId: planRunId, workspaceId, cause: "approval_received" });
     return true;
   }
 

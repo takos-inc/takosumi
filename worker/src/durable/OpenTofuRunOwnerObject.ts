@@ -83,6 +83,8 @@ const RUN_OWNER_STALE_REENTRY_MAX_ATTEMPTS = 1;
  * every alarm re-dispatched, so a run whose row was missing pinned one Durable
  * Object at 1 Hz with no attempt counter, no ceiling, and no log line.
  */
+/** Pending review has its own wake-up and does not consume capacity retries. */
+const APPROVAL_WAIT_STATUS = "runner_approval_pending";
 /** Synthetic observed-status token for a runner-infrastructure requeue. */
 const CONTROLLER_REQUEUE_STATUS = "runner_requeued";
 const CAPSULE_LEASE_BUSY_STATUS = "capsule_lease_busy";
@@ -141,7 +143,7 @@ interface RunOwnerStartRequest {
   readonly action: OpenTofuRunAction;
   readonly runId: string;
   readonly workspaceId: string;
-  readonly cause?: "controller_retry" | "scheduled_repair";
+  readonly cause?: "controller_retry" | "scheduled_repair" | "approval_received";
   readonly queueAttempt?: number;
   readonly messageId?: string;
 }
@@ -193,6 +195,7 @@ interface RunOwnerRecord {
   readonly pollAttempts?: number;
   readonly pollingSince?: string;
   readonly lastPolledStatus?: string;
+  readonly approvalWakeRequested?: true;
   /**
    * Post-staleness re-entries this owner has already scheduled for this run.
    * Absent on records written before the re-entry existed; absent is "none
@@ -207,6 +210,7 @@ interface DurableObjectState {
 
 /** Bounds of the invocation a dispatch runs in. */
 export interface RunOwnerDispatchControl {
+  readonly onPlanApprovalPending?: (expiresAt: number) => void;
   /** Absolute epoch-ms instant the runner must finish by; absent = unbounded. */
   readonly deadlineAt?: number;
 }
@@ -363,8 +367,28 @@ export class OpenTofuRunOwnerObject {
       throw new Error("unsupported run action");
     }
     const existing = await this.#readRecord();
+    if (input.cause === "approval_received" && (this.env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" || action !== "plan" ||
+        (existing && (existing.workspaceId !== input.workspaceId || existing.runId !== input.runId ||
+          existing.action !== action)))) throw new Error("invalid approval wake");
     if (existing) {
       const now = this.#now();
+      if (input.cause === "approval_received" && existing.status === "running") {
+        // Approval can arrive while the first admission read is in flight.
+        // Don't start a second consumer. Preserve the wake for its return.
+        const pending = { ...existing, approvalWakeRequested: true as const };
+        await this.#writeRecord(pending);
+        return pending;
+      }
+      if (existing.status === "scheduled" && existing.lastPolledStatus === APPROVAL_WAIT_STATUS) {
+        if (input.cause !== "approval_received") {
+          await this.#scheduleAlarm(parseIsoMs(existing.nextAttemptAt!, now));
+          return existing;
+        }
+        const resumed = { ...clearRetryState(existing), updatedAt: new Date(now).toISOString() };
+        await this.#writeRecord(resumed);
+        await this.#scheduleAlarm(now);
+        return resumed;
+      }
       const waitingInActiveBackoff =
         existing.status === "scheduled" &&
         (existing.lastPolledStatus === CAPSULE_LEASE_BUSY_STATUS ||
@@ -594,13 +618,16 @@ export class OpenTofuRunOwnerObject {
         runId: record.runId,
         workspaceId: record.workspaceId,
       };
-      await this.#dispatch(
-        dispatch,
-        this.env,
-        options.deadlineAt === undefined
-          ? {}
-          : { deadlineAt: options.deadlineAt },
-      );
+      let reviewUntil: number | undefined;
+      const control: RunOwnerDispatchControl = {
+        ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
+        ...(record.action === "plan" && this.env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS === "1" ? {
+          onPlanApprovalPending: (expiry: number) => {
+            if (Number.isSafeInteger(expiry) && expiry > now && expiry <= now + 3_600_000) reviewUntil = expiry;
+          },
+        } : {}),
+      };
+      await this.#dispatch(dispatch, this.env, control);
       const runStatus = await this.#readRunStatus(dispatch, this.env).catch(
         () => "unknown" as const,
       );
@@ -612,6 +639,17 @@ export class OpenTofuRunOwnerObject {
           observedStatus: "unknown",
           reason: "run status unavailable after dispatch",
         });
+        return;
+      }
+      if (runStatus === "queued" && reviewUntil !== undefined) {
+        const current = await this.#readRecord();
+        const at = this.#now();
+        const wakeAt = current?.approvalWakeRequested ? at : Math.max(at, reviewUntil);
+        await this.#writeRecord({
+          ...base, status: "scheduled", updatedAt: new Date(at).toISOString(),
+          nextAttemptAt: new Date(wakeAt).toISOString(), lastPolledStatus: APPROVAL_WAIT_STATUS,
+        });
+        await this.#scheduleAlarm(wakeAt);
         return;
       }
       if (isRunStillDispatchable(runStatus)) {
@@ -1112,7 +1150,7 @@ function parseStartRequest(
       : undefined;
   const messageId = nonEmptyString(record.messageId);
   const cause =
-    record.cause === "controller_retry" || record.cause === "scheduled_repair"
+    record.cause === "controller_retry" || record.cause === "scheduled_repair" || record.cause === "approval_received"
       ? record.cause
       : undefined;
   return {
@@ -1164,6 +1202,7 @@ function clearRetryState(record: RunOwnerRecord): RunOwnerRecord {
     pollAttempts,
     pollingSince,
     lastPolledStatus,
+    approvalWakeRequested,
     ...cleaned
   } = record;
   void nextAttemptAt;
@@ -1172,6 +1211,7 @@ function clearRetryState(record: RunOwnerRecord): RunOwnerRecord {
   void pollAttempts;
   void pollingSince;
   void lastPolledStatus;
+  void approvalWakeRequested;
   return cleaned as RunOwnerRecord;
 }
 

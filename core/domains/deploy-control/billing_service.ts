@@ -43,7 +43,11 @@ type PlanBillingResourceProjection = {
 };
 
 /** Internal signal only for an unclaimed Plan. No execution or purchase authority. */
-export class PlanSpendApprovalPending extends Error {}
+export class PlanSpendApprovalPending extends Error {
+  constructor(readonly expiresAt?: number) {
+    super("Plan spending approval pending");
+  }
+}
 
 export const DISABLED_BILLING_SETTINGS: BillingSettings = {
   mode: "disabled",
@@ -177,7 +181,8 @@ export class BillingService {
       if (initial && plan.status === "queued" && plan.startedAt === undefined &&
         plan.runnerAssignment?.selfManaged === false && Array.isArray(decision?.reasons) &&
         decision.reasons.length === 1 && decision.reasons[0] === "runner_approval_pending") {
-        throw new PlanSpendApprovalPending();
+        const expiry = decision.audit?.approvalExpiresAt;
+        throw new PlanSpendApprovalPending(typeof expiry === "number" && Number.isSafeInteger(expiry) ? expiry : undefined);
       }
       if (!Array.isArray(decision?.reasons) || decision.reasons.length !== 0) {
         throw new OpenTofuControllerError(

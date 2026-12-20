@@ -906,7 +906,7 @@ export function durableObjectCapsuleCoordination(
  * and performs long dispatch from its alarm, so routing through Queue first only
  * adds delivery latency on the first deploy path.
  */
-function openTofuRunOwnerEnqueuer(env: CloudflareWorkerEnv): EnqueueRun {
+export function openTofuRunOwnerEnqueuer(env: Pick<CloudflareWorkerEnv, "RUN_OWNER">): EnqueueRun {
   return async (dispatch) => {
     await scheduleOpenTofuRunOwner(env, {
       action: dispatch.action,
@@ -934,14 +934,14 @@ function openTofuRunOwnerSourceSyncEnqueuer(
 }
 
 async function scheduleOpenTofuRunOwner(
-  env: CloudflareWorkerEnv,
+  env: Pick<CloudflareWorkerEnv, "RUN_OWNER">,
   dispatch: {
     readonly action: OpenTofuRunAction;
     readonly runId: string;
     readonly workspaceId: string;
     readonly queueAttempt: number;
     readonly messageId: string;
-    readonly cause?: "controller_retry";
+    readonly cause?: "controller_retry" | "approval_received";
   },
 ): Promise<void> {
   const namespace = env.RUN_OWNER;
