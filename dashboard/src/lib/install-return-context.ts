@@ -1,31 +1,15 @@
-import { splitTcsListingId } from "./tcs-listing-identity.ts";
 import {
   capsuleNameFromUrl,
   parseInstallPrefill,
   type InstallPrefill,
+  type StoreReturn,
+  validStoreReturn,
 } from "./install-link.ts";
 import {
   appendAppHandoff,
   appHandoffFromSearch,
   type AppHandoff,
 } from "./app-handoff.ts";
-
-interface StoreReturn {
-  readonly base: string;
-  readonly listingId: string;
-}
-
-// Standalone Stores attach only a public origin and a listing identity.
-// Never carry a Store credential, query, fragment or execution locator.
-function validStoreReturn({ base, listingId }: StoreReturn): boolean {
-  if (listingId.length > 256 || !splitTcsListingId(listingId)) return false;
-  try {
-    const url = new URL(base);
-    return url.protocol === "https:" && base === url.origin;
-  } catch {
-    return false;
-  }
-}
 
 export interface InstallReturnContext {
   readonly store?: StoreReturn;

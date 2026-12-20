@@ -18,6 +18,7 @@
  * (non-https, embedded credentials, unparsable URLs).
  */
 
+import { splitTcsListingId } from "./tcs-listing-identity.ts";
 import {
   isCanonicalRepositoryDirectoryPath,
   takosumiAppHandoffFromSearch,
@@ -33,6 +34,35 @@ export interface InstallPrefill {
   /** OpenTofu module hint relative to sourcePath. */
   readonly path: string;
   readonly name?: string;
+}
+
+export interface StoreReturn {
+  readonly base: string;
+  readonly listingId: string;
+}
+
+// Standalone Stores attach only a public origin and a listing identity.
+// Never carry a Store credential, query, fragment or execution locator.
+export function validStoreReturn({ base, listingId }: StoreReturn): boolean {
+  if (listingId.length > 256 || !splitTcsListingId(listingId)) return false;
+  try {
+    const url = new URL(base);
+    return url.protocol === "https:" && base === url.origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Store metadata is optional presentation context, never an install instruction. */
+export function installStoreFragment(hash: string): StoreReturn | undefined {
+  if (!hash.startsWith("#")) return undefined;
+  const catalog = new URLSearchParams(hash.slice(1));
+  if (catalog.size !== 2) return undefined;
+  const base = catalog.get("tcsBase");
+  const listingId = catalog.get("tcsListing");
+  if (!base || !listingId) return undefined;
+  const store = { base, listingId };
+  return validStoreReturn(store) ? store : undefined;
 }
 
 /** True when a URL query is trying to prefill the install flow. */
@@ -104,7 +134,7 @@ export function parseInstallPrefill(
  */
 export function parseInstallPrefillFromInput(
   value: string,
-): InstallPrefill | undefined {
+): (InstallPrefill & { readonly store?: StoreReturn }) | undefined {
   const raw = value.trim();
   if (!raw || /[\r\n\0]/u.test(raw)) return undefined;
   let url: URL;
@@ -115,7 +145,11 @@ export function parseInstallPrefillFromInput(
   }
   if (url.protocol !== "https:") return undefined;
   if (!hasInstallPrefillParams(url.search)) return undefined;
-  return parseInstallPrefill(url.search);
+  const prefill = parseInstallPrefill(url.search);
+  if (!prefill || url.pathname !== "/install" || url.username || url.password ||
+      !url.searchParams.has("git")) return prefill;
+  const store = installStoreFragment(url.hash);
+  return store ? { ...prefill, store } : prefill;
 }
 
 export function parseInstallLinkName(value: string | null): string | undefined {

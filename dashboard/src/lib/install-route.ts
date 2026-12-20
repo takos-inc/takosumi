@@ -6,7 +6,7 @@
  * parsers on cold boot.
  */
 import { installHandoffTarget } from "./app-handoff.ts";
-import { parseInstallPrefill } from "./install-link.ts";
+import { installStoreFragment, parseInstallPrefill } from "./install-link.ts";
 
 export function resolveInstallEntryTarget(location: {
   readonly search: string;
@@ -22,19 +22,11 @@ export function resolveInstallEntryTarget(location: {
   }
   // A standalone Store can identify its listing without changing how this
   // external Git link chooses a version or a source credential.
-  const catalog = new URLSearchParams(location.hash.slice(1));
-  const bases = catalog.getAll("tcsBase");
-  const listings = catalog.getAll("tcsListing");
-  if (
-    bases.length === 1 &&
-    listings.length === 1 &&
-    catalog.size === 2 &&
-    params.has("git") &&
-    parseInstallPrefill(location.search)
-  ) {
+  const store = installStoreFragment(location.hash);
+  if (store && params.has("git") && parseInstallPrefill(location.search)) {
     params.set("entry", "git");
-    params.set("tcsBase", bases[0]!);
-    params.set("tcsListing", listings[0]!);
+    params.set("tcsBase", store.base);
+    params.set("tcsListing", store.listingId);
     return `/new?${params}`;
   }
   return `/new${location.search}`;
