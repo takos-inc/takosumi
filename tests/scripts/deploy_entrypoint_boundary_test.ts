@@ -37,6 +37,8 @@ process.stdout.write = (...args) => {
     expect(contract.surfaces).toEqual([
       expect.objectContaining({ surface: "takosumi-runner-next-staging", target: "cloudflare-worker:takosumi-runner-next-staging",
         lineage: "rehearsal", triggers: [] }),
+      expect.objectContaining({ surface: "takosumi-runner-next-schema", target: "cloudflare-d1:takosumi-runner-next-staging",
+        lineage: "rehearsal", triggers: ["irreversible", "authority"] }),
       expect.objectContaining({
         surface: "takosumi-platform-staging-hosted-auth-maintenance",
         target: "cloudflare-worker:takosumi-staging",

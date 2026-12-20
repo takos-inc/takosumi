@@ -180,6 +180,23 @@ const CONTRACT = {
       },
     },
     {
+      surface: "takosumi-runner-next-schema",
+      target: "cloudflare-d1:takosumi-runner-next-staging",
+      lineage: "rehearsal",
+      triggers: ["irreversible", "authority"],
+      requiresScripts: ["deploy"],
+      requiresTools: ["bun", "wrangler"],
+      requiresEnv: [],
+      obligations: {
+        provenance: "Build the v81 SQL from the owner migration catalog and pin its SHA-256 and the reviewed serving Worker version.",
+        "pre-mutation-proof": "Check isolated Hosted binding, unique dedicated D1, compatible Worker, exact v80 ledger and both closed synthetic runs before import.",
+        "independent-review": "Review the additive file, isolated target checks and v80/v81 Worker compatibility independently before apply.",
+        "post-conditions": "Verify v81 history, table definition, unchanged runs and Hosted replay without launches.",
+        reversal: "Keep v81 and the compatible Worker. Repair forward, never delete measurements or restore a v80-only Worker.",
+        "failure-handling": "After an import attempt inspect remote state before any further action. Never retry on acknowledgement loss.",
+      },
+    },
+    {
       surface: PLATFORM_STAGING_HOSTED_AUTH_MAINTENANCE.surface,
       target: PLATFORM_STAGING_HOSTED_AUTH_MAINTENANCE.target,
       lineage: "integration",
@@ -414,9 +431,9 @@ if (!requested || !known.includes(requested)) {
 }
 
 const selected = requested;
-if (selected === "takosumi-runner-next-staging") {
+if (selected === "takosumi-runner-next-staging" || selected === "takosumi-runner-next-schema") {
   const { deployRunnerRehearsal } = await import("./next-runner-staging.ts");
-  await deployRunnerRehearsal(process.argv.slice(3));
+  await deployRunnerRehearsal(process.argv.slice(3), selected === "takosumi-runner-next-schema");
   process.exit(0);
 }
 

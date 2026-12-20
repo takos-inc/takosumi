@@ -12,18 +12,27 @@ function check(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Error("next_runner_" + reason);
 }
 
-export async function deployRunnerRehearsal(args: string[]) {
-  const [mode, expected] = args;
-  check((args.length === 1 && mode === "--dry-run") ||
-    (args.length === 2 && (mode === "--create" || mode === "--update") && /^[a-f0-9]{64}$/.test(expected)), "arguments");
+export async function deployRunnerRehearsal(args: string[], schema = false) {
+  const [mode, expected, workerVersion] = args;
+  if (schema) {
+    check((args.length === 1 && mode === "--dry-run") ||
+      (args.length === 3 && mode === "--apply" && /^[a-f0-9]{64}$/.test(expected) && uuid.test(workerVersion)), "schema_arguments");
+  } else {
+    check((args.length === 1 && mode === "--dry-run") ||
+      (args.length === 2 && (mode === "--create" || mode === "--update") && /^[a-f0-9]{64}$/.test(expected)), "arguments");
+  }
   const build = await Bun.build({ entrypoints: [resolve(root, "deploy/platform/next-runner-ledger.ts")],
     target: "browser", minify: true, external: ["cloudflare:workers"] });
   check(build.success && build.outputs.length === 1, "build");
   const bytes = new Uint8Array(await build.outputs[0]!.arrayBuffer());
   const bundleSha256 = createHash("sha256").update(bytes).digest("hex");
   const summary = { surface, environment: "rehearsal", bundleSha256 };
+  const migration = schema ? await (await import("./next-runner-schema.ts")).runnerSchemaPlan() : null;
+  if (migration && mode === "--dry-run") return console.log(JSON.stringify({
+    ...summary, surface: "takosumi-runner-next-schema", sql: migration.sql, sha256: migration.sha256, targetTouched: false,
+  }));
   if (mode === "--dry-run") return console.log(JSON.stringify({ ...summary, targetTouched: false }));
-  check(bundleSha256 === expected, "bundle_changed");
+  check((migration?.sha256 ?? bundleSha256) === expected, "bundle_changed");
   const directory = mkdtempSync(resolve(tmpdir(), "runner-stage-"));
   const env: NodeJS.ProcessEnv = { CI: "true", WRANGLER_SEND_METRICS: "false" };
   for (const key of ["HOME", "PATH", "TMPDIR", "XDG_CONFIG_HOME", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]) {
@@ -72,6 +81,27 @@ export async function deployRunnerRehearsal(args: string[]) {
       checkBinding(active(surface), databaseId);
     }
     check(databaseId, "database_unverified");
+    if (migration) {
+      const binding = "TAKOSUMI_CONTROL_DB";
+      writeFileSync(resolve(directory, "wrangler.json"), JSON.stringify({ name: surface, compatibility_date: "2026-07-01",
+        d1_databases: [{ binding, database_name: surface, database_id: databaseId }] }), { flag: "wx", mode: 0o600 });
+      const query = async (sql: string) => {
+        const rows = read("d1", "execute", binding, "--remote", "--command", sql);
+        check(rows.length === 1 && rows[0].success && Array.isArray(rows[0].results), "schema_read");
+        return rows[0].results;
+      };
+      const before = await migration.inspect(query, 80);
+      const serving = active(surface);
+      checkBinding(serving, databaseId);
+      check(serving.id === workerVersion, "schema_worker_changed");
+      writeFileSync(resolve(directory, "migration.sql"), migration.sql, {flag:"wx", mode:0o600});
+      console.log(JSON.stringify({ surface: "takosumi-runner-next-schema", phase:"import_attempt", sha256:migration.sha256 }));
+      const result = cli("d1","execute",binding,"--remote","--file","migration.sql","--yes","--json");
+      check(result.status === 0, "schema_import_unknown");
+      check(await migration.inspect(query, 81) === before, "schema_records_changed");
+      check(active(surface).id === workerVersion, "schema_worker_changed");
+      return console.log(JSON.stringify({ surface:"takosumi-runner-next-schema", head:81, recordsUnchanged:true }));
+    }
     const config = { name: surface, main: "ledger.mjs", workers_dev: false, preview_urls: false,
       compatibility_date: "2026-07-01", compatibility_flags: ["nodejs_compat"],
       vars: { TAKOSUMI_BILLING_REQUIRED: "1" },
