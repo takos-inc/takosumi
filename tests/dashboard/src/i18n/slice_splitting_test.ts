@@ -1499,8 +1499,8 @@ describe("browser i18n slice loader", () => {
     await h.loader.ensurePageMessages("app");
     expect(h.requested).toEqual(["ja:home", "ja:app-overview"]);
     const installSliceKeys = Object.keys(jaInstall);
-    expect(installSliceKeys.length).toBe(181);
-    expect(installSliceKeys).toEqual(expect.arrayContaining(["installStore.ownCloudCosts", "installStore.hostCosts"]));
+    expect(installSliceKeys.length).toBe(184);
+    expect(installSliceKeys).toEqual(expect.arrayContaining(["installStore.ownCloudRuntime", "installStore.ownCloudCosts", "installStore.hostCosts", "installStore.runnerOperatorCost", "installStore.runnerCustomerCost"]));
     expect(installSliceKeys).toEqual(expect.arrayContaining([
       "installStore.error.managementNeeded",
       "installStore.error.managementUnavailable",

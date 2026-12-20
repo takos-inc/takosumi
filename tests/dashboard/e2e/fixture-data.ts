@@ -451,6 +451,7 @@ export interface InstallAttemptFixtureVariable {
 }
 
 export interface InstallAttemptFixtureOptions {
+  readonly runnerComputeProvider?: "customer" | "operator";
   readonly runnerConnectionNames?: Record<string, string>;
   readonly runnerProfileIds?: () => readonly string[];
   /** Optional Run-side handoff for the first explicit install. */
@@ -702,6 +703,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           source: attempt.source,
           capsule: attempt.capsule,
           options: attempt.options,
+          ...(options.runnerComputeProvider ? {runnerComputeProvider: options.runnerComputeProvider} : {}),
           ...(attempt.awaitingInput ? { awaitingInput: attempt.awaitingInput } : {}),
           ...(attempt.capsuleId ? { capsuleId: attempt.capsuleId } : {}),
           ...(attempt.planRunId ? { planRunId: attempt.planRunId } : {}),

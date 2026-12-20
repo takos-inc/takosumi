@@ -272,12 +272,19 @@ export async function handleWorkspaceInstallPlans(
         return runnerSettingsUnavailable(ctx);
       }
     }
+    const catalog = selected && !delegateCapsuleId ? await selectableRunners(ctx, workspaceId) : undefined;
     if (selected
-      ? delegateCapsuleId || !(await selectableRunners(ctx, workspaceId)).ids.includes(selected)
+      ? !catalog?.ids.includes(selected)
       : ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject) === false) {
       return errorJson("runner_profile_unavailable", "Choose an available Runner profile in settings.", 400, ctx.request);
     }
+    // Preserve the accepted connection's provider for display on replay.
+    // The Run assignment and spending approval are still verified separately.
+    const compute = selected && catalog?.names && Object.hasOwn(catalog.names, selected)
+      ? catalog.operatorIds?.includes(selected) ? "operator" : "customer"
+      : undefined;
     const attemptPlan: StoredGitInstallPlan = {
+      ...(compute ? { runnerComputeProvider: compute } : {}),
       id: installPlanId(),
       workspaceId,
       createdBy: ctx.session.subject,

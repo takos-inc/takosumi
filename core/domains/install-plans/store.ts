@@ -987,6 +987,7 @@ export function assertImmutableScope(
     canonicalJson(current.source) !== canonicalJson(next.source) ||
     canonicalJson(current.capsule) !== canonicalJson(next.capsule) ||
     canonicalJson(current.options) !== canonicalJson(next.options) ||
+    current.runnerComputeProvider !== next.runnerComputeProvider ||
     canonicalJson(current.preflight) !== canonicalJson(next.preflight) ||
     canonicalJson(current.revision) !== canonicalJson(next.revision) ||
     (current.preflight !== undefined &&

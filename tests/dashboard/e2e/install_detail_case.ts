@@ -4144,6 +4144,26 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.latest()?.options.runnerProfileId).toBeUndefined();
     });
 
+    for (const provider of ["operator", "customer"] as const) {
+      test(`accepted ${provider} compute explains Runner charges without asking for a second destination`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const fixture = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: provider });
+        await page.goto(sourceUrl);
+        await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+        await expect(page.getByTestId("install-connections")).toBeVisible();
+        const funding = page.getByTestId("install-runner-funding");
+        await expect(funding).toBeVisible();
+        await expect(page.getByTestId("install-destination-hint")).toHaveText("Cloudflare bills your account for app hosting.");
+        await expect(funding).toContainText(provider === "operator" ? "$0.01 per minute" : "your own Runner");
+        await expect(page.getByRole("combobox", { name: "Runner profile" })).toHaveCount(0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        await page.reload();
+        await expect(funding).toContainText(provider === "operator" ? "$2" : "no Takoserver Runner charge");
+        expect(fixture.attempts.log.creates).toHaveLength(1);
+        expect(fixture.mutations).not.toContain(applyMutation);
+      });
+    }
+
     test("cloud choices explain billing before a connection is selected", async ({ page }) => {
       const fixture = await detailFixture(page, base, false, false, "not_applicable", {
         modules: [

@@ -979,6 +979,10 @@ test("install attempts select only configured Runner IDs and pin the choice inde
   expect((await fixture.request(endpoint, "POST", attemptBody(), { "idempotency-key": "choose-runner" })).status).toBe(409);
   const paused = await reconcileUntilIdle(fixture, id);
   expect(paused.installPlan.options.runnerProfileId).toBe("external-1");
+  expect(paused.installPlan.runnerComputeProvider).toBe("customer");
+  const forged = await fixture.request(endpoint, "POST", { ...request("external-1"), runnerComputeProvider: "operator" },
+    { "idempotency-key": "forged-compute" });
+  expect(forged.status).toBe(400);
   const confirmed = await answer(fixture, id, {
     expectedGeneration: paused.installPlan.generation, continue: true,
   });
@@ -6922,8 +6926,13 @@ test("Runner image settings expose reviewed choices only with their available st
   expect(await list()).toEqual({ installPlans: [], runnerProfileIds: ["base", "custom"],
     operatorRunnerProfileIds: ["base", "custom"],
     runnerConnectionNames: { base: "My cloud", custom: "My cloud" }, runnerImages: { base: standard, custom } });
+  const start = () => fixture.request(endpoint, "POST", { ...attemptBody(), options: { runnerProfileId: "custom" } },
+    { "idempotency-key": "accepted-service-compute" });
+  const accepted = (await (await start()).json()).installPlan;
+  expect(accepted.runnerComputeProvider).toBe("operator");
   available = false;
-  expect(await list()).toEqual({ installPlans: [] });
+  expect((await (await start()).json()).installPlan).toMatchObject({ id: accepted.id, runnerComputeProvider: "operator" });
+  expect(await list()).toEqual({ installPlans: [expect.objectContaining({ installPlan: expect.objectContaining({ id: accepted.id }) })] });
   const refused = await fixture.request(endpoint, "POST", { ...attemptBody(), options: { runnerProfileId: "custom" } },
     { "idempotency-key": "no-base" });
   expect(refused.status).toBe(400);

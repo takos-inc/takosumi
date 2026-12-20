@@ -326,13 +326,23 @@ function revealWhen(element: HTMLDetailsElement, needed: () => unknown) {
   createEffect(() => { if (needed()) element.open = true; });
 }
 
-/** Describe the provider only. The selected connection decides the actual account or Host. */
-function DestinationHint(props: { readonly providers: readonly string[] }) {
+/** Presentation only. Unknown and legacy profiles retain the general guidance. */
+function runnerCostHint(attempt: InstallAttempt) {
+  switch (attempt.response()?.installPlan.runnerComputeProvider) {
+    case "operator": return t("installStore.runnerOperatorCost");
+    case "customer": return t("installStore.runnerCustomerCost");
+    default: return undefined;
+  }
+}
+
+function DestinationHint(props: { readonly providers: readonly string[]; readonly attempt: InstallAttempt }) {
   const destination = () => installDestination(props.providers);
   return (
     <Show when={destination()}>
       {(kind) => <span class="iv-module-providers" data-testid="install-destination-hint">
-        {kind() === "cloudflare" ? t("installStore.ownCloudCosts") : t("installStore.hostCosts")}
+        {kind() === "cloudflare"
+          ? t(runnerCostHint(props.attempt) ? "installStore.ownCloudRuntime" : "installStore.ownCloudCosts")
+          : t("installStore.hostCosts")}
       </span>}
     </Show>
   );
@@ -359,7 +369,7 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
       <h3 id="iv-module-title">{t("installStore.moduleTitle")}</h3>
       <fieldset class="iv-module-options" aria-describedby="iv-module-hint" aria-busy={busy() ? "true" : undefined}>
         <legend class="iv-visually-hidden">{t("installStore.moduleTitle")}</legend>
-        <p id="iv-module-hint" class="iv-muted">{t("installStore.moduleHint")}</p>
+        <p id="iv-module-hint" class="iv-muted">{runnerCostHint(props.attempt) ?? t("installStore.moduleHint")}</p>
         <For each={props.action.modules}>
           {(module) => (
             <button type="button" class="iv-module-option" data-module-path={module.path}
@@ -373,7 +383,7 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
                 <Show when={module.recommended}><span class="iv-recommendation">{t("installStore.moduleRecommended")}</span></Show>
                 <Show when={module.providers.length > 0}>
                   <span class="iv-module-providers">{[...new Set(module.providers.map(readableProviderSourceLabel))].join(", ")}</span>
-                  <DestinationHint providers={module.providers} />
+                  <DestinationHint attempt={props.attempt} providers={module.providers} />
                 </Show>
               </span>
             </button>
@@ -1162,7 +1172,7 @@ export function InstallScreen(props: {
             </Button>
           </div>
         </Show>
-        <DestinationHint providers={[requirement().provider]} />
+        <DestinationHint attempt={props.attempt} providers={[requirement().provider]} />
         <Show when={rowErrors()[connectionKey(requirement())]}>
           {(message) => <p class="iv-error" role="alert">{message()}</p>}
         </Show>
@@ -1573,6 +1583,9 @@ export function InstallScreen(props: {
       <ProgressLine attempt={props.attempt} hidden={progressOwned() || holdInitialReview()} handoff={props.handoff} />
 
       <div class="iv-configuration-content" id="iv-configuration-editor" hidden={holdInitialReview()}>
+        <Show when={!locked() && !moduleAction() && runnerCostHint(props.attempt)}>
+          {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
+        </Show>
         <Show when={resubmitting()}>
           <aside class="iv-setup-note" role="status" data-testid="install-resubmit">
             <strong>{t("installStore.resubmitTitle")}</strong>
@@ -1586,7 +1599,7 @@ export function InstallScreen(props: {
               id="iv-connections-title"
               classList={{ "iv-visually-hidden": view().applyBlock === "connections" && prominentConnectionKeys().length === 1 }}
             >{t("installStore.cloudConnection")}</h3>
-            <Show when={!moduleAction() && view().applyBlock === "connections"}>
+            <Show when={!moduleAction() && !runnerCostHint(props.attempt) && view().applyBlock === "connections"}>
               <p class="iv-muted">{t("installStore.moduleHint")}</p>
             </Show>
             <For each={prominentConnectionKeys()}>
@@ -1608,7 +1621,7 @@ export function InstallScreen(props: {
                     </Show>
                   </div>
                   <p class="iv-connection-name">{connection.displayName}</p>
-                  <DestinationHint providers={[connection.provider]} />
+                  <DestinationHint attempt={props.attempt} providers={[connection.provider]} />
                 </article>
               )}
             </For>
