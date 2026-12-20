@@ -2651,6 +2651,39 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.attempts.log.answers).toHaveLength(1);
     });
 
+    test("Runner approval return recovers a late quote after a billing outage without resubmitting", async ({ page }) => {
+      await page.clock.install();
+      const fixture = await detailFixture(page, base, false, false, "estimated", {
+        runnerComputeProvider: "operator",
+        backgroundInstall: () => ({ stage: "preparing" }),
+      });
+      await page.route("**/__takosumi/platform/contributions", route => route.fulfill({ json: {
+        kind: "takosumi.platform-extension-contributions@v1",
+        contributions: [{ id: "hosted-workspace-billing", slot: "workspace.billing", presentation: "link",
+          href: "/api/v1/billing/account", label: "Usage and billing" }],
+      } }));
+      const calls: string[] = [];
+      await page.route("**/api/v1/billing/account?**", route => {
+        calls.push(route.request().method());
+        if (calls.length === 1) return route.fulfill({ status: 503 });
+        return route.fulfill({ json: { state: calls.length < 4 ? "unavailable" : "review" } });
+      });
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      const card = page.getByTestId("install-runner-review");
+      await expect.poll(() => calls.length).toBe(1);
+      const accepted = [...fixture.mutations];
+      for (const [index, delay] of [2000, 6000, 11000].entries()) {
+        await expect(card).toHaveCount(0);
+        await page.clock.fastForward(delay);
+        await expect.poll(() => calls.length).toBe(index + 2);
+      }
+      await expect(card).toBeVisible();
+      await page.clock.fastForward(60000);
+      expect(calls).toEqual(["GET", "GET", "GET", "GET"]);
+      expect(fixture.mutations).toEqual(accepted);
+    });
+
     for (const provider of ["operator", "customer"] as const) {
       test(`Runner approval return keeps the exact ${provider} installation and never submits Apply`, async ({page}) => {
         await page.setViewportSize({width:390,height:844});
