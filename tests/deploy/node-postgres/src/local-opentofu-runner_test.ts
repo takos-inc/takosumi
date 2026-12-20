@@ -12,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
+import type { RunnerRequestObservation } from "../../../../deploy/node-postgres/src/runner-request-clock.ts";
 import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import {
@@ -765,7 +765,13 @@ test("HTTP OpenTofu runner preserves status with safe diagnostics for proxy and 
 test("HTTP OpenTofu runner allows large successful JSON and preserves body stream aborts", async () => {
   const runId = `plan_http_large_${crypto.randomUUID()}`;
   const digest = `sha256:${"a".repeat(64)}`;
+  const observations: RunnerRequestObservation[] = [];
+  const observeRequest = async (event: RunnerRequestObservation) => {
+    observations.push(event);
+    throw new Error("diagnostic sink unavailable");
+  };
   const largeSuccess = {
+    startedAt: 1, durationMs: 999999, elapsedNs: "0",
     status: "succeeded",
     planDigest: digest,
     planArtifact: {
@@ -789,6 +795,7 @@ test("HTTP OpenTofu runner allows large successful JSON and preserves body strea
         read: async () => new Uint8Array(),
       },
       stateStore: emptyLocalStateStore(),
+      observeRequest,
       baseUrl: server.url.href,
     });
     const result = await runner.plan({
@@ -797,6 +804,11 @@ test("HTTP OpenTofu runner allows large successful JSON and preserves body strea
       variables: {},
     });
     expect(result.planDigest).toBe(digest);
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({runId, action: "plan", outcome: "response"});
+    expect(observations[0]!.startedAt).toBeGreaterThan(1);
+    expect(BigInt(observations[0]!.elapsedNs)).toBeGreaterThan(0n);
+    expect(Object.keys(observations[0]!).sort()).toEqual(["action","elapsedNs","outcome","runId","startedAt"]);
   } finally {
     stopTrackedServer(server);
   }
@@ -817,6 +829,7 @@ test("HTTP OpenTofu runner allows large successful JSON and preserves body strea
         read: async () => new Uint8Array(),
       },
       stateStore: emptyLocalStateStore(),
+      observeRequest,
       baseUrl: "http://runner.invalid/",
     });
     await expect(
@@ -826,6 +839,8 @@ test("HTTP OpenTofu runner allows large successful JSON and preserves body strea
         variables: {},
       }),
     ).rejects.toMatchObject({ name: "AbortError" });
+    expect(observations).toHaveLength(2);
+    expect(observations[1]).toMatchObject({action: "plan", outcome: "unknown"});
   } finally {
     globalThis.fetch = originalFetch;
   }

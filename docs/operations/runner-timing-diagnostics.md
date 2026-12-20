@@ -100,3 +100,25 @@ not alongside its outer Worker duration. They do not cover all transport or
 serialization time. Failed Plans, Apply and Destroy omit these two entries.
 Worker code deployment does not add them to an older immutable Runner image;
 that image must be published and selected separately.
+
+## Node transport observations
+
+The optional `observeRequest` callback of `createHttpOpenTofuRunner` receives
+a host-generated record for each Plan, Apply or Destroy POST. The host starts
+its monotonic clock after serialization and stops when it has read the response
+body. The Docker connection proof uses the same clock after its local bridge
+is ready. Both include request and response transport. Neither uses a time
+supplied by a job or container.
+
+`startedAt` is the host's wall time in milliseconds and `elapsedNs` is an
+integer decimal string. Preserve the raw value across phases. The event only
+identifies the run, action and transport outcome. A complete response can
+still be a rejected or failed job. An interrupted exchange emits `unknown`.
+Reconcile any committed mutation with the original receipt. Never resubmit
+or infer zero usage from a missing event.
+
+The callback is best effort. Its failure cannot change the execution result.
+The caller is responsible for durable retention and matching the attempt,
+lease, work approval and resulting State before using the observation.
+The Node Docker launcher's separate timing callback includes preparation,
+dispatch and retirement. Its dispatch already contains the observed request.

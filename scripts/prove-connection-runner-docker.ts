@@ -2,6 +2,7 @@
  * real isolated Docker containers. Set TMPDIR and TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE to a scratch directory and a local image digest.
  * It uses an already-present pinned image, makes no ports or network access,
  * and transfers plans and State through the Runner's own artifact HTTP API. */
+import { startRunnerRequest, type RunnerRequestObservation } from "../deploy/node-postgres/src/runner-request-clock.ts";
 import { PGliteSqlClient } from "../tests/helpers/deploy-control/pglite_sql_client.ts";
 import { claimConnectionLaunch, type LaunchApproval } from "../deploy/node-postgres/src/connection-launch.ts";
 import { dockerConnectionLauncher, localDockerCommand, type DockerRunnerTiming } from "../deploy/node-postgres/src/docker-connection-runner.ts";
@@ -52,15 +53,62 @@ async function assertImage(image: string) {
   assert(line === `${image}|bun|["/app/runner/start.sh"]`, "pinned local image identity/runtime mismatch");
 }
 
-async function http(containerId: string, input: RecordValue) {
+// Establish the bridge before starting the host clock. The guest only
+// handles the request and response. It receives no timing or billing fields.
+async function postThroughBridge(
+  id: string, input: string, runId: string, action: RunnerRequestObservation["action"],
+) {
   const js = [
+    'console.log("ready");',
     'const i=JSON.parse(await Bun.stdin.text());',
-    'const startedAt=Date.now(); const start=performance.now();',
-    'const r=await fetch(`http://127.0.0.1:8080${i.path}`,{method:i.method??"GET",headers:i.body===undefined?{}:{"content-type":"application/json"},body:i.body===undefined?undefined:JSON.stringify(i.body)});',
-    'const durationMs=Math.ceil(performance.now()-start);',
-    'console.log(JSON.stringify({status:r.status,body:await r.text(),startedAt,durationMs}));',
+    'const r=await fetch("http://127.0.0.1:8080"+i.path,{method:"POST",redirect:"error",headers:{"content-type":"application/json"},body:JSON.stringify(i.body)});',
+    'console.log(JSON.stringify({status:r.status,body:await r.text()}));',
   ].join("\n");
-  return JSON.parse(await runText(["docker", "exec", "-i", containerId, "bun", "-e", js], JSON.stringify(input))) as { status: number; body: string; startedAt: number; durationMs: number };
+  const child = Bun.spawn(["docker", "--host", "unix:///var/run/docker.sock", "exec", "-i", id, "bun", "-e", js],
+    { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  const reader = child.stdout.getReader();
+  const timeout = setTimeout(() => child.kill("SIGKILL"), MAX_COMMAND_MS);
+  let finish: ReturnType<typeof startRunnerRequest> | undefined;
+  let observation: RunnerRequestObservation | undefined;
+  try {
+    let header = "";
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let complete = false;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!finish) {
+        assert(value.length <= 6, "invalid bridge handshake");
+        header += Buffer.from(value).toString("ascii");
+        assert("ready\n".startsWith(header), "invalid bridge handshake");
+        if (header !== "ready\n") continue;
+        finish = startRunnerRequest(runId, action, (event) => { observation = event; });
+        child.stdin.write(input);
+        await child.stdin.end();
+        continue;
+      }
+      bytes += value.length;
+      assert(!complete && bytes <= 8 * 1024 * 1024, "unexpected response size");
+      const delimiter = value.indexOf(10);
+      if (delimiter >= 0) {
+        assert(delimiter === value.length - 1, "unexpected response frame");
+        finish("response");
+        complete = true;
+      }
+      chunks.push(Buffer.from(value));
+    }
+    assert(await child.exited === 0 && complete && observation?.outcome === "response", "incomplete bridge response");
+    const response = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    assert(response && typeof response.status === "number" && typeof response.body === "string", "invalid response");
+    return { status: response.status, body: response.body, observation };
+  } finally {
+    finish?.("unknown");
+    clearTimeout(timeout);
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await child.exited;
+    reader.releaseLock();
+  }
 }
 
 async function artifact(containerId: string, path: string, bytes?: Uint8Array): Promise<Uint8Array> {
@@ -83,37 +131,25 @@ async function restoreSource(containerId: string, runId: string) {
 }
 
 async function ready(id: string) {
-  for (let i = 0; i < 60; i++) {
-    if ((await http(id, { path: "/healthz" }).catch(() => undefined))?.status === 200) return;
-    await Bun.sleep(500);
-  }
-  throw new Error("isolated Runner did not become ready");
+  const health = await localDockerCommand(["exec", id, "bun", "-e",
+    'for(let i=0;i<60;i++){if((await fetch("http://127.0.0.1:8080/healthz").catch(()=>null))?.ok){console.log("ready");process.exit(0)}await Bun.sleep(250)}process.exit(1)']);
+  assert(health === "ready", "isolated Runner did not become ready");
 }
 
-type Window = { runId: string; startedAt: number; durationMs: number };
-async function post(containerId: string, job: OpenTofuPlanJob | OpenTofuApplyJob, windows?: Window[]): Promise<RecordValue> {
+async function post(containerId: string, job: OpenTofuPlanJob | OpenTofuApplyJob, windows?: RunnerRequestObservation[]): Promise<RecordValue> {
   const action = "applyRun" in job ? (job.applyRun.operation === "destroy" ? "destroy" : "apply") : "plan";
   const runId = "applyRun" in job ? job.applyRun.id : job.planRun.id;
-  const before = Date.now();
-  const response = await http(containerId, {
+  const response = await postThroughBridge(containerId, JSON.stringify({
     method: "POST", path: `/runs/${runId}`,
     body: {
       kind: "takosumi.opentofu-run@v1", action, runId,
       requestedAt: new Date().toISOString(), request: job,
     },
-  });
+  }), runId, action);
   assert(response.status === 200, `${action} HTTP ${response.status}`);
   const body = JSON.parse(response.body) as RecordValue;
   assert(body.status === "succeeded", `${action} failed: ${String(body.status)} ${String(body.stderr ?? "").slice(0, 500)}`);
-  if (windows) {
-    // A loopback client times the synthetic API request, not the entire
-    // container lifetime. This is not a trusted provider measurement.
-    const { startedAt, durationMs } = response;
-    assert(Number.isSafeInteger(startedAt) && Number.isSafeInteger(durationMs) &&
-      durationMs > 0 && startedAt >= before && startedAt + durationMs <= Date.now() + 1,
-      "Runner request outside the host dispatch window");
-    windows.push({ runId, startedAt, durationMs });
-  }
+  if (windows) windows.push(response.observation);
   return body;
 }
 
@@ -135,7 +171,7 @@ async function main() {
   const WORKSPACE = trial?.workspaceId ?? "proof-workspace";
   const PLAN_ID = trial?.planRunId ?? "connection-proof-plan";
   const APPLY_ID = trial?.applyRunId ?? "connection-proof-apply";
-  const windows: Window[] | undefined = trial ? [] : undefined;
+  const windows: RunnerRequestObservation[] | undefined = trial ? [] : undefined;
   const image = process.env.TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE;
   assert(image && /^sha256:[a-f0-9]{64}$/.test(image), "set TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE to the pinned local sha256 image ID");
   const tempEnv = process.env.TMPDIR;
@@ -306,11 +342,11 @@ async function main() {
     if (trial) {
       assert(runner.computeProvider === "operator" && windows?.length === 2 &&
         windows[0]?.runId === PLAN_ID && windows[1]?.runId === APPLY_ID &&
-        windows[0].startedAt + windows[0].durationMs <= windows[1].startedAt &&
+        windows[0].startedAt < windows[1].startedAt &&
         timings.length === 2 && applyResult.stateDigest, "missing operator proof");
       // The module only creates an output. No provider resources survive.
       console.log(JSON.stringify({
-        kind: "takosumi.docker-runner-operator-trial@v1", imageDigest: image,
+        kind: "takosumi.docker-runner-operator-trial@v2", imageDigest: image,
         descriptorDigest: descriptor.descriptorDigest, computeProvider: runner.computeProvider,
         profileId, network: "none", windows, timings, planDigest, stateDigest: applyResult.stateDigest,
       }));
