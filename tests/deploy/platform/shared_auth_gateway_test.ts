@@ -1471,4 +1471,17 @@ test("Direct Login reads the private runtime grant only for the current browser 
   expect((await poll("header"))?.status).toBe(200);
   expect(calls).toHaveLength(3);
   expect(calls.at(-1)).toHaveLength(3);
+  const count = polls.length;
+  const mismatch = spyOn(deps.store, "findConnectionReconnectIntent").mockImplementation(async id => ({
+    id, purpose: "connection_reconnect" as const, flow: "takoform_v1" as const,
+    browserBindingHash: "bound", connectionId: "connection", providerSource: "registry.opentofu.org/takos-inc/edge",
+    actorAccountId: "tsub_canonical", workspaceId: "ws_other", createdAt: Date.now(), expiresAt: Date.now() + 60000,
+  }));
+  try {
+    expect((await poll("valid"))?.status).toBe(409);
+    expect(calls).toHaveLength(3);
+    expect(polls).toHaveLength(count);
+  } finally {
+    mismatch.mockRestore();
+  }
 });
