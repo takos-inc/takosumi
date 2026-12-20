@@ -1,4 +1,6 @@
 // Local workerd only. Synthetic ownership, no cloud credentials or real executor.
+import { openTofuRunOwnerEnqueuer } from "../../../../worker/src/worker_service.ts";
+import { OpenTofuRunOwnerObject } from "../../../../worker/src/durable/OpenTofuRunOwnerObject.ts";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { readRunnerExecutionWith, resumePlatformRunnerPlan } from "../../../../deploy/platform/worker.ts";
 import { recordRunnerRequest, readRunnerRequests } from "../../../../worker/src/runner-request-observations.ts";
@@ -6,16 +8,40 @@ import { workerBillingComposition } from "../../../../worker/src/billing_rpc.ts"
 import type { CloudflareWorkerEnv } from "../../../../worker/src/bindings.ts";
 import { cases, ownerAccountId, workspaceId, openRunnerRehearsal } from "../../../../deploy/platform/next-runner-model.ts";
 
-type Env = Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB" | "TAKOSUMI_BILLING" | "TAKOSUMI_BILLING_REQUIRED" | "TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS"> & {FIXTURE_START:number;DISPATCH:{fetch(request: Request):Promise<Response>}};
+type Env = Pick<CloudflareWorkerEnv, "RUN_OWNER" | "TAKOSUMI_CONTROL_DB" | "TAKOSUMI_BILLING" | "TAKOSUMI_BILLING_REQUIRED" | "TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS"> & {FIXTURE_START:number;DISPATCH:{fetch(request: Request):Promise<Response>}};
 async function open(env: Env, initialize: boolean, onPlan?: Parameters<typeof openRunnerRehearsal>[3]) {
   const ports = await workerBillingComposition(env).billingExtensionFactory!.create();
-  return openRunnerRehearsal(env, initialize, ports, onPlan);
+  return openRunnerRehearsal(env, initialize, ports, onPlan,initialize?"bootstrap":"verify-bootstrap",
+    env.RUN_OWNER ? (runId,cause)=>openTofuRunOwnerEnqueuer(env)({runId,cause,workspaceId,action:"plan"}) : undefined);
+}
+
+// Use the shipping scheduler, alarm and Run claim. Replace only the
+// provider execution with the same measured fixture as the duplicate test.
+export class TrialRunOwner extends OpenTofuRunOwnerObject {
+  constructor(state: ConstructorParameters<typeof OpenTofuRunOwnerObject>[0], env: Env) {
+    super(state,env as CloudflareWorkerEnv,{
+      async dispatch(input,_env,control) {
+        if(input.workspaceId!==workspaceId || input.runId!=="plan_test" || input.action!=="plan")
+          throw Error("unrecognized fixture");
+        const {controller}=await open(env,false,async(runId,leaseToken)=>{
+          if(!await recordRunnerRequest(env.TAKOSUMI_CONTROL_DB,{runId,leaseToken},runId,{
+            action:"plan",attemptId:crypto.randomUUID(),startedAt:env.FIXTURE_START,durationMs:100,
+          })) throw Error("missing Plan observation");
+        });
+        await controller.dispatchQueuedRun(input,control);
+      },
+      async readRunStatus(input) {
+        return (await (await open(env,false)).store.getPlanRun(input.runId))?.status;
+      },
+      async markRetriesExhausted(){throw Error("unexpected exhaustion");},
+    });
+  }
 }
 
 export class RunnerLedger extends WorkerEntrypoint<Env> {
   async resumeRunnerPlan(input: Parameters<typeof resumePlatformRunnerPlan>[1]) {
     const ports=await workerBillingComposition(this.env).billingExtensionFactory!.create();
-    const ops=await openRunnerRehearsal(this.env,false,ports,undefined,"verify-bootstrap",async id=>{
+    const ops=this.env.RUN_OWNER ? await open(this.env,false) : await openRunnerRehearsal(this.env,false,ports,undefined,"verify-bootstrap",async id=>{
       const ack=await this.env.DISPATCH.fetch(new Request("https://queue.invalid/plan",{method:"POST",body:id}));
       if(ack.status!==202) throw Error("dispatch unavailable");
     });
@@ -51,7 +77,7 @@ export default {
     if(path==="/await-review"){
       const {controller,launches,store}=await open(env,true);
       const {planRun}=await controller.createCapsulePlan("cap_operator",{actor:ownerAccountId},{planRunId:"plan_test"});
-      for(let i=0;i<2;i++)await controller.runQueuedPlan(planRun.id);
+      if(!env.RUN_OWNER)for(let i=0;i<2;i++)await controller.runQueuedPlan(planRun.id);
       const held=await store.getPlanRun(planRun.id);
       if(!held || held.status!=="queued" || held.startedAt!==undefined || launches.length ||
          held.auditEvents.some(e=>e.type==="plan.started"))throw new Error("unapproved Plan claimed");

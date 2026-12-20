@@ -1,4 +1,6 @@
 /** No routes. Only the isolated Hosted rehearsal may bind this named RPC. */
+import { checkOwner } from "./next-runner-owner.ts";
+export { RehearsalRunOwner } from "./next-runner-owner.ts";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { readRunnerExecutionWith } from "./worker.ts";
 import { cases, ownerAccountId, workspaceId, openRunnerRehearsal, planId } from "./next-runner-model.ts";
@@ -42,6 +44,8 @@ async function open(env: Env, initialize: boolean, decisions?: Decision[]) {
 
 export class RunnerLedger extends WorkerEntrypoint<Env> {
   async fetch() { return new Response(null, { status: 404 }); }
+
+  async checkOwner(step: "prepare" | "approve" | "status") { return checkOwner(this.env,step); }
 
   async prepareRunnerCheck() {
     const { controller, store } = await open(this.env, true);

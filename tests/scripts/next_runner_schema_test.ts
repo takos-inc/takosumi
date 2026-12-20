@@ -40,3 +40,12 @@ test("the dedicated SQL only advances v80 with the known closed rehearsal pair a
     await expect(plan.inspect(query,81)).rejects.toThrow("history");
   } finally { db.close(); }
 });
+
+test("only the pinned dedicated topology surface admits owner registration",async()=>{
+  const args=["--register","a".repeat(64),crypto.randomUUID()];
+  await expect(deployRunnerRehearsal(args)).rejects.toThrow("arguments");
+  await expect(deployRunnerRehearsal(args,true)).rejects.toThrow("schema_arguments");
+  await expect(deployRunnerRehearsal(["--update",args[1]!],false,true)).rejects.toThrow("owner_arguments");
+  await expect(deployRunnerRehearsal(args.slice(0,2),false,true)).rejects.toThrow("owner_arguments");
+  await expect(deployRunnerRehearsal(args,false,true)).rejects.toThrow("bundle_changed");
+});

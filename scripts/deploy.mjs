@@ -197,6 +197,23 @@ const CONTRACT = {
       },
     },
     {
+      surface: "takosumi-runner-next-owner",
+      target: "cloudflare-durable-object:takosumi-runner-next-staging/RehearsalRunOwner",
+      lineage: "rehearsal",
+      triggers: ["irreversible", "authority"],
+      requiresScripts: ["deploy"],
+      requiresTools: ["bun", "wrangler"],
+      requiresEnv: [],
+      obligations: {
+        provenance: "Pin the dry-run bundle digest, one exact active Worker version, and the fixed SQLite class addition.",
+        "pre-mutation-proof": "Verify the existing isolated Hosted service binding, unique D1, v81 catalog and closed unpaid fixture before registration.",
+        "independent-review": "Review the isolated fixed Plan, private actions and additive class registration before applying.",
+        "post-conditions": "Check the single serving version, private bindings, waiting alarm and one Plan start across approval replay.",
+        reversal: "Keep D1 and the registered class. Disable preview access and repair forward without deleting the namespace.",
+        "failure-handling": "Read back provider history and bindings after any upload ambiguity. Do not repeat registration.",
+      },
+    },
+    {
       surface: PLATFORM_STAGING_HOSTED_AUTH_MAINTENANCE.surface,
       target: PLATFORM_STAGING_HOSTED_AUTH_MAINTENANCE.target,
       lineage: "integration",
@@ -431,9 +448,9 @@ if (!requested || !known.includes(requested)) {
 }
 
 const selected = requested;
-if (selected === "takosumi-runner-next-staging" || selected === "takosumi-runner-next-schema") {
+if (selected === "takosumi-runner-next-staging" || selected === "takosumi-runner-next-schema" || selected === "takosumi-runner-next-owner") {
   const { deployRunnerRehearsal } = await import("./next-runner-staging.ts");
-  await deployRunnerRehearsal(process.argv.slice(3), selected === "takosumi-runner-next-schema");
+  await deployRunnerRehearsal(process.argv.slice(3), selected === "takosumi-runner-next-schema", selected === "takosumi-runner-next-owner");
   process.exit(0);
 }
 

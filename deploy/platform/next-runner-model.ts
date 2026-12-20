@@ -57,7 +57,7 @@ export async function openRunnerRehearsal(
   ports: BillingExtensionFactoryResult,
   onPlan?: (runId: string, leaseToken: string) => Promise<void>,
   schemaMode: "bootstrap" | "verify-bootstrap" = "bootstrap",
-  onQueuedPlan?: (runId:string)=>Promise<void>,
+  onQueuedPlan?: (runId:string, cause?: "controller_retry" | "approval_received")=>Promise<void>,
 ) {
   const store = createCloudflareD1OpenTofuControlStore(env.TAKOSUMI_CONTROL_DB, { schemaMode });
   const ownership = new D1AppOwnershipStore(env.TAKOSUMI_CONTROL_DB, store);
@@ -115,7 +115,7 @@ export async function openRunnerRehearsal(
       },
     },
     artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(), executionEvidenceAuthority: authority,
-    enqueueRun: async dispatch => { if (dispatch.action==="plan") await onQueuedPlan?.(dispatch.runId); },
+    enqueueRun: async dispatch => { if (dispatch.action==="plan") await onQueuedPlan?.(dispatch.runId, dispatch.cause); },
   });
   return { controller, launches, store, decisions };
 }

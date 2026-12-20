@@ -12,9 +12,18 @@ function check(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Error("next_runner_" + reason);
 }
 
-export async function deployRunnerRehearsal(args: string[], schema = false) {
+const ownerClass = "RehearsalRunOwner";
+const ownerConfig = {
+  durable_objects: { bindings: [{ name: "RUN_OWNER", class_name: ownerClass }] },
+  migrations: [{ tag: "next-owner-v1", new_sqlite_classes: [ownerClass] }],
+};
+
+export async function deployRunnerRehearsal(args: string[], schema = false, registerOwner = false) {
   const [mode, expected, workerVersion] = args;
-  if (schema) {
+  if (registerOwner) {
+    check(!schema && ((args.length === 1 && mode === "--dry-run") ||
+      (args.length === 3 && mode === "--register" && /^[a-f0-9]{64}$/.test(expected) && uuid.test(workerVersion))), "owner_arguments");
+  } else if (schema) {
     check((args.length === 1 && mode === "--dry-run") ||
       (args.length === 3 && mode === "--apply" && /^[a-f0-9]{64}$/.test(expected) && uuid.test(workerVersion)), "schema_arguments");
   } else {
@@ -28,6 +37,9 @@ export async function deployRunnerRehearsal(args: string[], schema = false) {
   const bundleSha256 = createHash("sha256").update(bytes).digest("hex");
   const summary = { surface, environment: "rehearsal", bundleSha256 };
   const migration = schema ? await (await import("./next-runner-schema.ts")).runnerSchemaPlan() : null;
+  if (registerOwner && mode === "--dry-run") return console.log(JSON.stringify({
+    ...summary, surface:"takosumi-runner-next-owner", ...ownerConfig, targetTouched:false,
+  }));
   if (migration && mode === "--dry-run") return console.log(JSON.stringify({
     ...summary, surface: "takosumi-runner-next-schema", sql: migration.sql, sha256: migration.sha256, targetTouched: false,
   }));
@@ -63,12 +75,20 @@ export async function deployRunnerRehearsal(args: string[], schema = false) {
     return matches[0]?.uuid;
   }
   function checkBinding(version: ReturnType<typeof active>, id: string) {
-    check(version.bindings.length === 2 && version.bindings.some((b) => b.name === "TAKOSUMI_CONTROL_DB" &&
+    const owner=version.bindings.find(b=>b.name==="RUN_OWNER");
+    if(owner)check(owner.type==="durable_object_namespace" && owner.class_name===ownerClass &&
+      !owner.script_name && !!owner.namespace_id, "owner_binding");
+    check(version.bindings.length === (owner ? 3 : 2) && version.bindings.some((b) => b.name === "TAKOSUMI_CONTROL_DB" &&
       b.type === "d1" && b.id === id) && version.bindings.some((b) => b.name === "TAKOSUMI_BILLING_REQUIRED" &&
       b.type === "plain_text" && b.text === "1"), "bindings");
+    return owner?.namespace_id;
   }
   try {
-    check(active(hosted).bindings.some((b) => b.type === "service" && b.name === "TAKOSERVER_NEXT_SERVICE" &&
+    const preview=active(hosted);
+    if(registerOwner)check(preview.bindings.some(b=>b.name==="TAKOSUMI_RUNNER_EXECUTIONS" &&
+      b.type==="service" && b.service===surface && b.entrypoint==="RunnerLedger"),"owner_caller");
+    let priorNamespace:string|undefined;
+    check(preview.bindings.some((b) => b.type === "service" && b.name === "TAKOSERVER_NEXT_SERVICE" &&
       b.service === "takoserver-next-staging"), "wrong_account");
     let databaseId = database();
     if (mode === "--create") {
@@ -78,7 +98,9 @@ export async function deployRunnerRehearsal(args: string[], schema = false) {
       databaseId = database();
     } else {
       check(databaseId, "database_missing");
-      checkBinding(active(surface), databaseId);
+      const previous=active(surface);
+      priorNamespace=checkBinding(previous,databaseId);
+      if(registerOwner)check(!priorNamespace && previous.id===workerVersion,"owner_predecessor");
     }
     check(databaseId, "database_unverified");
     if (migration) {
@@ -102,7 +124,17 @@ export async function deployRunnerRehearsal(args: string[], schema = false) {
       check(active(surface).id === workerVersion, "schema_worker_changed");
       return console.log(JSON.stringify({ surface:"takosumi-runner-next-schema", head:81, recordsUnchanged:true }));
     }
-    const config = { name: surface, main: "ledger.mjs", workers_dev: false, preview_urls: false,
+    if(registerOwner){
+      const {runnerSchemaPlan}=await import("./next-runner-schema.ts");
+      await (await runnerSchemaPlan()).inspect(async sql=>{
+        const rows=read("d1","execute",surface,"--remote","--command",sql);
+        check(rows.length===1 && rows[0].success && Array.isArray(rows[0].results),"owner_schema_read");
+        return rows[0].results;
+      },81);
+      const predecessor=active(surface);
+      check(predecessor.id===workerVersion && !checkBinding(predecessor,databaseId),"owner_changed");
+    }
+    const config = { ...(priorNamespace || registerOwner ? ownerConfig : {}), name: surface, main: "ledger.mjs", workers_dev: false, preview_urls: false,
       compatibility_date: "2026-07-01", compatibility_flags: ["nodejs_compat"],
       vars: { TAKOSUMI_BILLING_REQUIRED: "1" },
       d1_databases: [{ binding: "TAKOSUMI_CONTROL_DB", database_name: surface, database_id: databaseId }] };
@@ -113,7 +145,8 @@ export async function deployRunnerRehearsal(args: string[], schema = false) {
     check(upload.status === 0 && uploaded && uuid.test(uploaded), "upload_unconfirmed");
     const current = active(surface);
     check(current.id === uploaded, "serving_version");
-    checkBinding(current, databaseId);
+    const namespace=checkBinding(current,databaseId);
+    check(registerOwner ? !!namespace : namespace===priorNamespace,"owner_unconfirmed");
     console.log(JSON.stringify({ ...summary, targetTouched: true, version: current.id, dedicatedD1: true }));
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }

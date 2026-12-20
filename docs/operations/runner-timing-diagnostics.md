@@ -184,3 +184,19 @@ Runner binding accepts `resumeRunnerPlan` only with the exact Workspace,
 Plan and payer. It sends the existing Plan through the configured dispatcher.
 The consumer checks admission again after claiming and before delivery.
 A wake-up is neither a purchase nor Apply approval.
+
+With request observations enabled, RunOwner uses the trusted expiry
+from the quota decision as the next alarm (at most one hour ahead).
+Repeated repair notifications do not consume the polling budget or bring
+approval forward. An approval wake targets the same Plan and Workspace.
+A wake racing a running admission check is retained until the dispatch
+returns. The alarm always reruns admission, including on expiry.
+
+The separate `takosumi-runner-next-owner` rehearsal surface is only for
+the existing private Next ledger. Registration adds one SQLite class and
+keeps the existing D1 and private binding. Verify both bundles and the
+exact predecessor before using the reviewed one-time registration. Keep
+the class on subsequent updates. Stop the preview and repair forward if
+the upload outcome is uncertain. A fixed synthetic Plan can demonstrate
+waiting, approval and replay with one start. Prepare only when ready to
+approve within five minutes. Its synthetic observation is never billable.
