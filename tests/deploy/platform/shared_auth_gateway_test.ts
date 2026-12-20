@@ -54,6 +54,21 @@ function request(path = "/extensions/hosted?workspaceId=ws_live", init: RequestI
   return new Request(`${origin}${path}`, { headers: { cookie }, ...init });
 }
 
+test("login callback receives only a reduced language and session reads receive none", async () => {
+  const seen: Array<string | null> = [];
+  const env = configured({ ...rpc, fetchSharedAuth: async (req) => {
+    seen.push(req.headers.get("accept-language"));
+    return new Response(null, { status: 204 });
+  } });
+  for (const path of ["/auth/oidc/callback", "/auth/oidc/session"]) {
+    await handleSharedAuthRouteRequest(request(path, { headers: { "accept-language": "ja-JP,en;q=0.8" } }), env);
+  }
+  await handleSharedAuthRouteRequest(request("/auth/oidc/callback", {
+    headers: { "accept-language": "ja;q=0,en" },
+  }), env);
+  expect(seen).toEqual(["ja", null, null]);
+});
+
 test("stock OSS never invokes an available private authentication service", async () => {
   let calls = 0;
   const env = { HOSTED: { ...rpc, authenticateSharedAuth: async () => { calls++; return { kind: "unauthenticated" as const }; } } };

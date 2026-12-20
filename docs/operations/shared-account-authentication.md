@@ -206,6 +206,14 @@ authorization stays in the original tab. Password-only and forced reauthenticati
 flows retain visible password fields. First consent and payment approval
 remain separate from the choice of sign-in method.
 
+Shared-account consent offers both approval and refusal. A refusal uses
+the same one-time form and current-session checks as an approval. It returns
+only `error=access_denied` and the original state to the registered callback.
+It does not sign the user out, create a grant, or revoke earlier grants.
+Update the receiving client before enabling the issuer UI. The public login
+and callback gateway forwards only the normalized Japanese language choice
+for presentation, never the browser's complete language preferences.
+
 Password attempts are limited by the issuer, normalized username and
 trusted peer address when the runtime supplies one. A self-hosted reverse
 proxy shares its peer bucket; it should also enforce its own per-client

@@ -158,6 +158,24 @@ test("hosted login reuses consent only for the current session, client and grant
   }
 });
 
+test("declining shared login consumes the exact consent without granting access", async () => {
+  const f = await fixture();
+  const url = f.authorizeUrl();
+  const show = () => f.handler(new Request(url, { headers: { cookie: f.cookie, "accept-language": "ja" } }));
+  const html = await (await show()).text();
+  expect(html).toContain('name="approve" value="no">許可しない');
+  const transaction = html.match(/name="consent_transaction" value="([^"]+)"/u)![1]!;
+  const post = (approve: string) => f.handler(new Request(url, {
+    method: "POST", headers: { cookie: f.cookie, origin: issuer, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ consent_transaction: transaction, approve }),
+  }));
+  const denied = await post("no");
+  expect(denied.status).toBe(302);
+  expect(denied.headers.get("location")).toBe("https://hosted.example.test/auth/callback?error=access_denied&state=csrf-state");
+  expect((await post("yes")).status).toBe(400);
+  expect(await (await show()).text()).toContain('name="consent_transaction"');
+});
+
 test("hosted consent is browser-bound, single-use, exact-Origin and excludes silent first consent",async()=>{
   const f=await fixture(); const url=f.authorizeUrl();url.searchParams.set("prompt","none");
   const silent=await f.handler(new Request(url,{headers:{cookie:f.cookie}}));expect(new URL(silent.headers.get("location")!).searchParams.get("error")).toBe("consent_required");

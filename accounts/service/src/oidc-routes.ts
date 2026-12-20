@@ -877,7 +877,7 @@ async function handleAuthorizeUncached(input: {
       const prompts = (input.url.searchParams.get("prompt") ?? "").split(/\s+/u).filter(Boolean);
       const maxAge = input.url.searchParams.get("max_age");
       const strictFreshness = prompts.includes("login") || (maxAge !== null && Number(maxAge) === 0);
-      if ([...form.keys()].some((key)=>!["approve","consent_transaction"].includes(key)) || form.getAll("approve").length !== 1 || form.getAll("consent_transaction").length !== 1 || form.get("approve") !== "yes" ||
+      if ([...form.keys()].some((key)=>!["approve","consent_transaction"].includes(key)) || form.getAll("approve").length !== 1 || form.getAll("consent_transaction").length !== 1 || (form.get("approve") !== "yes" && form.get("approve") !== "no") ||
         !consent || consent.expiresAt <= Date.now() || consent.clientId !== clientId || consent.redirectUri !== redirectUri ||
         consent.scope !== scope || consent.subject !== session.subject || consent.nonce !== input.url.searchParams.get("nonce") ||
         consent.codeChallenge !== codeChallenge || consent.codeChallengeMethod !== codeChallengeMethod || consent.issuerSessionId !== issuerSessionId ||
@@ -889,6 +889,9 @@ async function handleAuthorizeUncached(input: {
           Date.now()-consent.reauthenticationStartedAt! > 300_000 || sessionRecord!.createdAt < consent.reauthenticationStartedAt! ||
           !sessionRecord!.reauthenticatedAt || sessionRecord!.reauthenticatedAt < Math.floor(consent.reauthenticationStartedAt!/1000)))) {
         return json({error:"invalid_request"},400);
+      }
+      if (form.get("approve") === "no") {
+        return hostedAuthorizeError(redirectUri, input.url.searchParams.get("state"), "access_denied");
       }
     }
     if (!input.store.saveHostedOidcGrant) return json({error:"temporarily_unavailable"},503);
@@ -2124,7 +2127,7 @@ function hostedConsentPage(
   const body = `<ul class="auth-permissions" aria-label="${ja ? "共有される情報" : "Information to share"}">${permissions}</ul>` +
     `<dl class="auth-context"><dt>${ja ? "戻り先" : "Returns to"}</dt><dd>${escapeAuthHtml(redirect.host)}</dd></dl>` +
     `<form method="post" action="${escapeAuthHtml(url.pathname + url.search)}"><input type="hidden" name="consent_transaction" value="${escapeAuthHtml(transaction)}">` +
-    `<div class="actions"><button class="auth-button auth-button--primary" type="submit" name="approve" value="yes">${ja ? "許可して続ける" : "Allow and continue"}</button></div></form>`;
+    `<div class="actions"><button class="auth-button" type="submit" name="approve" value="no">${escapeAuthHtml(NATIVE_CONSENT_COPY[language].deny)}</button><button class="auth-button auth-button--primary" type="submit" name="approve" value="yes">${ja ? "許可して続ける" : "Allow and continue"}</button></div></form>`;
   return new Response(authPage({ language, nonce, issuer: url.origin, title, body, ...(stage ? { badge: ja ? "ステージング" : "Staging" } : {}) }), {
     headers: {
       "content-type": "text/html; charset=utf-8",

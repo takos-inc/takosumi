@@ -1,3 +1,4 @@
+import { authLanguage } from "../../accounts/service/src/auth-page.ts";
 import type { CapsuleAuthorizeSessionResolver } from "../../accounts/service/src/oidc-routes.ts";
 import { AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER } from "../../deploy/accounts-cloudflare/src/staging-target.ts";
 
@@ -219,6 +220,12 @@ function requestForRpc(request: Request, includeBody = false, billingTrace?: str
   for (const name of ["cookie", "origin", "sec-fetch-site", "accept"]) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
+  }
+  // Only send the display language on a browser login, never the preference list.
+  if (includeBody && request.method === "GET" &&
+    ["/auth/oidc/login", "/auth/oidc/callback"].includes(new URL(request.url).pathname) &&
+    authLanguage(request) === "ja") {
+    headers.set("accept-language", "ja");
   }
   if (includeBody) {
     const contentType = request.headers.get("content-type");
