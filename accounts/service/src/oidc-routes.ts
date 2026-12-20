@@ -856,6 +856,9 @@ async function handleAuthorizeUncached(input: {
   if (client.profile === "shared-account") {
     const issuerSessionId = sessionRecord!.issuerSessionId ?? await hostedIssuerSessionId(session.sessionId);
     const existing = await input.store.findHostedOidcGrantForSession?.({issuerSessionId,clientId,subject:session.subject});
+    // Only offer a return to clients that can resume a declined sign-in.
+    // The redirect has already passed the normal exact registration check.
+    const canDecline = input.clients.get(clientId)?.accessDeniedRedirectUris?.includes(redirectUri) === true;
     const alreadyConsented = existing && existing.revokedAt === undefined && existing.absoluteExpiresAt > now && scopeIsAllowed(scope, existing.scope.split(/\s+/u));
     const consentRequired = !alreadyConsented || (input.url.searchParams.get("prompt") ?? "").split(/\s+/u).includes("consent");
     if (consentRequired && input.request.method !== "POST") {
@@ -868,7 +871,7 @@ async function handleAuthorizeUncached(input: {
         authorizationSessionHash:await hostedIssuerSessionId(session.sessionId),reauthenticationStartedAt,
         expiresAt:now+300_000,
       });
-      return hostedConsentPage(input.request, input.url, transaction, client, scope, redirectUri);
+      return hostedConsentPage(input.request, input.url, transaction, client, scope, redirectUri, canDecline);
     }
     if (input.request.method === "POST") {
       if (input.request.headers.get("origin") !== input.url.origin) return json({error:"invalid_request"},403);
@@ -884,7 +887,7 @@ async function handleAuthorizeUncached(input: {
       const prompts = (input.url.searchParams.get("prompt") ?? "").split(/\s+/u).filter(Boolean);
       const maxAge = input.url.searchParams.get("max_age");
       const strictFreshness = prompts.includes("login") || (maxAge !== null && Number(maxAge) === 0);
-      if ([...form.keys()].some((key)=>!["approve","consent_transaction"].includes(key)) || form.getAll("approve").length !== 1 || form.getAll("consent_transaction").length !== 1 || (form.get("approve") !== "yes" && form.get("approve") !== "no") ||
+      if ([...form.keys()].some((key)=>!["approve","consent_transaction"].includes(key)) || form.getAll("approve").length !== 1 || form.getAll("consent_transaction").length !== 1 || (form.get("approve") !== "yes" && !(canDecline && form.get("approve") === "no")) ||
         !consent || consent.expiresAt <= Date.now() || consent.clientId !== clientId || consent.redirectUri !== redirectUri ||
         consent.scope !== scope || consent.subject !== session.subject || consent.nonce !== input.url.searchParams.get("nonce") ||
         consent.codeChallenge !== codeChallenge || consent.codeChallengeMethod !== codeChallengeMethod || consent.issuerSessionId !== issuerSessionId ||
@@ -2119,6 +2122,7 @@ function hostedConsentPage(
   client: ResolvedOidcClient,
   scope: string,
   redirectUri: string,
+  canDecline: boolean,
 ): Response {
   const language = authLanguage(request);
   const ja = language === "ja";
@@ -2134,7 +2138,9 @@ function hostedConsentPage(
   const body = `<ul class="auth-permissions" aria-label="${ja ? "共有される情報" : "Information to share"}">${permissions}</ul>` +
     `<dl class="auth-context"><dt>${ja ? "戻り先" : "Returns to"}</dt><dd>${escapeAuthHtml(redirect.host)}</dd></dl>` +
     `<form method="post" action="${escapeAuthHtml(url.pathname + url.search)}"><input type="hidden" name="consent_transaction" value="${escapeAuthHtml(transaction)}">` +
-    `<div class="actions"><button class="auth-button" type="submit" name="approve" value="no">${escapeAuthHtml(NATIVE_CONSENT_COPY[language].deny)}</button><button class="auth-button auth-button--primary" type="submit" name="approve" value="yes">${ja ? "許可して続ける" : "Allow and continue"}</button></div></form>`;
+    `<div class="actions">` +
+    (canDecline ? `<button class="auth-button" type="submit" name="approve" value="no">${escapeAuthHtml(NATIVE_CONSENT_COPY[language].deny)}</button>` : "") +
+    `<button class="auth-button auth-button--primary" type="submit" name="approve" value="yes">${ja ? "許可して続ける" : "Allow and continue"}</button></div></form>`;
   return new Response(authPage({ language, nonce, issuer: url.origin, title, body, ...(stage ? { badge: ja ? "ステージング" : "Staging" } : {}) }), {
     headers: {
       "content-type": "text/html; charset=utf-8",

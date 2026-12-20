@@ -24,6 +24,7 @@ const registrations = (): OidcClientRegistration[] => ["hosted", "takoserver"].m
   clientId, profile: "shared-account", enabled: true, clientSecret: `secret-${clientId}`,
   tokenEndpointAuthMethod: "client_secret_basic", allowedScopes: ["openid", "email", "profile", "offline_access"],
   redirectUris: [`https://${clientId}.example.test/auth/callback`],
+  ...(clientId === "hosted" ? {accessDeniedRedirectUris: ["https://hosted.example.test/auth/callback"]} : {}),
 }));
 
 async function fixture(store: AccountsStore = new InMemoryAccountsStore(), hostedAppAuthorizationClientId?: string) {
@@ -173,6 +174,23 @@ test("a shared consent submitted after sign-out never starts a new sign-in", asy
       expect(response.headers.get("location")).toBeNull();
     }
   }
+});
+
+test("a callback without cancellation support never receives a denial redirect", async () => {
+  const f = await fixture();
+  const url = f.authorizeUrl("takoserver");
+  const page = await f.handler(new Request(url, { headers: { cookie: f.cookie } }));
+  const html = await page.text();
+  expect(html).toContain('name="approve" value="yes"');
+  expect(html).not.toContain('name="approve" value="no"');
+  const transaction = html.match(/name="consent_transaction" value="([^"]+)"/u)![1]!;
+  const result = await f.handler(new Request(url, {
+    method: "POST", headers: { cookie: f.cookie, origin: issuer },
+    body: new URLSearchParams({ consent_transaction: transaction, approve: "no" }),
+  }));
+  expect(result.status).toBe(400);
+  expect(result.headers.get("location")).toBeNull();
+  expect((await f.grant("takoserver")).code).toStartWith("hcode_");
 });
 
 test("declining shared login consumes the exact consent without granting access", async () => {

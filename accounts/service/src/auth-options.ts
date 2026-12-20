@@ -14,6 +14,8 @@ export interface OidcClientRegistration {
   clientSecretHash?: string;
   clientId: string;
   redirectUris: readonly string[];
+  /** Registered shared-account callbacks that handle a user declining sign-in. */
+  accessDeniedRedirectUris?: readonly string[];
   /** If present, authorization requests are limited to this exact set. */
   allowedScopes?: readonly string[];
   clientSecret?: string;

@@ -263,6 +263,8 @@ export interface CreateCloudflareWorkerOptions<
   ) => Promise<ControlPlaneOperations | undefined>;
   /** Selected by the issuer composition, never by the request or client registry. */
   readonly hostedAppAuthorizationClientId?: string;
+  /** Explicit callback support from the operator, never from an authorize request. */
+  readonly loginCancellation?: { readonly clientId: string; readonly redirectUri: string };
   readonly resolveCapsuleAuthorizeSession?: (env: TEnv) => CapsuleAuthorizeSessionResolver | undefined;
   /** @internal Explicit source preparation only; absent complete inputs remain off. */
   readonly privateFinancialSourceOrigin?: PrivateAccountsFinancialSourceOrigin<TEnv>;
@@ -1368,9 +1370,15 @@ async function buildAccountsHandler<TEnv extends CloudflareWorkerEnv>(
         );
       }
     : undefined;
+  const cancellation = options.loginCancellation;
   const commonOptions = {
     issuer,
-    clients,
+    clients: cancellation ? clients?.map((client) =>
+      client.profile === "shared-account" && client.clientId === cancellation.clientId &&
+        client.redirectUris.includes(cancellation.redirectUri)
+        ? { ...client, accessDeniedRedirectUris: [cancellation.redirectUri] }
+        : client
+    ) : clients,
     store,
     ...(hostedSessionPolicy ? { hostedSessionPolicy: true } : {}),
     hostedAppAuthorizationClientId: options.hostedAppAuthorizationClientId,

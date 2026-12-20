@@ -206,7 +206,11 @@ authorization stays in the original tab. Password-only and forced reauthenticati
 flows retain visible password fields. First consent and payment approval
 remain separate from the choice of sign-in method.
 
-Shared-account consent offers both approval and refusal. A refusal uses
+Offer refusal only for an explicitly selected client and registered redirect
+that handles `access_denied`. The staging issuer selects the Hosted dashboard
+callback in its Worker composition. A different redirect on the same client,
+another client or a browser parameter cannot opt in. Other registrations
+retain the approval-only form and reject a refusal POST. A refusal uses
 the same one-time form and current-session checks as an approval. It returns
 only `error=access_denied` and the original state to the registered callback.
 It does not sign the user out, create a grant, or revoke earlier grants.

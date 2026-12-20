@@ -6,7 +6,8 @@ import {
   parseHostedSessionPolicy,
   type CloudflareWorkerEnv,
 } from "../../../../deploy/accounts-cloudflare/src/handler.ts";
-import type { D1Database } from "../../../../accounts/service/src/d1-store.ts";
+import { rotateAccountSession, HOSTED_ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
+import { D1AccountsStore, type D1Database } from "../../../../accounts/service/src/d1-store.ts";
 import { applyD1AccountsMigrationBatch, loadD1AccountsMigrationCatalog } from "../../../../accounts/service/src/d1-migrations.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
 
@@ -43,6 +44,59 @@ test("shared hosted clients resolve independent secret bindings, keeping descrip
   ]);
   expect(JSON.stringify(records)).not.toContain("fixture-server-secret");
   expect(JSON.stringify(records)).not.toContain("fixture-hosted-secret");
+});
+
+test("only the selected shared client and callback offer cancellation on the issuer Worker", async () => {
+  const db = new SqliteFakeD1();
+  for (const migration of (await loadD1AccountsMigrationCatalog()).migrations) {
+    await applyD1AccountsMigrationBatch(db, migration, 1_000 + migration.version);
+  }
+  const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const issuer = "https://issuer.example.test";
+  const salt = "fixture-protected-session-salt";
+  const selected = registration("hosted-staging", "HOSTED_RP_SECRET");
+  const other = registration("server-staging", "SERVER_RP_SECRET");
+  const redirectUri = selected.redirectUris[0]!;
+  const alternate = "https://rp.example.test/another";
+  selected.redirectUris.push(alternate);
+  const env = environment({
+    TAKOSUMI_ACCOUNTS_DB: db, TAKOSUMI_ACCOUNTS_ISSUER: issuer,
+    TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE: "predeployed", TAKOSUMI_ACCOUNTS_HOSTED_SESSION_POLICY: "true",
+    TAKOSUMI_ACCOUNT_SESSION_HASH_SALT: salt,
+    TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(await crypto.subtle.exportKey("jwk", key.privateKey)),
+    TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET: "fixture-pairwise-subject-secret",
+    TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify([selected, other]),
+    SERVER_RP_SECRET: "fixture-server-secret", HOSTED_RP_SECRET: "fixture-hosted-secret",
+  });
+  const store = new D1AccountsStore(db, { schemaMode: "predeployed", sessionHashSalt: salt });
+  const subject = "tsub_consent_browser";
+  const now = Date.now();
+  await store.saveAccount({ subject, createdAt: now, updatedAt: now });
+  const session = await rotateAccountSession({ store, subject, now, ttlMs: 60_000, hostedPolicy: true, freshlyAuthenticatedAt: Math.floor(now / 1000) });
+  const cookie = `${HOSTED_ACCOUNT_SESSION_COOKIE_NAME}=${session.sessionId}`;
+  const worker = createCloudflareWorker({ loginCancellation: { clientId: selected.clientId, redirectUri } });
+  for (const [client, callback, supported] of [
+    [other, redirectUri, false], [selected, alternate, false], [selected, redirectUri, true],
+  ] as const) {
+    const url = new URL("/oauth/authorize", issuer);
+    url.search = new URLSearchParams({
+      response_type: "code", client_id: client.clientId, redirect_uri: callback,
+      scope: "openid", state: "fixture-state", nonce: "fixture-nonce",
+      code_challenge_method: "S256", code_challenge: "a".repeat(43),
+    }).toString();
+    const page = await worker.fetch(new Request(url, { headers: { cookie } }), env);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html.includes('name="approve" value="no"')).toBe(supported);
+    const transaction = html.match(/name="consent_transaction" value="([^"]+)"/u)?.[1];
+    expect(transaction).toBeTruthy();
+    const result = await worker.fetch(new Request(url, {
+      method: "POST", headers: { cookie, origin: issuer },
+      body: new URLSearchParams({ consent_transaction: transaction!, approve: "no" }),
+    }), env);
+    expect(result.status).toBe(supported ? 302 : 400);
+    expect(result.headers.get("location")).toBe(supported ? `${callback}?error=access_denied&state=fixture-state` : null);
+  }
 });
 
 test("shared hosted configuration refuses inline and missing secrets without disclosing values", () => {
