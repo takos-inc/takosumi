@@ -21362,19 +21362,26 @@ type D1SchemaMigrationRow = {
   readonly applied_at: string;
 };
 
-const D1_RUNTIME_INDEX_PROJECTION = `json_object('name', indexes.name, 'unique', indexes."unique", 'partial', indexes.partial,
+const d1RuntimeIndexProjection = (definition: string) => `json_object('name', indexes.name, 'unique', indexes."unique", 'partial', indexes.partial,
   'columns', (select json_group_array(name) from (select name from pragma_index_info(indexes.name) order by seqno)),
-  'sql', (select sql from sqlite_master where type = 'index' and name = indexes.name),
+  'sql', ${definition},
   'xinfo', (select json_group_array(json_object('seqno', seqno, 'cid', cid, 'name', name, 'desc', "desc", 'coll', coll, 'key', "key"))
     from (select * from pragma_index_xinfo(indexes.name) order by seqno)))`;
-const D1_BACKUP_OWNER_INDEX_PROJECTION = `(select json_group_array(${D1_RUNTIME_INDEX_PROJECTION})
+const D1_BACKUP_OWNER_INDEX_PROJECTION = `(select json_group_array(${d1RuntimeIndexProjection(
+  "(select sql from sqlite_master where type = 'index' and name = indexes.name)",
+)})
   from pragma_index_list('backups') indexes where indexes.name in ('backups_created_by_run_id_idx', 'backups_legacy_created_by_run_text_idx'))`;
 
-/** Cold readiness co-reads structures; warm Workspace reads stay one statement. */
+// Cold readiness reads the index catalog once per statement. A correlated
+// sqlite_master lookup for each index would repeatedly scan the same catalog.
+// Warm Workspace reads still skip this projection entirely.
+const D1_RUNTIME_INDEX_PROJECTION = d1RuntimeIndexProjection("definition.sql");
 const D1_RUNTIME_STRUCTURE_PROJECTION = `(
+  with index_definitions as materialized (select name, sql from sqlite_master where type = 'index')
   select json_group_array(json_object('name', master.name, 'sql', master.sql,
     'columns', (select json_group_array(json_object('name', name, 'type', type, 'notnull', "notnull", 'pk', pk, 'defaultValue', dflt_value)) from pragma_table_xinfo(master.name)),
-    'indexes', (select json_group_array(${D1_RUNTIME_INDEX_PROJECTION}) from pragma_index_list(master.name) indexes),
+    'indexes', (select json_group_array(${D1_RUNTIME_INDEX_PROJECTION}) from pragma_index_list(master.name) indexes
+      left join index_definitions definition on definition.name = indexes.name),
     'foreignKeys', (select count(*) from pragma_foreign_key_list(master.name))))
   from sqlite_master master where master.type = 'table' and master.name in (
     'workspaces', 'workspace_members', 'interface_bindings', 'interface_links', 'scheduled_sweep_cursors',

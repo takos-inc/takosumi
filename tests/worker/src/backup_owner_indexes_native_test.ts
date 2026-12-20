@@ -502,3 +502,25 @@ test("native exact71/72/73/74/75/76 request bridge separates ordinary, billing, 
     }
   } finally { await f.close(); }
 }, 60_000);
+
+test("cold D1 verification reads the v81 index catalog within a single scan budget", async () => {
+  const f = await fixture();
+  try {
+    await ensureD1OpenTofuLedgerSchema(f.db, { throughMigrationVersion: 81 });
+    const statements: string[] = [];
+    await verifyD1OpenTofuLedgerSchemaPredeployed({
+      batch: rejectBatch,
+      prepare(sql) {
+        if (sql.includes("as structures_json")) statements.push(sql);
+        return f.db.prepare(sql);
+      },
+    });
+    expect(statements).toHaveLength(1);
+    const result = await f.native.prepare(statements[0]!).all();
+    const reads = (result.meta as { rows_read?: number }).rows_read;
+    // Covers the catalog plus column, key and foreign-key metadata. The
+    // previous per-index lookup read more than 12,000 rows on this schema.
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThan(3000);
+  } finally { await f.close(); }
+}, 30_000);
