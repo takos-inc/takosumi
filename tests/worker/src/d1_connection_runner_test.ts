@@ -399,3 +399,68 @@ test("prepare an ordinary connection once, then bind the reviewed proposal in AP
   expect(probes).toBe(1);
   expect((await db.prepare("select * from connection_runner_launches").all()).results).toEqual([]);
 });
+
+test("hosted customer execution binds receipts to the dispatching RunOwner across restarts", async () => {
+  const { composeTakoserverHostedWorkerEnv, OpenTofuRunOwnerObject } =
+    await import("../../../deploy/platform/takoserver_hosted_worker.ts");
+  const { runOwnerReceiptContext } = await import("../../../worker/src/run_owner_receipts.ts");
+  const { db, registration } = await fixture();
+  const policy = {
+    canRunInWorkspace: registration.host.canRunInWorkspace,
+    imagePolicy: { standardExecutorId: target.executorId, standardImageDigest: target.imageDigest, label: "Docker",
+      verify: async () => ({ imageDigest: target.imageDigest, trusted: true, compatible: true }) },
+  };
+  const approved = await proposeD1CustomerRunner(db, target, policy);
+  let approvals = 0;
+  const raw = {
+    TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST: authority.controllerArtifact.digest,
+    TAKOSUMI_RUNNER_ARTIFACT_DIGEST: authority.runnerArtifact.digest,
+    TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST: "sha256:" + "f".repeat(64),
+    TAKOSUMI_ENABLED_RUNNER_PROFILES: "opentofu-default," + approved.profileId,
+    TAKOSUMI_CUSTOMER_RUNNERS: [{
+      ...policy, approved, profile: createDefaultRunnerProfiles(1)[0]!,
+      authorize: async () => { approvals++; return approval(); },
+      remote: { origin: "https://runner.invalid", client: { async fetch() { throw Error("no launch"); } } },
+    }],
+  };
+  const api = composeTakoserverHostedWorkerEnv(raw as never);
+  const values = new Map<string, unknown>();
+  const memory = {
+    async get<T>(key: string) { return values.get(key) as T | undefined; },
+    async put<T>(key: string, value: T) { values.set(key, value); },
+    async delete(key: string) { return values.delete(key); },
+  };
+  const storage = {
+    ...memory,
+    async transaction<T>(fn: (tx: typeof memory) => Promise<T>): Promise<T> { return fn(memory); },
+    async sync() {},
+  };
+  const owner = () => new OpenTofuRunOwnerObject({ storage }, raw as never);
+  const host = (env: CloudflareWorkerEnv) => env.TAKOSUMI_RUNNER_HOST_COMPOSITION!.connectionRunners![0]!.host;
+  const input = { ...target, workspaceId, runId: "run_a", requestedBy: ownerAccountId, phase: "apply" as const,
+    capsuleId: "cap_a", planRunId: "plan_a", profileId: approved.profileId, connectionRevision: await stableJsonDigest(connection) };
+  const instance = owner();
+  await expect(host(api).authorize(input, {})).rejects.toThrow("requires a RunOwner");
+  await expect(host(instance.env).authorize(input, {})).rejects.toThrow("receipt storage");
+  const record = { kind: "takosumi.opentofu-run-owner@v1", workspaceId, runId: input.runId, status: "running" };
+  await storage.put("run", record);
+  await expect(host(instance.env).authorize({ ...input, runId: "run_b" }, {})).rejects.toThrow("receipt storage");
+  await expect(host(instance.env).authorize({ ...input, workspaceId: "other" }, {})).rejects.toThrow("scope");
+  expect(approvals).toBe(0);
+  await host(instance.env).authorize(input, {});
+  expect(approvals).toBe(1);
+  const open = () => runOwnerReceiptContext(storage as never, workspaceId, input.runId);
+  const first = await open();
+  const slot = "runner-mutation-authority";
+  await first.storage.put(slot, "committed");
+  await first.storage.sync();
+  expect(() => first.storage.put("run", "other")).toThrow();
+  expect(() => first.storage.setAlarm(0)).toThrow();
+  expect(values.get("run")).toEqual(record);
+  expect(owner().env).not.toBe(instance.env);
+  expect(await (await open()).storage.transaction(tx => tx.get(slot))).toBe("committed");
+  expect(composeTakoserverHostedWorkerEnv(raw as never)).toBe(api);
+  await expect(host(api).authorize(input, {})).rejects.toThrow("requires a RunOwner");
+  await storage.put("run", { ...record, status: "succeeded" });
+  await expect(open()).rejects.toThrow("receipt storage");
+});

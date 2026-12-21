@@ -1,3 +1,4 @@
+import { runOwnerReceiptContext } from "./run_owner_receipts.ts";
 import { executionEvidenceAuthorityFromEnv } from "./deploy_control_seam.ts";
 import { enrolledRemoteConnection } from "./remote_connection_runner.ts";
 import type { CloudflareWorkerEnv, RunnerHostComposition } from "./bindings.ts";
@@ -50,4 +51,34 @@ export function customerRunnerComposition(
   }
   assertRunnerProfileCatalog(profiles, { rejectUnknownKeys: true });
   return { profiles, connectionRunners };
+}
+
+/** Reviewed host code only. API requests may resolve a target, but must
+ * never consume a launch approval or open an execution storage context. */
+export type OwnerRunnerRegistration = Omit<Registration, "remote"> & {
+  readonly remote: Omit<Registration["remote"], "contextForRun">;
+};
+
+export function ownerRunnerComposition(
+  env: CloudflareWorkerEnv, registrations: readonly OwnerRunnerRegistration[],
+  storage?: import("./durable/OpenTofuRunnerObject.ts").ContainerHostContext["storage"],
+): RunnerHostComposition {
+  if (!Array.isArray(registrations) || !registrations.length || env.TAKOSUMI_RUNNER_HOST_COMPOSITION)
+    throw new Error("Invalid customer Runner catalog");
+  return customerRunnerComposition(env, registrations.map(item => {
+    const { workspaceId } = item.approved.target;
+    const contextForRun = async (runId: string) => {
+      if (!storage) throw new Error("Customer Runner requires a RunOwner");
+      return runOwnerReceiptContext(storage, workspaceId, runId);
+    };
+    return {
+      ...item,
+      remote: { ...item.remote, contextForRun },
+      async authorize(input, control) {
+        if (input.workspaceId !== workspaceId) throw new Error("Customer Runner scope unavailable");
+        await contextForRun(input.runId);
+        return item.authorize(input, control);
+      },
+    };
+  }));
 }

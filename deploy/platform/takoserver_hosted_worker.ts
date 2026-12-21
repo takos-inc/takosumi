@@ -1,3 +1,5 @@
+import { ownerRunnerComposition } from "../../worker/src/customer_runner_registration.ts";
+import type { ContainerHostContext } from "../../worker/src/durable/OpenTofuRunnerObject.ts";
 import platformWorker, {
   type CloudflareWorkerEnv,
   type PlatformExecutionContext,
@@ -42,6 +44,7 @@ export class OpenTofuRunOwnerObject extends BaseOpenTofuRunOwnerObject {
       state,
       composeTakoserverHostedWorkerEnv(
         env as unknown as CloudflareWorkerEnv,
+        state.storage as ContainerHostContext["storage"],
       ),
       deps,
     );
@@ -70,11 +73,20 @@ function stagingLocalExecInstallConfig(): InstallConfig {
 }
 
 export function composeTakoserverHostedWorkerEnv(
-  env: CloudflareWorkerEnv,
+  raw: CloudflareWorkerEnv,
+  storage?: ContainerHostContext["storage"],
 ): CloudflareWorkerEnv {
-  const privateRunFiles = privateRunFilesCompositionFor(env);
-  const existing = composed.get(env);
+  // Never cache an owner's receipt capability under a shared binding object.
+  const registrations = raw.TAKOSUMI_CUSTOMER_RUNNERS;
+  const privateRunFiles = privateRunFilesCompositionFor(raw);
+  const ownerSpecific = registrations !== undefined && storage !== undefined;
+  const existing = ownerSpecific ? undefined : composed.get(raw);
   if (existing) return existing;
+  let env = raw;
+  if (registrations !== undefined) {
+    const { TAKOSUMI_CUSTOMER_RUNNERS: _, ...bindings } = raw;
+    env = { ...bindings, TAKOSUMI_RUNNER_HOST_COMPOSITION: ownerRunnerComposition(raw, registrations, storage) };
+  }
   // The platform runtime deliberately builds its string environment from
   // Object.entries(env).  An Object.create(env) wrapper therefore hides every
   // Wrangler variable on the prototype and can make the authenticated control
@@ -177,7 +189,7 @@ export function composeTakoserverHostedWorkerEnv(
       },
     );
   }
-  composed.set(env, value);
+  if (!ownerSpecific) composed.set(raw, value);
   return value;
 }
 

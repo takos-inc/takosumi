@@ -168,6 +168,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * contributes only the provider-neutral `opentofu-default` profile.
    */
   readonly TAKOSUMI_RUNNER_HOST_COMPOSITION?: RunnerHostComposition;
+  /** Code-only registrations. The hosted RunOwner supplies its own durable receipt storage. */
+  readonly TAKOSUMI_CUSTOMER_RUNNERS?: readonly import("./customer_runner_registration.ts").OwnerRunnerRegistration[];
   /**
    * Additive, code-only Credential Recipe contribution supplied by a trusted
    * composing Worker. This runtime object may contain driver functions and is

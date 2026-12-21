@@ -331,6 +331,24 @@ itself does not enable container launches.
    reconcile by Run ID with the launcher and committed State. Never delete
    the claim or repeat a mutation to obtain a receipt.
 
+#### Keeping receipts on the platform RunOwner
+
+For the platform entrypoint, a trusted host can supply the same reviewed
+registrations to the API and RunOwner through the code-only
+`TAKOSUMI_CUSTOMER_RUNNERS` array. Supply the fields accepted by
+`customerRunnerComposition` above, omitting `remote.contextForRun`.
+Keep the exact enabled profile IDs. Do not also supply
+`TAKOSUMI_RUNNER_HOST_COMPOSITION`. A text binding or a deployment
+credential cannot provide these callbacks.
+
+The API can list the verified targets. Only a running RunOwner for the
+matching Workspace and Run can ask the host for launch approval and open
+the private receipt store. The existing D1 claim and live lease checks
+still apply. After eviction, reopen the same RunOwner to reconcile a lost
+reply. The relay has its own key prefix and cannot reschedule the owner's
+alarm. Keep the old receipt location for already claimed Runs during a
+change of storage. A missing receipt never authorizes re-execution.
+
 #### Using the encrypted relay with an isolated task
 
 Set the D1 registration's `host.withIsolatedRunner` to
