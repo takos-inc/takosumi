@@ -1,6 +1,6 @@
 import { runnerBillingWorkspaceAllowed } from "../../worker/src/billing_rpc.ts";
 import { readCurrentWorkspaceBinding } from "./current-workspace-binding.ts";
-import { readCancelledRunnerPlan, readFailedRunnerPlan, readRunnerRequests } from "../../worker/src/runner-request-observations.ts";
+import { readCancelledRunnerPlan, readFailedRunnerApply, readFailedRunnerPlan, readRunnerRequests } from "../../worker/src/runner-request-observations.ts";
 import platformWorker, {
   CoordinationObject,
   LocalSubstrateOpenTofuRunnerProxyObject,
@@ -104,11 +104,17 @@ async function closedRunnerRequests(bindings: VersionedPlatformEnv, input: Param
   }
 }
 
-async function runnerExecution(bindings: VersionedPlatformEnv, input: Parameters<typeof readPlatformRunnerExecution>[1] | Parameters<typeof readCancelledRunnerPlan>[1] | Parameters<typeof readFailedRunnerPlan>[1]) {
+type RunnerExecutionInput = Parameters<typeof readPlatformRunnerExecution>[1]
+  | Parameters<typeof readCancelledRunnerPlan>[1]
+  | Parameters<typeof readFailedRunnerPlan>[1]
+  | Parameters<typeof readFailedRunnerApply>[1];
+
+async function runnerExecution(bindings: VersionedPlatformEnv, input: RunnerExecutionInput) {
   try {
     const env = composeTakoserverHostedWorkerEnv(bindings);
-    if (input?.phase === "cancelled" || input?.phase === "failed-plan") {
+    if (input?.phase === "cancelled" || input?.phase === "failed-plan" || input?.phase === "failed-apply") {
       if (!runnerBillingWorkspaceAllowed(env, input.workspaceId) || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1") return null;
+      if (input.phase === "failed-apply") return await readFailedRunnerApply(env.TAKOSUMI_CONTROL_DB,input);
       if (input.phase === "failed-plan") return await readFailedRunnerPlan(env.TAKOSUMI_CONTROL_DB,input);
       return await readCancelledRunnerPlan(env.TAKOSUMI_CONTROL_DB,input);
     }

@@ -1,3 +1,6 @@
+import type { ApplyRun, PlanRun } from "@takosumi/internal/deploy-control-api";
+import { assertRunExecutionEvidence } from "takosumi-contract/runs";
+import { checkApplyExpected } from "../../core/domains/deploy-control/validation.ts";
 import { committedProjectionFailure } from "../../core/domains/deploy-control/run_finalization.ts";
 import type { D1Database } from "./bindings.ts";
 import type { StoredRunLease } from "./stored-service-owner-context.ts";
@@ -229,4 +232,97 @@ export async function readFailedRunnerPlan(db:D1Database, input:{
       !validTime(row.started,row.finished-row.started) || row.finished > Date.now()) return null;
   return {workspaceId,planRunId,capsuleId:row.capsule,runnerProfileId:row.profile,
     state:"failed-before-apply" as const,startedAt:row.started,finishedAt:row.finished};
+}
+
+// A failed provider mutation can retain real State. Only the matching receipt
+// and terminal audit distinguish it from a committed Apply with failed Output.
+// Keep the original Plan observation, State and both Runs in one primary read.
+export async function readFailedRunnerApply(db:D1Database, input:{
+  workspaceId:string; planRunId:string; phase:"failed-apply";
+}) {
+  if (!input || Object.keys(input).sort().join() !== "phase,planRunId,workspaceId" ||
+      input.phase !== "failed-apply" || !id(input.workspaceId) || !id(input.planRunId)) return null;
+  const {workspaceId,planRunId} = input;
+  const row = await storedOwnerDatabase(db).prepare(`select p.run_json as plan,a.run_json as apply,
+      a.id as apply_id,s.id as state_id,s.created_at as state_created,
+      o.capsule_id,o.profile_id,o.executor_id,o.inputs_digest,o.attempt_id,o.started_at,o.duration_ms
+    from runs p join runs a on a.id=json_extract(p.run_json,'$.appliedApplyRunId')
+    join runner_request_observations o on o.run_id=p.id and o.plan_id=p.id
+    join state_versions s on s.id=json_extract(a.run_json,'$.stateVersionId') and s.created_by_run_id=a.id
+    where p.id=?1 and p.space_id=?2 and p.type='plan' and p.status='succeeded' and p.lease_token is null
+      and a.type='apply' and a.status='failed' and a.lease_token is null
+      and a.space_id=p.space_id and a.installation_id=p.installation_id
+      and o.action='plan' and o.disputed=0 and o.workspace_id=p.space_id and o.capsule_id=p.installation_id
+      and s.space_id=p.space_id and s.installation_id=p.installation_id and length(s.digest)>0 and length(s.object_key)>0
+      and s.environment=json_extract(p.run_json,'$.capsuleContext.environment')
+      and s.generation=json_extract(p.run_json,'$.baseStateGeneration')+1
+      and not exists(select 1 from runner_request_observations x
+        where x.run_id=a.id or (x.plan_id=p.id and x.run_id<>p.id))
+      and not exists(select 1 from runs x where x.type in ('apply','destroy_apply')
+        and x.id<>a.id and json_extract(x.run_json,'$.planRunId')=p.id)
+      and not exists(select 1 from outputs x where x.installation_id=s.installation_id and x.state_generation=s.generation)
+    `).bind(planRunId,workspaceId).first<{
+      plan:string; apply:string; apply_id:string; state_id:string; state_created:string;
+      capsule_id:string; profile_id:string; executor_id:string; inputs_digest:string;
+      attempt_id:string; started_at:number; duration_ms:number;
+    }>();
+  if (!row || ![row.apply_id,row.state_id,row.capsule_id,row.profile_id,row.attempt_id].every(id) ||
+      !validTime(row.started_at,row.duration_ms) || !row.inputs_digest?.trim() || !row.executor_id?.trim()) return null;
+  const {capsule_id:capsuleId,profile_id:runnerProfileId,apply_id:applyRunId,state_id:stateVersionId,started_at:startedAt} = row;
+  try {
+    const plan:PlanRun = JSON.parse(row.plan);
+    const apply:ApplyRun = JSON.parse(row.apply);
+    if (plan.id !== planRunId || plan.status !== "succeeded" || plan.appliedApplyRunId !== applyRunId ||
+        apply.id !== applyRunId || apply.status !== "failed" || apply.planRunId !== planRunId ||
+        ![plan,apply].every(run => run.workspaceId === workspaceId && run.capsuleId === capsuleId &&
+          run.runnerProfileId === runnerProfileId && Array.isArray(run.auditEvents)) ||
+        !["create","update"].includes(plan.operation) || apply.operation !== plan.operation ||
+        plan.refreshOnly !== undefined || plan.driftCheck !== undefined ||
+        plan.runnerAssignment?.selfManaged !== false || plan.runnerAssignment.runnerProfileId !== runnerProfileId ||
+        plan.runnerAssignment.executorId !== row.executor_id || plan.executionInputsDigest !== row.inputs_digest ||
+        plan.capsuleContext?.workspaceId !== workspaceId || plan.capsuleContext.capsuleId !== capsuleId ||
+        !Number.isSafeInteger(plan.baseStateGeneration) || (plan.baseStateGeneration ?? -1) < 0 ||
+        apply.outputId !== undefined || apply.stateVersionId !== stateVersionId) return null;
+    const [requested,initial,started,policy,completed] = plan.auditEvents;
+    const billing = policy?.data?.billing;
+    if (plan.auditEvents.length !== 5 || requested?.type !== "plan.requested" ||
+        requested.data?.runnerProfileId !== runnerProfileId || initial?.type !== "plan.policy_evaluated" ||
+        initial.data?.status !== "passed" || started?.type !== "plan.started" || started.at !== plan.startedAt ||
+        policy?.type !== "plan.policy_evaluated" || policy.data?.status !== "passed" ||
+        !plan.policyDecisionDigest || policy.data.policyDecisionDigest !== plan.policyDecisionDigest ||
+        plan.policy?.status !== "passed" || policy.at !== plan.finishedAt ||
+        completed?.type !== "plan.completed" || completed.at !== plan.finishedAt ||
+        completed.data?.planDigest !== plan.planDigest || completed.data?.planArtifactDigest !== plan.planArtifact?.digest ||
+        !billing || typeof billing !== "object" || Array.isArray(billing) || billing.identityVersion !== 1 ||
+        billing.blocked !== false || billing.capsuleId !== capsuleId || !id(billing.payerAccountId) ||
+        plan.createdBy !== billing.payerAccountId || apply.createdBy !== billing.payerAccountId) return null;
+    const [queued,began,installation,failed] = apply.auditEvents;
+    const finishedAt = apply.finishedAt;
+    if (apply.auditEvents.length !== 4 || queued?.type !== "apply.queued" ||
+        queued.data?.planRunId !== planRunId || queued.data?.runnerProfileId !== runnerProfileId ||
+        began?.type !== "apply.started" || began.at !== apply.startedAt ||
+        installation?.type !== "apply.provider_installation_evaluated" || installation.at !== finishedAt ||
+        failed?.type !== "apply.failed" || failed.at !== finishedAt || apply.updatedAt !== finishedAt ||
+        failed.data?.providerDispatched !== true || failed.data.providerApplySucceeded !== false ||
+        failed.data.statePersistence !== "persisted" || failed.data.stateVersionId !== stateVersionId ||
+        ![started,policy,completed].every(event => event.id === `${planRunId}:${event.type}:${event.at}`) ||
+        ![began,installation,failed].every(event => event.id === `${applyRunId}:${event.type}:${event.at}`)) return null;
+    if (![started.at,completed.at,queued.at,began.at,finishedAt].every(Number.isSafeInteger) ||
+        started.at <= 0 || started.at > startedAt || startedAt + row.duration_ms > completed.at ||
+        completed.at > queued.at || queued.at > began.at || began.at >= finishedAt || finishedAt > Date.now() ||
+        row.state_created !== new Date(finishedAt).toISOString()) return null;
+    await checkApplyExpected(apply.expected,plan);
+    const proof = assertRunExecutionEvidence(apply.executionEvidence);
+    if (proof.action !== "apply" || proof.outcome !== "provider_failed_state_persisted" ||
+        proof.runId !== applyRunId || proof.receipt.operationId !== applyRunId || proof.planRunId !== planRunId ||
+        proof.authority.runnerProfileId !== runnerProfileId || proof.authority.executorId !== row.executor_id ||
+        proof.plan.digest !== plan.planDigest || proof.plan.artifactDigest !== plan.planArtifact?.digest ||
+        "outputId" in proof.commit || "destroyed" in proof.commit || proof.commit.stateVersionId !== stateVersionId ||
+        Date.parse(proof.committedAt) < began.at || Date.parse(proof.committedAt) > finishedAt) return null;
+    return {workspaceId,planRunId,capsuleId,runnerProfileId,state:"provider-failed-with-state" as const,
+      startedAt,finishedAt,applyRunId,stateVersionId,billingSubjectId:billing.payerAccountId};
+  } catch {
+    // Corrupt rows, malformed receipts and mismatched review guards prove nothing.
+    return null;
+  }
 }

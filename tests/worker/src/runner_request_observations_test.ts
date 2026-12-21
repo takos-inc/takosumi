@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { auditEvent } from "../../../core/domains/deploy-control/audit_events.ts";
 import { ensureD1OpenTofuLedgerSchema, verifyD1OpenTofuLedgerSchemaPredeployed } from "../../../worker/src/d1_opentofu_store.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
-import { readCancelledRunnerPlan, readFailedRunnerPlan, readRunnerRequests, recordRunnerRequest, runnerObservationReady } from "../../../worker/src/runner-request-observations.ts";
+import { readCancelledRunnerPlan, readFailedRunnerApply, readFailedRunnerPlan, readRunnerRequests, recordRunnerRequest, runnerObservationReady } from "../../../worker/src/runner-request-observations.ts";
 
 const execution = {
   workspaceId:"ws", capsuleId:"app", runnerProfileId:"profile", planRunId:"plan", applyRunId:"apply",
@@ -230,4 +230,110 @@ test("only one confirmed OpenTofu Plan failure before Apply proves the unmeasure
   expect(await readFailedRunnerPlan(measured,request)).toBeNull();
   await measured.exec("update runner_request_observations set run_id='other',disputed=1");
   expect(await readFailedRunnerPlan(measured,request)).toBeNull();
+});
+
+test("a provider failure retaining State must match the sole measured Plan and its historical payer", async () => {
+  const db = await fixture();
+  const request = {workspaceId:"ws",planRunId:"plan",phase:"failed-apply"} as const;
+  const read = () => readFailedRunnerApply(db,request);
+  expect(await recordRunnerRequest(db,lease,"plan",plan)).toBeTrue();
+  await done(db,"plan");
+  const common = {workspaceId:"ws",capsuleId:"app",runnerProfileId:"profile",operation:"create",createdBy:"payer"};
+  const digest = "sha256:" + "a".repeat(64);
+  const artifact = {digest,immutable:true};
+  const billing = {identityVersion:1,capsuleId:"app",payerAccountId:"payer",blocked:false};
+  const reviewed = {
+    ...common,id:"plan",status:"succeeded",runnerAssignment:{runnerProfileId:"profile",executorId:"executor",selfManaged:false},
+    executionInputsDigest:"inputs",appliedApplyRunId:"apply",planDigest:digest,planArtifact:{digest},
+    sourceDigest:digest,variablesDigest:digest,policyDecisionDigest:digest,policy:{status:"passed"},
+    capsuleContext:{workspaceId:"ws",capsuleId:"app",environment:"test"},
+    capsuleCurrentStateVersionId:null,baseStateGeneration:0,startedAt:800,finishedAt:1500,
+    auditEvents:[
+      auditEvent("plan","plan.requested",500,{runnerProfileId:"profile"}),
+      auditEvent("plan","plan.policy_evaluated",500,{status:"passed"}),
+      auditEvent("plan","plan.started",800),
+      auditEvent("plan","plan.policy_evaluated",1500,{policyDecisionDigest:digest,status:"passed",billing}),
+      auditEvent("plan","plan.completed",1500,{planDigest:digest,planArtifactDigest:digest}),
+    ],
+  };
+  const evidence = {
+    format:"takosumi.run-execution-evidence/v1",runId:"apply",planRunId:"plan",action:"apply",
+    outcome:"provider_failed_state_persisted",commit:{stateVersionId:"state"},
+    receipt:{operationId:"apply",version:1,fence:1},committedAt:new Date(2400).toISOString(),
+    plan:{digest,artifactDigest:digest},authority:{runnerProfileId:"profile",executorId:"executor",
+      runnerArtifact:artifact,executorArtifact:artifact,controllerArtifact:artifact,providerArtifacts:[]},
+  };
+  const failed = {
+    ...common,id:"apply",planRunId:"plan",status:"failed",stateVersionId:"state",
+    expected:{planRunId:"plan",capsuleId:"app",currentStateVersionId:null,runnerProfileId:"profile",
+      sourceDigest:digest,variablesDigest:digest,policyDecisionDigest:digest,planDigest:digest,planArtifactDigest:digest},
+    startedAt:2000,updatedAt:2500,finishedAt:2500,executionEvidence:evidence,
+    auditEvents:[
+      auditEvent("apply","apply.queued",1600,{planRunId:"plan",runnerProfileId:"profile"}),
+      auditEvent("apply","apply.started",2000),
+      auditEvent("apply","apply.provider_installation_evaluated",2500),
+      auditEvent("apply","apply.failed",2500,{providerDispatched:true,providerApplySucceeded:false,
+        statePersistence:"persisted",stateVersionId:"state"}),
+    ],
+  };
+  async function write(patchPlan = {},patchApply = {}) {
+    for (const run of [{...reviewed,...patchPlan},{...failed,...patchApply}])
+      await db.prepare("update runs set status=?,lease_token=null,run_json=? where id=?")
+        .bind(run.status,JSON.stringify(run),run.id).run();
+  }
+  await write();
+  expect(await read()).toBeNull();
+  await db.prepare(`insert into state_versions
+    (id,space_id,installation_id,environment,generation,object_key,digest,created_by_run_id,created_at)
+    values ('state','ws','app','test',1,'key',?,'apply',?)`).bind(digest,new Date(2500).toISOString()).run();
+  expect(await read()).toEqual({
+    workspaceId:"ws",planRunId:"plan",capsuleId:"app",runnerProfileId:"profile",state:"provider-failed-with-state",
+    startedAt:1000,finishedAt:2500,applyRunId:"apply",stateVersionId:"state",billingSubjectId:"payer",
+  });
+  for (const fields of [{workspaceId:"other"},{planRunId:"other"},{applyRunId:"apply"}])
+    expect(await readFailedRunnerApply(db,{...request,...fields})).toBeNull();
+  for (const patch of [
+    {appliedApplyRunId:"other"},{runnerAssignment:{...reviewed.runnerAssignment,selfManaged:true}},
+    {executionInputsDigest:"changed"},{createdBy:"other"},{policyDecisionDigest:"other"},{finishedAt:1001},
+    ...[{identityVersion:2},{payerAccountId:"other"},{capsuleId:"other"},{blocked:true}].map(change => ({
+      auditEvents:reviewed.auditEvents.map((e,i) => i===3 ? {...e,data:{...e.data,billing:{...billing,...change}}} : e),
+    })),
+  ]) {
+    await write(patch);
+    expect(await read(),JSON.stringify(patch)).toBeNull();
+  }
+  for (const patch of [
+    {planRunId:"other"},{createdBy:"other"},{outputId:"output"},{expected:{...failed.expected,sourceDigest:"other"}},
+    {stateVersionId:"other"},{status:"succeeded"},{executionEvidence:undefined},
+    ...[{outcome:"committed"},{planRunId:"other"},{commit:{stateVersionId:"state",outputId:"output"}},
+      {authority:{...evidence.authority,executorId:"other"}},{receipt:{...evidence.receipt,operationId:"other"}},
+      {committedAt:new Date(2600).toISOString()}].map(change => ({executionEvidence:{...evidence,...change}})),
+    ...[{providerDispatched:false},{providerApplySucceeded:true},{stateVersionId:"other"},{statePersistence:"unavailable"}]
+      .map(change => ({auditEvents:failed.auditEvents.map((e,i) => i===3 ? {...e,data:{...e.data,...change}} : e)})),
+    ...["billing.capture.pending","billing.capture.completed","apply.output_projection_failed"].map(type =>
+      ({auditEvents:[...failed.auditEvents,auditEvent("apply",type,2500,{stateVersionId:"state"})]})),
+  ]) {
+    await write({},patch);
+    expect(await read(),JSON.stringify(patch)).toBeNull();
+  }
+  await write();
+  for (const [sql,restore] of [
+    ["update runs set lease_token='held' where id='plan'", "update runs set lease_token=null"],
+    ["update runs set lease_token='held' where id='apply'", "update runs set lease_token=null"],
+    ["update state_versions set created_by_run_id='other'", "update state_versions set created_by_run_id='apply'"],
+    ["update state_versions set generation=2", "update state_versions set generation=1"],
+    ["update runner_request_observations set disputed=1", "update runner_request_observations set disputed=0"],
+    [`insert into runs(id,space_id,installation_id,type,status,run_json)
+      select 'duplicate',space_id,installation_id,type,status,run_json from runs where id='apply'`,
+      "delete from runs where id='duplicate'"],
+  ] as const) {
+    await db.exec(sql);
+    expect(await read(),sql).toBeNull();
+    await db.exec(restore);
+    expect(await read(),restore).not.toBeNull();
+  }
+  await db.exec("update runs set status='running',lease_token='private-apply-lease',run_json=json_set(run_json,'$.status','running') where id='apply'");
+  expect(await recordRunnerRequest(db,applyLease,"plan",apply)).toBeTrue();
+  await write();
+  expect(await read()).toBeNull();
 });
