@@ -1,7 +1,9 @@
+import { SharedAuthSessionPreflightError } from "../../../../../dashboard/src/lib/shared-auth-session-preflight.ts";
 import { expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { ControlApiError } from "../../../../../dashboard/src/lib/control-api-error.ts";
 import { locale, setLocale, t } from "../../../../../dashboard/src/i18n/index.ts";
 import { deniedPlanAccountHref } from "../../../../../dashboard/src/views/new/install-runner-review.ts";
 import { installRunNeedsFallbackRead } from "../../../../../dashboard/src/views/new/install-run-polling.ts";
@@ -241,6 +243,27 @@ test("boundedRead retries transient failures and stops at its finite budget", as
     ),
   ).rejects.toThrow("permanent");
   expect(permanentAttempts).toBe(3);
+});
+
+test("readiness backs off for unavailable reads but never repeats an access refusal", async () => {
+  const delays: number[] = [];
+  let calls = 0;
+  const sleep = async (ms: number) => { delays.push(ms); };
+  expect(await boundedRead(async () => {
+    if (++calls < 3) throw new ControlApiError(503, undefined, "unavailable");
+    return "ready";
+  }, { sleep })).toBe("ready");
+  expect(delays).toEqual([2000, 4000]);
+  for (const refusal of [
+    new ControlApiError(401, undefined, "unauthenticated"),
+    new ControlApiError(403, undefined, "access refused"),
+    new SharedAuthSessionPreflightError(503, "", new Headers({ "retry-after": "60" }), undefined, "busy"),
+  ]) {
+    let reads = 0;
+    await expect(boundedRead(async () => { reads++; throw refusal; }, { sleep })).rejects.toBe(refusal);
+    expect(reads).toBe(1);
+  }
+  expect(delays).toEqual([2000, 4000]);
 });
 
 test("readInstallReadiness forwards one cancellation signal to both readers", async () => {

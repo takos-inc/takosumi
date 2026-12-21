@@ -52,7 +52,7 @@ export const jaRunReview = {
   "installStore.progress.installReviewed": "この内容でインストール",
   "installStore.progress.installingHuman": "インストールしています…",
   "installStore.progress.submitting": "インストールを送信中…",
-  "installStore.readinessFailed": "アプリの起動準備を確認できませんでした。技術的な詳細を確認してください。",
+  "installStore.readinessFailed": "変更の適用は完了しました。アプリを開けるか、もう一度確認してください。変更は再実行されません。",
   "installStore.readinessFailedTitle": "起動準備を確認できません",
   "installStore.readinessPaused": "変更を適用しました。アプリの起動準備はまだ確認できていません。",
   "installStore.readinessPausedTitle": "起動準備の確認が保留中です",

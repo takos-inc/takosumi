@@ -1,3 +1,4 @@
+import { SharedAuthSessionPreflightError } from "../../lib/shared-auth-session-preflight.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import "./install-browse.css";
 import { useDeniedPlanAccount, usePlanRunnerReview } from "./install-runner-review.ts";
@@ -342,8 +343,16 @@ export async function boundedRead<T>(
     } catch (cause) {
       if (isAbortError(cause)) throw cause;
       if (options.signal?.aborted) throwReadAbort(options.signal);
+      // The session probe already retries temporary failures and honors Retry-After.
+      if (cause instanceof SharedAuthSessionPreflightError) throw cause;
+      if (cause instanceof ControlApiError && (cause.status === 401 || cause.status === 403)) throw cause;
       lastError = cause;
-      if (attempt + 1 < attempts) await sleep(delayMs);
+      // Give a temporarily unavailable session or state reader time to recover.
+      // The surrounding readiness deadline still covers all reads and delays.
+      if (attempt + 1 < attempts) {
+        const backoff = cause instanceof ControlApiError && cause.status === 503 ? Math.min(4, 2 ** (attempt + 1)) : 1;
+        await sleep(delayMs * backoff);
+      }
     }
   }
   throw lastError;
@@ -810,11 +819,12 @@ export default function InstallExecution(props: Props) {
         // ordinary readback failures are represented as local retry state.
         if (
           isAbortError(cause) ||
+          (cause instanceof SharedAuthSessionPreflightError && cause.status === 401) ||
           (cause instanceof ControlApiError && cause.status === 401)
         ) {
           throw cause;
         }
-        if (cause instanceof ControlApiError || cause instanceof TypeError) {
+        if (cause instanceof ControlApiError || cause instanceof TypeError || cause instanceof SharedAuthSessionPreflightError) {
           return { kind: "read-failed", cause };
         }
         throw cause;
@@ -1808,7 +1818,7 @@ export default function InstallExecution(props: Props) {
                       busy={readiness.loading}
                       onClick={retryReadiness}
                     >
-                      {t(displayReadinessPaused() ? "installStore.checkReadinessAgain" : "common.retry")}
+                      {t("installStore.checkReadinessAgain")}
                     </Button>
                     <Show when={isInstall() && isApplyRun(current().type)}>
                       <Button href={appPageHref(props.capsuleId)} variant="secondary">

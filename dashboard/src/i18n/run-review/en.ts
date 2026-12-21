@@ -54,7 +54,7 @@ export const enRunReview: Record<keyof typeof jaRunReview, string> = {
   "installStore.progress.installReviewed": "Confirm and install",
   "installStore.progress.installingHuman": "Installing…",
   "installStore.progress.submitting": "Submitting installation…",
-  "installStore.readinessFailed": "The app's readiness could not be checked. Open the technical details for more information.",
+  "installStore.readinessFailed": "Your changes were applied. Check again to see if the app is ready to open. This won’t apply the changes again.",
   "installStore.readinessFailedTitle": "Could not check app readiness",
   "installStore.readinessPaused": "The change was applied. App readiness hasn't been confirmed yet.",
   "installStore.readinessPausedTitle": "App readiness check paused",
