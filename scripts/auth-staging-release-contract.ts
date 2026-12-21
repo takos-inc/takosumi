@@ -21,6 +21,13 @@ export const AUTH_STAGING_RELEASE_SURFACES = [
     },
   },
   {
+    surface: "takosumi-auth-staging-capsule-subject", target: "cloudflare-worker:takosumi-auth-staging", lineage: "integration", triggers: ["authority"],
+    obligations: { ...common,
+      provenance: "one pinned shared staging issuer and reviewed Capsule subject entry, inherited bindings and identity, exact serving issuer and Platform versions",
+      "independent-review": "review the isolated issuer RPC, exact handler change and pinned transition before apply and name the reviewer",
+    },
+  },
+  {
     surface: "takosumi-auth-staging-code", target: "cloudflare-worker:takosumi-auth-staging", lineage: "integration", triggers: [], obligations: common,
   },
   {

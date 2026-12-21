@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
+import { resolveCapsuleOwnerSubject } from "../../../deploy/accounts-cloudflare/src/capsule-owner-subject.ts";
+import { derivePairwiseSubject } from "../../../accounts/service/src/subject.ts";
+import { derivePublicOidcClientId } from "../../../deploy/shared/runtime-composition/accounts_oidc_client_registration.ts";
 import { applyD1AccountsMigrationBatch, loadD1AccountsMigrationCatalog } from "../../../accounts/service/src/d1-migrations.ts";
-import { ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
+import { CloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
 import { acquireControlD1MaintenanceFence, releaseControlD1MaintenanceFence } from "../../../worker/src/d1_schema_maintenance.ts";
-import { authStagingControlOperations } from "../../../deploy/accounts-cloudflare/src/staging-owner-bundle.ts";
+import { authStagingControlOperations, authStagingOwnerBundle, type AuthStagingEnv } from "../../../deploy/accounts-cloudflare/src/staging-owner-bundle.ts";
 import { AUTH_STAGING_CLIENTS, AUTH_STAGING_CONTROL_SECRETS, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../../../deploy/accounts-cloudflare/src/staging-target.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 import { ensurePersonalWorkspaceForAccount } from "../../../accounts/service/src/control-personal-workspace.ts";
@@ -65,4 +68,59 @@ test("a personal Workspace resolves to its derived billing Organization through 
   expect(first!.organizationId).toBe(await workspaceBillingOrganizationRef(AUTH_STAGING_WORKSPACE_BILLING_AUTHORITY, first!.workspaceRef));
   // The stored binding answers the next resolution without another enrollment.
   expect(await resolve(input)).toEqual(first);
+});
+
+test("the private issuer derives the login subject only for the canonical installer and matching public client", async () => {
+  const fixture = await issuerEnv(true);
+  const env = {
+    ...fixture,
+    TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS: JSON.stringify([
+      { providerId: "google", protocol: "oidc", verificationProfile: "google-oidc", clientSecretEnv: "TAKOSUMI_ACCOUNTS_UPSTREAM_GOOGLE_CLIENT_SECRET", redirectUri: `${AUTH_STAGING_ISSUER}/oauth/upstream/callback` },
+      { providerId: "github", protocol: "oauth2", verificationProfile: "github-oauth", clientSecretEnv: "TAKOSUMI_ACCOUNTS_UPSTREAM_GITHUB_CLIENT_SECRET", redirectUri: `${AUTH_STAGING_ISSUER}/oauth/upstream/callback` },
+    ]),
+  } as unknown as AuthStagingEnv;
+  const control = new CloudflareD1OpenTofuControlStore(fixture.TAKOSUMI_CONTROL_DB);
+  const capsule = await control.putCapsule({
+    id: "cap_example", name: "Example", slug: "example", workspaceId: "ws_example", projectId: "prj_example",
+    sourceId: "source_example", installConfigId: "config_example", installingPrincipalId: "tsub_installer",
+    status: "pending", environment: "staging", currentStateGeneration: 0,
+    createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+  });
+  const clientId = await derivePublicOidcClientId("fixture", [capsule.id]);
+  const input = { capsuleId: capsule.id, capsuleName: capsule.name, clientId, installingPrincipalId: "tsub_installer", issuer: AUTH_STAGING_ISSUER };
+  const expected = await derivePairwiseSubject({
+    secret: fixture.TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET, takosumiSubject: "tsub_installer",
+    clientId: `${capsule.name}:${capsule.id}:${clientId}`,
+  });
+  const denied = async (value: unknown, target = env) => {
+    await expect(resolveCapsuleOwnerSubject(target, value)).rejects.toThrow("capsule_owner_subject_unavailable");
+  };
+  expect(await resolveCapsuleOwnerSubject(env, input)).toBe(expected);
+  await denied(input, { ...env, TAKOSUMI_ENVIRONMENT: "production" });
+  await denied(input, { ...env, TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET: " " });
+  for (const change of [
+    { issuer: "https://auth.takos.jp" }, { capsuleName: "Other" }, { capsuleId: "cap_missing" },
+    { installingPrincipalId: "tsub_other" }, { clientId: "tko_short" }, { clientId: `tko_${"x".repeat(43)}` },
+    { extra: true }, { capsuleName: 123 },
+  ]) await denied({ ...input, ...change });
+  await denied(null);
+  const store = authStagingOwnerBundle(env).store;
+  expect(await store.findOidcClient(clientId)).toBeUndefined();
+  const registration = {
+    clientId, capsuleId: capsule.id, namespacePath: "identity.oidc", issuerUrl: input.issuer,
+    activationDigest: `sha256:${"a".repeat(64)}`,
+    redirectUris: ["https://example.test/callback"], allowedScopes: ["openid"], subjectMode: "pairwise",
+    tokenEndpointAuthMethod: "none", createdAt: 1, updatedAt: 1,
+  } as const;
+  await store.saveOidcClient({ ...registration, capsuleId: "cap_foreign" });
+  await denied(input);
+  await store.revokeOidcClient(clientId);
+  await store.saveOidcClient({ ...registration, issuerUrl: "https://auth.takos.jp" });
+  await denied(input);
+  await store.revokeOidcClient(clientId);
+  await store.saveOidcClient(registration);
+  expect(await resolveCapsuleOwnerSubject(env, input)).toBe(expected);
+  await denied({ ...input, clientId: await derivePublicOidcClientId("fixture", ["other"]) });
+  await control.putCapsule({ ...capsule, status: "destroyed" });
+  await denied(input);
 });

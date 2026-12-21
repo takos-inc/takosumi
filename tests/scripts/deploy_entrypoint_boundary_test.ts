@@ -56,7 +56,7 @@ process.stdout.write = (...args) => {
         },
       }),
       expect.objectContaining({ surface: "takosumi-platform-staging-api-keys", target: "cloudflare-worker:takosumi-staging", triggers: ["authority"] }),
-      ...["install-limits", "next-account", "runner-billing", "runner-reader", "next-handlers", "workspace-directory"].map((name) => expect.objectContaining({
+      ...["install-limits", "next-account", "capsule-owner-subject", "runner-billing", "runner-reader", "next-handlers", "workspace-directory"].map((name) => expect.objectContaining({
         surface: `takosumi-platform-staging-${name}`,
         target: "cloudflare-worker:takosumi-staging",
         lineage: "integration",
@@ -79,6 +79,7 @@ process.stdout.write = (...args) => {
       }),
       expect.objectContaining({ surface: "takosumi-auth-staging-bootstrap", target: "cloudflare-worker:takosumi-auth-staging", triggers: ["irreversible", "authority"] }),
       expect.objectContaining({ surface: "takosumi-auth-staging-authority", target: "cloudflare-worker:takosumi-auth-staging", triggers: ["authority"] }),
+      expect.objectContaining({ surface: "takosumi-auth-staging-capsule-subject", target: "cloudflare-worker:takosumi-auth-staging", triggers: ["authority"] }),
       expect.objectContaining({ surface: "takosumi-auth-staging-code", target: "cloudflare-worker:takosumi-auth-staging", triggers: [] }),
       expect.objectContaining({ surface: "takosumi-auth-staging-topology", target: "cloudflare-worker-domain:auth-staging.takos.jp", triggers: ["irreversible", "authority"] }),
       expect.objectContaining({ surface: "takosumi-accounts-d1-schema-staging", triggers: ["irreversible", "authority"] }),

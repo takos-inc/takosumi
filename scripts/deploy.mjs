@@ -68,6 +68,7 @@ const PLATFORM_STAGING_CODE = {
 
 const INSTALL_LIMITS = "takosumi-platform-staging-install-limits";
 const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
+const CAPSULE_OWNER_SUBJECT = "takosumi-platform-staging-capsule-owner-subject";
 const RUNNER_BILLING = "takosumi-platform-staging-runner-billing";
 const RUNNER_READER = "takosumi-platform-staging-runner-reader";
 const NEXT_HANDLERS = "takosumi-platform-staging-next-handlers";
@@ -271,6 +272,19 @@ const CONTRACT = {
         "post-conditions": "read back the sole Account link and retain the current authentication, data, Runner and core discovery",
         reversal: "restore the preceding staging Worker Version to undo the selected Account link, checkout origin or Host preset change",
         "failure-handling": "reject drift and do not repeat uploads or promotions on ambiguous responses",
+      },
+    },
+    {
+      surface: CAPSULE_OWNER_SUBJECT,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin serving Platform and Auth Versions, clean source, Worker entry and dashboard digests",
+        "independent-review": "review the private CapsuleOwnerSubject binding and the Auth ownerSubject RPC",
+        "post-conditions": "verify only the staging Auth service binding was added and the pinned issuer still serves all traffic",
+        reversal: "restore the preceding staging Platform Version and config before reverting Auth",
+        "failure-handling": "stop on issuer, handler or configuration drift and reconcile serving history before recovery",
       },
     },
     {
@@ -716,6 +730,12 @@ if (selected === INSTALL_LIMITS) {
 if (selected === NEXT_ACCOUNT) {
   const { runPlatformNextAccountActivation } = await import("./platform-worker-release.ts");
   await runPlatformNextAccountActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === CAPSULE_OWNER_SUBJECT) {
+  const { runPlatformCapsuleOwnerSubjectActivation } = await import("./platform-worker-release.ts");
+  await runPlatformCapsuleOwnerSubjectActivation(process.argv.slice(3), "staging");
   process.exit(0);
 }
 

@@ -681,7 +681,8 @@ function interfaceCredentialIssuerFromAccountsStore(
 export function workerRepositoryOidcMaterializer(
   env: Partial<Pick<CloudflareWorkerEnv,
     "TAKOSUMI_ACCOUNTS_ISSUER" | "TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET" |
-    "TAKOSUMI_ENVIRONMENT" | "TAKOSUMI_SHARED_AUTH_PROFILE" | "TAKOSUMI_SHARED_AUTH_ORIGIN">>,
+    "TAKOSUMI_ENVIRONMENT" | "TAKOSUMI_SHARED_AUTH_PROFILE" | "TAKOSUMI_SHARED_AUTH_ORIGIN" |
+    "TAKOSUMI_CAPSULE_OWNER_SUBJECT">>,
   input: {
     readonly control: AccountsOidcModuleVariableControlLedger;
     readonly accounts: AccountsOidcModuleVariableAccountsLedger | undefined;
@@ -703,7 +704,10 @@ export function workerRepositoryOidcMaterializer(
     control: input.control,
     accounts: input.accounts,
     issuer: sharedStaging ? AUTH_STAGING_ISSUER : issuer,
-    ...(sharedStaging ? { retainedIssuer: issuer } : {}),
+    ...(sharedStaging ? {
+      retainedIssuer: issuer,
+      ownerSubjectAuthority: { port: env.TAKOSUMI_CAPSULE_OWNER_SUBJECT },
+    } : {}),
     pairwiseSubjectSecret,
   });
 }

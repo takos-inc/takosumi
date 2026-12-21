@@ -1,6 +1,7 @@
 import { createAuthStagingWorker, type AuthStagingWorker } from "./staging-worker.ts";
 import { createAccountsFinancialProofEntrypoint } from "./accounts-financial-proof-entrypoint.ts";
 export { AccountsOwnerAdmission } from "./accounts-owner-admission-entrypoint.ts";
+export { CapsuleOwnerSubject } from "./capsule-owner-subject-entrypoint.ts";
 
 const authStagingWorker = createAuthStagingWorker();
 // The default export is the provider-facing surface, and workerd dispatches

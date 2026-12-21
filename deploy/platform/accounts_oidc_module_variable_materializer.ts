@@ -19,6 +19,7 @@ import {
   type RepositoryAccountsOidcModuleVariableProfile,
 } from "../../contract/reviewed-install-oidc-projection.ts";
 import {
+  type CapsuleOwnerSubjectPort,
   deriveCapsulePublicOidcClientIdentity,
   deriveCapsulePublicOidcOwnerSubject,
   derivePublicOidcClientId,
@@ -62,6 +63,8 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
   readonly issuer: string;
   /** Only an already-registered Capsule may retain this issuer. */
   readonly retainedIssuer?: string;
+  /** Separate issuer for new registrations. A missing binding must not fall back to the old key. */
+  readonly ownerSubjectAuthority?: { readonly port: CapsuleOwnerSubjectPort | undefined };
   readonly pairwiseSubjectSecret: string;
   readonly clock?: () => Date;
 }): CapsuleModuleVariableMaterializer {
@@ -73,6 +76,12 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
     input.pairwiseSubjectSecret,
     "pairwiseSubjectSecret",
   );
+  function subjectAuthorityFor(issuer: string, ownerVariable?: string) {
+    if (!ownerVariable || issuer !== newIssuer || !input.ownerSubjectAuthority) return undefined;
+    const port = input.ownerSubjectAuthority.port;
+    if (!port || typeof port.ownerSubject !== "function") invalid("Accounts owner subject issuer is unavailable");
+    return { issuer, port };
+  }
   const clock = input.clock ?? (() => new Date());
 
   const materialize: CapsuleModuleVariableMaterializer["materialize"] = async (
@@ -155,12 +164,14 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
         currentCapsule.id,
       ],
     );
+    const subjectAuthority = subjectAuthorityFor(issuer, exact.ownerSubjectVariable);
     if (exact.originSource === "output") {
       const ownerSubject = await deriveCapsulePublicOidcOwnerSubject({
         capsule: currentCapsule,
         installingPrincipalId: installingPrincipalId as TakosumiSubject,
         clientId,
         pairwiseSubjectSecret,
+        subjectAuthority,
       });
       const digest = await stableJsonDigest({
         contract: exact.source,
@@ -238,6 +249,7 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
       callbackPath,
       clientId,
       pairwiseSubjectSecret,
+      subjectAuthority,
     });
     // Preserve the legacy pre-Apply plan digest byte-for-byte by omitting the
     // internal `originSource` discriminator on variable-backed profiles.
@@ -293,6 +305,8 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
       clientId,
       activationDigest,
       pairwiseSubjectSecret,
+      subjectAuthority,
+      reviewedOwnerSubject: derived.ownerSubject,
     };
     const registered = call.phase === "apply"
       ? await registerCapsulePublicOidcClient({
@@ -387,6 +401,8 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
         clientId,
         activationDigest,
         pairwiseSubjectSecret,
+        subjectAuthority: subjectAuthorityFor(issuer, exact.ownerSubjectVariable),
+        reviewedOwnerSubject: ownerSubject,
         allowRedirectUriUpdate: true,
         clock,
       });

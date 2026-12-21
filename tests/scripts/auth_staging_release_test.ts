@@ -126,7 +126,7 @@ function harness(options: { exists?: boolean; active?: boolean; schemaError?: bo
           if (options.staleContinuity && binding.name === "TAKOSUMI_AUTH_IDENTITY_CONTINUITY_DIGEST") return { ...binding, text: identityContinuity };
           return binding;
         });
-        version = { resources: { script: { placement: options.versionPlacement === undefined ? { mode: metadata.placement.mode, target: [{ id: 30, region: metadata.placement.region, type: "region" }] } : options.versionPlacement, placement_mode: "targeted", handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings } };
+        version = { resources: { script: { placement: options.versionPlacement === undefined ? { mode: metadata.placement.mode, target: [{ id: 30, region: metadata.placement.region, type: "region" }] } : options.versionPlacement, placement_mode: "targeted", handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings } };
         if (options.lostUploadAck) throw new Error("fixture_lost_ack");
         return { id: uploadedVersion };
       }
@@ -138,7 +138,7 @@ function harness(options: { exists?: boolean; active?: boolean; schemaError?: bo
       throw new Error(`unexpected fixture path ${path}`);
     },
   };
-  const existingVersion = () => ({ resources: { script: { handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings: [
+  const existingVersion = () => ({ resources: { script: { handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings: [
     ...plan.bindings.map((binding) => ({ ...binding, ...(binding.type === "durable_object_namespace" ? { namespace_id: `fixture-${binding.name}` } : {}) })),
     ...Object.entries(target.vars).map(([name, text]) => ({ name, type: "plain_text", text })),
     { name: "TAKOSUMI_AUTH_ARTIFACT_DIGEST", type: "plain_text", text: plan.artifactDigest }, { name: "TAKOSUMI_AUTH_AUTHORITY_DIGEST", type: "plain_text", text: plan.authorityDigest },
@@ -270,7 +270,7 @@ test("version readback accepts only the exact provider-reported handler surface 
     // Named entrypoint order as the Workers versions API reported it for the uploaded issuer.
     script: { handlers: ["scheduled", "fetch"], named_handlers: [
       { name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] },
-      { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] },
+      { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] },
     ] },
     script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"], usage_model: "standard" },
     bindings: [
@@ -290,6 +290,7 @@ test("version readback accepts only the exact provider-reported handler surface 
     (script) => { script.named_handlers.push({ name: "AccountsDebug", handlers: ["fetch"] }); },
     (script) => { script.named_handlers[0]!.handlers.push("control"); },
     (script) => { script.named_handlers[1]!.handlers = []; },
+    (script) => { script.named_handlers[2]!.handlers.push("fetch"); },
     (script) => { script.named_handlers.push({ ...script.named_handlers[1]! }); },
   ];
   for (const change of changes) {
@@ -542,7 +543,7 @@ test("private owner qualification reads exact realized graph, schema and topolog
     ...plan.bindings, ...Object.entries(target.vars).map(([name, value]) => text(name, value)),
     text("TAKOSUMI_AUTH_ARTIFACT_DIGEST", plan.artifactDigest), text("TAKOSUMI_AUTH_AUTHORITY_DIGEST", plan.authorityDigest), text("TAKOSUMI_AUTH_SOURCE_COMMIT", target.sourceCommit), continuityBinding,
     { name: "TAKOSUMI_VERSION_METADATA", type: "version_metadata" }, ...target.requiredSecrets.map((name) => ({ name, type: "secret_text" })),
-  ], script: { handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }] },
+  ], script: { handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }] },
     script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"], exports: { AccountsOwnerAdmission: { type: "worker" } } } } };
   const ownerVersion = { id: previousVersion, resources: { bindings: [text("TAKOSUMI_ENVIRONMENT", "staging"), text("OWNER_SOURCE", expected.owner.sourceCommit),
     { name: "PRIVATE_ADMISSION", type: "service", service: AUTH_STAGING_WORKER, entrypoint: "AccountsOwnerAdmission" }, { name: "CUSTODY_DB", type: "d1", id: uuid("6") }], script: {}, script_runtime: {} } };

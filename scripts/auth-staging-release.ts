@@ -303,6 +303,7 @@ export const AUTH_STAGING_DEFAULT_HANDLERS = ["fetch", "scheduled"] as const;
 export const AUTH_STAGING_NAMED_HANDLERS: Readonly<Record<string, readonly string[]>> = {
   AccountsFinancialProof: ["fetch", "loadFinancialIdentityProof", "prove", "verifyCurrentFinancialIdentityProof"],
   [OWNER_OPERATION_ENTRYPOINT]: ["readOwnerOperation"],
+  CapsuleOwnerSubject: ["ownerSubject"],
 };
 
 function sameNames(value: unknown, expected: readonly string[]): boolean {
@@ -310,11 +311,12 @@ function sameNames(value: unknown, expected: readonly string[]): boolean {
     JSON.stringify([...value].sort()) === JSON.stringify([...expected].sort());
 }
 
-function exactHandlerSurface(script: Record<string, unknown>): boolean {
+function exactHandlerSurface(script: Record<string, unknown>, predecessorOnly = false): boolean {
+  const expected = Object.entries(AUTH_STAGING_NAMED_HANDLERS).filter(([name]) => !predecessorOnly || name !== "CapsuleOwnerSubject");
   const named = script.named_handlers;
   if (!sameNames(script.handlers, AUTH_STAGING_DEFAULT_HANDLERS) || !Array.isArray(named) ||
-      named.length !== Object.keys(AUTH_STAGING_NAMED_HANDLERS).length) return false;
-  return Object.entries(AUTH_STAGING_NAMED_HANDLERS).every(([name, handlers]) => {
+      named.length !== expected.length) return false;
+  return expected.every(([name, handlers]) => {
     const matches = named.filter((entry) => record(entry) && entry.name === name);
     return matches.length === 1 && sameNames(matches[0]!.handlers, handlers);
   });
@@ -857,6 +859,7 @@ function privateFile(path: string): Uint8Array {
 }
 
 export async function runAuthStagingRelease(surface: string, argv: readonly string[]): Promise<void> {
+  if (surface === "takosumi-auth-staging-capsule-subject") return releaseStagingCapsuleSubject(argv);
   const action = argv[0];
   const actions: Record<string, string> = { "takosumi-auth-staging-bootstrap": "bootstrap", "takosumi-auth-staging-authority": "authority", "takosumi-auth-staging-code": "code", "takosumi-auth-staging-topology": "topology" };
   if (!actions[surface] || (action !== "plan" && action !== "apply")) throw new Error("auth_staging_action_invalid");
@@ -1068,7 +1071,7 @@ export function createAuthStagingPublicReadback(
 
 async function verifyPublicAuthStaging(
   version: string,
-  plan: AuthStagingPlan,
+  plan: Pick<AuthStagingPlan, "artifactDigest">,
   jwksSha256: string,
   fetcher: (url: string, init: RequestInit) => Promise<Response>,
   headers: Headers,
@@ -1148,4 +1151,137 @@ export async function verifySharedStagingIssuerReader(
   const id = await current();
   assertStagingIssuerReader(await api.request("GET", script + "/versions/" + id), databaseId, artifact);
   if (await current() !== id) throw new Error("auth_staging_concurrent_deployment");
+}
+
+/** Single reviewed integration transition. Neither artifact is caller-selectable. */
+async function releaseStagingCapsuleSubject(args: readonly string[]) {
+  const [action, predecessor, platform, commit, expected, reviewer] = args;
+  const baseline = "sha256:07108e08db2d33c0d517f63ceae2030e5a8b59351652d094fd8e60686eb406b6";
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  if (!((action === "plan" && args.length === 5) ||
+        (action === "apply" && args.length === 6 && reviewer && /^[A-Za-z0-9_.-]{3,64}$/u.test(reviewer))) ||
+      expected !== "sha256:23066c42e4831c1a249595c08b791049aa99e89aea31a23d836cf9b7d3990367" || !accountId || !ID.test(accountId) || !predecessor || !UUID.test(predecessor) ||
+      !platform || !UUID.test(platform) || !commit || !/^[a-f0-9]{40}$/u.test(commit) ||
+      !expected || !SHA.test(expected)) throw new Error("auth_staging_capsule_subject_inputs_invalid");
+  const clean = () => {
+    if (command(["git", "rev-parse", "HEAD"]).trim() !== commit || command(["git", "status", "--porcelain"]).trim())
+      throw new Error("auth_staging_source_mismatch");
+  };
+  clean();
+  const build = await buildAuthStagingWorker(ROOT, AUTH_STAGING_WORKER_ENTRY);
+  assertAuthStagingWorkerOutput(build, "auth_staging_build_failed");
+  const artifact = new Uint8Array(await build.outputs[0]!.arrayBuffer());
+  if (digest(artifact) !== expected) throw new Error("auth_staging_capsule_subject_build_mismatch");
+  const token = await authToken(accountId);
+  const api = nativeProvider({ accountId, zoneId: "" }, token);
+  const script = "/workers/scripts/" + AUTH_STAGING_WORKER;
+  const gateway = "/workers/scripts/takosumi-staging";
+  const serving = async (path: string) => servingVersion(await api.request("GET", path + "/deployments"));
+  const check = async (version: string) => {
+    clean();
+    if (await serving(gateway) !== platform || await serving(script) !== version)
+      throw new Error("auth_staging_concurrent_deployment");
+  };
+  const latest = async (id: string) => {
+    const result = await api.request("GET", script + "/versions?per_page=1");
+    if (!record(result) || !Array.isArray(result.items) || result.items[0]?.id !== id)
+      throw new Error("auth_staging_capsule_subject_history_changed");
+  };
+  await check(predecessor);
+  const before = await api.request("GET", script + "/versions/" + predecessor);
+  const prior = predecessorBindings(before);
+  if (!prior.every(record)) throw new Error("auth_staging_binding_invalid");
+  if (plainText(prior, "TAKOSUMI_AUTH_SOURCE_COMMIT") !== "2ec4ff2e6e893c03bb7f84ed2562ecd2c8dc3377" ||
+      plainText(prior, "TAKOSUMI_AUTH_ARTIFACT_DIGEST") !== baseline)
+    throw new Error("auth_staging_capsule_subject_predecessor_mismatch");
+  const canonical = predecessorBindings(await api.request("GET", gateway + "/versions/" + platform));
+  const vars = Object.fromEntries(prior.filter(x => x.type === "plain_text").map(x => [String(x.name), x.text]));
+  assertAuthStagingVariables(vars);
+  if (!SHA.test(String(vars[IDENTITY_CONTINUITY_BINDING])) || !SHA.test(String(vars.TAKOSUMI_AUTH_AUTHORITY_DIGEST)))
+    throw new Error("auth_staging_capsule_subject_identity_missing");
+  const database = (name: string) => {
+    const db = exactNamed(prior, "name", name);
+    if (db.type !== "d1" || typeof db.id !== "string" || !UUID.test(db.id) ||
+        db.id !== exactNamed(canonical, "name", name).id) throw new Error("auth_staging_capsule_subject_store_mismatch");
+    return new CloudflareD1RestTransport({ accountId, databaseId: db.id, apiToken: token, fetch });
+  };
+  const control = database("TAKOSUMI_CONTROL_DB");
+  await verifyD1OpenTofuLedgerSchemaPredeployed(control);
+  const head = await control.prepare("select max(version) as head from schema_migrations").first<{ head: number }>();
+  if (head?.head !== 82) throw new Error("auth_staging_capsule_subject_predecessor_schema_mismatch");
+  await assertControlD1MaintenanceInactive(control);
+  const evidence = await ensureAccountsD1WorkerSchema(database("TAKOSUMI_ACCOUNTS_DB"));
+  if (Number(evidence.headVersion) !== 5) throw new Error("auth_staging_accounts_v5_required");
+  const validate = (v: unknown, predecessorOnly = false) => {
+    if (!record(v) || !record(v.resources) || !record(v.resources.script) ||
+        !exactHandlerSurface(v.resources.script, predecessorOnly) || !record(v.resources.script_runtime) ||
+        v.resources.script_runtime.compatibility_date !== AUTH_STAGING_COMPATIBILITY_DATE ||
+        !sameNames(v.resources.script_runtime.compatibility_flags, ["nodejs_compat"])) throw new Error("auth_staging_capsule_subject_runtime_invalid");
+    return uploadedPlacementTarget(v);
+  };
+  const placement = validate(before, true);
+  await assertAuthStagingPlacement(await api.request("GET", script + "/settings"), placement);
+  const jwks = await boundedJson(await fetch(AUTH_STAGING_ISSUER + "/oauth/jwks",
+    { redirect: "error", signal: AbortSignal.timeout(10000) }));
+  if (!record(jwks) || !Array.isArray(jwks.keys) || !jwks.keys.every(record))
+    throw new Error("auth_staging_jwks_invalid");
+  const published = publicJwksDigest(jwks.keys);
+  const verify = (version: string, artifactDigest: string) => verifyPublicAuthStaging(
+    version, { artifactDigest }, published, fetch, new Headers({ "cache-control": "no-cache" }),
+  );
+  await verify(predecessor, baseline);
+  const changes = new Map([["TAKOSUMI_AUTH_SOURCE_COMMIT", commit], ["TAKOSUMI_AUTH_ARTIFACT_DIGEST", expected]]);
+  for (const name of changes.keys()) if (exactNamed(prior,"name",name).type !== "plain_text") throw new Error("auth_staging_capsule_subject_metadata_invalid");
+  const bindings = prior.map(item => changes.has(String(item.name)) ? { ...item, text: changes.get(String(item.name)) } : item);
+  const releaseTag = "capsule-subject-" + commit.slice(0,12);
+  const checkMonitoring = async () => {
+    const settings = await api.request("GET", script + "/script-settings");
+    if (!record(settings) || settings.observability !== null)
+      throw new Error("auth_staging_capsule_subject_monitoring_changed");
+  };
+  await checkMonitoring();
+  const form = new FormData();
+  form.set("metadata", JSON.stringify({
+    main_module:"auth.mjs", compatibility_date:AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags:["nodejs_compat"],
+    annotations:{"workers/commit_sha":commit, "workers/tag":releaseTag},
+    bindings: bindings.map(b => changes.has(String(b.name)) ? b : {name:b.name,type:"inherit"}),
+    placement:AUTH_STAGING_PLACEMENT,
+  }));
+  form.set("auth.mjs",new Blob([artifact],{type:"application/javascript+module"}),"auth.mjs");
+  await check(predecessor);
+  await latest(predecessor);
+  if (action === "plan") {
+    console.log(JSON.stringify({status:"ready",predecessor,platform,commit,artifactDigest:expected}));
+    return;
+  }
+  let uploadedVersion: string | undefined;
+  try {
+    const upload = await api.request("POST",script+"/versions",form);
+    if (!record(upload) || typeof upload.id !== "string" || !UUID.test(upload.id)) throw new Error("auth_staging_upload_identity_invalid");
+    const next = upload.id;
+    uploadedVersion = next;
+    process.stdout.write(JSON.stringify({ uploaded:next, predecessor })+"\n");
+    const version = await api.request("GET",script+"/versions/"+next);
+    const actual = predecessorBindings(version);
+    const { isDeepStrictEqual } = await import("node:util");
+    if (actual.length !== bindings.length || !bindings.every(b => isDeepStrictEqual(exactNamed(actual,"name",String(b.name)),b)))
+      throw new Error("auth_staging_capsule_subject_binding_mismatch");
+    const target = validate(version);
+    await check(predecessor);
+    await latest(next);
+    await checkMonitoring();
+    await api.request("POST",script+"/deployments",JSON.stringify({strategy:"percentage", versions:[{version_id:next,percentage:100}]}));
+    await check(next);
+    assertAuthStagingPlacement(await api.request("GET",script+"/settings"),target);
+    await checkMonitoring();
+    await verify(next, expected);
+    await check(next);
+    process.stdout.write(JSON.stringify({ status:"activated", reviewer, version:next, artifactDigest:expected })+"\n");
+  } catch (error) {
+    const reason = error instanceof Error && /^auth_staging_[a-z0-9_]+$/u.test(error.message) ? error.message : "dependency_failed";
+    const incomplete = new AuthStagingIncompleteError({ action: "capsule_subject", predecessor, uploadedVersion, releaseTag, reason });
+    console.log(JSON.stringify({ status: "incomplete", ...incomplete.recovery,
+      next: "Read exact provider version and deployment history. Do not retry the mutation." }));
+    throw incomplete;
+  }
 }

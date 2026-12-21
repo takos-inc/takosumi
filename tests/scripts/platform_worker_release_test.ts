@@ -35,6 +35,7 @@ import {
   runPlatformNextHandlersRelease,
   runPlatformRunnerReaderRelease,
   runPlatformNextAccountActivation,
+  runPlatformCapsuleOwnerSubjectActivation,
   runPlatformRunnerBillingActivation,
   runPlatformWorkerLoginAdmissionRelease,
   runPlatformStartupRead,
@@ -564,6 +565,9 @@ async function exerciseCodeLane(options: {
   readonly postActivationCandidateReadFailures?: number;
   readonly resume?: "valid" | "wrong-tag" | "wrong-digest" | "wrong-version" | "wrong-predecessor" | "already-serving" | "unhealthy" | "source-drift";
   readonly confirm?: "valid" | "wrong-tag" | "wrong-digest" | "wrong-pins" | "not-serving" | "serving-drift";
+  readonly capsuleOwner?: "activate" | "routine" | "ordinary-add" | "wrong-service" | "wrong-entrypoint" |
+    "extra" | "duplicate" | "already-present" | "missing-handler" | "duplicate-handler" | "extra-method" | "wrong-method" |
+    "wrong-version" | "split" | "replaced" | "after-activate";
   readonly runnerBilling?: "activate" | "routine" | "wrong-service" | "wrong-entrypoint" | "wrong-workspace" |
     "partial" | "extra" | "missing-reader" | "candidate-drift" | "ordinary-add" | "wrong-flag" | "global";
   readonly runnerReader?: "add" | "resume" | "no-control" | "ordinary" | "wrong-pin";
@@ -578,7 +582,7 @@ async function exerciseCodeLane(options: {
     "workspace-assets-changed" | "unserved-secret-version" | "intervening-secret-version";
   readonly hostPreset?: "scoped" | "auto" | "foreign" | "unscoped" | "duplicate" | "changed" | "extra";
   readonly checkout?: "stripe" | "foreign" | "extra";
-  readonly nextAccount?: "transition" | "wrong-entry" | "dependency-changed" | "already-present" | "foreign-link";
+  readonly nextAccount?: "transition" | "wrong-entry" | "wrong-dashboard" | "dependency-changed" | "already-present" | "foreign-link";
   readonly hostedMaintenance?: "transition" | "routine" | "wrong-flag" | "missing-cron" |
     "already-present" | "predecessor-secret" | "wrong-entry" | "wrong-dashboard" | "changed-bundle" | "bundle-changed-before-upload" |
     "dependency-changed" | "dependency-split" | "dependency-malformed" | "dependency-changed-before-upload" |
@@ -594,11 +598,13 @@ async function exerciseCodeLane(options: {
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "takosumi-code-lane-test-"));
   const configPath = join(directory, "wrangler.toml");
+  const owner = options.capsuleOwner;
+  const ownerActivation = owner && owner !== "routine" && owner !== "ordinary-add";
   const runnerBilling = options.runnerBilling;
   const runnerActivation = runnerBilling && runnerBilling !== "routine" && runnerBilling !== "ordinary-add";
   const maintenance = options.hostedMaintenance ?? options.nextAccount ?? (runnerBilling ? "transition" : undefined);
   const limits = options.installLimits;
-  const pinnedActivation = limits || options.apiKeys || maintenance;
+  const pinnedActivation = limits || options.apiKeys || maintenance || owner;
   const codeRoot = options.codeSource || pinnedActivation ? join(directory, "source") : root;
   const claimPath = join(codeRoot, "source.ts");
   const dashboardPath = join(codeRoot, "dashboard/dist");
@@ -706,7 +712,14 @@ async function exerciseCodeLane(options: {
     .replace('TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT = "2026-12-01', limits === "remove-effective" ? 'TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT = "2026-12-02' : "$&")
     .replace('TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT = "1"', limits === "remove-concurrent" ? 'TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT = "2"' : "$&")
     .replace('"600000"', limits === "remove-timeout" ? '"600001"' : "$&");
-  const source = removeCounts ? withoutCounts() : tls ? tlsConfig(newList) : daily ? dailyConfig(limits === "daily-wrong" ? "61" : "60", limits === "daily-other" ? "201" : "200")
+  const ownerService = [
+    "", "[[services]]", 'binding = "TAKOSUMI_CAPSULE_OWNER_SUBJECT"',
+    owner === "wrong-service" ? 'service = "other"' : 'service = "takosumi-auth-staging"',
+    owner === "wrong-entrypoint" ? 'entrypoint = "Other"' : 'entrypoint = "CapsuleOwnerSubject"', "",
+  ].join("\n");
+  const source = owner ? (owner === "extra" ? apiKeyConfigured.replace("[vars]\n", '[vars]\nEXTRA = "other"\n') : apiKeyConfigured)
+    + ownerService.repeat(owner === "duplicate" ? 2 : 1)
+    : removeCounts ? withoutCounts() : tls ? tlsConfig(newList) : daily ? dailyConfig(limits === "daily-wrong" ? "61" : "60", limits === "daily-other" ? "201" : "200")
     : runnerBilling ? linkSource.replace("[vars]\n", [
     "[vars]", 'TAKOSUMI_BILLING_REQUIRED = "1"',
     ...(runnerBilling === "partial" ? [] : [`TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS = "${runnerBilling === "wrong-flag" ? "0" : "1"}"`]),
@@ -729,7 +742,9 @@ async function exerciseCodeLane(options: {
   const finalSource = injectPlatformExecutionEvidencePins(source, pins);
   const tag = `tks-stg-code-${"1".repeat(32)}`;
   const message = `takosumi-platform-staging-code ${pins.controllerArtifactDigest}`;
-  const predecessorSource = removeCounts
+  const predecessorSource = owner
+    ? injectPlatformExecutionEvidencePins(owner === "routine" || owner === "already-present" ? source : apiKeyConfigured, pins)
+    : removeCounts
     ? injectPlatformExecutionEvidencePins(withEffective(limits === "remove-day" ? "59" : "60", limits === "remove-month" ? "199" : "200"), pins)
     : tls ? injectPlatformExecutionEvidencePins(tlsConfig(limits === "tls-old" ? newList : priorList), pins)
     : daily ? injectPlatformExecutionEvidencePins(dailyConfig(limits === "daily-old" ? "31" : "30", "200"), pins)
@@ -987,7 +1002,7 @@ async function exerciseCodeLane(options: {
     const change = options.directory ?? options.nextHandlers ?? options.runnerReader;
     const directoryTransition = change && change !== "ordinary";
     const limitsTransition = limits && limits !== "ordinary";
-    await (runnerActivation ? runPlatformRunnerBillingActivation : limitsTransition ? runPlatformInstallLimitsActivation
+    await (ownerActivation ? runPlatformCapsuleOwnerSubjectActivation : runnerActivation ? runPlatformRunnerBillingActivation : limitsTransition ? runPlatformInstallLimitsActivation
       : options.nextAccount ? runPlatformNextAccountActivation
       : directoryTransition && options.runnerReader ? runPlatformRunnerReaderRelease
       : directoryTransition && options.nextHandlers ? runPlatformNextHandlersRelease
@@ -1019,7 +1034,7 @@ async function exerciseCodeLane(options: {
           "--dashboard-digest", maintenance === "wrong-dashboard"
             ? `sha256:${"0".repeat(64)}` : dashboardAssetTreeSeal(dashboardPath).digest,
         ]
-        : apiKeyTransition
+        : apiKeyTransition || ownerActivation
         ? ["apply", "--config", configPath,
           "--predecessor", options.apiKeys === "wrong-predecessor" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID,
           "--issuer-version", STATUS_VERSION_ID,
@@ -1066,6 +1081,20 @@ async function exerciseCodeLane(options: {
             // Only immutable Version identity changes; serving and secret-name reads stay the same.
             if (lateSecretVersion) ids.push(STATUS_VERSION_ID);
             return { result: { items: ids.map((id, index) => ({ id, number: 42 + index })).reverse().slice(0, 2) }, resultInfo: { page: 1 } };
+          }
+          if (owner && path === "/workers/scripts/takosumi-auth-staging/versions/" + STATUS_VERSION_ID) {
+            issuerReadCount++;
+            const handler = { name: "CapsuleOwnerSubject", handlers: [owner === "wrong-method" ? "other" : "ownerSubject"] };
+            if (owner === "extra-method") handler.handlers.push("fetch");
+            const named_handlers = owner === "missing-handler" ? [] : owner === "duplicate-handler" ? [handler, handler] : [handler];
+            return { result: { id: owner === "wrong-version" ? CODE_PREDECESSOR_ID : STATUS_VERSION_ID,
+              resources: { script: { named_handlers } } }, resultInfo: null };
+          }
+          if (owner && path === "/workers/scripts/takosumi-auth-staging/deployments") {
+            const replaced = (owner === "replaced" && uploadCount > 0) || (owner === "after-activate" && activated);
+            return { result: { deployments: [{ versions: [{
+              version_id: replaced ? CODE_PREDECESSOR_ID : STATUS_VERSION_ID, percentage: owner === "split" ? 50 : 100,
+            }] }] }, resultInfo: null };
           }
           if (options.apiKeys && path === "/workers/scripts/takosumi-auth-staging/deployments") {
             return { result: { deployments: [{ versions: options.apiKeys === "issuer-split"
@@ -1262,6 +1291,7 @@ async function exerciseCodeLane(options: {
     uploadArgs,
     activationArgs,
     uploadConfigSource,
+    ...(owner ? { ownerVersion: JSON.stringify(deployed), ownerConfig: source } : {}),
     ...(runnerBilling ? { runnerVersion: JSON.stringify(deployed), runnerConfig: source } : {}),
     activationConfigSource,
     expectedSourceProvenance,
@@ -4768,4 +4798,31 @@ test("scoped Runner billing refuses unpinned, mixed, repeated and cross-Workspac
       "--entry-digest", `sha256:${"a".repeat(64)}`, "--dashboard-digest", `sha256:${"b".repeat(64)}`,
     ], id === "ws" ? "production" : "staging")).rejects.toThrow("runner_billing_activation_arguments_invalid");
   }
+});
+
+test("Capsule owner subject pins staging Auth and preserves the named service on routine code updates", async () => {
+  for (const capsuleOwner of ["activate", "routine"] as const) {
+    const result = await exerciseCodeLane({ capsuleOwner });
+    expect(result.error).toBeUndefined();
+    expect(result).toMatchObject({ uploadCount: 1, activationCount: 1, issuerReadCount: capsuleOwner === "activate" ? 4 : 0 });
+    const status = (source: string) => assertPlatformWorkerStatusVersion(
+      result.ownerVersion!, "takosumi-hosted-staging", CODE_DEPLOYED_ID, source,
+    );
+    expect(status(result.ownerConfig!)).toContainEqual({ name: "TAKOSUMI_CAPSULE_OWNER_SUBJECT", type: "service" });
+    expect(() => status(codeConfigSource())).toThrow("capsule_owner_subject_mismatch");
+  }
+});
+
+test("Capsule owner subject rejects drift, duplicate or unrelated changes and unverified Auth handlers", async () => {
+  for (const capsuleOwner of ["ordinary-add", "wrong-service", "wrong-entrypoint", "extra", "duplicate", "already-present",
+    "missing-handler", "duplicate-handler", "extra-method", "wrong-method", "wrong-version", "split", "replaced", "after-activate"] as const) {
+    const result = await exerciseCodeLane({ capsuleOwner });
+    expect(result.error).toBeDefined();
+    expect(result.uploadCount).toBe(["replaced", "after-activate"].includes(capsuleOwner) ? 1 : 0);
+    expect(result.activationCount).toBe(capsuleOwner === "after-activate" ? 1 : 0);
+  }
+  await expect(runPlatformCapsuleOwnerSubjectActivation(["apply", "--config", "/fixture",
+    "--predecessor", CODE_PREDECESSOR_ID, "--issuer-version", STATUS_VERSION_ID,
+    "--entry-digest", "sha256:" + "a".repeat(64), "--dashboard-digest", "sha256:" + "b".repeat(64)],
+    "production")).rejects.toThrow("capsule_owner_subject_activation_arguments_invalid");
 });
