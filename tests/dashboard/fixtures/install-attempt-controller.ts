@@ -2689,3 +2689,68 @@ test("public URL resubmission retains the exact in-memory value and reopened inp
     expect(reopened.attempt.view().readyToConfirm).toBe(true);
   } finally { reopened.dispose(); }
 });
+
+test("only a known operator Plan offers a read-only retry after 401 or 403", async () => {
+  const { useInstallRunnerReview } = await import(resolve(dashboard, "src/views/new/install-runner-review.ts"));
+  const saved = new Map(["window", "document", "fetch"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const requests: string[] = [];
+  const win = new EventTarget();
+  let status = 401;
+  const fetchReview = async (url: string, init?: RequestInit) => {
+    if (url === "/__takosumi/platform/contributions") return Response.json({
+      kind: "takosumi.platform-extension-contributions@v1",
+      contributions: [{ id: "hosted-workspace-billing", slot: "workspace.billing", presentation: "link",
+        href: "/api/v1/billing/account", label: "Account" }],
+    });
+    requests.push((init?.method ?? "GET") + " " + url);
+    return status === 200 ? Response.json({ state: "review" }) : new Response(SECRET, { status });
+  };
+  const [provider, setProvider] = solid.createSignal<"operator" | "customer" | undefined>();
+  const pending = respond({ kind: "wait", phase: "planning" }, 2);
+  let dispose = () => {};
+  try {
+    Object.defineProperties(globalThis, {
+      window: { configurable: true, value: win },
+      document: { configurable: true, value: new EventTarget() },
+      fetch: { configurable: true, value: fetchReview },
+    });
+    const review = solid.createRoot((cleanup: () => void) => {
+      dispose = cleanup;
+      return useInstallRunnerReview({ response: () => ({
+        ...pending, installPlan: { ...pending.installPlan, capsuleId: "cap_a", planRunId: "plan_a",
+          runnerComputeProvider: provider() },
+      }) });
+    });
+    await settle();
+    setProvider("customer");
+    await settle();
+    expect(requests).toEqual([]);
+    setProvider("operator");
+    await until(() => review()?.state === "unauthorized", "sign-in hint");
+    expect(review()?.href).toBeUndefined();
+    expect(JSON.stringify(review())).not.toContain(SECRET);
+    win.dispatchEvent(new Event("focus"));
+    status = 403;
+    const retry = review()!.retry!;
+    retry();
+    retry();
+    await until(() => review()?.state === "forbidden", "permission hint");
+    expect(review()?.href).toBeUndefined();
+    status = 200;
+    review()!.retry!();
+    await until(() => review()?.state === "review", "restored approval");
+    const href = "/api/v1/billing/account?workspaceId=ws_alpha&runnerPlanId=plan_a";
+    expect(review()?.href).toBe(href);
+    setProvider(undefined);
+    retry();
+    await settle();
+    expect(review()).toBeUndefined();
+    expect(requests).toEqual(Array(3).fill("GET " + href));
+  } finally {
+    dispose();
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

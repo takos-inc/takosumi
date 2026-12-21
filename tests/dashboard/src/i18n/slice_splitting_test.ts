@@ -681,6 +681,15 @@ describe("i18n dictionary slice partitioning", () => {
         `routeModule(() => import("./${pane}"), loadConnectionsMessages)`,
       );
     }
+    // Revision approval loads its own install messages only while a Plan is queued.
+    expect(readFileSync(resolve(dashboardSrc, "views/app/AppManageWorkspace.tsx"), "utf8")).toContain(
+      'routeModule(() => import("./RevisionRunnerReview.tsx"), () => ensurePageMessages("install"))',
+    );
+    const revisionKeys = collectTransitiveKeys(["views/app/RevisionRunnerReview.tsx"]);
+    for (const loc of ["ja", "en"] as const) {
+      const available = scopeDictionaryKeys("install", loc);
+      expect([...revisionKeys].filter(key => !available.has(key))).toEqual([]);
+    }
     const workspaceKeys = collectTransitiveKeys([
       "views/app/AppManageWorkspace.tsx",
       "views/app/AppDangerSection.tsx",
@@ -697,6 +706,7 @@ describe("i18n dictionary slice partitioning", () => {
         "views/app/AppHistorySection.tsx",
         "views/app/AppReviewPanel.tsx",
         "views/app/AppUninstallFlow.tsx",
+        "views/app/RevisionRunnerReview.tsx",
         "views/new/InstallExecution.tsx",
       ],
     });
@@ -1499,7 +1509,7 @@ describe("browser i18n slice loader", () => {
     await h.loader.ensurePageMessages("app");
     expect(h.requested).toEqual(["ja:home", "ja:app-overview"]);
     const installSliceKeys = Object.keys(jaInstall);
-    expect(installSliceKeys.length).toBe(207);
+    expect(installSliceKeys.length).toBe(211);
     expect(installSliceKeys).toContain("installStore.refreshConnections");
     expect(installSliceKeys).toContain("installStore.reviewPlanBilling");
     expect(installSliceKeys.slice().sort()).toEqual(Object.keys(enInstall).sort());

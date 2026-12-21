@@ -1650,11 +1650,18 @@ export function InstallScreen(props: {
       <div class="iv-install-live" data-testid="install-live-status" ref={setStatusMount} hidden={holdInitialReview()} />
       <Show when={runnerReview()}>
         {(review) => <aside class="iv-setup-note" data-testid="install-runner-review">
-          <strong role="status">{t(billingReadOnly() ? "installStore.runnerReadOnly" : review().state === "blocked" ? "installStore.runnerBlocked"
+          <strong role="status">{t(review().state === "unauthorized" ? "installStore.reviewSignIn"
+            : review().state === "forbidden" ? "installStore.reviewPermission"
+            : billingReadOnly() ? "installStore.runnerReadOnly" : review().state === "blocked" ? "installStore.runnerBlocked"
             : review().state === "resume" ? "installStore.runnerReserved" : "installStore.runnerPending")}</strong>
-          <Show when={!billingReadOnly()}><p>{t("installStore.runnerReturn")}</p></Show>
+          <Show when={review().href && !billingReadOnly()}><p>{t("installStore.runnerReturn")}</p></Show>
           <div class="iv-action-row">
-            <Show when={!billingReadOnly()}>
+            <Show when={review().retry} keyed>
+              {(retry) => <Button type="button" variant="secondary" onClick={retry}>
+                {t("installStore.reloadReview")}
+              </Button>}
+            </Show>
+            <Show when={review().href && !billingReadOnly()}>
               <Button href={review().href} target="_blank" rel="noopener noreferrer" variant="primary"
                 icon={<ExternalLink size={16} />}>{t("installStore.runnerReview")}</Button>
             </Show>

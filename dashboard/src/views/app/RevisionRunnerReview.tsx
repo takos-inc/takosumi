@@ -14,7 +14,7 @@ export default function RevisionRunnerReview(props: { readonly plan: GitRevision
   const review = usePlanRunnerReview(query, () => plan.runnerComputeProvider === "operator");
   onMount(() => {
     const id = plan.planRunId;
-    if (!id || !plan.workspaceId) return;
+    if (!id || !plan.workspaceId || plan.runnerComputeProvider !== "operator") return;
     const controller = new AbortController();
     const signal = controller.signal;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -44,11 +44,18 @@ export default function RevisionRunnerReview(props: { readonly plan: GitRevision
         <div ref={element => queueMicrotask(() => {
           if (element.isConnected) element.scrollIntoView({ block: "nearest" });
         })}>
-          <strong role="status">{t(billingReadOnly() ? "installStore.runnerReadOnly" : offer().state === "blocked"
+          <strong role="status">{t(offer().state === "unauthorized" ? "installStore.reviewSignIn"
+            : offer().state === "forbidden" ? "installStore.reviewPermission"
+            : billingReadOnly() ? "installStore.runnerReadOnly" : offer().state === "blocked"
             ? "installStore.runnerBlocked" : offer().state === "resume" ? "installStore.runnerReserved" : "installStore.runnerPending")}</strong>
-          <Show when={!billingReadOnly()}><p>{t("installStore.runnerReturn")}</p></Show>
+          <Show when={offer().href && !billingReadOnly()}><p>{t("installStore.runnerReturn")}</p></Show>
         </div>
-        <Show when={!billingReadOnly()}>
+        <Show when={offer().retry} keyed>
+          {(retry) => <Button type="button" variant="secondary" onClick={retry}>
+            {t("installStore.reloadReview")}
+          </Button>}
+        </Show>
+        <Show when={offer().href && !billingReadOnly()}>
           <Button href={offer().href} target="_blank" rel="noopener noreferrer" variant="primary">
             {t("installStore.runnerReview")}
           </Button>

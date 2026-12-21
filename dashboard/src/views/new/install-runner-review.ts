@@ -29,7 +29,9 @@ export function useDeniedPlanAccount(workspaceId: string | undefined) {
   return { href, current };
 }
 
-type Review = { readonly href: string; readonly state: "review" | "resume" | "blocked" };
+type Review =
+  | { readonly href: string; readonly state: "review" | "resume" | "blocked"; readonly retry?: never }
+  | { readonly href?: never; readonly state: "unauthorized" | "forbidden"; readonly retry: () => void };
 
 // The quote can arrive after the first queue delivery. Retry only
 // read-only probes, bounded to the normal five-minute approval window.
@@ -42,7 +44,7 @@ export function useInstallRunnerReview(attempt: InstallAttempt) {
     const receipt = attempt.response();
     const plan = receipt?.installPlan;
     if (!receipt || receipt.invalidated || !plan?.planRunId || !plan.workspaceId ||
-      plan.runnerComputeProvider === "customer" || !plan.capsuleId ||
+      plan.runnerComputeProvider !== "operator" || !plan.capsuleId ||
       !(receipt.backgroundInstall?.stage === "preparing" ||
         (plan.phase === "planning" && receipt.userAction.kind === "wait"))) return;
     return new URLSearchParams({ workspaceId: plan.workspaceId, runnerPlanId: plan.planRunId }).toString();
@@ -96,6 +98,19 @@ export function usePlanRunnerReview(target: () => string | undefined, knownOpera
           redirect: "error",
         });
         if (!current() || id !== generation) return;
+        // A refusal is not a spend offer. Do not parse its body, expose an
+        // account link, or replay the operation. Retry only this exact GET.
+        if ((result.status === 401 || result.status === 403) && knownOperator()) {
+          setReview({
+            state: result.status === 401 ? "unauthorized" : "forbidden",
+            retry: () => {
+              if (!current() || !knownOperator() || id !== generation || document.hidden) return;
+              setReview(undefined);
+              void read(0);
+            },
+          });
+          return;
+        }
         if (!result.ok || result.headers.get("content-type")?.split(";")[0] !== "application/json") {
           setReview(undefined);
           if (result.status >= 500) retry(round);
@@ -118,6 +133,7 @@ export function usePlanRunnerReview(target: () => string | undefined, knownOpera
       retry(round);
     };
     const returned = () => {
+      if (review()?.retry) return;
       clearTimeout(timer);
       generation++;
       if (!document.hidden) timer = setTimeout(() => void read(0), 100);
