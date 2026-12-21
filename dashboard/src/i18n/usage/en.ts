@@ -2,6 +2,14 @@ import type { jaUsage } from "./ja.ts";
 
 // Account usage history, run quota summaries, and connected cloud usage copy.
 export const enUsage: Record<keyof typeof jaUsage, string> = {
+  "billing.management.title": "Takosumi management",
+  "billing.management.free": "Managing apps, connecting external clouds, storing State and using your own Runner are free in Takosumi.",
+  "billing.management.storageUnavailable": "Storage usage, history retention and the number of backup versions are unavailable here.",
+  "billing.management.runner": "Choose where installs and updates run independently of the app’s deployment destination.",
+  "billing.management.connections": "Cloud connections",
+  "billing.management.contract": "Takoserver subscription and statements",
+  "billing.management.price": "The official Runner and app hosting share one $2 monthly base fee per organization, plus usage charges.",
+  "billing.management.readOnly": "Billing and usage are read-only on mobile.",
   "billing.cloudCosts": "Cloud resources your apps create are billed by each cloud.",
   "billing.commercial.loadError": "Could not load prepaid credit and payment details: {message}",
   "billing.loadError": "Couldn't load charges: {message}",
@@ -26,7 +34,7 @@ export const enUsage: Record<keyof typeof jaUsage, string> = {
   "billing.quota.explanation": "One installation can take several runs. Each run stops counting when it falls outside its time window.",
   "billing.quota.how": "How it works",
   "billing.quota.limitingWindow": "The smaller of the two balances sets the remaining run count.",
-  "billing.quota.limits": "Usage limits",
+  "billing.quota.limits": "Safety limits",
   "billing.quota.refresh": "Check remaining runs",
   "billing.quota.refreshFailed": "Couldn’t refresh the count. Showing the last known values.",
   "billing.quota.remainingRuns": "{count} left",

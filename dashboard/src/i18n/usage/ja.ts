@@ -1,5 +1,13 @@
 // Account usage history, run quota summaries, and connected cloud usage copy.
 export const jaUsage = {
+  "billing.management.title": "Takosumi の管理状況",
+  "billing.management.free": "アプリの管理、外部クラウドへの接続、State の保存、自前 Runner の利用は無料です。",
+  "billing.management.storageUnavailable": "保存容量、履歴の保持期間、バックアップの世代数はこの画面では確認できません。",
+  "billing.management.runner": "導入や更新の処理を実行する場所です。アプリの配備先とは別に選べます。",
+  "billing.management.connections": "クラウド接続",
+  "billing.management.contract": "Takoserver の契約と明細",
+  "billing.management.price": "公式 Runner とアプリの稼働には、組織ごとに月 $2 の基本料と従量料金がかかります。両方を使っても基本料は月に一度です。",
+  "billing.management.readOnly": "モバイルでは料金と利用量の確認のみできます。",
   "billing.cloudCosts": "アプリが作るクラウドのリソースは、それぞれのクラウドから請求されます。",
   "billing.commercial.loadError": "プリペイドクレジットと支払い情報を読み込めませんでした: {message}",
   "billing.loadError": "料金を読み込めませんでした: {message}",
@@ -24,7 +32,7 @@ export const jaUsage = {
   "billing.quota.explanation": "1つのアプリのインストールで複数回使うことがあります。実行ごとに集計期間を過ぎると枠が戻ります。",
   "billing.quota.how": "数え方",
   "billing.quota.limitingWindow": "残り回数は、2つの期間のうち少ないほうです。",
-  "billing.quota.limits": "利用枠",
+  "billing.quota.limits": "安全のための上限",
   "billing.quota.refresh": "残りを確認",
   "billing.quota.refreshFailed": "最新の回数を取得できませんでした。前回の値を表示しています。",
   "billing.quota.remainingRuns": "残り {count} 回",

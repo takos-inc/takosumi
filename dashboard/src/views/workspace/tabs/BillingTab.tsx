@@ -73,6 +73,8 @@ import {
 import { friendlyError } from "../../../lib/error-copy-core.ts";
 import { useLazyChunkError } from "../../../lib/lazy-chunk-error.ts";
 import { routeModule } from "../../../lib/route-module.ts";
+import ManagementUsage from "../../account/components/ManagementUsage.tsx";
+import { billingReadOnly } from "../../account/lib/billing-display.ts";
 import RelativeTime from "../../account/components/RelativeTime.tsx";
 import {
   quotaBalance,
@@ -95,7 +97,7 @@ const BillingCloudUsageSection = lazy(
 export function preloadBillingSubsections(): void {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   void BillingCloudUsageSection.preload().catch(() => {});
-  if (hasPlatformExtensionCapability("billing.commercial.v1")) {
+  if (!billingReadOnly() && hasPlatformExtensionCapability("billing.commercial.v1")) {
     void CommercialBillingPanel.preload().catch(() => {});
   }
 }
@@ -311,7 +313,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     billing.error ? undefined : settledOrUndefined(billing),
   );
   const mode = createMemo(() => current()?.settings.mode ?? "disabled");
-  const billingContributions = createMemo(() =>
+  const readOnly = billingReadOnly();
+  const billingContributions = createMemo(() => readOnly ? [] :
     platformContributionsForSlot(readyOrUndefined(contributions), "workspace.billing"),
   );
   /** Billing is readable by the workspace's owners and admins only. */
@@ -324,6 +327,9 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   );
   const hostedBillingEnabled = () => !props.workspaceId &&
     isKnownSharedAuthRoutePresent() && billingContributions().some(isHostedBillingLink);
+  const accountGateway = createMemo(() => hostedBillingEnabled()
+    ? billingContributions().find(item => isHostedBillingLink(item) && item.href === "/api/v1/billing/account")
+    : undefined);
   const workspaceReadOwner = new AbortController();
   onCleanup(() => workspaceReadOwner.abort());
 
@@ -567,7 +573,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   }
 
   const mayMountCommercialBilling = () =>
-    hasPlatformExtensionCapability("billing.commercial.v1");
+    !readOnly && hasPlatformExtensionCapability("billing.commercial.v1");
   const activeCommercialKeys = createMemo<readonly string[]>(() => {
     if (!commercialBillingEnabled()) return [];
     const workspace = readyOrUndefined(billingWorkspace);
@@ -933,6 +939,15 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       </Show>
 
       <Show when={!aboveHistoryPending()}>
+        <Show when={!props.workspaceId}>
+          <ManagementUsage
+            quota={runQuota()}
+            readOnly={readOnly}
+            accountGateway={accountGateway()}
+            ownedWorkspace={readyOrUndefined(hostedBillingWorkspace)}
+            current={() => isCurrent() && isKnownSharedAuthRoutePresent()}
+          />
+        </Show>
         <Show when={quotaRows().length > 0 || durationLabel()}>
           <section class="usage-limits" data-testid="run-quota-summary" tabindex="-1" aria-labelledby="usage-limits-title">
           <div class="usage-limit-header">
@@ -980,13 +995,13 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
               <p role="alert" class="usage-note">{t("billing.quota.refreshFailed")}</p>
             </Show>
           </Show>
-          <p class="usage-note" id={limitNote} hidden={!explainLimits()}>
-            <Show when={windows().length > 1 && remaining() !== undefined}>
-              {t("billing.quota.limitingWindow")}{" "}
-            </Show>
-            {t("billing.quota.explanation")}
-          </p>
           <Show when={windows().length}>
+            <p class="usage-note" id={limitNote} hidden={!explainLimits()}>
+              <Show when={windows().length > 1 && remaining() !== undefined}>
+                {t("billing.quota.limitingWindow")}{" "}
+              </Show>
+              {t("billing.quota.explanation")}
+            </p>
             <div class="usage-windows">
               <For each={windows()}>{(row) => (
                 <div class="usage-window" data-quota-metric={row.key}>
