@@ -227,6 +227,13 @@ export function configRowsFromInstallConfig(
   const rows: ConfigVariableRow[] = [];
   const seen = new Set<string>();
   for (const input of config.variablePresentation ?? []) {
+    // Generated names belong to the installation. Mark them as seen so
+    // stored values cannot reappear below as editable, unpresented rows.
+    seen.add(input.name);
+    if (
+      input.defaultValue?.source === "capsule_name" ||
+      input.defaultValue?.source === "workspace_scoped_capsule_name"
+    ) continue;
     const type = input.type ?? "string";
     const hasExistingValue = Object.prototype.hasOwnProperty.call(
       variables,
@@ -261,7 +268,6 @@ export function configRowsFromInstallConfig(
       dirty: false,
       resetToDefault: false,
     });
-    seen.add(input.name);
   }
   for (const [name, value] of Object.entries(variables)) {
     if (seen.has(name)) continue;

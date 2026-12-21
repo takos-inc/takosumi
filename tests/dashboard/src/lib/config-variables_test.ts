@@ -79,6 +79,22 @@ function edit(
 }
 
 describe("configRowsFromInstallConfig", () => {
+  test("generated names stay out of settings even when already mapped", () => {
+    const rows = configRowsFromInstallConfig(
+      makeConfig({
+        variableMapping: { project_name: "generated", scoped: "generated-2" },
+        inputs: [
+          { name: "project_name", defaultValue: { source: "capsule_name" } },
+          { name: "scoped", defaultValue: { source: "workspace_scoped_capsule_name" } },
+          { name: "unmapped", defaultValue: { source: "capsule_name" } },
+          { name: "display_name" },
+        ],
+      }),
+      "ja",
+    );
+    expect(rows.map((row) => row.name)).toEqual(["display_name"]);
+  });
+
   test("seeds store rows with the presented default and tracks mapping presence", () => {
     const rows = configRowsFromInstallConfig(
       makeConfig({
