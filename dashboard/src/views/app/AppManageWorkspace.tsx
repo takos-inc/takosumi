@@ -188,6 +188,7 @@ function reAdoptionRevisionFromError(cause: unknown, capsuleId: string, sourceId
     ? plan.id : undefined;
 }
 
+const RevisionRunnerReview = lazy(routeModule(() => import("./RevisionRunnerReview.tsx"), () => ensurePageMessages("install")));
 const loadRunReviewMessages = () => ensurePageMessages("run-review");
 const AppAttentionSection = lazy(routeModule(() => import("./AppAttentionSection.tsx"), loadRunReviewMessages));
 const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUninstallConnectionRecovery.tsx")));
@@ -1150,6 +1151,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         setReview(undefined);
         setReservedReviewCheck(undefined);
         setReAdoptionRevisionId(undefined);
+        setPendingRevision(undefined);
         setStarting(undefined);
         setSectionError(undefined);
         setNotice(undefined);
@@ -1208,6 +1210,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       ...(options.target ? { target: options.target } : {}),
     };
     setReservedReviewCheck(undefined);
+    setPendingRevision(undefined);
     setStarting(heldStarting);
     const isCurrent = () => ownsPage() && reviewScopeEpoch === forEpoch && capsuleId() === forCapsule &&
       props.accountId === forAccount && props.principalId === forPrincipal &&
@@ -1328,7 +1331,10 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       options.submittedRemoval?.()?.(isCurrent() ? submittedOutcome : undefined);
       // A retired replacement intent may release its own busy state, but
       // must never clear an action that replaced it on the same app.
-      if (starting() === heldStarting) setStarting(undefined);
+      if (starting() === heldStarting) {
+        setPendingRevision(undefined);
+        setStarting(undefined);
+      }
     }
   };
 
@@ -1628,9 +1634,20 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       ];
     }
   };
-  const loadVersionPlanApi = async (): Promise<RetryPlanApi> => {
+  const [pendingRevision, setPendingRevision] = createSignal<import("takosumi-contract").GitRevisionPlan>();
+  const observeRevision = (isCurrent?: () => boolean): import("../../lib/git-revision-plan.ts").RevisionProgress => {
+    const action = starting();
+    return (plan) => {
+      if (!action || starting() !== action || !isCurrent?.()) return;
+      const pending = plan && plan.workspaceId === workspaceId() && plan.capsuleId === capsuleId() &&
+        plan.sourceId === capsule()?.sourceId ? plan : undefined;
+      setPendingRevision(previous => previous?.id === pending?.id && previous?.planRunId === pending?.planRunId
+        ? previous : pending);
+    };
+  };
+  const loadVersionPlanApi = async (isCurrent?: () => boolean): Promise<RetryPlanApi> => {
     const { defaultRetryPlanApi } = await loadSecondaryActions();
-    return defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope);
+    return defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope, observeRevision(isCurrent));
   };
   const loadPlanRollbackFromHistory = async () => {
     const { defaultRetryPlanApi } = await loadSecondaryActions();
@@ -1656,7 +1673,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         t("app.incomplete.version"),
       );
     }
-    const versionPlanApi = await loadVersionPlanApi();
+    const versionPlanApi = await loadVersionPlanApi(isCurrent);
     return (await versionPlanApi.planRevision(capsuleId(), ref, isCurrent))!;
   };
   const startUpdate = (ref?: string) =>
@@ -1837,7 +1854,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
           requireReviewableRevisionPlan,
           releaseObservedRevisionPlanAttempt,
         } = await loadSecondaryActions();
-        const response = await advanceGitRevisionPlan(revisionPlanId, { isCurrent, expectedCapsuleId: forCapsule });
+        const response = await advanceGitRevisionPlan(revisionPlanId, { isCurrent, expectedCapsuleId: forCapsule, onProgress: observeRevision(isCurrent) });
         if (!isCurrent()) return;
         const plan = response.revisionPlan;
         if (plan.id === revisionPlanId && plan.capsuleId === forCapsule &&
@@ -2430,6 +2447,10 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
               )}
             </Show>
 
+            <Show keyed when={starting() && ownsPage() && appRole() && pendingRevision()?.workspaceId === workspaceId() &&
+              pendingRevision()?.capsuleId === capsuleId() && pendingRevision()}>
+              {plan => <Suspense><RevisionRunnerReview plan={plan} /></Suspense>}
+            </Show>
             <Show when={hiddenReview()}>
               {(pending) => {
                 const sectionTitle = () => t(pending().section === "version" ? "app.version.title" : "app.settings.title");

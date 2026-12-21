@@ -11,6 +11,8 @@ import {
   releaseObservedRevisionPlanAttempt,
 } from "../../../../dashboard/src/lib/revision-plan-attempt.ts";
 
+import { queuedRevisionQuery } from "../../../../dashboard/src/lib/git-revision-plan.ts";
+
 const realFetch = globalThis.fetch;
 
 afterEach(() => {
@@ -550,4 +552,66 @@ test("only a received create ACK binds the attempt for later coordinator complet
     expect(calls.filter(path => path.endsWith("/revision-plans"))).toHaveLength(1);
     expect(calls.some(path => /\/(apply|approve)$/.test(path))).toBe(false);
   }
+});
+
+test("revision progress exposes only the requested pending Plan and never replays the create", async () => {
+  const pending = {
+    id: "revision_plan_1", capsuleId: "capsule_1", workspaceId: "ws", operation: "revision",
+    phase: "planning", revision: { targetRef: "v2" }, planRunId: "plan_run_1",
+  };
+  const steps = [
+    pending,
+    { ...pending, operation: "install" },
+    { ...pending, capsuleId: "other" },
+    { ...pending, id: "other" },
+    { ...pending, revision: { targetRef: "v3" } },
+    { ...pending, planRunId: "other" },
+    { ...pending, runnerComputeProvider: "customer" },
+  ];
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls.push(String(input));
+    const revisionPlan = steps.shift();
+    return json(revisionPlan ? { revisionPlan, nextAction: "reconcile" } : revisionResponse("review_run"));
+  }) as typeof fetch;
+  const seen: Array<string | undefined> = [];
+  await createReviewableGitRevisionPlan("capsule_1", { ref: "v2" }, {
+    onProgress: plan => seen.push(plan?.planRunId),
+    pollCadence: { wait: async () => {} },
+  });
+  expect(seen).toEqual(["plan_run_1", ...Array(7).fill(undefined)]);
+  expect(calls).toEqual(["/api/v1/capsules/capsule_1/revision-plans",
+    ...Array(7).fill("/api/v1/revision-plans/revision_plan_1/reconcile")]);
+});
+
+test("continuing a revision observes its queued Plan and retires the hint at review", async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => json(++calls === 1 ? {
+    revisionPlan: {
+      id: "revision_plan_1", capsuleId: "capsule_1", workspaceId: "ws", operation: "revision",
+      phase: "planning", revision: { targetRef: "v2" }, planRunId: "plan_run_1",
+    },
+    nextAction: "reconcile",
+  } : revisionResponse("review_run"))) as typeof fetch;
+  const seen: Array<string | undefined> = [];
+  await advanceGitRevisionPlan("revision_plan_1", {
+    expectedCapsuleId: "capsule_1",
+    onProgress: plan => seen.push(plan?.planRunId),
+  });
+  expect(seen).toEqual(["plan_run_1", undefined]);
+  expect(calls).toBe(2);
+});
+
+test("only the queued revision Run for this workspace, app and ref can open fee review", () => {
+  const plan = { planRunId: "p", workspaceId: "w", capsuleId: "c", revision: { targetRef: "v2" } };
+  const run = {
+    id: "p", type: "plan", status: "queued", workspaceId: "w", capsuleId: "c",
+    origin: { kind: "revision", ref: "v2" },
+  } as const;
+  expect(queuedRevisionQuery(plan, run)).toBe("workspaceId=w&runnerPlanId=p");
+  for (const change of [
+    { workspaceId: "other" }, { capsuleId: "other" }, { id: "other" }, { type: "apply" },
+    { status: "running" }, { status: "waiting_approval" }, { origin: { kind: "update" } },
+    { origin: { kind: "revision", ref: "v3" } },
+  ] as const) expect(queuedRevisionQuery(plan, { ...run, ...change })).toBeUndefined();
 });

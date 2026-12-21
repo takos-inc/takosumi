@@ -236,6 +236,7 @@ export function defaultRetryPlanApi(
   rollbackAttempts: Map<string, string> = new Map(),
   rollbackViewScope?: () => RollbackViewScope | undefined,
   revisionViewScope?: (capsuleId: string) => RevisionPlanAttemptScope | undefined,
+  onProgress?: import("./git-revision-plan.ts").RevisionProgress,
 ): RetryPlanApi {
   return {
     ...STANDARD_REQUESTS,
@@ -298,6 +299,7 @@ export function defaultRetryPlanApi(
       const attempt = getOrCreateRevisionPlanAttempt(attempts, capsuleId, requestJson, scope);
       const { revisionPlan } = await createReviewableGitRevisionPlan(capsuleId, request, {
         idempotencyKey: attempt.idempotencyKey,
+        onProgress,
         ...(isCurrent ? { isCurrent } : {}),
         onCreated: ({ revisionPlan: created }) => observeRevisionPlanAttempt(
           attempts, capsuleId, requestJson, attempt, created, scope,
