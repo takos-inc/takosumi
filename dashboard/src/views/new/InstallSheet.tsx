@@ -47,7 +47,7 @@ import { interfaceLabel } from "../../lib/interface-labels.ts";
 import { providerConnectionStatusLabel } from "../../lib/labels.ts";
 import { useInstallRunnerReview } from "./install-runner-review.ts";
 import { installDestination } from "./install-destination.ts";
-import { readableProviderSourceLabel } from "../../lib/provider-labels.ts";
+import { installConnectionLabel, installDestinations, readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import DeferredSettings from "../../components/DeferredSettings.tsx";
@@ -631,7 +631,7 @@ function PlanReview(props: {
     const value = field?.set && field.sensitive === false && typeof field.value === "string" ? field.value : undefined;
     const parsed = value && URL.canParse(value) ? new URL(value) : undefined;
     const url = parsed?.protocol === "https:" && !parsed.port && parsed.origin === value ? value : undefined;
-    return { destinations: [...new Set(connections.map(({ displayName }) => displayName))], url };
+    return { destinations: installDestinations(connections), url };
   };
   const placeStatus = (content: JSX.Element) => props.statusMount
     ? <Portal mount={props.statusMount}>{content}</Portal>
@@ -1112,7 +1112,7 @@ export function InstallScreen(props: {
           when={choosable()}
           fallback={
             <Show when={selected()}>
-              {(connection) => <p class="iv-connection-name">{connection().displayName}</p>}
+              {(connection) => <p class="iv-connection-name">{installConnectionLabel(requirement().provider, connection().id, connection().displayName)}</p>}
             </Show>
           }
         >
@@ -1134,14 +1134,14 @@ export function InstallScreen(props: {
               <For each={requirement().candidates}>
                 {(candidate) => (
                   <option value={candidate.id} selected={candidate.id === selected()?.id}>
-                    {candidate.displayName}
+                    {installConnectionLabel(requirement().provider, candidate.id, candidate.displayName)}
                   </option>
                 )}
               </For>
               <Show when={selected() && !requirement().candidates.some((candidate) => candidate.id === selected()!.id) ? selected() : undefined}>
                 {(optimistic) => (
                   <option value={optimistic().id} selected>
-                    {optimistic().displayName}
+                    {installConnectionLabel(requirement().provider, optimistic().id, optimistic().displayName)}
                   </option>
                 )}
               </Show>
@@ -1630,7 +1630,7 @@ export function InstallScreen(props: {
                       <Badge>{t("installStore.interfaces.automatic")}</Badge>
                     </Show>
                   </div>
-                  <p class="iv-connection-name">{connection.displayName}</p>
+                  <p class="iv-connection-name">{installConnectionLabel(connection.provider, connection.connectionId, connection.displayName)}</p>
                   <DestinationHint attempt={props.attempt} providers={[connection.provider]} />
                 </article>
               )}
