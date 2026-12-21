@@ -248,8 +248,10 @@ a password, or a private key) **is rejected**.
 A host may register a connection-backed execution profile with
 `createConnectionRunner` in `core/domains/deploy-control/mod.ts`. Use the
 returned `profileId` for a non-default profile and register the returned
-adapter under the target's distinct `executorId`. Set the profile's immutable
-Runner artifact to the approved OCI image digest. The profile ID includes
+adapter under the target's distinct `executorId`. Pin the approved OCI digest
+in the profile's immutable `runnerArtifact` for a direct Runner or
+`executorArtifact` for the Worker relay described below. The host selects
+the latter through `imageArtifact` in trusted code. The profile ID includes
 the connection revision, owner, Workspace, compute provider, executor and
 image. Use `computeProvider: "operator"` for service-provided compute even
 when the connection belongs to an individual account. Existing customer
