@@ -2117,3 +2117,28 @@ test("host confirmation can refresh only its own proof on a retryable rejection"
   expect(invalid.status).toBe(400);
   expect(await invalid.text()).toBe("select organization");
 });
+
+test("a failed account return keeps its status and offers only a clean Workspace GET", async () => {
+  const path = root + "/account?workspaceId=ws_selected";
+  for (const status of [403, 409, 503]) {
+    const f = portalFixture();
+    f.enable();
+    let calls = 0;
+    f.rpc.fetchWorkspaceDashboard = async () => {
+      calls++;
+      return Response.json({ error: "account_scope_changed" }, { status, headers: { "set-cookie": "private" } });
+    };
+    const { result } = await captureFailurePhase(() => fetch(request(path + "&orderId=old_order", {
+      headers: { accept: "text/html", "accept-language": "ja" },
+    }), f.env));
+    expect(result.status).toBe(status);
+    expect(result.headers.has("set-cookie")).toBeFalse();
+    expect(result.headers.get("cache-control")).toBe("private, no-store");
+    const html = await result.text();
+    expect(html).toContain('href="' + path + '"');
+    expect(html).not.toMatch(/account_scope_changed|old_order|<form|<script|payment-method/);
+    expect(calls).toBe(1);
+    const api = await captureFailurePhase(() => fetch(request(path, { headers: { accept: "application/json" } }), f.env));
+    expect(await api.result.json()).toEqual({ error: "account_scope_changed" });
+  }
+});

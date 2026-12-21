@@ -621,6 +621,22 @@ export async function handlePlatformBrowserBillingRequest(
       void result.body?.cancel().catch(() => undefined);
       return signInRequired();
     }
+    // A Web grant can expire during the return from Checkout. Give a
+    // human navigating the account page a clean read-only return, never a
+    // replay of the processor callback, quote or original form.
+    if (url.pathname === accountPath && method === "GET" && recoveryWorkspace !== undefined &&
+      [403, 409, 503].includes(result.status) &&
+      result.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() === "application/json") {
+      void result.body?.cancel().catch(() => undefined);
+      const locale = billingLanguageFromHeader(accountAcceptLanguage);
+      if (result.status === 503) return failed("receiver-returned503", viewNavigationRecovery(recoveryWorkspace, locale, 503, true));
+      return billingReturnPage(recoveryWorkspace, locale, result.status,
+        locale === "ja" ? "請求情報を表示できません" : "Billing information unavailable",
+        locale === "ja" ? "ログイン状態とワークスペースの権限を確認して、料金画面を開き直してください。" :
+          "Check your sign-in and workspace permissions, then reopen billing.",
+        locale === "ja" ? "カードを登録した場合は、再登録する前に支払い方法を確認してください。" :
+          "If you just added a card, check your payment methods before trying again.");
+    }
     if (quoteInput && result.status === 400) {
       void result.body?.cancel().catch(() => undefined);
       return quoteInput(false);
