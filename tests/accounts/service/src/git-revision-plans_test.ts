@@ -43,6 +43,19 @@ const WORKSPACE = {
   updatedAt: "2026-08-21T00:00:00.000Z",
 };
 
+test("revision review pins the saved execution provider and never guesses for an unknown profile", async () => {
+  for (const [runnerId, expected] of [[undefined, "operator"], ["remote", "customer"],
+    ["managed", "operator"], ["missing", undefined]] as const) {
+    const fixture = revisionFixture({ runnerId, displayCompute: true });
+    const create = () => fixture.request("/api/v1/capsules/cap_revision/revision-plans", "POST",
+      { ref: "release/v2" }, { "idempotency-key": "revision-compute" });
+    const first = await create();
+    expect(first.status).toBe(201);
+    expect((await first.json()).revisionPlan.runnerComputeProvider).toBe(expected);
+    expect((await (await create()).json()).revisionPlan.runnerComputeProvider).toBe(expected);
+  }
+});
+
 test("Git revision plan reconciles an existing Capsule to one reviewable pinned Plan Run", async () => {
   const fixture = revisionFixture();
   await fixture.enableRealSourcesService();
@@ -1125,6 +1138,8 @@ type LostAckMutation = "sync" | "compatibility" | "plan";
 
 function revisionFixture(
   options: {
+    readonly runnerId?: string;
+    readonly displayCompute?: boolean;
     readonly loseAckOnce?: readonly LostAckMutation[];
     readonly deterministicConflict?: "sync" | "compatibility" | "plan_snapshot";
     readonly compatibilityLevel?: CapsuleCompatibilityReport["level"];
@@ -1196,6 +1211,7 @@ function revisionFixture(
   };
   let installConfig: InstallConfig = {
     ...defaultCapsuleInstallConfig(),
+    ...(options.runnerId ? { runnerId: options.runnerId } : {}),
     id: "cfg_revision",
     workspaceId: WORKSPACE.id,
     modulePath: "deploy/app",
@@ -1247,6 +1263,17 @@ function revisionFixture(
 
   const operations = {
     gitInstallPlans: planStore,
+    ...(options.displayCompute ? {
+      defaultInstallComputeProvider: (actor: string, workspace: string) =>
+        actor === WORKSPACE.ownerUserId && workspace === WORKSPACE.id ? "operator" as const : undefined,
+      listRunnerProfiles: async () => ({
+        runnerProfiles: ["remote", "managed"].map(id => ({
+          id, lifecycle: { state: "active" }, availability: { state: "available" },
+        })),
+        runnerConnectionNames: { remote: "Cloud", managed: "Compute" },
+        operatorRunnerProfileIds: ["managed"],
+      }),
+    } : {}),
     workspaces: {
       getWorkspace: async (id: string) => {
         if (id !== WORKSPACE.id) throw new Error("workspace not found");

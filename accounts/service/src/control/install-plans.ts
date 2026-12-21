@@ -281,11 +281,8 @@ export async function handleWorkspaceInstallPlans(
     }
     // Preserve the accepted connection's provider for display on replay.
     // The Run assignment and spending approval are still verified separately.
-    const compute = selected
-      ? catalog?.names && Object.hasOwn(catalog.names, selected)
-        ? catalog.operatorIds?.includes(selected) ? "operator" : "customer"
-        : undefined
-      : !delegateCapsuleId ? ctx.operations.defaultInstallComputeProvider?.(ctx.session.subject, workspaceId) : undefined;
+    const compute = delegateCapsuleId ? undefined
+      : installComputeProvider(ctx, workspaceId, selected, catalog);
     const attemptPlan: StoredGitInstallPlan = {
       ...(compute ? { runnerComputeProvider: compute } : {}),
       id: installPlanId(),
@@ -779,6 +776,26 @@ export async function saveInstallRunnerPreference(
 
 // Keep the internal profile, backend and credential policy server-side.
 // A catalog outage must not prevent recovery of an existing attempt.
+function installComputeProvider(
+  ctx: ControlDispatchContext,
+  workspaceId: string,
+  selected: string | undefined,
+  catalog: Awaited<ReturnType<typeof selectableRunners>> | undefined,
+) {
+  if (selected === undefined) return ctx.operations.defaultInstallComputeProvider?.(ctx.session.subject, workspaceId);
+  if (!catalog?.names || !Object.hasOwn(catalog.names, selected)) return undefined;
+  return catalog.operatorIds?.includes(selected) ? "operator" as const : "customer" as const;
+}
+
+/** Match the app's saved execution target, never the user's next-install preference. */
+export async function revisionComputeProvider(
+  ctx: ControlDispatchContext, workspaceId: string, runnerId: string | undefined,
+) {
+  if (ctx.session.appIds !== undefined || ctx.session.workspaceId !== undefined) return undefined;
+  const catalog = runnerId ? await selectableRunners(ctx, workspaceId) : undefined;
+  return installComputeProvider(ctx, workspaceId, runnerId, catalog);
+}
+
 async function selectableRunners(ctx: ControlDispatchContext, workspaceId?: string): Promise<{
   ids: string[]; operatorIds?: string[]; names?: Record<string, string>; images?: ListOpenGitInstallPlansResponse["runnerImages"];
 }> {

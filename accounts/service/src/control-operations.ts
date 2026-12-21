@@ -526,6 +526,13 @@ export interface ControlPlaneOperations {
       workspaceIds: readonly string[],
       limit?: number,
     ): Promise<readonly ActivityEvent[]>;
+    /** Indexed audit history for a single resource, when supported. */
+    listTargetPage?(
+      workspaceId: string,
+      targetType: string,
+      targetId: string,
+      params: PageParams,
+    ): Promise<Page<ActivityEvent>>;
     /** Keyset page across internal partitions; absent on older hosts. */
     listAcrossWorkspacesPage?(
       workspaceIds: readonly string[],

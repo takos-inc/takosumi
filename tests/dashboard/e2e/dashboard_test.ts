@@ -995,8 +995,8 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
     await expect.poll(() => versionReads).toBeGreaterThanOrEqual(2);
     await expect.poll(() => activityReads.slice(0, 2)).toEqual([
-      "/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100",
-      "/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100&cursor=hidden_rows",
+      "/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100&stateVersionId=sv_provider_apply_e2e",
+      "/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100&stateVersionId=sv_provider_apply_e2e&cursor=hidden_rows",
     ]);
     expect(activityReads.some((path) => path.startsWith("/api/v1/workspaces/"))).toBe(false);
     expect([...new Set(fixture.readinessRequests)]).toEqual([
@@ -1397,7 +1397,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await readinessTimers.evaluate(({ restore }) => restore());
     await page.clock.resume();
     expect(requests).toContain(`GET ${mutationOrigin}/api/v1/capsules/cap_provider_destination_e2e/state-versions`);
-    expect(requests).toContain(`GET ${mutationOrigin}/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100`);
+    expect(requests).toContain(`GET ${mutationOrigin}/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100&stateVersionId=sv_provider_apply_e2e`);
     expect(requests.filter((entry) => entry === `POST ${mutationOrigin}/api/v1/runs/run_provider_plan_e2e/apply`)).toHaveLength(1);
 
     const popupPromise = page.waitForEvent("popup");

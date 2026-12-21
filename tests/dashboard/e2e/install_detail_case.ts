@@ -2991,7 +2991,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(complete.getByRole("heading", { name: "Installed!", exact: true })).toBeVisible({ timeout: 20_000 });
       const open = complete.getByRole("link", { name: "Open", exact: true });
       await expect(open).toHaveAttribute("href", "https://apps.example.test/inline-app");
-      expect(activityReads).toContain(`/api/v1/capsules/${capId}/activity?limit=100`);
+      expect(activityReads).toContain(`/api/v1/capsules/${capId}/activity?limit=100&stateVersionId=sv_inline`);
       expect(activityReads.some((path) => path.startsWith("/api/v1/workspaces/"))).toBe(false);
       expect(launcherReads).toContain(`/api/v1/ui-surfaces?capsuleId=${capId}`);
       expect(launcherReads.some((path) => path.startsWith("/api/v1/workspaces/"))).toBe(false);

@@ -187,7 +187,7 @@ test("waiting approval exposes technical run details before approval", () => {
 
 test("readiness read failures stay retryable without swallowing auth or cancellation", () => {
   expect(source).toContain(
-    "readers.listCapsuleActivity(capsuleId, 100, { signal: retry.signal })",
+    "readers.listCapsuleActivity(capsuleId, 100, { signal: retry.signal, stateVersionId: version.id })",
   );
   expect(source).not.toContain("listActivity(workspaceId, 100).catch(() => [])");
   expect(source).toContain('kind: "read-failed"');
@@ -347,7 +347,7 @@ test("install readiness with an exact committed version reads it without fetchin
   try {
     expect(await check()).toBe("ready");
     expect(requests.sort()).toEqual([
-      "/api/v1/capsules/cap_shared/activity?limit=100",
+      "/api/v1/capsules/cap_shared/activity?limit=100&stateVersionId=sv_shared",
       "/api/v1/state-versions/sv_shared",
     ]);
 
@@ -371,7 +371,7 @@ test("install readiness with an exact committed version reads it without fetchin
     versionVisible = true;
     reply = () => Response.json({ stateVersion: version });
     expect(await check()).toBe("ready");
-    expect(requests).toContain("/api/v1/capsules/cap_shared/activity?limit=100");
+    expect(requests).toContain("/api/v1/capsules/cap_shared/activity?limit=100&stateVersionId=sv_shared");
 
     requests.length = 0;
     reply = () => Response.json({ error: { code: "route_not_found" } }, { status: 404 });
@@ -410,8 +410,8 @@ test("install readiness reads the app's sparse Activity without requiring Worksp
       { attempts: 1 },
     )).toBe("activation_pending");
     expect(calls.filter((path) => path.includes("/activity"))).toEqual([
-      "/api/v1/capsules/cap_shared/activity?limit=100",
-      "/api/v1/capsules/cap_shared/activity?limit=100&cursor=hidden_rows",
+      "/api/v1/capsules/cap_shared/activity?limit=100&stateVersionId=sv_shared",
+      "/api/v1/capsules/cap_shared/activity?limit=100&stateVersionId=sv_shared&cursor=hidden_rows",
     ]);
     expect(calls.some((path) => path.includes("/workspaces/"))).toBe(false);
   } finally {

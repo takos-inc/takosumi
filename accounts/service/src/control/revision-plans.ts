@@ -45,6 +45,7 @@ import {
   requireWorkspaceAccess,
   type ControlDispatchContext,
 } from "./shared.ts";
+import { revisionComputeProvider } from "./install-plans.ts";
 import { requireResourceAccess } from "./app-authorization.ts";
 import { declaredRepositoryManifestModulePath } from "./repo-owned-install-config.ts";
 import { readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
@@ -208,7 +209,9 @@ export async function handleCapsuleRevisionPlans(
   const capsuleExecutionAuthorityEpoch =
     await ctx.operations.capsules.getCapsuleExecutionAuthorityEpoch(capsule.id);
   const now = new Date().toISOString();
+  const compute = await revisionComputeProvider(ctx, capsule.workspaceId, installConfig.runnerId);
   const plan: StoredGitRevisionPlan = {
+    ...(compute ? { runnerComputeProvider: compute } : {}),
     id: revisionPlanId(),
     workspaceId: capsule.workspaceId,
     createdBy: ctx.session.subject,

@@ -246,7 +246,7 @@ export interface InstallReadinessReaders {
   readonly listCapsuleActivity: (
     capsuleId: string,
     limit?: number,
-    opts?: { readonly signal?: AbortSignal },
+    opts?: { readonly signal?: AbortSignal; readonly stateVersionId?: string },
   ) => ReturnType<typeof listCapsuleActivity>;
 }
 
@@ -390,7 +390,7 @@ export async function readInstallReadiness(
     // not turn that normal settling interval into an error.
     if (!version) return "settling";
     if (retry.signal?.aborted) throwReadAbort(retry.signal);
-    const activity = await readers.listCapsuleActivity(capsuleId, 100, { signal: retry.signal });
+    const activity = await readers.listCapsuleActivity(capsuleId, 100, { signal: retry.signal, stateVersionId: version.id });
     return stateVersionReadinessAfterApply(version, activity, capsuleId);
   }, retry);
 }

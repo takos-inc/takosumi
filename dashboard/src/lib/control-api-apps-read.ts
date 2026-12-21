@@ -206,8 +206,11 @@ export async function getCapsuleConfigurationContext(
 export async function listCapsuleActivity(
   capsuleId: string,
   limit = 100,
-  opts: Pick<RequestOpts, "signal" | "isCurrent" | "reuseRecentSharedAuthProbe"> = {},
+  opts: Pick<RequestOpts, "signal" | "isCurrent" | "reuseRecentSharedAuthProbe"> & {
+    readonly stateVersionId?: string;
+  } = {},
 ): Promise<readonly ActivityEvent[]> {
+  const { stateVersionId, ...requestOpts } = opts;
   const events: ActivityEvent[] = [];
   const cursors = new Set<string>();
   let cursor: string | undefined;
@@ -218,7 +221,7 @@ export async function listCapsuleActivity(
       events?: readonly ActivityEvent[];
       nextCursor?: unknown;
       incomplete?: boolean;
-    }>(`${BASE}/capsules/${encodeURIComponent(capsuleId)}/activity${query({ limit, cursor })}`, opts);
+    }>(`${BASE}/capsules/${encodeURIComponent(capsuleId)}/activity${query({ limit, stateVersionId, cursor })}`, requestOpts);
     if (!body || !Array.isArray(body.events) || body.incomplete === true) break;
     events.push(...body.events.slice(0, limit - events.length));
     if (events.length === limit || body.nextCursor === undefined) return events;

@@ -183,9 +183,10 @@ export default function RunCompletedLaunchSection(props: {
         : null;
     },
     (key, { refetching }) => {
-      const [id] = JSON.parse(key) as [string, string, string];
+      const [id, , stateVersionId] = JSON.parse(key) as [string, string, string];
       return listCapsuleActivity(id, 100, {
         ...props.readOptions(),
+        stateVersionId,
         reuseRecentSharedAuthProbe: !refetching,
       });
     },

@@ -82,6 +82,7 @@ interface ScannedActivityEntry {
 interface ScanInput {
   readonly ctx: ControlDispatchContext;
   readonly partitions: readonly string[];
+  readonly stateVersionId?: string;
   readonly request: AppActivityPageRequest;
   /** Marks the visible entries once per scanned store page, after attribution. */
   readonly markVisible: (entries: readonly ScannedActivityEntry[]) => Promise<void>;
@@ -90,7 +91,10 @@ interface ScanInput {
 async function scanAppActivity(input: ScanInput): Promise<AppActivityPage | undefined> {
   const { ctx } = input;
   const activity = ctx.operations.activity;
-  if (typeof activity.listAcrossWorkspacesPage !== "function") return undefined;
+  const readPage = input.stateVersionId === undefined
+    ? activity.listAcrossWorkspacesPage?.bind(activity, input.partitions)
+    : activity.listTargetPage?.bind(activity, input.partitions[0]!, "state_version", input.stateVersionId);
+  if (!readPage) return undefined;
   if (input.partitions.length === 0) return { events: [] };
   const limit = clampPageLimit(input.request.limit ?? APP_ACTIVITY_DEFAULT_LIMIT);
   const partitionCapsules = new Map<string, Promise<readonly Capsule[]>>();
@@ -114,7 +118,7 @@ async function scanAppActivity(input: ScanInput): Promise<AppActivityPage | unde
   const events: ActivityEvent[] = [];
   for (let scanned = 0; scanned < APP_ACTIVITY_SCAN_PAGES; scanned++) {
     ctx.assertActive?.();
-    const page = await activity.listAcrossWorkspacesPage.call(activity, input.partitions, {
+    const page = await readPage({
       limit,
       ...(last !== undefined ? { cursor: encodeCursor(last) } : {}),
     });
@@ -289,7 +293,23 @@ export async function handleCapsuleActivity(
   method: string,
 ): Promise<Response> {
   if (method !== "GET") return methodNotAllowed("GET");
-  const context = { route: `capsules/${capsule.id}/activity`, subject: ctx.session.subject };
+  // The Run engine records activation on the committed StateVersion. Seek
+  // directly to its indexed history while retaining the ordinary app visibility
+  // checks and binding the sealed continuation to this exact read.
+  const stateVersionId = ctx.url.searchParams.get("stateVersionId") ?? undefined;
+  let route = `capsules/${capsule.id}/activity`;
+  if (stateVersionId !== undefined) {
+    if (!stateVersionId || ctx.url.searchParams.getAll("stateVersionId").length !== 1) {
+      return errorJson("invalid_request", "Expected one stateVersionId", 400);
+    }
+    const { stateVersion } = await ctx.operations.getStateVersion(stateVersionId);
+    if (stateVersion.id !== stateVersionId || stateVersion.workspaceId !== capsule.workspaceId ||
+      stateVersion.capsuleId !== capsule.id) {
+      return errorJson("not_found", "StateVersion was not found.", 404);
+    }
+    route += `?stateVersionId=${encodeURIComponent(stateVersionId)}`;
+  }
+  const context = { route, subject: ctx.session.subject };
   const request = await readActivityPageRequest(ctx, context);
   if (!request.ok) return request.response;
   let others: Promise<ReadonlySet<string>> | undefined;
@@ -302,6 +322,7 @@ export async function handleCapsuleActivity(
   const page = await scanAppActivity({
     ctx,
     partitions: [capsule.workspaceId],
+    ...(stateVersionId !== undefined ? { stateVersionId } : {}),
     request: request.request,
     markVisible: async (entries) => {
       const needsOthers = entries.some(({ attributed: ids }) =>
