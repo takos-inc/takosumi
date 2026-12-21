@@ -570,7 +570,7 @@ async function exerciseCodeLane(options: {
   readonly nextHandlers?: "add" | "missing" | "changed" | "extra" | "wrong-pin" | "existing" | "ordinary" | "no-directory" | "intervening";
   readonly directory?: "add" | "intervening" | "wrong-pin" | "extra" | "ordinary" | "existing";
   readonly loginAdmission?: "transition" | "normal" | "missing" | "partial" | "already-present";
-  readonly installLimits?: "daily" | "daily-old" | "daily-other" | "daily-wrong" | "transition" | "ordinary" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
+  readonly installLimits?: "tls" | "tls-extra" | "tls-old" | "tls-wildcard" | "daily" | "daily-old" | "daily-other" | "daily-wrong" | "transition" | "ordinary" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
     "old-limit" | "wrong-limit" | "other-limit" | "candidate-drift" | "intervening-secret-version" | "unserved-secret-version";
   readonly apiKeys?: "transition" | "routine" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
     "issuer-changed" | "issuer-split" | "issuer-changed-after-upload" | "product-changed-after-upload" |
@@ -686,13 +686,17 @@ async function exerciseCodeLane(options: {
     `[vars]\nTAKOSUMI_TAKOFORM_V1_PRESET_HOSTS = '${JSON.stringify(presets)}'\n`);
   const withLimits = (apps: string, sources: string, connections: string) =>
     apiKeyConfigured.replace("[vars]\n", `[vars]\nTAKOSUMI_FREE_MAX_CAPSULES = "${apps}"\nTAKOSUMI_FREE_MAX_SOURCES = "${sources}"\nTAKOSUMI_FREE_MAX_CONNECTIONS = "${connections}"\nTAKOSUMI_RUN_QUOTA_MAX_PER_DAY = "3"\n`);
+  const tls = limits?.startsWith("tls");
+  const tlsConfig = (list: string) => withLimits("25", "50", "7").replace("[vars]\n", `[vars]\nTAKOSUMI_ALLOWED_PROVIDERS = "${list}"\n`);
+  const priorList = limits === "tls-wildcard" ? "takos-inc/edge,*" : "takos-inc/edge,hashicorp/random";
+  const newList = priorList + (limits === "tls-extra" ? ",hashicorp/http" : "") + ",registry.opentofu.org/hashicorp/tls";
   const daily = limits?.startsWith("daily");
   const dailyConfig = (day: string, month: string) => withLimits("25", "50", "7").replace(
     'TAKOSUMI_RUN_QUOTA_MAX_PER_DAY = "3"',
     [`TAKOSUMI_RUN_QUOTA_MAX_PER_DAY = "${day}"`, `TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH = "${month}"`,
       'TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT = "1"', 'TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS = "600000"'].join("\n"),
   );
-  const source = daily ? dailyConfig(limits === "daily-wrong" ? "61" : "60", limits === "daily-other" ? "201" : "200")
+  const source = tls ? tlsConfig(newList) : daily ? dailyConfig(limits === "daily-wrong" ? "61" : "60", limits === "daily-other" ? "201" : "200")
     : runnerBilling ? linkSource.replace("[vars]\n", [
     "[vars]", 'TAKOSUMI_BILLING_REQUIRED = "1"',
     ...(runnerBilling === "partial" ? [] : [`TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS = "${runnerBilling === "wrong-flag" ? "0" : "1"}"`]),
@@ -715,7 +719,8 @@ async function exerciseCodeLane(options: {
   const finalSource = injectPlatformExecutionEvidencePins(source, pins);
   const tag = `tks-stg-code-${"1".repeat(32)}`;
   const message = `takosumi-platform-staging-code ${pins.controllerArtifactDigest}`;
-  const predecessorSource = daily ? injectPlatformExecutionEvidencePins(dailyConfig(limits === "daily-old" ? "31" : "30", "200"), pins)
+  const predecessorSource = tls ? injectPlatformExecutionEvidencePins(tlsConfig(limits === "tls-old" ? newList : priorList), pins)
+    : daily ? injectPlatformExecutionEvidencePins(dailyConfig(limits === "daily-old" ? "31" : "30", "200"), pins)
     : limits
     ? injectPlatformExecutionEvidencePins(withLimits(limits === "old-limit" ? "6" : "5", "10", "7"), pins)
     : maintenance
@@ -975,7 +980,7 @@ async function exerciseCodeLane(options: {
       : maintenanceTransition ? runPlatformWorkerHostedAuthMaintenanceActivation
       : apiKeyTransition ? runPlatformWorkerApiKeyActivation
       : options.loginAdmission && options.loginAdmission !== "normal" && options.loginAdmission !== "missing" ? runPlatformWorkerLoginAdmissionRelease : runPlatformWorkerCodeRelease)(
-      limitsTransition ? [daily ? "apply-daily-runs" : "apply", "--config", configPath,
+      limitsTransition ? [tls ? "apply-tls-provider" : daily ? "apply-daily-runs" : "apply", "--config", configPath,
         "--predecessor", limits === "wrong-predecessor" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID,
         "--entry-digest", limits === "wrong-entry" ? `sha256:${"0".repeat(64)}` : pins.controllerArtifactDigest,
         "--dashboard-digest", limits === "wrong-dashboard" ? `sha256:${"0".repeat(64)}` : dashboardAssetTreeSeal(dashboardPath).digest,
@@ -2082,6 +2087,19 @@ test("shared staging install limits change only the two approved values on the s
     TAKOSUMI_FREE_MAX_CONNECTIONS: "7", TAKOSUMI_RUN_QUOTA_MAX_PER_DAY: "3",
   } });
   expect(result.activationArgs).not.toContain("--containers-rollout");
+});
+
+test("shared staging adds only the qualified TLS provider to the existing ceiling", async () => {
+  const result = await exerciseCodeLane({ installLimits: "tls" });
+  expect(result).toMatchObject({ error: undefined, uploadCount: 1, activationCount: 1, loginSmokeCount: 1 });
+  expect(Bun.TOML.parse(result.uploadConfigSource)).toMatchObject({ vars: {
+    TAKOSUMI_ALLOWED_PROVIDERS: "takos-inc/edge,hashicorp/random,registry.opentofu.org/hashicorp/tls",
+  } });
+  for (const installLimits of ["tls-extra", "tls-old", "tls-wildcard"] as const) {
+    const rejected = await exerciseCodeLane({ installLimits });
+    expect(rejected.error).toBeDefined();
+    expect(rejected).toMatchObject({ uploadCount: 0, activationCount: 0 });
+  }
 });
 
 test("shared staging daily runs only change 30 to 60 under the existing monthly cap", async () => {

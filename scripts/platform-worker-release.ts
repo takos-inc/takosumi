@@ -2217,7 +2217,7 @@ type PinnedPlatformActivation = Readonly<{
 
 type InstallLimitsActivation = Pick<PinnedPlatformActivation, "predecessor" | "entryDigest" | "dashboardDigest"> & {
   kind: "install-limits";
-  dailyRuns: boolean;
+  change: "apply" | "apply-daily-runs" | "apply-tls-provider";
 };
 
 export async function runPlatformInstallLimitsActivation(
@@ -2226,7 +2226,7 @@ export async function runPlatformInstallLimitsActivation(
   runtime: PlatformWorkerCodeRuntime = {},
 ): Promise<void> {
   const [action, configFlag, config, priorFlag, predecessor, entryFlag, entryDigest, dashboardFlag, dashboardDigest] = argv;
-  if (environment !== "staging" || argv.length !== 9 || (action !== "apply" && action !== "apply-daily-runs") ||
+  if (environment !== "staging" || argv.length !== 9 || (action !== "apply" && action !== "apply-daily-runs" && action !== "apply-tls-provider") ||
     configFlag !== "--config" || !config || !isAbsolute(config) ||
     priorFlag !== "--predecessor" || !predecessor || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(predecessor) ||
     entryFlag !== "--entry-digest" || !entryDigest || !SHA256.test(entryDigest) ||
@@ -2234,10 +2234,10 @@ export async function runPlatformInstallLimitsActivation(
     throw new Error("platform_worker_install_limits_arguments_invalid");
   }
   return runPlatformWorkerCodePublication(["apply", "--config", config], environment, runtime,
-    { kind: "install-limits", dailyRuns: action === "apply-daily-runs", predecessor, entryDigest, dashboardDigest });
+    { kind: "install-limits", change: action, predecessor, entryDigest, dashboardDigest });
 }
 
-function installLimitsPredecessorSource(source: string, dailyRuns: boolean): string {
+function installLimitsPredecessorSource(source: string, change: InstallLimitsActivation["change"]): string {
   const config = Bun.TOML.parse(source);
   const invalid = () => new Error("platform_worker_install_limits_config_invalid");
   if (!record(config) || !record(config.vars) || config.vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
@@ -2246,7 +2246,24 @@ function installLimitsPredecessorSource(source: string, dailyRuns: boolean): str
     config.vars.TAKOSUMI_FREE_MAX_CAPSULES !== "25" || config.vars.TAKOSUMI_FREE_MAX_SOURCES !== "50") {
     throw invalid();
   }
-  if (dailyRuns) {
+  if (change === "apply-tls-provider") {
+    // Only a registry-qualified addition to the existing restricted set.
+    const value = config.vars.TAKOSUMI_ALLOWED_PROVIDERS;
+    const extra = "registry.opentofu.org/hashicorp/tls";
+    if (typeof value !== "string" || !value.endsWith(`,${extra}`)) throw invalid();
+    const original = value.slice(0, -extra.length - 1);
+    const entries = original.split(",");
+    if (entries.some((entry) => !/^[a-z0-9-]+\/[a-z0-9-]+$/u.test(entry) || entry === "hashicorp/tls") ||
+      !entries.includes("takos-inc/edge")) throw invalid();
+    const before = source.replace(
+      /^([ \t]*TAKOSUMI_ALLOWED_PROVIDERS[ \t]*=[ \t]*)"[^"\r\n]+"/mu,
+      (_, prefix: string) => prefix + JSON.stringify(original),
+    );
+    const vars = { ...config.vars, TAKOSUMI_ALLOWED_PROVIDERS: original };
+    if (!platformWorkerCodeEqual(Bun.TOML.parse(before), { ...config, vars })) throw invalid();
+    return before;
+  }
+  if (change === "apply-daily-runs") {
     if (config.vars.TAKOSUMI_RUN_QUOTA_MAX_PER_DAY !== "60" ||
       config.vars.TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH !== "200" ||
       config.vars.TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT !== "1" ||
@@ -2761,7 +2778,7 @@ async function runPlatformWorkerCodePublication(
   const predecessorSource = addLoginAdmission
     ? platformLoginAdmissionPredecessorSource(configSource, platformTargetForEnvironment(environment).origin)
     : runnerBilling ? runnerBillingPredecessor(configSource, activation.runnerWorkspaceId!)
-    : installLimits ? installLimitsPredecessorSource(configSource, activation.dailyRuns)
+    : installLimits ? installLimitsPredecessorSource(configSource, activation.change)
     : activation
     ? platformPinnedActivationPredecessorSource(configSource, activation.kind, activationError("config_invalid"), activation.reviewedOrigin, activation.hostPreset)
     : configSource;
