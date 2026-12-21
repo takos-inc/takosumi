@@ -1,3 +1,4 @@
+import { runnerBillingWorkspaceAllowed } from "../billing_rpc.ts";
 import { recordRunnerRequest } from "../runner-request-observations.ts";
 import type {
   CloudflareWorkerEnv,
@@ -3160,13 +3161,13 @@ const createOpenTofuRunnerObjectClass = (
           observationLease.runId !== (action === "plan" ? runId : applyRunId)) return result;
       const plan = recordField(envelope.request, "planRun");
       const planId = plan && stringField(plan, "id");
-      if (!planId) return result;
+      if (!planId || !runnerBillingWorkspaceAllowed(this.env, plan && stringField(plan, "workspaceId"))) return result;
       try {
         // Only replay the conditional D1 write. The exact attempt and timing
         // must survive an unknown acknowledgement or it becomes a dispute.
         const window = { action, attemptId: crypto.randomUUID(), startedAt: requestStartedAt, durationMs } as const;
         const save = () => recordRunnerRequest(
-          this.env.TAKOSUMI_CONTROL_DB, observationLease, planId, window,
+          this.env.TAKOSUMI_CONTROL_DB, observationLease, planId, window, this.env.TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID,
         );
         const accepted = await save().catch(() => save());
         if (!accepted) console.warn("Runner request observation requires reconciliation");

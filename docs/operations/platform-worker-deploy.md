@@ -660,6 +660,56 @@ the same Worker and dashboard artifacts. It does not enable registration or
 sales on the organization service. Remove permission by restoring the
 immediately preceding Worker version and the previous private configuration.
 
+### Runner billing for one shared staging Workspace
+
+First publish and verify the Control code with the existing private config.
+The serving Version must already expose `PrivateRunnerExecutionWorker` and
+`PrivateRunnerObservationWorker` and use the shared-account Account link.
+Review the selected Workspace, the Control D1 observation schema, the Hosted
+checkout, approval, signed measurement and settlement configuration separately.
+Use the sole serving Hosted Version and both digests from the serving Control
+release. The activation accepts no code, dashboard or unrelated binding changes.
+
+Copy the private config outside the repository. Add these three lines under
+its existing `[vars]`, replacing the placeholder with the reviewed Workspace ID.
+
+```toml
+TAKOSUMI_BILLING_REQUIRED = "1"
+TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS = "1"
+TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID = "<workspace-id>"
+```
+
+Append this separate block in the order shown. Preserve the existing `HOSTED`
+service for Account requests.
+
+```toml
+[[services]]
+binding = "TAKOSUMI_BILLING"
+service = "takosumi-hosted-staging"
+entrypoint = "HostedBillingEntrypoint"
+```
+
+Pass the independently reviewed Workspace ID immediately after `apply`.
+Keep the clean source pin beside the proposed private config.
+
+```sh
+bun run deploy -- takosumi-platform-staging-runner-billing apply \
+  --workspace-id "$WORKSPACE_ID" --config "$CONFIG" \
+  --predecessor "$CONTROL_VERSION" --hosted-version "$HOSTED_VERSION" \
+  --entry-digest "$ENTRY_DIGEST" --dashboard-digest "$DASHBOARD_DIGEST"
+bun run deploy -- takosumi-platform-staging status --config "$CONFIG"
+```
+
+Status checks the exact Workspace, three variables, RPC target and private
+handlers. It reports binding names and types only. Use the activated config
+unchanged for subsequent `takosumi-platform-staging-code` updates. The activation
+does not prove an actual purchase or execution. Verify the selected official
+Run and an unaffected self-managed Run separately. On an uncertain upload or
+promotion, inspect Version history and current traffic before any further write.
+Keep the scope pinned through all outstanding work. To reverse, stop new
+approvals, reconcile reservations and settlement retries, then restore the prior
+staging Version and its private config together.
+
 ### Realized Hosted extension descriptors
 
 `TAKOSUMI_PLATFORM_EXTENSIONS` is operator-realized config outside this

@@ -673,6 +673,8 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   readonly billingExtensionFactory?: BillingExtensionFactory;
   /** Operator-only invariant: Workspace showback settings cannot bypass this port. */
   readonly billingEnforcementRequired?: boolean;
+  /** Trusted host restriction to externally funded Runs in one Workspace. */
+  readonly billingRunnerWorkspaceId?: string;
   /** Optional override for deployment-wide provider allowlist & mirror-only ceiling. */
   readonly operatorProviderPolicy?: OperatorProviderPolicyCeiling;
   /** Optional override for operator-configured free-tier Run quotas & resource caps. */
@@ -1537,6 +1539,8 @@ export async function createTakosumiService(
     ...(showbackRater ? { showbackRater } : {}),
     ...(billingEnforcement ? { billingEnforcement } : {}),
     ...(quotaPolicy ? { quotaPolicy } : {}),
+    ...(options.billingRunnerWorkspaceId !== undefined
+      ? { billingRunnerWorkspaceId: options.billingRunnerWorkspaceId } : {}),
     ...(options.billingEnforcementRequired === true
       ? { billingEnforcementRequired: true }
       : {}),

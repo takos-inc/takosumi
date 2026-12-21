@@ -157,3 +157,10 @@ test("only a terminal never-started official Plan confirms cancellation",async()
   await cancel(own);
   expect(await readCancelledRunnerPlan(own,request)).toBeNull();
 });
+
+test("scoped observation verifies the original Workspace in the lease write", async () => {
+  const db = await fixture();
+  expect(await recordRunnerRequest(db, lease, "plan", plan, "other")).toBe(false);
+  expect(await db.prepare("select count(*) n from runner_request_observations").first()).toEqual({ n: 0 });
+  expect(await recordRunnerRequest(db, lease, "plan", plan, "ws")).toBe(true);
+});

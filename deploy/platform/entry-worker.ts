@@ -1,3 +1,4 @@
+import { runnerBillingWorkspaceAllowed } from "../../worker/src/billing_rpc.ts";
 import { readCurrentWorkspaceBinding } from "./current-workspace-binding.ts";
 import { readCancelledRunnerPlan, readRunnerRequests } from "../../worker/src/runner-request-observations.ts";
 import platformWorker, {
@@ -107,7 +108,7 @@ async function runnerExecution(bindings: VersionedPlatformEnv, input: Parameters
   try {
     const env = composeTakoserverHostedWorkerEnv(bindings);
     if (input?.phase === "cancelled") {
-      if (env.TAKOSUMI_BILLING_REQUIRED !== "1" || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1") return null;
+      if (!runnerBillingWorkspaceAllowed(env, input.workspaceId) || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1") return null;
       return await readCancelledRunnerPlan(env.TAKOSUMI_CONTROL_DB,input);
     }
     return await readPlatformRunnerExecution(env, input);

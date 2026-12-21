@@ -19,7 +19,7 @@ const validTime = (start: number, duration: number) =>
 // Core in the same statement as the lease check. Never persist lease tokens.
 // A different observation of the same Run makes its timing unusable.
 export async function recordRunnerRequest(
-  db: D1Database, lease: StoredRunLease, planId: string, window: Window,
+  db: D1Database, lease: StoredRunLease, planId: string, window: Window, workspaceId?: string,
 ): Promise<boolean> {
   if (!id(lease.runId) || !lease.leaseToken || !id(planId) || !id(window.attemptId) ||
       !["plan","apply","destroy"].includes(window.action) ||
@@ -33,6 +33,7 @@ export async function recordRunnerRequest(
       ?1,?2,?3,?4,0
     from runs r join runs p on p.id=?5 and p.space_id=r.space_id and p.installation_id=r.installation_id
     where r.id=?6 and r.status='running' and r.lease_token=?7
+      and (?8 is null or r.space_id=?8)
       and json_extract(r.run_json,'$.id')=r.id and json_extract(r.run_json,'$.status')=r.status
       and json_extract(r.run_json,'$.workspaceId')=r.space_id and json_extract(r.run_json,'$.capsuleId')=r.installation_id
       and json_extract(p.run_json,'$.id')=p.id and json_extract(p.run_json,'$.status')=p.status
@@ -53,7 +54,7 @@ export async function recordRunnerRequest(
        or workspace_id<>excluded.workspace_id or capsule_id<>excluded.capsule_id
        or inputs_digest<>excluded.inputs_digest then 1 else disputed end
     returning disputed`).bind(window.action, window.attemptId, window.startedAt, window.durationMs,
-      planId, lease.runId, lease.leaseToken).first<{disputed:number}>();
+      planId, lease.runId, lease.leaseToken, workspaceId ?? null).first<{disputed:number}>();
   return result?.disputed === 0;
 }
 

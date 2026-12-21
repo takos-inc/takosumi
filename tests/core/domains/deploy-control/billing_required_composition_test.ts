@@ -42,7 +42,7 @@ function applyRun(): ApplyRun {
   };
 }
 
-async function fixture(required: boolean, settings?: BillingSettings) {
+async function fixture(required: boolean, settings?: BillingSettings, runnerWorkspaceId?: string, selfManaged = false) {
   const store = new InMemoryOpenTofuControlStore();
   await store.putWorkspace({
     id: "ws_required", handle: "required", displayName: "Required", type: "personal",
@@ -61,7 +61,8 @@ async function fixture(required: boolean, settings?: BillingSettings) {
     capsuleId: "cap_required", ownerAccountId: "canonical_owner", ownershipEpoch: 0,
     managementState: "active", managementEpoch: 0, storageRoot: "apps/cap_required",
   })).toBe(true);
-  await store.putPlanRun(planRun());
+  const assigned = planRun({ runnerAssignment: { runnerProfileId: "opentofu-default", executorId: "host", selfManaged } });
+  await store.putPlanRun(runnerWorkspaceId ? assigned : planRun());
   await store.putApplyRun(applyRun());
   const calls: Array<{ method: string; context: unknown }> = [];
   const port: BillingRpcService = {
@@ -80,13 +81,14 @@ async function fixture(required: boolean, settings?: BillingSettings) {
       if (!workspace) throw new Error("missing test Workspace");
       return workspace;
     },
+    ...(runnerWorkspaceId === undefined ? {} : { runnerWorkspaceId }),
     enforcementRequired: required, rater: port, enforcement: port, quota: port,
   });
   const result = {
     planDigest: "sha256:plan", planArtifact: { kind: "remote", ref: "plan", digest: "sha256:artifact" },
     planResourceChanges: [{ address: "test.one", type: "test", actions: ["create"] }],
   };
-  return { billing, store, calls, result, port };
+  return { billing, store, calls, result, port, assigned };
 }
 
 test("required Runner admission checks first and last without creating a new hold or rating", async () => {
@@ -402,4 +404,39 @@ test("only the initial explicit spend review parks a queued operator Plan", asyn
   }
   port.evaluatePlanQuota=async()=>({reasons:[pending,"payment_required"]});
   await expect(billing.preparePlanAdmission(queued)).rejects.toMatchObject({details:{reason:"plan_billing_denied"}});
+});
+
+test("scoped host uses the pinned assignment throughout admission and settlement", async () => {
+  for (const [scope, selfManaged, settings] of [
+    ["ws_required", false, "disabled"], ["ws_required", true, "disabled"],
+    ["ws_required", true, "showback"], ["ws_other", false, "disabled"], ["ws_other", false, "showback"],
+  ] as const) {
+    const { billing, assigned, calls, result } = await fixture(true, { mode: settings }, scope, selfManaged);
+    const selected = scope === assigned.workspaceId && !selfManaged;
+    const check = await billing.preparePlanAdmission(assigned);
+    expect(Boolean(check)).toBe(selected);
+    await check?.();
+    const evaluation = await billing.evaluatePlanBilling({ planRun: assigned, result, now, policyPassedBeforeBilling: true });
+    const plan = { ...assigned, auditEvents: [{ id: "audit", type: "plan.policy_evaluated", at: now, data: { billing: evaluation.audit! } }] };
+    await billing.assertApplyBillingAllowed(plan);
+    await billing.captureApplyBillingUsage({ planRun: plan, applyRun: applyRun(), now });
+    await billing.releaseApplyBilling(plan);
+    await billing.rateUsageMeasurement({
+      workspaceId: assigned.workspaceId, capsuleId: "cap_required", runId: "apply_required", kind: "runner_minute",
+      quantity: 1, source: "runner", createdAt: new Date(now).toISOString(),
+    });
+    expect(calls.map(c => c.method)).toEqual(selected ? [
+      "evaluatePlanQuota", "evaluatePlanQuota", "ratePlan", "evaluatePlanQuota", "reservePlanBilling",
+      "assertReservationSatisfied", "captureRunBilling", "releaseReservation", "rateUsage",
+    ] : []);
+  }
+});
+
+test("scoped billing never guesses missing funding or settles another Workspace's Apply", async () => {
+  const { billing, assigned, calls } = await fixture(true, undefined, "ws_required");
+  await expect(billing.preparePlanAdmission(planRun())).rejects.toThrow("funding");
+  await expect(billing.captureApplyBillingUsage({
+    planRun: assigned, applyRun: { ...applyRun(), workspaceId: "other" }, now,
+  })).rejects.toThrow("does not match");
+  expect(calls).toEqual([]);
 });

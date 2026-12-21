@@ -1,3 +1,4 @@
+import { runnerBillingWorkspaceAllowed } from "../billing_rpc.ts";
 import type { CloudflareWorkerEnv, OpenTofuRunAction } from "../bindings.ts";
 import { cachedRunOwnerDeployControlService } from "../deploy_control_seam.ts";
 import {
@@ -361,13 +362,19 @@ export class OpenTofuRunOwnerObject {
     }
   }
 
+  #observesApproval(workspaceId: string) {
+    return this.env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS === "1" &&
+      (this.env.TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID === undefined ||
+        runnerBillingWorkspaceAllowed(this.env, workspaceId));
+  }
+
   async #schedule(input: RunOwnerStartRequest): Promise<RunOwnerRecord> {
     const action = dispatchableAction(input.action);
     if (!action) {
       throw new Error("unsupported run action");
     }
     const existing = await this.#readRecord();
-    if (input.cause === "approval_received" && (this.env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" || action !== "plan" ||
+    if (input.cause === "approval_received" && (!this.#observesApproval(input.workspaceId) || action !== "plan" ||
         (existing && (existing.workspaceId !== input.workspaceId || existing.runId !== input.runId ||
           existing.action !== action)))) throw new Error("invalid approval wake");
     if (existing) {
@@ -621,7 +628,7 @@ export class OpenTofuRunOwnerObject {
       let reviewUntil: number | undefined;
       const control: RunOwnerDispatchControl = {
         ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
-        ...(record.action === "plan" && this.env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS === "1" ? {
+        ...(record.action === "plan" && this.#observesApproval(record.workspaceId) ? {
           onPlanApprovalPending: (expiry: number) => {
             if (Number.isSafeInteger(expiry) && expiry > now && expiry <= now + 3_600_000) reviewUntil = expiry;
           },

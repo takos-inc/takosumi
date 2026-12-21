@@ -2205,7 +2205,8 @@ function withStagingHandlers(
 }
 
 type PinnedPlatformActivation = Readonly<{
-  kind: "api-key" | "hosted-auth-maintenance" | "next-account" | "checkout-origin" | "host-preset";
+  kind: "api-key" | "hosted-auth-maintenance" | "next-account" | "checkout-origin" | "host-preset" | "runner-billing";
+  runnerWorkspaceId?: string;
   reviewedOrigin?: string;
   hostPreset?: Readonly<{ id: string; label: string }>;
   predecessor: string;
@@ -2314,6 +2315,85 @@ export async function runPlatformNextAccountActivation(
       ...(reviewedOrigin ? { reviewedOrigin } : {}), ...(hostPreset ? { hostPreset } : {}),
     },
   );
+}
+
+const runnerBillingService = {
+  binding: "TAKOSUMI_BILLING",
+  service: "takosumi-hosted-staging",
+  entrypoint: "HostedBillingEntrypoint",
+} as const;
+const runnerBillingVars = [
+  "TAKOSUMI_BILLING_REQUIRED", "TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS", "TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID",
+] as const;
+const runnerBillingNames = new Set<string>([runnerBillingService.binding, ...runnerBillingVars]);
+const runnerWorkspacePattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u;
+
+export async function runPlatformRunnerBillingActivation(
+  argv: readonly string[],
+  environment: PlatformEnvironment = "staging",
+  runtime: PlatformWorkerCodeRuntime = {},
+): Promise<void> {
+  const error = "platform_worker_runner_billing_activation_arguments_invalid";
+  const runnerWorkspaceId = argv[2];
+  if (argv[0] !== "apply" || argv[1] !== "--workspace-id" ||
+      !runnerWorkspaceId || !runnerWorkspacePattern.test(runnerWorkspaceId)) throw new Error(error);
+  const { config, ...pins } = parsePinnedPlatformActivationArgs(
+    ["apply", ...argv.slice(3)], environment, "--hosted-version", error,
+  );
+  return runPlatformWorkerCodePublication(["apply", "--config", config], environment, runtime,
+    { kind: "runner-billing", ...pins, runnerWorkspaceId });
+}
+
+// Validate both the activation proposal and every subsequent code/status read.
+function runnerBillingScope(config: Record<string, unknown>, environment: PlatformEnvironment): string | undefined {
+  const vars = record(config.vars) ? config.vars : {};
+  const services = Array.isArray(config.services) ? config.services : [];
+  const bindings = services.filter(entry => record(entry) &&
+    (runnerBillingNames.has(String(entry.binding)) || entry.entrypoint === runnerBillingService.entrypoint));
+  if (!bindings.length && !Object.keys(vars).some(name => runnerBillingNames.has(name))) return;
+  const workspaceId = vars.TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID;
+  if (environment !== "staging" || vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
+      vars.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
+      vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== platformTargetForEnvironment("staging").origin ||
+      !nextAccountOnly(JSON.parse(String(vars.TAKOSUMI_PLATFORM_EXTENSIONS))) ||
+      vars.TAKOSUMI_BILLING_REQUIRED !== "1" || vars.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" ||
+      typeof workspaceId !== "string" || !runnerWorkspacePattern.test(workspaceId) ||
+      "TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION" in vars || "TAKOSUMI_BILLING" in vars ||
+      "TAKOSUMI_BILLING_EXTENSION_FACTORY" in vars ||
+      !platformWorkerCodeEqual(bindings, [runnerBillingService])) {
+    throw new Error("platform_worker_runner_billing_config_invalid");
+  }
+  return workspaceId;
+}
+
+function hasRunnerBillingHandlers(handlers: readonly unknown[]): boolean {
+  return [stagingHandlerSets["runner-reader"][0], stagingHandlerSets["next-handlers"][0]].every(expected => {
+    const matches = handlers.filter(item => record(item) && item.name === expected.name);
+    const entry = matches[0];
+    return matches.length === 1 && record(entry) && Array.isArray(entry.handlers) &&
+      platformWorkerCodeEqual([...entry.handlers].sort(), expected.handlers);
+  });
+}
+
+function runnerBillingPredecessor(source: string, workspaceId: string): string {
+  const invalid = () => new Error("platform_worker_runner_billing_activation_config_invalid");
+  const config = Bun.TOML.parse(source);
+  if (!record(config) || !record(config.vars) || !Array.isArray(config.services) ||
+      runnerBillingScope(config, "staging") !== workspaceId) throw invalid();
+  const vars = { ...config.vars };
+  let before = source;
+  for (const name of runnerBillingVars) {
+    const line = new RegExp(`^${name}[ \t]*=[ \t]*"[^"\r\n]+"[ \t]*\r?\n`, "gmu");
+    if (Array.from(before.matchAll(line)).length !== 1) throw invalid();
+    before = before.replace(line, "");
+    delete vars[name];
+  }
+  const block = /^\[\[services\]\][ \t]*\r?\nbinding[ \t]*=[ \t]*"TAKOSUMI_BILLING"[ \t]*\r?\nservice[ \t]*=[ \t]*"takosumi-hosted-staging"[ \t]*\r?\nentrypoint[ \t]*=[ \t]*"HostedBillingEntrypoint"[ \t]*(?:\r?\n|$)/gmu;
+  if (Array.from(before.matchAll(block)).length !== 1) throw invalid();
+  before = before.replace(block, "");
+  const services = config.services.filter(entry => !record(entry) || entry.binding !== runnerBillingService.binding);
+  if (!platformWorkerCodeEqual(Bun.TOML.parse(before), { ...config, vars, services })) throw invalid();
+  return before;
 }
 
 function parsePinnedPlatformActivationArgs(
@@ -2630,10 +2710,12 @@ async function runPlatformWorkerCodePublication(
   const hostedMaintenance = activation?.kind === "hosted-auth-maintenance";
   const checkoutOrigin = activation?.kind === "checkout-origin";
   const hostPreset = activation?.kind === "host-preset";
-  const hostedDependency = hostedMaintenance || nextAccount || checkoutOrigin || hostPreset;
+  const runnerBilling = activation?.kind === "runner-billing";
+  const hostedDependency = hostedMaintenance || nextAccount || checkoutOrigin || hostPreset || runnerBilling;
   const sealThroughHistory = hostedDependency || installLimits || !!handlerChange;
   const resultKind = installLimits ? "takosumi.platform-worker-staging-install-limits@v1"
     : handlerChange ? `takosumi.platform-worker-staging-${handlerChange.kind}@v1`
+    : runnerBilling ? "takosumi.platform-worker-staging-runner-billing@v1"
     : hostPreset ? "takosumi.platform-worker-staging-host-preset@v1"
     : checkoutOrigin ? "takosumi.platform-worker-staging-checkout-origin@v1"
     : nextAccount ? "takosumi.platform-worker-staging-next-account@v1"
@@ -2641,7 +2723,7 @@ async function runPlatformWorkerCodePublication(
     : activation ? "takosumi.platform-worker-staging-api-keys@v1"
     : addLoginAdmission ? "takosumi.platform-worker-staging-login-admission@v1" : "takosumi.platform-worker-staging-code@v1";
   const activationError = (reason: string) => handlerChange ? `platform_${handlerChange.kind.replace("-", "_")}_${reason}` : `platform_worker_${
-    installLimits ? "install_limits" : hostPreset ? "host_preset" : checkoutOrigin ? "checkout_origin" : nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
+    installLimits ? "install_limits" : runnerBilling ? "runner_billing" : hostPreset ? "host_preset" : checkoutOrigin ? "checkout_origin" : nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
   }_activation_${reason}`;
   if (environment !== "staging" ||
     (argv[0] !== "apply" && (argv[0] !== "resume" || transition))) {
@@ -2667,6 +2749,7 @@ async function runPlatformWorkerCodePublication(
   const requiresLoginAdmission = assertPlatformLoginAdmission(configSource);
   const predecessorSource = addLoginAdmission
     ? platformLoginAdmissionPredecessorSource(configSource, platformTargetForEnvironment(environment).origin)
+    : runnerBilling ? runnerBillingPredecessor(configSource, activation.runnerWorkspaceId!)
     : installLimits ? installLimitsPredecessorSource(configSource)
     : activation
     ? platformPinnedActivationPredecessorSource(configSource, activation.kind, activationError("config_invalid"), activation.reviewedOrigin, activation.hostPreset)
@@ -2782,6 +2865,9 @@ async function runPlatformWorkerCodePublication(
       throw new Error("platform_worker_code_resume_predecessor_changed");
     }
     if (activation && (predecessorVersionId !== activation.predecessor ||
+      (runnerBilling && (baseline.secrets.some(name => runnerBillingNames.has(name) ||
+        name === "TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION" || name === "TAKOSUMI_BILLING_EXTENSION_FACTORY") ||
+        !hasRunnerBillingHandlers(baseline.version.namedHandlers))) ||
       (hostPreset && baseline.secrets.includes("TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS")) ||
       (checkoutOrigin && baseline.secrets.includes(checkoutOriginFlag)) ||
       (hostedMaintenance && baseline.secrets.includes(hostedAuthMaintenanceFlag)))) {
@@ -3706,6 +3792,7 @@ export async function inspectPlatformWorkerStatus(
       immutableVersion.stdout,
       platformTargetForEnvironment(environment).hostedService,
       servingVersionId,
+      configSource,
     );
     const container = await readPlatformContainer(
       projection.path,
@@ -3784,6 +3871,11 @@ async function plan(
   );
   const configSource = new TextDecoder("utf-8", { fatal: true }).decode(config);
   assertConfigTargetsSource(configSource, environment);
+  // The full release changes code and infrastructure together. Scoped billing
+  // is admitted only by its pinned transition and preserved by the code lane.
+  if (runnerBillingScope(Bun.TOML.parse(configSource) as Record<string, unknown>, environment)) {
+    throw new Error("platform_worker_runner_billing_requires_staging_code_lane");
+  }
   // The config names a commit; this checkout has to BE that commit. Everything
   // below — the dashboard build, the git archive, the injected paths — is then
   // derived from the pinned identity rather than from wherever this script sits.
@@ -6361,6 +6453,7 @@ export function assertPlatformWorkerStatusVersion(
   stdout: string,
   expectedHostedService: string,
   expectedVersionId: string,
+  configSource?: string,
 ): readonly Readonly<{ name: string; type: string }>[] {
   assertPublishedVersion(stdout, expectedHostedService);
   let value: unknown;
@@ -6383,7 +6476,25 @@ export function assertPlatformWorkerStatusVersion(
     throw new Error("platform_worker_release_status_version_invalid");
   }
   const bindings: unknown[] = resources.bindings;
-  return REQUIRED_BINDINGS.map((name) => {
+  const names = [...REQUIRED_BINDINGS] as string[];
+  if (configSource !== undefined) {
+    const config = Bun.TOML.parse(configSource) as Record<string, unknown>;
+    const scope = runnerBillingScope(config, expectedHostedService === runnerBillingService.service ? "staging" : "production");
+    const actual = bindings.filter(binding => record(binding) &&
+      (runnerBillingNames.has(String(binding.name ?? binding.binding)) ||
+        binding.entrypoint === runnerBillingService.entrypoint));
+    if (scope !== undefined) {
+      const expected = platformWorkerCodeExpectedBindings(config);
+      if (actual.length !== runnerBillingNames.size ||
+          !record(resources.script) || !Array.isArray(resources.script.named_handlers) ||
+          !hasRunnerBillingHandlers(resources.script.named_handlers) ||
+          [...runnerBillingNames].some(name => !actual.some(binding => platformWorkerCodeEqual(binding, expected.get(name))))) {
+        throw new Error("platform_worker_release_status_runner_billing_mismatch");
+      }
+      names.push(...runnerBillingNames);
+    } else if (actual.length) throw new Error("platform_worker_release_status_runner_billing_mismatch");
+  }
+  return names.map((name) => {
     const binding = bindings.find(
       (entry) =>
         record(entry) && (entry.name === name || entry.binding === name),
@@ -6434,7 +6545,7 @@ export function assertPlatformWorkerCodeVersionMatchesConfig(
     "script",
     "script_runtime",
   ]);
-  assertPlatformWorkerStatusVersion(stdout, hostedService, String(version.id));
+  assertPlatformWorkerStatusVersion(stdout, hostedService, String(version.id), configSource);
   const script = version.resources.script;
   const runtime = version.resources.script_runtime;
   if (!record(script) || !Array.isArray(script.named_handlers) || !record(runtime)) {
@@ -6645,6 +6756,7 @@ function platformWorkerCodeExpectedBindings(
       name: value.binding,
       environment: "production",
       service: value.service,
+      ...(value.entrypoint === undefined ? {} : { entrypoint: value.entrypoint }),
       type: "service",
     });
   }
@@ -8282,6 +8394,7 @@ export function assertConfigTargetsSource(
   let handlerKeysBound = false;
   try {
     const parsed = Bun.TOML.parse(source) as Record<string, unknown>;
+    runnerBillingScope(parsed, environment);
     const compatibilityFlags = parsed.compatibility_flags;
     requestSignalEnabled =
       Array.isArray(compatibilityFlags) &&

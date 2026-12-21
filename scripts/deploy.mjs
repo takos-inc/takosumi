@@ -68,6 +68,7 @@ const PLATFORM_STAGING_CODE = {
 
 const INSTALL_LIMITS = "takosumi-platform-staging-install-limits";
 const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
+const RUNNER_BILLING = "takosumi-platform-staging-runner-billing";
 const RUNNER_READER = "takosumi-platform-staging-runner-reader";
 const NEXT_HANDLERS = "takosumi-platform-staging-next-handlers";
 const WORKSPACE_DIRECTORY = "takosumi-platform-staging-workspace-directory";
@@ -270,6 +271,19 @@ const CONTRACT = {
         "post-conditions": "read back the sole Account link and retain the current authentication, data, Runner and core discovery",
         reversal: "restore the preceding staging Worker Version to undo the selected Account link, checkout origin or Host preset change",
         "failure-handling": "reject drift and do not repeat uploads or promotions on ambiguous responses",
+      },
+    },
+    {
+      surface: RUNNER_BILLING,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the serving platform and Hosted Versions, source, Worker entry, dashboard and one reviewed Workspace",
+        "independent-review": "review the Workspace, billing RPC target, observation schema, consent and settlement readiness",
+        "post-conditions": "verify the three exact variables and private HostedBillingEntrypoint binding with unchanged code and unrelated settings",
+        reversal: "stop new work and reconcile all outstanding approvals and charges before restoring the preceding staging Worker and config",
+        "failure-handling": "stop on drift or uncertain mutation and inspect serving history before any recovery",
       },
     },
     {
@@ -702,6 +716,12 @@ if (selected === INSTALL_LIMITS) {
 if (selected === NEXT_ACCOUNT) {
   const { runPlatformNextAccountActivation } = await import("./platform-worker-release.ts");
   await runPlatformNextAccountActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === RUNNER_BILLING) {
+  const { runPlatformRunnerBillingActivation } = await import("./platform-worker-release.ts");
+  await runPlatformRunnerBillingActivation(process.argv.slice(3), "staging");
   process.exit(0);
 }
 

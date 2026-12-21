@@ -523,6 +523,8 @@ export interface OpenTofuControllerDependencies {
   readonly quotaPolicy?: QuotaPolicy;
   /** Explicit host invariant independent of the Workspace's showback setting. */
   readonly billingEnforcementRequired?: boolean;
+  /** Trusted host restriction to externally funded Runs in one Workspace. */
+  readonly billingRunnerWorkspaceId?: string;
 }
 
 /**
@@ -692,6 +694,8 @@ export class OpenTofuController {
         ? { enforcement: dependencies.billingEnforcement }
         : {}),
       ...(dependencies.quotaPolicy ? { quota: dependencies.quotaPolicy } : {}),
+      ...(dependencies.billingRunnerWorkspaceId !== undefined
+        ? { runnerWorkspaceId: dependencies.billingRunnerWorkspaceId } : {}),
       ...(dependencies.billingEnforcementRequired === true
         ? { enforcementRequired: true }
         : {}),

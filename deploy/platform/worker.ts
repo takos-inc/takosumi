@@ -1,3 +1,4 @@
+import { runnerBillingWorkspaceAllowed } from "../../worker/src/billing_rpc.ts";
 import { runnerObservationReady } from "../../worker/src/runner-request-observations.ts";
 import { runSourceMaintenanceSchedule } from "../../worker/src/source_maintenance_schedule.ts";
 import { disabledInventoryResponse } from "../../core/api/inventory_response.ts";
@@ -489,7 +490,7 @@ export async function resumePlatformRunnerPlan(
   input: Parameters<TakosumiOperations["controller"]["resumeRunnerPlan"]>[0],
   operationsFor: (env: CloudflareWorkerEnv) => Promise<Pick<TakosumiOperations, "controller">> = takosumiOperationsFor,
 ) {
-  if (env.TAKOSUMI_BILLING_REQUIRED !== "1" || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" ||
+  if (!runnerBillingWorkspaceAllowed(env, input?.workspaceId) || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" ||
     !input || typeof input !== "object" || Array.isArray(input) ||
     Object.keys(input).sort().join(",") !== "billingSubjectId,planRunId,workspaceId" ||
     !Object.values(input).every(value=>typeof value==="string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u.test(value))) return false;
@@ -507,11 +508,11 @@ export async function readPlatformRunnerExecution(
 }
 
 export async function readRunnerExecutionWith(
-  env: Pick<CloudflareWorkerEnv, "TAKOSUMI_BILLING_REQUIRED" | "TAKOSUMI_CONTROL_DB" | "TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS">,
+  env: Parameters<typeof runnerBillingWorkspaceAllowed>[0] & Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB">,
   input: Parameters<TakosumiOperations["controller"]["readRunnerExecution"]>[0],
   open: () => Promise<Pick<TakosumiOperations, "controller">>,
 ) {
-  if (env.TAKOSUMI_BILLING_REQUIRED !== "1" || !input || typeof input !== "object" ||
+  if (!runnerBillingWorkspaceAllowed(env, input?.workspaceId) || !input || typeof input !== "object" ||
     Array.isArray(input)) return null;
   const { workspaceId, planRunId, phase, applyRunId } = input;
   const id = (value: unknown) => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u.test(value);

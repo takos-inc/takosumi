@@ -493,3 +493,20 @@ test("private Runner dispatch requires observed billing and only exact opaque id
   expect(await resumePlatformRunnerPlan(env as never,input,operations)).toBe(true);
   expect(calls).toEqual([input]);
 });
+
+test("scoped Runner proof and wake reject other Workspaces before opening Control", async () => {
+  const { readPlatformRunnerExecution, resumePlatformRunnerPlan } = await import("../../../deploy/platform/worker.ts");
+  const env = { TAKOSUMI_BILLING_REQUIRED: "1", TAKOSUMI_ENVIRONMENT: "staging",
+    TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID: "selected", TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "1" };
+  let opened = 0;
+  const open = async () => {
+    opened++;
+    return { controller: { readRunnerExecution: () => null, resumeRunnerPlan: () => true } } as never;
+  };
+  for (const workspaceId of ["other", "selected"]) {
+    const run = { workspaceId, planRunId: "plan" };
+    await readPlatformRunnerExecution(env as never, { ...run, phase: "admit" }, open);
+    expect(await resumePlatformRunnerPlan(env as never, { ...run, billingSubjectId: "payer" }, open)).toBe(workspaceId === "selected");
+    expect(opened).toBe(workspaceId === "selected" ? 2 : 0);
+  }
+});

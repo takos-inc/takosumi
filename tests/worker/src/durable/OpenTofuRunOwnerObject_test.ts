@@ -1333,3 +1333,18 @@ test("an expired offer rechecks once and never grants dispatch by elapsed time",
   assert.equal((await storage.get<Record<string,unknown>>("run"))?.status,"failed");
   assert.equal(storage.alarmAt,undefined);
 });
+
+test("scoped approval cannot wake a different Workspace's Run owner", async () => {
+  const storage = new FakeDoStorage();
+  const owner = new OpenTofuRunOwnerObject({ storage }, {
+    TAKOSUMI_ENVIRONMENT: "staging", TAKOSUMI_BILLING_REQUIRED: "1",
+    TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID: "space_2", TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "1",
+  } as CloudflareWorkerEnv);
+  const reply = await owner.fetch(new Request("https://run-owner/start", {
+    method: "POST", body: JSON.stringify({ kind: "takosumi.opentofu-run-owner.start@v1",
+      runId: "run_1", workspaceId: "space_1", action: "plan", cause: "approval_received" }),
+  }));
+  assert.equal(reply.status, 400);
+  assert.equal(storage.alarmAt, undefined);
+  assert.equal(await storage.get("run"), undefined);
+});

@@ -58,3 +58,23 @@ test("required runner billing keeps non-USD evidence without fabricating a USD a
   });
   expect(seen).toEqual(["reserve", "admit", "capture"]);
 });
+
+test("staging Runner scope requires one exact Workspace, observed execution and the private RPC", () => {
+  const rpc = {
+    ratePlan() {}, rateUsage() {}, reservePlanBilling() {}, assertReservationSatisfied() {},
+    captureRunBilling() {}, releaseReservation() {}, evaluatePlanQuota() {},
+  } as unknown as BillingRpcService;
+  const env = {
+    TAKOSUMI_ENVIRONMENT: "staging", TAKOSUMI_BILLING_REQUIRED: "1",
+    TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "1", TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID: "ws_test",
+    TAKOSUMI_BILLING: rpc,
+  };
+  expect(workerBillingComposition(env)).toMatchObject({ billingRunnerWorkspaceId: "ws_test", billingEnforcementRequired: true });
+  for (const patch of [
+    { TAKOSUMI_ENVIRONMENT: "production" }, { TAKOSUMI_ENVIRONMENT: "" }, { TAKOSUMI_BILLING_REQUIRED: "0" },
+    { TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "0" }, { TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" },
+    ...["", " ", "*", "a,b", ".ws", "a".repeat(129)].map(id => ({ TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID: id })),
+  ]) expect(() => workerBillingComposition({ ...env, ...patch })).toThrow("scope");
+  const { TAKOSUMI_BILLING, ...unbound } = env;
+  expect(() => workerBillingComposition(unbound)).toThrow("scope");
+});

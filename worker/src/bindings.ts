@@ -95,6 +95,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * composition; this is never a persisted Workspace billing mode.
    */
   readonly TAKOSUMI_BILLING_REQUIRED?: string;
+  /** Operator-only staging restriction for observed Runner billing. */
+  readonly TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID?: string;
   /** Host-only container observations. Requires a predeployed v81 Control D1. */
   readonly TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS?: string;
   /** In-process host factory; cannot be used alongside TAKOSUMI_BILLING RPC. */
