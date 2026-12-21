@@ -1595,6 +1595,19 @@ export function InstallScreen(props: {
   const showPrimaryConnections = () =>
     prominentConnectionKeys().length > 0 ||
     (!workingNow() && (summary()?.connections.length ?? 0) > 0);
+  // Keep the selected destination visible even when its controls are
+  // collapsed. Read the current sheet, never the previous review's target.
+  const selectedTargets = createMemo(() => {
+    if (workingNow() || summary() || moduleAction() || resubmitting() ||
+        view().stage !== "provide_inputs") return [];
+    return tuckedConnectionKeys().flatMap((key) => {
+      const row = requirementFor(key);
+      const selected = row && resolvedSelectedCandidate(row);
+      return row && selected ? [{
+        provider: row.provider, connectionId: selected.id, displayName: selected.displayName,
+      }] : [];
+    });
+  });
   const showPrimaryInterfaces = () =>
     !workingNow() && (interfaces().length > 0 || (summary()?.interfaces.length ?? 0) > 0);
   const showPrimarySettings = () =>
@@ -1696,6 +1709,15 @@ export function InstallScreen(props: {
           </section>
         </Show>
 
+        <Show when={selectedTargets().length}>
+          <div data-testid="install-selected-target">
+            <dl class="iv-install-target">
+              <dt>{t("installStore.planTarget")}</dt>
+              <dd>{installDestinations(selectedTargets()).join(locale() === "ja" ? "、" : ", ")}</dd>
+            </dl>
+            <DestinationHint attempt={props.attempt} providers={selectedTargets().map(row => row.provider)} />
+          </div>
+        </Show>
         <Show when={!locked() && !moduleAction() && runnerCostHint(props.attempt)}>
           {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
         </Show>
