@@ -1,3 +1,4 @@
+import { remoteRunnerApproval } from "./remote_runner_approval.ts";
 import { runOwnerReceiptContext } from "./run_owner_receipts.ts";
 import { executionEvidenceAuthorityFromEnv } from "./deploy_control_seam.ts";
 import { enrolledRemoteConnection } from "./remote_connection_runner.ts";
@@ -55,7 +56,8 @@ export function customerRunnerComposition(
 
 /** Reviewed host code only. API requests may resolve a target, but must
  * never consume a launch approval or open an execution storage context. */
-export type OwnerRunnerRegistration = Omit<Registration, "remote"> & {
+export type OwnerRunnerRegistration = Omit<Registration, "remote" | "authorize"> & {
+  readonly authorize: Registration["authorize"] | "task-owner";
   readonly remote: Omit<Registration["remote"], "contextForRun">;
 };
 
@@ -67,6 +69,8 @@ export function ownerRunnerComposition(
     throw new Error("Invalid customer Runner catalog");
   return customerRunnerComposition(env, registrations.map(item => {
     const { workspaceId } = item.approved.target;
+    const authorize = item.authorize === "task-owner" ? remoteRunnerApproval(item.remote) : item.authorize;
+    if (typeof authorize !== "function") throw new Error("Customer Runner approval policy missing");
     const contextForRun = async (runId: string) => {
       if (!storage) throw new Error("Customer Runner requires a RunOwner");
       return runOwnerReceiptContext(storage, workspaceId, runId);
@@ -77,7 +81,7 @@ export function ownerRunnerComposition(
       async authorize(input, control) {
         if (input.workspaceId !== workspaceId) throw new Error("Customer Runner scope unavailable");
         await contextForRun(input.runId);
-        return item.authorize(input, control);
+        return authorize(input, control);
       },
     };
   }));

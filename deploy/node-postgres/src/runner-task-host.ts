@@ -1,3 +1,6 @@
+import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-control/connection_runner.ts";
+import type { LaunchApproval } from "../../../core/domains/deploy-control/connection_launch.ts";
+import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { createDockerIsolatedTask, reconcileDockerRetirement, type DockerCommand } from "./docker-isolated-task.ts";
 import { initializeEgress, openRunnerEgress, closeRunnerEgress, type RunnerEgress } from "./docker-runner-egress.ts";
@@ -14,6 +17,8 @@ type Ticket = Readonly<{
   expiresAt: number;
   approvalDigest: string;
 }>;
+export type ApprovedTask = Readonly<{ invocation: ConnectionRunnerInvocation; approval: LaunchApproval }>;
+
 type Policy = {
   readonly database: DatabaseSync;
   readonly profileId: string;
@@ -22,9 +27,25 @@ type Policy = {
   readonly egress?: RunnerEgress;
   /** Live enrollment for the pinned customer profile. Does not authorize a task. */
   readonly enrolled?: () => Promise<boolean>;
-  /** Host policy for this exact operation and approved connection. */
-  readonly permitted: (invocationDigest: string, ticket: Ticket) => Promise<boolean>;
-};
+} & (
+  | { readonly permitted: (invocationDigest: string, ticket: Ticket) => Promise<boolean>; readonly lookupApproval?: never }
+  | { readonly lookupApproval: (digest: string) => Promise<ApprovedTask | undefined>;
+      readonly enrolled: () => Promise<boolean>; readonly permitted?: never }
+);
+
+// Only the task owner can supply an existing approval. Nothing sent over
+// the private listener creates, renews or extends the owner's decision.
+async function approvedTask(policy: Policy, key: string) {
+  const record = await policy.lookupApproval?.(key);
+  if (!record) return;
+  const { invocation, approval } = structuredClone(record);
+  if (invocation.computeProvider !== undefined || invocation.profileId !== policy.profileId ||
+      invocation.imageDigest !== policy.imageDigest || approval.executionApproved !== true ||
+      approval.spendingApproved !== true || typeof approval.approvalId !== "string" ||
+      !id.test(approval.approvalId) || !Number.isSafeInteger(approval.expiresAt) ||
+      await stableJsonDigest(invocation) !== key || approval.expiresAt <= Date.now()) return;
+  return { invocation, approval };
+}
 type Task = {
   ticket: Ticket;
   container: Awaited<ReturnType<typeof createDockerIsolatedTask>>;
@@ -33,6 +54,10 @@ type Task = {
   answered: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
+function taskReply(body: object, status = 200) {
+  return Response.json(body, { status, headers: { "content-type": "application/json", "cache-control": "private, no-store" } });
+}
+
 function empty(status: number) {
   return new Response(null, { status });
 }
@@ -85,8 +110,16 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
   const policy = Object.freeze({ ...input, egress: input.egress && Object.freeze({ ...input.egress }) });
   if (!/^oci-[a-f0-9]{64}$/.test(policy.profileId) || !digest.test(policy.imageDigest) ||
       !Number.isSafeInteger(policy.capacity) || policy.capacity < 1) throw Error("Invalid Runner task policy");
-  const permitted = async (key: string, ticket: Ticket) =>
-    (!policy.enrolled || await policy.enrolled() === true) && await policy.permitted(key, ticket) === true;
+  if (policy.lookupApproval !== undefined && (typeof policy.lookupApproval !== "function" ||
+      typeof policy.enrolled !== "function" || policy.permitted !== undefined)) throw Error("Invalid Runner approval policy");
+  const permitted = async (key: string, ticket: Ticket) => {
+    if (policy.enrolled && await policy.enrolled() !== true) return false;
+    if (!policy.lookupApproval) return await policy.permitted(key, ticket) === true;
+    const record = await approvedTask(policy, key);
+    return !!record && record.invocation.runId === ticket.runId && record.invocation.planRunId === ticket.planRunId &&
+      record.invocation.phase === ticket.phase && record.approval.expiresAt >= ticket.expiresAt &&
+      await stableJsonDigest(record.approval.approvalId) === ticket.approvalDigest;
+  };
   const db = policy.database;
   db.exec(`create table if not exists runner_tasks(
     invocation text primary key, approval text not null unique, run text not null unique,
@@ -114,10 +147,25 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
 
   return async (request: Request) => {
     const url = new URL(request.url);
-    const match = /^\/v1\/tasks\/([a-f0-9]{64})\/(verify|open|retire|relay\/.*)$/.exec(url.pathname);
+    const match = /^\/v1\/tasks\/([a-f0-9]{64})\/(verify|approval|open|retire|relay\/.*)$/.exec(url.pathname);
     if (!match || url.search || url.hash) return empty(404);
     const key = "sha256:" + match[1];
     const action = match[2]!;
+    if (action === "approval") {
+      if (!policy.lookupApproval || request.method !== "POST" ||
+          request.headers.get("content-type") !== "application/json") return empty(403);
+      const body = await request.text();
+      if (body.length > 128) return empty(400);
+      let value;
+      try { value = JSON.parse(body); } catch { return empty(400); }
+      if (!value || Object.keys(value).join() !== "nonce" || typeof value.nonce !== "string" ||
+          !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.nonce) ||
+          await policy.enrolled() !== true) return empty(403);
+      const record = await approvedTask(policy, key);
+      if (!record || request.signal.aborted) return empty(403);
+      return taskReply({ nonce: value.nonce, invocationDigest: key, executionApproved: true, spendingApproved: true,
+        approvalId: record.approval.approvalId, expiresAt: record.approval.expiresAt });
+    }
     if (action === "verify") {
       if (request.method !== "POST" || request.headers.get("content-type") !== "application/json" ||
           !policy.enrolled || "oci-" + match[1] !== policy.profileId) return empty(403);
@@ -128,7 +176,7 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
       if (value?.imageDigest !== policy.imageDigest || typeof value.nonce !== "string" ||
           !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.nonce) ||
           await policy.enrolled() !== true || request.signal.aborted) return empty(403);
-      return Response.json({ capability: "runner.oci.launch", profileId: policy.profileId,
+      return taskReply({ capability: "runner.oci.launch", profileId: policy.profileId,
         imageDigest: policy.imageDigest, nonce: value.nonce });
     }
     if (action === "open") {
@@ -151,6 +199,9 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
         container = await create(policy.imageDigest, key, undefined, containerId => {
           if (!db.prepare("update runner_tasks set container=? where invocation=? and state='starting' and container is null returning invocation")
             .get(containerId, key)) throw Error("Unable to record Runner task");
+          // Creating the container can outlive the caller. Record the exact
+          // identity for retirement first, then refuse to start a stale task.
+          if (request.signal.aborted || !valid(ticket, policy)) throw Error("Runner opening cancelled");
         }, network);
         if (container.imageDigest !== policy.imageDigest || !transition.get("ready", key, "starting"))
           return empty(409);
@@ -176,8 +227,8 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
         await retire(key, task);
         return empty(403);
       }
-      return Response.json({ invocationDigest: key, runId: ticket.runId, imageDigest: container.imageDigest,
-        profileId: ticket.profileId, isolation: "single-run" }, { status: 201 });
+      return taskReply({ invocationDigest: key, runId: ticket.runId, imageDigest: container.imageDigest,
+        profileId: ticket.profileId, isolation: "single-run" }, 201);
     }
     const task = active.get(key);
     if (!task || task.busy) return empty(409);

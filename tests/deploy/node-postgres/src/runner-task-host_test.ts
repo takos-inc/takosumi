@@ -138,3 +138,91 @@ test("private verification is nonce-bound, grants no task and honors withdrawal"
     expect(events).toEqual([]);
   } finally { database.close(); }
 });
+
+test("the same owner decision funds one exact launch and remains revocable before dispatch", async () => {
+  const { remoteRunnerApproval } = await import("../../../../worker/src/remote_runner_approval.ts");
+  const { stableJsonDigest } = await import("../../../../core/shared/runtime/digest.ts");
+  const database = new DatabaseSync(":memory:");
+  const invocation = { profileId, imageDigest, runId: "apply", planRunId: "plan", phase: "apply" as const,
+    connectionId: "deployment", ownerAccountId: "owner", workspaceId: "workspace",
+    connectionRevision: "sha256:" + "a".repeat(64), capsuleId: "app", requestedBy: "member", executorId: "docker" };
+  const digest = await stableJsonDigest(invocation);
+  const approval = { executionApproved: true, spendingApproved: true, approvalId: "approved-1", expiresAt: Date.now() + 60_000 };
+  let enrolled = true, revoked = false, launches = 0, sent = 0;
+  const handle = runnerTaskHandler({
+    database, profileId, imageDigest, capacity: 1, enrolled: async () => enrolled,
+    lookupApproval: async () => revoked ? undefined : { invocation, approval },
+  }, async (_image, _digest, _command, record) => {
+    launches++;
+    record!(containerId);
+    return { imageDigest, containerId, async retire() {}, async fetch() { sent++; return Response.json({ ok: true }); } };
+  });
+  const origin = "https://runner.invalid";
+  let reply: Response | undefined;
+  const lookup = remoteRunnerApproval({ origin, client: { async fetch(req) {
+    expect(req.redirect).toBe("error");
+    expect(new URL(req.url).pathname.endsWith("/approval")).toBeTrue();
+    expect(Object.keys(await req.clone().json() as object)).toEqual(["nonce"]);
+    const response = await handle(req);
+    if (response.ok) reply = response.clone();
+    return response;
+  } } });
+  const control = { runLease: { runId: invocation.runId, leaseToken: "private" } };
+  const send = (action: string, data?: unknown) => handle(new Request(origin + "/v1/tasks/" + digest.slice(7) + "/" + action, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data),
+  }));
+  try {
+    for (const change of [{ requestedBy: "other" }, { workspaceId: "other" }, { capsuleId: "other" },
+      { connectionRevision: "old" }, { phase: "destroy" as const }])
+      await expect(lookup({ ...invocation, ...change }, control)).rejects.toThrow("not admitted");
+    enrolled = false;
+    await expect(lookup(invocation, control)).rejects.toThrow("not admitted");
+    enrolled = true;
+    approval.spendingApproved = false;
+    await expect(lookup(invocation, control)).rejects.toThrow("not admitted");
+    approval.spendingApproved = true;
+    expect(await lookup(invocation, control)).toEqual(approval);
+    expect(reply?.headers.get("cache-control")).toBe("private, no-store");
+    const declined = remoteRunnerApproval({ origin, client: { async fetch(req) {
+      const original = await (await handle(req)).json() as object;
+      return Response.json({ ...original, spendingApproved: false }, { headers: { "content-type": "application/json" } });
+    } } });
+    await expect(declined(invocation, control)).rejects.toThrow("not admitted");
+    const replay = remoteRunnerApproval({ origin, client: { fetch: async () => reply! } });
+    await expect(replay(invocation, control)).rejects.toThrow("not admitted");
+    expect(database.prepare("select * from runner_tasks").all()).toEqual([]);
+    const issued = { ...ticket(), expiresAt: approval.expiresAt, approvalDigest: await stableJsonDigest(approval.approvalId) };
+    for (const change of [{ expiresAt: approval.expiresAt + 1 }, { runId: "other" }, { approvalDigest: digest }])
+      expect((await send("open", { ...issued, ...change })).status).toBe(403);
+    expect(launches).toBe(0);
+    expect((await send("open", issued)).status).toBe(201);
+    revoked = true;
+    expect((await send("relay/runs/plan", job)).status).toBe(403);
+    expect(sent).toBe(0);
+    expect((await send("retire")).status).toBe(204);
+    revoked = false;
+    expect((await send("open", issued)).status).toBe(409);
+    expect(launches).toBe(1);
+  } finally { database.close(); }
+});
+
+test("an expired caller leaves a pinned identity for retirement without starting the container", async () => {
+  const database = new DatabaseSync(":memory:");
+  const abort = new AbortController();
+  let started = false;
+  try {
+    const handle = runnerTaskHandler({ database, profileId, imageDigest, capacity: 1, permitted: async () => true },
+      async (_image, _digest, _command, record) => {
+        abort.abort();
+        record!(containerId);
+        started = true;
+        throw Error("unexpected start");
+      });
+    await expect(handle(new Request("https://runner.invalid/v1/tasks/" + key + "/open", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ticket()), signal: abort.signal,
+    }))).rejects.toThrow("opening cancelled");
+    expect(started).toBeFalse();
+    expect(database.prepare("select container,state from runner_tasks").get()).toMatchObject({container:containerId,state:"starting"});
+    expect(await reconcileRunnerTasks(database, async () => false, async () => "")).toEqual({removed:1,pending:0});
+  } finally { database.close(); }
+});

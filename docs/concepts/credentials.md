@@ -419,6 +419,24 @@ the Docker socket. Guests have no host mounts or published ports. By default
 they have no network access. Supply a source snapshot and mirror every
 required provider in the approved image.
 
+To keep a single source of approval on the customer machine, set the
+platform registration's `authorize` to `"task-owner"`. Supply `enrolled` and
+`lookupApproval(invocationDigest)` instead of `permitted` to the task server.
+The lookup returns a previously approved `{ invocation, approval }` or
+`undefined`. The owner must obtain execution and spending consent for that
+exact operation independently. It must never issue approval in response to
+the lookup itself. Use a unique nonsecret approval ID (1–128 letters,
+digits, periods, underscores or hyphens, starting with a letter or digit)
+and an absolute expiry in milliseconds.
+
+The Worker sends the digest of the complete invocation and a fresh nonce
+to the registered endpoint over mutual TLS. The task server checks the
+stored invocation, image, profile, consent and expiry before answering.
+It reads the decision again before opening the container and forwarding
+the job. Withdrawal blocks further dispatch. A lookup consumes neither a
+D1 claim nor a local task slot. Keep the original decision available
+through the approved task window, including preparation and submission.
+
 For a dedicated single-endpoint profile the host can set
 `egress: { hostname, gatewayImage }`. Bind the exact hostname and reviewed
 HAProxy image digest to the host's approval for this profile. Changes require
