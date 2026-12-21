@@ -1,3 +1,4 @@
+import { runnerNetworkArgs, type RunnerNetwork } from "./docker-runner-egress.ts";
 import { localDockerCommand } from "./docker-connection-runner.ts";
 import { dockerRunnerTransport } from "./docker-runner-transport.ts";
 
@@ -72,10 +73,11 @@ export async function createDockerIsolatedTask(
   invocationDigest: string,
   command: DockerCommand = localDockerCommand,
   onCreated?: (id: string) => void,
+  network?: RunnerNetwork,
 ) {
   const { name, run, inspect, retire: remove } = taskDocker(imageDigest, invocationDigest, command);
   const id = await run(["create", "--pull=never", "--name", name,
-    "--label", label + "=" + invocationDigest, "--network", "none", "--cap-drop", "ALL",
+    "--label", label + "=" + invocationDigest, ...runnerNetworkArgs(network, invocationDigest), "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges", "--read-only", "--user", "bun",
     "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--memory", "1g", "--cpus", "1",
     "--pids-limit", "128", "--env", "HOME=/tmp", imageDigest]);

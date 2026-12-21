@@ -356,7 +356,7 @@ preserving the hold on outstanding claims, supply `connectionRunners: []`.
 Omitting the registry entirely selects the legacy service without D1 launch
 lookup, which also supports pre-v82 databases.
 
-#### Private Docker host for offline tasks
+#### Private Docker host for customer tasks
 
 Use [remoteConnectionLauncher](../../worker/src/remote_connection_runner.ts)
 as the D1 registration's `withIsolatedRunner` for customer compute. Pass an
@@ -372,9 +372,30 @@ Pin the same origin, profile and immutable local Docker image. Use a positive
 capacity and a `permitted` callback that checks each invocation digest and
 ticket against the host's own approval. The mTLS peer alone cannot approve
 a job. Bind the listener only on the intended private network. Never expose
-the Docker socket. Each guest runs without external networking, host mounts
-or published ports. Only offer this driver for offline modules with all
-dependencies already available.
+the Docker socket. Guests have no host mounts or published ports. By default
+they have no network access. Supply a source snapshot and mirror every
+required provider in the approved image.
+
+For a dedicated single-endpoint profile the host can set
+`egress: { hostname, gatewayImage }`. Bind the exact hostname and reviewed
+HAProxy image digest to the host's approval for this profile. Changes require
+a new review. Never accept either value from the guest. The host resolves the
+name once per task, rejects private answers and pins one public IPv4 address.
+The task has its own internal Docker bridge in isolated gateway mode. A
+separate HAProxy container checks the TLS ClientHello server name and
+forwards to that fixed address on port 443. TLS verification stays in
+the provider. This policy cannot inspect encrypted HTTP headers, paths,
+account IDs or permissions. Use a scoped credential and explicitly review
+the risk of endpoints sharing an address. Direct Git checkout and access to
+additional registry hosts are outside this profile.
+
+Keep the guest's writable tmpfs non-executable. For provider binaries use
+[the unpacked mirror image](../../runner/Dockerfile.readonly-mirror) built
+offline with a reviewed linux/amd64 Runner as `RUNNER_IMAGE`. Verify the
+resulting single-platform image digest and provider lockfile before launch.
+Mirror-only initialization can link executables from the read-only image.
+Allow for one additional container and two Docker networks per active task.
+Use Docker Engine with support for isolated internal bridge networks.
 
 One host owns the database and Docker namespace. Each Run and approval can
 reserve capacity only once. Before restarting the listener, use
@@ -384,7 +405,9 @@ Run and operation from independent operator records. Return false if unsure.
 A submitted mutation with no confirmed outcome keeps its slot. An interrupted
 removal can be completed only after the exact container identity matches or
 Docker confirms absence. Investigate an unknown identity without deleting
-the claim or launching the Run again. Preserve the database across restarts.
+the claim or launching the Run again. Reconciliation removes the task
+before its gateway and verifies owned network IDs before releasing capacity.
+Preserve the database across restarts.
 
 The adapter does not create an OCI host, provision a connection or assign
 a billing policy. The launcher owns isolated execution, live permission

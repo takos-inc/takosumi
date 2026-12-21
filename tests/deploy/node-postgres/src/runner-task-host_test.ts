@@ -98,3 +98,21 @@ test("startup recovery only releases an unstarted task after the Docker name is 
     expect((await handle(request())).status).toBe(409);
   } finally { database.close(); }
 });
+
+test("a refused egress setup returns capacity without making the approval reusable", async () => {
+  const database = new DatabaseSync(":memory:");
+  try {
+    let creates = 0;
+    const handle = runnerTaskHandler({
+      database, profileId, imageDigest, capacity: 1, permitted: async () => true,
+      egress: { hostname: "*.example.org", gatewayImage: imageDigest },
+    }, async () => { creates++; throw Error("unexpected launch"); });
+    const request = () => new Request("https://runner.invalid/v1/tasks/"+key+"/open", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ticket()),
+    });
+    await expect(handle(request())).rejects.toThrow("egress unavailable");
+    expect(database.prepare("select state from runner_tasks").get()?.state).toBe("removed");
+    expect((await handle(request())).status).toBe(409);
+    expect(creates).toBe(0);
+  } finally { database.close(); }
+});

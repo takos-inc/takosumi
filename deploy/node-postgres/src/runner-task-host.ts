@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { createDockerIsolatedTask, reconcileDockerRetirement, type DockerCommand } from "./docker-isolated-task.ts";
+import { initializeEgress, openRunnerEgress, closeRunnerEgress, type RunnerEgress } from "./docker-runner-egress.ts";
 import { createRunnerHttpsServer } from "./runner-https.ts";
 
 const digest = /^sha256:[a-f0-9]{64}$/;
@@ -18,6 +19,7 @@ type Policy = {
   readonly profileId: string;
   readonly imageDigest: string;
   readonly capacity: number;
+  readonly egress?: RunnerEgress;
   /** Host policy for this exact operation and approved connection. */
   readonly permitted: (invocationDigest: string, ticket: Ticket) => Promise<boolean>;
 };
@@ -78,7 +80,7 @@ async function matchesJob(request: Request, path: string, ticket: Ticket) {
 /** This handler is only for the dedicated, mutually authenticated listener.
  * SQLite retains small admission records, never job, credential or State bytes. */
 export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTask) {
-  const policy = Object.freeze({ ...input });
+  const policy = Object.freeze({ ...input, egress: input.egress && Object.freeze({ ...input.egress }) });
   if (!/^oci-[a-f0-9]{64}$/.test(policy.profileId) || !digest.test(policy.imageDigest) ||
       !Number.isSafeInteger(policy.capacity) || policy.capacity < 1) throw Error("Invalid Runner task policy");
   const db = policy.database;
@@ -87,6 +89,7 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
     image text not null, phase text not null, expires integer not null, state text not null,
     container text
   ); create index if not exists runner_active_tasks on runner_tasks(state) where state!='removed'`);
+  initializeEgress(db);
   const reserve = db.prepare(`insert into runner_tasks(invocation,approval,run,image,phase,expires,state)
     select ?,?,?,?,?,?,'starting' where (select count(*) from runner_tasks where state!='removed') < ?
     on conflict do nothing returning invocation`);
@@ -99,6 +102,7 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
     const previous = task.answered ? "answered" : "ready";
     if (!transition.get("retiring", key, previous)) return empty(409);
     await task.container.retire();
+    if (!await closeRunnerEgress(db, key)) throw Error("Runner egress cleanup pending");
     if (!transition.get("removed", key, "retiring")) throw Error("Task removal not recorded");
     active.delete(key);
     return empty(204);
@@ -120,13 +124,31 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
         return empty(403);
       if (!reserve.get(key, ticket.approvalDigest, ticket.runId, ticket.imageDigest, ticket.phase, ticket.expiresAt, policy.capacity))
         return empty(409);
-      const container = await create(policy.imageDigest, key, undefined, containerId => {
-        if (!db.prepare("update runner_tasks set container=? where invocation=? and state='starting' and container is null returning invocation")
-          .get(containerId, key)) throw Error("Unable to record Runner task");
-      });
-      if (container.imageDigest !== policy.imageDigest || !transition.get("ready", key, "starting")) {
-        await container.retire();
-        return empty(409);
+      let opening = false;
+      let container: Task["container"] | undefined;
+      try {
+        const network = policy.egress ? await openRunnerEgress(db, key, policy.egress, ticket.expiresAt) : undefined;
+        if (network && (!await policy.permitted(key, ticket) || !valid(ticket, policy) || request.signal.aborted))
+          return empty(403);
+        opening = true;
+        container = await create(policy.imageDigest, key, undefined, containerId => {
+          if (!db.prepare("update runner_tasks set container=? where invocation=? and state='starting' and container is null returning invocation")
+            .get(containerId, key)) throw Error("Unable to record Runner task");
+        }, network);
+        if (container.imageDigest !== policy.imageDigest || !transition.get("ready", key, "starting"))
+          return empty(409);
+      } finally {
+        // No job has been sent. Retain the reservation until both the Runner
+        // and all network resources are confirmed absent.
+        const row = db.prepare("select container,state from runner_tasks where invocation=?").get(key);
+        if (row?.state === "starting") {
+          const absent = !opening || (container
+            ? await container.retire().then(() => true, () => false)
+            : create === createDockerIsolatedTask && await reconcileDockerRetirement(
+              policy.imageDigest, key, typeof row.container === "string" ? row.container : null,
+            ) !== "unknown");
+          if (absent && await closeRunnerEgress(db, key).catch(() => false)) transition.get("removed", key, "starting");
+        }
       }
       const task: Task = { ticket, container, busy: false, dispatched: false, answered: false };
       active.set(key, task);
@@ -183,6 +205,7 @@ export async function reconcileRunnerTasks(
   settled: (invocationDigest: string, runId: string, phase: "apply" | "destroy") => Promise<boolean>,
   command?: DockerCommand,
 ) {
+  initializeEgress(database);
   const rows = database.prepare("select invocation,run,phase,state,image,container from runner_tasks where state!='removed'").all();
   let removed = 0;
   for (const row of rows) {
@@ -196,7 +219,7 @@ export async function reconcileRunnerTasks(
     if (!database.prepare("update runner_tasks set state='retiring' where invocation=? and state=? and container is ? returning invocation")
       .get(invocation, state, container)) continue;
     const outcome = await reconcileDockerRetirement(image, invocation, container, command);
-    if (outcome !== "unknown" && database.prepare("update runner_tasks set state='removed' where invocation=? and state='retiring' returning invocation")
+    if (outcome !== "unknown" && await closeRunnerEgress(database, invocation, command).catch(() => false) && database.prepare("update runner_tasks set state='removed' where invocation=? and state='retiring' returning invocation")
       .get(invocation)) removed++;
   }
   return { removed, pending: rows.length - removed };
