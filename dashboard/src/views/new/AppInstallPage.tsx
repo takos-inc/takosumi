@@ -583,7 +583,7 @@ export default function AppInstallPage(props: {
       const saved = settings.preference;
       const id = saved?.revision ? saved.runnerProfileId : localId;
       const profile = settings.profiles.find(item => item.id === id);
-      if (id && !profile) return setRunnerRetryFailed(true);
+      if (id ? !profile : settings.defaultRunnerAvailable === false) return setRunnerRetryFailed(true);
       if (saved?.revision && profile) {
         setRestored({ key, localRevision, localId, revision: saved.revision, id: profile.id,
           label: profile.connectionName ?? profile.id, compute: computeFor(profile) });

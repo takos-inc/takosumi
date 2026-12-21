@@ -37,11 +37,13 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const destinations = () => options().filter((item) => !item.image || item.image.standardProfileId === item.id);
   const variants = () => options().filter((item) => item.image && item.image.standardProfileId === destination())
     .sort((a, b) => Number(b.id === destination()) - Number(a.id === destination()));
+  const noDefault = () => catalog()?.defaultRunnerAvailable === false;
+  const noDestinations = () => noDefault() && destinations().length === 0;
   const missing = () => selected() === null ||
     Boolean(selected() && !options().some((item) => item.id === selected()));
   const save = async (next: string) => {
     const settings = catalog();
-    if (!settings || saving() || (next && !settings.profiles.some((item) => item.id === next))) return;
+    if (!settings || saving() || (!next && noDefault()) || (next && !settings.profiles.some((item) => item.id === next))) return;
     const key = preference.key();
     const session = currentSessionCheck();
     const isCurrent = () => session() && key === preference.key() && catalog() === settings;
@@ -76,13 +78,15 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       <label class="tg-settings-row tg-settings-row-wrap">
         <span class="tg-settings-label">{t("account.runner.label")}</span>
         <Select class="tg-settings-select" aria-label={t("account.runner.label")}
-          disabled={!catalog() || saving()} value={destination() ?? "!"}
+          disabled={!catalog() || saving() || noDestinations()} value={destination() ?? "!"}
           onChange={(event) => {
             const next = event.currentTarget.value;
             event.currentTarget.value = destination() ?? "!";
             void save(next);
           }}>
-          <option value="" selected={selected() === ""}>{t("account.runner.default")}</option>
+          <option value="" disabled={noDefault()} selected={selected() === ""}>
+            {t(noDefault() ? "account.runner.defaultUnavailable" : "account.runner.default")}
+          </option>
           <Show when={missing()}>
             <option value={selected() ?? "!"} disabled selected>{t("account.runner.missing")}</option>
           </Show>
@@ -126,8 +130,9 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
         <Button type="button" variant="secondary" size="sm" disabled={saving()}
           onClick={() => void save(selected()!)}>{t("account.runner.sync")}</Button>
       </Show>
-      <Show when={runners.error || (!runners.loading && missing())}>
-        <p class="tg-settings-note" role="alert">{t("account.runner.missing")}</p>
+      <Show when={runners.error || (!runners.loading && (missing() || (noDefault() && !selected())))}>
+        <p class="tg-settings-note" role="alert">{t(noDestinations() ? "account.runner.none"
+          : noDefault() && selected() === "" ? "account.runner.choose" : "account.runner.missing")}</p>
         <Button type="button" variant="secondary" size="sm" onClick={() => void refetch()}>{t("common.retry")}</Button>
       </Show>
       <Show when={failed()}><p class="tg-settings-note" role="alert">{t("account.runner.failed")}</p></Show>

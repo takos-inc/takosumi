@@ -4158,6 +4158,38 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.attempts.log.creates).toHaveLength(0);
     });
 
+    test("Runner settings exclude an unavailable default and retain an explicit alternative", async ({ page }) => {
+      const f = await detailFixture(page, base);
+      await page.setViewportSize({ width: 320, height: 700 });
+      let profiles: string[] = [];
+      let saved = { revision: 0, runnerProfileId: null as string | null };
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: profiles, defaultRunnerAvailable: false,
+          runnerConnectionNames: { home: "Home cloud" }, runnerPreference: saved } }));
+      await page.route("**/api/v1/install-plans/runner-preference", route => {
+        expect(route.request().postDataJSON()).toEqual({ expectedRevision: 0, runnerProfileId: "home" });
+        saved = { revision: 1, runnerProfileId: "home" };
+        return route.fulfill({ json: { runnerPreference: saved } });
+      });
+      await page.goto("/account#runner-settings");
+      const panel = page.locator("#runner-settings");
+      const choices = panel.getByRole("combobox", { name: "Runner profile" });
+      await expect(panel.getByRole("alert")).toContainText("No Runner is available");
+      await expect(choices).toBeDisabled();
+      profiles = ["home"];
+      await panel.getByRole("button").click();
+      await expect(choices).toBeEnabled();
+      await expect(choices.locator('option[value=""]:disabled')).toHaveJSProperty("disabled", true);
+      await expect(panel.getByRole("alert")).toContainText("default Runner is unavailable");
+      await expectNoHorizontalOverflow(page, "Runner settings without default");
+      await choices.selectOption("home");
+      await expect(choices).toHaveValue("home");
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+      await page.reload();
+      await expect(choices).toHaveValue("home");
+      expect(f.attempts.log.creates).toHaveLength(0);
+    });
+
     test("Runner settings sync from the server and a stale browser cannot overwrite a newer choice", async ({ page }) => {
       const fixture = await detailFixture(page, base);
       let saved: { revision: number; runnerProfileId: string | null } = { revision: 0, runnerProfileId: null };
@@ -4286,8 +4318,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(sourceUrl);
       await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
-      await expect(page.getByTestId("runner-settings-required")).toBeVisible();
+      const notice = page.getByTestId("runner-settings-required");
+      await expect(notice).toBeVisible();
       await expect(page.getByRole("combobox", { name: "Runner profile" })).toHaveCount(0);
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+          defaultRunnerAvailable: false, runnerPreference: { revision: 1, runnerProfileId: null } } }));
+      await notice.getByRole("button").click();
+      await expect(notice.getByRole("status")).toContainText("Could not confirm the Runner");
+      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeDisabled();
       expect(posts).toBe(1);
       expect(f.attempts.log.creates).toHaveLength(0);
     });

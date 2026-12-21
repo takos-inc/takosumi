@@ -688,9 +688,11 @@ export async function listOpenInstallAttempts(
     ? await selectableRunners(ctx, workspaceId)
     : { ids: [], names: undefined, images: undefined, operatorIds: undefined };
   let preference;
+  let defaultRunnerAvailable;
   if (ctx.url.searchParams.get("runnerProfiles") === "1" && canUseRunnerPreference(ctx)) {
     try {
       preference = await readRunnerPreference(ctx, workspaceId);
+      defaultRunnerAvailable = ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject);
       const denied = await recheckRunnerSettingsAccess(ctx, workspaceId);
       if (denied) return denied;
     } catch {
@@ -699,6 +701,7 @@ export async function listOpenInstallAttempts(
   }
   const body: ListOpenGitInstallPlansResponse = {
     ...(preference ? { runnerPreference: preference } : {}),
+    ...(defaultRunnerAvailable === undefined ? {} : { defaultRunnerAvailable }),
     installPlans,
     ...(runnerProfileIds.length ? { runnerProfileIds } : {}),
     ...(names ? { runnerConnectionNames: names } : {}),

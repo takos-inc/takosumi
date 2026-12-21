@@ -947,6 +947,10 @@ test("a missing default Runner prevents a new install without invalidating a pre
   const body = attemptBody();
   const accepted = await startAttempt(fixture, body, "before-offline");
   fixture.operations.defaultInstallRunnerAvailable = () => false;
+  const settings = await fixture.requestAsSession(endpoint + "?open=1&runnerProfiles=1", "GET");
+  expect((await settings.json()).defaultRunnerAvailable).toBe(false);
+  const ordinary = await fixture.requestAsSession(endpoint + "?open=1", "GET");
+  expect((await ordinary.json()).defaultRunnerAvailable).toBeUndefined();
   const replay = await fixture.request(endpoint, "POST", body, { "idempotency-key": "before-offline" });
   expect((await replay.json()).installPlan.id).toBe(accepted);
   const denied = await fixture.request(endpoint, "POST", body, { "idempotency-key": "after-offline" });

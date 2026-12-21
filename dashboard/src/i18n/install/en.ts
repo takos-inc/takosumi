@@ -182,7 +182,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.runnerSettings": "Open Runner settings",
   "installStore.runnerStorageUnavailable": "This browser could not read the Runner setting. Save a specific Runner in your account settings, then retry here.",
   "installStore.runnerRetryFailed": "Could not confirm the Runner. Save your Runner settings and try again.",
-  "installStore.runnerProfileUnavailable": "The selected Runner could not be verified. Choose another Runner or explicitly select the default.",
+  "installStore.runnerProfileUnavailable": "The selected Runner could not be verified. Choose an available Runner in settings, then retry here.",
   "installStore.sourceRef": "Version (optional)",
   "installStore.sourceRefHint": "Enter a tag, branch, or commit. Leave blank to use the default version.",
   "installStore.sourceRefStable": "Latest",

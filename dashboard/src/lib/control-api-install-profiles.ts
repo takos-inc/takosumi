@@ -22,6 +22,7 @@ export interface InstallRunnerSettings {
     operatorCompute?: true;
     image?: NonNullable<ListOpenGitInstallPlansResponse["runnerImages"]>[string];
   }[];
+  readonly defaultRunnerAvailable?: boolean;
   readonly preference?: Preference;
   readonly save?: (id: string | null, expectedRevision: number, scope: Scope) => Promise<Preference>;
 }
@@ -60,9 +61,12 @@ export async function readInstallRunnerSettings(
         operator.has(id) !== operator.has(standard.id) ||
         (id === standard.id) !== (image.digest === standard.image.digest)) throw new Error("Invalid Runner image group");
   });
-  if (body.runnerPreference === undefined) return { profiles };
+  const availability = body.defaultRunnerAvailable;
+  if (availability !== undefined && typeof availability !== "boolean") throw new Error("Invalid Runner availability");
+  const catalog = availability === undefined ? { profiles } : { profiles, defaultRunnerAvailable: availability };
+  if (body.runnerPreference === undefined) return catalog;
   return {
-    profiles,
+    ...catalog,
     preference: checkedPreference(body.runnerPreference),
     async save(runnerProfileId, expectedRevision, requestScope) {
       const result = await controlFetch<{ runnerPreference: Preference }>(

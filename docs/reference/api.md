@@ -903,7 +903,11 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | POST | `/api/v1/install-plans/{installPlanId}/reconcile` | Explicitly advance an install plan toward a reviewable Run |
 
 For an account credential, add `&runnerProfiles=1` to the open install
-plan listing to request `runnerProfileIds`. The optional
+plan listing to request `runnerProfileIds`. For a signed-in account session,
+`defaultRunnerAvailable: false` means that new installs cannot use the default.
+Keep the default disabled and let the user select an available profile or retry
+discovery. Omission makes no assertion. The server rechecks availability on
+creation, and existing receipts retain their original assignment. The optional
 `runnerConnectionNames` map gives the existing connection label for an
 offered account-scoped OCI profile. The optional `operatorRunnerProfileIds`
 lists the connection profiles using service-provided compute. This is a

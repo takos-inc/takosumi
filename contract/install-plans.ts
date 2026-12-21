@@ -614,6 +614,8 @@ export interface GitInstallPlanResponse {
 export interface ListOpenGitInstallPlansResponse {
   /** Only for the signed-in user on an explicit Runner settings read. */
   readonly runnerPreference?: { readonly revision: number; readonly runnerProfileId: string | null };
+  /** Explicit settings read only. Absence makes no assertion about the default. */
+  readonly defaultRunnerAvailable?: boolean;
   readonly runnerConnectionNames?: Readonly<Record<string, string>>;
   /** Account-scoped connections using operator compute. Display only. */
   readonly operatorRunnerProfileIds?: readonly string[];
