@@ -126,6 +126,7 @@ import {
   DEFAULT_OPENTOFU_RUNNER_PROFILE_ID,
   executionEvidenceAuthoritiesEqual,
 } from "./runner_profiles.ts";
+import { releaseAuthorityForRunner } from "./runner_authority.ts";
 import { evaluatePolicy } from "./policy.ts";
 import {
   normalizeProviders,
@@ -799,7 +800,10 @@ export class OpenTofuController {
           profileAuthority &&
           !executionEvidenceAuthoritiesEqual(
             profileAuthority,
-            dependencies.executionEvidenceAuthority,
+            releaseAuthorityForRunner(
+              dependencies.executionEvidenceAuthority, profile,
+              this.#runnerExecutors.get(profile.executorId), this.#defaultRunnerProfileId,
+            ),
           )
         ) {
           throw new Error(

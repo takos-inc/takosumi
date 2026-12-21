@@ -20,6 +20,8 @@ type Policy = {
   readonly imageDigest: string;
   readonly capacity: number;
   readonly egress?: RunnerEgress;
+  /** Live enrollment for the pinned customer profile. Does not authorize a task. */
+  readonly enrolled?: () => Promise<boolean>;
   /** Host policy for this exact operation and approved connection. */
   readonly permitted: (invocationDigest: string, ticket: Ticket) => Promise<boolean>;
 };
@@ -83,6 +85,8 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
   const policy = Object.freeze({ ...input, egress: input.egress && Object.freeze({ ...input.egress }) });
   if (!/^oci-[a-f0-9]{64}$/.test(policy.profileId) || !digest.test(policy.imageDigest) ||
       !Number.isSafeInteger(policy.capacity) || policy.capacity < 1) throw Error("Invalid Runner task policy");
+  const permitted = async (key: string, ticket: Ticket) =>
+    (!policy.enrolled || await policy.enrolled() === true) && await policy.permitted(key, ticket) === true;
   const db = policy.database;
   db.exec(`create table if not exists runner_tasks(
     invocation text primary key, approval text not null unique, run text not null unique,
@@ -110,17 +114,30 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
 
   return async (request: Request) => {
     const url = new URL(request.url);
-    const match = /^\/v1\/tasks\/([a-f0-9]{64})\/(open|retire|relay\/.*)$/.exec(url.pathname);
+    const match = /^\/v1\/tasks\/([a-f0-9]{64})\/(verify|open|retire|relay\/.*)$/.exec(url.pathname);
     if (!match || url.search || url.hash) return empty(404);
     const key = "sha256:" + match[1];
     const action = match[2]!;
+    if (action === "verify") {
+      if (request.method !== "POST" || request.headers.get("content-type") !== "application/json" ||
+          !policy.enrolled || "oci-" + match[1] !== policy.profileId) return empty(403);
+      const text = await request.text();
+      if (text.length > 256) return empty(400);
+      let value;
+      try { value = JSON.parse(text); } catch { return empty(400); }
+      if (value?.imageDigest !== policy.imageDigest || typeof value.nonce !== "string" ||
+          !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.nonce) ||
+          await policy.enrolled() !== true || request.signal.aborted) return empty(403);
+      return Response.json({ capability: "runner.oci.launch", profileId: policy.profileId,
+        imageDigest: policy.imageDigest, nonce: value.nonce });
+    }
     if (action === "open") {
       if (request.method !== "POST" || request.headers.get("content-type") !== "application/json") return empty(400);
       const text = await request.text();
       if (text.length > 2048) return empty(400);
       let ticket: Ticket;
       try { ticket = Object.freeze(JSON.parse(text)); } catch { return empty(400); }
-      if (!valid(ticket, policy) || !await policy.permitted(key, ticket) || !valid(ticket, policy) || request.signal.aborted)
+      if (!valid(ticket, policy) || !await permitted(key, ticket) || !valid(ticket, policy) || request.signal.aborted)
         return empty(403);
       if (!reserve.get(key, ticket.approvalDigest, ticket.runId, ticket.imageDigest, ticket.phase, ticket.expiresAt, policy.capacity))
         return empty(409);
@@ -128,7 +145,7 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
       let container: Task["container"] | undefined;
       try {
         const network = policy.egress ? await openRunnerEgress(db, key, policy.egress, ticket.expiresAt) : undefined;
-        if (network && (!await policy.permitted(key, ticket) || !valid(ticket, policy) || request.signal.aborted))
+        if (network && (!await permitted(key, ticket) || !valid(ticket, policy) || request.signal.aborted))
           return empty(403);
         opening = true;
         container = await create(policy.imageDigest, key, undefined, containerId => {
@@ -171,7 +188,7 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
     task.busy = true;
     try {
       if (op === "submit" && !await matchesJob(request, path, task.ticket).catch(() => false)) return empty(400);
-      if (op !== "read" && (!valid(task.ticket, policy) || !await policy.permitted(key, task.ticket) ||
+      if (op !== "read" && (!valid(task.ticket, policy) || !await permitted(key, task.ticket) ||
           !valid(task.ticket, policy))) return empty(403);
       request.signal.throwIfAborted();
       if (op === "submit") {

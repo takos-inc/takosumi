@@ -268,8 +268,11 @@ public `label`. The host's `verify(target)` must consult its own trusted
 review records for the exact image digest and return `{imageDigest, trusted,
 compatible}`. Check provenance and job, State and artifact compatibility
 before approval. A failed or withdrawn review blocks discovery and execution.
-Use per-profile evidence authorities for distinct images. A global artifact
-pin still rejects conflicting profiles. No user-supplied image reference,
+Use per-profile evidence authorities for distinct images. The Worker always
+pins the controller and relay to the release. Only an explicitly enabled,
+nondefault customer profile with an independently enrolled launch verifier
+and an approved image may pin a different executor digest. The live D1
+binding must match that profile at registration and dispatch. No user-supplied image reference,
 tag or label can authorize execution. See the Docker review procedure in
 `deploy/node-postgres/README.md` for the local adapter.
 
@@ -364,6 +367,17 @@ operator-controlled HTTPS origin, a dedicated [Worker mTLS binding](https://deve
 the reviewed profile ID and the same durable `contextForRun` described above.
 Never take an origin, client certificate or Runner image from an install form.
 The stock Worker does not register a remote host.
+
+To reuse an ordinary verified deployment connection, spread the result of
+`enrolledRemoteConnection(env, { origin, client, profileId, imageDigest, contextForRun })`
+into the private registration host alongside `imagePolicy`, `canRunInWorkspace`
+and `authorize`. Supply an `enrolled()` callback on the task server that checks
+current approval for its exact profile and image. The profile ID covers the
+owner, workspace, executor, image and connection revision. Rotation requires
+a new registration. Startup validates local pins without contacting the host.
+Discovery and launch require a fresh challenge response over mutual TLS.
+No launch capability is added to the stored deployment credential. Removing
+approval blocks new jobs while keeping recovery of prior results separate.
 
 On the customer machine, use [createRunnerTaskServer](../../deploy/node-postgres/src/runner-task-host.ts)
 with Node HTTPS and a persistent, private SQLite database. Protect the server

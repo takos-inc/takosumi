@@ -118,6 +118,7 @@ export async function d1ConnectionRunnerComposition(
       imageArtifact: "executorArtifact",
       getConnection: id => store.getConnection(id),
       getOwnership: id => owners.getOwnership(id),
+      ...(host.launchVerifier ? { launchVerifier: host.launchVerifier } : {}),
       ...(host.imagePolicy ? { imagePolicy: host.imagePolicy } : {}),
       canRunInWorkspace: (account, workspace) => host.canRunInWorkspace(account, workspace),
       authorize: (invocation, control) => host.authorize(invocation, control),

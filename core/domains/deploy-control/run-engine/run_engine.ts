@@ -376,6 +376,7 @@ import {
   defaultProviderMirrorRequiredForProfile,
   executionEvidenceAuthoritiesEqual,
 } from "../runner_profiles.ts";
+import { releaseAuthorityForRunner } from "../runner_authority.ts";
 import {
   RunExecutionRenewalError,
   withRunExecutionRenewal,
@@ -10765,7 +10766,12 @@ export class RunEngine {
     RunExecutionAuthority,
     "controllerArtifact" | "runnerArtifact" | "executorArtifact"
   > {
-    const globalAuthority = this.#executionEvidenceAuthority;
+    const globalAuthority = this.#executionEvidenceAuthority && this.#runnerProfilesById.has(profile.id)
+      ? releaseAuthorityForRunner(
+          this.#executionEvidenceAuthority, profile,
+          this.#runnerExecutors.get(profile.executorId), this.#defaultRunnerProfileId,
+        )
+      : this.#executionEvidenceAuthority;
     const profileAuthority = profile.executionEvidenceAuthority;
     if (
       globalAuthority &&

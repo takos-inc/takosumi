@@ -16,6 +16,34 @@ function unavailable(): never {
   throw new Error("Private Runner task unavailable");
 }
 
+/** Use this pair together so the approval check and launch share one private endpoint. */
+export function enrolledRemoteConnection(env: CloudflareWorkerEnv, host: RemoteHost & { readonly imageDigest: string }) {
+  const { origin, client, profileId, imageDigest } = host;
+  const withIsolatedRunner = remoteConnectionLauncher(env, host);
+  if (!/^sha256:[a-f0-9]{64}$/.test(imageDigest)) unavailable();
+  const launchVerifier = Object.freeze({
+    profileId, imageDigest,
+    async verify() {
+      const nonce = crypto.randomUUID();
+      const signal = AbortSignal.timeout(5000);
+      const response = await client.fetch(new Request(origin + "/v1/tasks/" + profileId.slice(4) + "/verify", {
+        method: "POST", redirect: "error", signal, headers: { "content-type": "application/json" },
+        body: JSON.stringify({ imageDigest, nonce }),
+      }));
+      if (response.status !== 200 || response.redirected || response.headers.get("content-type") !== "application/json") {
+        await response.body?.cancel().catch(() => {});
+        return false;
+      }
+      const proof = JSON.parse(new TextDecoder().decode(
+        await readBoundedResponseBytes(response, "runner_response", 1024, signal),
+      ));
+      return proof?.capability === "runner.oci.launch" && proof.profileId === profileId &&
+        proof.imageDigest === imageDigest && proof.nonce === nonce && !signal.aborted;
+    },
+  });
+  return { withIsolatedRunner, launchVerifier };
+}
+
 export function remoteConnectionLauncher(env: CloudflareWorkerEnv, host: RemoteHost) {
   const { origin, client, profileId } = host;
   const url = new URL(origin);

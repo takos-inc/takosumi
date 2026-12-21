@@ -116,3 +116,25 @@ test("a refused egress setup returns capacity without making the approval reusab
     expect(creates).toBe(0);
   } finally { database.close(); }
 });
+
+test("private verification is nonce-bound, grants no task and honors withdrawal", async () => {
+  const { database, send, events } = fixture();
+  try {
+    let enrolled = true;
+    const check = runnerTaskHandler({ database, profileId, imageDigest, capacity: 1,
+      enrolled: async () => enrolled, permitted: async () => true }, async () => { throw Error("unexpected launch"); });
+    const request = { imageDigest, nonce: crypto.randomUUID() };
+    const hash = profileId.slice(4);
+    expect((await send("verify", request, hash)).status).toBe(403);
+    expect((await send("verify", request, key, check)).status).toBe(403);
+    expect((await send("verify", { ...request, imageDigest: "other" }, hash, check)).status).toBe(403);
+    expect(await (await send("verify", request, hash, check)).json()).toEqual({
+      ...request, profileId, capability: "runner.oci.launch",
+    });
+    enrolled = false;
+    expect((await send("verify", request, hash, check)).status).toBe(403);
+    expect((await send("open", ticket(), key, check)).status).toBe(403);
+    expect(database.prepare("select * from runner_tasks").all()).toEqual([]);
+    expect(events).toEqual([]);
+  } finally { database.close(); }
+});

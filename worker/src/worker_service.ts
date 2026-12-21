@@ -1,3 +1,4 @@
+import { resolvedRunnerProfiles } from "./connection_runner_profiles.ts";
 import { connectionReceiptProbe } from "./connection_recovery.ts";
 import { resolveD1RunnerExecutors } from "./d1_connection_runner.ts";
 import { bindRunOwnerDispatch, type RunOwnerDispatch } from "./committed_apply_recovery.ts";
@@ -209,6 +210,7 @@ export async function createWorkerServiceApp(
   const runnerExecutors = options.connectionRunners !== undefined
     ? await resolveD1RunnerExecutors(env.TAKOSUMI_CONTROL_DB, options)
     : options.runnerExecutors;
+  const runnerProfiles = resolvedRunnerProfiles(options, runnerExecutors);
   const adapters = createWorkerAdapters(env);
   const enqueueRun = options.enqueueRun ?? openTofuRunOwnerEnqueuer(env);
   const enqueueSourceSync =
@@ -509,8 +511,8 @@ export async function createWorkerServiceApp(
     // Environment lease (spec §10.2): front the shared CoordinationObject so the
     // apply consumer serializes write runs per environment across isolates.
     ...(capsuleCoordination ? { capsuleCoordination } : {}),
-    ...(options.runnerProfiles
-      ? { runnerProfiles: options.runnerProfiles }
+    ...(runnerProfiles
+      ? { runnerProfiles }
       : {}),
     ...(options.defaultRunnerProfileId
       ? { defaultRunnerProfileId: options.defaultRunnerProfileId }

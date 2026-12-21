@@ -271,3 +271,75 @@ test("a restarted RunOwner settles a claimed connection Apply once and never lau
   expect((await f.store.getCapsule(f.capsule.id))?.currentStateGeneration).toBe(1);
   expect([launches, inspections, reads]).toEqual([1,3,1]);
 });
+
+test("a private customer enrollment reuses a deployment connection without changing its capabilities", async () => {
+  const { db, store, registration } = await fixture();
+  const deployment = { ...connection, credentialVerification: {
+    ...connection.credentialVerification, capabilities: ["cloudflare.account-workers-subdomain.v1"],
+  } };
+  await store.putConnection(deployment);
+  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision: await stableJsonDigest(deployment) })).slice(7);
+  let checks = 0;
+  let active = true;
+  const host = {
+    ...registration.host,
+    imagePolicy: { standardExecutorId: target.executorId, standardImageDigest: target.imageDigest, label: "Docker",
+      verify: async () => ({ imageDigest: target.imageDigest, trusted: true, compatible: true }) },
+    launchVerifier: { profileId, imageDigest: target.imageDigest, async verify() { checks++; return active; } },
+  };
+  const enrolled = { ...registration, host };
+  for (const candidate of [registration, { ...enrolled, target: { ...target, computeProvider: "operator" as const } },
+    { ...enrolled, host: { ...host, imagePolicy: undefined } }]) {
+    expect((await d1ConnectionRunnerComposition(db, [candidate])).profiles).toHaveLength(0);
+  }
+  const catalog = await d1ConnectionRunnerComposition(db, [enrolled]);
+  const profile = catalog.profiles[0]!;
+  expect(profile.id).toBe(profileId);
+  expect(checks).toBe(0);
+  const runner = catalog.executors!.get(target.executorId)!;
+  const release = { ...authority, executorArtifact: { ...authority.executorArtifact, digest: "sha256:" + "d".repeat(64) } };
+  const controllerFor = (executor: typeof runner) => new OpenTofuController({
+    store, runnerProfiles: [...createDefaultRunnerProfiles(1), profile],
+    runnerExecutors: new Map([[target.executorId, executor]]), executionEvidenceAuthority: release,
+    vault: fakeProviderVault() as never, artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+  });
+  expect(() => controllerFor({ ...runner })).toThrow("conflicts with controller authority");
+  const controller = controllerFor(runner);
+  expect((await controller.listRunnerProfiles("another")).runnerConnectionNames).toBeUndefined();
+  expect(checks).toBe(0);
+  expect((await controller.listRunnerProfiles(ownerAccountId)).runnerConnectionNames).toEqual({ [profile.id]: connection.displayName });
+  active = false;
+  await expect(runner.connectionTarget!(profile, workspaceId)).rejects.toThrow("unavailable");
+  expect(checks).toBe(2);
+  expect((await store.getConnection(connection.id))?.credentialVerification).toEqual(deployment.credentialVerification);
+  await store.putConnection({ ...deployment, updatedAt: "2026-12-20T00:00:00Z" });
+  expect((await d1ConnectionRunnerComposition(db, [enrolled])).profiles).toHaveLength(0);
+  expect(checks).toBe(2);
+});
+
+test("a private launch verification rejects an old response or a different image", async () => {
+  const { enrolledRemoteConnection } = await import("../../../worker/src/remote_connection_runner.ts");
+  const profileId = "oci-" + "a".repeat(64);
+  const imageDigest = target.imageDigest;
+  let previous: unknown;
+  let mode = "fresh";
+  const { launchVerifier } = enrolledRemoteConnection({} as CloudflareWorkerEnv, {
+    origin: "https://runner.invalid", profileId, imageDigest,
+    contextForRun: async () => { throw Error("no task"); },
+    client: { async fetch(request) {
+      expect(request.redirect).toBe("error");
+      expect(request.url).toBe("https://runner.invalid/v1/tasks/" + profileId.slice(4) + "/verify");
+      const { nonce } = await request.json() as { nonce: string };
+      const proof = { nonce, capability: "runner.oci.launch", profileId, imageDigest };
+      const reply = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+      if (mode === "replay") return reply(previous);
+      previous = proof;
+      return reply(mode === "other" ? { ...proof, imageDigest: "other" } : proof);
+    } },
+  });
+  expect(await launchVerifier.verify()).toBe(true);
+  mode = "replay";
+  expect(await launchVerifier.verify()).toBe(false);
+  mode = "other";
+  expect(await launchVerifier.verify()).toBe(false);
+});

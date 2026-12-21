@@ -40,6 +40,12 @@ export interface ConnectionRunnerHost<
   /** The host release format determines which immutable artifact is the OCI image.
    * Direct Docker hosts pin the Runner itself. A relay can pin a separate executor. */
   readonly imageArtifact?: "runnerArtifact" | "executorArtifact";
+  /** Private, revision-specific launch permission. Never stored on a deployment credential. */
+  readonly launchVerifier?: {
+    readonly profileId: string;
+    readonly imageDigest: string;
+    verify(): Promise<boolean>;
+  };
   /** Trusted operator catalog, never taken from a user request or an image label. */
   readonly imagePolicy?: {
     readonly standardExecutorId: string;
@@ -79,6 +85,13 @@ function unavailable(): never {
     { reason: "runner_connection_unavailable" });
 }
 
+const customerPins = new WeakMap<OpenTofuRunner, { profileId: string; executorId: string; imageDigest: string }>();
+
+export function customerExecutorPin(runner: OpenTofuRunner | undefined, profile: RunnerProfile): string | undefined {
+  const pin = runner && customerPins.get(runner);
+  return pin && pin.profileId === profile.id && pin.executorId === profile.executorId ? pin.imageDigest : undefined;
+}
+
 export async function createConnectionRunner<Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval>(
   input: ConnectionRunnerTarget,
   host: ConnectionRunnerHost<Approval>,
@@ -94,6 +107,9 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
   const imageArtifact = host.imageArtifact ?? "runnerArtifact";
   if (imageArtifact !== "runnerArtifact" && imageArtifact !== "executorArtifact") unavailable();
   const policy = host.imagePolicy;
+  const verifier = host.launchVerifier;
+  if (verifier && (computeProvider !== "customer" || !policy || verifier.imageDigest !== imageDigest ||
+      imageArtifact !== "executorArtifact")) unavailable();
   const standard = policy && { ...target, executorId: policy.standardExecutorId, imageDigest: policy.standardImageDigest };
   if (policy && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(policy.standardExecutorId) ||
       !/^sha256:[a-f0-9]{64}$/.test(policy.standardImageDigest) ||
@@ -110,7 +126,7 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
       connection.credentialVerification?.kind !== "takosumi.credential-verification@v1" ||
       !connection.credentialVerification.verifierId ||
       !Array.isArray(connection.credentialVerification.capabilities) ||
-      !connection.credentialVerification.capabilities.includes("runner.oci.launch") ||
+      (!verifier && !connection.credentialVerification.capabilities.includes("runner.oci.launch")) ||
       !(await host.canRunInWorkspace(ownerAccountId, workspaceId))) unavailable();
     if (policy) {
       const review = await policy.verify(target).catch(() => undefined);
@@ -122,6 +138,7 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
   // Reusing a friendly profile name must never reroute an existing install.
   const revision = await stableJsonDigest(initial);
   const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
+  if (verifier && verifier.profileId !== profileId) unavailable();
   const current = async (profile: RunnerProfile) => {
     if (profile.id !== profileId || profile.executorId !== executorId ||
       profile.lifecycle.state !== "active" || profile.availability.state !== "available" ||
@@ -131,6 +148,7 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
       profile.secretExposurePolicy.tenantWorkerOperatorSecrets !== "forbidden") unavailable();
     const connection = await read();
     if (await stableJsonDigest(connection) !== revision) unavailable();
+    if (verifier && await verifier.verify().catch(() => false) !== true) unavailable();
     return connection;
   };
   async function run<T>(
@@ -196,5 +214,6 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
     destroy: (job, control) => run("destroy", job, control, (executor) =>
       executor.destroy ? executor.destroy(job, control) : unavailable()),
   } satisfies OpenTofuRunner);
+  if (verifier) customerPins.set(runner, { profileId, executorId, imageDigest });
   return { profileId, runner, connectionRevision: revision };
 }

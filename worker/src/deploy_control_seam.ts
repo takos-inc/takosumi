@@ -1,3 +1,4 @@
+import { registeredCustomerOverride } from "./connection_runner_profiles.ts";
 import {
   type CreatedTakosumiService,
   type TakosumiOperations,
@@ -77,7 +78,10 @@ export function deployControlServiceOptions(env: CloudflareWorkerEnv): {
         !executionEvidenceAuthoritiesEqual(
           profileAuthority,
           effectiveExecutionEvidenceAuthority,
-        )
+        ) &&
+        !registeredCustomerOverride(profile, effectiveExecutionEvidenceAuthority, {
+          ...profileConfiguration, connectionRunners: hostComposition?.connectionRunners,
+        })
       ) {
         throw new TypeError(
           `runner profile ${profile.id} execution evidence authority conflicts with release pins`,
