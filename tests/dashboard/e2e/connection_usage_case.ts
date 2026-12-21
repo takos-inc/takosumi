@@ -25,6 +25,41 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
   test.describe("Connection provider usage recovery", () => {
     test.skip(mode !== "portable", "uses the read-only portable API fixture");
 
+    test("install return stays with the workspace that opened provider setup", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const target = "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fnotes.git&ref=main";
+      const setup = "/connections?return=" + encodeURIComponent(target);
+      const back = page.locator('a[href="' + target + '"]');
+      await page.goto(setup);
+      await expect(back).toBeVisible();
+      await page.goto("/connections?connection_error=oauth_failed");
+      await expect(back).toBeVisible();
+      await page.evaluate(() => localStorage.setItem("takosumi.currentWorkspaceId", "ws_beta"));
+      await page.goto("/connections?connected=1&connection_id=pc_example");
+      await expect(page.locator("main .conn-list")).toBeVisible();
+      await expect(back).toHaveCount(0);
+      await expect.poll(() => page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.installReturn"))).toBeNull();
+    });
+
+    test("install return stays with the account that opened provider setup", async ({ page }) => {
+      const target = "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fnotes.git&ref=main";
+      const back = page.locator('a[href="' + target + '"]');
+      await page.goto("/connections?return=" + encodeURIComponent(target));
+      await expect(back).toBeVisible();
+      await page.goto("/connections?connected=1&connection_id=pc_example");
+      await expect(back).toBeVisible();
+      await page.route(url => ["/api/v1/dashboard/bootstrap", "/api/v1/account/session/me"].includes(url.pathname), async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        (body.session ?? body).subject = "sub_another_user";
+        await route.fulfill({ response, json: body });
+      });
+      await page.goto("/connections?connection_error=oauth_failed");
+      await expect(page.locator("main .conn-list")).toBeVisible();
+      await expect.poll(() => page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.installReturn"))).toBeNull();
+      await expect(back).toHaveCount(0);
+    });
+
     test("schema fields keep false and zero separate from the credential", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const saves: unknown[] = [];

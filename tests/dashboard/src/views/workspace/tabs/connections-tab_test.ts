@@ -608,7 +608,7 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(source).toContain("!hasOAuthConnectedReturn && (installReturn() || uninstallReturn)");
     expect(source).toContain("if (isCurrent()) closeCreateForm();");
     expect(source).toContain("mayHaveInstallReturnContext(search)");
-    expect(source).toContain("currentInstallReturnContext(search, mod)");
+    expect(source).toContain("currentInstallReturnContext(search, mod, owner)");
     expect(source).toContain("window.history.replaceState(\n        window.history.state,");
     expect(source).toContain('kind: connectionStatus === "pending" ? "pending" : "ok"');
     expect(source).toContain('<Match when={notice().kind === "pending"}>');

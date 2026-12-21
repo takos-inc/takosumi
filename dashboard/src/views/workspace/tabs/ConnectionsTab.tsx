@@ -42,7 +42,7 @@ import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
 import { ArrowLeft, ChevronRight, Plug, Plus, Search, X } from "lucide-solid";
 import type { CredentialRecipe } from "takosumi-contract";
 import { credentialRecipePresentationText } from "../../account/lib/recipe-presentation-text.ts";
-import { currentSessionCheck } from "../../account/lib/session.ts";
+import { currentSessionCheck, onSessionChange } from "../../account/lib/session.ts";
 import {
   providerConnectionStatusLabel,
   providerConnectionTone,
@@ -88,6 +88,7 @@ import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
 import {
   currentListReturnScope,
+  listReturnScopeKey,
   forgetConnectionsReturn,
   readConnectionsReturn,
   rememberConnectionsReturn,
@@ -421,6 +422,24 @@ export default function ConnectionsTab(props: {
   const [reverifiedUninstallConnectionIds, setReverifiedUninstallConnectionIds] =
     createSignal<ReadonlySet<string>>(new Set());
   const offline = createOfflineState();
+  // A redirect may come back after another tab changed the active account or workspace.
+  // Never rebind a pending install to that new selection.
+  const returnScopeKey = () => {
+    const scope = currentListReturnScope(connectionListWorkspaceId());
+    return scope && listReturnScopeKey(scope);
+  };
+  const initialInstallScope = props.embedded ? undefined : returnScopeKey();
+  const [installSessionChanged, setInstallSessionChanged] = createSignal(false);
+  if (!props.embedded) {
+    const stillCurrent = currentSessionCheck();
+    onCleanup(onSessionChange(() => {
+      if (!stillCurrent()) setInstallSessionChanged(true);
+    }));
+  }
+  const installOwner = () => !installSessionChanged() && initialInstallScope === returnScopeKey()
+    ? initialInstallScope
+    : undefined;
+
   const currentUninstallReturn = () => props.embedded ? undefined : uninstallReturnHref(location.search);
   const uninstallReturn = currentUninstallReturn();
   const inUninstallReturnContext = () => uninstallReturn !== undefined &&
@@ -474,6 +493,10 @@ export default function ConnectionsTab(props: {
     | undefined;
   const installReturnSearch = createMemo(() => {
     if (props.embedded || currentUninstallReturn()) return undefined;
+    if (!installOwner()) {
+      clearStoredInstallReturn();
+      return undefined;
+    }
     const search = location.search;
     return mayHaveInstallReturnContext(search) ? search : undefined;
   });
@@ -484,7 +507,8 @@ export default function ConnectionsTab(props: {
   const resolvedInstallReturn = createMemo(() => {
     const search = installReturnSearch();
     const mod = installReturnModule();
-    return search && mod ? currentInstallReturnContext(search, mod) : undefined;
+    const owner = installOwner();
+    return search && mod && owner ? currentInstallReturnContext(search, mod, owner) : undefined;
   });
   const installReturn = () => resolvedInstallReturn()?.context;
   const initialCreateOpen = Boolean(
@@ -1873,13 +1897,14 @@ function mayHaveInstallReturnContext(search: string): boolean {
 function currentInstallReturnContext(
   search: string,
   mod: InstallReturnContextModule,
+  owner: string,
 ): { readonly context: InstallReturnContext; readonly href: string } | undefined {
   if (typeof window === "undefined") return undefined;
   const params = new URLSearchParams(search);
   const explicitReturn = params.get(INSTALL_RETURN_QUERY_PARAM);
   const explicitReturnPath = mod.installReturnPathFromReturnParam(explicitReturn);
   if (explicitReturnPath) {
-    storeInstallReturn(explicitReturnPath);
+    storeInstallReturn(explicitReturnPath, owner);
     const context = mod.installReturnContext(explicitReturnPath);
     const href = context ? mod.installReturnPathFromContext(context) : undefined;
     return context && href ? { context, href } : undefined;
@@ -1890,7 +1915,7 @@ function currentInstallReturnContext(
     return undefined;
   }
 
-  const storedReturn = readStoredInstallReturn();
+  const storedReturn = readStoredInstallReturn(owner);
   const storedReturnPath = mod.installReturnPathFromReturnParam(storedReturn);
   if (!storedReturnPath) {
     clearStoredInstallReturn();
@@ -1901,17 +1926,21 @@ function currentInstallReturnContext(
   return context && href ? { context, href } : undefined;
 }
 
-function storeInstallReturn(returnPath: string): void {
+function storeInstallReturn(returnPath: string, owner: string): void {
   try {
-    window.sessionStorage.setItem(INSTALL_RETURN_STORAGE_KEY, returnPath);
+    window.sessionStorage.setItem(INSTALL_RETURN_STORAGE_KEY, JSON.stringify({ owner, returnPath }));
   } catch {
     // Storage may be blocked; the explicit URL return param still works.
   }
 }
 
-function readStoredInstallReturn(): string | null {
+function readStoredInstallReturn(owner?: string): string | null {
   try {
-    return window.sessionStorage.getItem(INSTALL_RETURN_STORAGE_KEY);
+    const raw = window.sessionStorage.getItem(INSTALL_RETURN_STORAGE_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (typeof saved?.owner !== "string" || (owner !== undefined && saved.owner !== owner)) return null;
+    return typeof saved.returnPath === "string" ? saved.returnPath : null;
   } catch {
     return null;
   }

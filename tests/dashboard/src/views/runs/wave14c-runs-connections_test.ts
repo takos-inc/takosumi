@@ -384,6 +384,7 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
         const script = `
           let disposed = false;
           const requests = new AbortController();
+          const installOwner = () => "owner";
           let cachedInstallReturnContextModule = undefined;
           let cachedUninstallReplacementReadyModule = undefined;
           ${helperSlice}
@@ -540,7 +541,7 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
       }
 
       // 3. OAuth connected return skips preloadCreateForm and does NOT suppress EmptyState.
-      storage.set("takosumi.dashboard.installReturn", returnParam);
+      storage.set("takosumi.dashboard.installReturn", JSON.stringify({ owner: "owner", returnPath: returnParam }));
       let resolveOAuthInstall!: (mod: typeof installReturnMod) => void;
       const h3 = createConnectionsReturnHarness({
         initialSearch: "?connected=1&connection_id=conn_1",
@@ -646,6 +647,7 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
         readonly currentInstallReturnContext: (
           search: string,
           mod: typeof installReturnMod,
+          owner: string,
         ) => { readonly context: installReturnMod.InstallReturnContext; readonly href: string } | undefined;
       };
 
@@ -664,16 +666,17 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
       const returnParam = "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fapp.git&ref=main&path=infra";
       const explicitSearch = `?return=${encodeURIComponent(returnParam)}`;
       expect(mayHaveInstallReturnContext(explicitSearch)).toBe(true);
-      const resolvedExplicit = currentInstallReturnContext(explicitSearch, installReturnMod);
+      const resolvedExplicit = currentInstallReturnContext(explicitSearch, installReturnMod, "owner");
       expect(resolvedExplicit?.context.git).toBe("https://github.com/acme/app.git");
       expect(resolvedExplicit?.href).toBe(returnParam);
-      expect(storage.get("takosumi.dashboard.installReturn")).toBe(returnParam);
+      expect(storage.get("takosumi.dashboard.installReturn")).toBe(JSON.stringify({ owner: "owner", returnPath: returnParam }));
 
       // 5. Subsequent OAuth callback (?connected=1) WITH stored return -> true, restores exact context + href.
       expect(mayHaveInstallReturnContext("?connected=1&connection_id=conn_1")).toBe(true);
       const resolvedAfterOAuth = currentInstallReturnContext(
         "?connected=1&connection_id=conn_1",
         installReturnMod,
+        "owner",
       );
       expect(resolvedAfterOAuth?.context.git).toBe("https://github.com/acme/app.git");
       expect(resolvedAfterOAuth?.href).toBe(returnParam);
@@ -681,8 +684,10 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
       // 6. Subsequent OAuth error (?connection_error=oauth_failed) also preserves stored return.
       expect(mayHaveInstallReturnContext("?connection_error=oauth_failed")).toBe(true);
       expect(
-        currentInstallReturnContext("?connection_error=oauth_failed", installReturnMod)?.href,
+        currentInstallReturnContext("?connection_error=oauth_failed", installReturnMod, "owner")?.href,
       ).toBe(returnParam);
+      expect(currentInstallReturnContext("?connected=1", installReturnMod, "other")).toBeUndefined();
+      expect(storage.has("takosumi.dashboard.installReturn")).toBe(false);
     } finally {
       if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
       else Reflect.deleteProperty(globalThis, "window");
