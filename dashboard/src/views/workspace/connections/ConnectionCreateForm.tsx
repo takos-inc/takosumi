@@ -31,7 +31,11 @@ import {
   type Resource,
   Show,
 } from "solid-js";
-import { Plus, Trash } from "lucide-solid";
+import { billingContributionHref, isHostedBillingLink } from "../../../lib/hosted-billing-link.ts";
+import { loadPlatformContributions, platformContributionsForSlot } from "../../../lib/platform-contributions.ts";
+import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
+import { registerSessionReset } from "../../../lib/session-reset.ts";
+import { ExternalLink, Plus, Trash } from "lucide-solid";
 import {
   isProviderEnvName,
   isProviderRuntimeInputs,
@@ -160,6 +164,41 @@ function setupOptionMatchesSource(
 
 function credentialFieldKey(field: ProviderCredentialField): string {
   return field.destination === "env" ? field.name : `config:${field.name}`;
+}
+
+// Keep the form mounted while the user reviews the exact failed Workspace.
+// A Host endpoint or its error message must never supply the billing URL.
+function AllowanceReview(props: { workspaceId: string }) {
+  const id = createUniqueId();
+  const current = currentSessionCheck();
+  const [href, setHref] = createSignal<string>();
+  if (!isKnownSharedAuthRoutePresent() || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(props.workspaceId)) return null;
+  // The optional billing link must not suspend or replace the connection form.
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
+  void loadPlatformContributions({ signal }).then((catalog) => {
+    if (signal.aborted || !current() || !isKnownSharedAuthRoutePresent()) return;
+    const account = platformContributionsForSlot(catalog, "workspace.billing").find(
+      (item) => isHostedBillingLink(item) && item.href === "/api/v1/billing/account",
+    );
+    if (account) setHref(billingContributionHref(account, props.workspaceId, false));
+  }).catch(() => {});
+  return (
+    <Show when={href()} keyed>
+      {(url) => (
+        <div class="wc-allowance-review">
+          <p id={id}>{t("conn.directLogin.allowanceReturn")}</p>
+          <Button variant="secondary" size="sm" href={url} target="_blank"
+            rel="noopener noreferrer" aria-describedby={id}
+            onClick={(event) => { if (!current()) event.preventDefault(); }}>
+            {t("conn.directLogin.reviewAllowance")}
+            <ExternalLink size={16} aria-hidden="true" />
+          </Button>
+        </div>
+      )}
+    </Show>
+  );
 }
 
 export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
@@ -410,9 +449,13 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   const [directLoginPending, setDirectLoginPending] = createSignal<
     TakoformV1DirectLoginStartResponse | undefined
   >(undefined);
-  const [directLoginError, setDirectLoginError] = createSignal<
-    string | undefined
-  >(undefined);
+  const [directLoginError, setDirectLoginFailure] = createSignal<{
+    message: string;
+    reviewWorkspace?: string;
+  }>();
+  const setDirectLoginError = (message?: string, reviewWorkspace?: string) =>
+    setDirectLoginFailure(message ? { message, reviewWorkspace } : undefined);
+  onCleanup(registerSessionReset(() => setDirectLoginError()));
   const [directLoginEndpointError, setDirectLoginEndpointError] = createSignal<
     string | undefined
   >(undefined);
@@ -548,6 +591,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   createEffect(() => {
     const selected = selectedWorkspace();
     if (pendingAllowanceWorkspace && pendingAllowanceWorkspace !== selected) cancelDirectLogin();
+    const review = directLoginError()?.reviewWorkspace;
+    if (review && review !== selected) setDirectLoginError();
   });
   let oauthWorkspace = workspaceId();
   let oauthProvider = provider();
@@ -787,9 +832,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       }
     } catch (error) {
       if (!disposed && !controller.signal.aborted && sessionIsCurrent() && loginWorkspace() === targetWorkspace) {
-        setDirectLoginError(error instanceof ControlApiError && error.reason === "workspace_allowance_required"
-          ? t("conn.directLogin.workspaceRequired")
-          : friendlyError(error, t).message);
+        if (error instanceof ControlApiError && error.reason === "workspace_allowance_required") {
+          setDirectLoginError(t("conn.directLogin.workspaceRequired"), requiresWorkspace ? targetWorkspace : undefined);
+        } else {
+          setDirectLoginError(friendlyError(error, t).message);
+        }
       }
     } finally {
       if (directLoginController === controller) {
@@ -1407,8 +1454,15 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 )}
               </Show>
 
-              <Show when={directLoginError()}>
-                {(message) => <Toast tone="error">{message()}</Toast>}
+              <Show when={directLoginError()} keyed>
+                {(failure) => (
+                  <>
+                    <Toast tone="error">{failure.message}</Toast>
+                    <Show when={failure.reviewWorkspace && failure.reviewWorkspace === selectedWorkspace() && failure.reviewWorkspace} keyed>
+                      {(workspace) => <AllowanceReview workspaceId={workspace} />}
+                    </Show>
+                  </>
+                )}
               </Show>
               </Show>
 

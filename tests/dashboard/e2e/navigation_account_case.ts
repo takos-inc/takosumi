@@ -686,71 +686,111 @@ export function registerNavigationAccountCases(mode: string): void {
       expect(errors).toEqual([]);
     });
 
-    test("Direct Login pins a Workspace allowance even with account-owned apps", async ({ page }) => {
-      await page.setViewportSize(PHONE);
-      await page.addInitScript(() => {
-        localStorage.setItem("tg_lang", "en");
-        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
-        window.open = () => null;
+    for (const hosted of [true, false]) {
+      test(`Direct Login pins a Workspace allowance even with account-owned apps (${hosted ? "Hosted" : "OSS"})`, async ({ page }) => {
+        await page.setViewportSize(PHONE);
+        await page.addInitScript(() => {
+          localStorage.setItem("tg_lang", "en");
+          localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+          window.open = () => null;
+        });
+        await page.clock.install();
+        const fixture = await accountFixture(page);
+        const provider = "registry.opentofu.org/takos-inc/edge";
+        const endpoint = "https://workspace.example.test";
+        const shared = hosted ? { "x-takosumi-shared-auth-read": "1" } : undefined;
+        if (hosted) await page.route("**/api/v1/dashboard/bootstrap?**", route => route.fulfill({
+          headers: shared, json: { session: { subject: "sub_portable_e2e" }, notifications: [] },
+        }));
+        await page.route("**/api/v1/apps**", route => route.fulfill({ headers: shared, json: { apps: PORTABLE_APPS } }));
+        if (hosted) await page.route("**/auth/oidc/session", route => route.fulfill({ json: { authenticated: true } }));
+        await page.route("**/__takosumi/platform/contributions", route => route.fulfill({ json: {
+          kind: "takosumi.platform-extension-contributions@v1",
+          contributions: [{
+            id: "hosted-workspace-billing", slot: "workspace.billing",
+            href: "/api/v1/billing/account", presentation: "link", label: "Billing",
+          }],
+        } }));
+        const starts: unknown[] = [];
+        const connection = { ...DIRECT, id: "conn_workspace_fixture", providerSource: provider,
+          credentialRecipe: { id: "takoform-v1", authMode: "direct_login", secretPartition: "provider-credentials" },
+          workspaceId: "ws_alpha", scope: "workspace", displayName: "Workspace Host", status: "verified",
+          scopeHints: { providerSettings: { endpoint } } };
+        let saved = false;
+        await page.route((url) => url.pathname === "/api/v1/connections", (route) =>
+          route.fulfill({ headers: shared, json: { connections: saved ? [connection] : [] } }));
+        await page.route("**/api/v1/connections/takoform-v1/login/poll", (route) => {
+          saved = true;
+          return route.fulfill({ json: { status: "approved", connection, allowanceId: "alw_1" } });
+        });
+        await page.route((url) => url.pathname === "/api/v1/credential-recipes", (route) => route.fulfill({ headers: shared, json: {
+          recipes: REFERENCE_CREDENTIAL_RECIPES,
+          oauthHelpers: [],
+          takoformV1DirectLogin: {
+            enabled: true, recipeId: "takoform-v1", authMode: "direct_login", providerSources: [provider],
+            presets: [{ id: "scoped", label: "Workspace Host", endpoint, requiresWorkspaceAllowance: true }],
+          },
+        } }));
+        await page.route("**/api/v1/connections/takoform-v1/login/start", (route) => {
+          starts.push(route.request().postDataJSON());
+          if (starts.length === 1) return route.fulfill({ status: 409, json: {
+            error: { code: "failed_precondition", message: "This Host requires a current Workspace Allowance.", details: { reason: "workspace_allowance_required" } },
+          } });
+          return route.fulfill({ json: {
+            state: "workspace-attempt", userCode: "FIXTURE", verificationUrl: endpoint + "/approve",
+            expiresAt: "2099-01-01T00:00:00.000Z", pollIntervalSeconds: 30,
+          } });
+        });
+        await page.goto("/connections", { waitUntil: "domcontentloaded" });
+        await page.getByRole("button", { name: "Add a connection" }).click();
+        await page.getByLabel("Cloud to connect").selectOption("takoform-v1");
+        const form = page.getByTestId("takoform-v1-direct-login");
+        const connectHost = form.getByRole("button", { name: "Connect to Workspace Host" });
+        await connectHost.click();
+        await expect(form.getByText(/requires an approved allowance/u)).toBeVisible();
+        await expect(form.getByTestId("direct-login-user-code")).toHaveCount(0);
+        const review = form.getByRole("link", { name: /Review this workspace/u });
+        if (hosted) {
+          await expect(review).toHaveAttribute("href", "/api/v1/billing/account?workspaceId=ws_alpha");
+          await expect(review).toHaveAttribute("target", "_blank");
+          await expect(review).toHaveAttribute("rel", "noopener noreferrer");
+          expect(await review.evaluate(link => link.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
+          const visits: string[] = [];
+          await page.context().route("**/api/v1/billing/account?**", (route) => {
+            const request = route.request();
+            visits.push(request.method() + " " + new URL(request.url()).search);
+            return route.fulfill({ contentType: "text/html", body: "<h1>Workspace billing</h1>" });
+          });
+          const opened = page.context().waitForEvent("page");
+          await review.click();
+          const tab = await opened;
+          await expect(tab.getByRole("heading", { name: "Workspace billing" })).toBeVisible();
+          await tab.close();
+          expect(visits).toEqual(["GET ?workspaceId=ws_alpha"]);
+          await expect(connectHost).toBeVisible();
+          expect(starts).toHaveLength(1);
+        } else {
+          await expect(review).toHaveCount(0);
+        }
+        expect(fixture.reads.some(path => path.startsWith("/api/v1/billing/account"))).toBe(false);
+        await connectHost.click();
+        await expect(review).toHaveCount(0);
+        await expect(form.getByTestId("direct-login-user-code")).toHaveText("FIXTURE");
+        await form.getByRole("button", { name: "Cancel", exact: true }).click();
+        await form.getByLabel("Host URL").fill(endpoint + "/");
+        await form.getByLabel("Host URL").press("Enter");
+        await expect(form.getByTestId("direct-login-user-code")).toHaveText("FIXTURE");
+        expect(starts).toEqual([
+          { presetId: "scoped", endpoint, provider, workspaceId: "ws_alpha" },
+          { presetId: "scoped", endpoint, provider, workspaceId: "ws_alpha" },
+          { endpoint, provider, workspaceId: "ws_alpha" },
+        ]);
+        await page.clock.fastForward(30_000);
+        await expect(page.locator(".conn-details").filter({ hasText: "Workspace Host" })).toBeVisible();
+        await expect(form).toHaveCount(0);
+        expect(fixture.mutations).toEqual([]);
       });
-      await page.clock.install();
-      const fixture = await accountFixture(page);
-      const provider = "registry.opentofu.org/takos-inc/edge";
-      const endpoint = "https://workspace.example.test";
-      const starts: unknown[] = [];
-      const connection = { ...DIRECT, id: "conn_workspace_fixture", providerSource: provider,
-        credentialRecipe: { id: "takoform-v1", authMode: "direct_login", secretPartition: "provider-credentials" },
-        workspaceId: "ws_alpha", scope: "workspace", displayName: "Workspace Host", status: "verified",
-        scopeHints: { providerSettings: { endpoint } } };
-      let saved = false;
-      await page.route((url) => url.pathname === "/api/v1/connections", (route) =>
-        route.fulfill({ json: { connections: saved ? [connection] : [] } }));
-      await page.route("**/api/v1/connections/takoform-v1/login/poll", (route) => {
-        saved = true;
-        return route.fulfill({ json: { status: "approved", connection, allowanceId: "alw_1" } });
-      });
-      await page.route((url) => url.pathname === "/api/v1/credential-recipes", (route) => route.fulfill({ json: {
-        recipes: REFERENCE_CREDENTIAL_RECIPES,
-        oauthHelpers: [],
-        takoformV1DirectLogin: {
-          enabled: true, recipeId: "takoform-v1", authMode: "direct_login", providerSources: [provider],
-          presets: [{ id: "scoped", label: "Workspace Host", endpoint, requiresWorkspaceAllowance: true }],
-        },
-      } }));
-      await page.route("**/api/v1/connections/takoform-v1/login/start", (route) => {
-        starts.push(route.request().postDataJSON());
-        if (starts.length === 1) return route.fulfill({ status: 409, json: {
-          error: { code: "failed_precondition", message: "This Host requires a current Workspace Allowance.", details: { reason: "workspace_allowance_required" } },
-        } });
-        return route.fulfill({ json: {
-          state: "workspace-attempt", userCode: "FIXTURE", verificationUrl: endpoint + "/approve",
-          expiresAt: "2099-01-01T00:00:00.000Z", pollIntervalSeconds: 30,
-        } });
-      });
-      await page.goto("/connections", { waitUntil: "domcontentloaded" });
-      await page.getByRole("button", { name: "Add a connection" }).click();
-      await page.getByLabel("Cloud to connect").selectOption("takoform-v1");
-      const form = page.getByTestId("takoform-v1-direct-login");
-      const connectHost = form.getByRole("button", { name: "Connect to Workspace Host" });
-      await connectHost.click();
-      await expect(form.getByText(/requires an approved allowance/u)).toBeVisible();
-      await expect(form.getByTestId("direct-login-user-code")).toHaveCount(0);
-      await connectHost.click();
-      await expect(form.getByTestId("direct-login-user-code")).toHaveText("FIXTURE");
-      await form.getByRole("button", { name: "Cancel", exact: true }).click();
-      await form.getByLabel("Host URL").fill(endpoint + "/");
-      await form.getByLabel("Host URL").press("Enter");
-      await expect(form.getByTestId("direct-login-user-code")).toHaveText("FIXTURE");
-      expect(starts).toEqual([
-        { presetId: "scoped", endpoint, provider, workspaceId: "ws_alpha" },
-        { presetId: "scoped", endpoint, provider, workspaceId: "ws_alpha" },
-        { endpoint, provider, workspaceId: "ws_alpha" },
-      ]);
-      await page.clock.fastForward(30_000);
-      await expect(page.locator(".conn-details").filter({ hasText: "Workspace Host" })).toBeVisible();
-      await expect(form).toHaveCount(0);
-      expect(fixture.mutations).toEqual([]);
-    });
+    }
 
     test("Direct Login lets a person cancel, retry a denied approval and see the saved connection", async ({ page }) => {
       await page.setViewportSize(PHONE);

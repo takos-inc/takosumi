@@ -29,6 +29,19 @@
   flex-direction: column;
   gap: var(--tg-s-4);
 }
+.wc-allowance-review {
+  display: grid;
+  justify-items: start;
+  gap: var(--tg-s-2);
+  font-size: var(--tg-fs-sm);
+  overflow-wrap: anywhere;
+}
+.wc-allowance-review .tg-btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
 .wc-direct-login-presets {
   display: flex;
   flex-direction: column;
