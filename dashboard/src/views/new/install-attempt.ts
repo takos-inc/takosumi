@@ -398,6 +398,17 @@ export function selectedCandidate(
   );
 }
 
+/** Only the coordinator can say whether a specific runtime version excluded connections. */
+export function connectionRecoveryKey(requirement: GitInstallPlanConnectionRequirement): MessageKey | undefined {
+  if (selectedCandidate(requirement)) return undefined;
+  if (!requirement.candidates.length) {
+    return requirement.incompatibleConnectionsHidden && requirement.runtimeInputProviderVersion
+      ? "installStore.connectionVersionMissing"
+      : "installStore.connectionRequired";
+  }
+  return requirement.selectedConnectionId ? "installStore.connectionNoLongerAvailable" : undefined;
+}
+
 /** Rows that still need a connection before the sheet can continue. */
 export function missingConnections(
   connections: readonly GitInstallPlanConnectionRequirement[],
@@ -1031,6 +1042,10 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
     case "repository_install_module_unavailable":
     case "install_module_unavailable":
       return "installStore.problem.module";
+    case "repository_install_ux_manifest_api_version_required":
+      return "installStore.problem.manifestVersion";
+    case "install_compilation_identity_changed":
+      return "installStore.problem.configurationChanged";
     case "generic_opentofu_compatibility_not_ready":
     case "generic_opentofu_compatibility_analysis_failed":
     case "generic_opentofu_variable_declarations_missing":
@@ -1038,6 +1053,7 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
       return "installStore.problem.compatibility";
     case "repository_install_ux_secret_materialization_required":
       return "installStore.problem.secretSetting";
+    case "interface_candidate_unavailable":
     case "interface_link_unavailable":
       return "installStore.problem.interfaceUnavailable";
     case "interface_choice_conflict":

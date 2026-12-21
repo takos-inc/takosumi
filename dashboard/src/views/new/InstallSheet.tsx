@@ -61,6 +61,7 @@ import {
   attemptProblemKey,
   awaitingResubmission,
   connectionKey,
+  connectionRecoveryKey,
   continueVariables,
   isCloudflarePublicUrl,
   selectedCandidate,
@@ -1063,6 +1064,7 @@ export function InstallScreen(props: {
   const ConnectionRow = (rowProps: { readonly requirement: GitInstallPlanConnectionRequirement }) => {
     const requirement = () => rowProps.requirement;
     const selected = () => resolvedSelectedCandidate(requirement());
+    const recovery = () => !selected() && !resubmitting() && connectionsEditable() && connectionRecoveryKey(requirement());
     const open = () => connecting() === connectionKey(requirement());
     const InlineConnectionForm = () => {
       const req = requirement();
@@ -1148,7 +1150,14 @@ export function InstallScreen(props: {
             </Select>
           </FormField>
         </Show>
-        <Show when={requirement().incompatibleConnectionsHidden && requirement().runtimeInputProviderVersion}>
+        <Show when={recovery()}>
+          {(key) => (
+            <p class="iv-muted" role="status" style={{ "overflow-wrap": "anywhere" }}>
+              {t(key(), { provider: requirement().provider, version: requirement().runtimeInputProviderVersion ?? "" })}
+            </p>
+          )}
+        </Show>
+        <Show when={recovery() !== "installStore.connectionVersionMissing" && requirement().incompatibleConnectionsHidden && requirement().runtimeInputProviderVersion}>
           {(version) => (
             <p class="iv-muted">
               {t("installStore.connectionVersionFilter", { version: version() })}

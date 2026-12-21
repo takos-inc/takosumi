@@ -22,6 +22,7 @@ import {
   attemptProblemKey,
   bindingsWith,
   canAdvance,
+  connectionRecoveryKey,
   continueVariables,
   deriveInstallView,
   installAttemptId,
@@ -263,6 +264,17 @@ describe("the sheet", () => {
     expect(view.primary).toBe("connect");
     expect(view.primaryBlocked).toBe(false);
     expect(view.missingConnections).toHaveLength(1);
+  });
+
+  test("connection recovery distinguishes unavailable, incompatible and stale choices", () => {
+    const pinned = requirement({ runtimeInputProviderVersion: "1.2.3" });
+    expect(connectionRecoveryKey(pinned)).toBe("installStore.connectionRequired");
+    const filtered = { ...pinned, incompatibleConnectionsHidden: true as const };
+    expect(connectionRecoveryKey(filtered)).toBe("installStore.connectionVersionMissing");
+    expect(connectionRecoveryKey({ ...filtered, candidates: [candidate] })).toBeUndefined();
+    expect(connectionRecoveryKey(requirement({ candidates: [candidate], selectedConnectionId: "conn_revoked" })))
+      .toBe("installStore.connectionNoLongerAvailable");
+    expect(connectionRecoveryKey(requirement({ candidates: [candidate], selectedConnectionId: candidate.id }))).toBeUndefined();
   });
 
   test("a stale selection that is no longer offered counts as missing", () => {
@@ -523,6 +535,9 @@ describe("words", () => {
     expect(attemptProblemKey("source_sync_failed")).toBe("installStore.problem.sourceSync");
     expect(attemptProblemKey("interface_link_unavailable")).toBe("installStore.problem.interfaceUnavailable");
     expect(attemptProblemKey("interface_choice_conflict")).toBe("installStore.problem.interfaceConflict");
+    expect(attemptProblemKey("repository_install_ux_manifest_api_version_required")).toBe("installStore.problem.manifestVersion");
+    expect(attemptProblemKey("install_compilation_identity_changed")).toBe("installStore.problem.configurationChanged");
+    expect(attemptProblemKey("interface_candidate_unavailable")).toBe("installStore.problem.interfaceUnavailable");
     expect(attemptProblemKey("something_new")).toBe("installStore.problem.generic");
     expect(attemptProblemKey(undefined)).toBe("installStore.problem.generic");
     expect(attemptProblemKey("capsule_name_conflict")).toBe("installStore.problem.nameTaken");
