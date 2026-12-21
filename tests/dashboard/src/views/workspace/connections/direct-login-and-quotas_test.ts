@@ -58,6 +58,13 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
       );
       expect(sourceBuildResult.message).toBeTruthy();
       expect(sourceBuildResult.message).not.toContain("source_build_disabled");
+      const repositoryBuildResult = friendlyError(
+        new ControlApiError(403, "permission_denied", "raw", {
+          error: { details: { reason: "repository_source_build_disabled" } },
+        }),
+        t,
+      );
+      expect(repositoryBuildResult.message).toBe(sourceBuildResult.message);
 
       // Quota counts (current/limit) and retryAfterSeconds are surfaced cleanly
       const dailyDetailed = friendlyError(

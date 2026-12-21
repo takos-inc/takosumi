@@ -533,6 +533,7 @@ describe("words", () => {
     expect(attemptProblemKey("free_quota_sources_exceeded")).toBe("controlError.freeQuotaSources");
     expect(attemptProblemKey("free_quota_connections_exceeded")).toBe("controlError.freeQuotaConnections");
     expect(attemptProblemKey("source_build_disabled")).toBe("controlError.sourceBuildDisabled");
+    expect(attemptProblemKey("repository_source_build_disabled")).toBe("controlError.sourceBuildDisabled");
   });
 
   test("a missing required output explains how to choose a compatible version", () => {

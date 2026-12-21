@@ -1067,6 +1067,7 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
     case "free_quota_connections_exceeded":
       return "controlError.freeQuotaConnections";
     case "source_build_disabled":
+    case "repository_source_build_disabled":
       return "controlError.sourceBuildDisabled";
     default:
       return "installStore.problem.generic";
