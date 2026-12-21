@@ -189,6 +189,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.runnerOperatorCost": "This install uses a managed Runner. Takoserver charges $0.01 per minute plus a $2 monthly base fee per organization, shared with hosting. Hosting usage is billed separately.",
   "installStore.runnerCustomerCost": "This install uses your own Runner. There is no Takoserver Runner charge. Your provider may charge for compute.",
   "installStore.runnerProfile": "Runner profile",
+  "installStore.reviewPlanBilling": "Review subscription and spending limit",
   "installStore.runnerSettings": "Open Runner settings",
   "installStore.runnerStorageUnavailable": "This browser could not read the Runner setting. Save a specific Runner in your account settings, then retry here.",
   "installStore.runnerRetryFailed": "Could not confirm the Runner. Save your Runner settings and try again.",

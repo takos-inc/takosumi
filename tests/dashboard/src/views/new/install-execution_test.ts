@@ -67,6 +67,22 @@ test("install failure hint localizes known codes and hides raw codes", () => {
     .not.toContain("extension_private_failure");
 });
 
+test("only a structured plan denial explains the spending and Runner settings", () => {
+  const previous = locale();
+  try {
+    for (const lang of ["en", "ja"] as const) {
+      setLocale(lang);
+      const hint = runFailureHint("plan_billing_denied");
+      expect(hint).toContain(lang === "ja" ? "支出上限" : "spending limit");
+      expect(hint).toContain("Runner");
+      expect(hint).not.toContain("plan_billing_denied");
+      expect(runFailureHint(undefined, [{ code: "plan_billing_denied" }])).not.toBe(hint);
+    }
+  } finally {
+    setLocale(previous);
+  }
+});
+
 test("a resource precondition points to the app's setup and connections", () => {
   const previous = locale();
   const code = "opentofu_resource_precondition_failed";
@@ -444,11 +460,15 @@ test("approving a removal asks first; it is never one click", () => {
 test("initial install retries use the shared selector and a fresh app read", () => {
   expect(source).toContain('getCapsule(capsuleId, { cache: "no-store", isCurrent })');
   expect(source).toContain("retryPlanForRun(previous, capsule, retryApi, isCurrent)");
+  const billing = source.slice(source.indexOf("<Show when={planBillingDenied()}>"), source.indexOf("<Show when={!planBillingDenied()"));
+  expect(billing).toContain('href="/account/usage"');
+  expect(billing).toContain('href="/account#runner-settings"');
+  expect(billing).not.toContain("onClick=");
   expect(source).toContain("const canRetryApply = () => isInstall();");
   expect(source).toContain("const applyRequiresRecovery = () => runApplyRequiresRecovery(runLatest());");
   expect(source).toContain("<Show when={!applyRequiresRecovery() && isInstall() && isApplyRun(current().type) && canRetryApply()}>");
-  expect(source).toContain("<Show when={!applyRequiresRecovery() && isInstall() && isReviewRun(current().type)}>");
-  expect(source).toContain("<Show when={!applyRequiresRecovery() && !isInstall() && canRestart()}>");
+  expect(source).toContain("<Show when={!planBillingDenied() && !applyRequiresRecovery() && isInstall() && isReviewRun(current().type)}>");
+  expect(source).toContain("<Show when={!planBillingDenied() && !applyRequiresRecovery() && !isInstall() && canRestart()}>");
   expect(source).toContain("const canRestart = () => Boolean(props.onRestart) && (!isInstall() || !hasSeenApply());");
 });
 

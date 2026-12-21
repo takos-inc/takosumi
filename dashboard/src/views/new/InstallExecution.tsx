@@ -522,6 +522,13 @@ export default function InstallExecution(props: Props) {
     (error) => !isRunReadUnavailable(error),
   );
   const applyRequiresRecovery = () => runApplyRequiresRecovery(runLatest());
+  // Only the currently authorized Run can replace retry with a settings link.
+  // Never infer a billing decision from logs or an earlier Plan in this sheet.
+  const planBillingDenied = () => {
+    const current = runLatest();
+    return current?.type === "plan" && current.status === "failed" &&
+      current.errorCode === "plan_billing_denied";
+  };
   const [applying, setApplying] = createSignal(false);
   const [dispatched, setDispatched] = createSignal(false);
   const [stalePlanId, setStalePlanId] = createSignal<string>();
@@ -1068,7 +1075,7 @@ export default function InstallExecution(props: Props) {
   const retryFailedInstall = async () => {
     const previous = runLatest();
     const capsuleId = previous?.capsuleId;
-    if (!previous || !capsuleId || restarting() || discarding() || applyRequiresRecovery()) return;
+    if (!previous || !capsuleId || restarting() || discarding() || applyRequiresRecovery() || planBillingDenied()) return;
     const attempt = applyAttempt(previous);
     const isCurrent = () => ownsApply(attempt);
     if (!isCurrent()) return;
@@ -1110,7 +1117,7 @@ export default function InstallExecution(props: Props) {
 
   const restartWithLatestSource = async () => {
     const previous = runLatest();
-    if (!previous || restarting() || discarding() || applyRequiresRecovery()) return;
+    if (!previous || restarting() || discarding() || applyRequiresRecovery() || planBillingDenied()) return;
     const attempt = applyAttempt(previous);
     if (!ownsApply(attempt)) return;
     setRestarting(true);
@@ -1777,7 +1784,15 @@ export default function InstallExecution(props: Props) {
                   <Show when={!applyRequiresRecovery() && isInstall() && isApplyRun(current().type) && canRetryApply()}>
                     <Button type="button" variant="primary" busy={restarting()} disabled={discarding()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>
                   </Show>
-                  <Show when={!applyRequiresRecovery() && isInstall() && isReviewRun(current().type)}>
+                  <Show when={planBillingDenied()}>
+                    <Button variant="primary" href="/account/usage" target="_blank" rel="noopener noreferrer">
+                      {t("installStore.reviewPlanBilling")}
+                    </Button>
+                    <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+                      {t("installStore.runnerSettings")}
+                    </Button>
+                  </Show>
+                  <Show when={!planBillingDenied() && !applyRequiresRecovery() && isInstall() && isReviewRun(current().type)}>
                     <Button
                       type="button"
                       variant="primary"
@@ -1788,7 +1803,7 @@ export default function InstallExecution(props: Props) {
                       {canRestart() ? (props.restartLabel ?? t("installStore.restartWithLatestSource")) : t("installStore.retryInstall")}
                     </Button>
                   </Show>
-                  <Show when={!applyRequiresRecovery() && !isInstall() && canRestart()}>
+                  <Show when={!planBillingDenied() && !applyRequiresRecovery() && !isInstall() && canRestart()}>
                     <Button
                       type="button"
                       variant="primary"

@@ -58,7 +58,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
       new Response(child.stderr).text(),
     ]);
     expect({ code, stdout, stderr }).toMatchObject({ code: 0 });
-    expect(stderr).toContain("5 pass");
+    expect(stderr).toContain("6 pass");
     expect(stderr).toContain("0 fail");
   });
 } else {
@@ -135,6 +135,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
     readonly type: "plan" | "apply" | "destroy_plan" | "destroy_apply";
     readonly status: "queued" | "running" | "waiting_approval" | "succeeded" | "failed";
     readonly planRunId?: string;
+    readonly errorCode?: string;
     readonly createdBy: string;
     readonly createdAt: string;
   }
@@ -277,6 +278,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
           applyAttempt,
           identifyApply,
           retryFailedInstall,
+          planBillingDenied,
         };
       `;
 
@@ -338,6 +340,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         readonly applyAttempt: (plan: RunStub) => unknown;
         readonly identifyApply: (id: string, attempt: unknown) => void;
         readonly retryFailedInstall: () => Promise<void>;
+        readonly planBillingDenied: () => boolean;
       };
 
       return {
@@ -518,6 +521,27 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
       expect([...h.intervals.values()].filter((i) => i.ms === 2_000)).toHaveLength(0);
       h.tickIntervals(2_000);
       expect(h.logRequests.some((r) => r.id === "apply_1")).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("a denied Plan cannot be retried and its billing decision retires with the Run", async () => {
+    const h = createHarness("plan_denied");
+    try {
+      h.runRequests[0]!.resolve(makeRun("plan_denied", "plan", "failed", { errorCode: "plan_billing_denied" }));
+      await flushMicrotasks();
+      expect(h.planBillingDenied()).toBe(true);
+      h.setRetryPlanResult("unexpected_retry");
+      await h.retryFailedInstall();
+      expect(h.runId()).toBe("plan_denied");
+      expect(h.runRequests).toHaveLength(1);
+      h.setPlanRunId("next_plan");
+      await flushMicrotasks();
+      expect(h.planBillingDenied()).toBe(false);
+      h.runRequests[1]!.resolve(makeRun("next_plan", "plan", "failed", { errorCode: "plan_failed" }));
+      await flushMicrotasks();
+      expect(h.planBillingDenied()).toBe(false);
     } finally {
       h.cleanup();
     }

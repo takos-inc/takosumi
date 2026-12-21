@@ -1499,7 +1499,8 @@ describe("browser i18n slice loader", () => {
     await h.loader.ensurePageMessages("app");
     expect(h.requested).toEqual(["ja:home", "ja:app-overview"]);
     const installSliceKeys = Object.keys(jaInstall);
-    expect(installSliceKeys.length).toBe(191);
+    expect(installSliceKeys.length).toBe(202);
+    expect(installSliceKeys).toContain("installStore.reviewPlanBilling");
     expect(installSliceKeys.slice().sort()).toEqual(Object.keys(enInstall).sort());
     expect(installSliceKeys).toContain("installStore.runnerRetryFailed");
     expect(installSliceKeys).toEqual(expect.arrayContaining(["installStore.ownCloudRuntime", "installStore.ownCloudCosts", "installStore.hostCosts", "installStore.runnerOperatorCost", "installStore.runnerCustomerCost"]));
