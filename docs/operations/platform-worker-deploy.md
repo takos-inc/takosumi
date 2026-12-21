@@ -512,6 +512,11 @@ preserves the failure status and links only to a fresh authenticated GET
 for the same workspace. It never repeats a mutation or displays the
 receiver's error body. Check the current subscription before resubmitting.
 
+For HTML quote forms, a missing service selection or a 400 from Hosted
+shows localized input guidance and the same workspace link. The gateway
+does not echo payment details or replay the request. API clients retain
+their JSON errors.
+
 The same selected account route can read a statement at
 `GET /api/v1/billing/account/statement`. The only query fields are the
 selected `workspaceId`, the period start `startMs` in UTC epoch milliseconds

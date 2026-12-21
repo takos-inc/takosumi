@@ -179,6 +179,15 @@ function accountRecovery(workspaceId: string, locale: BillingLanguage, status: n
   return billingReturnPage(workspaceId, locale, status, title, message, advice);
 }
 
+function quoteInputPage(workspaceId: string, locale: BillingLanguage, missingService: boolean): Response {
+  return billingReturnPage(workspaceId, locale, 400,
+    locale === "ja" ? "見積もりの入力を確認してください" : "Check your quote details",
+    missingService
+      ? locale === "ja" ? "見積もりに含めるサービスを1つ以上選んでください。" : "Select at least one service for the quote."
+      : locale === "ja" ? "サービス、月間上限、支払い方法を確認してください。月額基本料がある場合、稼働の申込みには基本料を超える上限が必要です。"
+        : "Check your services, monthly limit and payment method. If a monthly base applies, runtime requires a limit above it.");
+}
+
 function billingReturnPage(
   workspaceId: string, locale: BillingLanguage, status: number,
   title: string, message: string, advice?: string,
@@ -468,6 +477,10 @@ export async function handlePlatformBrowserBillingRequest(
   }
   if (signal.aborted) return response(400, login ? "invalid_login_request" : "invalid_billing_request");
 
+  const quoteInput = account && url.pathname === accountPath + "/quote" && method === "POST" &&
+    acceptsHtml && exactViewWorkspace(selectedWorkspace)
+    ? (missingService: boolean) => quoteInputPage(selectedWorkspace, billingLanguageFromHeader(headers.get("accept-language")), missingService)
+    : undefined;
   const contentType = headers.get("content-type")?.split(";")[0];
   let body: Uint8Array<ArrayBuffer> | undefined;
   let downloadUid: string | undefined;
@@ -501,8 +514,11 @@ export async function handlePlatformBrowserBillingRequest(
           return response(400, "invalid_billing_request");
         }
         downloadUid = fields.uid;
-      } else if (account ? !accountFields(url.pathname, fields)
-        : !validAction(url.pathname, fields, contentType === "application/x-www-form-urlencoded") ||
+      } else if (account) {
+        const valid = accountFields(url.pathname, fields);
+        if (valid === null && quoteInput) return quoteInput(true);
+        if (!valid) return response(400, "invalid_billing_request");
+      } else if (!validAction(url.pathname, fields, contentType === "application/x-www-form-urlencoded") ||
         (selectedWorkspace !== null && fields.workspaceId !== selectedWorkspace)) {
         return response(400, "invalid_billing_request");
       }
@@ -605,6 +621,10 @@ export async function handlePlatformBrowserBillingRequest(
       void result.body?.cancel().catch(() => undefined);
       return signInRequired();
     }
+    if (quoteInput && result.status === 400) {
+      void result.body?.cancel().catch(() => undefined);
+      return quoteInput(false);
+    }
     if (accountFailure && [401, 403, 409, 503].includes(result.status)) {
       void result.body?.cancel().catch(() => undefined);
       const page = accountFailure(result.status);
@@ -690,7 +710,8 @@ function exportResponse(result: Response, uid?: string): Response | undefined {
 
 // The private receiver checks the exact, previously displayed terms. The
 // gateway accepts only a bounded browser form with no caller-supplied scope.
-function accountFields(path: string, fields: Record<string, unknown>): boolean {
+// null identifies an otherwise valid quote with no service selected.
+function accountFields(path: string, fields: Record<string, unknown>): boolean | null {
   const names = Object.keys(fields);
   if (path === `${accountPath}/runner-approve`) return names.length === 1 && typeof fields.review === "string" && /^sha256:[a-f0-9]{64}$/u.test(fields.review);
   if (path === `${accountPath}/approve`) return names.length === 1 && typeof fields.order === "string" && !!fields.order;
@@ -701,10 +722,12 @@ function accountFields(path: string, fields: Record<string, unknown>): boolean {
   const maximum = fields.maximumYen !== undefined
     ? fields.maximumUsd === undefined && typeof fields.maximumYen === "string" && /^[1-9][0-9]{0,9}$/u.test(fields.maximumYen)
     : typeof fields.maximumUsd === "string" && !!fields.maximumUsd;
-  return path === `${accountPath}/quote` && names.every(name =>
+  const quote = path === `${accountPath}/quote` && names.every(name =>
     ["key", "paymentMethodId", "maximumUsd", "maximumYen", "management", "runtime"].includes(name)) &&
-    !!fields.paymentMethodId && maximum && (fields.management === "1" || fields.runtime === "1") &&
+    !!fields.paymentMethodId && maximum &&
     (fields.management === undefined || fields.management === "1") && (fields.runtime === undefined || fields.runtime === "1");
+  if (!quote) return false;
+  return fields.management === "1" || fields.runtime === "1" ? true : null;
 }
 function validAccountReturn(location: string, source: URL, workspace: string | null): boolean {
   try {

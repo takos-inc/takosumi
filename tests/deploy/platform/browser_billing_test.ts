@@ -1407,6 +1407,44 @@ test("Next checkout uses a dedicated opted-in Workspace route and the existing p
   }
 });
 
+test("quote input mistakes return to the selected Workspace without forwarding private fields or retrying", async () => {
+  const f = fixture();
+  const next = root + "/account";
+  const route = { ...f.route, contributions: [{ ...f.route.contributions![0]!, href: next }] };
+  let calls = 0;
+  f.rpc.fetchWorkspaceDashboard = async () => {
+    calls++;
+    return Response.json({ error: "private_reason" }, { status: 400, headers: { refresh: "0", location: "/unsafe" } });
+  };
+  const send = async (suffix: string, accept: string, language: string) => {
+    const result = await handlePlatformBrowserBillingRequest(post(next + "/quote?workspaceId=ws%3Aselected",
+      "key=quote-private-000001&paymentMethodId=private_method&maximumUsd=2.00" + suffix, {
+        "content-type": "application/x-www-form-urlencoded", accept, "accept-language": language,
+      }), f.env, route);
+    if (!result) throw new Error("Missing quote response");
+    expect(result.status).toBe(400);
+    return result;
+  };
+  for (const language of ["ja", "en"]) {
+    for (const suffix of ["", "&runtime=1"]) {
+      const before = calls;
+      const page = await send(suffix, "text/html", language);
+      expect(calls).toBe(before + Number(!!suffix));
+      expect(page.headers.get("content-language")).toBe(language);
+      expect(page.headers.get("cache-control")).toContain("no-store");
+      expect(page.headers.has("refresh") || page.headers.has("location")).toBe(false);
+      const html = await page.text();
+      expect(html).toContain(language === "ja" ? (suffix ? "月間上限" : "1つ以上") : (suffix ? "monthly limit" : "at least one"));
+      expect(html).toContain('href="/api/v1/billing/account?workspaceId=ws%3Aselected"');
+      expect(html).not.toMatch(/private|<form|<script|2\.00|unsafe/);
+    }
+  }
+  expect(await (await send("", "application/json", "en")).json()).toEqual({ error: "invalid_billing_request" });
+  expect(await (await send("&runtime=1", "application/json", "en")).json()).toEqual({ error: "private_reason" });
+  expect(await (await send("&organization=other", "text/html", "ja")).json()).toEqual({ error: "invalid_billing_request" });
+  expect(calls).toBe(3);
+});
+
 test("Next Account form failures offer a GET only and never repeat a mutation", async () => {
   const f = fixture();
   const next = root + "/account";
