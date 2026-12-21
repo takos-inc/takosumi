@@ -36,9 +36,10 @@ export function usePlanRunnerReview(target: () => string | undefined, knownOpera
     const current = () => !signal.aborted && session() && query === target();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let generation = 0;
+    const retryUntil = Date.now() + 300_000;
     const retry = (round: number) => {
       const delay = retryDelays[round];
-      if (!delay || document.hidden || !current()) return;
+      if (!delay || Date.now() + delay >= retryUntil || document.hidden || !current()) return;
       if (round >= 2 && !knownOperator()) return;
       timer = setTimeout(() => void read(round + 1), delay);
     };
@@ -46,7 +47,9 @@ export function usePlanRunnerReview(target: () => string | undefined, knownOpera
       if (!current() || document.hidden) return;
       const id = ++generation;
       try {
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+        // The account gateway allows 40 seconds after authentication. Aborting
+        // an in-flight review at eight seconds can hide a valid approval.
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(50_000)]);
         const catalog = await loadPlatformContributions({ signal: deadline });
         const link = platformContributionsForSlot(catalog, "workspace.billing").find(
           item => isHostedBillingLink(item) && item.href === "/api/v1/billing/account",
