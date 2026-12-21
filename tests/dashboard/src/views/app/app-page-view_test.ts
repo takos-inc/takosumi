@@ -258,6 +258,8 @@ describe("installed app page", () => {
     // In-progress work the server reports is followed in place, never applied.
     expect(workspace).toContain("auto: true,");
     expect(workspace).toContain("dismissedRuns.has(target.runId)");
+    expect(workspace).toContain('cause.code === "revision_plan_reconcile_timeout" ? pendingRevision()?.planRunId');
+    expect(workspace).toContain("previous?.revisionTimeoutRunId === target.runId ? undefined : previous");
   });
 
   test("version changes keep one idempotency key per requested ref", () => {

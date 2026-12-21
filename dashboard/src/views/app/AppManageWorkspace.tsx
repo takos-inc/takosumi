@@ -1064,6 +1064,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     {
       readonly section: ReviewSection;
       readonly message: string;
+      readonly revisionTimeoutRunId?: string;
       readonly configurationUnconfirmed?: true;
       readonly uninstallPlanUnconfirmed?: true;
     }
@@ -1276,9 +1277,12 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
           const message = uninstallConnectionRefused ? t("app.uninstall.connectionUnavailable")
             : reviewTimedOut ? t("app.review.notStarted")
             : chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message;
+          const revisionTimeoutRunId = purpose === "update" && cause instanceof ControlApiError &&
+            cause.code === "revision_plan_reconcile_timeout" ? pendingRevision()?.planRunId : undefined;
           setSectionError({
             section,
             message,
+            ...(revisionTimeoutRunId ? { revisionTimeoutRunId } : {}),
             ...(isConfigurationChange && responseUncertain ? { configurationUnconfirmed: true } : {}),
             ...(isOrdinaryUninstall && responseUncertain ? { uninstallPlanUnconfirmed: true } : {}),
           });
@@ -1419,6 +1423,11 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         ? { runId: view.progress.run.id, runType: view.progress.run.type }
         : undefined;
     if (!target || dismissedRuns.has(target.runId) || (isAppRemovalRun(target.runType) && !isOwner())) return;
+    // A successful app read has located this exact Plan. Keep errors from
+    // other attempts and failed operations, but retire its old wait notice.
+    if (target.runType === "plan" && view.capsuleId === capsuleId() && view.workspaceId === workspaceId()) {
+      setSectionError(previous => previous?.revisionTimeoutRunId === target.runId ? undefined : previous);
+    }
     setReview({
       section: "attention",
       purpose: reviewPurposeForRun(target.runType, view.applied),
