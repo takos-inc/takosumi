@@ -9,7 +9,7 @@ import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/stor
 import { createDefaultRunnerProfiles, OpenTofuController, RUN_HEARTBEAT_STALE_MS, applyExpectedGuardFromPlanRun } from "../../../core/domains/deploy-control/mod.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { createCloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
-import { claimD1ConnectionLaunch, d1ConnectionRunnerComposition, resolveD1RunnerExecutors, type D1RunnerRegistration } from "../../../worker/src/d1_connection_runner.ts";
+import { claimD1ConnectionLaunch, proposeD1CustomerRunner, d1ConnectionRunnerComposition, resolveD1RunnerExecutors, type D1RunnerRegistration } from "../../../worker/src/d1_connection_runner.ts";
 import { deployControlServiceOptions } from "../../../worker/src/deploy_control_seam.ts";
 import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
 
@@ -342,4 +342,60 @@ test("a private launch verification rejects an old response or a different image
   expect(await launchVerifier.verify()).toBe(false);
   mode = "other";
   expect(await launchVerifier.verify()).toBe(false);
+});
+
+test("prepare an ordinary connection once, then bind the reviewed proposal in API and RunOwner", async () => {
+  const { customerRunnerComposition } = await import("../../../worker/src/customer_runner_registration.ts");
+  const { db, store, registration } = await fixture();
+  const deployment = { ...connection, credentialVerification: { ...connection.credentialVerification,
+    capabilities: ["cloudflare.account-workers-subdomain.v1"] } };
+  await store.putConnection(deployment);
+  const policy = {
+    canRunInWorkspace: registration.host.canRunInWorkspace,
+    imagePolicy: { standardExecutorId: target.executorId, standardImageDigest: target.imageDigest, label: "Docker",
+      verify: async () => ({ imageDigest: target.imageDigest, trusted: true, compatible: true }) },
+  };
+  const approved = await proposeD1CustomerRunner(db, target, policy);
+  expect(approved).toEqual({ target, profileId: "oci-" + (await stableJsonDigest({
+    ...target, revision: await stableJsonDigest(deployment),
+  })).slice(7) });
+  expect(Object.isFrozen(approved.target)).toBe(true);
+  await expect(proposeD1CustomerRunner(db, target, { ...policy, canRunInWorkspace: async () => false })).rejects.toThrow("unavailable");
+  await expect(proposeD1CustomerRunner(db, { ...target, computeProvider: "operator" }, policy)).rejects.toThrow("unavailable");
+  await expect(proposeD1CustomerRunner(db, target, { ...policy, imagePolicy: { ...policy.imagePolicy,
+    verify: async () => ({ imageDigest: target.imageDigest, trusted: false, compatible: true }) } })).rejects.toThrow("unavailable");
+  let probes = 0;
+  const record = {
+    ...policy, approved, profile: createDefaultRunnerProfiles(1)[0]!, authorize: registration.host.authorize,
+    remote: { origin: "https://runner.invalid", contextForRun: async () => { throw Error("no launch"); },
+      client: { async fetch(request: Request) {
+        probes++;
+        const { nonce } = await request.json() as { nonce: string };
+        return new Response(JSON.stringify({ nonce, profileId: approved.profileId,
+          imageDigest: target.imageDigest, capability: "runner.oci.launch" }), { headers: { "content-type": "application/json" } });
+      } } },
+  };
+  const env = {
+    TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST: authority.controllerArtifact.digest,
+    TAKOSUMI_RUNNER_ARTIFACT_DIGEST: authority.runnerArtifact.digest,
+    TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST: "sha256:" + "f".repeat(64),
+    TAKOSUMI_ENABLED_RUNNER_PROFILES: "opentofu-default," + approved.profileId,
+  } as CloudflareWorkerEnv;
+  expect(() => customerRunnerComposition({} as CloudflareWorkerEnv, [record])).toThrow("release pins");
+  expect(() => customerRunnerComposition(env, [record, record])).toThrow("registration");
+  const compose = () => deployControlServiceOptions({
+    ...env, TAKOSUMI_RUNNER_HOST_COMPOSITION: customerRunnerComposition(env, [record]),
+  });
+  const api = compose(), owner = compose();
+  expect(api.runnerProfiles[1]).toEqual(owner.runnerProfiles[1]);
+  expect(api.runnerProfiles[1]?.executionEvidenceAuthority).toEqual(authority);
+  const runners = await resolveD1RunnerExecutors(db, api);
+  expect(probes).toBe(0);
+  expect(await runners.get(target.executorId)!.connectionTarget!(api.runnerProfiles[1]!, workspaceId)).toBe(connection.displayName);
+  expect(probes).toBe(1);
+  await store.putConnection({ ...deployment, updatedAt: "2026-12-21T00:00:00Z" });
+  expect((await resolveD1RunnerExecutors(db, owner)).size).toBe(0);
+  expect((await proposeD1CustomerRunner(db, target, policy)).profileId).not.toBe(approved.profileId);
+  expect(probes).toBe(1);
+  expect((await db.prepare("select * from connection_runner_launches").all()).results).toEqual([]);
 });

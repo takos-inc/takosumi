@@ -2,7 +2,7 @@ import { bindConnectionReader } from "./connection_recovery.ts";
 import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import { D1AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import {
-  createConnectionRunner, type ConnectionRunnerHost, type ConnectionRunnerInvocation, type ConnectionRunnerTarget,
+  createConnectionRunner, proposeCustomerRunner, type ConnectionRunnerHost, type ConnectionRunnerInvocation, type ConnectionRunnerTarget,
 } from "../../core/domains/deploy-control/connection_runner.ts";
 import {
   prepareConnectionLaunch, refuseConnectionLaunch as refused, type LaunchApproval,
@@ -95,13 +95,33 @@ export type D1RunnerRegistration = {
     "getOwnership" | "getConnection" | "imageArtifact">;
 };
 
+async function runnerStore(db: D1Database) {
+  await verifyD1OpenTofuLedgerSchemaPredeployed(db);
+  if (!await db.prepare("select version from schema_migrations where version=82").first()) refused();
+  return createCloudflareD1OpenTofuControlStore(db, { schemaMode: "predeployed" });
+}
+
+/** Operator preparation only. Approval is independent and must pin this exact
+ * proposal on both the Worker and task host before the profile is enabled. */
+export async function proposeD1CustomerRunner(db: D1Database, target: ConnectionRunnerTarget,
+  host: Pick<D1RunnerRegistration["host"], "canRunInWorkspace"> & {
+    readonly imagePolicy: NonNullable<D1RunnerRegistration["host"]["imagePolicy"]>;
+  }) {
+  if (target.executorId === DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(target.executorId)) refused();
+  const store = await runnerStore(db);
+  return proposeCustomerRunner(target, {
+    getConnection: id => store.getConnection(id),
+    canRunInWorkspace: (account, workspace) => host.canRunInWorkspace(account, workspace),
+    imagePolicy: host.imagePolicy,
+  });
+}
+
 /** Private composition only. Explicitly enable the resulting profile in both the API and RunOwner. */
 export async function d1ConnectionRunnerComposition(
   db: D1Database, registrations: readonly D1RunnerRegistration[],
 ): Promise<RunnerHostComposition> {
-  await verifyD1OpenTofuLedgerSchemaPredeployed(db);
-  if (!await db.prepare("select version from schema_migrations where version=82").first()) refused();
-  const store = createCloudflareD1OpenTofuControlStore(db, { schemaMode: "predeployed" });
+  const store = await runnerStore(db);
   const owners = new D1AppOwnershipStore(db, store);
   const profiles: RunnerProfile[] = [];
   const executors = new Map<string, OpenTofuRunner>();

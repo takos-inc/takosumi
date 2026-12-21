@@ -295,7 +295,18 @@ before enabling a connection launcher. The API and RunOwner both require
 the same trusted host code and reviewed profile. A Provider connection by
 itself does not enable container launches.
 
-1. On a managed v82 database, use
+1. For customer compute with an ordinary deployment credential, call
+   [proposeD1CustomerRunner](../../worker/src/d1_connection_runner.ts)
+   once with the managed v82 database, target, Workspace access check and
+   reviewed image policy. This returns only the canonical target and its
+   profile ID. Review the proposal on the task host and the Worker. Keep
+   that approved pair fixed across restarts. Never regenerate it at boot.
+   Pass the same approved pair, profile template, endpoint, private client,
+   receipt context and policy callbacks to
+   [customerRunnerComposition](../../worker/src/customer_runner_registration.ts)
+   in both Worker entrypoints. This constructs the host composition using
+   the deployed controller and relay digests. Explicit enablement in step 2
+   is still required. For credentials already verified for OCI launch, use
    [d1ConnectionRunnerComposition](../../worker/src/d1_connection_runner.ts)
    with approved targets, immutable profile templates and launcher adapters
    to resolve the current profile IDs. Review and pin the resulting profiles.

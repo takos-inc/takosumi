@@ -92,11 +92,10 @@ export function customerExecutorPin(runner: OpenTofuRunner | undefined, profile:
   return pin && pin.profileId === profile.id && pin.executorId === profile.executorId ? pin.imageDigest : undefined;
 }
 
-export async function createConnectionRunner<Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval>(
-  input: ConnectionRunnerTarget,
-  host: ConnectionRunnerHost<Approval>,
-  now: () => number = Date.now,
-) {
+type ReviewHost = Pick<ConnectionRunnerHost, "getConnection" | "canRunInWorkspace" | "imagePolicy">;
+
+async function reviewTarget(input: ConnectionRunnerTarget, host: ReviewHost,
+  now: () => number, permission: "credential" | "customer-enrollment") {
   const { connectionId, ownerAccountId, workspaceId, executorId, imageDigest } = input;
   if (![connectionId, ownerAccountId, workspaceId, executorId].every((id) => id && id === id.trim()) ||
     !/^sha256:[a-f0-9]{64}$/.test(imageDigest)) unavailable();
@@ -104,12 +103,8 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
   if (computeProvider !== "customer" && computeProvider !== "operator") unavailable();
   const target = Object.freeze({ connectionId, ownerAccountId, workspaceId, executorId, imageDigest,
     ...(computeProvider === "operator" ? { computeProvider } : {}) });
-  const imageArtifact = host.imageArtifact ?? "runnerArtifact";
-  if (imageArtifact !== "runnerArtifact" && imageArtifact !== "executorArtifact") unavailable();
   const policy = host.imagePolicy;
-  const verifier = host.launchVerifier;
-  if (verifier && (computeProvider !== "customer" || !policy || verifier.imageDigest !== imageDigest ||
-      imageArtifact !== "executorArtifact")) unavailable();
+  if (permission === "customer-enrollment" && (computeProvider !== "customer" || !policy)) unavailable();
   const standard = policy && { ...target, executorId: policy.standardExecutorId, imageDigest: policy.standardImageDigest };
   if (policy && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(policy.standardExecutorId) ||
       !/^sha256:[a-f0-9]{64}$/.test(policy.standardImageDigest) ||
@@ -126,7 +121,7 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
       connection.credentialVerification?.kind !== "takosumi.credential-verification@v1" ||
       !connection.credentialVerification.verifierId ||
       !Array.isArray(connection.credentialVerification.capabilities) ||
-      (!verifier && !connection.credentialVerification.capabilities.includes("runner.oci.launch")) ||
+      (permission === "credential" && !connection.credentialVerification.capabilities.includes("runner.oci.launch")) ||
       !(await host.canRunInWorkspace(ownerAccountId, workspaceId))) unavailable();
     if (policy) {
       const review = await policy.verify(target).catch(() => undefined);
@@ -138,7 +133,29 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
   // Reusing a friendly profile name must never reroute an existing install.
   const revision = await stableJsonDigest(initial);
   const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
-  if (verifier && verifier.profileId !== profileId) unavailable();
+  return { target, computeProvider, standard, policy, read, revision, profileId };
+}
+
+// This is a proposal for independent approval. Never return a runner, access
+// to a stored credential, or a way to refresh the pin during service startup.
+export async function proposeCustomerRunner(input: ConnectionRunnerTarget, host: ReviewHost) {
+  const { profileId, target } = await reviewTarget(input, host, Date.now, "customer-enrollment");
+  return Object.freeze({ profileId, target });
+}
+
+export async function createConnectionRunner<Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval>(
+  input: ConnectionRunnerTarget,
+  host: ConnectionRunnerHost<Approval>,
+  now: () => number = Date.now,
+) {
+  const imageArtifact = host.imageArtifact ?? "runnerArtifact";
+  if (imageArtifact !== "runnerArtifact" && imageArtifact !== "executorArtifact") unavailable();
+  const verifier = host.launchVerifier;
+  if (verifier && imageArtifact !== "executorArtifact") unavailable();
+  const { target, computeProvider, standard, policy, read, revision, profileId } =
+    await reviewTarget(input, host, now, verifier ? "customer-enrollment" : "credential");
+  const { ownerAccountId, workspaceId, executorId, imageDigest } = target;
+  if (verifier && (verifier.profileId !== profileId || verifier.imageDigest !== imageDigest)) unavailable();
   const current = async (profile: RunnerProfile) => {
     if (profile.id !== profileId || profile.executorId !== executorId ||
       profile.lifecycle.state !== "active" || profile.availability.state !== "available" ||
