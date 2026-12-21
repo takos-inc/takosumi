@@ -41,7 +41,7 @@ export const jaConnections = {
   "conn.directLogin.customEndpointLabel": "Host URL",
   "conn.directLogin.customEndpointPlaceholder": "https://api.example.com",
   "conn.directLogin.denied": "接続が拒否されました。もう一度お試しください。",
-  "conn.directLogin.workspaceRequired": "この接続には、選択したワークスペースで承認済みの利用枠が必要です。",
+  "conn.directLogin.workspaceRequired": "利用枠が承認されているスペースを選んでから、もう一度接続してください。",
   "conn.directLogin.endpointRequired": "https:// で始まる Host URL を入力してください。",
   "conn.directLogin.expired": "認証の有効期限が切れました。もう一度お試しください。",
   "conn.directLogin.back": "ダイレクトログインに戻る",

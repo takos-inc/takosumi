@@ -43,7 +43,7 @@ export const enConnections: Record<keyof typeof jaConnections, string> = {
   "conn.directLogin.customEndpointLabel": "Host URL",
   "conn.directLogin.customEndpointPlaceholder": "https://api.example.com",
   "conn.directLogin.denied": "Connection was denied. Please try again.",
-  "conn.directLogin.workspaceRequired": "This connection requires an approved allowance in the selected workspace.",
+  "conn.directLogin.workspaceRequired": "Select a workspace with an approved allowance, then connect again.",
   "conn.directLogin.endpointRequired": "Enter a Host URL starting with https://.",
   "conn.directLogin.expired": "The login request expired. Please try again.",
   "conn.directLogin.back": "Back to Direct Login",
