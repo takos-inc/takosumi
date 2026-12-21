@@ -34,6 +34,9 @@ export interface ConnectionRunnerApproval {
 }
 
 export interface ConnectionRunnerHost<Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval> {
+  /** The host release format determines which immutable artifact is the OCI image.
+   * Direct Docker hosts pin the Runner itself. A relay can pin a separate executor. */
+  readonly imageArtifact?: "runnerArtifact" | "executorArtifact";
   /** Trusted operator catalog, never taken from a user request or an image label. */
   readonly imagePolicy?: {
     readonly standardExecutorId: string;
@@ -63,7 +66,7 @@ export interface ConnectionRunnerHost<Approval extends ConnectionRunnerApproval 
       readonly profileId: string;
       readonly imageDigest: string;
       readonly isolation: "single-run";
-    }) => Promise<T>,
+    }, beforeSend?: () => Promise<void>) => Promise<T>,
     approval: Approval,
   ): Promise<T>;
 }
@@ -85,6 +88,8 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
   if (computeProvider !== "customer" && computeProvider !== "operator") unavailable();
   const target = Object.freeze({ connectionId, ownerAccountId, workspaceId, executorId, imageDigest,
     ...(computeProvider === "operator" ? { computeProvider } : {}) });
+  const imageArtifact = host.imageArtifact ?? "runnerArtifact";
+  if (imageArtifact !== "runnerArtifact" && imageArtifact !== "executorArtifact") unavailable();
   const policy = host.imagePolicy;
   const standard = policy && { ...target, executorId: policy.standardExecutorId, imageDigest: policy.standardImageDigest };
   if (policy && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(policy.standardExecutorId) ||
@@ -117,8 +122,8 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
   const current = async (profile: RunnerProfile) => {
     if (profile.id !== profileId || profile.executorId !== executorId ||
       profile.lifecycle.state !== "active" || profile.availability.state !== "available" ||
-      profile.executionEvidenceAuthority?.runnerArtifact.digest !== imageDigest ||
-      profile.executionEvidenceAuthority.runnerArtifact.immutable !== true ||
+      profile.executionEvidenceAuthority?.[imageArtifact]?.digest !== imageDigest ||
+      profile.executionEvidenceAuthority[imageArtifact].immutable !== true ||
       profile.secretExposurePolicy?.providerCredentials !== "runner-only" ||
       profile.secretExposurePolicy.tenantWorkerOperatorSecrets !== "forbidden") unavailable();
     const connection = await read();
@@ -158,11 +163,14 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
     if (approval.executionApproved !== true || approval.spendingApproved !== true) unavailable();
     await check();
     let dispatched = false;
-    return host.withIsolatedRunner(invocation, control, async (executor, receipt) => {
+    return host.withIsolatedRunner(invocation, control, async (executor, receipt, beforeSend) => {
       if (dispatched || executor === runner || receipt?.runId !== runId || receipt.profileId !== profileId ||
         receipt.imageDigest !== imageDigest || receipt.isolation !== "single-run") unavailable();
       dispatched = true;
       await check();
+      if (beforeSend) await beforeSend();
+      control.signal?.throwIfAborted();
+      if (control.deadlineAt !== undefined && now() >= control.deadlineAt) unavailable();
       return send(executor);
     }, approval);
   }

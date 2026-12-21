@@ -294,7 +294,10 @@ itself does not enable container launches.
    [d1ConnectionRunnerComposition](../../worker/src/d1_connection_runner.ts)
    with approved targets, immutable profile templates and launcher adapters
    to resolve the current profile IDs. Review and pin the resulting profiles.
-   Keep the ordinary default executor separate.
+   Keep the ordinary default executor separate. On this Worker the release
+   pins the controller and Runner relay to the Worker bundle. Set the target
+   image digest to the immutable `executorArtifact` (OCI image), never the
+   relay digest. Direct Docker hosts use their own Runner artifact pin.
 2. Supply the pinned profiles in `TAKOSUMI_RUNNER_HOST_COMPOSITION.profiles`.
    In the same host code, supply `connectionRunners` with the corresponding
    target and host for each distinct executor. Do not also register that
@@ -305,7 +308,10 @@ itself does not enable container launches.
    authorizes the actual requester, operation, cost and target. It returns
    a unique approval ID and an absolute expiry in milliseconds.
    D1 consumes the approval and Run atomically before the launcher is called.
-   A claim is not evidence that a container ran. On an uncertain result,
+   After startup and before dispatch, Core refreshes access and image trust.
+   A primary D1 read verifies the original claim, current lease, heartbeat,
+   connection, ownership and maintenance state. A rejected dispatch still
+   consumes the claim. A claim is not evidence that a container ran. On an uncertain result,
    reconcile by Run ID with the launcher and committed State. Never delete
    the claim or repeat a mutation to obtain a receipt.
 

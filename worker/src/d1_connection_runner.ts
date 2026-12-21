@@ -10,6 +10,7 @@ import { OpenTofuControllerError } from "../../core/domains/deploy-control/error
 import type { OpenTofuRunner, OpenTofuRunnerExecutorRegistry, RunExecutionControl } from "../../core/domains/deploy-control/runner_contract.ts";
 import { RUN_HEARTBEAT_STALE_MS } from "../../core/domains/deploy-control/run_lifecycle.ts";
 import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
+import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import type { D1Database, RunnerHostComposition } from "./bindings.ts";
 import { createCloudflareD1OpenTofuControlStore, verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
@@ -26,8 +27,7 @@ export async function claimD1ConnectionLaunch(
   const connection = { ...JSON.parse(row.connection_json), ownerAccountId: input.ownerAccountId };
   if (await stableJsonDigest(connection) !== input.connectionRevision) refused();
   control.signal?.throwIfAborted();
-  const claimed = await db.prepare(`insert into connection_runner_launches(run_id, approval_digest, invocation_digest)
-    select r.id, ?1, ?2 from runs r join runs p on p.id=?3 and p.space_id=r.space_id and p.installation_id=r.installation_id
+  const eligible = `from runs r join runs p on p.id=?3 and p.space_id=r.space_id and p.installation_id=r.installation_id
       join capsules c on c.id=r.installation_id and c.space_id=r.space_id
       join connections k on k.id=?4 and k.owner_account_id=c.owner_account_id
     where k.connection_json=?5 and k.status='verified' and (k.space_id is null or k.space_id=r.space_id)
@@ -55,19 +55,36 @@ export async function claimD1ConnectionLaunch(
       and typeof(r.heartbeat_at)='integer'
       and cast(strftime('%s','now') as integer)*1000+cast(substr(strftime('%f','now'),4,3) as integer)
         < min(?16,r.heartbeat_at+?17)
-    on conflict do nothing returning run_id`)
-    .bind(approvalDigest, invocationDigest, input.planRunId, input.connectionId, row.connection_json,
-      input.ownerAccountId, input.runId, lease.leaseToken, input.workspaceId, input.capsuleId, input.requestedBy,
+    `;
+  const leaseToken = lease.leaseToken;
+  const params = [approvalDigest, invocationDigest, input.planRunId, input.connectionId, row.connection_json,
+      input.ownerAccountId, input.runId, leaseToken, input.workspaceId, input.capsuleId, input.requestedBy,
       input.profileId, input.executorId, input.computeProvider === "operator" ? "false" : "true",
-      input.phase, Math.floor(deadline), RUN_HEARTBEAT_STALE_MS).first<{run_id:string}>();
+      input.phase, Math.floor(deadline), RUN_HEARTBEAT_STALE_MS] as const;
+  const claimed = await db.prepare(`insert into connection_runner_launches(run_id, approval_digest, invocation_digest)
+    select r.id, ?1, ?2 ${eligible} on conflict do nothing returning run_id`)
+    .bind(...params).first<{run_id:string}>();
   if (claimed?.run_id !== input.runId || Date.now() >= deadline) refused();
   control.signal?.throwIfAborted();
+
+  // A cold start can outlive the lease. Check the original claim and all
+  // live predicates together, without reserving a second launch.
+  return async () => {
+    control.signal?.throwIfAborted();
+    if (Date.now() >= deadline || control.runLease?.leaseToken !== leaseToken) refused();
+    const live = await storedOwnerDatabase(db).prepare(`select r.id as run_id ${eligible}
+      and exists (select 1 from connection_runner_launches l where l.run_id=r.id
+        and l.approval_digest=?1 and l.invocation_digest=?2)`)
+      .bind(...params).first<{run_id:string}>();
+    if (live?.run_id !== input.runId || Date.now() >= deadline) refused();
+    control.signal?.throwIfAborted();
+  };
 }
 
 export type D1RunnerRegistration = {
   readonly target: ConnectionRunnerTarget;
   readonly profile: Omit<RunnerProfile, "id" | "executorId">;
-  readonly host: Omit<ConnectionRunnerHost<LaunchApproval>, "getOwnership" | "getConnection">;
+  readonly host: Omit<ConnectionRunnerHost<LaunchApproval>, "getOwnership" | "getConnection" | "imageArtifact">;
 };
 
 /** Private composition only. Explicitly enable the resulting profile in both the API and RunOwner. */
@@ -83,19 +100,27 @@ export async function d1ConnectionRunnerComposition(
   const reserved = new Set([DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID]);
   for (const { host, profile, target } of registrations) {
     const { executorId } = target;
-    const artifact = profile.executionEvidenceAuthority?.runnerArtifact;
+    // platformExecutionEvidenceReleasePins binds the relay to runnerArtifact
+    // and the OCI image to executorArtifact. Never accept the relay as the image.
+    const artifact = profile.executionEvidenceAuthority?.executorArtifact;
     if (reserved.has(executorId) ||
         artifact?.immutable !== true || artifact.digest !== target.imageDigest) refused();
     reserved.add(executorId);
     const binding = await createConnectionRunner<LaunchApproval>(target, {
+      imageArtifact: "executorArtifact",
       getConnection: id => store.getConnection(id),
       getOwnership: id => owners.getOwnership(id),
       ...(host.imagePolicy ? { imagePolicy: host.imagePolicy } : {}),
       canRunInWorkspace: (account, workspace) => host.canRunInWorkspace(account, workspace),
       authorize: (invocation, control) => host.authorize(invocation, control),
       async withIsolatedRunner(invocation, control, dispatch, approval) {
-        await claimD1ConnectionLaunch(db, invocation, control, approval);
-        return host.withIsolatedRunner(invocation, control, dispatch, approval);
+        const checkClaim = await claimD1ConnectionLaunch(db, invocation, control, approval);
+        return host.withIsolatedRunner(invocation, control,
+          async (executor, receipt, beforeSend) => {
+            // Finish host readiness before Core refreshes access and image trust.
+            if (beforeSend) await beforeSend();
+            return dispatch(executor, receipt, checkClaim);
+          }, approval);
       },
     }).catch((error: unknown) => {
       if (error instanceof OpenTofuControllerError &&

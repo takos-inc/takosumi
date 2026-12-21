@@ -24,11 +24,14 @@ const connection = {
     verifierId: "team.cloud", capabilities: ["runner.oci.launch"] },
 };
 const target = { connectionId: connection.id, ownerAccountId, workspaceId, executorId: "oci.host",
-  imageDigest: authority.runnerArtifact.digest };
+  imageDigest: authority.executorArtifact.digest };
 const approval = () => ({ executionApproved: true, spendingApproved: true,
   approvalId: "single-approval", expiresAt: Date.now() + 60_000 });
 
-async function fixture() {
+async function fixture(
+  launcher?: (db: SqliteFakeD1) => D1RunnerRegistration["host"]["withIsolatedRunner"],
+  access = () => true,
+) {
   const db = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(db);
   const fence = await acquireControlD1MaintenanceFence(db, {
@@ -43,12 +46,12 @@ async function fixture() {
   const registration: D1RunnerRegistration = {
     target, profile: { ...createDefaultRunnerProfiles(1)[0]!, executionEvidenceAuthority: authority },
     host: {
-      canRunInWorkspace: async (account, workspace) => account === ownerAccountId && workspace === workspaceId,
+      canRunInWorkspace: async (account, workspace) => account === ownerAccountId && workspace === workspaceId && access(),
       authorize: async () => approval(),
-      withIsolatedRunner: async (input) => {
+      withIsolatedRunner: launcher?.(db) ?? (async (input) => {
         launches.push(input.runId);
         throw new Error("lost launch acknowledgment");
-      },
+      }),
     },
   };
   const composition = await d1ConnectionRunnerComposition(db, [registration]);
@@ -103,6 +106,28 @@ test("the Worker requires explicit selection and a fresh profile pin after rotat
   } as CloudflareWorkerEnv)).toThrow("conflicting");
 });
 
+test("a Worker connection pins the OCI executor, never the relay bundle", async () => {
+  const { db, registration, profileId } = await fixture();
+  const swapped = { ...target, imageDigest: authority.runnerArtifact.digest };
+  await expect(d1ConnectionRunnerComposition(db, [{ ...registration, target: swapped }]))
+    .rejects.toThrow("not admitted");
+  const pins = { ...authority, runnerArtifact: authority.controllerArtifact };
+  const record = { ...registration, profile: { ...registration.profile, executionEvidenceAuthority: pins } };
+  const composition = await d1ConnectionRunnerComposition(db, [record]);
+  const options = deployControlServiceOptions({
+    TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST: pins.controllerArtifact.digest,
+    TAKOSUMI_RUNNER_ARTIFACT_DIGEST: pins.runnerArtifact.digest,
+    TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST: pins.executorArtifact.digest,
+    TAKOSUMI_ENABLED_RUNNER_PROFILES: "opentofu-default," + profileId,
+    TAKOSUMI_RUNNER_HOST_COMPOSITION: { profiles: composition.profiles, connectionRunners: [record] },
+  } as CloudflareWorkerEnv);
+  const binding = (await resolveD1RunnerExecutors(db, options)).get(target.executorId)!;
+  expect(await binding.connectionTarget!(composition.profiles[0]!, workspaceId)).toBe(connection.displayName);
+  await expect(binding.connectionTarget!({ ...composition.profiles[0]!, executionEvidenceAuthority: {
+    ...pins, executorArtifact: pins.runnerArtifact,
+  } }, workspaceId)).rejects.toThrow("unavailable");
+});
+
 test("the Worker rejects a connection Runner before its one-time launch migration", async () => {
   const db = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 81 });
@@ -134,7 +159,42 @@ test("D1 claims serialize competing Apply and Destroy and reject stale leases an
     await expect(claimD1ConnectionLaunch(db, input, { runLease: {runId:"r",leaseToken:"old"} }, approval())).rejects.toThrow("not admitted");
     await expect(claimD1ConnectionLaunch(db, input, control, { ...approval(), spendingApproved: false })).rejects.toThrow("not admitted");
     const results = await Promise.allSettled([claim(), claim()]);
-    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const winners = results.filter(r => r.status === "fulfilled");
+    expect(winners).toHaveLength(1);
+    const recheck = winners[0]!.value;
+    await recheck();
+    await db.prepare("update runs set heartbeat_at=1 where id='r'").run();
+    await expect(recheck()).rejects.toThrow("not admitted");
+    await db.prepare("update runs set heartbeat_at=? where id='r'").bind(Date.now()).run();
+    await recheck();
+    await db.prepare("update connection_runner_launches set invocation_digest='changed' where run_id='r'").run();
+    await expect(recheck()).rejects.toThrow("not admitted");
     await expect(claimD1ConnectionLaunch(db, input, control, { ...approval(), approvalId:"new" })).rejects.toThrow("not admitted");
+  }
+});
+
+test("D1 rechecks the launch after the host is ready and before sending any Plan data", async () => {
+  for (const lost of ["none", "lease", "access"]) {
+    let allowed = true;
+    const events: string[] = [];
+    const { controller, capsule, db } = await fixture(db => async (input, _control, dispatch) => {
+      return dispatch({
+        async plan() {
+          events.push("sent");
+          throw Error("stop after dispatch");
+        },
+        async apply() { throw Error("unexpected apply"); },
+      }, { runId: input.runId, profileId: input.profileId, imageDigest: input.imageDigest, isolation: "single-run" },
+      async () => {
+        events.push("ready");
+        if (lost === "access") allowed = false;
+        if (lost === "lease") await db.prepare("update runs set lease_token='successor' where id=?").bind(input.runId).run();
+      });
+    }, () => allowed);
+    const { planRun } = await controller.createCapsulePlan(capsule.id, { actor: ownerAccountId });
+    await controller.runQueuedPlan(planRun.id).catch(() => undefined);
+    expect(events).toEqual(lost === "none" ? ["ready", "sent"] : ["ready"]);
+    expect((await db.prepare("select run_id from connection_runner_launches").all()).results)
+      .toEqual([{ run_id: planRun.id }]);
   }
 });
