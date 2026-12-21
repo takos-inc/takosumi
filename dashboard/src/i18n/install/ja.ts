@@ -193,6 +193,7 @@ export const jaInstall = {
   "installStore.runnerCustomerCost": "選んだ接続先でインストールを実行します。実行費用は接続先の契約に従います。アプリの配備先は別に選べます。",
   "installStore.runnerProfile": "インストールの実行先",
   "installStore.reviewPlanBilling": "契約と支出上限を確認",
+  "installStore.reviewAfterBilling": "設定を見直して導入を再開",
   "installStore.runnerSettings": "実行先の設定を開く",
   "installStore.runnerStorageUnavailable": "このブラウザでは実行先の設定を読み取れません。アカウント設定で実行先を選んで保存し、ここで再試行してください。",
   "installStore.runnerRetryFailed": "実行先を確認できませんでした。実行先の設定を保存してから、もう一度お試しください。",

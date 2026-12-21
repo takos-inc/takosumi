@@ -160,6 +160,7 @@ interface Props {
   /** Tells the install screen when execution owns the top-level progress card. */
   readonly onInstallProgressOwned?: (owned: boolean) => void;
   readonly onRestart?: () => Promise<void>;
+  readonly onReviewAfterBilling?: (plan: Run) => Promise<void>;
   readonly restartLabel?: string;
   /** Discards a never-applied attempt; omitted where the app is already installed. */
   readonly onDiscard?: () => Promise<void>;
@@ -1134,6 +1135,25 @@ export default function InstallExecution(props: Props) {
     void refetchReadiness();
   };
 
+  const canReviewAfterBilling = () => Boolean(props.onReviewAfterBilling) && isInstall() &&
+    planBillingDenied() && !billingReadOnly() && !hasSeenApply() && !applyUnconfirmed() &&
+    !applyRequiresRecovery() && !applying() && !approving() && runLatest()?.id === props.planRunId;
+  const reviewAfterBilling = async () => {
+    const plan = runLatest();
+    if (!plan || restarting() || discarding() || !canReviewAfterBilling()) return;
+    const attempt = applyAttempt(plan);
+    if (!ownsApply(attempt)) return;
+    setRestarting(true);
+    setError(null);
+    try {
+      await props.onReviewAfterBilling?.(plan);
+    } catch (cause) {
+      if (ownsApply(attempt)) setError(friendlyError(cause, t).message);
+    } finally {
+      if (sameOwner(attempt)) setRestarting(false);
+    }
+  };
+
   const restartWithLatestSource = async () => {
     const previous = runLatest();
     if (!previous || restarting() || discarding() || applyRequiresRecovery() || planBillingDenied()) return;
@@ -1816,6 +1836,10 @@ export default function InstallExecution(props: Props) {
                     <Button type="button" variant="primary" busy={restarting()} disabled={discarding()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>
                   </Show>
                   <Show when={planBillingDenied()}>
+                    <Show when={canReviewAfterBilling()}>
+                      <Button type="button" variant="secondary" busy={restarting()} disabled={discarding()}
+                        onClick={() => void reviewAfterBilling()}>{t("installStore.reviewAfterBilling")}</Button>
+                    </Show>
                     <Show when={current()} keyed>
                       {(plan) => <DeniedPlanBillingLink run={plan} />}
                     </Show>

@@ -239,7 +239,11 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
 
     const root = createRoot((dispose: () => void) => {
       const [planRunId, setPlanRunId] = createSignal(initialPlanId);
+      const reviews: string[] = [];
+      let readOnly = true;
       const props = {
+        billingReadOnly: () => readOnly,
+        onReviewAfterBilling: async (run: RunStub) => { reviews.push(run.id); },
         get planRunId() {
           return planRunId();
         },
@@ -268,6 +272,9 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         ${stateAndPollingBlock}
         ${identifyApplyBlock}
         ${scopeAndRetryBlock}
+        const billingReadOnly = props.billingReadOnly;
+        const isInstall = () => props.purpose === "install";
+        ${between(source, "  const canReviewAfterBilling =", "  const restartWithLatestSource =")}
         return {
           run,
           runId,
@@ -279,7 +286,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
           applyAttempt,
           identifyApply,
           retryFailedInstall,
-          planBillingDenied,
+          planBillingDenied, reviewAfterBilling,
         };
       `;
 
@@ -344,10 +351,11 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         readonly identifyApply: (id: string, attempt: unknown) => void;
         readonly retryFailedInstall: () => Promise<void>;
         readonly planBillingDenied: () => boolean;
+        readonly reviewAfterBilling: () => Promise<void>;
       };
 
       return {
-        ...api,
+        ...api, reviews, enableWebReview: () => { readOnly = false; },
         setPlanRunId,
         dispose,
       };
@@ -540,6 +548,11 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         h.runRequests[0]!.resolve(makeRun("plan_denied", "plan", "failed", { errorCode }));
         await flushMicrotasks();
         expect(h.planBillingDenied()).toBe(true);
+        await h.reviewAfterBilling();
+        expect(h.reviews).toEqual([]);
+        h.enableWebReview();
+        await h.reviewAfterBilling();
+        expect(h.reviews).toEqual(["plan_denied"]);
         h.setRetryPlanResult("unexpected_retry");
         await h.retryFailedInstall();
         expect(h.runId()).toBe("plan_denied");
@@ -547,6 +560,8 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         h.setPlanRunId("next_plan");
         await flushMicrotasks();
         expect(h.planBillingDenied()).toBe(false);
+        await h.reviewAfterBilling();
+        expect(h.reviews).toEqual(["plan_denied"]);
         h.runRequests[1]!.resolve(makeRun("next_plan", "plan", "failed", { errorCode: "plan_failed" }));
         await flushMicrotasks();
         expect(h.planBillingDenied()).toBe(false);

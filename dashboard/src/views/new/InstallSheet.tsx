@@ -674,6 +674,14 @@ function PlanReview(props: {
         onApplyStarted={() => props.attempt.lockAnswers()}
         onDone={(completedRunId) => props.onDone(props.action.capsuleId, false, completedRunId)}
         restartLabel={t("installStore.problem.restart")}
+        onReviewAfterBilling={async (run) => {
+          const current = props.attempt.response();
+          if (current?.userAction.kind !== "review_run" || run.id !== current.userAction.planRunId ||
+            run.capsuleId !== current.userAction.capsuleId || run.workspaceId !== current.installPlan.workspaceId ||
+            !(await props.attempt.restart("billing"))) {
+            throw new Error(props.attempt.error() ?? t("installStore.error.unavailable"));
+          }
+        }}
         onRestart={async () => {
           if (!(await props.attempt.restart())) {
             throw new Error(props.attempt.error() ?? t("installStore.error.unavailable"));

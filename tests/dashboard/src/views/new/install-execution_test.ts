@@ -513,7 +513,10 @@ test("initial install retries use the shared selector and a fresh app read", () 
   expect(link).not.toContain('href="/account/usage"');
   expect(link).toContain("if (!account.current()) event.preventDefault()");
   expect(billing).toContain('href="/account#runner-settings"');
-  expect(billing).not.toContain("onClick=");
+  expect(billing.match(/onClick=/g)).toHaveLength(1);
+  expect(billing).toContain('onClick={() => void reviewAfterBilling()}');
+  expect(billing).not.toContain("retryFailedInstall");
+  expect(billing).not.toContain("restartWithLatestSource");
   expect(source).toContain("const canRetryApply = () => isInstall();");
   expect(source).toContain("const applyRequiresRecovery = () => runApplyRequiresRecovery(runLatest());");
   expect(source).toContain("<Show when={!applyRequiresRecovery() && isInstall() && isApplyRun(current().type) && canRetryApply()}>");

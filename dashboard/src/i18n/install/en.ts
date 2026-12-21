@@ -195,6 +195,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.runnerCustomerCost": "This install runs on your selected connection. Your provider’s rates apply to execution. You can host the app elsewhere.",
   "installStore.runnerProfile": "Execution destination",
   "installStore.reviewPlanBilling": "Review subscription and spending limit",
+  "installStore.reviewAfterBilling": "Review settings and resume installation",
   "installStore.runnerSettings": "Open execution settings",
   "installStore.runnerStorageUnavailable": "This browser could not read the execution destination. Save a specific destination in your account settings, then retry here.",
   "installStore.runnerRetryFailed": "Could not confirm the execution destination. Save the destination in Settings and try again.",

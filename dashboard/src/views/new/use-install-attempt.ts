@@ -1177,6 +1177,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       readonly keepAnswers?: boolean;
       readonly latest?: ResolvedStoreVersion;
       readonly autoApply?: boolean;
+      readonly reviewOnly?: boolean;
     } = {},
   ): boolean => {
     if (disposed || expected !== epoch ||
@@ -1218,14 +1219,14 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       setAutoApplyArmed(true);
     }
     setLoadFailed(false);
-    setArmed(true);
+    setArmed(!adoptOptions.reviewOnly);
     options.onStarted(created.installPlan.id, created.installPlan);
     drive();
     return true;
   };
 
   const startWithReceipt = async ({
-    workspaceId, request, storageKey, retainedKey, latest, expected, isCurrent, autoApply,
+    workspaceId, request, storageKey, retainedKey, latest, expected, isCurrent, autoApply, reviewOnly,
   }: {
     readonly workspaceId: string | undefined;
     readonly request: CreateGitInstallAttemptRequest;
@@ -1235,6 +1236,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     readonly expected: number;
     readonly isCurrent: () => boolean;
     readonly autoApply?: boolean;
+    readonly reviewOnly?: boolean;
   }): Promise<boolean> => {
     const previousKey = retainedKey ?? pendingInstallKey(workspaceId, JSON.stringify(request), storageKey);
     const key = previousKey ?? randomUuid();
@@ -1242,7 +1244,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       const created = await postAttempt(workspaceId, request, isCurrent, latest, {
         key, replay: previousKey !== undefined, storageKey,
       });
-      if (!isCurrent() || !adoptNewAttempt(created, expected, { latest, autoApply })) return false;
+      if (!isCurrent() || !adoptNewAttempt(created, expected, { latest, autoApply, reviewOnly })) return false;
       releaseInstallStartReceipt(storageKey, key);
       return true;
     } catch (cause) {
@@ -1756,7 +1758,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * and a replacement that could not be confirmed is sent again exactly as
    * it was (same idempotency key), never a second one beside it.
    */
-  const replan = async (): Promise<boolean> => {
+  const replan = async (reviewOnly = false): Promise<boolean> => {
     const current = response();
     if (!current || mutating() || locked()) return false;
     let expected = epoch;
@@ -1808,7 +1810,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       pendingReplan = replacement;
       const created = await postAttempt(replacement.workspaceId, replacement.request, isCurrent);
       const latestLinkedRows = retained ? withInterfaceOverrides(retained.interfaces, interfaceOverrides()) : [];
-      if (!adoptNewAttempt(created, expected, { keepAnswers: true, latest: replacement.latest })) {
+      if (!adoptNewAttempt(created, expected, { keepAnswers: true, latest: replacement.latest, reviewOnly })) {
         if (isCurrent() && (!legacyWorkspaceContext || currentWorkspaceId() === legacyWorkspaceSelection)) {
           pendingReplan = undefined;
           setReplanning(false);
@@ -2069,11 +2071,19 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * person's answers still on the screen (a Plan that failed), they are
    * kept: the install is prepared again with them.
    */
-  const restart = async (scope: "original" | "module" = "original"): Promise<boolean> => {
+  const restart = async (scope: "original" | "module" | "billing" = "original"): Promise<boolean> => {
     const current = response();
     if (!current || mutating() || reviewHeld()) return false;
     const module = scope === "module" ? recoveryModule() : undefined;
     if (scope === "module" && !module) return false;
+    // A failed billing decision can only reopen the input sheet. Never
+    // transfer the old consent or run the rejected Plan again.
+    if (scope === "billing") {
+      if (current.userAction.kind !== "review_run" || locked()) return false;
+      setAutoApplyArmed(false);
+      setArmed(false);
+      if (sheet()) return await replan(true);
+    }
     if (sheet()) return await replan();
     let expected = epoch;
     const isCurrent = () => !disposed && expected === epoch;
@@ -2110,7 +2120,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       const saved = readInstallStartReceipt(storageKey);
       expected = ++epoch;
       return await startWithReceipt({
-        workspaceId, request, storageKey, retainedKey: saved?.key, latest: saved?.latest ?? latestVersion, expected, isCurrent,
+        workspaceId, request, storageKey, retainedKey: saved?.key, latest: saved?.latest ?? latestVersion, expected, isCurrent, reviewOnly: scope === "billing",
       });
     } catch (cause) {
       if (isCurrent()) setError(installErrorMessage(cause));
