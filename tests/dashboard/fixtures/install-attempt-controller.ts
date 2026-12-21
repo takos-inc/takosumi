@@ -161,7 +161,7 @@ async function until(condition: () => boolean, label: string): Promise<void> {
  * A page with a virtual clock: each pause between reconcile commands is
  * recorded and advances the clock at once (yielding to the event loop).
  */
-function mount(initialAttemptId?: string, mountOptions: { readonly settleMs?: number; readonly fromStore?: boolean; readonly principalId?: () => string } = {}) {
+function mount(initialAttemptId?: string, mountOptions: { readonly settleMs?: number; readonly fromStore?: boolean; readonly storeModule?: string; readonly principalId?: () => string } = {}) {
   let dispose!: () => void;
   const [attemptId, setAttemptId] = solid.createSignal<string | undefined>(initialAttemptId);
   const left: string[] = [];
@@ -188,6 +188,7 @@ function mount(initialAttemptId?: string, mountOptions: { readonly settleMs?: nu
       // Tests that confirm by hand never race the page's own confirmation.
       settleMs: mountOptions.settleMs ?? 60_000,
       fromStore: () => mountOptions.fromStore ?? false,
+      storeRecoveryModule: () => mountOptions.storeModule,
     });
   });
   return { attempt, dispose, attemptId, setAttemptId, left, pauses, clock };
@@ -341,6 +342,62 @@ describe("install attempt controller", () => {
       expect(calls.filter(({ name }) => name === "discardGitInstallAttempt")).toHaveLength(1);
     } finally {
       page.dispose();
+    }
+  });
+
+  test("a rejected Store root can explicitly fetch only the pinned module without installing", async () => {
+    const path = "deploy/takoform-edge-v1";
+    const ref = "a".repeat(40);
+    const rejected = inIntegration(withSourceRef(respond({ kind: "retry", code: "source_sync_runner_rejected", restart: true }, 4, "failed"), ref));
+    const plan = { ...rejected.installPlan, options: { modulePath: path } };
+    const review = respond(inputs({ connections: [], variables: [], missing: [] }), 0, undefined, "gip_00000000000000b2");
+    reset({
+      getGitInstallPlan: async () => ({ ...rejected, installPlan: plan }),
+      discardGitInstallAttempt: async () => ({ ...rejected, installPlan: { ...plan, phase: "discarded", generation: 5 }, userAction: { kind: "none" } }),
+      createGitInstallAttempt: async () => ({ ...review, canInstallInBackground: true, installPlan: {
+        ...review.installPlan, source: { ...plan.source, path }, options: { modulePath: "." },
+      } }),
+    });
+    const page = mount(ID, { fromStore: true, storeModule: path, settleMs: 0 });
+    try {
+      await until(() => page.attempt.view().stage === "failed", "failed sync");
+      expect(page.attempt.recoveryModule()).toBe(path);
+      expect(calls.map(({ name }) => name)).toEqual(["getGitInstallPlan"]);
+      expect(await page.attempt.restart("module")).toBe(true);
+      await settle();
+      expect(page.attempt.autoApplyArmed()).toBe(false);
+      expect(page.attempt.recoveryModule()).toBeUndefined();
+      expect(calls.map(({ name }) => name)).toEqual(["getGitInstallPlan", "discardGitInstallAttempt", "createGitInstallAttempt"]);
+      expect(calls[2]!.args[1]).toEqual({
+        mode: "attempt", source: { url: URL_, ref, path }, options: { modulePath: "." },
+        capsule: { name: "office", environment: "integration" },
+      });
+    } finally {
+      page.dispose();
+    }
+  });
+
+  test("module-only recovery rejects drift, mutable refs, unrelated failures and non-Store attempts", async () => {
+    const path = "deploy/app";
+    for (const change of [
+      { fromStore: false }, { module: "." }, { module: "../app" }, { listing: "other" },
+      { ref: "HEAD" }, { source: path }, { code: "plan_run_failed" },
+    ]) {
+      const failed = respond({ kind: "retry", code: change.code ?? "source_sync_failed", restart: true }, 4, "failed");
+      const modulePath = change.module ?? path;
+      reset({ getGitInstallPlan: async () => ({ ...failed, installPlan: {
+        ...failed.installPlan, options: { modulePath },
+        source: { ...failed.installPlan.source, ref: change.ref ?? "a".repeat(40), path: change.source ?? "." },
+      } }) });
+      const page = mount(ID, { fromStore: change.fromStore ?? true, storeModule: change.listing ?? modulePath });
+      try {
+        await until(() => page.attempt.view().stage === "failed", "failed attempt");
+        expect(page.attempt.recoveryModule()).toBeUndefined();
+        expect(await page.attempt.restart("module")).toBe(false);
+        expect(calls.map(({ name }) => name)).toEqual(["getGitInstallPlan"]);
+      } finally {
+        page.dispose();
+      }
     }
   });
 

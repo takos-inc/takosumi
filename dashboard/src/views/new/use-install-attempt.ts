@@ -17,6 +17,7 @@
  * Secrets, connection suggestions and click authorization never travel with it.
  */
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
+import { isCanonicalRepositoryDirectoryPath } from "takosumi-contract";
 import type {
   CreateGitInstallAttemptRequest,
   GitInstallPlan,
@@ -367,6 +368,7 @@ export interface InstallAttemptOptions {
    * emptied version means its newest release rather than the default branch.
    */
   readonly fromStore?: () => boolean;
+  readonly storeRecoveryModule?: () => string | undefined;
 }
 
 export function useInstallAttempt(options: InstallAttemptOptions) {
@@ -2048,14 +2050,30 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     }
   };
 
+  // The Store can corroborate a path, never supply a new source or revision.
+  const recoveryModule = () => {
+    const current = response();
+    const plan = current?.installPlan;
+    const path = plan?.options.modulePath;
+    if (!options.fromStore?.() || !current || current.invalidated || !plan || plan.phase !== "failed" ||
+      current.userAction.kind !== "retry" || !current.userAction.restart ||
+      !["source_sync_failed", "source_sync_runner_rejected"].includes(current.userAction.code) ||
+      plan.source.path !== "." || !isImmutableSourceRevision(plan.source.ref) ||
+      !isCanonicalRepositoryDirectoryPath(path) || path === "." || path !== options.storeRecoveryModule?.() ||
+      sheet() || reviewHeld()) return undefined;
+    return path;
+  };
+
   /**
    * Start over: discard this attempt and read the same app again. With the
    * person's answers still on the screen (a Plan that failed), they are
    * kept: the install is prepared again with them.
    */
-  const restart = async (): Promise<boolean> => {
+  const restart = async (scope: "original" | "module" = "original"): Promise<boolean> => {
     const current = response();
     if (!current || mutating() || reviewHeld()) return false;
+    const module = scope === "module" ? recoveryModule() : undefined;
+    if (scope === "module" && !module) return false;
     if (sheet()) return await replan();
     let expected = epoch;
     const isCurrent = () => !disposed && expected === epoch;
@@ -2065,16 +2083,29 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       await stopDriving();
       if (!isCurrent()) return false;
       const latest = response() ?? current;
+      if (module && (latest !== current || recoveryModule() !== module)) return false;
       const discarded = latest.installPlan.phase === "discarded"
         ? latest
         : await discardInstallAttempt(latest.installPlan, wait, isCurrent);
       const workspaceId = legacyWorkspaceContext;
       if (!discarded || !isCurrent() || (legacyWorkspaceContext && currentWorkspaceId() !== legacyWorkspaceSelection)) return false;
+      if (module && recoveryModule() !== module) return false;
       const latestVersion = resolvedVersion();
       if (!accept(discarded, expected)) return false;
       forgetActivity();
       clearCaches(workspaceId);
-      const request = restartRequest(discarded.installPlan);
+      // A narrower snapshot needs fresh answers and its own receipt. Never
+      // carry install consent or interface choices across the scope change.
+      const request = module ? attemptCreateRequest({
+        url: current.installPlan.source.url,
+        ref: current.installPlan.source.ref,
+        sourcePath: module,
+        modulePath: ".",
+        name: current.installPlan.capsule.name,
+        environment: current.installPlan.capsule.environment,
+        authConnectionId: current.installPlan.source.authConnectionId,
+        runnerProfileId: current.installPlan.options.runnerProfileId,
+      }) : restartRequest(discarded.installPlan);
       const storageKey = restartReceiptKey(discarded.installPlan, request);
       const saved = readInstallStartReceipt(storageKey);
       expected = ++epoch;
@@ -2230,6 +2261,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     changeVersion,
     confirm,
     discard,
+    recoveryModule,
     restart,
     reload,
     leaveView,

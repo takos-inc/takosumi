@@ -132,6 +132,8 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.problem.interfaceUnavailable": "The chosen app is no longer available. Choose another app or “Link later”.",
   "installStore.problem.manifestVersion": "This environment requires a different install manifest version. Choose another app version in the Store or contact the publisher.",
   "installStore.problem.configurationChanged": "The environment settings or app configuration changed during review. Start over and check the destination and settings again.",
+  "installStore.problem.moduleOnly": "Fetch only this folder",
+  "installStore.problem.moduleOnlyHint": "Fetch only “{path}” at the same commit to review the configuration. Apps that depend on files outside this folder will not work. This will not install the app automatically.",
   "installStore.problem.module": "No installable module could be identified in this version.",
   "installStore.problem.nameTaken": "Another app already uses this name. Choose another name.",
   "installStore.problem.plan": "What this app would create couldn't be worked out. Check the reason and logs.",

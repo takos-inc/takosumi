@@ -185,6 +185,8 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     },
     onLeft: (plan) => navigate(`${location.pathname}${leaveSearch(plan)}`, { replace: true, state: installHistoryState(location) }),
     fromStore: props.fromStore,
+    storeRecoveryModule: () => props.sameSession() && props.selectedGitUrl() && !sourceMismatch() &&
+      props.candidateSourcePath() === "." ? props.storeModulePath() : undefined,
   });
 
   const plan = () => attempt.response()?.installPlan;
@@ -710,6 +712,21 @@ function AttemptProblem(props: {
           )}
         </Show>
       </div>
+      <Show when={props.attempt.recoveryModule()}>
+        {(path) => (
+          <aside class="iv-setup-note" data-testid="install-recover-module">
+            <p>{t("installStore.problem.moduleOnlyHint", { path: path() })}</p>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={view().primaryBlocked}
+              onClick={() => void props.attempt.restart("module")}
+            >
+              {t("installStore.problem.moduleOnly")}
+            </Button>
+          </aside>
+        )}
+      </Show>
       <div class="iv-action-row">
         <Switch>
           <Match when={view().primary === "retry"}>

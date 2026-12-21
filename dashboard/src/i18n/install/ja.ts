@@ -130,6 +130,8 @@ export const jaInstall = {
   "installStore.problem.interfaceUnavailable": "選んだアプリを利用できなくなりました。別のアプリを選ぶか、「あとで連携する」を選んでください。",
   "installStore.problem.manifestVersion": "この環境が要求するバージョンのインストール定義がありません。ストアで別のバージョンを選ぶか、アプリの提供元にお問い合わせください。",
   "installStore.problem.configurationChanged": "確認中に環境の設定またはアプリの構成が変わりました。最初からやり直し、接続先と設定を再確認してください。",
+  "installStore.problem.moduleOnly": "このフォルダーだけ再取得",
+  "installStore.problem.moduleOnlyHint": "同じコミットの「{path}」だけを取得し、設定を確認できます。フォルダー外のファイルを参照するアプリは動作しません。自動でインストールされることはありません。",
   "installStore.problem.module": "このバージョンから、インストールできるモジュールを特定できませんでした。",
   "installStore.problem.nameTaken": "この名前はほかのアプリが使っています。別の名前にしてください。",
   "installStore.problem.plan": "作られるものを計算できませんでした。理由とログを確認してください。",
