@@ -1,0 +1,99 @@
+import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
+import { readBoundedResponseBytes } from "./runner_artifact_reads.ts";
+import { connectionContainerLauncher } from "./connection_container_runner.ts";
+import type { CloudflareWorkerEnv } from "./bindings.ts";
+import type { ContainerHostContext } from "./durable/OpenTofuRunnerObject.ts";
+
+type RemoteHost = {
+  readonly origin: string;
+  /** Dedicated, operator-provisioned mTLS binding. Never use global fetch. */
+  readonly client: { fetch(request: Request): Promise<Response> };
+  readonly contextForRun: (runId: string) => Promise<ContainerHostContext>;
+  readonly profileId: string;
+};
+
+function unavailable(): never {
+  throw new Error("Private Runner task unavailable");
+}
+
+export function remoteConnectionLauncher(env: CloudflareWorkerEnv, host: RemoteHost) {
+  const { origin, client, profileId } = host;
+  const url = new URL(origin);
+  if (url.protocol !== "https:" || url.origin !== origin || !client?.fetch ||
+    !/^oci-[a-f0-9]{64}$/.test(profileId)) unavailable();
+  return connectionContainerLauncher(env, {
+    contextForRun: id => host.contextForRun(id),
+    async withTask(input, control, approval, use) {
+      if (input.profileId !== profileId || input.computeProvider === "operator" ||
+          !approval.executionApproved || !approval.spendingApproved) unavailable();
+      const digest = await stableJsonDigest(input);
+      const root = origin + "/v1/tasks/" + digest.slice(7);
+      const expiresAt = Math.floor(Math.min(approval.expiresAt, control.deadlineAt ?? Infinity, Date.now() + 900_000));
+      const payload = JSON.stringify({
+        profileId, imageDigest: input.imageDigest, runId: input.runId,
+        planRunId: input.planRunId, phase: input.phase, expiresAt,
+        approvalDigest: await stableJsonDigest(approval.approvalId),
+      });
+      await control.checkClaim();
+      const ms = Math.min(60_000, Math.floor(expiresAt - Date.now()));
+      if (ms <= 0) unavailable();
+      const timeout = AbortSignal.timeout(ms);
+      const signal = control.signal ? AbortSignal.any([timeout, control.signal]) : timeout;
+      const opened = await client.fetch(new Request(root + "/open", {
+        method: "POST", redirect: "error", signal, body: payload,
+        headers: { "content-type": "application/json" },
+      }));
+      if (opened.status !== 201 || opened.redirected ||
+          opened.headers.get("content-type") !== "application/json") unavailable();
+      const receipt = JSON.parse(new TextDecoder().decode(
+        await readBoundedResponseBytes(opened, "runner_response", 2048, signal),
+      )) as Record<string, unknown>;
+      if (receipt.runId !== input.runId || receipt.profileId !== profileId ||
+          receipt.imageDigest !== input.imageDigest || receipt.isolation !== "single-run" ||
+          receipt.invocationDigest !== digest) unavailable();
+      let submitted = false;
+      let completed = false;
+      try {
+        await control.checkClaim();
+        const result = await use({
+          runId: input.runId, imageDigest: input.imageDigest, profileId, isolation: "single-run",
+        }, {
+          async fetch(request) {
+            const path = new URL(request.url).pathname;
+            if (request.method === "POST" && /^\/runs\/[^/]+$/.test(path)) {
+              if (submitted) unavailable();
+              submitted = true;
+            }
+            const headers = new Headers();
+            for (const key of ["content-type", "x-takosumi-plan-digest", "x-takosumi-runner-budget-ms",
+              "x-takosumi-private-run-files-sequence"]) {
+              const value = request.headers.get(key);
+              if (value !== null) headers.set(key, value);
+            }
+            // Reuse the relay's bounded stream. A second copy of a 50 MiB
+            // source archive would compete with the original in one isolate.
+            if (request.method !== "GET" && Date.now() >= expiresAt) unavailable();
+            const init = {
+              method: request.method, headers, redirect: "error" as const, signal: request.signal,
+              body: request.body, duplex: "half" as const,
+            };
+            const outgoing = new Request(root + "/relay" + path, init);
+            const response = await client.fetch(outgoing);
+            if (response.redirected || response.status >= 300 && response.status < 400) unavailable();
+            return response;
+          },
+        });
+        completed = true;
+        return result;
+      } finally {
+        // A missing mutation result must retain its original task for recovery.
+        if (!submitted || completed || input.phase === "plan") {
+          const retired = await client.fetch(new Request(root + "/retire", {
+            method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+          })).catch(() => undefined);
+          if (retired?.status !== 204) console.warn("Private Runner cleanup pending", { runId: input.runId });
+        }
+      }
+    },
+  });
+}

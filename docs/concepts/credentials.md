@@ -356,6 +356,36 @@ preserving the hold on outstanding claims, supply `connectionRunners: []`.
 Omitting the registry entirely selects the legacy service without D1 launch
 lookup, which also supports pre-v82 databases.
 
+#### Private Docker host for offline tasks
+
+Use [remoteConnectionLauncher](../../worker/src/remote_connection_runner.ts)
+as the D1 registration's `withIsolatedRunner` for customer compute. Pass an
+operator-controlled HTTPS origin, a dedicated [Worker mTLS binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/mtls/),
+the reviewed profile ID and the same durable `contextForRun` described above.
+Never take an origin, client certificate or Runner image from an install form.
+The stock Worker does not register a remote host.
+
+On the customer machine, use [createRunnerTaskServer](../../deploy/node-postgres/src/runner-task-host.ts)
+with Node HTTPS and a persistent, private SQLite database. Protect the server
+key and trust only the dedicated client CA and exact SHA-256 leaf fingerprint.
+Pin the same origin, profile and immutable local Docker image. Use a positive
+capacity and a `permitted` callback that checks each invocation digest and
+ticket against the host's own approval. The mTLS peer alone cannot approve
+a job. Bind the listener only on the intended private network. Never expose
+the Docker socket. Each guest runs without external networking, host mounts
+or published ports. Only offer this driver for offline modules with all
+dependencies already available.
+
+One host owns the database and Docker namespace. Each Run and approval can
+reserve capacity only once. Before restarting the listener, use
+`reconcileRunnerTasks(database, settled)` in an exclusive maintenance period.
+The `settled` callback must confirm durable completion of the same invocation,
+Run and operation from independent operator records. Return false if unsure.
+A submitted mutation with no confirmed outcome keeps its slot. An interrupted
+removal can be completed only after the exact container identity matches or
+Docker confirms absence. Investigate an unknown identity without deleting
+the claim or launching the Run again. Preserve the database across restarts.
+
 The adapter does not create an OCI host, provision a connection or assign
 a billing policy. The launcher owns isolated execution, live permission
 checks, termination and cleanup. Keep launch credentials out of the guest.
