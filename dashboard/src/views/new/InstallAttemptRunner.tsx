@@ -650,6 +650,7 @@ function isEditablePreInputProblem(code: string | undefined): boolean {
   return Boolean(
     code &&
     (code === "source_sync_failed" ||
+      code === "source_sync_revision_unavailable" ||
       code === "required_output_not_declared" ||
       code.startsWith("install_module_") ||
       code.startsWith("repository_install_module_")),

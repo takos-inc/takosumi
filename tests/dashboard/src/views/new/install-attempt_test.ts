@@ -532,6 +532,9 @@ describe("the URL holds the attempt id and app context", () => {
 describe("words", () => {
   test("problems are localized by code with a generic fallback", () => {
     expect(attemptProblemKey("install_attempt_expired")).toBe("installStore.problem.expired");
+    expect(attemptProblemKey("source_sync_runner_rejected")).toBe("installStore.problem.syncRejected");
+    expect(attemptProblemKey("source_sync_runner_unavailable")).toBe("installStore.problem.syncUnavailable");
+    expect(attemptProblemKey("source_sync_revision_unavailable")).toBe("installStore.problem.syncRevision");
     expect(attemptProblemKey("source_sync_failed")).toBe("installStore.problem.sourceSync");
     expect(attemptProblemKey("interface_link_unavailable")).toBe("installStore.problem.interfaceUnavailable");
     expect(attemptProblemKey("interface_choice_conflict")).toBe("installStore.problem.interfaceConflict");

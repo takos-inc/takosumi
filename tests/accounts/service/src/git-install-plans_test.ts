@@ -2358,6 +2358,29 @@ async function startAttempt(
   return (await created.json()).installPlan.id as string;
 }
 
+test("install attempts distinguish Runner failures from Git revisions without exposing sync diagnostics", async () => {
+  for (const [errorCode, code] of [
+    ["runner_rejected", "source_sync_runner_rejected"],
+    ["runner_transport_failed", "source_sync_runner_unavailable"],
+    ["capacity_exhausted", "source_sync_runner_unavailable"],
+    ["source_ref_not_found", "source_sync_revision_unavailable"],
+    ["private_unknown_reason", "source_sync_failed"],
+    [undefined, "source_sync_failed"],
+  ] as const) {
+    const fixture = installFixture();
+    const id = await startAttempt(fixture);
+    await fixture.reconcile(id);
+    const pending = await (await fixture.reconcile(id)).json();
+    const sync = fixture.syncRuns.get(pending.installPlan.sourceSyncRunId)!;
+    fixture.syncRuns.set(sync.id, { ...sync, status: "failed", errorCode, error: "runner_rejected private-sync-detail" });
+    const failed = await (await fixture.reconcile(id)).json();
+    expect(failed.installPlan).toMatchObject({ phase: "failed", diagnostic: { code } });
+    expect(failed.userAction).toMatchObject({ kind: "retry", code });
+    expect(JSON.stringify(failed)).not.toContain("private-sync-detail");
+    expect(JSON.stringify(failed)).not.toContain("private_unknown_reason");
+  }
+});
+
 async function reconcileUntilIdle(
   fixture: ReturnType<typeof installFixture>,
   planId: string,

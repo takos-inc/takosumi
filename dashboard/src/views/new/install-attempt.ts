@@ -1035,6 +1035,12 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
       return "installStore.problem.expired";
     case "workspace_management_changed":
       return "installStore.problem.workspaceChanged";
+    case "source_sync_runner_rejected":
+      return "installStore.problem.syncRejected";
+    case "source_sync_runner_unavailable":
+      return "installStore.problem.syncUnavailable";
+    case "source_sync_revision_unavailable":
+      return "installStore.problem.syncRevision";
     case "source_sync_failed":
       return "installStore.problem.sourceSync";
     case "repository_install_module_index_unavailable":

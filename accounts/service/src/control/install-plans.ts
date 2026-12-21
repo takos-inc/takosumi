@@ -1881,6 +1881,28 @@ async function advanceSource(
   return sourceSyncProgress(plan, sync, operations);
 }
 
+// Only fixed public diagnostics cross this boundary. A Runner rejection
+// does not establish a Git permission problem, even if its text mentions Git.
+function sourceSyncFailure(code: SourceSyncRun["errorCode"]): GitInstallPlanDiagnostic {
+  switch (code) {
+    case "runner_rejected":
+      return { code: "source_sync_runner_rejected", message: "The Runner rejected the Source sync request." };
+    case "runner_transport_failed":
+    case "runner_timeout":
+    case "run_deadline_exceeded":
+    case "capacity_exhausted":
+    case "container_unavailable":
+    case "substrate_reset":
+    case "runner_artifact_relay_ambiguous":
+      return { code: "source_sync_runner_unavailable", message: "The Runner could not complete Source sync." };
+    case "source_ref_not_found":
+    case "source_revision_mismatch":
+      return { code: "source_sync_revision_unavailable", message: "The requested Git revision could not be resolved." };
+    default:
+      return { code: "source_sync_failed", message: "The canonical Source sync failed before producing a snapshot." };
+  }
+}
+
 async function sourceSyncProgress(
   plan: StoredGitInstallPlan,
   sync: SourceSyncRun,
@@ -1923,10 +1945,7 @@ async function sourceSyncProgress(
     return progressed(plan, { sourceSyncRunId: sync.id });
   }
   if (sync.status === "failed") {
-    return failedPlan(plan, {
-      code: "source_sync_failed",
-      message: "The canonical Source sync failed before producing a snapshot.",
-    });
+    return failedPlan(plan, sourceSyncFailure(sync.errorCode));
   }
   if (!sync.snapshotId) {
     throw permanent(
