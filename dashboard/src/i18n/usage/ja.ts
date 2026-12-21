@@ -1,12 +1,12 @@
 // Account usage history, run quota summaries, and connected cloud usage copy.
 export const jaUsage = {
   "billing.management.title": "Takosumi の管理状況",
-  "billing.management.free": "アプリの管理、外部クラウドへの接続、State の保存、自前 Runner の利用は無料です。",
+  "billing.management.free": "Takosumi でのアプリ管理、外部クラウドへの接続、State の保存は無料です。",
   "billing.management.storageUnavailable": "保存容量、履歴の保持期間、バックアップの世代数はこの画面では確認できません。",
-  "billing.management.runner": "導入や更新の処理を実行する場所です。アプリの配備先とは別に選べます。",
+  "billing.management.runner": "導入や更新の実行先は、アプリの配備先とは別に選べます。ほかのクラウドを使う場合、実行料は接続先に支払います。",
   "billing.management.connections": "クラウド接続",
   "billing.management.contract": "Takoserver の契約と明細",
-  "billing.management.price": "公式 Runner とアプリの稼働には、組織ごとに月 $2 の基本料と従量料金がかかります。両方を使っても基本料は月に一度です。",
+  "billing.management.price": "Takoserver の基本料は組織ごとに月 $2 です。導入・更新の実行とアプリの稼働を両方利用しても、基本料は月に一度です。実行時間とアプリの稼働分は別途従量課金されます。",
   "billing.management.readOnly": "モバイルでは料金と利用量の確認のみできます。",
   "billing.cloudCosts": "アプリが作るクラウドのリソースは、それぞれのクラウドから請求されます。",
   "billing.commercial.loadError": "プリペイドクレジットと支払い情報を読み込めませんでした: {message}",

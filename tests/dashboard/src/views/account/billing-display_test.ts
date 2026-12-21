@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { managementInventory } from "../../../../../dashboard/src/views/account/lib/management-inventory.ts";
 import { billingReadOnly } from "../../../../../dashboard/src/views/account/lib/billing-display.ts";
 import { runQuotaDisplayRows } from "../../../../../dashboard/src/views/account/lib/run-quota.ts";
+import { jaAccount } from "../../../../../dashboard/src/i18n/account/ja.ts";
+import { enAccount } from "../../../../../dashboard/src/i18n/account/en.ts";
 import { jaUsage } from "../../../../../dashboard/src/i18n/usage/ja.ts";
 import { enUsage } from "../../../../../dashboard/src/i18n/usage/en.ts";
 
@@ -29,7 +31,20 @@ test("management counts and safety limits do not infer rolling limits or missing
   expect(managementInventory({ ...quota, resources: { ...quota.resources, capsules: -1, sources: NaN } })).toEqual([]);
   for (const copy of [jaUsage, enUsage]) {
     expect(copy["billing.management.price"]).toContain("$2");
-    expect(copy["billing.management.free"]).toContain("Runner");
+    expect(copy["billing.management.free"]).toContain("State");
     expect(copy["billing.management.storageUnavailable"]).not.toMatch(/[0-9]/u);
+  }
+});
+
+test("settings distinguish execution destinations without inventing separate Runner products", () => {
+  for (const [account, usage] of [[jaAccount, jaUsage], [enAccount, enUsage]] as const) {
+    const choices = account["account.runner.destinations"];
+    for (const value of ["Takoserver", "Docker", "Runner"]) expect(choices).toContain(value);
+    expect(account["account.runner.connection"]).toContain("{name}");
+    expect(account["account.runner.costs"]).toContain("$2");
+    expect(usage["billing.management.price"]).toContain("Takoserver");
+    expect([...Object.values(account), ...Object.values(usage)].join(" ")).not.toMatch(
+      /(?:公式|自前|運営側の|official|managed|your own)\s*Runner/iu,
+    );
   }
 });

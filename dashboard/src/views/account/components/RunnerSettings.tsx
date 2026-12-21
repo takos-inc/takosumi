@@ -74,6 +74,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     <details id="runner-settings" class="tg-settings-section" ref={panel}
       open={expanded()} onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary class="tg-settings-heading">{t("account.runner.title")}</summary>
+      <p class="tg-settings-note">{t("account.runner.destinations")}</p>
       <p class="tg-settings-note">{t(catalog()?.preference ? "account.runner.synced" : "account.runner.hint")}</p>
       <label class="tg-settings-row tg-settings-row-wrap">
         <span class="tg-settings-label">{t("account.runner.label")}</span>
@@ -93,15 +94,13 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
           <For each={destinations()}>{(choice) => (
             <option value={choice.id} selected={destination() === choice.id}>
               {choice.connectionName
-                ? t(choice.operatorCompute ? "account.runner.operator" : "account.runner.connection", { name: choice.connectionName, ref: choice.id.slice(-8) })
+                ? t("account.runner.connection", { name: choice.connectionName, ref: choice.id.slice(-8) })
                 : choice.id}
             </option>
           )}</For>
         </Select>
       </label>
-      <Show when={active()?.operatorCompute}>
-        <p class="tg-settings-note" role="status">{t("account.runner.operatorHint")}</p>
-      </Show>
+      <p class="tg-settings-note">{t("account.runner.costs")}</p>
       <Show when={active()?.image}>
         <details class="tg-settings-section" data-testid="runner-image-settings">
           <summary class="tg-settings-heading">{t("account.runner.advanced")}</summary>
