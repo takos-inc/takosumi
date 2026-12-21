@@ -547,6 +547,7 @@ export class OpenTofuController {
   readonly #artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly #defaultRunnerProfileId: string;
   readonly #defaultInstallRunner?: OpenTofuRunner;
+  readonly #billingRunnerWorkspaceId?: string;
   readonly #newId: (prefix: string) => string;
   readonly #now: () => number;
   readonly #enqueueRun: EnqueueRun;
@@ -830,6 +831,7 @@ export class OpenTofuController {
       this.#runnerExecutors.get(profile.executorId)?.connectionTarget)) {
       throw new Error("A connection-backed Runner must be selected explicitly");
     }
+    this.#billingRunnerWorkspaceId = dependencies.billingRunnerWorkspaceId;
     const defaultProfile = runnerProfiles.find((profile) => profile.id === this.#defaultRunnerProfileId);
     if (defaultProfile?.lifecycle.state === "active" && defaultProfile.availability.state === "available") {
       this.#defaultInstallRunner = this.#runnerExecutors.get(defaultProfile.executorId);
@@ -980,6 +982,19 @@ export class OpenTofuController {
     const runner = this.#defaultInstallRunner;
     return Boolean(runner && (runner.customerOwnerAccountId === undefined ||
       (accountId && runner.customerOwnerAccountId === accountId)));
+  }
+
+  // Presentation only. An unlabelled OSS default has no implied commercial
+  // provider. A restricted account may also run on operator-owned compute.
+  defaultInstallComputeProvider(accountId: string, workspaceId: string) {
+    const runner = this.#defaultInstallRunner;
+    if (!runner || !this.defaultInstallRunnerAvailable(accountId)) return undefined;
+    if (runner.computeProvider === "customer" ||
+      (runner.computeProvider === undefined && runner.customerOwnerAccountId !== undefined)) return "customer" as const;
+    if (this.#billingRunnerWorkspaceId !== undefined) {
+      return workspaceId === this.#billingRunnerWorkspaceId ? "operator" as const : undefined;
+    }
+    return runner.computeProvider;
   }
 
   async listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse> {

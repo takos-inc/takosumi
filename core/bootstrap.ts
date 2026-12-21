@@ -845,6 +845,7 @@ export interface TakosumiOperations {
     readonly commit: string;
   }>;
   defaultInstallRunnerAvailable?(accountId: string): boolean;
+  defaultInstallComputeProvider?(accountId: string, workspaceId: string): "operator" | "customer" | undefined;
   listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
   createPlanRun(request: CreatePlanRunRequest): Promise<PlanRunResponse>;
   /**
@@ -2030,6 +2031,8 @@ export async function createTakosumiService(
     resolveStableSourceTag: (url, scope) =>
       opentofuController.resolveStableSourceTag(url, scope),
     defaultInstallRunnerAvailable: (accountId) => opentofuController.defaultInstallRunnerAvailable(accountId),
+    defaultInstallComputeProvider: (accountId, workspaceId) =>
+      opentofuController.defaultInstallComputeProvider(accountId, workspaceId),
     listRunnerProfiles: (accountId, workspaceId) => opentofuController.listRunnerProfiles(accountId, workspaceId),
     createPlanRun: (request) => opentofuController.createPlanRun(request),
     createCapsulePlan: (capsuleId, options) =>

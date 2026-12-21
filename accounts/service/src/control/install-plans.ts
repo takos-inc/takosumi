@@ -281,9 +281,11 @@ export async function handleWorkspaceInstallPlans(
     }
     // Preserve the accepted connection's provider for display on replay.
     // The Run assignment and spending approval are still verified separately.
-    const compute = selected && catalog?.names && Object.hasOwn(catalog.names, selected)
-      ? catalog.operatorIds?.includes(selected) ? "operator" : "customer"
-      : undefined;
+    const compute = selected
+      ? catalog?.names && Object.hasOwn(catalog.names, selected)
+        ? catalog.operatorIds?.includes(selected) ? "operator" : "customer"
+        : undefined
+      : !delegateCapsuleId ? ctx.operations.defaultInstallComputeProvider?.(ctx.session.subject, workspaceId) : undefined;
     const attemptPlan: StoredGitInstallPlan = {
       ...(compute ? { runnerComputeProvider: compute } : {}),
       id: installPlanId(),

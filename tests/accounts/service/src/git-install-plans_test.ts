@@ -941,6 +941,19 @@ test("Runner settings sync per account and Workspace and stay pinned across a re
   expect(fixture.applyCalls).toBe(0);
 });
 
+test("a new default assignment records the compute hint once without running the plan", async () => {
+  const fixture = installFixture();
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  const body = attemptBody();
+  fixture.operations.defaultInstallComputeProvider = (_, workspaceId) => workspaceId === "ws_install" ? "operator" : undefined;
+  const start = () => fixture.request(endpoint, "POST", body, { "idempotency-key": "default-compute" });
+  const first = (await (await start()).json()).installPlan;
+  expect(first.runnerComputeProvider).toBe("operator");
+  fixture.operations.defaultInstallComputeProvider = () => "customer";
+  expect((await (await start()).json()).installPlan).toMatchObject({ id: first.id, runnerComputeProvider: "operator" });
+  expect(fixture.applyCalls).toBe(0);
+});
+
 test("a missing default Runner prevents a new install without invalidating a previous receipt", async () => {
   const fixture = installFixture();
   const endpoint = "/api/v1/workspaces/ws_install/install-plans";

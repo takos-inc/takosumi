@@ -277,7 +277,7 @@ export interface GitInstallPlan {
   readonly source: GitInstallPlanSourceRequest;
   readonly capsule: GitInstallPlanCapsuleRequest;
   readonly options: GitInstallAttemptOptions;
-  /** Display only, from the accepted connection-backed profile. Never grants execution or spending. */
+  /** Display only, from the selected connection or resolved default at creation. Never grants execution or spending. */
   readonly runnerComputeProvider?: "customer" | "operator";
   /** Implicit Interface answers in `options`, so restart keeps only choices the person made. */
   readonly implicitInterfaceKeys?: readonly string[];
