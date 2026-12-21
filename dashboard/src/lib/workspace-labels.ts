@@ -34,7 +34,7 @@ export function workspaceName(
 
 // A generated deployment name is deliberately opaque. Do not expose it as
 // a substitute for a missing app title, even when two installs look alike.
-const GENERATED_APP_NAME = /^app-[0-9a-f]{8}-[0-9a-f]{4}-[48][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+const GENERATED_APP_NAME = /^app-(?:[0-9a-f]{12}[48][0-9a-f]{3}[89ab][0-9a-f]{15}|[0-9a-f]{8}-[0-9a-f]{4}-[48][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/iu;
 
 export function readableAppTitle(value: string | undefined, id: string) {
   const title = typeof value === "string" ? value.trim() : undefined;

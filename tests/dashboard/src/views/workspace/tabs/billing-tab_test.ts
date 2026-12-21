@@ -256,7 +256,7 @@ test("two installations with the same title stay recognizable without exposing g
   expect(localizedServiceNames([first, second], "en").get(second.id)).toBe("Team notes");
   const auto = [
     { ...first, name: "app-abcddcba-1122-4abc-8abc-1234ccddffee" },
-    { ...second, name: "app-abcddeed-1122-8abc-8abc-1234ccddffee" },
+    { ...second, name: "app-abcddeed11228abc8abc1234ccddffee" },
   ];
   const names = localizedServiceNames(auto, "ja");
   expect(names.get(first.id)).toBe("朝のノート (1)");

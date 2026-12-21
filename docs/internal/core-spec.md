@@ -122,8 +122,10 @@ rename cryptographic scope. See [app storage roots](../operations/app-storage-ro
 StateVersion storage and locking are part of the canonical Run lifecycle; they
 are not a separate Resource/Form ledger.
 
-New Git install attempts assign an `app-<UUID>` technical name when no name is
-provided. The name is allocated once per attempt and retained on replay.
+When a Git installation omits its technical name, the server prefixes the 32
+lowercase hexadecimal digits of a UUID with `app-`. This keeps the name at
+36 characters for modules with a 38-character limit. Replays retain the
+original name, including the separators in previously assigned UUIDs.
 Store display names and Git repository labels are presentation only, and do not
 supply a technical name. An explicit technical name still uses the regular
 uniqueness check before creation.

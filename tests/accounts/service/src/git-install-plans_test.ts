@@ -2677,7 +2677,8 @@ test("install attempt pauses once for the whole sheet, auto-selects the only con
   const planId = await startAttempt(fixture);
   const started = await readPlan(fixture, planId);
   const generatedName = started.installPlan.capsule.name;
-  expect(generatedName).toMatch(/^app-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+  expect(generatedName).toHaveLength(36);
+  expect(generatedName).toMatch(/^app-[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/u);
   expect(started).toMatchObject({
     installPlan: {
       mode: "attempt",
@@ -3901,7 +3902,7 @@ test("install attempt asks for connections when no single candidate exists and v
   });
   const conflicted = await readPlan(fixture, planId);
   expect(conflicted.userAction).toMatchObject({
-    name: { current: "example", proposed: expect.stringMatching(/^app-[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u), conflict: true },
+    name: { current: "example", proposed: expect.stringMatching(/^app-[0-9a-f]{12}8[0-9a-f]{3}[89ab][0-9a-f]{15}$/u), conflict: true },
     missing: ["name"],
   });
   expect((await readPlan(fixture, planId)).userAction.name).toEqual(conflicted.userAction.name);

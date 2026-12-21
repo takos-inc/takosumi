@@ -166,7 +166,7 @@ export interface CreateGitInstallAttemptRequest {
     readonly authConnectionId?: string;
   };
   readonly capsule?: {
-    /** Defaults to a server-assigned `app-<UUID>` technical name. */
+    /** Defaults to a server-assigned `app-` prefix and 32 lowercase UUID hexadecimal digits. */
     readonly name?: string;
     /** Defaults to `production`. */
     readonly environment?: string;
