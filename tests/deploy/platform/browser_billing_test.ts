@@ -1639,6 +1639,61 @@ test("payment portal requires the Account link and delegates only the browser re
   expect(f.seen).toEqual({ auth: [], dashboard: [], generic: [], selected: 0 });
 });
 
+test("an unavailable payment return keeps its workspace without exposing or replaying setup", async () => {
+  const f = portalFixture();
+  f.enable();
+  for (const suffix of ["&setup=" + proof, "&cancel=1"]) {
+    for (const language of ["ja", "en"]) {
+      const headers = {
+        accept: "text/html,application/xhtml+xml", "accept-language": language,
+        "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document",
+      };
+      for (const status of [404, 403, 503, 502, 204, 302, 200, 0]) {
+        let calls = 0;
+        f.rpc.fetchNextPaymentMethod = async (incoming) => {
+          calls++;
+          expect(incoming.method).toBe("GET");
+          expect(Object.fromEntries(incoming.headers)).toEqual({ "accept-language": language });
+          if (!status) throw Error("provider problem");
+          return new Response(status === 204 || status === 404 ? null : "private diagnostic", {
+            status, headers: { location: "https://checkout.stripe.com/", "set-cookie": "private", "content-type": "text/plain" },
+          });
+        };
+        const result = await fetch(request(portalPath + suffix, { headers }), f.env);
+        expect(calls).toBe(1);
+        expect(result.status).toBe(status >= 400 ? status : 503);
+        expect(result.headers.get("cache-control")).toBe("private, no-store");
+        expect(result.headers.get("referrer-policy")).toBe("no-referrer");
+        expect(result.headers.get("content-security-policy")).toContain("form-action 'none'");
+        expect(result.headers.has("set-cookie")).toBe(false);
+        expect(result.headers.has("location")).toBe(false);
+        const page = await result.text();
+        expect(page).toContain('lang="' + language + '"');
+        expect(page).toContain('href="/api/v1/billing/account?workspaceId=ws_selected"');
+        expect(page).not.toContain(proof);
+        expect(page).not.toMatch(/<form|private diagnostic|checkout.stripe.com|provider problem|cancel=1/);
+      }
+      for (const empty of ["", "  ", "x".repeat(65537)]) {
+        f.rpc.fetchNextPaymentMethod = async () => new Response(empty, { headers: { "content-type": "text/html" } });
+        const recovery = await fetch(request(portalPath + suffix, { headers }), f.env);
+        expect(recovery.status).toBe(503);
+        expect(await recovery.text()).toContain('href="/api/v1/billing/account?workspaceId=ws_selected"');
+      }
+      f.rpc.fetchNextPaymentMethod = async () => new Response("<main>Confirmation</main>", {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+      const ready = await fetch(request(portalPath + suffix, { headers }), f.env);
+      expect(ready.status).toBe(200);
+      expect(await ready.text()).toBe("<main>Confirmation</main>");
+    }
+  }
+  f.rpc.fetchNextPaymentMethod = async () => new Response(null, { status: 404 });
+  const api = await fetch(request(portalPath + "&cancel=1", { headers: { accept: "application/json" } }), f.env);
+  expect(api.status).toBe(404);
+  expect(await api.text()).toBe("");
+  expect(f.seen).toEqual({ auth: [], dashboard: [], generic: [], selected: 0 });
+});
+
 test("payment portal rejects noncanonical queries, authority, foreign writes and malformed or oversized forms before RPC", async () => {
   const f = portalFixture();
   f.enable();

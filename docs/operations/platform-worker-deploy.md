@@ -603,6 +603,11 @@ the dedicated `workspace.billing` link to `/api/v1/billing/account` on the
 `HOSTED` billing route. The private `fetchNextPaymentMethod(request)` RPC
 authenticates the session and resolves current Workspace access. Processor
 return pages receive no cookie and require a new same-origin POST to finish.
+If the portal cannot serve a confirmation or cancellation page, the Web
+gateway keeps the failure status and offers a read-only link to billing for
+the same Workspace. It does not repeat the operation or copy the setup
+reference into the link. A redirect or an unusable success response on the
+return path yields 503. API callers retain their existing response format.
 
 Set the platform Worker variable `TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN`
 to the operator's exact external HTTPS checkout origin, without a trailing

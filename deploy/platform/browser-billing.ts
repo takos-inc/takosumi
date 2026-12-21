@@ -744,7 +744,7 @@ function validAccountReturn(location: string, source: URL, workspace: string | n
 
 class BillingBodyTimeout extends Error {}
 
-export async function readBoundedBody(request: Request, signal: AbortSignal, limit: number): Promise<Uint8Array<ArrayBuffer>> {
+export async function readBoundedBody(request: Request | Response, signal: AbortSignal, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   if (signal.aborted || request.bodyUsed || !request.body) throw new TypeError("invalid body");
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -879,11 +879,21 @@ async function paymentMethod(
   const site = headers.get("sec-fetch-site");
   if (!callback && (((post || origin !== null) && origin !== url.origin) ||
     (site !== null && site !== "same-origin" && (post || site !== "none")))) return response(403, "csrf_failed");
-  const html = !callback && headers.get("accept")?.split(",").some(type => type.trim() === "text/html");
+  const html = headers.get("accept")?.split(",").some(type => type.trim().toLowerCase() === "text/html");
   const locale = billingLanguageFromHeader(headers.get("accept-language"));
-  const recovery = (status: number) => !post && status === 401
-    ? viewNavigationRecovery(workspace, locale, 401, true)
-    : accountRecovery(workspace, locale, status);
+  const recovery = (status: number) => {
+    if (callback) {
+      return billingReturnPage(workspace, locale, status,
+        locale === "ja" ? "カードの登録状況を確認してください" : "Check your card setup",
+        locale === "ja"
+          ? "この画面では登録結果を確認できません。カードを再登録する前に、料金画面で支払い方法をご確認ください。"
+          : "We couldn’t confirm the result here. Check your payment methods in billing before registering a card again.",
+      );
+    }
+    return !post && status === 401
+      ? viewNavigationRecovery(workspace, locale, 401, true)
+      : accountRecovery(workspace, locale, status);
+  };
   const unavailable = () => html ? recovery(503) : response(503, "billing_unavailable");
   if (!callback && !headers.get("cookie")) return html ? recovery(401) : response(401, "unauthenticated");
   const forwarded = new Headers();
@@ -928,6 +938,13 @@ async function paymentMethod(
       new Promise<never>((_, reject) => { timer = setTimeout(reject, financialDispatchTimeoutMs); }),
     ]);
     if (!(result instanceof Response)) return unavailable();
+    // A processor return is an unauthenticated navigation. Never replay it,
+    // echo its setup reference or treat cancellation as a confirmed outcome.
+    if (callback && html && (result.status !== 200 || !result.body ||
+      result.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "text/html")) {
+      void result.body?.cancel().catch(() => undefined);
+      return recovery(result.status >= 400 ? result.status : 503);
+    }
     // A disabled private portal returns an empty 404. Keep that status
     // and let a browser get back to billing without replaying setup.
     if (html && result.status === 404) {
@@ -959,6 +976,13 @@ async function paymentMethod(
     for (const name of ["content-type", "content-security-policy", "content-language"]) {
       const value = result.headers.get(name);
       if (value !== null) safe.set(name, value);
+    }
+    if (callback && html) {
+      // These are small confirmation documents. A closed or empty RPC stream
+      // cannot be used to finish setup, even when its status and MIME type match.
+      const document = await readBoundedBody(result, request.signal, 64 * 1024);
+      if (!new TextDecoder("utf-8", { fatal: true }).decode(document).trim()) return unavailable();
+      return new Response(document, { status: 200, headers: safe });
     }
     return new Response(result.body, { status: result.status, headers: safe });
   } catch {
