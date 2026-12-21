@@ -169,3 +169,64 @@ export async function readCancelledRunnerPlan(db:D1Database, input:{
   return {workspaceId,planRunId,capsuleId:row.capsule,runnerProfileId:row.profile,
     state:"cancelled-before-start" as const,cancelledAt:row.finished};
 }
+
+// A failed Plan did run. Prove one complete attempt, with no Apply or
+// measurement, in a single primary snapshot. These are lifecycle timestamps,
+// not a metered duration or a decision about the reservation.
+export async function readFailedRunnerPlan(db:D1Database, input:{
+  workspaceId:string; planRunId:string; phase:"failed-plan";
+}) {
+  if (!input || Object.keys(input).sort().join() !== "phase,planRunId,workspaceId" ||
+      input.phase !== "failed-plan" || !id(input.workspaceId) || !id(input.planRunId)) return null;
+  const {workspaceId,planRunId} = input;
+  const row = await storedOwnerDatabase(db).prepare(`select p.installation_id as capsule,
+      json_extract(p.run_json,'$.runnerProfileId') as profile,
+      json_extract(p.run_json,'$.startedAt') as started,
+      json_extract(p.run_json,'$.finishedAt') as finished
+    from runs p where p.id=?1 and p.space_id=?2 and p.type='plan'
+      and p.status='failed' and p.lease_token is null
+      and json_extract(p.run_json,'$.id')=p.id
+      and json_extract(p.run_json,'$.status')=p.status
+      and json_extract(p.run_json,'$.workspaceId')=p.space_id
+      and json_extract(p.run_json,'$.capsuleId')=p.installation_id
+      and json_extract(p.run_json,'$.operation') in ('create','update')
+      and json_type(p.run_json,'$.runnerAssignment.selfManaged')='false'
+      and json_type(p.run_json,'$.executionInputsDigest')='text'
+      and length(trim(json_extract(p.run_json,'$.executionInputsDigest')))>0
+      and json_type(p.run_json,'$.runnerAssignment.executorId')='text'
+      and length(trim(json_extract(p.run_json,'$.runnerAssignment.executorId')))>0
+      and json_extract(p.run_json,'$.runnerAssignment.runnerProfileId')=json_extract(p.run_json,'$.runnerProfileId')
+      and json_type(p.run_json,'$.planRunId') is null
+      and json_type(p.run_json,'$.appliedApplyRunId') is null
+      and json_type(p.run_json,'$.pendingAutoApplyRunId') is null
+      and json_type(p.run_json,'$.applyRunId') is null
+      and json_type(p.run_json,'$.stateVersionId') is null
+      and json_type(p.run_json,'$.approval') is null
+      and json_type(p.run_json,'$.planArtifact') is null
+      and json_type(p.run_json,'$.planDigest') is null
+      and json_array_length(p.run_json,'$.diagnostics')=1
+      and json_extract(p.run_json,'$.diagnostics[0].severity')='error'
+      and json_extract(p.run_json,'$.diagnostics[0].code')='opentofu_plan_failed'
+      and json_type(p.run_json,'$.startedAt')='integer'
+      and json_type(p.run_json,'$.finishedAt')='integer'
+      and json_extract(p.run_json,'$.updatedAt')=json_extract(p.run_json,'$.finishedAt')
+      and json_array_length(p.run_json,'$.auditEvents')=4
+      and json_extract(p.run_json,'$.auditEvents[0].type')='plan.requested'
+      and json_extract(p.run_json,'$.auditEvents[0].data.runnerProfileId')=json_extract(p.run_json,'$.runnerProfileId')
+      and json_extract(p.run_json,'$.auditEvents[1].type')='plan.policy_evaluated'
+      and json_extract(p.run_json,'$.auditEvents[1].data.status')='passed'
+      and json_extract(p.run_json,'$.auditEvents[2].type')='plan.started'
+      and json_extract(p.run_json,'$.auditEvents[2].at')=json_extract(p.run_json,'$.startedAt')
+      and json_extract(p.run_json,'$.auditEvents[2].id')=p.id||':plan.started:'||json_extract(p.run_json,'$.startedAt')
+      and json_extract(p.run_json,'$.auditEvents[3].type')='plan.failed'
+      and json_extract(p.run_json,'$.auditEvents[3].at')=json_extract(p.run_json,'$.finishedAt')
+      and json_extract(p.run_json,'$.auditEvents[3].id')=p.id||':plan.failed:'||json_extract(p.run_json,'$.finishedAt')
+      and not exists(select 1 from runs a where a.type in ('apply','destroy_apply')
+        and json_extract(a.run_json,'$.planRunId')=p.id)
+      and not exists(select 1 from runner_request_observations o where o.run_id=p.id or o.plan_id=p.id)
+    `).bind(planRunId,workspaceId).first<{capsule:string;profile:string;started:number;finished:number}>();
+  if (!row || !id(row.capsule) || !id(row.profile) ||
+      !validTime(row.started,row.finished-row.started) || row.finished > Date.now()) return null;
+  return {workspaceId,planRunId,capsuleId:row.capsule,runnerProfileId:row.profile,
+    state:"failed-before-apply" as const,startedAt:row.started,finishedAt:row.finished};
+}

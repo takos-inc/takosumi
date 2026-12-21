@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { auditEvent } from "../../../core/domains/deploy-control/audit_events.ts";
 import { ensureD1OpenTofuLedgerSchema, verifyD1OpenTofuLedgerSchemaPredeployed } from "../../../worker/src/d1_opentofu_store.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
-import { readCancelledRunnerPlan, readRunnerRequests, recordRunnerRequest, runnerObservationReady } from "../../../worker/src/runner-request-observations.ts";
+import { readCancelledRunnerPlan, readFailedRunnerPlan, readRunnerRequests, recordRunnerRequest, runnerObservationReady } from "../../../worker/src/runner-request-observations.ts";
 
 const execution = {
   workspaceId:"ws", capsuleId:"app", runnerProfileId:"profile", planRunId:"plan", applyRunId:"apply",
@@ -163,4 +164,70 @@ test("scoped observation verifies the original Workspace in the lease write", as
   expect(await recordRunnerRequest(db, lease, "plan", plan, "other")).toBe(false);
   expect(await db.prepare("select count(*) n from runner_request_observations").first()).toEqual({ n: 0 });
   expect(await recordRunnerRequest(db, lease, "plan", plan, "ws")).toBe(true);
+});
+
+test("only one confirmed OpenTofu Plan failure before Apply proves the unmeasured attempt", async () => {
+  const request = {workspaceId:"ws",planRunId:"plan",phase:"failed-plan"} as const;
+  const db = await fixture();
+  const read = () => readFailedRunnerPlan(db,request);
+  expect(await read()).toBeNull();
+  const failed = {
+    id:"plan",workspaceId:"ws",capsuleId:"app",status:"failed",operation:"update",
+    runnerProfileId:"profile",executionInputsDigest:"inputs",
+    runnerAssignment:{runnerProfileId:"profile",executorId:"executor",selfManaged:false},
+    startedAt:1000,finishedAt:2500,updatedAt:2500,
+    auditEvents:[
+      auditEvent("plan","plan.requested",500,{runnerProfileId:"profile"}),
+      auditEvent("plan","plan.policy_evaluated",500,{status:"passed"}),
+      auditEvent("plan","plan.started",1000),
+      auditEvent("plan","plan.failed",2500,{message:"private failure detail"}),
+    ],
+    diagnostics:[{severity:"error",code:"opentofu_plan_failed",message:"private failure detail"}],
+  };
+  async function write(target:SqliteFakeD1, patch:Record<string,unknown> = {}) {
+    await target.prepare("update runs set status='failed',lease_token=null,run_json=? where id='plan'")
+      .bind(JSON.stringify({...failed,...patch})).run();
+  }
+  await write(db);
+  // Even a separate running Apply without a marker on the Plan rules it out.
+  expect(await read()).toBeNull();
+  await db.exec("delete from runs where id='apply'");
+  expect(await read()).toEqual({
+    workspaceId:"ws",planRunId:"plan",capsuleId:"app",runnerProfileId:"profile",
+    state:"failed-before-apply",startedAt:1000,finishedAt:2500,
+  });
+  expect(await readCancelledRunnerPlan(db,{...request,phase:"cancelled"})).toBeNull();
+  for (const patch of [{workspaceId:"other"},{planRunId:"other"},{funding:"official"}])
+    expect(await readFailedRunnerPlan(db,{...request,...patch})).toBeNull();
+  await db.exec("update runs set lease_token='busy'");
+  expect(await read()).toBeNull();
+  const [requested,passed,started,ended] = failed.auditEvents;
+  for (const patch of [
+    {id:"other"},{workspaceId:"other"},{capsuleId:"other"},{status:"running"},{operation:"destroy"},
+    {executionInputsDigest:""},{runnerProfileId:"other"},{appliedApplyRunId:"apply"},
+    {pendingAutoApplyRunId:"apply"},{applyRunId:"apply"},{stateVersionId:"state"},{approval:{}},{planArtifact:{}},{planDigest:"digest"},
+    ...[{selfManaged:true},{selfManaged:0},{executorId:""},{runnerProfileId:"other"}]
+      .map(fields => ({runnerAssignment:{...failed.runnerAssignment,...fields}})),
+    {diagnostics:[]},{diagnostics:[{severity:"error",code:"run_deadline_exceeded"}]},
+    {diagnostics:[...failed.diagnostics,{severity:"warning",code:"run_deadline_exceeded"}]},
+    {startedAt:undefined},{updatedAt:2501},{finishedAt:2501,updatedAt:2501},
+    {auditEvents:[requested,passed,ended]},{auditEvents:[requested,passed,started,started,ended]},
+    {auditEvents:[requested,passed,ended,started]},
+    {auditEvents:[requested,passed,{...started,at:999},ended]},
+    {auditEvents:[requested,passed,started,{...ended,id:"other:plan.failed:2500"}]},
+    {auditEvents:[requested,passed,started,{...ended,type:"plan.cancelled"}]},
+    ...[900,1000,Date.now()+60000].map(time => ({
+      finishedAt:time,updatedAt:time,auditEvents:[requested,passed,started,auditEvent("plan","plan.failed",time)],
+    })),
+  ]) {
+    await write(db,patch);
+    expect(await read(),JSON.stringify(patch)).toBeNull();
+  }
+  const measured = await fixture();
+  await measured.exec("delete from runs where id='apply'");
+  expect(await recordRunnerRequest(measured,lease,"plan",plan)).toBeTrue();
+  await write(measured);
+  expect(await readFailedRunnerPlan(measured,request)).toBeNull();
+  await measured.exec("update runner_request_observations set run_id='other',disputed=1");
+  expect(await readFailedRunnerPlan(measured,request)).toBeNull();
 });
