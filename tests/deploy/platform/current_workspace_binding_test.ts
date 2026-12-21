@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { D1AccountsStore } from "../../../accounts/service/src/d1-store.ts";
+import { D1AccountsStore, d1AccountsTableNames } from "../../../accounts/service/src/d1-store.ts";
 import { applyD1AccountsMigrationBatch, loadD1AccountsMigrationCatalog } from "../../../accounts/service/src/d1-migrations.ts";
 import { createDerivedWorkspaceBillingEnrollment } from "../../../accounts/service/src/workspace-billing-organization.ts";
 import { WorkspacesService } from "../../../core/domains/workspaces/mod.ts";
@@ -82,6 +82,18 @@ test("private Workspace RPC requires current membership and the issuer's retaine
     expect((await read()).status).toBe(503);
     await releaseControlD1MaintenanceFence(control, activeFence, "2026-08-15T00:02:00.000Z");
     expect(await (await read()).json()).toMatchObject(selection);
+    // A primary-key lookup must not follow a merge or accept a missing
+    // operation for a locked owner, even on an already warm Worker.
+    for (const [bucket, record] of [
+      ["canonical_accounts", { targetSubject: "tsub_other" }],
+      ["identity_merge_locks", { operationId: "pending" }],
+    ] as const) {
+      await db.prepare(`INSERT INTO ${d1AccountsTableNames.documents} (bucket,key,document,updated_at) VALUES (?,?,?,?)`)
+        .bind(bucket, account, JSON.stringify(record), 1001).run();
+      expect(await (await read(owner)).json()).toBeNull();
+      await db.prepare(`DELETE FROM ${d1AccountsTableNames.documents} WHERE bucket=? AND key=?`).bind(bucket, account).run();
+      expect(await (await read(owner)).json()).toMatchObject(selection);
+    }
     await accounts.saveAccount({ ...profile, disabledAt: 2000 });
     expect(await (await read()).json()).toBeNull();
 

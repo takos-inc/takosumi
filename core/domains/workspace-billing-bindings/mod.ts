@@ -43,6 +43,23 @@ export interface ClaimWorkspaceBillingBindingRequest {
   readonly ownerAcknowledgementRef: string;
 }
 
+/** Validate retained records against the exact Workspace snapshot used for access. */
+export function projectWorkspaceBillingBinding(workspace: Workspace, records: {
+  readonly intent?: StoredWorkspaceBillingBindingIntent | undefined;
+  readonly binding?: WorkspaceBillingBinding | undefined;
+}): WorkspaceBillingBindingState {
+  const { intent, binding } = records;
+  if (intent && (intent.workspaceCreatedAt !== workspace.createdAt ||
+    intent.originalWorkspace.ownerUserId !== workspace.ownerUserId || intent.originalWorkspace.type !== workspace.type ||
+    intent.originalWorkspace.handle !== workspace.handle)) {
+    throw new OpenTofuControllerError("failed_precondition", "Retained billing references belong to a different Workspace incarnation.");
+  }
+  if (binding && (!intent || !workspaceBillingIntentMatches(binding, intent))) {
+    throw new OpenTofuControllerError("failed_precondition", "Retained billing acknowledgement does not match its original intent.");
+  }
+  return { ...(intent ? { intent: publicIntent(intent) } : {}), ...(binding ? { binding } : {}) };
+}
+
 /** Append-only references: no relink, rollback, delete, wallet, or Org implementation. */
 export class WorkspaceBillingBindingsService {
   readonly #store: WorkspaceBillingBindingsStore;
@@ -69,15 +86,7 @@ export class WorkspaceBillingBindingsService {
         this.#store.getWorkspaceBillingBindingIntent(workspaceId), this.#store.getWorkspaceBillingBinding(workspaceId),
       ]);
     }
-    if (intent && (intent.workspaceCreatedAt !== workspace.createdAt ||
-      intent.originalWorkspace.ownerUserId !== workspace.ownerUserId || intent.originalWorkspace.type !== workspace.type ||
-      intent.originalWorkspace.handle !== workspace.handle)) {
-      throw new OpenTofuControllerError("failed_precondition", "Retained billing references belong to a different Workspace incarnation.");
-    }
-    if (binding && (!intent || !workspaceBillingIntentMatches(binding, intent))) {
-      throw new OpenTofuControllerError("failed_precondition", "Retained billing acknowledgement does not match its original intent.");
-    }
-    return { ...(intent ? { intent: publicIntent(intent) } : {}), ...(binding ? { binding } : {}) };
+    return projectWorkspaceBillingBinding(workspace, { intent, binding });
   }
 
   async prepare(input: PrepareWorkspaceBillingBindingRequest): Promise<WorkspaceBillingBindingIntent> {

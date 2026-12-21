@@ -2,7 +2,7 @@ import { D1AccountsStore } from "@takosjp/takosumi-accounts-service";
 import type { TakosumiSubject } from "@takosjp/takosumi-accounts-contract";
 import { createDerivedWorkspaceBillingEnrollment } from "../../accounts/service/src/workspace-billing-organization.ts";
 import { CloudflareD1OpenTofuControlStore } from "../../core/adapters/storage/control-d1/store.ts";
-import { WorkspacesService } from "../../core/domains/workspaces/mod.ts";
+import { projectWorkspaceBillingBinding } from "../../core/domains/workspace-billing-bindings/mod.ts";
 import { AUTH_STAGING_WORKSPACE_BILLING_AUTHORITY } from "../accounts-cloudflare/src/staging-target.ts";
 import type { CloudflareWorkerEnv } from "./worker.ts";
 
@@ -24,14 +24,7 @@ export async function readCurrentWorkspaceBinding(env: DirectoryEnv, input: unkn
 
   const subject = account as TakosumiSubject;
   const accounts = new D1AccountsStore(env.TAKOSUMI_ACCOUNTS_DB, { schemaMode: "predeployed" });
-  const workspaces = new WorkspacesService({
-    store: new CloudflareD1OpenTofuControlStore(env.TAKOSUMI_CONTROL_DB, { schemaMode: "predeployed" }),
-  });
-  const current = async () => {
-    if (await accounts.isAccountAuthenticationFenced(subject) !== false) return false;
-    const canonical = await accounts.findCanonicalAccount(subject);
-    return canonical?.subject === subject && canonical.disabledAt === undefined;
-  };
+  const workspaces = new CloudflareD1OpenTofuControlStore(env.TAKOSUMI_CONTROL_DB, { schemaMode: "predeployed" });
   const member = async () => {
     const snapshot = await workspaces.readWorkspaceMembership(workspaceId, account);
     if (!snapshot || snapshot.workspace.archivedAt !== undefined || snapshot.workspace.id !== workspaceId || snapshot.member.workspaceId !== workspaceId ||
@@ -41,19 +34,21 @@ export async function readCurrentWorkspaceBinding(env: DirectoryEnv, input: unkn
     if (owner && (snapshot.workspace.ownerUserId !== account || !snapshot.member.roles.includes("owner"))) return null;
     return snapshot;
   };
-  if (!await current()) return null;
-  const before = await member();
-  if (!before) return null;
-  const { binding } = await workspaces.billingBindings.get(workspaceId);
+  // The two independent databases can answer concurrently. Keep both
+  // checks on each side of the retained binding read, without a result cache.
+  const snapshot = () => Promise.all([accounts.isCurrentCanonicalAccount(subject), member()]);
+  const [active, before] = await snapshot();
+  if (!active || !before) return null;
+  const records = await workspaces.readWorkspaceBillingBindingRecords(workspaceId);
+  const { binding } = projectWorkspaceBillingBinding(before.workspace, records);
   if (!binding || binding.workspaceId !== workspaceId || binding.workspaceCreatedAt !== before.workspace.createdAt ||
     binding.billingAuthority !== AUTH_STAGING_WORKSPACE_BILLING_AUTHORITY) return null;
   // The staging issuer derives both references locally, without a provider call.
   const expected = await createDerivedWorkspaceBillingEnrollment(binding.billingAuthority).ensureOrganization(binding);
   if (!expected || expected.organizationRef !== binding.organizationRef ||
     expected.ownerAcknowledgementRef !== binding.ownerAcknowledgementRef) return null;
-  if (!await current()) return null;
-  const after = await member();
-  if (!after || after.member.id !== before.member.id || after.workspace.createdAt !== binding.workspaceCreatedAt ||
+  const [stillActive, after] = await snapshot();
+  if (!stillActive || !after || after.member.id !== before.member.id || after.workspace.createdAt !== binding.workspaceCreatedAt ||
     after.workspace.ownerUserId !== before.workspace.ownerUserId || after.workspace.handle !== before.workspace.handle ||
     after.workspace.type !== before.workspace.type) return null;
   return { account, workspaceId, workspaceRef: binding.workspaceRef, organization: binding.organizationRef };
