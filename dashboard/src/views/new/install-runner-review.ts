@@ -22,6 +22,10 @@ export function useInstallRunnerReview(attempt: InstallAttempt) {
         (plan.phase === "planning" && receipt.userAction.kind === "wait"))) return;
     return new URLSearchParams({ workspaceId: plan.workspaceId, runnerPlanId: plan.planRunId }).toString();
   });
+  return usePlanRunnerReview(target, () => attempt.response()?.installPlan.runnerComputeProvider === "operator");
+}
+
+export function usePlanRunnerReview(target: () => string | undefined, knownOperator: () => boolean) {
   const [review, setReview] = createSignal<Review>();
   createEffect(on(target, (query) => {
     setReview(undefined);
@@ -35,7 +39,7 @@ export function useInstallRunnerReview(attempt: InstallAttempt) {
     const retry = (round: number) => {
       const delay = retryDelays[round];
       if (!delay || document.hidden || !current()) return;
-      if (round >= 2 && attempt.response()?.installPlan.runnerComputeProvider !== "operator") return;
+      if (round >= 2 && !knownOperator()) return;
       timer = setTimeout(() => void read(round + 1), delay);
     };
     const read = async (round: number) => {

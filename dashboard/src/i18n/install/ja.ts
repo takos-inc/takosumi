@@ -172,7 +172,7 @@ export const jaInstall = {
   "installStore.runnerPending": "Runner の利用料金を承認してください",
   "installStore.runnerReserved": "利用枠は確保済みです。待機中の計画を再開してください。",
   "installStore.runnerBlocked": "Runner を開始できません。月間上限と支払い状況をご確認ください。",
-  "installStore.runnerReturn": "料金確認は別のタブで開きます。確認後、この画面に戻ると導入を続けられます。",
+  "installStore.runnerReturn": "料金確認は別のタブで開きます。確認後、この画面に戻って続けてください。",
   "installStore.runnerReview": "Runner の料金を確認",
   "installStore.runnerOperatorCost": "インストールには運営側の Runner を使います。Takoserver の場合は組織ごとに月 $2 ＋実行1分あたり $0.01 です。基本料はアプリの稼働と共通で、稼働の従量料金は別途かかります。",
   "installStore.runnerCustomerCost": "この導入には自前の Runner を使います。Takoserver の実行料はかかりません。接続先の利用料は別途ご確認ください。",

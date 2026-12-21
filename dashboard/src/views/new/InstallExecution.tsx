@@ -1,4 +1,5 @@
 import "./install-browse.css";
+import { usePlanRunnerReview } from "./install-runner-review.ts";
 import "./install-view.css";
 import "./install-sheet.css";
 import {
@@ -1144,6 +1145,13 @@ export default function InstallExecution(props: Props) {
     return read ? runCostDisplayState(read) : undefined;
   };
   const isInstall = () => (props.purpose ?? "install") === "install";
+  const pendingPlan = createMemo(() => {
+    const plan = runLatest();
+    if (isInstall() || plan?.type !== "plan" || plan.status !== "queued" ||
+      plan.id !== props.planRunId || !plan.workspaceId || props.isAppCurrent?.() === false) return;
+    return new URLSearchParams({ workspaceId: plan.workspaceId, runnerPlanId: plan.id }).toString();
+  });
+  const runnerReview = usePlanRunnerReview(pendingPlan, () => false);
   const costLine = (state: RunCostDisplayState): string | undefined => {
     if (runCostDisplayHasContent(state)) return undefined;
     if (state.kind === "rated_zero") {
@@ -1553,6 +1561,15 @@ export default function InstallExecution(props: Props) {
               }}>
                 <Show when={isInstall() && isReviewRun(current().type)}>
                   {props.installTarget}
+                </Show>
+                <Show when={runnerReview()}>
+                  {(review) => <aside class="iv-setup-note" data-testid="update-runner-review">
+                    <strong role="status">{t(review().state === "blocked" ? "installStore.runnerBlocked"
+                      : review().state === "resume" ? "installStore.runnerReserved" : "installStore.runnerPending")}</strong>
+                    <p>{t("installStore.runnerReturn")}</p>
+                    <Button href={review().href} target="_blank" rel="noopener noreferrer" variant="primary"
+                      icon={<ExternalLink size={16} />}>{t("installStore.runnerReview")}</Button>
+                  </aside>}
                 </Show>
                 <Show when={props.reviewContext && isReviewRun(current().type) &&
                   (reviewedPlanRunId() || current().status === "waiting_approval")}>

@@ -174,7 +174,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.runnerPending": "Review the Runner charge to continue",
   "installStore.runnerReserved": "Runner funds are reserved. Resume the pending plan.",
   "installStore.runnerBlocked": "The Runner cannot start. Check the billing limit and payment status.",
-  "installStore.runnerReturn": "Billing opens in a new tab. Return here to continue this installation.",
+  "installStore.runnerReturn": "Billing opens in a new tab. Return here to continue.",
   "installStore.runnerReview": "Review Runner charges",
   "installStore.runnerOperatorCost": "This install uses a managed Runner. Takoserver charges $0.01 per minute plus a $2 monthly base fee per organization, shared with hosting. Hosting usage is billed separately.",
   "installStore.runnerCustomerCost": "This install uses your own Runner. There is no Takoserver Runner charge. Your provider may charge for compute.",
