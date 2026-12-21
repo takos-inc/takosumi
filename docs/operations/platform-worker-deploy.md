@@ -433,7 +433,7 @@ restore the former limits. Existing records above those limits remain stored.
 
 ### Qualify Store installs on shared staging
 
-Once the app and source limits are 25 and 50, the same surface accepts two
+Once the app and source limits are 25 and 50, the same surface accepts three
 separate changes. Use the command above with one action in place of `apply`.
 Each action needs independent review, the current serving Version and both
 artifact digests. Keep the other settings identical to that Version.
@@ -441,6 +441,14 @@ artifact digests. Keep the other settings identical to that Version.
 - `apply-daily-runs` changes `TAKOSUMI_RUN_QUOTA_MAX_PER_DAY` from 30 to 60.
   It requires the monthly limit of 200, concurrency of 1 and 600000 ms
   timeout. Check the rolling usage display after activation.
+- `remove-run-counts` removes both rolling Run count limits on shared staging.
+  In the private candidate config, delete only the adjacent lines
+  `TAKOSUMI_RUN_QUOTA_MAX_PER_DAY = "60"` and
+  `TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH = "200"`. The pinned serving Version
+  must have both values. Preserve concurrency 1, timeout 600000 ms,
+  `TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT`, billing and all other settings.
+  Verify that both count limits are absent and the concurrency and timeout
+  limits still apply. This action cannot target production.
 - `apply-tls-provider` appends `,registry.opentofu.org/hashicorp/tls` to
   `TAKOSUMI_ALLOWED_PROVIDERS`. Verify the selected module's lock and the
   Runner mirror first. The prior list must contain takos-inc/edge and must

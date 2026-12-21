@@ -2217,7 +2217,7 @@ type PinnedPlatformActivation = Readonly<{
 
 type InstallLimitsActivation = Pick<PinnedPlatformActivation, "predecessor" | "entryDigest" | "dashboardDigest"> & {
   kind: "install-limits";
-  change: "apply" | "apply-daily-runs" | "apply-tls-provider";
+  change: "apply" | "apply-daily-runs" | "remove-run-counts" | "apply-tls-provider";
 };
 
 export async function runPlatformInstallLimitsActivation(
@@ -2226,7 +2226,7 @@ export async function runPlatformInstallLimitsActivation(
   runtime: PlatformWorkerCodeRuntime = {},
 ): Promise<void> {
   const [action, configFlag, config, priorFlag, predecessor, entryFlag, entryDigest, dashboardFlag, dashboardDigest] = argv;
-  if (environment !== "staging" || argv.length !== 9 || (action !== "apply" && action !== "apply-daily-runs" && action !== "apply-tls-provider") ||
+  if (environment !== "staging" || argv.length !== 9 || (action !== "apply" && action !== "apply-daily-runs" && action !== "remove-run-counts" && action !== "apply-tls-provider") ||
     configFlag !== "--config" || !config || !isAbsolute(config) ||
     priorFlag !== "--predecessor" || !predecessor || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(predecessor) ||
     entryFlag !== "--entry-digest" || !entryDigest || !SHA256.test(entryDigest) ||
@@ -2260,6 +2260,18 @@ function installLimitsPredecessorSource(source: string, change: InstallLimitsAct
       (_, prefix: string) => prefix + JSON.stringify(original),
     );
     const vars = { ...config.vars, TAKOSUMI_ALLOWED_PROVIDERS: original };
+    if (!platformWorkerCodeEqual(Bun.TOML.parse(before), { ...config, vars })) throw invalid();
+    return before;
+  }
+  if (change === "remove-run-counts") {
+    if (Object.hasOwn(config.vars, "TAKOSUMI_RUN_QUOTA_MAX_PER_DAY") ||
+      Object.hasOwn(config.vars, "TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH") ||
+      config.vars.TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT !== "1" ||
+      config.vars.TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS !== "600000") throw invalid();
+    // Reconstruct the complete expected serving config from the reviewed candidate.
+    const before = source.replace(/^[ \t]*TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT[ \t]*=/mu,
+      'TAKOSUMI_RUN_QUOTA_MAX_PER_DAY = "60"\nTAKOSUMI_RUN_QUOTA_MAX_PER_MONTH = "200"\n$&');
+    const vars = { ...config.vars, TAKOSUMI_RUN_QUOTA_MAX_PER_DAY: "60", TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH: "200" };
     if (!platformWorkerCodeEqual(Bun.TOML.parse(before), { ...config, vars })) throw invalid();
     return before;
   }

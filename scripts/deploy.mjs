@@ -254,7 +254,7 @@ const CONTRACT = {
       triggers: ["authority"],
       obligations: {
         provenance: "pin the serving staging Version, its Worker and dashboard digests, and the clean source",
-        "independent-review": "review either staging apps 5 to 25 and sources 10 to 50, or apply-daily-runs for 30 to 60 with monthly 200, concurrency 1 and timeout 600000 ms unchanged, or apply-tls-provider adding only registry.opentofu.org/hashicorp/tls",
+        "independent-review": "review either staging apps 5 to 25 and sources 10 to 50, or apply-daily-runs for 30 to 60 with monthly 200, concurrency 1 and timeout 600000 ms unchanged, or remove-run-counts removing only daily 60 and monthly 200 while retaining concurrency 1 and timeout 600000 ms, or apply-tls-provider adding only registry.opentofu.org/hashicorp/tls",
         "post-conditions": "verify the sole serving Version, exact bindings, unchanged Runner and routes, discovery and login start",
         reversal: "restore the preceding Worker Version and private configuration, retaining all existing apps and sources",
         "failure-handling": "refuse drift or an intervening upload and inspect provider history after any uncertain write without retrying",

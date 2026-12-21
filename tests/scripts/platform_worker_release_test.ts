@@ -570,7 +570,8 @@ async function exerciseCodeLane(options: {
   readonly nextHandlers?: "add" | "missing" | "changed" | "extra" | "wrong-pin" | "existing" | "ordinary" | "no-directory" | "intervening";
   readonly directory?: "add" | "intervening" | "wrong-pin" | "extra" | "ordinary" | "existing";
   readonly loginAdmission?: "transition" | "normal" | "missing" | "partial" | "already-present";
-  readonly installLimits?: "tls" | "tls-extra" | "tls-old" | "tls-wildcard" | "daily" | "daily-old" | "daily-other" | "daily-wrong" | "transition" | "ordinary" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
+  readonly installLimits?: "remove" | "remove-day" | "remove-month" | "remove-partial" | "remove-effective" | "remove-concurrent" | "remove-timeout" | "remove-drift" |
+    "tls" | "tls-extra" | "tls-old" | "tls-wildcard" | "daily" | "daily-old" | "daily-other" | "daily-wrong" | "transition" | "ordinary" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
     "old-limit" | "wrong-limit" | "other-limit" | "candidate-drift" | "intervening-secret-version" | "unserved-secret-version";
   readonly apiKeys?: "transition" | "routine" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
     "issuer-changed" | "issuer-split" | "issuer-changed-after-upload" | "product-changed-after-upload" |
@@ -696,7 +697,16 @@ async function exerciseCodeLane(options: {
     [`TAKOSUMI_RUN_QUOTA_MAX_PER_DAY = "${day}"`, `TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH = "${month}"`,
       'TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT = "1"', 'TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS = "600000"'].join("\n"),
   );
-  const source = tls ? tlsConfig(newList) : daily ? dailyConfig(limits === "daily-wrong" ? "61" : "60", limits === "daily-other" ? "201" : "200")
+  const removeCounts = limits?.startsWith("remove");
+  const withEffective = (day: string, month: string) => dailyConfig(day, month).replace("[vars]\n",
+    '[vars]\nTAKOSUMI_RUN_QUOTA_EFFECTIVE_AT = "2026-12-01T00:00:00.000Z"\n');
+  const withoutCounts = () => withEffective("60", "200")
+    .replace('TAKOSUMI_RUN_QUOTA_MAX_PER_DAY = "60"\n', "")
+    .replace('TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH = "200"\n', limits === "remove-partial" ? "$&" : "")
+    .replace('TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT = "2026-12-01', limits === "remove-effective" ? 'TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT = "2026-12-02' : "$&")
+    .replace('TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT = "1"', limits === "remove-concurrent" ? 'TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT = "2"' : "$&")
+    .replace('"600000"', limits === "remove-timeout" ? '"600001"' : "$&");
+  const source = removeCounts ? withoutCounts() : tls ? tlsConfig(newList) : daily ? dailyConfig(limits === "daily-wrong" ? "61" : "60", limits === "daily-other" ? "201" : "200")
     : runnerBilling ? linkSource.replace("[vars]\n", [
     "[vars]", 'TAKOSUMI_BILLING_REQUIRED = "1"',
     ...(runnerBilling === "partial" ? [] : [`TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS = "${runnerBilling === "wrong-flag" ? "0" : "1"}"`]),
@@ -719,7 +729,9 @@ async function exerciseCodeLane(options: {
   const finalSource = injectPlatformExecutionEvidencePins(source, pins);
   const tag = `tks-stg-code-${"1".repeat(32)}`;
   const message = `takosumi-platform-staging-code ${pins.controllerArtifactDigest}`;
-  const predecessorSource = tls ? injectPlatformExecutionEvidencePins(tlsConfig(limits === "tls-old" ? newList : priorList), pins)
+  const predecessorSource = removeCounts
+    ? injectPlatformExecutionEvidencePins(withEffective(limits === "remove-day" ? "59" : "60", limits === "remove-month" ? "199" : "200"), pins)
+    : tls ? injectPlatformExecutionEvidencePins(tlsConfig(limits === "tls-old" ? newList : priorList), pins)
     : daily ? injectPlatformExecutionEvidencePins(dailyConfig(limits === "daily-old" ? "31" : "30", "200"), pins)
     : limits
     ? injectPlatformExecutionEvidencePins(withLimits(limits === "old-limit" ? "6" : "5", "10", "7"), pins)
@@ -735,6 +747,9 @@ async function exerciseCodeLane(options: {
     tag,
     message: options.resume === "wrong-digest" ? `takosumi-platform-staging-code sha256:${"0".repeat(64)}` : message,
   }));
+  if (limits === "remove-drift") {
+    deployed.resources.bindings.push({ name: "TAKOSUMI_RUN_QUOTA_MAX_PER_DAY", type: "plain_text", text: "60" });
+  }
   if (limits === "candidate-drift") {
     deployed.resources.bindings.find((binding: { name: string }) =>
       binding.name === "TAKOSUMI_RUN_QUOTA_MAX_PER_DAY").text = "4";
@@ -980,7 +995,7 @@ async function exerciseCodeLane(options: {
       : maintenanceTransition ? runPlatformWorkerHostedAuthMaintenanceActivation
       : apiKeyTransition ? runPlatformWorkerApiKeyActivation
       : options.loginAdmission && options.loginAdmission !== "normal" && options.loginAdmission !== "missing" ? runPlatformWorkerLoginAdmissionRelease : runPlatformWorkerCodeRelease)(
-      limitsTransition ? [tls ? "apply-tls-provider" : daily ? "apply-daily-runs" : "apply", "--config", configPath,
+      limitsTransition ? [removeCounts ? "remove-run-counts" : tls ? "apply-tls-provider" : daily ? "apply-daily-runs" : "apply", "--config", configPath,
         "--predecessor", limits === "wrong-predecessor" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID,
         "--entry-digest", limits === "wrong-entry" ? `sha256:${"0".repeat(64)}` : pins.controllerArtifactDigest,
         "--dashboard-digest", limits === "wrong-dashboard" ? `sha256:${"0".repeat(64)}` : dashboardAssetTreeSeal(dashboardPath).digest,
@@ -2116,9 +2131,29 @@ test("shared staging daily runs only change 30 to 60 under the existing monthly 
   }
 });
 
+test("shared staging can remove only the two exact rolling Run counts", async () => {
+  const result = await exerciseCodeLane({ installLimits: "remove" });
+  expect(result).toMatchObject({ error: undefined, uploadCount: 1, activationCount: 1, loginSmokeCount: 1 });
+  const { vars } = Bun.TOML.parse(result.uploadConfigSource) as { vars: Record<string, string> };
+  expect(vars).not.toHaveProperty("TAKOSUMI_RUN_QUOTA_MAX_PER_DAY");
+  expect(vars).not.toHaveProperty("TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH");
+  expect(vars).toMatchObject({
+    TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT: "1", TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS: "600000",
+    TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT: "2026-12-01T00:00:00.000Z",
+    TAKOSUMI_FREE_MAX_CAPSULES: "25", TAKOSUMI_FREE_MAX_SOURCES: "50", TAKOSUMI_FREE_MAX_CONNECTIONS: "7",
+  });
+  for (const installLimits of ["remove-day", "remove-month", "remove-partial", "remove-effective",
+    "remove-concurrent", "remove-timeout", "remove-drift"] as const) {
+    const rejected = await exerciseCodeLane({ installLimits });
+    expect(rejected.error).toBeDefined();
+    expect(rejected).toMatchObject({ uploadCount: installLimits === "remove-drift" ? 1 : 0, activationCount: 0 });
+  }
+});
+
 test("shared staging install limits reject wrong scope, artifact or configuration and conflicting uploads", async () => {
   const args = ["apply", "--config", "/private/config", "--predecessor", CODE_PREDECESSOR_ID,
     "--entry-digest", `sha256:${"a".repeat(64)}`, "--dashboard-digest", `sha256:${"b".repeat(64)}`];
+  await expect(runPlatformInstallLimitsActivation(["remove-run-counts", ...args.slice(1)], "production")).rejects.toThrow("arguments_invalid");
   await expect(runPlatformInstallLimitsActivation(args, "production")).rejects.toThrow("arguments_invalid");
   await expect(runPlatformInstallLimitsActivation([...args, "--extra", "1"])).rejects.toThrow("arguments_invalid");
   for (const installLimits of ["ordinary", "wrong-predecessor", "wrong-entry", "wrong-dashboard",
