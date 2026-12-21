@@ -3665,9 +3665,17 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const review = start.getByTestId("install-management-review");
       const requests: unknown[] = [];
       let allowed = false;
+      let first = true;
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["managed"], operatorRunnerProfileIds: ["managed"],
+          runnerPreference: { revision: 1, runnerProfileId: "managed" } } }));
       await page.route("**/api/v1/install-plans", async (route) => {
         const request = route.request();
         if (request.method() !== "POST") return route.fallback();
+        if (first) {
+          first = false;
+          return route.fulfill({ status: 400, json: { error: { code: "runner_profile_unavailable" } } });
+        }
         requests.push(request.postDataJSON());
         if (allowed) return route.fallback();
         return route.fulfill({ status: 403, json: { error: { code: "management_subscription_required" } } });
@@ -3677,6 +3685,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(`${sourceUrl}&${handoff}`);
       const before = page.url();
+      await install.click();
+      await page.getByTestId("runner-settings-required").getByRole("button").click();
+      await expect(page.getByTestId("runner-settings-restored")).toContainText("$2");
       await install.click();
       await expect(review.getByRole("alert")).toContainText("current subscription does not allow this installation");
       const link = review.getByRole("link", { name: "Review organization subscription" });
@@ -3715,11 +3726,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         if (route.request().method() !== "POST") return route.fallback();
         const [status, code] = ++count === 1
           ? [403, "forbidden"] as const
-          : [503, "management_authorization_unavailable"] as const;
+          : count === 2 ? [503, "management_authorization_unavailable"] as const
+          : [403, "management_subscription_required"] as const;
         return route.fulfill({ status, json: { error: { code } } });
       });
       await page.goto(sourceUrl);
-      for (const ordinal of [1, 2]) {
+      for (const ordinal of [1, 2, 3]) {
         await start.getByRole("button", { name: "Install", exact: true }).click();
         const alert = start.getByRole("alert");
         await expect(alert).toBeVisible();
@@ -4448,8 +4460,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(chooser).toContainText("No card is required");
       await expect(chooser).toContainText("use of your own Runner");
       await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("Cloudflare bills for runtime");
-      await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("official Runner");
-      await expect(chooser.locator('[data-module-path="deploy/takoform"]')).toContainText("$2 per organization per month plus usage");
+      await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).not.toContainText("official Runner");
+      await expect(chooser.locator('[data-module-path="deploy/takoform"]')).not.toContainText("$2");
       await expect(chooser.locator('[data-module-path="deploy/takoform"]')).toContainText("Check the host URL");
       expect(fixture.attempts.log.answers).toHaveLength(0);
       expect(fixture.mutations).not.toContain(applyMutation);

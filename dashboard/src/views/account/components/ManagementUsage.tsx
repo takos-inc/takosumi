@@ -5,7 +5,7 @@ import { formatBillingNumber } from "../../../lib/billing-format.ts";
 import type { RunQuotaUsageSummary } from "../../../lib/control-api-core.ts";
 import { billingContributionHref } from "../../../lib/hosted-billing-link.ts";
 import type { PlatformContribution } from "../../../lib/platform-contributions.ts";
-import { managementInventory } from "../lib/billing-display.ts";
+import { managementInventory } from "../lib/management-inventory.ts";
 
 export default function ManagementUsage(props: {
   readonly quota?: RunQuotaUsageSummary;

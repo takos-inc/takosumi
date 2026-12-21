@@ -132,8 +132,8 @@ describe("attempt-driven install page", () => {
     expect(install).toContain("applying() || discarding() || applyUnconfirmed()");
     expect(execution).toContain("readRunCost(() => getRunCostInfo(id, {");
     expect(execution).toContain("}), id, value);");
-    expect(execution).toContain("preserveReview={Boolean(props.handoff)}");
-    expect(execution).toContain('state().kind === "unavailable" || (props.handoff && costIsBlocked())');
+    expect(execution).toContain("preserveReview={isInstall() || Boolean(props.handoff)}");
+    expect(execution).toContain('state().kind === "unavailable" || ((isInstall() || props.handoff) && costIsBlocked())');
     expect(execution).toContain("read.cost.runId !== reviewedPlanRunId()");
     expect(execution).toContain("isRemoval() || (costState() !== undefined && !costIsBlocked())");
     expect(execution).toContain("disabled={applyUnconfirmed() || discarding() || !canApplyWithCost()");

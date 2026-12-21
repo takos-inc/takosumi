@@ -46,9 +46,12 @@ import { isImeComposing } from "../../lib/ime.ts";
 import { interfaceLabel } from "../../lib/interface-labels.ts";
 import { providerConnectionStatusLabel } from "../../lib/labels.ts";
 import { useInstallRunnerReview } from "./install-runner-review.ts";
+import { sameProviderSource } from "takosumi-contract/provider-env-rules";
+import { listConnections } from "../../lib/control-api-connections-read.ts";
 import { installDestination } from "./install-destination.ts";
 import { installConnectionLabel, installDestinations, readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
+import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import DeferredSettings from "../../components/DeferredSettings.tsx";
 import { routeModule } from "../../lib/route-module.ts";
@@ -62,6 +65,7 @@ import {
   awaitingResubmission,
   connectionKey,
   connectionRecoveryKey,
+  expiredInstallProviders,
   continueVariables,
   isCloudflarePublicUrl,
   selectedCandidate,
@@ -996,6 +1000,21 @@ export function InstallScreen(props: {
   const sameKeys = (left: readonly string[], right: readonly string[]) =>
     left.length === right.length && left.every((key, index) => key === right[index]);
   const rows = () => props.attempt.connectionRows();
+  // Expired rows are never candidates. Keep one value-free lookup per
+  // incomplete sheet and do not send an answer when the settings tab closes.
+  const missingScope = createMemo(() => {
+    const current = plan();
+    if (!current || resubmitting() || view().stage !== "provide_inputs" ||
+      !rows().some(row => !row.candidates.length && !resolvedSelectedCandidate(row))) return;
+    return JSON.stringify([current.id, current.createdBy, current.workspaceId]);
+  });
+  const [expired] = createResource(missingScope, async scope => {
+    const current = plan()!;
+    const session = currentSessionCheck();
+    const isCurrent = () => !disposed && session() && missingScope() === scope;
+    const connections = await listConnections(current.workspaceId || undefined, { cache: "no-store", isCurrent });
+    return { isCurrent, providers: expiredInstallProviders(connections, current.createdBy, current.workspaceId) };
+  });
   const rowKeys = createMemo(() => rows().map(connectionKey), [], { equals: sameKeys });
   const requirementFor = (key: string) => rows().find((requirement) => connectionKey(requirement) === key);
   const interfaces = () => props.attempt.interfaceRows();
@@ -1065,6 +1084,11 @@ export function InstallScreen(props: {
     const requirement = () => rowProps.requirement;
     const selected = () => resolvedSelectedCandidate(requirement());
     const recovery = () => !selected() && !resubmitting() && connectionsEditable() && connectionRecoveryKey(requirement());
+    const expiredMatch = () => {
+      const result = settledOrUndefined(expired);
+      return recovery() && !requirement().candidates.length && result?.isCurrent() &&
+        result.providers.some(provider => sameProviderSource(provider, requirement().provider));
+    };
     const open = () => connecting() === connectionKey(requirement());
     const InlineConnectionForm = () => {
       const req = requirement();
@@ -1150,14 +1174,26 @@ export function InstallScreen(props: {
             </Select>
           </FormField>
         </Show>
-        <Show when={recovery()}>
+        <Show when={expiredMatch()}>
+          <p class="iv-muted">{t("installStore.reconnectHint")}</p>
+          <div class="iv-action-row">
+            <Button href="/connections" target="_blank" rel="noopener noreferrer" variant="secondary" size="sm">
+              {t("installStore.reconnect")}
+            </Button>
+            <Button type="button" variant="secondary" size="sm" disabled={busy() || attempt().loading()}
+              onClick={() => void attempt().refreshConnections()}>
+              {t("installStore.refreshConnections")}
+            </Button>
+          </div>
+        </Show>
+        <Show when={!expiredMatch() && recovery()}>
           {(key) => (
             <p class="iv-muted" role="status" style={{ "overflow-wrap": "anywhere" }}>
               {t(key(), { provider: requirement().provider, version: requirement().runtimeInputProviderVersion ?? "" })}
             </p>
           )}
         </Show>
-        <Show when={recovery() !== "installStore.connectionVersionMissing" && requirement().incompatibleConnectionsHidden && requirement().runtimeInputProviderVersion}>
+        <Show when={(expiredMatch() || recovery() !== "installStore.connectionVersionMissing") && requirement().incompatibleConnectionsHidden && requirement().runtimeInputProviderVersion}>
           {(version) => (
             <p class="iv-muted">
               {t("installStore.connectionVersionFilter", { version: version() })}
@@ -1593,12 +1629,14 @@ export function InstallScreen(props: {
       <div class="iv-install-live" data-testid="install-live-status" ref={setStatusMount} hidden={holdInitialReview()} />
       <Show when={runnerReview()}>
         {(review) => <aside class="iv-setup-note" data-testid="install-runner-review">
-          <strong role="status">{t(review().state === "blocked" ? "installStore.runnerBlocked"
+          <strong role="status">{t(billingReadOnly() ? "installStore.runnerReadOnly" : review().state === "blocked" ? "installStore.runnerBlocked"
             : review().state === "resume" ? "installStore.runnerReserved" : "installStore.runnerPending")}</strong>
-          <p>{t("installStore.runnerReturn")}</p>
+          <Show when={!billingReadOnly()}><p>{t("installStore.runnerReturn")}</p></Show>
           <div class="iv-action-row">
-            <Button href={review().href} target="_blank" rel="noopener noreferrer" variant="primary"
-              icon={<ExternalLink size={16} />}>{t("installStore.runnerReview")}</Button>
+            <Show when={!billingReadOnly()}>
+              <Button href={review().href} target="_blank" rel="noopener noreferrer" variant="primary"
+                icon={<ExternalLink size={16} />}>{t("installStore.runnerReview")}</Button>
+            </Show>
             <Show when={view().canDiscard && !props.attempt.pendingBackgroundId()}>
               <StopButton attempt={props.attempt} />
             </Show>

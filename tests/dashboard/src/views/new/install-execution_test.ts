@@ -483,12 +483,12 @@ test("approving a removal asks first; it is never one click", () => {
 test("initial install retries use the shared selector and a fresh app read", () => {
   expect(source).toContain('getCapsule(capsuleId, { cache: "no-store", isCurrent })');
   expect(source).toContain("retryPlanForRun(previous, capsule, retryApi, isCurrent)");
-  const billing = source.slice(source.indexOf("<Show when={planBillingDenied()}>"), source.indexOf("<Show when={!planBillingDenied()"));
+  const billing = source.slice(source.indexOf("<Show when={planBillingDenied()}>"), source.indexOf("<Show when={!planBillingDenied() && !applyRequiresRecovery()"));
   expect(billing).toContain("<DeniedPlanBillingLink run={plan} />");
   const link = source.slice(source.indexOf("function DeniedPlanBillingLink"), source.indexOf("export default function InstallExecution"));
   expect(link).toContain("useDeniedPlanAccount(props.run.workspaceId)");
-  expect(link).toContain('href="/account/usage"');
-  expect(link).toContain('t("installStore.viewUsage")');
+  expect(link).toContain("if (billingReadOnly()) return null");
+  expect(link).not.toContain('href="/account/usage"');
   expect(link).toContain("if (!account.current()) event.preventDefault()");
   expect(billing).toContain('href="/account#runner-settings"');
   expect(billing).not.toContain("onClick=");

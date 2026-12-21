@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { billingReadOnly, managementInventory } from "../../../../../dashboard/src/views/account/lib/billing-display.ts";
+import { managementInventory } from "../../../../../dashboard/src/views/account/lib/management-inventory.ts";
+import { billingReadOnly } from "../../../../../dashboard/src/views/account/lib/billing-display.ts";
 import { runQuotaDisplayRows } from "../../../../../dashboard/src/views/account/lib/run-quota.ts";
 import { jaUsage } from "../../../../../dashboard/src/i18n/usage/ja.ts";
 import { enUsage } from "../../../../../dashboard/src/i18n/usage/en.ts";

@@ -712,6 +712,11 @@ function AttemptProblem(props: {
           )}
         </Show>
       </div>
+      <Show when={attemptProblemKey(code()) === "installStore.runnerProfileUnavailable" || code() === "source_sync_runner_rejected"}>
+        <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+          {t("installStore.runnerSettings")}
+        </Button>
+      </Show>
       <Show when={props.attempt.recoveryModule()}>
         {(path) => (
           <aside class="iv-setup-note" data-testid="install-recover-module">

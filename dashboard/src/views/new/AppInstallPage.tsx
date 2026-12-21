@@ -25,6 +25,7 @@ import {
   ExternalLink,
 } from "lucide-solid";
 import { matchingInstalledApps, normalizeInstallConfigSourceUrl } from "takosumi-contract";
+import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { WORKSPACE_BILLING_ROUTE } from "../../lib/billing-return-url.ts";
 import AppFace from "../../components/AppFace.tsx";
@@ -83,6 +84,7 @@ import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { createRunnerPreference } from "../../lib/runner-preference.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { failedRouteModule } from "../../lib/route-module.ts";
+import { runnerSelectionMatches } from "./install-destination.ts";
 import { InstallScreen } from "./install-screen.ts";
 import { ensureStoreMeta, ensureTcsDetail, peekStoreMeta } from "./install-store-loaders.ts";
 import { useTabBrowse } from "../../lib/tab-browse.ts";
@@ -589,7 +591,7 @@ export default function AppInstallPage(props: {
           label: profile.connectionName ?? profile.id, compute: computeFor(profile) });
       } else {
         // Blocked storage cannot authorize a fallback to the default.
-        if (localId === null) return setRunnerRetryFailed(true);
+        if (localId === null || (localId && saved?.revision && !id)) return setRunnerRetryFailed(true);
         setRestored(undefined);
       }
       setUnavailableRunner(undefined);
@@ -802,7 +804,7 @@ export default function AppInstallPage(props: {
     void InstallScreen.preload().catch(() => {});
   };
 
-  const install = (separateFrom = "", verifiedRunner?: string, useAccountRunner = false) => {
+  const install = (separateFrom = "", verifiedRunner?: string) => {
     // A Store tap or an outstanding inventory refresh must not bypass a
     // newly discovered receipt. Only the separate-app action opts into this.
     if (separateFrom !== relatedIds()) return;
@@ -840,8 +842,7 @@ export default function AppInstallPage(props: {
           setUnavailableRunner(preference.value() ?? undefined);
           return;
         }
-        const synchronized = !recovered && Boolean(settings?.preference?.revision);
-        if (checkRunner && !synchronized && !settings?.profiles.some((choice) => choice.id === selectedRunner)) {
+        if (checkRunner && !runnerSelectionMatches(selectedRunner, settings)) {
           setUnavailableRunner(selectedRunner);
           return;
         }
@@ -852,7 +853,7 @@ export default function AppInstallPage(props: {
         }
         if (matches !== existingApps().map((app) => app.capsuleId).sort().join("\n")) return;
         setVerifyingInstalled(false);
-        install(separateFrom, selectedRunner, synchronized);
+        install(separateFrom, selectedRunner);
       }).catch(() => {
         // Inventory errors are shown beside the existing-app list.
       }).finally(() => setVerifyingInstalled(false));
@@ -888,7 +889,7 @@ export default function AppInstallPage(props: {
         sourcePath: candidateSourcePath(),
         modulePath: candidateModulePath() ?? "",
         ...(selected ? { authConnectionId: selected.id } : {}),
-        ...(selectedRunner && !useAccountRunner ? { runnerProfileId: selectedRunner } : {}),
+        ...(selectedRunner ? { runnerProfileId: selectedRunner } : {}),
       },
       {
         fromStore: fromStore(),
@@ -1550,7 +1551,7 @@ export default function AppInstallPage(props: {
               <section class="iv-workbench iv-start" data-testid="install-start">
                 <Show when={attempt.error()}>
                   {(message) => (
-                    <Show when={runner()?.reviewManagement() && sameSession()}
+                    <Show when={runner()?.reviewManagement() && restoredRunner()?.compute === "operator" && sameSession() && !billingReadOnly()}
                       fallback={<div class="iv-error" role="alert">{message()}</div>}>
                       <section class="install-status-notice" data-testid="install-management-review">
                         <p role="alert">{message()}</p>

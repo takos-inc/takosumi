@@ -751,13 +751,7 @@ export function registerNavigationAccountCases(mode: string): void {
         await expect(notice).toContainText("workspace.example.test");
         await expect(connectHost).toHaveAccessibleDescription(/workspace.example.test/u);
         const beforeReview = form.getByRole("link", { name: /Review this workspace/u });
-        if (hosted) {
-          await expect(beforeReview).toHaveAttribute("href", "/api/v1/billing/account?workspaceId=ws_alpha");
-          await expect(beforeReview).toHaveAttribute("rel", "noopener noreferrer");
-          expect(await beforeReview.evaluate(link => link.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
-        } else {
-          await expect(beforeReview).toHaveCount(0);
-        }
+        await expect(beforeReview).toHaveCount(0);
         expect(starts).toEqual([]);
         await connectHost.click();
         await expect(form.getByText(/requires an approved allowance/u)).toBeVisible();

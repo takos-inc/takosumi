@@ -1,3 +1,4 @@
+import { billingReadOnly } from "../account/lib/billing-display.ts";
 import "./install-browse.css";
 import { useDeniedPlanAccount, usePlanRunnerReview } from "./install-runner-review.ts";
 import "./install-view.css";
@@ -436,13 +437,10 @@ export function reviewNeedsConfirmation(
 
 /** Mounted per authorized failed Plan so an earlier Workspace link cannot survive a switch. */
 function DeniedPlanBillingLink(props: { readonly run: Run }) {
+  if (billingReadOnly()) return null;
   const account = useDeniedPlanAccount(props.run.workspaceId);
   return (
-    <Show when={account.href()} keyed fallback={
-      <Button variant="secondary" href="/account/usage" target="_blank" rel="noopener noreferrer">
-        {t("installStore.viewUsage")}
-      </Button>
-    }>
+    <Show when={account.href()} keyed>
       {(href) => (
         <Button variant="primary" href={href} target="_blank" rel="noopener noreferrer"
           onClick={(event) => { if (!account.current()) event.preventDefault(); }}>
@@ -1395,6 +1393,7 @@ export default function InstallExecution(props: Props) {
     const planId = reviewedPlanRunId();
     if (!planId || planCost.loading || retryingPlanCostFor() === planId) return;
     const hadFocus = Boolean(button && document.activeElement === button);
+    props.onAutoApplyDisarm?.();
     setRetryingPlanCostFor(planId);
     try {
       await refetchPlanCost();
@@ -1552,7 +1551,15 @@ export default function InstallExecution(props: Props) {
         {(current) => (
           <>
             <Show when={props.showPolicyReasons && isReviewRun(current().type) ? current().policyReasons : undefined}>
-              {(reasons) => <PolicyReasonList reasons={reasons()} />}
+              {(reasons) => <>
+                <PolicyReasonList reasons={reasons()} />
+                <Show when={!planBillingDenied() && reasons().some(reason => reason.layer === "runner_profile" &&
+                  ["runner_profile_inactive", "runner_profile_unavailable", "runner_profile_no_executor"].includes(reason.code))}>
+                  <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+                    {t("installStore.runnerSettings")}
+                  </Button>
+                </Show>
+              </>}
             </Show>
 
             <Show when={applyProgressVisible(current())}>
@@ -1590,11 +1597,13 @@ export default function InstallExecution(props: Props) {
                 </Show>
                 <Show when={runnerReview()}>
                   {(review) => <aside class="iv-setup-note" data-testid="update-runner-review">
-                    <strong role="status">{t(review().state === "blocked" ? "installStore.runnerBlocked"
+                    <strong role="status">{t(billingReadOnly() ? "installStore.runnerReadOnly" : review().state === "blocked" ? "installStore.runnerBlocked"
                       : review().state === "resume" ? "installStore.runnerReserved" : "installStore.runnerPending")}</strong>
-                    <p>{t("installStore.runnerReturn")}</p>
-                    <Button href={review().href} target="_blank" rel="noopener noreferrer" variant="primary"
-                      icon={<ExternalLink size={16} />}>{t("installStore.runnerReview")}</Button>
+                    <Show when={!billingReadOnly()}>
+                      <p>{t("installStore.runnerReturn")}</p>
+                      <Button href={review().href} target="_blank" rel="noopener noreferrer" variant="primary"
+                        icon={<ExternalLink size={16} />}>{t("installStore.runnerReview")}</Button>
+                    </Show>
                   </aside>}
                 </Show>
                 <Show when={props.reviewContext && isReviewRun(current().type) &&
@@ -1612,9 +1621,9 @@ export default function InstallExecution(props: Props) {
                     <Show when={displayCostState()} fallback={isInstall() ? <p class="iv-muted">{t("installStore.costChecking")}</p> : <Spinner size={16} />}>
                       {(state) => (
                         <>
-                          <CostSummary state={state()} preserveReview={Boolean(props.handoff)} />
+                          <CostSummary state={state()} preserveReview={isInstall() || Boolean(props.handoff)} />
                           <Show when={costLine(state())}>{(line) => <p class="iv-muted">{line()}</p>}</Show>
-                          <Show when={state().kind === "unavailable" || (props.handoff && costIsBlocked())}>
+                          <Show when={state().kind === "unavailable" || ((isInstall() || props.handoff) && costIsBlocked())}>
                             <Button
                               ref={costRetryBtnRef}
                               variant="secondary"
@@ -1798,7 +1807,8 @@ export default function InstallExecution(props: Props) {
                 <Show when={!isInstall() && isReviewRun(current().type) && !applyRequiresRecovery() && current().errorCode !== "capsule_lifecycle_action_failed"}>
                   <p>{t("app.problem.healthyStillRunning")}</p>
                 </Show>
-                <p>{runFailureHint(current().errorCode, logLatest()?.logs.diagnostics)}</p>
+                <p>{planBillingDenied() && billingReadOnly()
+                  ? t("installStore.runnerReadOnly") : runFailureHint(current().errorCode, logLatest()?.logs.diagnostics)}</p>
                 <div class="iv-action-row">
                   <Show when={!applyRequiresRecovery() && isInstall() && isApplyRun(current().type) && canRetryApply()}>
                     <Button type="button" variant="primary" busy={restarting()} disabled={discarding()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>

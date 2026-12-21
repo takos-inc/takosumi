@@ -31,6 +31,7 @@ import {
   type Resource,
   Show,
 } from "solid-js";
+import { billingReadOnly } from "../../account/lib/billing-display.ts";
 import { billingContributionHref, isHostedBillingLink } from "../../../lib/hosted-billing-link.ts";
 import { loadPlatformContributions, platformContributionsForSlot } from "../../../lib/platform-contributions.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
@@ -172,7 +173,7 @@ function AllowanceReview(props: { workspaceId: string }) {
   const id = createUniqueId();
   const current = currentSessionCheck();
   const [href, setHref] = createSignal<string>();
-  if (!isKnownSharedAuthRoutePresent() || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(props.workspaceId)) return null;
+  if (billingReadOnly() || !isKnownSharedAuthRoutePresent() || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(props.workspaceId)) return null;
   // The optional billing link must not suspend or replace the connection form.
   const controller = new AbortController();
   onCleanup(() => controller.abort());
@@ -1482,7 +1483,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 {(failure) => <Toast tone="error">{failure.message}</Toast>}
               </Show>
               <Show when={!directLoginBusy() && scopeReady() &&
-                (allowanceHosts() || directLoginError()?.reviewWorkspace === selectedWorkspace()) &&
+                (requiresAllowance(customHostOrigin()) || directLoginError()?.reviewWorkspace === selectedWorkspace()) &&
                 selectedWorkspace()} keyed>
                 {(workspace) => <AllowanceReview workspaceId={workspace} />}
               </Show>

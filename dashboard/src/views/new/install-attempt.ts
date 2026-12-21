@@ -398,6 +398,17 @@ export function selectedCandidate(
   );
 }
 
+/** A reconnect hint only. The coordinator must offer the verified row again. */
+export function expiredInstallProviders(
+  connections: readonly ProviderConnection[], principalId: string, workspaceId: string,
+): readonly string[] {
+  return connections.filter(connection => !connection.kind && connection.status === "expired" &&
+    connection.ownerAccountId === principalId &&
+    ((connection.scope === "personal" && connection.workspaceId === undefined) ||
+      (connection.scope === "workspace" && !!workspaceId && connection.workspaceId === workspaceId)))
+    .map(connection => connection.providerSource);
+}
+
 /** Only the coordinator can say whether a specific runtime version excluded connections. */
 export function connectionRecoveryKey(requirement: GitInstallPlanConnectionRequirement): MessageKey | undefined {
   if (selectedCandidate(requirement)) return undefined;
@@ -1039,6 +1050,11 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
       return "installStore.problem.inspectionFailed";
     case "repository_install_ux_compatibility_report_unsupported":
       return "installStore.problem.compatibility";
+    case "runner_connection_unavailable":
+    case "runner_settings_unavailable":
+    case "runner_profile_unavailable":
+    case "runner_capability_missing":
+      return "installStore.runnerProfileUnavailable";
     case "source_sync_runner_rejected":
       return "installStore.problem.syncRejected";
     case "source_sync_runner_unavailable":

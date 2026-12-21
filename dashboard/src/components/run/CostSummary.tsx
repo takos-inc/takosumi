@@ -19,6 +19,7 @@ import {
   runCostDisplayHasContent,
   type RunCostDisplayState,
 } from "../../lib/run-cost.ts";
+import { billingReadOnly } from "../../views/account/lib/billing-display.ts";
 import { Button } from "../ui/index.ts";
 
 export interface CostSummaryProps {
@@ -36,7 +37,9 @@ export default function CostSummary(props: CostSummaryProps) {
   // The host's structured decision, never inferred from error-code prefixes.
   const blocked = () =>
     props.state.kind === "unavailable" ? props.state.blocked === true : cost()?.blocked === true;
-  const reasons = () => cost()?.reasons ?? [];
+  const readOnly = billingReadOnly();
+  const reasons = () => (cost()?.reasons ?? []).filter(reason => !readOnly ||
+    reason === "monthly_spending_limit" || reason === "insufficient_funds");
   const commercialBilling = () =>
     hasPlatformExtensionCapability("billing.commercial.v1");
   return (
@@ -67,19 +70,21 @@ export default function CostSummary(props: CostSummaryProps) {
           <Show when={!commercialBilling()}>
             <p class="muted">{t("run.cost.operatorHelp")}</p>
           </Show>
-          <Show when={props.preserveReview}>
-            <p class="muted" id={returnHintId}>{t("run.cost.returnToReview")}</p>
+          <Show when={!readOnly}>
+            <Show when={props.preserveReview}>
+              <p class="muted" id={returnHintId}>{t("run.cost.returnToReview")}</p>
+            </Show>
+            <Button
+              variant="secondary"
+              size="sm"
+              href="/account/billing"
+              aria-describedby={props.preserveReview ? returnHintId : undefined}
+              target={props.preserveReview ? "_blank" : undefined}
+              rel={props.preserveReview ? "noopener noreferrer" : undefined}
+            >
+              {commercialBilling() ? t("run.cost.billingCta") : t("run.cost.quotaCta")}
+            </Button>
           </Show>
-          <Button
-            variant="secondary"
-            size="sm"
-            href="/account/billing"
-            aria-describedby={props.preserveReview ? returnHintId : undefined}
-            target={props.preserveReview ? "_blank" : undefined}
-            rel={props.preserveReview ? "noopener noreferrer" : undefined}
-          >
-            {commercialBilling() ? t("run.cost.billingCta") : t("run.cost.quotaCta")}
-          </Button>
         </Show>
       </div>
     </Show>

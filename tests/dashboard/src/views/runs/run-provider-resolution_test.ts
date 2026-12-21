@@ -321,6 +321,8 @@ describe("Run review ProviderConnection evidence", () => {
   test("gates commercial recovery behind the generic capability surface", () => {
     expect(costSummarySource).toContain("hasPlatformExtensionCapability");
     expect(costSummarySource).toContain('"billing.commercial.v1"');
+    expect(costSummarySource).toContain("const readOnly = billingReadOnly()");
+    expect(costSummarySource).toContain('<Show when={!readOnly}>');
     expect(costSummarySource).toContain('href="/account/billing"');
     expect(costSummarySource).not.toContain('href="/settings/billing"');
     expect(costSummarySource).not.toContain('href="/billing"');

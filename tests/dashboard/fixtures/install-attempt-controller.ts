@@ -233,6 +233,32 @@ describe("install attempt controller", () => {
     page.dispose();
   });
 
+  test("manual reconnection refresh keeps drafts on the original workspace and never confirms or retries", async () => {
+    const before = respond(inputs({ connections: [{ ...requirement, candidates: [] }] }), 1);
+    const after = respond(inputs({ connections: [{ ...requirement, selectedConnectionId: "conn_a" }], missing: [] }), 2);
+    let next = before;
+    reset({ getGitInstallPlan: async () => next });
+    const page = mount(ID, { settleMs: 0 });
+    try {
+      await until(() => page.attempt.view().stage === "provide_inputs", "missing connection");
+      page.attempt.setDraft("api_token", SECRET);
+      next = { ...after, installPlan: { ...after.installPlan, workspaceId: "ws_other" } };
+      await page.attempt.refreshConnections();
+      expect(page.attempt.response()?.installPlan.workspaceId).toBe("ws_alpha");
+      expect(page.attempt.view().missingConnections).toHaveLength(1);
+      next = after;
+      await page.attempt.refreshConnections();
+      await settle();
+      expect(page.attempt.view().missingConnections).toHaveLength(0);
+      expect(page.attempt.drafts().api_token?.value).toBe(SECRET);
+      expect(page.attempt.autoApplyArmed()).toBe(false);
+      expect(calls.map(({ name }) => name)).toEqual(["getGitInstallPlan", "getGitInstallPlan", "getGitInstallPlan"]);
+      expect(JSON.stringify(calls)).not.toContain(SECRET);
+    } finally {
+      page.dispose();
+    }
+  });
+
   const retainedReview: NonNullable<GitInstallPlanResponse["reviewSummary"]> = {
     modulePath: "deploy", appName: "office", environment: "integration",
     connections: [{ provider: requirement.provider, moduleLocalName: "cloudflare", connectionId: "conn_b", displayName: "B", autoSelected: null }],

@@ -1310,7 +1310,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         const message = installErrorMessage(cause);
         if (cause instanceof ControlApiError && !cause.isIndeterminate && startOptions.onRunnerUnavailable &&
           (cause.code === "runner_profile_unavailable" || cause.code === "runner_capability_missing" ||
-            cause.code === "runner_settings_unavailable")) {
+            cause.code === "runner_settings_unavailable" || cause.code === "runner_connection_unavailable")) {
           startOptions.onRunnerUnavailable();
         } else if (personalStart && cause instanceof ControlApiError && !cause.isIndeterminate &&
           cause.status === 403 && cause.code === "management_subscription_required") {
@@ -2262,6 +2262,28 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     confirm,
     discard,
     recoveryModule,
+    async refreshConnections() {
+      if (locked() || mutating() || loading() || confirming() || response()?.userAction.kind !== "provide_inputs") return;
+      const plan = response()!.installPlan;
+      const expected = epoch;
+      const session = currentSessionCheck();
+      const isCurrent = () => !disposed && session() && expected === epoch &&
+        response()?.installPlan.id === plan.id && response()?.installPlan.workspaceId === plan.workspaceId;
+      setArmed(false);
+      setAutoApplyArmed(false);
+      setLoading(true);
+      setError(undefined);
+      try {
+        const next = await getGitInstallPlan(plan.id, { isCurrent });
+        if (isCurrent() && (next.installPlan.workspaceId !== plan.workspaceId || !accept(next, expected))) {
+          setError(t("installStore.error.unavailable"));
+        }
+      } catch {
+        if (isCurrent()) setError(t("installStore.error.unavailable"));
+      } finally {
+        if (!disposed && expected === epoch) setLoading(false);
+      }
+    },
     restart,
     reload,
     leaveView,
