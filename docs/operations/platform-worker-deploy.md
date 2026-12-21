@@ -431,6 +431,27 @@ install. If publication is incomplete, inspect the tagged Version and serving
 history before acting. Restore the predecessor Version and private config to
 restore the former limits. Existing records above those limits remain stored.
 
+### Qualify Store installs on shared staging
+
+Once the app and source limits are 25 and 50, the same surface accepts two
+separate changes. Use the command above with one action in place of `apply`.
+Each action needs independent review, the current serving Version and both
+artifact digests. Keep the other settings identical to that Version.
+
+- `apply-daily-runs` changes `TAKOSUMI_RUN_QUOTA_MAX_PER_DAY` from 30 to 60.
+  It requires the monthly limit of 200, concurrency of 1 and 600000 ms
+  timeout. Check the rolling usage display after activation.
+- `apply-tls-provider` appends `,registry.opentofu.org/hashicorp/tls` to
+  `TAKOSUMI_ALLOWED_PROVIDERS`. Verify the selected module's lock and the
+  Runner mirror first. The prior list must contain takos-inc/edge and must
+  contain only unqualified source pairs. Check the module again on the same
+  commit. Provider availability does not authorize a paid Plan.
+
+If login readback fails after activation, check the latest and serving
+Versions and use the code lane's read-only `confirm` before any further
+change. To revert, check active work and restore the matching previous
+Version and private settings. Retain apps, usage and execution records.
+
 ### Enable Hosted auth maintenance in shared staging
 
 The five-minute staging schedule can complete Hosted session revocations after
