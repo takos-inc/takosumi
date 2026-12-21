@@ -1760,6 +1760,16 @@ export function platformDashboardBuildEnvironment(
   return {
     ...childEnvironment(),
     VITE_TAKOSUMI_TCS_STORE_URL: DASHBOARD_STORE_ORIGINS[environment],
+    // Rehearsal only. The catalogue itself never selects an executable version.
+    ...(environment === "staging" ? {
+      VITE_TAKOSUMI_STORE_CANDIDATES: JSON.stringify({
+        origin: TARGETS.staging.origin, store: DASHBOARD_STORE_ORIGINS.staging,
+        candidates: [
+          { listing: "tako/takos", git: "https://github.com/takos-inc/takos", path: "deploy/takoform-edge-v1", commit: "925907b72604e98e22ca4b0f95829f2dbab2f930" },
+          { listing: "tako/takos-storage", git: "https://github.com/takos-inc/takos-storage", path: "deploy/takoform-edge-v1", commit: "7c9c1c4328b29c724b6b67573ff7c80909fa459f" },
+        ],
+      }),
+    } : {}),
   };
 }
 

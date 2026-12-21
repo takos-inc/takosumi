@@ -1509,7 +1509,7 @@ describe("browser i18n slice loader", () => {
     await h.loader.ensurePageMessages("app");
     expect(h.requested).toEqual(["ja:home", "ja:app-overview"]);
     const installSliceKeys = Object.keys(jaInstall);
-    expect(installSliceKeys.length).toBe(211);
+    expect(installSliceKeys.length).toBe(218);
     expect(installSliceKeys).toContain("installStore.refreshConnections");
     expect(installSliceKeys).toContain("installStore.reviewPlanBilling");
     expect(installSliceKeys.slice().sort()).toEqual(Object.keys(enInstall).sort());

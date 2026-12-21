@@ -1,3 +1,4 @@
+import { storeCandidate } from "./store-candidate.ts";
 /** One selected app. Validate the one-shot Store handoff after the chunk
  * and messages load, against the current account, URL and exact source. */
 import {
@@ -404,15 +405,26 @@ export default function AppInstallPage(props: {
   const candidateSourcePath = () => prefill()?.sourcePath ?? ".";
   const defaultModulePath = () => prefill()?.path ||
     (!gitInstallEntry() && candidateSourcePath() === "." ? listed()?.source.path : undefined);
+  const candidateCommit = createMemo(() => {
+    const item = listed();
+    if (!item || attemptId() || listingUnavailable() || handoff() ||
+      item.source.path !== defaultModulePath() ||
+      new URLSearchParams(location.search).has(CHOOSE_STORE_CONFIGURATION_PARAM)) return;
+    return storeCandidate(import.meta.env.VITE_TAKOSUMI_STORE_CANDIDATES, window.location.origin,
+      store(), item.source.url, defaultModulePath(), candidateSourcePath());
+  });
+  // A Git handoff is always opt-in. Only new internal Store visits default to
+  // the reviewed candidate. Explicit versions and edited drafts take priority.
+  const suggestedRef = () => prefill()?.ref || (fromStore() ? candidateCommit() : undefined) || "";
   const [savedRef, saveRef] = useInstallHistoryDraft(() => {
     const url = selectedGitUrl();
     if (!url) return;
     return JSON.stringify([
       "version", props.principalId, props.accountId, currentWorkspaceId(),
       installPageIdentity(location.pathname, location.search),
-      normalizeInstallConfigSourceUrl(url), candidateSourcePath(), defaultModulePath(),
+      normalizeInstallConfigSourceUrl(url), candidateSourcePath(), defaultModulePath(), suggestedRef(),
     ]);
-  }, () => prefill()?.ref ?? "");
+  }, suggestedRef);
   // A listing-only link has no repository/module to key history by yet.
   // Keep typing on this one visit through a slow read or Retry. Bind it to
   // history only once this listing has an actual source.
@@ -893,7 +905,7 @@ export default function AppInstallPage(props: {
       },
       {
         fromStore: fromStore(),
-        autoApply: !selectedRunner,
+        autoApply: !selectedRunner && startRef !== candidateCommit(),
         onRunnerUnavailable: () => setUnavailableRunner(selectedRunner),
         isCurrent: () =>
           !disposed &&
@@ -914,6 +926,11 @@ export default function AppInstallPage(props: {
 
   createEffect(() => {
     if (!directInstallPending()) return;
+    if (candidateCommit()) {
+      skipFirstDirectInstallEvent = false;
+      setDirectInstallPending(false);
+      return;
+    }
     if (
       missingRunner() ||
       listingReadFailed() ||
@@ -1563,6 +1580,24 @@ export default function AppInstallPage(props: {
                         </Button>
                       </section>
                     </Show>
+                  )}
+                </Show>
+                <Show when={candidateCommit()}>
+                  {(commit) => (
+                    <aside class="install-status-notice" data-testid="store-candidate">
+                      <strong>{t(ref().trim() === commit() ? "installStore.selectedCandidate" : "installStore.candidateVersion")} · <code>{commit().slice(0, 7)}</code></strong>
+                      <p>{t("installStore.candidateHint")}</p>
+                      <Show when={ref().trim() !== commit()} fallback={
+                        <Button type="button" variant="secondary" onClick={() => setRef(prefill()?.ref && prefill()?.ref !== commit() ? prefill()!.ref : "")}>
+                          {t(prefill()?.ref && prefill()?.ref !== commit() ? "installStore.restoreLinkVersion" :
+                            fromStore() ? "installStore.useLatest" : "installStore.useDefaultBranch")}
+                        </Button>
+                      }>
+                        <Button type="button" variant="secondary" onClick={() => setRef(commit())}>
+                          {t("installStore.selectCandidate")}
+                        </Button>
+                      </Show>
+                    </aside>
                   )}
                 </Show>
                 <Show when={missingRunner()}>
