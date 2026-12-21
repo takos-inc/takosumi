@@ -577,6 +577,37 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.mutations).toEqual([]);
     });
 
+    test("pasted Store draft keeps its version, module and listing across both Back paths", async ({ page }) => {
+      const fixture = await detailFixture(page, base);
+      const git = "https://github.com/example/cloudflare-service.git";
+      const params = new URLSearchParams({ git, ref: sourceCommit, sourcePath: "apps", path: "deploy/edge", name: "cloudflare-service" });
+      const store = new URLSearchParams({ tcsBase: "https://store.example.test", tcsListing: "fixture/worker" });
+      const link = () => `https://app.example.test/install?${params}#${store}`;
+      const input = page.getByRole("textbox", { name: "Git URL", exact: true });
+      const back = page.getByRole("link", { name: "Back to Git", exact: true });
+      const submit = async () => {
+        await page.getByRole("button", { name: "Continue", exact: true }).click();
+        await expect(back).toBeVisible();
+        const actual = new URL(page.url()).searchParams;
+        for (const [key, value] of [...params, ...store]) expect(actual.get(key)).toBe(value);
+      };
+      await page.goto("/new?entry=git");
+      await input.fill(link());
+      await submit();
+      await back.click();
+      await expect(input).toHaveValue(link());
+      await submit();
+      await page.goBack();
+      await expect(input).toHaveValue(link());
+      expect(JSON.stringify(await page.evaluate(() => history.state))).not.toContain(sourceCommit);
+      params.set("ref", "other");
+      await input.fill(link());
+      await page.goForward();
+      await back.click();
+      await expect(input).toHaveValue("");
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("Back to Git ignores an edited origin and a different Workspace", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha"));
       const fixture = await detailFixture(page, base);

@@ -4,6 +4,9 @@ import { type Location, useLocation } from "@solidjs/router";
 import type { GitInstallPlanResponse } from "takosumi-contract";
 import { matchingActivityVisit, useTabBrowse, type ActivityVisit } from "../../lib/tab-browse.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
+import { parseInstallPrefillFromInput } from "../../lib/install-link.ts";
+import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
+import { CHOOSE_STORE_CONFIGURATION_PARAM, withInstallAttempt } from "./install-attempt-url.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 
@@ -75,7 +78,12 @@ export function gitDraftOrigin(location: Location): InstallHistoryState | undefi
 export function copyGitDraft(location: Location, owner: GitDraftOwner, git: string | undefined): InstallHistoryState | undefined {
   const origin = (installHistoryState(location) as InstallHistoryState | null)?.takosumiGitOrigin;
   const draft = origin ? installHistoryDrafts.get(origin) : undefined;
-  if (!git || !draft || draft.value !== git || draft.scope !== gitDraftScope(owner) || !draft.sessionIsCurrent()) return;
+  if (!git || !draft?.value || draft.scope !== gitDraftScope(owner) || !draft.sessionIsCurrent()) return;
+  const source = parseInstallPrefillFromInput(draft.value) ?? { git: draft.value };
+  const query = new URLSearchParams(withInstallAttempt(location.search, undefined));
+  query.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
+  // The earlier entry may have been edited to another version of this same repo.
+  if (source.git !== git || installReturnPathFromPrefill(source) !== `/new?${query}`) return;
   // Editing this new entry must not change the original one on browser Back.
   const id = randomUuid();
   saveInstallDraft(id, draft.scope, draft.value);

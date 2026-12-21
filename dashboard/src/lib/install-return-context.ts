@@ -1,6 +1,8 @@
 import {
   capsuleNameFromUrl,
   parseInstallPrefill,
+  isSafeHttpsGitUrl,
+  parseInstallPrefillFromInput,
   type InstallPrefill,
   type StoreReturn,
   validStoreReturn,
@@ -73,11 +75,11 @@ export function installReturnContext(
   };
 }
 
-export function installReturnPathFromPrefill(
-  prefill: Pick<InstallPrefill, "git"> &
-    Partial<Pick<InstallPrefill, "ref" | "sourcePath" | "path" | "name">> &
-    Pick<InstallReturnContext, "store">,
-): string | undefined {
+type SourceDraft = Pick<InstallPrefill, "git"> &
+  Partial<Pick<InstallPrefill, "ref" | "sourcePath" | "path" | "name">> &
+  Pick<InstallReturnContext, "store">;
+
+function sourceQuery(prefill: SourceDraft): URLSearchParams | undefined {
   const params = new URLSearchParams();
   params.set("git", prefill.git.trim());
   const ref = prefill.ref?.trim() ?? "";
@@ -97,12 +99,35 @@ export function installReturnPathFromPrefill(
   if (safe.sourcePath !== ".") canonical.set("sourcePath", safe.sourcePath);
   if (safe.path) canonical.set("path", safe.path);
   if (safe.name) canonical.set("name", safe.name);
+  return canonical;
+}
+
+export function installReturnPathFromPrefill(prefill: SourceDraft): string | undefined {
+  const canonical = sourceQuery(prefill);
+  if (!canonical) return undefined;
   if (prefill.store && validStoreReturn(prefill.store)) {
     canonical.set("entry", "git");
     canonical.set("tcsBase", prefill.store.base);
     canonical.set("tcsListing", prefill.store.listingId);
   }
   return `/new?${canonical.toString()}`;
+}
+
+/** Only retain the public source and validated listing in this document's draft.
+ * Never copy the input's credentials, arbitrary fragment or app handoff. */
+export function retainedGitDraft(value: string): string {
+  const parsed = parseInstallPrefillFromInput(value);
+  if (!parsed) return isSafeHttpsGitUrl(value) ? value.trim() : "";
+  const original = new URL(value.trim());
+  if (original.username || original.password) return "";
+  const query = sourceQuery(parsed);
+  if (!query) return "";
+  const link = new URL("/install", original.origin);
+  if (parsed.store) {
+    link.hash = new URLSearchParams({ tcsBase: parsed.store.base, tcsListing: parsed.store.listingId }).toString();
+  }
+  link.search = query.toString();
+  return link.href;
 }
 
 export function installReturnPathFromContext(

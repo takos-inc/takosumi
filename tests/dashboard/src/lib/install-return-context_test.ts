@@ -7,6 +7,7 @@ import {
   installReturnPathFromPrefill,
   installReturnPathFromReturnParam,
   providerConnectionsHrefForInstallReturn,
+  retainedGitDraft,
 } from "../../../../dashboard/src/lib/install-return-context.ts";
 
 describe("installReturnContext", () => {
@@ -51,6 +52,21 @@ describe("installReturnContext", () => {
       expect(parseInstallPrefillFromInput(link.href)?.store).toBeUndefined();
       expect(resolveInstallEntryTarget(link)).toBe(`/new?${query}`);
     }
+  });
+
+  test("history reconstructs only public source fields and a valid listing", () => {
+    const git = "https://github.com/acme/worker.git";
+    const origin = "https://app.example.test";
+    const params = new URLSearchParams({ git, ref: "v2", path: "deploy/edge" });
+    const direct = `${origin}/install?${params}`;
+    const handoff = "&product=yurucommu&return_uri=yurucommu%3A%2F%2Fconnect&handoff_nonce=nonce_roundtrip_0123456789";
+    expect(retainedGitDraft(direct + handoff + "#unused")).toBe(direct);
+    expect(retainedGitDraft(direct.replace("https://", "https://person:private@"))).toBe("");
+    expect(retainedGitDraft(direct + "#tcsBase=https://store.example.test&tcsListing=a/b&extra=1")).toBe(direct);
+    expect(retainedGitDraft(git)).toBe(git);
+    expect(retainedGitDraft(git + "?credential=private")).toBe("");
+    const packed = new URLSearchParams({ source: `git::${git}//deploy/edge?ref=v2` });
+    expect(retainedGitDraft(`${origin}/install?${packed}`)).toBe(direct);
   });
 
   test("Store app stays visible through sign-in and the connection round trip", () => {

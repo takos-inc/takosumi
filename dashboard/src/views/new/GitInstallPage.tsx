@@ -7,11 +7,11 @@ import { Button, FormField, Input } from "../../components/ui/index.ts";
 import { setDocumentTitle, t } from "../../i18n/index.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import {
-  isSafeHttpsGitUrl,
   parseInstallPrefillFromInput,
 } from "../../lib/install-link.ts";
 import {
   installReturnPathFromPrefill,
+  retainedGitDraft,
   PROVIDER_CONNECTIONS_PATH,
   providerConnectionsHrefForInstallReturn,
 } from "../../lib/install-return-context.ts";
@@ -33,11 +33,7 @@ export default function GitInstallPage(props: {
   const [gitUrl, setGitUrl] = useInstallHistoryDraft(
     () => gitDraftScope(props),
     () => "",
-    (value) => {
-      const parsed = parseInstallPrefillFromInput(value);
-      if (parsed) return parsed.git;
-      return isSafeHttpsGitUrl(value) ? value.trim() : "";
-    },
+    retainedGitDraft,
   );
   const [invalid, setInvalid] = createSignal(false);
   let gitInput: HTMLInputElement | undefined;
