@@ -100,6 +100,10 @@ const billingViewText = {
     signInRequired: "Sign in to open billing",
     signInPrompt: "Sign in to return to billing for this Workspace.",
     signIn: "Sign in",
+    sessionUnknown: "Could not verify your sign-in",
+    sessionHelp: "Try again. If the problem continues, sign in again to return to billing for this workspace.",
+    retry: "Try again",
+    signInAgain: "Sign in again",
   },
   ja: {
     title: "請求画面へ進む",
@@ -111,6 +115,10 @@ const billingViewText = {
     signInRequired: "請求画面を開くにはサインインしてください",
     signInPrompt: "サインインすると、このワークスペースの請求画面に戻ります。",
     signIn: "サインイン",
+    sessionUnknown: "ログイン状態を確認できませんでした",
+    sessionHelp: "再試行しても開けない場合は、ログインし直すとこのワークスペースの請求画面に戻れます。",
+    retry: "再試行",
+    signInAgain: "ログインし直す",
   },
 };
 type BillingLanguage = keyof typeof billingViewText;
@@ -207,18 +215,20 @@ function billingReturnPage(
   });
 }
 
-function viewNavigationRecovery(workspaceId: string, locale: BillingLanguage, status: 200 | 401 | 503, account = false): Response {
+function viewNavigationRecovery(workspaceId: string, locale: BillingLanguage, outcome: 200 | 401 | 503 | "session-unavailable", account = false): Response {
   const path = `${account ? accountPath : basePath}?workspaceId=${encodeURIComponent(workspaceId)}`;
   const returnPath = `${path}&lang=${locale}`;
+  const sessionUnknown = outcome === "session-unavailable";
+  const status = sessionUnknown ? 503 : outcome;
   const requiresSignIn = status === 401;
-  const href = requiresSignIn
-    ? `/auth/oidc/login?return=${encodeURIComponent(`${returnPath}&resume=1`)}`
-    : (account ? path : returnPath).replaceAll("&", "&amp;");
+  const signInHref = `/auth/oidc/login?return=${encodeURIComponent(`${returnPath}&resume=1`)}`;
+  const href = requiresSignIn ? signInHref : (account ? path : returnPath).replaceAll("&", "&amp;");
   const text = billingViewText[locale];
-  const title = requiresSignIn ? text.signInRequired : status === 200 ? text.title : text.unconfirmed;
-  const prompt = requiresSignIn ? text.signInPrompt : text.check;
-  const label = requiresSignIn ? text.signIn : text.returnToBilling;
-  const html = `<!doctype html><html lang="${locale}"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>${title}</title><main><h1>${title}</h1><p>${prompt}</p><a href="${href}">${label}</a></main></html>`;
+  const title = sessionUnknown ? text.sessionUnknown : requiresSignIn ? text.signInRequired : status === 200 ? text.title : text.unconfirmed;
+  const prompt = sessionUnknown ? text.sessionHelp : requiresSignIn ? text.signInPrompt : text.check;
+  const label = sessionUnknown ? text.retry : requiresSignIn ? text.signIn : text.returnToBilling;
+  const alternate = sessionUnknown ? `<p><a href="${signInHref}">${text.signInAgain}</a></p>` : "";
+  const html = `<!doctype html><html lang="${locale}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${title}</title><main><h1>${title}</h1><p>${prompt}</p><a href="${href}">${label}</a>${alternate}</main></html>`;
   return new Response(html, {
     status,
     headers: {
@@ -569,7 +579,7 @@ export async function handlePlatformBrowserBillingRequest(
   if (identity?.kind !== "authenticated") {
     if (login) return failed("auth-unavailable", loginPage(503));
     if (account && recoveryWorkspace !== undefined)
-      return failed("auth-unavailable", viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(accountAcceptLanguage), 503, true));
+      return failed("auth-unavailable", viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(accountAcceptLanguage), "session-unavailable", true));
     return failed("auth-unavailable", accountFailure?.(503) ?? response(503, "billing_unavailable"));
   }
   const dashboardUrl = new URL(url);

@@ -1581,6 +1581,31 @@ test("an expired Account session returns to a fresh Workspace GET without replay
   expect(f.seen.dashboard).toHaveLength(0);
 });
 
+test("Account authentication outages offer a clean retry and optional sign-in only for HTML reads", async () => {
+  const f = portalFixture();
+  f.enable();
+  f.rpc.authenticateSharedAuth = async () => { throw new Error("private diagnostic"); };
+  const path = root + "/account?workspaceId=ws%3Aview";
+  for (const locale of ["ja", "en"]) {
+    const result = await fetch(request(path + "&orderId=prior", {
+      headers: { accept: "text/html", "accept-language": locale },
+    }), f.env);
+    expect(result.status).toBe(503);
+    expect(result.headers.get("location")).toBeNull();
+    expect(result.headers.get("cache-control")).toContain("no-store");
+    const html = await result.text();
+    expect(html).toContain(locale === "ja" ? "ログインし直す" : "Sign in again");
+    expect([...html.matchAll(/href="([^"]+)"/gu)].map(match => match[1])).toEqual([
+      path, "/auth/oidc/login?return=" + encodeURIComponent(path + "&lang=" + locale + "&resume=1"),
+    ]);
+    expect(html).not.toMatch(/prior|orderId|private diagnostic|<form|<script|http-equiv/iu);
+  }
+  const api = await fetch(request(path), f.env);
+  expect(api.status).toBe(503);
+  expect(api.headers.get("content-type")).toContain("application/json");
+  expect(f.seen.dashboard).toHaveLength(0);
+});
+
 const portalPath = "/account/payment-method?workspaceId=ws_selected";
 const proof = "a".repeat(64);
 const beginSetup = "begin=46f7a4ff-6a6b-4e02-bf8a-e665da9347ff." + proof;
