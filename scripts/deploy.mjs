@@ -66,6 +66,7 @@ const PLATFORM_STAGING_CODE = {
   target: "cloudflare-worker:takosumi-staging",
 };
 
+const INSTALL_LIMITS = "takosumi-platform-staging-install-limits";
 const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
 const RUNNER_READER = "takosumi-platform-staging-runner-reader";
 const NEXT_HANDLERS = "takosumi-platform-staging-next-handlers";
@@ -243,6 +244,19 @@ const CONTRACT = {
         "post-conditions": "requires the exact issuer Version at readiness and verifies the updated immutable product Version and unchanged bindings, settings, secret names and Runner with the existing anonymous smoke",
         reversal: "the preceding product Version disables API-key admission while retaining the repaired writer",
         "failure-handling": "refuses a changed Version or artifact without activation; reports an incomplete publication without retrying any mutation",
+      },
+    },
+    {
+      surface: INSTALL_LIMITS,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the serving staging Version, its Worker and dashboard digests, and the clean source",
+        "independent-review": "review only the staging app limit from 5 to 25 and source limit from 10 to 50",
+        "post-conditions": "verify the sole serving Version, exact bindings, unchanged Runner and routes, discovery and login start",
+        reversal: "restore the preceding Worker Version and private configuration, retaining all existing apps and sources",
+        "failure-handling": "refuse drift or an intervening upload and inspect provider history after any uncertain write without retrying",
       },
     },
     {
@@ -677,6 +691,12 @@ if (controlSchema) {
       await verifySharedStagingIssuerReader(env);
     },
   }));
+}
+
+if (selected === INSTALL_LIMITS) {
+  const { runPlatformInstallLimitsActivation } = await import("./platform-worker-release.ts");
+  await runPlatformInstallLimitsActivation(process.argv.slice(3), "staging");
+  process.exit(0);
 }
 
 if (selected === NEXT_ACCOUNT) {

@@ -2214,6 +2214,44 @@ type PinnedPlatformActivation = Readonly<{
   dashboardDigest: string;
 }>;
 
+type InstallLimitsActivation = Pick<PinnedPlatformActivation, "predecessor" | "entryDigest" | "dashboardDigest"> & {
+  kind: "install-limits";
+};
+
+export async function runPlatformInstallLimitsActivation(
+  argv: readonly string[],
+  environment: PlatformEnvironment = "staging",
+  runtime: PlatformWorkerCodeRuntime = {},
+): Promise<void> {
+  const [action, configFlag, config, priorFlag, predecessor, entryFlag, entryDigest, dashboardFlag, dashboardDigest] = argv;
+  if (environment !== "staging" || argv.length !== 9 || action !== "apply" ||
+    configFlag !== "--config" || !config || !isAbsolute(config) ||
+    priorFlag !== "--predecessor" || !predecessor || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(predecessor) ||
+    entryFlag !== "--entry-digest" || !entryDigest || !SHA256.test(entryDigest) ||
+    dashboardFlag !== "--dashboard-digest" || !dashboardDigest || !SHA256.test(dashboardDigest)) {
+    throw new Error("platform_worker_install_limits_arguments_invalid");
+  }
+  return runPlatformWorkerCodePublication(["apply", "--config", config], environment, runtime,
+    { kind: "install-limits", predecessor, entryDigest, dashboardDigest });
+}
+
+function installLimitsPredecessorSource(source: string): string {
+  const config = Bun.TOML.parse(source);
+  const invalid = () => new Error("platform_worker_install_limits_config_invalid");
+  if (!record(config) || !record(config.vars) || config.vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
+    config.vars.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
+    config.vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== platformTargetForEnvironment("staging").origin ||
+    config.vars.TAKOSUMI_FREE_MAX_CAPSULES !== "25" || config.vars.TAKOSUMI_FREE_MAX_SOURCES !== "50") {
+    throw invalid();
+  }
+  const before = source
+    .replace(/^([ \t]*TAKOSUMI_FREE_MAX_CAPSULES[ \t]*=[ \t]*)"25"/mu, '$1"5"')
+    .replace(/^([ \t]*TAKOSUMI_FREE_MAX_SOURCES[ \t]*=[ \t]*)"50"/mu, '$1"10"');
+  const vars = { ...config.vars, TAKOSUMI_FREE_MAX_CAPSULES: "5", TAKOSUMI_FREE_MAX_SOURCES: "10" };
+  if (!platformWorkerCodeEqual(Bun.TOML.parse(before), { ...config, vars })) throw invalid();
+  return before;
+}
+
 const hostedAuthMaintenanceFlag = "TAKOSUMI_HOSTED_AUTH_MAINTENANCE_ENABLED";
 
 /** Exact already-deployed code, with only the staging shared API-key switch added. */
@@ -2581,18 +2619,21 @@ async function runPlatformWorkerCodePublication(
   argv: readonly string[],
   environment: PlatformEnvironment,
   runtime: PlatformWorkerCodeRuntime,
-  transition?: "login-admission" | PinnedPlatformActivation | HandlerTransition,
+  transition?: "login-admission" | PinnedPlatformActivation | InstallLimitsActivation | HandlerTransition,
 ): Promise<void> {
   const addLoginAdmission = transition === "login-admission";
   const handlerChange = typeof transition === "object" && "predecessor" in transition &&
-    !("dependencyVersion" in transition) ? transition : undefined;
-  const activation = typeof transition === "object" && "dependencyVersion" in transition ? transition : undefined;
+    !("entryDigest" in transition) ? transition : undefined;
+  const activation = typeof transition === "object" && "entryDigest" in transition ? transition : undefined;
+  const installLimits = activation?.kind === "install-limits";
   const nextAccount = activation?.kind === "next-account";
   const hostedMaintenance = activation?.kind === "hosted-auth-maintenance";
   const checkoutOrigin = activation?.kind === "checkout-origin";
   const hostPreset = activation?.kind === "host-preset";
   const hostedDependency = hostedMaintenance || nextAccount || checkoutOrigin || hostPreset;
-  const resultKind = handlerChange ? `takosumi.platform-worker-staging-${handlerChange.kind}@v1`
+  const sealThroughHistory = hostedDependency || installLimits || !!handlerChange;
+  const resultKind = installLimits ? "takosumi.platform-worker-staging-install-limits@v1"
+    : handlerChange ? `takosumi.platform-worker-staging-${handlerChange.kind}@v1`
     : hostPreset ? "takosumi.platform-worker-staging-host-preset@v1"
     : checkoutOrigin ? "takosumi.platform-worker-staging-checkout-origin@v1"
     : nextAccount ? "takosumi.platform-worker-staging-next-account@v1"
@@ -2600,7 +2641,7 @@ async function runPlatformWorkerCodePublication(
     : activation ? "takosumi.platform-worker-staging-api-keys@v1"
     : addLoginAdmission ? "takosumi.platform-worker-staging-login-admission@v1" : "takosumi.platform-worker-staging-code@v1";
   const activationError = (reason: string) => handlerChange ? `platform_${handlerChange.kind.replace("-", "_")}_${reason}` : `platform_worker_${
-    hostPreset ? "host_preset" : checkoutOrigin ? "checkout_origin" : nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
+    installLimits ? "install_limits" : hostPreset ? "host_preset" : checkoutOrigin ? "checkout_origin" : nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
   }_activation_${reason}`;
   if (environment !== "staging" ||
     (argv[0] !== "apply" && (argv[0] !== "resume" || transition))) {
@@ -2626,6 +2667,7 @@ async function runPlatformWorkerCodePublication(
   const requiresLoginAdmission = assertPlatformLoginAdmission(configSource);
   const predecessorSource = addLoginAdmission
     ? platformLoginAdmissionPredecessorSource(configSource, platformTargetForEnvironment(environment).origin)
+    : installLimits ? installLimitsPredecessorSource(configSource)
     : activation
     ? platformPinnedActivationPredecessorSource(configSource, activation.kind, activationError("config_invalid"), activation.reviewedOrigin, activation.hostPreset)
     : configSource;
@@ -2682,7 +2724,7 @@ async function runPlatformWorkerCodePublication(
         handlerChange?.kind ?? activation?.kind,
       ));
     const assertActivationDependency = async () => {
-      if (!activation) return;
+      if (!activation || activation.kind === "install-limits") return;
       if (activation.kind === "api-key") {
         await (runtime.apiKeyIssuerReadback ?? verifyPlatformApiKeyIssuer)(activation.dependencyVersion);
       }
@@ -2804,7 +2846,7 @@ async function runPlatformWorkerCodePublication(
       command,
       root,
     );
-    const bundleIdentity = hostedDependency ? physicalTreeIdentitySeal(bundleOutput) : undefined;
+    const bundleIdentity = hostedDependency || installLimits ? physicalTreeIdentitySeal(bundleOutput) : undefined;
     const assertBundleUnchanged = () => {
       if (bundleIdentity && !platformWorkerCodeEqual(bundleIdentity, physicalTreeIdentitySeal(bundleOutput))) {
         throw new Error(activationError("artifact_changed"));
@@ -2861,15 +2903,15 @@ async function runPlatformWorkerCodePublication(
       releaseTag = resume.tag;
       deployedVersionId = resume.version;
     } else {
-      if (!hostedDependency && !handlerChange) await assertActivationUploadHistory();
+      if (!sealThroughHistory) await assertActivationUploadHistory();
       await assertPredecessorUnchanged();
       const nonce = (runtime.nonce ?? (() => randomBytes(16).toString("hex")))();
       if (!/^[0-9a-f]{32}$/u.test(nonce)) {
         throw new Error("platform_worker_code_nonce_invalid");
       }
       releaseTag = `tks-stg-code-${nonce}`;
-      // Hosted inherits from the latest upload, so Version history must be the final provider read.
-      if (hostedDependency || handlerChange) {
+      // Secret inheritance follows the latest upload. Read Version history last.
+      if (sealThroughHistory) {
         await assertActivationUploadHistory();
         assertLocalReleaseInputsUnchanged();
       }
@@ -2924,14 +2966,14 @@ async function runPlatformWorkerCodePublication(
     assertPlatformWorkerCodeStableVersion(expectedVersion, uploaded);
     candidateVersionId = deployedVersionId;
     // Resume and delayed upload readback can outlive the preceding authority check.
-    if (!hostedDependency && !handlerChange) await assertActivationUploadHistory(deployedVersionId);
+    if (!sealThroughHistory) await assertActivationUploadHistory(deployedVersionId);
     if (resume || activation || handlerChange || candidate.retried) await assertPredecessorUnchanged();
 
     activationConfig = createPlatformWorkerCodeActivationConfig(
       workerName,
       platformContainerAccountIdFromConfig(initialConfig.path),
     );
-    if (hostedDependency || handlerChange) {
+    if (sealThroughHistory) {
       await assertActivationUploadHistory(deployedVersionId);
       assertLocalReleaseInputsUnchanged();
       activationConfig.assertUnchanged();
@@ -7301,7 +7343,7 @@ async function platformWorkerCodeNativeReader(
   accountId: string,
   workerName: string,
   command: PlatformReleaseCommand,
-  activation?: PinnedPlatformActivation["kind"] | HandlerTransition["kind"],
+  activation?: PinnedPlatformActivation["kind"] | InstallLimitsActivation["kind"] | HandlerTransition["kind"],
 ): Promise<PlatformWorkerCodeNativeRead> {
   const encoded = encodeURIComponent(workerName);
   const paths = new Set([
@@ -7312,7 +7354,7 @@ async function platformWorkerCodeNativeReader(
     `/workers/domains?service=${encoded}&environment=production`,
   ]);
   if (activation) {
-    if (!Object.hasOwn(stagingHandlerSets, activation)) paths.add(activation === "api-key" ? apiKeyIssuerDeployments : hostedAuthMaintenanceDeployments);
+    if (activation !== "install-limits" && !Object.hasOwn(stagingHandlerSets, activation)) paths.add(activation === "api-key" ? apiKeyIssuerDeployments : hostedAuthMaintenanceDeployments);
     paths.add(pinnedPlatformActivationVersions);
   }
   return platformNativeReader(

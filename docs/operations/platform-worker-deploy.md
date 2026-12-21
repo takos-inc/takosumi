@@ -401,6 +401,36 @@ rollback owner; restoring it also restores its former fail-closed login503.
 Any upload, activation or final-smoke ambiguity remains incomplete; no mutation
 is retried. Production and other targets are outside this surface.
 
+### Raise shared staging installation limits
+
+This one-time change lets staging users install more apps without deleting
+existing apps or sources. Review the current private staging config and edit
+only these two double-quoted strings under `[vars]`. The current values must
+be `"5"` and `"10"`, respectively.
+
+```toml
+TAKOSUMI_FREE_MAX_CAPSULES = "25"
+TAKOSUMI_FREE_MAX_SOURCES = "50"
+```
+
+Use a clean pinned checkout and the serving Platform release receipt for all
+three pins. After independent review, run the following command.
+
+```sh
+bun run deploy -- takosumi-platform-staging-install-limits apply \
+  --config /absolute/operator-private/wrangler.staging.toml \
+  --predecessor <platform-version> --entry-digest <sha256:entry> \
+  --dashboard-digest <sha256:dashboard>
+```
+
+The Worker and dashboard bytes, Runner image, authentication, billing,
+connection and Run limits must match the predecessor. The existing derived
+cap on untouched drafts follows the app limit from 15 to 75. No data is
+removed. Confirm the serving Version and login check, then try the intended
+install. If publication is incomplete, inspect the tagged Version and serving
+history before acting. Restore the predecessor Version and private config to
+restore the former limits. Existing records above those limits remain stored.
+
 ### Enable Hosted auth maintenance in shared staging
 
 The five-minute staging schedule can complete Hosted session revocations after

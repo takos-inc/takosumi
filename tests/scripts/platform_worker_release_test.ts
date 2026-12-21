@@ -27,6 +27,7 @@ import {
   readPlatformWorkerCodeTopology,
   readPlatformContainer,
   remoteBranchContainsCommit,
+  runPlatformInstallLimitsActivation,
   runPlatformWorkerApiKeyActivation,
   runPlatformWorkerHostedAuthMaintenanceActivation,
   runPlatformWorkerCodeRelease,
@@ -563,6 +564,8 @@ async function exerciseCodeLane(options: {
   readonly nextHandlers?: "add" | "missing" | "changed" | "extra" | "wrong-pin" | "existing" | "ordinary" | "no-directory" | "intervening";
   readonly directory?: "add" | "intervening" | "wrong-pin" | "extra" | "ordinary" | "existing";
   readonly loginAdmission?: "transition" | "normal" | "missing" | "partial" | "already-present";
+  readonly installLimits?: "transition" | "ordinary" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
+    "old-limit" | "wrong-limit" | "other-limit" | "candidate-drift" | "intervening-secret-version" | "unserved-secret-version";
   readonly apiKeys?: "transition" | "routine" | "wrong-predecessor" | "wrong-entry" | "wrong-dashboard" |
     "issuer-changed" | "issuer-split" | "issuer-changed-after-upload" | "product-changed-after-upload" |
     "workspace-assets-changed" | "unserved-secret-version" | "intervening-secret-version";
@@ -585,7 +588,8 @@ async function exerciseCodeLane(options: {
   const directory = mkdtempSync(join(tmpdir(), "takosumi-code-lane-test-"));
   const configPath = join(directory, "wrangler.toml");
   const maintenance = options.hostedMaintenance ?? options.nextAccount;
-  const pinnedActivation = options.apiKeys || maintenance;
+  const limits = options.installLimits;
+  const pinnedActivation = limits || options.apiKeys || maintenance;
   const codeRoot = options.codeSource || pinnedActivation ? join(directory, "source") : root;
   const claimPath = join(codeRoot, "source.ts");
   const dashboardPath = join(codeRoot, "dashboard/dist");
@@ -672,7 +676,10 @@ async function exerciseCodeLane(options: {
     endpoint: host === "duplicate" ? approvedOrigin + "/" : "https://legacy.example" };
   const withPresets = (presets: unknown[]) => linkSource.replace("[vars]\n",
     `[vars]\nTAKOSUMI_TAKOFORM_V1_PRESET_HOSTS = '${JSON.stringify(presets)}'\n`);
-  const source = host
+  const withLimits = (apps: string, sources: string, connections: string) =>
+    apiKeyConfigured.replace("[vars]\n", `[vars]\nTAKOSUMI_FREE_MAX_CAPSULES = "${apps}"\nTAKOSUMI_FREE_MAX_SOURCES = "${sources}"\nTAKOSUMI_FREE_MAX_CONNECTIONS = "${connections}"\nTAKOSUMI_RUN_QUOTA_MAX_PER_DAY = "3"\n`);
+  const source = limits ? withLimits("25", limits === "wrong-limit" ? "51" : "50", limits === "other-limit" ? "8" : "7")
+    : host
     ? withPresets([host === "changed" ? { ...legacy, label: "changed" } : legacy,
       ...(host === "extra" ? [{ ...legacy, id: "extra" }] : []), preset])
     : options.checkout
@@ -683,7 +690,9 @@ async function exerciseCodeLane(options: {
   const finalSource = injectPlatformExecutionEvidencePins(source, pins);
   const tag = `tks-stg-code-${"1".repeat(32)}`;
   const message = `takosumi-platform-staging-code ${pins.controllerArtifactDigest}`;
-  const predecessorSource = maintenance
+  const predecessorSource = limits
+    ? injectPlatformExecutionEvidencePins(withLimits(limits === "old-limit" ? "6" : "5", "10", "7"), pins)
+    : maintenance
     ? injectPlatformExecutionEvidencePins(maintenance === "already-present" ? source : host ? withPresets([legacy]) : options.checkout ? linkSource : options.nextAccount ? accountBaseline : maintenanceBaseline, pins)
     : options.apiKeys ? injectPlatformExecutionEvidencePins(apiKeyBaseline, pins)
     : options.loginAdmission && options.loginAdmission !== "normal" && options.loginAdmission !== "already-present" ? sharedSource : source;
@@ -695,6 +704,10 @@ async function exerciseCodeLane(options: {
     tag,
     message: options.resume === "wrong-digest" ? `takosumi-platform-staging-code sha256:${"0".repeat(64)}` : message,
   }));
+  if (limits === "candidate-drift") {
+    deployed.resources.bindings.find((binding: { name: string }) =>
+      binding.name === "TAKOSUMI_RUN_QUOTA_MAX_PER_DAY").text = "4";
+  }
   if (options.runnerReader) {
     const execution = { name:"PrivateRunnerExecutionWorker", handlers:["fetch","readClosedRunnerRequests","readRunnerExecution","resumeRunnerPlan"] };
     if (options.runnerReader !== "no-control") {
@@ -914,14 +927,20 @@ async function exerciseCodeLane(options: {
     const maintenanceTransition = maintenance && maintenance !== "routine";
     const change = options.directory ?? options.nextHandlers ?? options.runnerReader;
     const directoryTransition = change && change !== "ordinary";
-    await (options.nextAccount ? runPlatformNextAccountActivation
+    const limitsTransition = limits && limits !== "ordinary";
+    await (limitsTransition ? runPlatformInstallLimitsActivation
+      : options.nextAccount ? runPlatformNextAccountActivation
       : directoryTransition && options.runnerReader ? runPlatformRunnerReaderRelease
       : directoryTransition && options.nextHandlers ? runPlatformNextHandlersRelease
       : directoryTransition ? runPlatformWorkspaceDirectoryRelease
       : maintenanceTransition ? runPlatformWorkerHostedAuthMaintenanceActivation
       : apiKeyTransition ? runPlatformWorkerApiKeyActivation
       : options.loginAdmission && options.loginAdmission !== "normal" && options.loginAdmission !== "missing" ? runPlatformWorkerLoginAdmissionRelease : runPlatformWorkerCodeRelease)(
-      directoryTransition ? ["apply", "--config", configPath, "--predecessor",
+      limitsTransition ? ["apply", "--config", configPath,
+        "--predecessor", limits === "wrong-predecessor" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID,
+        "--entry-digest", limits === "wrong-entry" ? `sha256:${"0".repeat(64)}` : pins.controllerArtifactDigest,
+        "--dashboard-digest", limits === "wrong-dashboard" ? `sha256:${"0".repeat(64)}` : dashboardAssetTreeSeal(dashboardPath).digest,
+      ] : directoryTransition ? ["apply", "--config", configPath, "--predecessor",
         change === "wrong-pin" ? STATUS_VERSION_ID : CODE_PREDECESSOR_ID] : options.confirm
         ? [
           "confirm", "--config", configPath, "--version", CODE_DEPLOYED_ID,
@@ -2005,6 +2024,42 @@ test("login admission dedicated transition adds only both ports, then normal cod
       { name: "HOSTED_OIDC_LOGIN_IP_RATE_LIMITER", namespace_id: "2026111402", simple: { limit: 10, period: 60 } },
     ]);
     expect(result.activationArgs).not.toContain("--containers-rollout");
+  }
+});
+
+test("shared staging install limits change only the two approved values on the same artifacts", async () => {
+  const result = await exerciseCodeLane({ installLimits: "transition" });
+  expect(result).toMatchObject({
+    error: undefined, uploadCount: 1, activationCount: 1, loginSmokeCount: 1,
+    uploadedDashboard: "sealed dashboard", publicReadbackCount: 1,
+  });
+  expect(result.results[0]).toMatchObject({
+    kind: "takosumi.platform-worker-staging-install-limits@v1", status: "ready",
+    predecessorVersionId: CODE_PREDECESSOR_ID, deployedVersionId: CODE_DEPLOYED_ID,
+  });
+  expect(Bun.TOML.parse(result.uploadConfigSource)).toMatchObject({ vars: {
+    TAKOSUMI_FREE_MAX_CAPSULES: "25", TAKOSUMI_FREE_MAX_SOURCES: "50",
+    TAKOSUMI_FREE_MAX_CONNECTIONS: "7", TAKOSUMI_RUN_QUOTA_MAX_PER_DAY: "3",
+  } });
+  expect(result.activationArgs).not.toContain("--containers-rollout");
+});
+
+test("shared staging install limits reject wrong scope, artifact or configuration and conflicting uploads", async () => {
+  const args = ["apply", "--config", "/private/config", "--predecessor", CODE_PREDECESSOR_ID,
+    "--entry-digest", `sha256:${"a".repeat(64)}`, "--dashboard-digest", `sha256:${"b".repeat(64)}`];
+  await expect(runPlatformInstallLimitsActivation(args, "production")).rejects.toThrow("arguments_invalid");
+  await expect(runPlatformInstallLimitsActivation([...args, "--extra", "1"])).rejects.toThrow("arguments_invalid");
+  for (const installLimits of ["ordinary", "wrong-predecessor", "wrong-entry", "wrong-dashboard",
+    "old-limit", "wrong-limit", "other-limit", "unserved-secret-version"] as const) {
+    const result = await exerciseCodeLane({ installLimits });
+    expect(result.error).toBeDefined();
+    expect(result).toMatchObject({ uploadCount: 0, activationCount: 0 });
+  }
+  for (const installLimits of ["candidate-drift", "intervening-secret-version"] as const) {
+    const result = await exerciseCodeLane({ installLimits });
+    expect(result.error).toBeDefined();
+    expect(result).toMatchObject({ uploadCount: 1, activationCount: 0 });
+    expect(result.results[0]).toMatchObject({ status: "incomplete", mutation: "upload" });
   }
 });
 
