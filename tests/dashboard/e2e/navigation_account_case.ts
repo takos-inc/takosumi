@@ -746,6 +746,19 @@ export function registerNavigationAccountCases(mode: string): void {
         await page.getByLabel("Cloud to connect").selectOption("takoform-v1");
         const form = page.getByTestId("takoform-v1-direct-login");
         const connectHost = form.getByRole("button", { name: "Connect to Workspace Host" });
+        const notice = form.getByText(/Connecting does not start a subscription/u);
+        await expect(notice).toBeVisible();
+        await expect(notice).toContainText("workspace.example.test");
+        await expect(connectHost).toHaveAccessibleDescription(/workspace.example.test/u);
+        const beforeReview = form.getByRole("link", { name: /Review this workspace/u });
+        if (hosted) {
+          await expect(beforeReview).toHaveAttribute("href", "/api/v1/billing/account?workspaceId=ws_alpha");
+          await expect(beforeReview).toHaveAttribute("rel", "noopener noreferrer");
+          expect(await beforeReview.evaluate(link => link.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
+        } else {
+          await expect(beforeReview).toHaveCount(0);
+        }
+        expect(starts).toEqual([]);
         await connectHost.click();
         await expect(form.getByText(/requires an approved allowance/u)).toBeVisible();
         await expect(form.getByTestId("direct-login-user-code")).toHaveCount(0);
@@ -777,7 +790,11 @@ export function registerNavigationAccountCases(mode: string): void {
         await expect(review).toHaveCount(0);
         await expect(form.getByTestId("direct-login-user-code")).toHaveText("FIXTURE");
         await form.getByRole("button", { name: "Cancel", exact: true }).click();
+        const custom = form.locator("button[type=submit]");
+        await form.getByLabel("Host URL").fill("https://personal.example.test");
+        await expect(custom).not.toHaveAttribute("aria-describedby");
         await form.getByLabel("Host URL").fill(endpoint + "/");
+        await expect(custom).toHaveAccessibleDescription(/workspace.example.test/u);
         await form.getByLabel("Host URL").press("Enter");
         await expect(form.getByTestId("direct-login-user-code")).toHaveText("FIXTURE");
         expect(starts).toEqual([

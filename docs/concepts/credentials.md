@@ -77,10 +77,11 @@ Workspace connection. An existing personal connection or a connection
 in another Workspace cannot supply this approval. This option cannot be
 combined with automatic sign-in. Other Hosts keep their normal login flow.
 
-If this check fails and the shared service offers account billing, open
-the selected Workspace's plan and spending limit in a new tab. Return
-to the connection form and connect again after approval. Opening the
-review does not start a purchase or retry the connection.
+The connection form lists the Host addresses that require approval.
+If the shared service offers account billing, you can review the selected
+Workspace's plan and spending limit in a new tab before connecting.
+Return to the form after approval. Opening the review does not start a
+purchase or retry the connection.
 
 For some supported providers, a Connection can keep renewing a short-lived credential while
 a Run is executing (credential renewal during a Run). To use it, explicitly choose that

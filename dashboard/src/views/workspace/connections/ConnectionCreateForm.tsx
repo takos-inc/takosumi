@@ -166,7 +166,7 @@ function credentialFieldKey(field: ProviderCredentialField): string {
   return field.destination === "env" ? field.name : `config:${field.name}`;
 }
 
-// Keep the form mounted while the user reviews the exact failed Workspace.
+// Keep the form mounted while the user reviews the selected Workspace.
 // A Host endpoint or its error message must never supply the billing URL.
 function AllowanceReview(props: { workspaceId: string }) {
   const id = createUniqueId();
@@ -446,6 +446,24 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   >(undefined);
   const directLoginBusy = () => directLoginBusyTarget() !== undefined;
   const [directLoginEndpoint, setDirectLoginEndpoint] = createSignal("");
+  const allowanceHintId = createUniqueId();
+  const customHostOrigin = () => hostInputOrigin(directLoginEndpoint().trim().replace(/\/+$/u, ""));
+  const requiresAllowance = (origin: string | undefined) => Boolean(origin &&
+    directLoginCatalog()?.presets.some((preset) =>
+      preset.requiresWorkspaceAllowance && hostInputOrigin(preset.endpoint) === origin
+    ));
+  // List only the destinations that actually require approval. A typed
+  // origin can match a preset whose shortcut is hidden after connection.
+  const allowanceHosts = createMemo(() => {
+    const origins = new Set<string>();
+    for (const preset of availableDirectLoginPresets()) {
+      const origin = hostInputOrigin(preset.endpoint);
+      if (origin && preset.requiresWorkspaceAllowance) origins.add(origin);
+    }
+    const custom = customHostOrigin();
+    if (custom && requiresAllowance(custom)) origins.add(custom);
+    return [...origins].map((origin) => new URL(origin).host).join(", ");
+  });
   const [directLoginPending, setDirectLoginPending] = createSignal<
     TakoformV1DirectLoginStartResponse | undefined
   >(undefined);
@@ -711,16 +729,14 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     const catalog = directLoginCatalog();
     const option = setupOption();
     if (!catalog || !option || directLoginBusy() || !scopeReady()) return;
-    const selectedOrigin = hostInputOrigin(options.preset?.endpoint ?? directLoginEndpoint().trim().replace(/\/+$/u, ""));
+    const selectedOrigin = options.preset ? hostInputOrigin(options.preset.endpoint) : customHostOrigin();
     if (!selectedOrigin) {
       setDirectLoginError(undefined);
       setDirectLoginEndpointError(t("conn.directLogin.endpointRequired"));
       directLoginEndpointRef?.focus();
       return;
     }
-    const requiresWorkspace = catalog.presets.some((preset) =>
-      preset.requiresWorkspaceAllowance && hostInputOrigin(preset.endpoint) === selectedOrigin
-    );
+    const requiresWorkspace = requiresAllowance(selectedOrigin);
     const loginWorkspace = requiresWorkspace ? selectedWorkspace : workspaceId;
     const targetWorkspace = loginWorkspace();
     if (requiresWorkspace && !targetWorkspace) {
@@ -1345,6 +1361,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 <div class="wc-form-actions">
                   <Button
                     ref={directLoginSubmitRef}
+                    aria-describedby={requiresAllowance(customHostOrigin()) ? allowanceHintId : undefined}
                     type="submit"
                     variant="primary"
                     busy={directLoginBusyTarget() === "custom"}
@@ -1392,6 +1409,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                           type="button"
                           variant="secondary"
                           size="sm"
+                          aria-describedby={requiresAllowance(hostInputOrigin(preset.endpoint)) ? allowanceHintId : undefined}
                           busy={directLoginBusyTarget() === `preset:${preset.id}`}
                           disabled={
                             !scopeReady() ||
@@ -1428,6 +1446,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 </div>
               </Show>
 
+              <Show when={allowanceHosts()}>
+                <p class="wc-allowance-hint" id={allowanceHintId}>
+                  {t("conn.directLogin.allowanceHint", { hosts: allowanceHosts() })}
+                </p>
+              </Show>
+
               <Show when={directLoginPending()}>
                 {(pending) => (
                   <div class="wc-direct-login-pending" role="status">
@@ -1455,14 +1479,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               </Show>
 
               <Show when={directLoginError()} keyed>
-                {(failure) => (
-                  <>
-                    <Toast tone="error">{failure.message}</Toast>
-                    <Show when={failure.reviewWorkspace && failure.reviewWorkspace === selectedWorkspace() && failure.reviewWorkspace} keyed>
-                      {(workspace) => <AllowanceReview workspaceId={workspace} />}
-                    </Show>
-                  </>
-                )}
+                {(failure) => <Toast tone="error">{failure.message}</Toast>}
+              </Show>
+              <Show when={!directLoginBusy() && scopeReady() &&
+                (allowanceHosts() || directLoginError()?.reviewWorkspace === selectedWorkspace()) &&
+                selectedWorkspace()} keyed>
+                {(workspace) => <AllowanceReview workspaceId={workspace} />}
               </Show>
               </Show>
 

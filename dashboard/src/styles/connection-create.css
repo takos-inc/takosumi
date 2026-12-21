@@ -29,6 +29,12 @@
   flex-direction: column;
   gap: var(--tg-s-4);
 }
+.wc-allowance-hint,
+.wc-allowance-review p {
+  margin: 0;
+  font-size: var(--tg-fs-sm);
+  overflow-wrap: anywhere;
+}
 .wc-allowance-review {
   display: grid;
   justify-items: start;
