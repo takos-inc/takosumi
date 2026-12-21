@@ -2258,6 +2258,13 @@ async function analyzeAndCompileInstall(
     modulePath: moduleSelection.modulePath,
     evidence,
   });
+  // An interrupted inspection produces a closed report, not an incompatibility verdict.
+  if (compatibility.run?.status !== "succeeded") {
+    return failedPlan(plan, {
+      code: "install_module_inspection_failed",
+      message: "The Runner could not complete the compatibility check for this module.",
+    });
+  }
   const preview = await previewRepoOwnedInstallConfig({
     operations,
     source,

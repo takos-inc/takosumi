@@ -2057,7 +2057,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     const path = plan?.options.modulePath;
     if (!options.fromStore?.() || !current || current.invalidated || !plan || plan.phase !== "failed" ||
       current.userAction.kind !== "retry" || !current.userAction.restart ||
-      !["source_sync_failed", "source_sync_runner_rejected"].includes(current.userAction.code) ||
+      !["source_sync_failed", "source_sync_runner_rejected", "install_module_inspection_failed"].includes(current.userAction.code) ||
       plan.source.path !== "." || !isImmutableSourceRevision(plan.source.ref) ||
       !isCanonicalRepositoryDirectoryPath(path) || path === "." || path !== options.storeRecoveryModule?.() ||
       sheet() || reviewHeld()) return undefined;

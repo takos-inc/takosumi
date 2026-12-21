@@ -3669,6 +3669,16 @@ test("discard retries link revocation after Capsule commit and before the first 
   expect([...fixture.interfaceLinks.values()].every((link) => link.revoked)).toBe(true);
 });
 
+test("a failed repository inspection never becomes an unsupported verdict or a runnable install", async () => {
+  for (const compatibilityReportLevel of ["ready", "unsupported"] as const) {
+    const fixture = attemptFixture({ repositoryManifest: repositoryManifest(["."]), compatibilityReportLevel, compatibilityRunStatus: "failed" });
+    const failed = await reconcileUntilIdle(fixture, await startAttempt(fixture));
+    expect(failed.installPlan.phase).toBe("failed");
+    expect(failed.installPlan.diagnostic?.code).toBe("install_module_inspection_failed");
+    expect(fixture.counts.capsule).toBe(0);
+  }
+});
+
 test("discard before any Capsule exists skips Interface revocation", async () => {
   const fixture = attemptFixture({ compatibilityReportLevel: "unsupported" });
   const planId = await startAttempt(fixture);

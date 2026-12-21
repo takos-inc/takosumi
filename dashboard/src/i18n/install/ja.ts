@@ -143,6 +143,7 @@ export const jaInstall = {
   "installStore.problem.retryable": "途中の処理を確認できませんでした。もう一度試すと続きから進みます。",
   "installStore.problem.secretSetting": "このアプリには、インストール時にはまだ受け付けられない秘密の設定が必要です。",
   "installStore.problem.sourceSync": "アプリの取得を完了できませんでした。もう一度試し、続く場合はURL、バージョン、非公開リポジトリのGit接続を確認してください。",
+  "installStore.problem.inspectionFailed": "実行先（Runner）で互換性の確認が完了しませんでした。時間をおいて再度確認してください。繰り返す場合は実行先の設定を確認してください。",
   "installStore.problem.syncRejected": "実行先（Runner）がアプリの取得要求を拒否しました。設定で実行先を確認し、解決しない場合は管理者にお問い合わせください。",
   "installStore.problem.syncUnavailable": "実行先（Runner）でアプリの取得を完了できませんでした。しばらくしてからもう一度試し、続く場合は管理者にお問い合わせください。",
   "installStore.problem.syncRevision": "指定したGitのバージョンを取得できませんでした。ブランチ、タグ、コミットを確認し、利用できるバージョンを選んでください。",

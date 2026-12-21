@@ -145,6 +145,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.problem.retryable": "A step couldn't be confirmed. Try again to continue from there.",
   "installStore.problem.secretSetting": "This app needs a secret setting that can't be accepted at install time yet.",
   "installStore.problem.sourceSync": "The app could not be fetched. Try again. If this continues, check the URL, version and Git connection for private repositories.",
+  "installStore.problem.inspectionFailed": "The Runner could not finish the compatibility check. Try again later. If this continues, check your Runner settings.",
   "installStore.problem.syncRejected": "The Runner rejected the request to fetch the app. Check the Runner in Settings. If this continues, contact your administrator.",
   "installStore.problem.syncUnavailable": "The Runner could not finish fetching the app. Try again later. If this continues, contact your administrator.",
   "installStore.problem.syncRevision": "The requested Git revision could not be fetched. Check the branch, tag or commit and select an available version.",
