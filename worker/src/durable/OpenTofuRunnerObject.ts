@@ -777,6 +777,7 @@ type RunnerRestoreClaimResult =
 // Cloudflare SDK Container, whose constructor requires ctx.container.
 const createOpenTofuRunnerObjectClass = (
   ContainerBase: typeof LocalContainerRuntime,
+  requirePlanUpload = false,
 ) => class OpenTofuRunnerObject extends ContainerBase<CloudflareWorkerEnv> {
   defaultPort = 8080;
   requiredPorts = [8080];
@@ -4783,6 +4784,7 @@ const createOpenTofuRunnerObjectClass = (
     );
     const artifact = recordField(payload, "planArtifact");
     if (!artifact || stringField(artifact, "kind") !== "runner-local") {
+      if (requirePlanUpload) throw new Error("Connection Runner did not supply a local plan");
       return jsonResponse(
         {
           ...payload,
@@ -5426,6 +5428,37 @@ export const OpenTofuRunnerObject = createOpenTofuRunnerObjectClass(
 );
 export type OpenTofuRunnerObject = InstanceType<typeof OpenTofuRunnerObject>;
 const LocalProxyRunnerObject = createOpenTofuRunnerObjectClass(LocalContainerRuntime);
+
+const ConnectionRelayBase = createOpenTofuRunnerObjectClass(LocalContainerRuntime, true);
+
+/** The connection owns the isolated task. Keep all durable storage and
+ * mutation receipts in the trusted relay, including after the task is gone. */
+export function connectionRunRelay(
+  context: ContainerHostContext,
+  env: CloudflareWorkerEnv,
+  transport: { fetch(request: Request): Promise<Response> },
+) {
+  if (env.TAKOSUMI_LOCAL_OPENTOFU_RUNNER_URL || env.LOCAL_SUBSTRATE_TEST_BED === "1" ||
+      !env.R2_STATE || !env.R2_ARTIFACTS) throw new Error("Invalid connection Runner relay");
+  class BoundRelay extends ConnectionRelayBase {
+    override containerFetch(request: Request) {
+      return transport.fetch(request);
+    }
+  }
+  const relay = new BoundRelay(context, env);
+  return {
+    relay,
+    planRef(runId: string, job: unknown) {
+      const scope = parseStateScope(job);
+      if (!scope) throw new Error("A connection Runner requires durable State");
+      assertStateRefForScope(scope);
+      const name = env.R2_ARTIFACTS_BUCKET_NAME;
+      return planArtifactRef(typeof name === "string" && name.trim() ? name.trim() : DEFAULT_PLAN_ARTIFACT_BUCKET,
+        planArtifactKey(runId, scope));
+    },
+  };
+}
+
 const LocalRunnerDurableObject: new (ctx: ContainerHostContext, env: CloudflareWorkerEnv) => object =
   await import("cloudflare:workers").then(
     ({ DurableObject }) => DurableObject,

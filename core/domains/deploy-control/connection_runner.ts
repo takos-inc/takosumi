@@ -33,7 +33,10 @@ export interface ConnectionRunnerApproval {
   readonly spendingApproved: boolean;
 }
 
-export interface ConnectionRunnerHost<Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval> {
+export interface ConnectionRunnerHost<
+  Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval,
+  LaunchControl extends RunExecutionControl = RunExecutionControl,
+> {
   /** The host release format determines which immutable artifact is the OCI image.
    * Direct Docker hosts pin the Runner itself. A relay can pin a separate executor. */
   readonly imageArtifact?: "runnerArtifact" | "executorArtifact";
@@ -60,7 +63,7 @@ export interface ConnectionRunnerHost<Approval extends ConnectionRunnerApproval 
    */
   withIsolatedRunner<T>(
     input: ConnectionRunnerInvocation,
-    control: RunExecutionControl,
+    control: LaunchControl,
     dispatch: (runner: OpenTofuRunner, receipt: {
       readonly runId: string;
       readonly profileId: string;

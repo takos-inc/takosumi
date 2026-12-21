@@ -81,10 +81,17 @@ export async function claimD1ConnectionLaunch(
   };
 }
 
+/** Private, single-launch control. Never copy this object into the guest job. */
+export interface D1LaunchControl extends RunExecutionControl {
+  readonly approvalExpiresAt: number;
+  readonly checkClaim: () => Promise<void>;
+}
+
 export type D1RunnerRegistration = {
   readonly target: ConnectionRunnerTarget;
   readonly profile: Omit<RunnerProfile, "id" | "executorId">;
-  readonly host: Omit<ConnectionRunnerHost<LaunchApproval>, "getOwnership" | "getConnection" | "imageArtifact">;
+  readonly host: Omit<ConnectionRunnerHost<LaunchApproval, D1LaunchControl>,
+    "getOwnership" | "getConnection" | "imageArtifact">;
 };
 
 /** Private composition only. Explicitly enable the resulting profile in both the API and RunOwner. */
@@ -115,7 +122,10 @@ export async function d1ConnectionRunnerComposition(
       authorize: (invocation, control) => host.authorize(invocation, control),
       async withIsolatedRunner(invocation, control, dispatch, approval) {
         const checkClaim = await claimD1ConnectionLaunch(db, invocation, control, approval);
-        return host.withIsolatedRunner(invocation, control,
+        const launchControl = Object.freeze({
+          ...control, checkClaim, approvalExpiresAt: approval.expiresAt,
+        });
+        return host.withIsolatedRunner(invocation, launchControl,
           async (executor, receipt, beforeSend) => {
             // Finish host readiness before Core refreshes access and image trust.
             if (beforeSend) await beforeSend();

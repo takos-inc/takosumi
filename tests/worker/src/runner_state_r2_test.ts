@@ -3488,3 +3488,78 @@ async function bytesFromR2PutValue(
   }
   return new Uint8Array(await new Response(value).arrayBuffer());
 }
+
+test("a connection container sends one Plan and leaves only encrypted artifacts in operator storage", async () => {
+  const { connectionContainerRunner } = await import("../../../worker/src/connection_container_runner.ts");
+  const { assertStoredRunLease } = await import("../../../worker/src/stored-service-owner-context.ts");
+  const { SqliteFakeD1 } = await import("../../helpers/deploy-control/sqlite_fake_d1.ts");
+  const db = new SqliteFakeD1();
+  await db.prepare("create table runs (id text, space_id text, status text, lease_token text, run_json text)").run();
+  await db.prepare("insert into runs values('plan_1','spc_1','running','lease-original',?)")
+    .bind(JSON.stringify({ id: "plan_1", workspaceId: "spc_1", status: "running" })).run();
+  const runId = "plan_1", profileId = "oci-reviewed", executorId = "isolated";
+  const authority = FIXTURE_EXECUTION_EVIDENCE_AUTHORITY;
+  const input = { runId, planRunId: runId, profileId, executorId, workspaceId: "spc_1", capsuleId: "inst_1",
+    connectionRevision: "rev", connectionId: "conn", ownerAccountId: "owner", requestedBy: "owner",
+    phase: "plan" as const, imageDigest: authority.executorArtifact.digest };
+  const job = {
+    planRun: { id: runId, capsuleId: input.capsuleId, workspaceId: input.workspaceId, runnerProfileId: profileId },
+    runnerProfile: { id: profileId, executorId, executionEvidenceAuthority: authority },
+    stateScope: { ...SCOPE, generation: 0, stateRef: STATE_PREFIX + "/00000000.tfstate.enc" },
+    variables: {},
+  } as unknown as import("../../../core/domains/deploy-control/mod.ts").OpenTofuPlanJob;
+  const key = "workspaces/spc_1/capsules/inst_1/runs/plan_1/plan.bin";
+  for (const mode of ["ok", "foreign", "lost", "pretend-stored"]) {
+    const artifacts = new FakeR2Bucket();
+    const env = { TAKOSUMI_CONTROL_DB: db, R2_ARTIFACTS: artifacts, R2_STATE: new FakeR2Bucket(),
+      TAKOSUMI_SECRET_STORE_PASSPHRASE: TEST_PASSPHRASE,
+      RUNNER: { idFromName() { throw Error("default Runner used"); } } } as unknown as CloudflareWorkerEnv;
+    const calls: string[] = [];
+    const runner = connectionContainerRunner(env, { storage: new FakeDoStorage() } as unknown as
+      import("../../../worker/src/durable/OpenTofuRunnerObject.ts").ContainerHostContext,
+      input, { runLease: { runId, leaseToken: "lease-original" }, approvalExpiresAt: Date.now() + 30_000,
+        checkClaim: () => assertStoredRunLease(db, { runId, leaseToken: "lease-original" }) }, {
+        async fetch(request) {
+          const path = new URL(request.url).pathname;
+          calls.push(path);
+          assert(!JSON.stringify([...request.headers]).includes("lease-original"));
+          if (path === "/healthz") {
+            if (mode === "lost") await db.prepare("update runs set lease_token='successor'").run();
+            return Response.json({ ok: true });
+          }
+          if (path === "/runs/plan_1") {
+            assert(!(await request.text()).includes("lease-original"));
+            const artifact = mode === "pretend-stored"
+              ? { kind: "object-storage", ref: "r2://takos-artifacts/" + key }
+              : { kind: "runner-local", ref: "runner-local://plan_1/tfplan" };
+            return Response.json({ status: "succeeded", planDigest: PLAN_DIGEST,
+              planArtifact: { ...artifact, digest: PLAN_DIGEST } });
+          }
+          if (path === "/runs/plan_1/artifacts/tfplan") return new Response(PLAN_BYTES);
+          return new Response(null, { status: 404 });
+        },
+      });
+    if (mode === "ok") {
+      assert.equal((await runner.plan(job)).planArtifact.ref, "r2://takos-artifacts/" + key);
+      const stored = await artifacts.get(key + ".enc");
+      assert(stored);
+      const sealed = new Uint8Array(await stored.arrayBuffer());
+      assert.notDeepEqual(sealed, PLAN_BYTES);
+      assert.deepEqual(await StateArtifactCrypto.fromEnv({ TAKOSUMI_SECRET_STORE_PASSPHRASE: TEST_PASSPHRASE })
+        .open(sealed, PLAN_DIGEST), PLAN_BYTES);
+      await assert.rejects(runner.plan(job));
+      assert.equal(calls.filter(path => path === "/runs/plan_1").length, 1);
+    } else {
+      await assert.rejects(runner.plan(mode === "foreign"
+        ? { ...job, stateScope: { ...job.stateScope!, workspaceId: "other" } } : job));
+      assert.equal(await artifacts.get(key + ".enc"), null);
+      if (mode === "foreign") assert.equal(calls.length, 0);
+      if (mode === "lost") {
+        assert.deepEqual(calls, ["/healthz"]);
+        await db.prepare("update runs set lease_token='lease-original'").run();
+      }
+      if (mode === "pretend-stored") assert(calls.includes("/runs/plan_1"));
+    }
+    assert.equal(await artifacts.get(key), null);
+  }
+});

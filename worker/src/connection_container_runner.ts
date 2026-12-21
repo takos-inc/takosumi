@@ -1,0 +1,155 @@
+import type { ConnectionRunnerInvocation } from "../../core/domains/deploy-control/connection_runner.ts";
+import type { OpenTofuApplyJob, OpenTofuDestroyJob, OpenTofuPlanJob, OpenTofuRunner } from "../../core/domains/deploy-control/runner_contract.ts";
+import { executionEvidenceAuthoritiesEqual } from "../../core/domains/deploy-control/runner_profiles.ts";
+import type { CloudflareWorkerEnv } from "./bindings.ts";
+import { CloudflareContainerOpenTofuRunner } from "./container_runner.ts";
+import { connectionRunRelay, type ContainerHostContext } from "./durable/OpenTofuRunnerObject.ts";
+import type { LaunchApproval } from "../../core/domains/deploy-control/connection_launch.ts";
+import type { D1LaunchControl, D1RunnerRegistration } from "./d1_connection_runner.ts";
+import { STORED_RUN_LEASE_HEADER } from "./stored-service-owner-context.ts";
+
+type ContainerReceipt = Readonly<{
+  runId: string;
+  profileId: string;
+  imageDigest: string;
+  isolation: "single-run";
+}>;
+
+/** The trusted host allocates a fresh task and owns recovery on lost replies.
+ * Its private client supplies just an HTTP channel to the guest. */
+interface ContainerDriver {
+  withTask<T>(
+    invocation: ConnectionRunnerInvocation, control: D1LaunchControl, approval: LaunchApproval,
+    use: (receipt: ContainerReceipt, transport: { fetch(request: Request): Promise<Response> }) => Promise<T>,
+  ): Promise<T>;
+  contextForRun(runId: string): Promise<ContainerHostContext>;
+}
+
+export function connectionContainerLauncher(
+  env: CloudflareWorkerEnv, driver: ContainerDriver,
+): D1RunnerRegistration["host"]["withIsolatedRunner"] {
+  return async (invocation, control, dispatch, approval) => {
+    const context = await driver.contextForRun(invocation.runId);
+    await control.checkClaim();
+    return driver.withTask(invocation, control, approval, (receipt, transport) => {
+      const executor = connectionContainerRunner(env, context, invocation, control, transport);
+      return dispatch(executor, receipt);
+    });
+  };
+}
+
+function refuse(): never {
+  throw new Error("Connection Runner dispatch unavailable");
+}
+
+/** Operator-side adapter for a single task already started by the approved
+ * launcher. Only the transport crosses into the container. The caller keeps
+ * one durable context per Run and remains responsible for task retirement. */
+export function connectionContainerRunner(
+  env: CloudflareWorkerEnv,
+  context: ContainerHostContext,
+  invocation: ConnectionRunnerInvocation,
+  control: D1LaunchControl,
+  transport: { fetch(request: Request): Promise<Response> },
+): OpenTofuRunner {
+  const { runId, planRunId, phase, workspaceId, capsuleId, profileId, imageDigest, executorId } = invocation;
+  if (!control.runLease?.leaseToken || control.runLease.runId !== runId ||
+      (phase === "plan") !== (planRunId === runId)) refuse();
+  const lease = Object.freeze({ ...control.runLease });
+  const signal = control.signal;
+  const deadline = control.deadlineAt;
+  const check = () => {
+    if (!Number.isSafeInteger(control.approvalExpiresAt) || Date.now() >= control.approvalExpiresAt) refuse();
+    signal?.throwIfAborted();
+    if (deadline !== undefined && Date.now() >= deadline) refuse();
+  };
+  let used = false;
+  let sent = false;
+  let guestId: string;
+  const relayEnv = invocation.computeProvider === "operator" ? env :
+    { ...env, TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "0" };
+  const { relay, planRef } = connectionRunRelay(context, relayEnv, {
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (request.headers.has(STORED_RUN_LEASE_HEADER)) refuse();
+      // The relay restores a reviewed Plan under its original ID. The lease
+      // and durable mutation record still belong to the current Apply Run.
+      const root = "/runs/" + encodeURIComponent(guestId);
+      if (path !== "/healthz" && path !== root && !path.startsWith(root + "/")) refuse();
+      if (path === root && request.method === "POST") {
+        if (sent) refuse();
+        sent = true;
+      }
+      // The original lease may expire during cold start or an R2 download.
+      // Acknowledged mutations can still return State after cancellation.
+      if (request.method !== "GET") {
+        check();
+        await control.checkClaim();
+        check();
+      }
+      return transport.fetch(request);
+    },
+  });
+  const runner = new CloudflareContainerOpenTofuRunner({
+    ...env,
+    TAKOSUMI_RUNNER_CAPACITY_RETRY_ATTEMPTS: "1",
+    RUNNER: {
+      idFromName: name => name === runId ? name : refuse(),
+      get: id => id === runId ? relay : refuse(),
+    },
+  });
+  const admitted = { runLease: lease, signal, deadlineAt: deadline };
+  async function accept(action: typeof phase, job: OpenTofuPlanJob | OpenTofuApplyJob | OpenTofuDestroyJob) {
+    check();
+    const { planRun, runnerProfile, stateScope } = job;
+    const evidence = runnerProfile.executionEvidenceAuthority;
+    if (used || phase !== action || planRun.id !== planRunId || planRun.runnerProfileId !== profileId ||
+        planRun.capsuleId !== capsuleId || planRun.workspaceId !== workspaceId ||
+        runnerProfile.id !== profileId || runnerProfile.executorId !== executorId ||
+        evidence?.executorArtifact.digest !== imageDigest || !evidence.executorArtifact.immutable ||
+        stateScope?.subject?.kind !== "capsule" || stateScope.subject.id !== capsuleId ||
+        stateScope.workspaceId !== workspaceId) refuse();
+    used = true;
+    guestId = job.privateRunFiles?.length ? runId : planRunId;
+    const ref = planRef(planRunId, job);
+    if ("applyRun" in job && (job.applyRun.id !== runId || job.applyRun.planRunId !== planRunId ||
+        job.planArtifact.kind !== "object-storage" || job.planArtifact.ref !== ref ||
+        job.planArtifact.digest !== planRun.planDigest ||
+        !job.executionEvidenceAuthority || !executionEvidenceAuthoritiesEqual(job.executionEvidenceAuthority, evidence))) refuse();
+    // Apply can restore the Plan before the usual health probe. Wait only
+    // on health, never replay an artifact upload or a job to start a task.
+    const end = Math.min(Date.now() + 30_000, control.approvalExpiresAt, deadline ?? Infinity);
+    const timeout = AbortSignal.timeout(Math.max(0, Math.floor(end - Date.now())));
+    const ready = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    while (true) {
+      ready.throwIfAborted();
+      const response = await transport.fetch(new Request("https://opentofu-runner.internal/healthz",
+        { signal: ready })).catch(() => undefined);
+      await response?.body?.cancel().catch(() => {});
+      ready.throwIfAborted();
+      if (response?.ok) break;
+      if (response && response.status < 500) refuse();
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    check();
+    await control.checkClaim();
+    check();
+    return ref;
+  }
+  return {
+    async plan(job) {
+      const expected = await accept("plan", job);
+      const result = await runner.plan(job, admitted);
+      if (result.planArtifact.kind !== "object-storage" || result.planArtifact.ref !== expected) refuse();
+      return result;
+    },
+    async apply(job) {
+      await accept("apply", job);
+      return runner.apply(job, admitted);
+    },
+    async destroy(job) {
+      await accept("destroy", job);
+      return runner.destroy(job, admitted);
+    },
+  };
+}

@@ -317,6 +317,34 @@ itself does not enable container launches.
    reconcile by Run ID with the launcher and committed State. Never delete
    the claim or repeat a mutation to obtain a receipt.
 
+#### Using the encrypted relay with an isolated task
+
+Set the D1 registration's `host.withIsolatedRunner` to
+[`connectionContainerLauncher(env, driver)`](../../worker/src/connection_container_runner.ts).
+The trusted host provides two operations.
+
+- `contextForRun(runId)` returns durable, operator-controlled storage for
+  that Run's mutation receipts. Reopen the same storage after an interruption.
+- `withTask(invocation, control, approval, use)` opens one isolated task,
+  verifies its actual image and identity, and calls `use(receipt, transport)`.
+  Keep the launch credential, D1 claim and lease on the host. Retire the
+  task after confirmed completion. Reconcile unknown outcomes against
+  the original task and storage before cleanup.
+
+Only the private HTTP transport carries Runner requests. On a local
+Docker host, [`dockerRunnerTransport(containerId)`](../../deploy/node-postgres/src/docker-runner-transport.ts)
+uses the exact full container ID with the local daemon. The Bun guest must
+serve the standard Runner protocol on loopback port 8080. No published port
+is needed. The pipe limits each body to 50 MiB. Cancelling the CLI does not
+prove that the guest stopped. The driver owns termination and recovery.
+
+The relay verifies readiness and the D1 claim before uploading inputs.
+It seals the actual Plan in the operator artifact bucket and restores it
+for the next task. State uses the existing encrypted version allocation.
+A customer task cannot substitute an external Plan reference. A remote
+host still needs an authenticated private channel and explicit launch
+authorization. Registering this adapter alone creates neither.
+
 The adapter does not create an OCI host, provision a connection or assign
 a billing policy. The launcher owns isolated execution, live permission
 checks, termination and cleanup. Keep launch credentials out of the guest.
