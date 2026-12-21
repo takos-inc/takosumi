@@ -308,6 +308,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
  * dispatch authority for a profile's `executorId`.
  */
 export interface RunnerHostComposition {
+  /** Trusted host code. Only a matching, enabled, immutable profile may launch. */
+  readonly connectionRunners?: readonly Omit<import("./d1_connection_runner.ts").D1RunnerRegistration, "profile">[];
   readonly profiles: readonly import("@takosumi/internal/deploy-control-api").RunnerProfile[];
   readonly executors?: import("../../core/domains/deploy-control/mod.ts").OpenTofuRunnerExecutorRegistry;
   /**

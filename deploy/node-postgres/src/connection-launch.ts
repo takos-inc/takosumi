@@ -1,33 +1,14 @@
 import type { SqlClient } from "../../../core/adapters/storage/sql.ts";
-import type { ConnectionRunnerApproval, ConnectionRunnerInvocation } from "../../../core/domains/deploy-control/connection_runner.ts";
-import { OpenTofuControllerError, RUN_HEARTBEAT_STALE_MS, type RunExecutionControl } from "../../../core/domains/deploy-control/mod.ts";
-import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
-
-export interface LaunchApproval extends ConnectionRunnerApproval {
-  /** A globally unique, single-use identifier issued by the host, never a credential. */
-  readonly approvalId: string;
-  readonly expiresAt: number;
-}
-
-function refused(): never {
-  throw new OpenTofuControllerError("failed_precondition", "Runner launch was not admitted.",
-    { reason: "runner_launch_not_admitted" });
-}
+import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-control/connection_runner.ts";
+import { RUN_HEARTBEAT_STALE_MS, type RunExecutionControl } from "../../../core/domains/deploy-control/mod.ts";
+import { prepareConnectionLaunch, refuseConnectionLaunch as refused, type LaunchApproval } from "../../../core/domains/deploy-control/connection_launch.ts";
+export type { LaunchApproval };
 
 /** Commit before contacting the launcher. Never erase a claim on an ambiguous response. */
 export async function claimConnectionLaunch(
   client: SqlClient, input: ConnectionRunnerInvocation, control: RunExecutionControl, approval: LaunchApproval,
 ): Promise<void> {
-  const lease = control.runLease;
-  const deadline = Math.min(approval.expiresAt, control.deadlineAt ?? Infinity);
-  if (!lease?.leaseToken || lease.runId !== input.runId ||
-      approval.executionApproved !== true || approval.spendingApproved !== true ||
-      typeof approval.approvalId !== "string" || !approval.approvalId.trim() ||
-      approval.approvalId !== approval.approvalId.trim() || approval.approvalId.length > 256 ||
-      !Number.isSafeInteger(approval.expiresAt) || !Number.isFinite(deadline) || deadline <= Date.now()) refused();
-  control.signal?.throwIfAborted();
-  const approvalDigest = await stableJsonDigest(approval.approvalId);
-  const invocationDigest = await stableJsonDigest(input);
+  const { lease, approvalDigest, invocationDigest, deadline } = await prepareConnectionLaunch(input, control, approval);
   // Lock the same Run as takeover/settlement. Check time after acquiring the
   // lock, then let both unique keys arbitrate competing admissions.
   const result = await client.query<{ run_id: string }>(

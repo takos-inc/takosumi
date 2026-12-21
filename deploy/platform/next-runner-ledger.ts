@@ -1,4 +1,5 @@
 /** No routes. Only the isolated Hosted rehearsal may bind this named RPC. */
+import { ensureD1OpenTofuLedgerSchema } from "../../core/adapters/storage/control-d1/store.ts";
 import { checkOwner } from "./next-runner-owner.ts";
 export { RehearsalRunOwner } from "./next-runner-owner.ts";
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -21,6 +22,10 @@ async function open(env: Env, initialize: boolean, decisions?: Decision[]) {
   if (existing) {
     const head = (await db.prepare("select max(version) as head from schema_migrations").first<{head:number}>())?.head;
     if (head !== 80 && head !== 81) return denied();
+  } else {
+    // The dedicated owner rehearsal has a separate, pinned v80 -> v81
+    // release path. Never provision a later Core schema behind its back.
+    await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 81 });
   }
   return openRunnerRehearsal(env, initialize, {
     quotaPolicy: {
@@ -39,7 +44,7 @@ async function open(env: Env, initialize: boolean, decisions?: Decision[]) {
         ? { reasons: [] } : denied(),
       captureRunBilling: denied, releaseReservation: denied, assertReservationSatisfied: denied,
     },
-  }, undefined, existing ? "verify-bootstrap" : "bootstrap");
+  }, undefined, "verify-bootstrap");
 }
 
 export class RunnerLedger extends WorkerEntrypoint<Env> {

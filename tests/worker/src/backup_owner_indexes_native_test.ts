@@ -503,10 +503,10 @@ test("native exact71/72/73/74/75/76 request bridge separates ordinary, billing, 
   } finally { await f.close(); }
 }, 60_000);
 
-test("cold D1 verification reads the v81 index catalog within a single scan budget", async () => {
+test("cold D1 verification reads the v82 index catalog within a single scan budget", async () => {
   const f = await fixture();
   try {
-    await ensureD1OpenTofuLedgerSchema(f.db, { throughMigrationVersion: 81 });
+    await ensureD1OpenTofuLedgerSchema(f.db, { throughMigrationVersion: 82 });
     const statements: string[] = [];
     await verifyD1OpenTofuLedgerSchemaPredeployed({
       batch: rejectBatch,

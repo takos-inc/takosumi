@@ -35,6 +35,15 @@ and check for active runs before applying. After release verify issuer
 `/readyz` and the Store sign-in redirect as well as the platform.
 An issuer built for v79 will return 503 on v81 even after fence release.
 
+For v82, roll out readers accepting both v81 and v82 before changing the
+shared ledger. A v81-only reader cannot be restored after migration. The
+new `connection_runner_launches` table starts empty. Its Run ID and approval
+digest must each be unique. Do not enable [connection-backed execution](../concepts/credentials.md#connection-runners-on-a-worker-with-control-d1)
+until verification and fence release. To suspend launches, disable the
+registrations while retaining the table and claims for reconciliation.
+The isolated Runner rehearsal owns a separate v81 ledger and never upgrades
+the shared database.
+
 Selecting this surface fixes the staging environment; caller-supplied
 `--environment` arguments are refused. There is no official production in-place
 schema surface in the generic lane. A temporary, explicit production owner lane

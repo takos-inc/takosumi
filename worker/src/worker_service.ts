@@ -1,3 +1,4 @@
+import { resolveD1RunnerExecutors } from "./d1_connection_runner.ts";
 import { bindRunOwnerDispatch, type RunOwnerDispatch } from "./committed_apply_recovery.ts";
 import {
   type CreateTakosumiServiceOptions,
@@ -120,6 +121,7 @@ interface WorkerServiceOptions {
   readonly runnerProfiles?: readonly RunnerProfile[];
   readonly defaultRunnerProfileId?: string;
   readonly runnerExecutors?: OpenTofuRunnerExecutorRegistry;
+  readonly connectionRunners?: RunnerHostComposition["connectionRunners"];
   /** Host-pinned immutable identities for terminal mutation evidence. */
   readonly executionEvidenceAuthority?: RunnerHostComposition["executionEvidenceAuthority"];
   readonly releaseActivator?: ReleaseActivator;
@@ -203,6 +205,9 @@ export async function createWorkerServiceApp(
       schemaMode: controlD1SchemaMode ?? "bootstrap",
     },
   );
+  const runnerExecutors = options.connectionRunners?.length
+    ? await resolveD1RunnerExecutors(env.TAKOSUMI_CONTROL_DB, options)
+    : options.runnerExecutors;
   const adapters = createWorkerAdapters(env);
   const enqueueRun = options.enqueueRun ?? openTofuRunOwnerEnqueuer(env);
   const enqueueSourceSync =
@@ -484,8 +489,8 @@ export async function createWorkerServiceApp(
     interfaceOAuth2ResourceAuthorizer,
     operatorCapabilities,
     opentofuRunner,
-    ...(options.runnerExecutors
-      ? { opentofuRunnerExecutors: options.runnerExecutors }
+    ...(runnerExecutors
+      ? { opentofuRunnerExecutors: runnerExecutors }
       : {}),
     ...(options.executionEvidenceAuthority
       ? { executionEvidenceAuthority: options.executionEvidenceAuthority }

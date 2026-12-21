@@ -283,6 +283,36 @@ receipt and must keep the launch credential outside the guest. Plan, Apply
 and Destroy use independent admissions. A customer profile does not grant a
 paid official Runner entitlement.
 
+### Connection Runners on a Worker with Control D1
+
+Use the [Control D1 rollout](../operations/control-d1-schema-predeploy.md)
+before enabling a connection launcher. The API and RunOwner both require
+the same trusted host code and reviewed profile. A Provider connection by
+itself does not enable container launches.
+
+1. On a managed v82 database, use
+   [d1ConnectionRunnerComposition](../../worker/src/d1_connection_runner.ts)
+   with approved targets, immutable profile templates and launcher adapters
+   to resolve the current profile IDs. Review and pin the resulting profiles.
+   Keep the ordinary default executor separate.
+2. Supply the pinned profiles in `TAKOSUMI_RUNNER_HOST_COMPOSITION.profiles`.
+   In the same host code, supply `connectionRunners` with the corresponding
+   target and host for each distinct executor. Do not also register that
+   executor in `executors`. Enable only approved IDs in
+   `TAKOSUMI_ENABLED_RUNNER_PROFILES`. A changed connection needs a fresh
+   review and a new profile ID. Never select it as the default.
+3. The host checks current Workspace access for the connection owner and
+   authorizes the actual requester, operation, cost and target. It returns
+   a unique approval ID and an absolute expiry in milliseconds.
+   D1 consumes the approval and Run atomically before the launcher is called.
+   A claim is not evidence that a container ran. On an uncertain result,
+   reconcile by Run ID with the launcher and committed State. Never delete
+   the claim or repeat a mutation to obtain a receipt.
+
+The adapter does not create an OCI host, provision a connection or assign
+a billing policy. The launcher owns isolated execution, live permission
+checks, termination and cleanup. Keep launch credentials out of the guest.
+
 ## Running one module against different credentials
 
 Modules carry no credentials. Which Connection is used is decided by the Capsule's
