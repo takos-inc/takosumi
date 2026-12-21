@@ -61,6 +61,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.restoreLinkVersion": "Restore the linked version",
   "installStore.useLatest": "Switch to the latest stable version",
   "installStore.useDefaultBranch": "Switch to the default branch",
+  "installStore.reviewCandidateSettings": "Review installation settings",
   "installStore.candidateVersion": "Staging version",
   "installStore.candidateHint": "Use this version only for a new test installation with no existing data.",
   "installStore.selectCandidate": "Select this version",

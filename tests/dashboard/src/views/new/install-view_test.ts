@@ -346,6 +346,7 @@ describe("attempt-driven install page", () => {
   test("the candidate offers one clear Install CTA and one collapsed Details disclosure without localStorage resume detours", () => {
     const candidate = between(view, '<Match when={stage() === "candidate"}>', "</Match>");
     expect(candidate).toContain('t("installStore.prepare")');
+    expect(candidate).toContain('t("installStore.reviewCandidateSettings")');
     expect(candidate).toContain('t("installStore.prepareAnother")');
     expect(candidate).not.toContain("resumableAttempts");
     expect(candidate).not.toContain('t("installStore.resumeAttempt")');

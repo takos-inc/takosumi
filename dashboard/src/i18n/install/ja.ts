@@ -59,6 +59,7 @@ export const jaInstall = {
   "installStore.restoreLinkVersion": "リンクで指定されたバージョンに戻す",
   "installStore.useLatest": "最新の安定バージョンに切り替える",
   "installStore.useDefaultBranch": "既定のブランチに切り替える",
+  "installStore.reviewCandidateSettings": "インストール設定を確認",
   "installStore.candidateVersion": "ステージング用バージョン",
   "installStore.candidateHint": "新規インストールの動作確認用です。既存のデータには使用しないでください。",
   "installStore.selectCandidate": "このバージョンを選択",

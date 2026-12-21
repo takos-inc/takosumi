@@ -1,6 +1,6 @@
-import { storeCandidate } from "./store-candidate.ts";
 /** One selected app. Validate the one-shot Store handoff after the chunk
  * and messages load, against the current account, URL and exact source. */
+import { storeCandidate } from "./store-candidate.ts";
 import {
   batch,
   createEffect,
@@ -754,7 +754,7 @@ export default function AppInstallPage(props: {
     return meta ? meta.tcsProviderLabel(provider) : provider.trim();
   };
   const listingBadge = () => {
-    if (!isListingCandidate() || listing.loading || !listingMatchesCandidate()) return undefined;
+    if (candidateCommit() || !isListingCandidate() || listing.loading || !listingMatchesCandidate()) return undefined;
     const detail = resolvedListing();
     if (!detail) return undefined;
     const text = localizedListingText(detail.detailBadge);
@@ -1649,7 +1649,9 @@ export default function AppInstallPage(props: {
                             onTouchStart={preloadInstallScreen}
                           >
                             {partialInventory() && !needsFreshInstalledBeforeStart()
-                              ? t("installStore.installSeparate") : t("installStore.prepare")}
+                              ? t("installStore.installSeparate")
+                              : candidateCommit() && ref().trim() === candidateCommit()
+                                ? t("installStore.reviewCandidateSettings") : t("installStore.prepare")}
                           </Button>
                         </div>
                         <Show when={partialInventory() && !needsFreshInstalledBeforeStart()}>
