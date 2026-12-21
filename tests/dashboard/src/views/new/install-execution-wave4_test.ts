@@ -274,6 +274,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         ${scopeAndRetryBlock}
         const billingReadOnly = props.billingReadOnly;
         const isInstall = () => props.purpose === "install";
+        ${between(source, "  const pendingPlan = createMemo", "  const runnerReview = usePlanRunnerReview")}
         ${between(source, "  const canReviewAfterBilling =", "  const restartWithLatestSource =")}
         return {
           run,
@@ -286,7 +287,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
           applyAttempt,
           identifyApply,
           retryFailedInstall,
-          planBillingDenied, reviewAfterBilling,
+          planBillingDenied, reviewAfterBilling, pendingPlan,
         };
       `;
 
@@ -352,6 +353,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         readonly retryFailedInstall: () => Promise<void>;
         readonly planBillingDenied: () => boolean;
         readonly reviewAfterBilling: () => Promise<void>;
+        readonly pendingPlan: () => string | undefined;
       };
 
       return {
@@ -592,8 +594,10 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
       expect(h.logRequests.some((r) => r.id === "plan_retried_2")).toBe(false);
 
       const retriedReq = h.runRequests.find((r) => r.id === "plan_retried_2")!;
-      retriedReq.resolve(makeRun("plan_retried_2", "plan", "running"));
+      expect(h.pendingPlan()).toBeUndefined();
+      retriedReq.resolve(makeRun("plan_retried_2", "plan", "queued"));
       await flushMicrotasks();
+      expect(h.pendingPlan()).toBe("workspaceId=ws_1&runnerPlanId=plan_retried_2");
       expect([...h.intervals.values()].filter((i) => i.ms === 2_000)).toHaveLength(0);
       h.tickIntervals(2_000);
       expect(h.logRequests.some((r) => r.id === "plan_retried_2")).toBe(false);

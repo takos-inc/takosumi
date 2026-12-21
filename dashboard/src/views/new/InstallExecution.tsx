@@ -1193,8 +1193,11 @@ export default function InstallExecution(props: Props) {
   const isInstall = () => (props.purpose ?? "install") === "install";
   const pendingPlan = createMemo(() => {
     const plan = runLatest();
-    if (isInstall() || plan?.type !== "plan" || plan.status !== "queued" ||
-      plan.id !== props.planRunId || !plan.workspaceId || props.isAppCurrent?.() === false) return;
+    if (plan?.type !== "plan" || plan.status !== "queued" || !plan.workspaceId ||
+      plan.capsuleId !== props.capsuleId || plan.id !== runId() || props.isAppCurrent?.() === false) return;
+    // The sheet follows the initial Plan. A retry after a partial Apply
+    // has its own Run and must receive a new, independently checked offer.
+    if (isInstall() ? plan.id === props.planRunId : plan.id !== props.planRunId) return;
     return new URLSearchParams({ workspaceId: plan.workspaceId, runnerPlanId: plan.id }).toString();
   });
   const runnerReview = usePlanRunnerReview(pendingPlan, () => false);
@@ -1225,6 +1228,7 @@ export default function InstallExecution(props: Props) {
   const autoApplyCandidate = () =>
     Boolean(
       props.autoApplyArmed &&
+        runId() === props.planRunId &&
         isInstall() &&
         planReady() &&
         runLatest()?.type === "plan" &&
