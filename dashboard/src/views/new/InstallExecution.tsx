@@ -1,5 +1,5 @@
 import "./install-browse.css";
-import { usePlanRunnerReview } from "./install-runner-review.ts";
+import { useDeniedPlanAccount, usePlanRunnerReview } from "./install-runner-review.ts";
 import "./install-view.css";
 import "./install-sheet.css";
 import {
@@ -431,6 +431,25 @@ export function reviewNeedsConfirmation(
     !counts ||
     (counts.destroy ?? 0) > 0 ||
     run?.requiresApproval === true
+  );
+}
+
+/** Mounted per authorized failed Plan so an earlier Workspace link cannot survive a switch. */
+function DeniedPlanBillingLink(props: { readonly run: Run }) {
+  const account = useDeniedPlanAccount(props.run.workspaceId);
+  return (
+    <Show when={account.href()} keyed fallback={
+      <Button variant="secondary" href="/account/usage" target="_blank" rel="noopener noreferrer">
+        {t("installStore.viewUsage")}
+      </Button>
+    }>
+      {(href) => (
+        <Button variant="primary" href={href} target="_blank" rel="noopener noreferrer"
+          onClick={(event) => { if (!account.current()) event.preventDefault(); }}>
+          {t("installStore.reviewPlanBilling")}
+        </Button>
+      )}
+    </Show>
   );
 }
 
@@ -1785,9 +1804,9 @@ export default function InstallExecution(props: Props) {
                     <Button type="button" variant="primary" busy={restarting()} disabled={discarding()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>
                   </Show>
                   <Show when={planBillingDenied()}>
-                    <Button variant="primary" href="/account/usage" target="_blank" rel="noopener noreferrer">
-                      {t("installStore.reviewPlanBilling")}
-                    </Button>
+                    <Show when={current()} keyed>
+                      {(plan) => <DeniedPlanBillingLink run={plan} />}
+                    </Show>
                     <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
                       {t("installStore.runnerSettings")}
                     </Button>

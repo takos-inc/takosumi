@@ -1,8 +1,33 @@
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { billingContributionHref, isHostedBillingLink } from "../../lib/hosted-billing-link.ts";
-import { loadPlatformContributions, platformContributionsForSlot } from "../../lib/platform-contributions.ts";
+import { loadPlatformContributions, platformContributionsForSlot, type PlatformContributionCatalog } from "../../lib/platform-contributions.ts";
+import { isKnownSharedAuthRoutePresent } from "../../lib/shared-auth-session-preflight.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import type { InstallAttempt } from "./use-install-attempt.ts";
+
+/** A failed Plan has no pending spend offer. Only open the account gateway. */
+export function deniedPlanAccountHref(catalog: PlatformContributionCatalog | undefined, workspaceId: string | undefined) {
+  if (!workspaceId || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(workspaceId)) return;
+  const account = platformContributionsForSlot(catalog, "workspace.billing").find(
+    item => isHostedBillingLink(item) && item.href === "/api/v1/billing/account",
+  );
+  if (account) return billingContributionHref(account, workspaceId, false);
+}
+
+export function useDeniedPlanAccount(workspaceId: string | undefined) {
+  const [href, setHref] = createSignal<string>();
+  const session = currentSessionCheck();
+  const current = () => session() && isKnownSharedAuthRoutePresent();
+  if (workspaceId && current()) {
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
+    void loadPlatformContributions({ signal }).then((catalog) => {
+      if (!signal.aborted && current()) setHref(deniedPlanAccountHref(catalog, workspaceId));
+    }).catch(() => {});
+  }
+  return { href, current };
+}
 
 type Review = { readonly href: string; readonly state: "review" | "resume" | "blocked" };
 

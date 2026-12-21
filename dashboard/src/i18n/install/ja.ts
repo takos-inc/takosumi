@@ -188,6 +188,7 @@ export const jaInstall = {
   "installStore.runnerOperatorCost": "インストールには運営側の Runner を使います。Takoserver の場合は組織ごとに月 $2 ＋実行1分あたり $0.01 です。基本料はアプリの稼働と共通で、稼働の従量料金は別途かかります。",
   "installStore.runnerCustomerCost": "この導入には自前の Runner を使います。Takoserver の実行料はかかりません。接続先の利用料は別途ご確認ください。",
   "installStore.runnerProfile": "Runner プロファイル",
+  "installStore.viewUsage": "料金と利用量を見る",
   "installStore.reviewPlanBilling": "契約と支出上限を確認",
   "installStore.runnerSettings": "Runner の設定を開く",
   "installStore.runnerStorageUnavailable": "このブラウザの Runner 設定を読み取れません。アカウント設定で実行先を選んで保存し、ここで再試行してください。",

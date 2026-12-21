@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { locale, setLocale, t } from "../../../../../dashboard/src/i18n/index.ts";
+import { deniedPlanAccountHref } from "../../../../../dashboard/src/views/new/install-runner-review.ts";
 import { installRunNeedsFallbackRead } from "../../../../../dashboard/src/views/new/install-run-polling.ts";
 
 const source = readFileSync(
@@ -65,6 +66,28 @@ test("install failure hint localizes known codes and hides raw codes", () => {
   expect(runFailureHint("apply_failed")).not.toContain("apply_failed");
   expect(runFailureHint("extension_private_failure"))
     .not.toContain("extension_private_failure");
+});
+
+test("a denied Plan links only to the contributed account for its own Workspace, without a spend offer", () => {
+  const account = {
+    id: "hosted-workspace-billing", slot: "workspace.billing", presentation: "link",
+    href: "/api/v1/billing/account", label: "Billing",
+  } as const;
+  const catalog = {
+    kind: "takosumi.platform-extension-contributions@v1", generatedAt: "2026-12-21T00:00:00Z",
+    contributions: [account],
+  } as const;
+  expect(deniedPlanAccountHref(catalog, "ws:mine")).toBe("/api/v1/billing/account?workspaceId=ws%3Amine");
+  expect(deniedPlanAccountHref(undefined, "ws:mine")).toBeUndefined();
+  for (const id of [undefined, "", "ws&runnerPlanId=another", "a".repeat(129)]) {
+    expect(deniedPlanAccountHref(catalog, id)).toBeUndefined();
+  }
+  for (const changed of [
+    { id: "other" }, { slot: "navigation" }, { presentation: "inline-frame" },
+    { href: "/api/v1/billing" }, { href: "/api/v1/billing/account?workspaceId=other" },
+  ] as const) {
+    expect(deniedPlanAccountHref({ ...catalog, contributions: [{ ...account, ...changed }] }, "ws:mine")).toBeUndefined();
+  }
 });
 
 test("only a structured plan denial explains the spending and Runner settings", () => {
@@ -461,7 +484,12 @@ test("initial install retries use the shared selector and a fresh app read", () 
   expect(source).toContain('getCapsule(capsuleId, { cache: "no-store", isCurrent })');
   expect(source).toContain("retryPlanForRun(previous, capsule, retryApi, isCurrent)");
   const billing = source.slice(source.indexOf("<Show when={planBillingDenied()}>"), source.indexOf("<Show when={!planBillingDenied()"));
-  expect(billing).toContain('href="/account/usage"');
+  expect(billing).toContain("<DeniedPlanBillingLink run={plan} />");
+  const link = source.slice(source.indexOf("function DeniedPlanBillingLink"), source.indexOf("export default function InstallExecution"));
+  expect(link).toContain("useDeniedPlanAccount(props.run.workspaceId)");
+  expect(link).toContain('href="/account/usage"');
+  expect(link).toContain('t("installStore.viewUsage")');
+  expect(link).toContain("if (!account.current()) event.preventDefault()");
   expect(billing).toContain('href="/account#runner-settings"');
   expect(billing).not.toContain("onClick=");
   expect(source).toContain("const canRetryApply = () => isInstall();");
