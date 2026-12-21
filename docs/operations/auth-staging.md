@@ -469,3 +469,30 @@ A provider
 rollback is usable only while its schema and authority remain compatible;
 otherwise retain the schema owner's boundary and repair forward. No step
 deletes a Worker, destroys data, rewrites history or switches a production route.
+
+### Capsule owner identity on shared staging
+
+The private `CapsuleOwnerSubject.ownerSubject` entrypoint derives the same
+pairwise subject as the issuer uses at sign-in. The Platform Worker derives the
+public client ID as before. Only the issuer holds its own subject key. The
+entrypoint checks the installer and Capsule name against Control, and validates
+both registration indexes when a client already exists. It has no HTTP handler.
+
+The Platform binding `TAKOSUMI_CAPSULE_OWNER_SUBJECT` targets only
+`takosumi-auth-staging` and the named entrypoint above. Keep the binding in
+the private staging configuration for code updates. A missing or invalid
+response stops an owner-pinned Plan for this issuer. An old registration
+retaining the Platform issuer continues to use its original identity.
+After a change of subject, create and review a new Plan. Do not rewrite
+existing app data, grant a different user the initial owner role, or disable
+the application's owner check.
+
+For the initial binding addition, publish the reviewed Platform code first.
+Confirm that the staging issuer serves the expected named handler on one
+version at 100 percent. Pin the exact already-serving Platform entry and
+dashboard digests, and add only the named service binding. Run the owning
+`takosumi-platform-staging-capsule-owner-subject` surface with
+`apply --config <config> --predecessor <platform-version> --issuer-version <issuer-version> --entry-digest <entry-sha256> --dashboard-digest <dashboard-sha256>`.
+Verify the activated version with `takosumi-platform-staging status`.
+If activation is interrupted, consult serving history before another write.
+Keep the issuer handler available until all callers have been retired.
