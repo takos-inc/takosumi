@@ -1,3 +1,4 @@
+import { registerConnectionReader } from "./connection_recovery.ts";
 import type { ConnectionRunnerInvocation } from "../../core/domains/deploy-control/connection_runner.ts";
 import type { OpenTofuApplyJob, OpenTofuDestroyJob, OpenTofuPlanJob, OpenTofuRunner } from "../../core/domains/deploy-control/runner_contract.ts";
 import { executionEvidenceAuthoritiesEqual } from "../../core/domains/deploy-control/runner_profiles.ts";
@@ -28,14 +29,37 @@ interface ContainerDriver {
 export function connectionContainerLauncher(
   env: CloudflareWorkerEnv, driver: ContainerDriver,
 ): D1RunnerRegistration["host"]["withIsolatedRunner"] {
-  return async (invocation, control, dispatch, approval) => {
+  const launch: D1RunnerRegistration["host"]["withIsolatedRunner"] = async (invocation, control, dispatch, approval) => {
     const context = await driver.contextForRun(invocation.runId);
     await control.checkClaim();
-    return driver.withTask(invocation, control, approval, (receipt, transport) => {
-      const executor = connectionContainerRunner(env, context, invocation, control, transport);
-      return dispatch(executor, receipt);
-    });
+    // A lost retirement acknowledgement must not turn a completed mutation
+    // into a failed Run. Only retain the relay's own successful return value.
+    let confirmed: { result: Awaited<ReturnType<typeof dispatch>> } | undefined;
+    try {
+      return await driver.withTask(invocation, control, approval, async (receipt, transport) => {
+        const executor = connectionContainerRunner(env, context, invocation, control, transport);
+        const result = await dispatch(executor, receipt);
+        if (invocation.phase !== "plan") confirmed = { result };
+        return result;
+      });
+    } catch (error) {
+      if (!confirmed) throw error;
+      console.warn("Connection Runner retirement requires reconciliation", { runId: invocation.runId });
+      return confirmed.result;
+    }
   };
+  registerConnectionReader(launch, async runId => {
+    const context = await driver.contextForRun(runId);
+    const { relay } = connectionRunRelay(context, env, { async fetch() { return refuse(); } });
+    const reader = new CloudflareContainerOpenTofuRunner({
+      ...env, RUNNER: {
+        idFromName: name => name === runId ? name : refuse(),
+        get: id => id === runId ? relay : refuse(),
+      },
+    });
+    return reader.committedApplyReceiptProbe(runId);
+  });
+  return launch;
 }
 
 function refuse(): never {

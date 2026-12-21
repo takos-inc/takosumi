@@ -345,6 +345,17 @@ A customer task cannot substitute an external Plan reference. A remote
 host still needs an authenticated private channel and explicit launch
 authorization. Registering this adapter alone creates neither.
 
+Use the exact function returned by `connectionContainerLauncher` for both
+service compositions. RunOwner associates its read-only recovery capability
+with that function. When reopening a claimed Apply or Destroy, it checks
+the original D1 invocation and reads the same Run's durable context and
+encrypted objects. It will not launch a task to reconstruct missing output.
+Retain the original image and connection registration until outstanding
+operations have settled. To disable all launchers on a v82 host while
+preserving the hold on outstanding claims, supply `connectionRunners: []`.
+Omitting the registry entirely selects the legacy service without D1 launch
+lookup, which also supports pre-v82 databases.
+
 The adapter does not create an OCI host, provision a connection or assign
 a billing policy. The launcher owns isolated execution, live permission
 checks, termination and cleanup. Keep launch credentials out of the guest.

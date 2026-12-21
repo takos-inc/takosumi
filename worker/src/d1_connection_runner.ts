@@ -1,3 +1,4 @@
+import { bindConnectionReader } from "./connection_recovery.ts";
 import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import { D1AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import {
@@ -139,6 +140,7 @@ export async function d1ConnectionRunnerComposition(
     });
     if (!binding) continue;
     profiles.push({ ...profile, id: binding.profileId, executorId });
+    bindConnectionReader(binding.runner, target, binding.connectionRevision, binding.profileId, host.withIsolatedRunner);
     executors.set(executorId, binding.runner);
   }
   return { profiles, executors };

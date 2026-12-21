@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { acquireControlD1MaintenanceFence, releaseControlD1MaintenanceFence } from "../../../worker/src/d1_schema_maintenance.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 import {
-  fakeProviderVault, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority, seedCapsuleModel,
+  fakeProviderVault, fixtureExecutionEvidence, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority, seedCapsuleModel,
 } from "../../helpers/deploy-control/model_fixture.ts";
 import { D1AppOwnershipStore } from "../../../core/domains/app-ownership/store.ts";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
-import { createDefaultRunnerProfiles, OpenTofuController } from "../../../core/domains/deploy-control/mod.ts";
+import { createDefaultRunnerProfiles, OpenTofuController, RUN_HEARTBEAT_STALE_MS, applyExpectedGuardFromPlanRun } from "../../../core/domains/deploy-control/mod.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { createCloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
 import { claimD1ConnectionLaunch, d1ConnectionRunnerComposition, resolveD1RunnerExecutors, type D1RunnerRegistration } from "../../../worker/src/d1_connection_runner.ts";
@@ -197,4 +197,77 @@ test("D1 rechecks the launch after the host is ready and before sending any Plan
     expect((await db.prepare("select run_id from connection_runner_launches").all()).results)
       .toEqual([{ run_id: planRun.id }]);
   }
+});
+
+test("a restarted RunOwner settles a claimed connection Apply once and never launches on a missing receipt", async () => {
+  const { bindRunOwnerDispatch } = await import("../../../worker/src/committed_apply_recovery.ts");
+  const { connectionReceiptProbe, registerConnectionReader } = await import("../../../worker/src/connection_recovery.ts");
+  const { committedApplyReceiptProbeCommand } = await import("../../../core/domains/deploy-control/committed_apply_receipt.ts");
+  let launches = 0, reads = 0, inspections = 0;
+  const digest = `sha256:${"6".repeat(64)}` as const;
+  const f = await fixture(() => async (input, _control, dispatch) => {
+    launches++;
+    if (input.phase !== "plan") throw Error("unexpected mutation");
+    return dispatch({
+      async plan() { return { planDigest: digest, planArtifact: { kind: "runner-local", ref: "opaque", digest }, providerLockArtifact: null }; },
+      async apply() { throw Error("not available"); },
+    }, { runId: input.runId, profileId: input.profileId, imageDigest: input.imageDigest, isolation: "single-run" });
+  });
+  const actor = { actor: ownerAccountId };
+  const { planRun } = await f.controller.createCapsulePlan(f.capsule.id, actor);
+  const plan = await f.controller.runQueuedPlan(planRun.id);
+  expect(plan.status).toBe("succeeded");
+  const { applyRun } = await f.controller.createApplyRun({ planRunId: plan.id, expected: applyExpectedGuardFromPlanRun(plan) }, actor);
+  const runId = applyRun.id;
+  const run = { ...applyRun, status: "running" as const, startedAt: Date.now() - RUN_HEARTBEAT_STALE_MS - 10, heartbeatAt: Date.now() };
+  await f.store.putApplyRun(run);
+  await f.db.prepare("update runs set lease_token='original' where id=?").bind(runId).run();
+  const input = { ...target, phase: "apply" as const, planRunId: plan.id, runId, requestedBy: ownerAccountId,
+    capsuleId: f.capsule.id, profileId: f.profileId, connectionRevision: await stableJsonDigest(connection) };
+  await claimD1ConnectionLaunch(f.db, input, { runLease: {runId, leaseToken:"original"} }, { ...approval(), approvalId: "second" });
+  await f.store.putApplyRun({ ...run, heartbeatAt: run.startedAt });
+  let state: "completed" | "ordinary" | "dispatch_uncertain" = "ordinary";
+  const profile = f.options.runnerProfiles!.find(row => row.id === f.profileId)!;
+  registerConnectionReader(f.registration.host.withIsolatedRunner, async id => committedApplyReceiptProbeCommand({
+    runner: { plan: async () => { throw Error(); }, apply: async () => { throw Error(); } },
+    runId: id,
+    async inspect() { inspections++; return state; },
+    async read({ rawOutputRef }) {
+      reads++;
+      const commit = {
+        stateVersionId: `state_${(await stableJsonDigest({ kind: "takosumi.state-version-id@v1", applyRunId: id })).slice(7)}`,
+        outputId: `out_${(await stableJsonDigest({ kind: "takosumi.output-id@v1", applyRunId: id })).slice(7)}`,
+      };
+      const executionEvidence = fixtureExecutionEvidence({ applyRun: run, planRun: plan, planArtifact: plan.planArtifact!,
+        runnerProfile: profile, executionEvidenceAuthority: authority, executionEvidenceCommit: commit }, "apply");
+      return { admittedExecutionAuthority: authority, result: { stateDigest: digest, rawOutputRef, outputs: {}, executionEvidence } };
+    },
+  }));
+  const executors = await resolveD1RunnerExecutors(f.db, f.options);
+  const controller = new OpenTofuController({ store: f.store, appOwnership: new D1AppOwnershipStore(f.db, f.store),
+    runnerProfiles: f.options.runnerProfiles, runnerExecutors: executors, artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+    vault: fakeProviderVault() as never, executionEvidenceAuthority: authority, enqueueRun: async () => {} });
+  const dispatch = bindRunOwnerDispatch({ operations: controller }, {
+    committedApplyReceiptProbe() { throw Error("wrong Runner"); },
+  }, (id, workspace) => connectionReceiptProbe(f.db, executors, id, workspace));
+  const resume = () => dispatch({ action: "apply", runId, workspaceId });
+  await expect(connectionReceiptProbe(f.db, executors, runId, "other")).rejects.toThrow("scope");
+  expect(await connectionReceiptProbe(f.db, new Map(), runId, workspaceId)).toBe("hold");
+  const original = await f.db.prepare("select invocation_digest from connection_runner_launches where run_id=?")
+    .bind(runId).first<{ invocation_digest: string }>();
+  await f.db.prepare("update connection_runner_launches set invocation_digest='changed' where run_id=?").bind(runId).run();
+  await resume();
+  expect([inspections, reads]).toEqual([0, 0]);
+  await f.db.prepare("update connection_runner_launches set invocation_digest=? where run_id=?")
+    .bind(original!.invocation_digest, runId).run();
+  await resume();
+  state = "dispatch_uncertain";
+  await resume();
+  expect((await f.store.getApplyRun(runId))?.status).toBe("running");
+  expect([launches, inspections, reads]).toEqual([1,2,0]);
+  state = "completed";
+  await resume();
+  expect((await f.store.getApplyRun(runId))?.status).toBe("succeeded");
+  expect((await f.store.getCapsule(f.capsule.id))?.currentStateGeneration).toBe(1);
+  expect([launches, inspections, reads]).toEqual([1,3,1]);
 });

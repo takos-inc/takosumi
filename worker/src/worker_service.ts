@@ -1,3 +1,4 @@
+import { connectionReceiptProbe } from "./connection_recovery.ts";
 import { resolveD1RunnerExecutors } from "./d1_connection_runner.ts";
 import { bindRunOwnerDispatch, type RunOwnerDispatch } from "./committed_apply_recovery.ts";
 import {
@@ -205,7 +206,7 @@ export async function createWorkerServiceApp(
       schemaMode: controlD1SchemaMode ?? "bootstrap",
     },
   );
-  const runnerExecutors = options.connectionRunners?.length
+  const runnerExecutors = options.connectionRunners !== undefined
     ? await resolveD1RunnerExecutors(env.TAKOSUMI_CONTROL_DB, options)
     : options.runnerExecutors;
   const adapters = createWorkerAdapters(env);
@@ -525,7 +526,10 @@ export async function createWorkerServiceApp(
   ownNotificationOperations = service.operations;
   if (mode === "run-owner") {
     return Object.assign(service, {
-      dispatchOwnedRun: bindRunOwnerDispatch(service, opentofuRunner),
+      dispatchOwnedRun: bindRunOwnerDispatch(service, opentofuRunner,
+        options.connectionRunners !== undefined && runnerExecutors
+          ? (runId, workspaceId) => connectionReceiptProbe(env.TAKOSUMI_CONTROL_DB, runnerExecutors, runId, workspaceId)
+          : undefined),
     });
   }
   return service;

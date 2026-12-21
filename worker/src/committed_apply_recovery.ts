@@ -1,3 +1,4 @@
+import { OpenTofuControllerError } from "../../core/domains/deploy-control/errors.ts";
 import type { TakosumiOperations } from "../../core/bootstrap.ts";
 import type { RunDispatchControl } from "../../core/domains/deploy-control/mod.ts";
 import type { CloudflareContainerOpenTofuRunner } from "./container_runner.ts";
@@ -14,21 +15,23 @@ export type RunOwnerDispatch = (
 export function bindRunOwnerDispatch(
   service: { readonly operations: Operations },
   runner: ApplyReceiptReader,
+  connection?: (runId: string, workspaceId: string) => Promise<ReturnType<ApplyReceiptReader["committedApplyReceiptProbe"]> | "hold" | undefined>,
 ): RunOwnerDispatch {
-  return (dispatch, control = {}) => {
+  return async (dispatch, control = {}) => {
     const operations = service.operations;
-    return operations.dispatchQueuedRun(dispatch, {
-      ...control,
-      ...(dispatch.action === "apply"
-        ? applyReceiptControl(runner, dispatch.runId)
-        : {}),
-    });
+    if (dispatch.action !== "apply") return operations.dispatchQueuedRun(dispatch, control);
+    const claimed = connection && await connection(dispatch.runId, dispatch.workspaceId);
+    // Leave the running ledger row for the owner's observation/repair loop.
+    // A retired launcher or revoked assignment cannot attest a failed mutation.
+    if (claimed === "hold") return;
+    try {
+      await operations.dispatchQueuedRun(dispatch, {
+        ...control,
+        committedApplyReceiptProbe: claimed ?? runner.committedApplyReceiptProbe(dispatch.runId),
+      });
+    } catch (error) {
+      if (claimed && error instanceof OpenTofuControllerError && error.code === "failed_precondition") return;
+      throw error;
+    }
   };
-}
-
-function applyReceiptControl(
-  runner: ApplyReceiptReader,
-  runId: string,
-): Pick<RunDispatchControl, "committedApplyReceiptProbe"> {
-  return { committedApplyReceiptProbe: runner.committedApplyReceiptProbe(runId) };
 }
