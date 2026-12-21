@@ -16,7 +16,7 @@ export const jaRunErrors = {
   "run.summary.failedHint": "診断ログで原因を確認できます。",
   "run.viewExecution": "実行の詳細を開く",
   "runError.allowanceExhausted": "接続先クラウドの利用枠または残高が不足しています。「接続」から接続先の残高を確認するか、不要なアプリを整理してからもう一度お試しください。",
-  "runError.applyFailed": "理由とログを確認してから、もう一度お試しください。",
+  "runError.applyFailed": "一部の変更はすでに適用されている可能性があります。再試行の前に、ログと接続先のリソースを確認してください。",
   "runError.backupFailed": "復元ポイントの作成に失敗しました。もう一度お試しください。",
   "runError.mutationIndeterminate": "操作が完了したか確認できません。実行を繰り返す前に、管理者に結果の確認を依頼してください。",
   "runError.outputProjectionFailed": "変更は適用され、状態も保存されました。アプリの出力を利用できません。削除内容を確認するか、管理者に復旧を相談してください。",

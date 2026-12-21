@@ -18,7 +18,7 @@ export const enRunErrors: Record<keyof typeof jaRunErrors, string> = {
   "run.summary.failedHint": "See the diagnostic logs for the cause.",
   "run.viewExecution": "View execution",
   "runError.allowanceExhausted": "Your connected cloud is out of allowance or remaining balance. Check your balance in Connections or remove unused apps, then try again.",
-  "runError.applyFailed": "Check the reason and logs, then try again.",
+  "runError.applyFailed": "Some changes may already be in place. Check the logs and cloud resources before retrying.",
   "runError.backupFailed": "The restore point could not be created. Please try again.",
   "runError.mutationIndeterminate": "The operation's outcome is unknown. Ask an operator to check it before running it again.",
   "runError.outputProjectionFailed": "The changes were applied and their state was saved. The app's outputs are unavailable. Review the uninstall or ask an operator about recovery.",

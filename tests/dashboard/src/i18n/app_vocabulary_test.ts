@@ -104,8 +104,8 @@ describe("app, install and run vocabulary", () => {
     expect(ja["app.uninstall.cta"]).toBe("アンインストール");
     expect(ja["app.uninstall.cancel"]).toBe("アンインストールを取り消す");
     // A failed apply's hint is the next step; the card's headline says what failed.
-    expect(ja["runError.applyFailed"]).toBe("理由とログを確認してから、もう一度お試しください。");
-    expect(en["runError.applyFailed"]).toBe("Check the reason and logs, then try again.");
+    expect(ja["runError.applyFailed"]).toBe("一部の変更はすでに適用されている可能性があります。再試行の前に、ログと接続先のリソースを確認してください。");
+    expect(en["runError.applyFailed"]).toBe("Some changes may already be in place. Check the logs and cloud resources before retrying.");
     expect(en["app.review.allowUpdate"]).toBe("Allow and update");
     expect(en["app.review.allowApply"]).toBe("Allow and apply");
   });

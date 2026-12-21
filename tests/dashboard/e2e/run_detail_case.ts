@@ -1159,7 +1159,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
 
       // A terminal failure with a known outcome still offers ordinary review.
       await page.goto(`/runs/${known.id}`, { waitUntil: "domcontentloaded" });
-      await expect(page.locator(".av-run-summary")).toContainText("Check the reason and logs, then try again.");
+      await expect(page.locator(".av-run-summary")).toContainText("Some changes may already be in place. Check the logs and cloud resources before retrying.");
       await expect(page.getByRole("button", { name: "Review changes again", exact: true })).toBeVisible();
       expect(reads).toContain(known.id);
       expect(writes).toEqual([]);
