@@ -58,7 +58,9 @@ describe("Home", () => {
 
     const toggleStart = appList.indexOf('data-testid="home-manage-toggle"');
     const toggleBlock = appList.slice(toggleStart - 220, toggleStart + 220);
-    expect(toggleBlock).toContain("disabled={!managing() && !apps().length}");
+    expect(toggleBlock).toContain("disabled={!managing() && !apps().length && !draftRecoveries().length}");
+    expect(appList).toContain("managing() && draftRecoveries().length > 0");
+    expect(appList).toContain('appPageHref(draft.id, "attention")');
     expect(toggleBlock).not.toContain("disabled={!apps().length}");
   });
 

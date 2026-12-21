@@ -46,6 +46,7 @@ import { routeModule } from "../../lib/route-module.ts";
 import { OfflineRouteError } from "../../lib/offline.ts";
 import type { AppManagementReads } from "./app-management-reads.ts";
 import type { PaneLoaders } from "./app-pane-loading.tsx";
+import { removalPending } from "../../lib/app-screens.ts";
 import { capsuleDisplayName } from "../../lib/capsules-ui.ts";
 import {
   appInstalledRef,
@@ -914,7 +915,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
   /** Open as a secondary action: screens listed, primary is something else. */
   const secondaryScreens = (view: CapsuleAppView) =>
     view.primaryAction !== "open" && screens().length > 0 &&
-    view.state !== "uninstalling" && view.state !== "uninstalled";
+    view.state !== "uninstalling" && view.state !== "uninstalled" &&
+    !(view.state === "needs_attention" && removalPending(view));
 
   const sectionVisible = (id: string): boolean => {
     const ws = workspace();

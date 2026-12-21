@@ -8,9 +8,36 @@
  * app page. The tiles that cannot be used yet "wait": they are drawn muted
  * with a status mark and sorted after the usable ones.
  */
-import { type AppState, appStateRank } from "./app-screens.ts";
+import type { CapsuleAppView } from "takosumi-contract";
+import { type AppState, appStateRank, removalPending } from "./app-screens.ts";
+
+export type HomeAttention = "removal" | "connection" | "update" | "link" | "screen";
+
+/** A summary alone cannot distinguish a failed update from a failed teardown. */
+export function homeAttention(view: Pick<CapsuleAppView,
+  "state" | "primaryAction" | "uninstall" | "problems" | "latestRun" | "status" |
+  "applied" | "viewerRole" | "incomplete"
+>): HomeAttention | undefined {
+  if (view.state !== "needs_attention") return;
+  if (removalPending(view)) return "removal";
+  if (view.primaryAction === "fix_connection") return "connection";
+  if (view.primaryAction === "fix_interface_link") return "link";
+  if (view.primaryAction === "retry_screen") return "screen";
+  const run = view.latestRun;
+  if (view.primaryAction !== "retry" || view.applied !== true || view.status !== "active" ||
+    (view.viewerRole !== "owner" && view.viewerRole !== "member") ||
+    view.incomplete?.length || run?.type !== "apply" || run.status !== "failed") return;
+  const errors = view.problems.filter((problem) => problem.severity === "error");
+  const failure = errors[0];
+  if (errors.length !== 1 || failure?.code !== "run_failed" ||
+    failure.runType !== "apply" || !run.id || failure.runId !== run.id) return;
+  const uncertain = ["runner_mutation_indeterminate", "apply_output_projection_failed", "capsule_lifecycle_action_failed"];
+  if (uncertain.includes(run.errorCode ?? "") || uncertain.includes(failure.errorCode ?? "")) return;
+  return "update";
+}
 
 export interface HomeLauncherApp {
+  readonly attention?: HomeAttention;
   readonly state: AppState;
   readonly surfaces: readonly unknown[];
 }
@@ -20,7 +47,7 @@ export function homeAppOpens(app: HomeLauncherApp): boolean {
   return (
     app.surfaces.length > 0 &&
     app.state !== "installing" &&
-    app.state !== "needs_attention" &&
+    (app.state !== "needs_attention" || app.attention === "update") &&
     app.state !== "uninstalling" &&
     app.state !== "stopped"
   );

@@ -1,4 +1,12 @@
-import type { CapsuleAppScreen } from "takosumi-contract";
+import type { CapsuleAppScreen, CapsuleAppView } from "takosumi-contract";
+
+/** Removal failures can still have screens from before teardown. */
+export function removalPending(view: Pick<CapsuleAppView, "uninstall" | "problems" | "latestRun">): boolean {
+  return Boolean(view.uninstall.scheduled) ||
+    view.problems.some((problem) => problem.code === "uninstall_blocked" || problem.code === "uninstall_failed") ||
+    (view.latestRun?.status === "failed" &&
+      (view.latestRun.type === "destroy_plan" || view.latestRun.type === "destroy_apply"));
+}
 
 /** What a person needs to know about an installed app at a glance. */
 export type AppState =

@@ -110,7 +110,9 @@ test("only explicit, current Home drafts supply a face and never an app or a scr
     const cursor = url.searchParams.get("cursor");
     if (legacy) return Response.json({ apps: [draft] });
     return Response.json(cursor
-      ? { projection: "home", apps: [draft] }
+      ? { projection: "home", apps: [draft,
+        { ...draft, capsuleId: "broken", state: "needs_attention", primaryAction: "fix_connection" },
+        { ...draft, capsuleId: "known", state: "needs_attention", primaryAction: "retry" }] }
       : { projection: "home", apps: [
         { ...app("known"), applied: true },
         { ...draft, capsuleId: "older", applied: undefined },
@@ -128,6 +130,7 @@ test("only explicit, current Home drafts supply a face and never an app or a scr
       expect(reads).toHaveLength(1);
       await home.loadNext();
       expect(home.installFace("draft")).toEqual({ label: "Morning Notes", iconUrl: draft.iconUrl });
+      expect(home.draftRecoveries()).toEqual([{ id: "broken", name: "Morning Notes", action: "fix_connection" }]);
       expect(home.apps().map((entry) => entry.id)).toEqual(["known"]);
       expect(home.names().has("draft")).toBe(false);
       expect(home.matches().map((entry) => entry.id)).toEqual(["known"]);
@@ -136,6 +139,7 @@ test("only explicit, current Home drafts supply a face and never an app or a scr
       await home.refresh();
       expect(home.installFace("draft")).toBeUndefined();
       expect(home.installFace("legacy-icon")).toBeUndefined();
+      expect(home.draftRecoveries()).toEqual([]);
       expect(home.apps()).toEqual([]);
       expect(reads).toHaveLength(3);
     } finally { dispose(); }

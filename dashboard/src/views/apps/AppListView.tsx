@@ -8,6 +8,7 @@ import {
   createSignal,
   createUniqueId,
   ErrorBoundary,
+  For,
   type JSX,
   lazy,
   Match,
@@ -133,7 +134,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   };
   const initialQuery = activityFocus?.query ?? homeFocus(entry)?.query ??
     (browse?.returning && !location.search && !readHomeToast(entry) ? browse.memory.homeQuery : undefined);
-  const { home, firstPage, cursor, pageCount, apps, names, installFace, query, setQuery, term, matches,
+  const { home, firstPage, cursor, pageCount, apps, names, draftRecoveries, installFace, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary(initialQuery);
   type ScreenEntry = ReturnType<typeof screens> extends Map<string, infer V> ? V : never;
@@ -606,7 +607,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   const showInstallCheck = createMemo(() =>
     checkingInstalls() && (slowCheck() || (!matches().length && !installations().length)));
   const hasLibraryContent = () =>
-    !!(apps().length || cursor() || term() || installations().length || checkingInstalls());
+    !!((managing() && draftRecoveries().length) || apps().length || cursor() || term() || installations().length || checkingInstalls());
   const [usingTools, setUsingTools] = createSignal(false);
   const firstPagePending = () => home.loading && !firstPage();
   const holdTools = () => {
@@ -615,7 +616,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   const showSearch = createMemo<boolean>((wasShown) => {
     if (managing() || usingTools() || term() || installations().length || firstPagePending() || checkingInstalls()) return true;
     if (home.loading || home.error) return wasShown;
-    return Boolean(firstPage() && (apps().length > 0 || cursor()));
+    return Boolean(firstPage() && (apps().length > 0 || draftRecoveries().length || cursor()));
   }, false);
   let searchInput: HTMLInputElement | undefined;
   let composing = false;
@@ -668,7 +669,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
               <div class="av-home-toolbar">
                 <button
                   ref={manageToggle}
-                  disabled={!managing() && !apps().length}
+                  disabled={!managing() && !apps().length && !draftRecoveries().length}
                   type="button"
                   class="av-home-manage-toggle"
                   data-testid="home-manage-toggle"
@@ -785,7 +786,21 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                   <Button variant="secondary" size="sm" type="button" busy={retryingMore() || loadingMore()} onClick={() => void retryMore()}>{t("common.retry")}</Button>
                 </Toast>
               </Show>
-              <Show when={term() && !matches().length && !installations().length && searchComplete() &&
+              <Show when={managing() && draftRecoveries().length > 0}>
+                <section class="install-status-notice">
+                  <h2>{t("apps.incompleteInstalls")}</h2>
+                  <ul>
+                    <For each={draftRecoveries()}>{(draft) => (
+                      <li>
+                        <A href={appPageHref(draft.id, "attention")}>
+                          {draft.name} · {t(draft.action === "fix_connection" ? "apps.state.reconnect" : "apps.reviewInstall")}
+                        </A>
+                      </li>
+                    )}</For>
+                  </ul>
+                </section>
+              </Show>
+              <Show when={term() && !(managing() && draftRecoveries().length) && !matches().length && !installations().length && searchComplete() &&
                 !installActivity.loading() && !installActivity.unavailable()}>
                 <div class="av-search-empty-wrap">
                   <p class="av-search-empty" role="status">{t("apps.noMatches")}</p>
@@ -1077,6 +1092,13 @@ function HomeAppTile(props: {
     if (props.app.state === "uninstalling" && props.app.uninstallScheduled) {
       return { label: "apps.state.uninstallScheduled" as MessageKey, kind: "warn" as MarkKind };
     }
+    switch (props.app.attention) {
+      case "removal": return { label: "apps.state.removalBlocked" as const, kind: "alert" };
+      case "connection": return { label: "apps.state.reconnect" as const, kind: "alert" };
+      case "link": return { label: "apps.state.checkLink" as const, kind: "alert" };
+      case "screen": return { label: "apps.state.checkScreen" as const, kind: "alert" };
+      case "update": return route() && !manageMode() ? undefined : STATE_MARK.needs_attention;
+    }
     return STATE_MARK[props.app.state];
   };
   const shared = () => props.app.role === "member";
@@ -1286,6 +1308,11 @@ function HomeAppTile(props: {
             </Show>
           </span>
         </a>
+        <Show when={props.app.attention === "update" && route() && !manageMode()}>
+          <a class="av-tile-state av-tile-state-alert" href={pageHref()} onClick={props.onNavigate}>
+            {t("apps.state.checkUpdate")}
+          </a>
+        </Show>
         <Show when={!manageMode()}>
           <button
             ref={menuButton}
