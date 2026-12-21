@@ -44,7 +44,7 @@ export const jaConnections = {
   "conn.directLogin.workspaceRequired": "このホストへの接続には利用枠の承認が必要です。選択中のスペースを確認するか、別のスペースを選んでください。",
   "conn.directLogin.reviewAllowance": "このスペースの契約と月間上限を確認",
   "conn.directLogin.allowanceHint": "{hosts} への接続には、このスペースで承認済みの利用枠が必要です。接続だけで契約は始まりません。",
-  "conn.directLogin.allowanceReturn": "別のタブでこのスペースの請求先と契約を確認できます。Takoserver の場合、公式 Runner とアプリ稼働の基本料は合わせて組織ごとに月 $2 で、従量料金が別途かかります。確認後はここに戻って接続してください。",
+  "conn.directLogin.allowanceReturn": "別のタブでこのスペースの請求先と契約を確認できます。Takoserver の基本料は実行とアプリの稼働を合わせて組織ごとに月 $2 で、従量料金が別途かかります。確認後はここに戻って接続してください。",
   "conn.directLogin.endpointRequired": "https:// で始まる Host URL を入力してください。",
   "conn.directLogin.expired": "認証の有効期限が切れました。もう一度お試しください。",
   "conn.directLogin.back": "ダイレクトログインに戻る",

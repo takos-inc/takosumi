@@ -46,7 +46,7 @@ export const enConnections: Record<keyof typeof jaConnections, string> = {
   "conn.directLogin.workspaceRequired": "This host requires an approved allowance. Check the selected workspace or choose another one.",
   "conn.directLogin.reviewAllowance": "Review this workspace’s plan and spending limit",
   "conn.directLogin.allowanceHint": "An approved workspace spending limit is required for {hosts}. Connecting does not start a subscription.",
-  "conn.directLogin.allowanceReturn": "Check this workspace’s payer and plan in a new tab. For Takoserver, the official Runner and hosting share one $2 monthly fee per organization, plus usage. Return here to connect.",
+  "conn.directLogin.allowanceReturn": "Check this workspace’s payer and plan in a new tab. On Takoserver, execution and hosting share one $2 monthly fee per organization, plus usage. Return here to connect.",
   "conn.directLogin.endpointRequired": "Enter a Host URL starting with https://.",
   "conn.directLogin.expired": "The login request expired. Please try again.",
   "conn.directLogin.back": "Back to Direct Login",

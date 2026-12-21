@@ -2737,7 +2737,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           return route.fulfill({json:{state:"review"}});
         });
         await page.context().route("**/api/v1/billing/account?**",route=>route.fulfill({
-          contentType:"text/html",body:"<h1>Review Runner charges</h1>",
+          contentType:"text/html",body:"<h1>Review execution charges</h1>",
         }));
         await page.goto(sourceUrl);
         await openInstallSheet(page);
@@ -2748,7 +2748,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           expect(calls).toEqual([]);
           return;
         }
-        const link=card.getByRole("link",{name:"Review Runner charges"});
+        const link=card.getByRole("link",{name:"Review execution charges"});
         await expect(link).toHaveAttribute("href",exact);
         await expect(link).toHaveAttribute("target","_blank");
         await expect(card).toContainText("Return here");
@@ -2759,7 +2759,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const popupPromise=page.waitForEvent("popup");
         await link.click();
         const popup=await popupPromise;
-        await expect(popup.getByRole("heading")).toHaveText("Review Runner charges");
+        await expect(popup.getByRole("heading")).toHaveText("Review execution charges");
         expect(new URL(popup.url()).pathname+new URL(popup.url()).search).toBe(exact);
         reviewed=true;
         await popup.close();
@@ -4141,11 +4141,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         return route.fulfill({ json: { runnerPreference: current } });
       });
       await page.goto("/account#runner-settings");
-      const destination = page.getByRole("combobox", { name: "Runner profile" });
+      const destination = page.getByRole("combobox", { name: "Run installations on" });
       await expect(destination).toHaveValue("base");
       await expect(destination.locator("option")).toHaveCount(3);
-      await expect(destination.locator('option[value="base"]')).toContainText("Managed Runner");
-      await expect(destination.locator('option[value="second"]')).toContainText("My connection");
+      await expect(destination.locator('option[value="base"]')).toHaveText("Tokyo (base)");
+      await expect(destination.locator('option[value="second"]')).toHaveText("Osaka (second)");
       await expect(page.getByText(/Paid execution requires approval/)).toBeVisible();
       const details = page.getByTestId("runner-image-settings");
       await details.locator("summary").click();
@@ -4164,7 +4164,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       available = false;
       await page.reload();
       await expect(destination).toHaveValue("extra");
-      await expect(page.getByRole("alert").filter({ hasText: "The selected Runner is unavailable." })).toBeVisible();
+      await expect(page.getByRole("alert").filter({ hasText: "The selected destination is unavailable." })).toBeVisible();
       await expect(details).toHaveCount(0);
       expect(writes).toHaveLength(1);
       expect(fixture.attempts.log.creates).toHaveLength(0);
@@ -4185,14 +4185,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto("/account#runner-settings");
       const panel = page.locator("#runner-settings");
-      const choices = panel.getByRole("combobox", { name: "Runner profile" });
-      await expect(panel.getByRole("alert")).toContainText("No Runner is available");
+      const choices = panel.getByRole("combobox", { name: "Run installations on" });
+      await expect(panel.getByRole("alert")).toContainText("No execution destination is available");
       await expect(choices).toBeDisabled();
       profiles = ["home"];
       await panel.getByRole("button").click();
       await expect(choices).toBeEnabled();
       await expect(choices.locator('option[value=""]:disabled')).toHaveJSProperty("disabled", true);
-      await expect(panel.getByRole("alert")).toContainText("default Runner is unavailable");
+      await expect(panel.getByRole("alert")).toContainText("default destination is unavailable");
       await expectNoHorizontalOverflow(page, "Runner settings without default");
       await choices.selectOption("home");
       await expect(choices).toHaveValue("home");
@@ -4218,7 +4218,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         return route.fulfill({ json: { runnerPreference: saved } });
       });
       await page.goto("/account#runner-settings");
-      const choices = page.getByRole("combobox", { name: "Runner profile" });
+      const choices = page.getByRole("combobox", { name: "Run installations on" });
       await choices.selectOption("home");
       await expect(choices).toHaveValue("home");
       expect(writes).toEqual([{ expectedRevision: 0, runnerProfileId: "home" }]);
@@ -4230,7 +4230,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       saved = { revision: 2, runnerProfileId: "other" };
       await choices.selectOption("");
       await expect(choices).toHaveValue("other");
-      await expect(page.getByText("Could not save the Runner setting.")).toBeVisible();
+      await expect(page.getByText("Could not save the execution destination.")).toBeVisible();
       expect(saved).toEqual({ revision: 2, runnerProfileId: "other" });
       expect(writes).toHaveLength(2);
       expect(fixture.attempts.log.creates).toHaveLength(0);
@@ -4257,7 +4257,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
       const notice = page.getByTestId("runner-settings-required");
       const retry = notice.getByRole("button");
-      await expect(notice).toContainText("Save a specific Runner");
+      await expect(notice).toContainText("Save a specific destination");
       await expect(start).toBeDisabled();
       await retry.click();
       await expect.poll(() => reads).toBe(1);
@@ -4267,7 +4267,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await retry.click();
       const restored = page.getByTestId("runner-settings-restored");
       await expect(restored).toContainText("My cloud");
-      await expect(restored).toContainText("no Takoserver Runner charge");
+      await expect(restored).toContainText("Your provider’s rates apply to execution");
       await expectNoHorizontalOverflow(page, "Runner settings recovery");
       expect(f.attempts.log.creates).toHaveLength(0);
       preference = { revision: 3, runnerProfileId: "paid" };
@@ -4284,7 +4284,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(start).toBeEnabled();
       await start.click();
       await expect.poll(() => f.attempts.latest()?.options.runnerProfileId).toBe("home");
-      await expect(page.getByTestId("install-runner-funding")).toContainText("no Takoserver Runner charge");
+      await expect(page.getByTestId("install-runner-funding")).toContainText("Your provider’s rates apply to execution");
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.mutations).not.toContain(applyMutation);
     });
@@ -4296,9 +4296,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         runnerConnectionNames: { "team-a": "Existing cloud" },
       });
       await page.goto("/account#runner-settings");
-      const choices = page.getByRole("combobox", { name: "Runner profile" });
+      const choices = page.getByRole("combobox", { name: "Run installations on" });
       await expect(choices).toHaveValue("");
-      await expect(choices.locator('option[value="team-a"]')).toHaveText("My connection · Existing cloud (team-a)");
+      await expect(choices.locator('option[value="team-a"]')).toHaveText("Existing cloud (team-a)");
       await choices.selectOption("team-a");
       await choices.selectOption("team-b");
       await expect(choices).toHaveValue("team-b");
@@ -4332,12 +4332,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
       const notice = page.getByTestId("runner-settings-required");
       await expect(notice).toBeVisible();
-      await expect(page.getByRole("combobox", { name: "Runner profile" })).toHaveCount(0);
+      await expect(page.getByRole("combobox", { name: "Run installations on" })).toHaveCount(0);
       await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
           defaultRunnerAvailable: false, runnerPreference: { revision: 1, runnerProfileId: null } } }));
       await notice.getByRole("button").click();
-      await expect(notice.getByRole("status")).toContainText("Could not confirm the Runner");
+      await expect(notice.getByRole("status")).toContainText("Could not confirm the execution destination");
       await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeDisabled();
       expect(posts).toBe(1);
       expect(f.attempts.log.creates).toHaveLength(0);
@@ -4369,7 +4369,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(notice).toBeVisible();
       await retry.click();
       await expect.poll(() => reads).toBe(1);
-      await expect(notice.getByRole("status")).toContainText("Could not confirm the Runner");
+      await expect(notice.getByRole("status")).toContainText("Could not confirm the execution destination");
       await expectNoHorizontalOverflow(page, "Runner retry after withdrawal");
       await expect(start).toBeDisabled();
       expect(posts).toBe(1);
@@ -4378,7 +4378,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await retry.click();
       const restored = page.getByTestId("runner-settings-restored");
       await expect(restored).toContainText("My cloud");
-      await expect(restored).toContainText("no Takoserver Runner charge");
+      await expect(restored).toContainText("Your provider’s rates apply to execution");
       selected = "paid";
       revision++;
       await start.click();
@@ -4403,21 +4403,21 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       let ids = ["team-a"];
       const f = await detailFixture(page, base, true, false, "not_applicable", { runnerProfileIds: () => ids });
       await page.goto("/account#runner-settings");
-      const choices = page.getByRole("combobox", { name: "Runner profile" });
+      const choices = page.getByRole("combobox", { name: "Run installations on" });
       await choices.selectOption("team-a");
       await page.goto(sourceUrl);
       await expect(choices).toHaveCount(0);
       ids = [];
       const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
       await start.click();
-      await expect(page.getByText("The selected Runner could not be verified.", { exact: false })).toBeVisible();
-      await expect(page.getByRole("link", { name: "Open Runner settings" })).toHaveAttribute("href", "/account#runner-settings");
+      await expect(page.getByText("The selected execution destination could not be verified.", { exact: false })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Open execution settings" })).toHaveAttribute("href", "/account#runner-settings");
       await expect(start).toBeDisabled();
       expect(f.attempts.log.creates).toHaveLength(0);
       const settings = await page.context().newPage();
       await f.attach(settings);
       await settings.goto("/account#runner-settings");
-      const reset = settings.getByRole("combobox", { name: "Runner profile" });
+      const reset = settings.getByRole("combobox", { name: "Run installations on" });
       await expect(reset).toHaveValue("team-a");
       await reset.selectOption("");
       await settings.close();
@@ -4437,11 +4437,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const funding = page.getByTestId("install-runner-funding");
         await expect(funding).toBeVisible();
         await expect(page.getByTestId("install-destination-hint")).toHaveText("Cloudflare bills your account for app hosting.");
-        await expect(funding).toContainText(provider === "operator" ? "$0.01 per minute" : "your own Runner");
-        await expect(page.getByRole("combobox", { name: "Runner profile" })).toHaveCount(0);
+        await expect(funding).toContainText(provider === "operator" ? "$0.01 per minute" : "your selected connection");
+        await expect(page.getByRole("combobox", { name: "Run installations on" })).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await page.reload();
-        await expect(funding).toContainText(provider === "operator" ? "$2" : "no Takoserver Runner charge");
+        await expect(funding).toContainText(provider === "operator" ? "$2" : "Your provider’s rates apply to execution");
         expect(fixture.attempts.log.creates).toHaveLength(1);
         expect(fixture.mutations).not.toContain(applyMutation);
       });
@@ -4458,9 +4458,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByRole("button", { name: "Install", exact: true }).click();
       const chooser = installSheet(page).getByTestId("install-module-chooser");
       await expect(chooser).toContainText("No card is required");
-      await expect(chooser).toContainText("use of your own Runner");
+      await expect(chooser).toContainText("independently of where the app is hosted");
       await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("Cloudflare bills for runtime");
-      await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).not.toContainText("official Runner");
+      await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).not.toContainText("Takoserver");
       await expect(chooser.locator('[data-module-path="deploy/takoform"]')).not.toContainText("$2");
       await expect(chooser.locator('[data-module-path="deploy/takoform"]')).toContainText("Check the host URL");
       expect(fixture.attempts.log.answers).toHaveLength(0);

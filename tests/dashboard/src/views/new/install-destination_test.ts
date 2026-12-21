@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { jaInstall } from "../../../../../dashboard/src/i18n/install/ja.ts";
+import { enInstall } from "../../../../../dashboard/src/i18n/install/en.ts";
+import { jaConnections } from "../../../../../dashboard/src/i18n/connections/ja.ts";
+import { enConnections } from "../../../../../dashboard/src/i18n/connections/en.ts";
 import { installDestination, runnerSelectionMatches } from "../../../../../dashboard/src/views/new/install-destination.ts";
 
 test("install guidance explains supported routes without assuming an official account", () => {
@@ -21,4 +25,19 @@ test("a browser Runner is pinned only when the account still offers the same cho
   }
   expect(runnerSelectionMatches("withdrawn", { profiles })).toBe(false);
   expect(runnerSelectionMatches("own", undefined)).toBe(false);
+});
+
+test("execution costs describe the selected cloud without selling a separate Runner", () => {
+  for (const [install, connections] of [[jaInstall, jaConnections], [enInstall, enConnections]] as const) {
+    const copy = [...Object.values(install), ...Object.values(connections)].join(" ");
+    expect(copy).not.toMatch(/(?:official|managed|your own|公式|自前|運営側の)\s*Runner/iu);
+    expect(install["installStore.runnerProfileUnavailable"]).toContain("Docker");
+    expect(install["installStore.runnerOperatorCost"]).toContain("$0.01");
+    for (const text of [install["installStore.runnerOperatorCost"], install["installStore.runnerReturn"],
+      connections["conn.directLogin.allowanceReturn"]]) {
+      expect(text).toContain("Takoserver");
+      expect(text.match(/\$2/gu)).toHaveLength(1);
+    }
+    expect(install["installStore.runnerCustomerCost"]).not.toContain("Takoserver");
+  }
 });

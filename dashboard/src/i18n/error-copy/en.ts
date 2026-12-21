@@ -29,7 +29,7 @@ export const enErrorCopy: Record<keyof typeof jaErrorCopy, string> = {
   "controlError.retiredManagement": "This operation is retired. Manage members from the app’s sharing section.",
   "controlError.revisionAlreadyCurrent": "This app already runs the latest version. If it is pinned to a commit, use Choose a version to switch to a branch or tag.",
   "controlError.revisionInProgress": "Another update for this app is being prepared. Try again after it finishes.",
-  "controlError.runnerUnavailable": "The run environment isn't available right now. Try again in a moment.",
+  "controlError.runnerUnavailable": "The execution destination is unavailable. Try again in a moment.",
   "controlError.slotLimitReached": "You've reached your limit. Uninstall an app you no longer need, or contact your operator.",
   "controlError.sourceBuildDisabled": "Repository source builds are disabled on this host. Use prebuilt artifacts or contact your operator.",
   "controlError.sourceChanged": "The source contents changed. Review the changes again.",

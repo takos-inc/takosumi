@@ -97,7 +97,7 @@ test("only a structured plan denial explains the spending and Runner settings", 
       setLocale(lang);
       const hint = runFailureHint("plan_billing_denied");
       expect(hint).toContain(lang === "ja" ? "支出上限" : "spending limit");
-      expect(hint).toContain("Runner");
+      expect(hint).toContain(lang === "ja" ? "実行先" : "execution destination");
       expect(hint).not.toContain("plan_billing_denied");
       expect(runFailureHint(undefined, [{ code: "plan_billing_denied" }])).not.toBe(hint);
     }

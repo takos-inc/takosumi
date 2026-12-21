@@ -22,7 +22,7 @@ export const enRunErrors: Record<keyof typeof jaRunErrors, string> = {
   "runError.backupFailed": "The restore point could not be created. Please try again.",
   "runError.mutationIndeterminate": "The operation's outcome is unknown. Ask an operator to check it before running it again.",
   "runError.outputProjectionFailed": "The changes were applied and their state was saved. The app's outputs are unavailable. Review the uninstall or ask an operator about recovery.",
-  "runError.planBillingDenied": "The host did not authorize spending for this plan. Check the subscription, spending limit and selected Runner before continuing.",
+  "runError.planBillingDenied": "Spending for this plan was not approved. Check the execution destination, the payer’s subscription and the spending limit before continuing.",
   "runError.planFailed": "The change review failed. Check the details, then try again.",
   "runError.providerCredentialEnvConflict": "The selected keys conflict for a setting shared by this run. Check the connections. For affected rows of the same provider, choose the same verified connection. If providers differ, correct their conflicting settings. Then review the change again.",
   "runError.resourcePreconditionFailed": "A requirement declared by this app was not met. Check the app's setup instructions, settings and connections before reviewing the change again.",

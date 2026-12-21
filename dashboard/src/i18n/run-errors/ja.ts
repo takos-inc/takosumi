@@ -20,7 +20,7 @@ export const jaRunErrors = {
   "runError.backupFailed": "復元ポイントの作成に失敗しました。もう一度お試しください。",
   "runError.mutationIndeterminate": "操作が完了したか確認できません。実行を繰り返す前に、管理者に結果の確認を依頼してください。",
   "runError.outputProjectionFailed": "変更は適用され、状態も保存されました。アプリの出力を利用できません。削除内容を確認するか、管理者に復旧を相談してください。",
-  "runError.planBillingDenied": "実行先から費用の承認を得られず、変更内容を確認できませんでした。契約状況と支出上限、選択中の Runner を確認してください。",
+  "runError.planBillingDenied": "費用が承認されなかったため、変更内容を確認できませんでした。選択した実行先、請求先の契約状況、支出上限を確認してください。",
   "runError.planFailed": "変更内容の確認に失敗しました。詳細を確認して、もう一度お試しください。",
   "runError.providerCredentialEnvConflict": "選んだキーが、この実行で共通の設定に異なる値を渡しています。接続を確認し、同じプロバイダーの対象行には同じ確認済み接続を選んでください。プロバイダーが異なる場合は競合する設定を直し、変更内容をもう一度確認してください。",
   "runError.resourcePreconditionFailed": "アプリが定める条件を満たしていません。アプリの導入手順と設定・接続を確認してから、もう一度変更内容を確認してください。",
