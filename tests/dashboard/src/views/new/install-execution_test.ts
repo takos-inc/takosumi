@@ -45,7 +45,7 @@ const { boundedRead, readInstallReadiness } = await import(
 const { installRunStatusTone } = await import(
   resolve(root, "dashboard/src/views/new/InstallExecution.tsx")
 );
-const { runFailureHint } = await import(
+const { isPlanBillingDenial, runFailureHint } = await import(
   resolve(root, "dashboard/src/lib/run-errors.ts")
 );
 
@@ -100,6 +100,26 @@ test("only a structured plan denial explains the spending and Runner settings", 
       expect(hint).toContain(lang === "ja" ? "実行先" : "execution destination");
       expect(hint).not.toContain("plan_billing_denied");
       expect(runFailureHint(undefined, [{ code: "plan_billing_denied" }])).not.toBe(hint);
+      const messages = new Set([hint]);
+      for (const [code, label] of [
+        ["plan_billing_subscription_required", "runError.planBillingSubscriptionRequired"],
+        ["plan_billing_monthly_spending_limit", "runError.planBillingMonthlySpendingLimit"],
+        ["plan_billing_payment_method_required", "runError.planBillingPaymentMethodRequired"],
+        ["plan_billing_sales_paused", "runError.planBillingSalesPaused"],
+        ["plan_billing_billing_permission_required", "runError.planBillingPermissionRequired"],
+        ["plan_billing_payment_required", "runError.planBillingPaymentRequired"],
+      ] as const) {
+        expect(isPlanBillingDenial(code)).toBe(true);
+        const message = runFailureHint(code);
+        expect(message).toBe(t(label));
+        expect(message).not.toContain(code);
+        expect(runFailureHint(undefined, [{ code }])).not.toBe(message);
+        messages.add(message);
+      }
+      expect(messages.size).toBe(7);
+      for (const other of ["payment_required", "plan_billing_private", "constructor", undefined]) {
+        expect(isPlanBillingDenial(other)).toBe(false);
+      }
     }
   } finally {
     setLocale(previous);
@@ -488,6 +508,8 @@ test("initial install retries use the shared selector and a fresh app read", () 
   const link = source.slice(source.indexOf("function DeniedPlanBillingLink"), source.indexOf("export default function InstallExecution"));
   expect(link).toContain("useDeniedPlanAccount(props.run.workspaceId)");
   expect(link).toContain("if (billingReadOnly()) return null");
+  expect(link).toContain('props.run.errorCode === "plan_billing_sales_paused"');
+  expect(link).toContain('props.run.errorCode === "plan_billing_billing_permission_required"');
   expect(link).not.toContain('href="/account/usage"');
   expect(link).toContain("if (!account.current()) event.preventDefault()");
   expect(billing).toContain('href="/account#runner-settings"');

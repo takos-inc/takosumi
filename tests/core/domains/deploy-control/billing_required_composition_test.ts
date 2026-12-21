@@ -111,6 +111,26 @@ test("required Runner admission checks first and last without creating a new hol
   expect(calls).toHaveLength(1);
 });
 
+test("only a single public before-plan denial survives admission and dispatch", async () => {
+  const { billing, port } = await fixture(true);
+  const dispatch = await billing.preparePlanAdmission(planRun());
+  const publicReasons = [
+    "subscription_required", "monthly_spending_limit", "payment_method_required",
+    "sales_paused", "billing_permission_required", "payment_required",
+  ];
+  for (const reasons of [
+    ...publicReasons.map(reason => [reason]),
+    ["private_reason"], ["payment_required", "sales_paused"], ["payment_required", "payment_required"],
+    ["payment_required "], ["constructor"], ["plan_billing_payment_required"],
+  ]) {
+    port.evaluatePlanQuota = async () => ({ reasons });
+    const reason = reasons.length === 1 && publicReasons.includes(reasons[0]!)
+      ? `plan_billing_${reasons[0]}` : "plan_billing_denied";
+    await expect(billing.preparePlanAdmission(planRun())).rejects.toMatchObject({ details: { reason } });
+    await expect(dispatch!()).rejects.toMatchObject({ details: { reason } });
+  }
+});
+
 test("a change of billing ownership invalidates prepared Runner work even across a transfer back", async () => {
   const { billing, store } = await fixture(true);
   const dispatch = await billing.preparePlanAdmission(planRun());

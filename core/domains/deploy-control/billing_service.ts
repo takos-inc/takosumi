@@ -72,6 +72,23 @@ const localBilling = {
   enforcement: NOOP_BILLING_ENFORCEMENT, quota: NOOP_QUOTA_POLICY,
 };
 
+// Expose only a single, recognized admission reason. Host-specific details
+// and ambiguous combinations must never become public Run diagnostics.
+function planAdmissionDenial(reasons: unknown): string {
+  const reason = Array.isArray(reasons) && reasons.length === 1 ? reasons[0] : undefined;
+  switch (reason) {
+    case "subscription_required":
+    case "monthly_spending_limit":
+    case "payment_method_required":
+    case "sales_paused":
+    case "billing_permission_required":
+    case "payment_required":
+      return `plan_billing_${reason}`;
+    default:
+      return "plan_billing_denied";
+  }
+}
+
 export class BillingService {
   readonly #store: OpenTofuControlStore;
   readonly #newId: (prefix: string) => string;
@@ -216,7 +233,7 @@ export class BillingService {
       if (!Array.isArray(decision?.reasons) || decision.reasons.length !== 0) {
         throw new OpenTofuControllerError(
           "failed_precondition", "The host did not authorize this Plan.",
-          { reason: "plan_billing_denied" },
+          { reason: planAdmissionDenial(decision?.reasons) },
         );
       }
       // An owner transfer across either asynchronous decision invalidates

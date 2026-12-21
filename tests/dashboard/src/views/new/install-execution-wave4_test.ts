@@ -77,6 +77,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
   const { ControlApiError } = await import(
     "../../../../../dashboard/src/lib/control-api.ts"
   );
+  const { isPlanBillingDenial } = await import("../../../../../dashboard/src/lib/run-errors.ts");
   const { createLastGoodValue } = await import(
     "../../../../../dashboard/src/lib/resource-read.ts"
   );
@@ -302,6 +303,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         "retryPlanForRun",
         "defaultRetryPlanApi",
         "runApplyRequiresRecovery",
+        "isPlanBillingDenial",
         "friendlyError",
         "t",
         transpile(script),
@@ -327,6 +329,7 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         retryPlanForRun,
         defaultRetryPlanApi,
         runApplyRequiresRecovery,
+        isPlanBillingDenial,
         friendlyError,
         t,
       ) as {
@@ -527,23 +530,29 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
   });
 
   test("a denied Plan cannot be retried and its billing decision retires with the Run", async () => {
-    const h = createHarness("plan_denied");
-    try {
-      h.runRequests[0]!.resolve(makeRun("plan_denied", "plan", "failed", { errorCode: "plan_billing_denied" }));
-      await flushMicrotasks();
-      expect(h.planBillingDenied()).toBe(true);
-      h.setRetryPlanResult("unexpected_retry");
-      await h.retryFailedInstall();
-      expect(h.runId()).toBe("plan_denied");
-      expect(h.runRequests).toHaveLength(1);
-      h.setPlanRunId("next_plan");
-      await flushMicrotasks();
-      expect(h.planBillingDenied()).toBe(false);
-      h.runRequests[1]!.resolve(makeRun("next_plan", "plan", "failed", { errorCode: "plan_failed" }));
-      await flushMicrotasks();
-      expect(h.planBillingDenied()).toBe(false);
-    } finally {
-      h.cleanup();
+    for (const errorCode of [
+      "plan_billing_denied", "plan_billing_subscription_required", "plan_billing_monthly_spending_limit",
+      "plan_billing_payment_method_required", "plan_billing_sales_paused",
+      "plan_billing_billing_permission_required", "plan_billing_payment_required",
+    ]) {
+      const h = createHarness("plan_denied");
+      try {
+        h.runRequests[0]!.resolve(makeRun("plan_denied", "plan", "failed", { errorCode }));
+        await flushMicrotasks();
+        expect(h.planBillingDenied()).toBe(true);
+        h.setRetryPlanResult("unexpected_retry");
+        await h.retryFailedInstall();
+        expect(h.runId()).toBe("plan_denied");
+        expect(h.runRequests).toHaveLength(1);
+        h.setPlanRunId("next_plan");
+        await flushMicrotasks();
+        expect(h.planBillingDenied()).toBe(false);
+        h.runRequests[1]!.resolve(makeRun("next_plan", "plan", "failed", { errorCode: "plan_failed" }));
+        await flushMicrotasks();
+        expect(h.planBillingDenied()).toBe(false);
+      } finally {
+        h.cleanup();
+      }
     }
   });
 

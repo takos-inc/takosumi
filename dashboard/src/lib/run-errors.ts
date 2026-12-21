@@ -14,7 +14,22 @@
 import { t } from "../i18n/index.ts";
 import type { MessageKey } from "../i18n/index.ts";
 
+const PLAN_BILLING_DENIAL_HINTS = {
+  plan_billing_denied: "runError.planBillingDenied",
+  plan_billing_subscription_required: "runError.planBillingSubscriptionRequired",
+  plan_billing_monthly_spending_limit: "runError.planBillingMonthlySpendingLimit",
+  plan_billing_payment_method_required: "runError.planBillingPaymentMethodRequired",
+  plan_billing_sales_paused: "runError.planBillingSalesPaused",
+  plan_billing_billing_permission_required: "runError.planBillingPermissionRequired",
+  plan_billing_payment_required: "runError.planBillingPaymentRequired",
+} as const satisfies Record<string, MessageKey>;
+
+export function isPlanBillingDenial(code: string | undefined): boolean {
+  return code !== undefined && Object.hasOwn(PLAN_BILLING_DENIAL_HINTS, code);
+}
+
 const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
+  ...PLAN_BILLING_DENIAL_HINTS,
   source_sync_failed: "runError.sourceSyncFailed",
   source_ref_not_found: "runError.sourceRefNotFound",
   state_generation_mismatch: "runError.stateGenerationMismatch",
@@ -24,7 +39,6 @@ const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   apply_output_projection_failed: "runError.outputProjectionFailed",
   opentofu_resource_precondition_failed: "runError.resourcePreconditionFailed",
   required_output_not_declared: "installStore.problem.requiredOutput",
-  plan_billing_denied: "runError.planBillingDenied",
   plan_failed: "runError.planFailed",
   apply_failed: "runError.applyFailed",
   run_failed: "runError.runFailed",

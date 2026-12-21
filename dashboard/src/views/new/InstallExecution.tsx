@@ -51,7 +51,7 @@ import {
 import CostSummary from "../../components/run/CostSummary.tsx";
 import PlanResourceList from "../../components/run/PlanResourceList.tsx";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
-import { runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
+import { isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, retryPlanForRun } from "../../lib/run-retry.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
@@ -438,6 +438,8 @@ export function reviewNeedsConfirmation(
 /** Mounted per authorized failed Plan so an earlier Workspace link cannot survive a switch. */
 function DeniedPlanBillingLink(props: { readonly run: Run }) {
   if (billingReadOnly()) return null;
+  if (props.run.errorCode === "plan_billing_sales_paused" ||
+    props.run.errorCode === "plan_billing_billing_permission_required") return null;
   const account = useDeniedPlanAccount(props.run.workspaceId);
   return (
     <Show when={account.href()} keyed>
@@ -544,7 +546,7 @@ export default function InstallExecution(props: Props) {
   const planBillingDenied = () => {
     const current = runLatest();
     return current?.type === "plan" && current.status === "failed" &&
-      current.errorCode === "plan_billing_denied";
+      isPlanBillingDenial(current.errorCode);
   };
   const [applying, setApplying] = createSignal(false);
   const [dispatched, setDispatched] = createSignal(false);
@@ -1807,7 +1809,7 @@ export default function InstallExecution(props: Props) {
                 <Show when={!isInstall() && isReviewRun(current().type) && !applyRequiresRecovery() && current().errorCode !== "capsule_lifecycle_action_failed"}>
                   <p>{t("app.problem.healthyStillRunning")}</p>
                 </Show>
-                <p>{planBillingDenied() && billingReadOnly()
+                <p>{planBillingDenied() && current().errorCode === "plan_billing_denied" && billingReadOnly()
                   ? t("installStore.runnerReadOnly") : runFailureHint(current().errorCode, logLatest()?.logs.diagnostics)}</p>
                 <div class="iv-action-row">
                   <Show when={!applyRequiresRecovery() && isInstall() && isApplyRun(current().type) && canRetryApply()}>
