@@ -1,3 +1,4 @@
+import { customerRunnerRegistrationsFor } from "../../worker/src/customer_runner_env.ts";
 import { ownerRunnerComposition } from "../../worker/src/customer_runner_registration.ts";
 import type { ContainerHostContext } from "../../worker/src/durable/OpenTofuRunnerObject.ts";
 import platformWorker, {
@@ -77,15 +78,18 @@ export function composeTakoserverHostedWorkerEnv(
   storage?: ContainerHostContext["storage"],
 ): CloudflareWorkerEnv {
   // Never cache an owner's receipt capability under a shared binding object.
-  const registrations = raw.TAKOSUMI_CUSTOMER_RUNNERS;
+  const registrations = customerRunnerRegistrationsFor(raw);
   const privateRunFiles = privateRunFilesCompositionFor(raw);
-  const ownerSpecific = registrations !== undefined && storage !== undefined;
+  const ownerSpecific = registrations.length > 0 && storage !== undefined;
   const existing = ownerSpecific ? undefined : composed.get(raw);
   if (existing) return existing;
   let env = raw;
-  if (registrations !== undefined) {
+  if (registrations.length > 0) {
     const { TAKOSUMI_CUSTOMER_RUNNERS: _, ...bindings } = raw;
     env = { ...bindings, TAKOSUMI_RUNNER_HOST_COMPOSITION: ownerRunnerComposition(raw, registrations, storage) };
+  } else if (raw.TAKOSUMI_CUSTOMER_RUNNERS !== undefined) {
+    const { TAKOSUMI_CUSTOMER_RUNNERS: _, ...bindings } = raw;
+    env = bindings;
   }
   // The platform runtime deliberately builds its string environment from
   // Object.entries(env).  An Object.create(env) wrapper therefore hides every
