@@ -165,28 +165,29 @@ test("shared Control checks the PAT, its scopes, app fence and current Workspace
   expect(h.browserCalls()).toBe(0);
 });
 
-test("official management machine port accepts only a locally verified PAT and the current Workspace", async () => {
+test("shared PAT control enforces active Workspace membership and fails closed on retired TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION", async () => {
   const h = await fixture();
   const token = "synthetic-next-machine-key";
   await h.store.savePersonalAccessToken(token, {
     tokenId: "pat_next_machine", tokenPrefix: "fixture", subject, name: "Next machine fixture",
     scopes: ["read", "write"], createdAt: h.now,
   });
-  const forwarded: [string, string][] = [];
-  let funded = false;
-  const selected = { ...h.env, TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1", HOSTED: {
-    ...(h.env.HOSTED as object),
-    readNextMachineManagementAuthorization: async (account: string, workspace: string) => {
-      forwarded.push([account, workspace]);
-      return funded;
+  const retiredCalls: string[] = [];
+  const proxiedHosted = new Proxy(h.env.HOSTED as Record<string, unknown>, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && !(prop in target)) {
+        return async () => {
+          retiredCalls.push(prop);
+          throw new TypeError(`RPC receiver does not implement ${prop}`);
+        };
+      }
+      return Reflect.get(target, prop, receiver);
     },
-  } } as CloudflareWorkerEnv;
-  const get = (chosen = selected) => h.control(new Request(origin + "/api/v1/workspaces/" + workspaceId, {
+  });
+  const activeEnv = { ...h.env, HOSTED: proxiedHosted } as CloudflareWorkerEnv;
+  const get = (chosen = activeEnv) => h.control(new Request(origin + "/api/v1/workspaces/" + workspaceId, {
     headers: bearer(token),
   }), chosen);
-  expect((await get())?.status).toBe(403);
-  expect(forwarded).toEqual([[subject, workspaceId]]);
-  funded = true;
   expect((await get())?.status).toBe(200);
   const scopedToken = "synthetic-next-workspace-key";
   await h.store.savePersonalAccessToken(scopedToken, {
@@ -195,17 +196,17 @@ test("official management machine port accepts only a locally verified PAT and t
   });
   expect((await h.control(new Request(origin + "/api/v1/workspaces/" + workspaceId, {
     headers: bearer(scopedToken),
-  }), selected))?.status).toBe(200);
+  }), activeEnv))?.status).toBe(200);
   h.setMemberStatus("suspended");
   expect((await get())?.status).toBe(403);
-  expect(forwarded).toHaveLength(3);
   h.setMemberStatus("active");
-  expect((await get({ ...selected, HOSTED: { ...(h.env.HOSTED as object) } } as CloudflareWorkerEnv))?.status).toBe(403);
   const wrongScope = await h.control(new Request(origin + "/api/v1/workspaces/ws_else", {
     headers: bearer(token),
-  }), selected);
+  }), activeEnv);
   expect(wrongScope?.status).toBe(403);
-  expect(forwarded).toHaveLength(3);
+  // Retired flag fails closed (503) without invoking removed Hosted RPC methods.
+  expect((await get({ ...activeEnv, TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv))?.status).toBe(503);
+  expect(retiredCalls).toEqual([]);
 });
 
 test("shared PATs cannot use app management or a pending transfer while membership is suspended", async () => {

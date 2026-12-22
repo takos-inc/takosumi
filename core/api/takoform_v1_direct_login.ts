@@ -266,7 +266,11 @@ export function validateTakoformV1Origin(raw: string): string {
   return url.origin;
 }
 
-function validateHttpsFederatedAudience(raw: unknown, label: string): string {
+function validateHttpsFederatedAudience(
+  raw: unknown,
+  label: string,
+  options?: ParseTakoformV1PresetHostsOptions,
+): string {
   if (typeof raw !== "string") {
     throw new TypeError(`${label} must be a string`);
   }
@@ -296,6 +300,12 @@ function validateHttpsFederatedAudience(raw: unknown, label: string): string {
     isDisallowedInternalHostname(host)
   ) {
     throw new TypeError(`${label} must be a public HTTPS host`);
+  }
+  if (
+    options?.allowWorkersDev !== true &&
+    (host === "workers.dev" || host.endsWith(".workers.dev"))
+  ) {
+    throw new TypeError(`${label} cannot use workers.dev`);
   }
   try {
     assertHostNotBlocked(host, label);
@@ -459,6 +469,7 @@ export function parseTakoformV1PresetHosts(
       federatedAudience = validateHttpsFederatedAudience(
         entry.federatedAudience,
         `${TAKOFORM_V1_PRESET_HOSTS_ENV} preset ${id} federatedAudience`,
+        options,
       );
     }
     seenIds.add(id);

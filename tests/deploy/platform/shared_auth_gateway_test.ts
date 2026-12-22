@@ -600,23 +600,23 @@ test("shared current-membership policy denies a suspended owner and mismatched m
   expect(await canAccessWorkspace({ ...base, session: { subject: "tsub_canonical", requireCurrentMembership: true } })).toBe(true);
 });
 
-test("opted-in official management requires the funded Workspace verdict independently of Runner allowance", async () => {
-  let funded: unknown = false;
+test("free shared management enforces active Workspace membership and fails closed on retired TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION", async () => {
   let memberActive = true;
-  const calls: string[] = [];
-  const official = configured({
-    ...rpc,
-    readNextRuntimeAuthorization: async () => ({ hostOrigin: origin }),
-    readNextManagementAuthorization: async (forwarded: Request, session: unknown, workspaceId: string) => {
-      expect(forwarded.headers.get("authorization")).toBeNull();
-      expect(forwarded.headers.get("x-takosumi-workspace-id")).toBeNull();
-      expect(forwarded.body).toBeNull();
-      expect(session).toEqual({ authKind: "session", subject: "tsub_canonical" });
-      calls.push(workspaceId);
-      return funded;
+  const retiredRpcCalls: string[] = [];
+  // Simulate a Cloudflare Workers Service Binding RPC proxy where unknown
+  // property accesses return callable functions that reject if invoked.
+  const proxiedHosted = new Proxy(rpc as unknown as Record<string, unknown>, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && !(prop in target)) {
+        return async () => {
+          retiredRpcCalls.push(prop);
+          throw new TypeError(`RPC receiver does not implement ${prop}`);
+        };
+      }
+      return Reflect.get(target, prop, receiver);
     },
-  } as SharedAuthRpc) as CloudflareWorkerEnv;
-  const env = { ...official, TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv;
+  });
+  const official = configured(proxiedHosted as unknown as SharedAuthRpc) as CloudflareWorkerEnv;
   const operations = {
     workspaces: { getWorkspace: async (id: string) => ({ id, ownerUserId: "tsub_canonical" }) },
     members: { getMember: async (id: string) => id === "ws_live" && memberActive
@@ -627,9 +627,8 @@ test("opted-in official management requires the funded Workspace verdict indepen
     listCapsuleRunsPage: async () => ({ runs: [] }),
   } as unknown as ControlPlaneOperations;
   const deps = { store: new InMemoryAccountsStore(), resolveOperations: async () => operations };
-  const view = (path: string, selected = env) => handlePlatformSharedAuthControlRequest(request(path), selected, deps);
-  expect((await view("/api/v1/workspaces/ws_live", official))?.status).toBe(200);
-  // Free management uses shared identity with separate mandatory Runner billing.
+  const view = (path: string, selected = official) => handlePlatformSharedAuthControlRequest(request(path), selected, deps);
+  expect((await view("/api/v1/workspaces/ws_live"))?.status).toBe(200);
   const free = { ...official, TAKOSUMI_BILLING_REQUIRED: "1" } as CloudflareWorkerEnv;
   const inventory = "/api/v1/capsules/cap_live/current-resource-inventory";
   const response = await view(inventory, free);
@@ -638,39 +637,16 @@ test("opted-in official management requires the funded Workspace verdict indepen
   expect((await view("/api/v1/workspaces/ws_wrong", free))?.status).toBe(403);
   memberActive = false;
   expect((await view(inventory, free))?.status).toBe(403);
-  memberActive = true;
-  expect(calls).toEqual([]);
   expect((await view("/api/v1/workspaces/ws_live"))?.status).toBe(403);
-  expect((await view("/api/v1/capsules/cap_live"))?.status).toBe(403);
-  expect(calls).toEqual(["ws_live", "ws_live"]);
-  // The internal extension partition lookup reuses the app's own Control
-  // authorization without imposing Takosumi's subscription on another target.
-  memberActive = false;
-  expect((await handlePlatformSharedAuthControlRequest(request("/api/v1/capsules/cap_live"), env, {
-    ...deps, appPartitionAuthorizationOnly: true,
-  }))?.status).toBe(403);
   memberActive = true;
-  expect(calls).toHaveLength(2);
-  expect((await handlePlatformSharedAuthControlRequest(request("/api/v1/capsules/cap_live/install-config-re-adoption-context"), env, {
-    ...deps, appPartitionAuthorizationOnly: true,
-  }))?.status).toBe(403);
-  expect(calls).toHaveLength(3);
-  expect((await view("/api/v1/workspaces/ws_wrong"))?.status).toBe(403);
-  expect(calls).toHaveLength(3);
-  expect((await view("/api/v1/dashboard/bootstrap?includeWorkspaces=false"))?.status).toBe(200);
-  expect((await view("/api/v1/workspaces/ws_live", { ...env, HOSTED: { ...rpc } } as CloudflareWorkerEnv))?.status).toBe(403);
-  funded = { active: true };
-  expect((await view("/api/v1/workspaces/ws_live"))?.status).toBe(403);
-  funded = true;
-  expect((await view("/api/v1/workspaces/ws_live"))?.status).toBe(200);
   const install = await handlePlatformSharedAuthControlRequest(request("/api/v1/workspaces/ws_live/install-plans", {
     method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: "{}",
-  }), env, deps);
-  expect(install?.status).toBe(400); // Passed paid admission; idempotency key is absent.
-  memberActive = false;
-  expect((await view("/api/v1/workspaces/ws_live"))?.status).toBe(403);
-  expect((await view("/api/v1/workspaces/ws_live", official))?.status).toBe(403);
+  }), official, deps);
+  expect(install?.status).toBe(400);
+  // Retired TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION fails closed (503) without invoking deleted Hosted RPCs.
+  expect((await view("/api/v1/workspaces/ws_live", { ...official, TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv))?.status).toBe(503);
   expect((await view("/api/v1/workspaces/ws_live", { ...official, TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "typo" } as CloudflareWorkerEnv))?.status).toBe(503);
+  expect(retiredRpcCalls).toEqual([]);
   expect(await handlePlatformSharedAuthControlRequest(request("/api/v1/workspaces/ws_live"), {} as CloudflareWorkerEnv, deps)).toBeUndefined();
 });
 
@@ -732,29 +708,15 @@ test("destroy and restore Run approval is a canonical recovery exception; ordina
   expect(consulted).toBe(1);
 });
 
-test("official transfer decisions bind the transfer's Capsule Workspace and current actor", async () => {
+test("shared transfer decisions bind the transfer's Capsule Workspace and current actor membership", async () => {
   let actor = "recipient";
-  let targetWorkspace = "ws_live";
   let memberActive = true;
-  let funded = false;
-  let revokeAfterFirstGrant = false;
   let accepted = 0;
   let cancelled = 0;
-  const checked: string[] = [];
-  const env = { ...configured({
+  const env = configured({
     ...rpc,
     authenticateSharedAuth: async () => ({ kind: "authenticated", accountId: actor }),
-    readNextManagementAuthorization: async (_request, session, workspaceId) => {
-      expect(session.subject).toBe(actor);
-      checked.push(workspaceId);
-      if (revokeAfterFirstGrant && workspaceId === "ws_live") {
-        revokeAfterFirstGrant = false;
-        funded = false;
-        return true;
-      }
-      return funded && workspaceId === "ws_live";
-    },
-  }), TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv;
+  }) as CloudflareWorkerEnv;
   const transfer = { transferId: "tx_live", capsuleId: "cap_live", fromAccountId: "sender",
     toAccountId: "recipient", state: "pending" as const };
   const operations = {
@@ -767,7 +729,7 @@ test("official transfer decisions bind the transfer's Capsule Workspace and curr
     appAccess: { resolveAppAccess: async (subject: string) => subject === "sender"
       ? { capsuleId: "cap_live", ownerAccountId: "sender", ownershipEpoch: 1, role: "owner" } : undefined },
     capsules: {
-      getCapsule: async () => ({ id: "cap_live", workspaceId: targetWorkspace, status: "active" }),
+      getCapsule: async () => ({ id: "cap_live", workspaceId: "ws_live", status: "active" }),
       getCapsulesByIds: async () => [],
     },
     workspaces: { getWorkspace: async (id: string) => ({ id, ownerUserId: "sender" }) },
@@ -779,64 +741,40 @@ test("official transfer decisions bind the transfer's Capsule Workspace and curr
   const decide = (path: string, method: string) => handlePlatformSharedAuthControlRequest(request(path, {
     method, headers: { cookie, origin },
   }), env, deps);
-  expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(403);
-  expect(accepted).toBe(0);
-  funded = true;
   expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(200);
   expect(accepted).toBe(1);
-  revokeAfterFirstGrant = true;
-  expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(403);
-  expect(accepted).toBe(1);
-  funded = true;
-  targetWorkspace = "ws_else";
-  expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(403);
-  expect(checked.at(-1)).toBe("ws_else");
-  expect(accepted).toBe(1);
-  targetWorkspace = "ws_live";
-  memberActive = false;
-  const beforeRevocation = checked.length;
-  expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(403);
-  expect(checked).toHaveLength(beforeRevocation);
-  const staleList = await handlePlatformSharedAuthControlRequest(request("/api/v1/ownership-transfers"), env, deps);
-  expect(await staleList?.json()).toEqual({ ownershipTransfers: [] });
+  // Retired TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION fails closed (503) on transfer actions too.
+  expect((await handlePlatformSharedAuthControlRequest(request("/api/v1/ownership-transfers/tx_live/accept", {
+    method: "POST", headers: { cookie, origin },
+  }), { ...env, TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv, deps))?.status).toBe(503);
   actor = "sender";
-  memberActive = true;
-  funded = false;
   expect((await decide("/api/v1/ownership-transfers/tx_live", "DELETE"))?.status).toBe(204);
   expect(cancelled).toBe(1);
   expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(403);
+  memberActive = false;
+  const staleList = await handlePlatformSharedAuthControlRequest(request("/api/v1/ownership-transfers"), env, deps);
+  expect(await staleList?.json()).toEqual({ ownershipTransfers: [] });
 });
 
-test("official OAuth callback requires the original RP session and funded canonical namespace before Connection mint", async () => {
+test("shared OAuth callback mints the Connection directly without invoking retired Hosted management RPCs", async () => {
   const store = new InMemoryAccountsStore();
   const now = Date.now();
   await store.saveAccount({ subject: "tsub_canonical", createdAt: now, updatedAt: now });
   const workspace = { id: "ws_personal", type: "personal", ownerUserId: "tsub_canonical",
     createdAt: "2026-12-14T00:00:00Z", archivedAt: undefined };
-  let funded = false;
   let minted = 0;
-  let memberActive = true;
-  const observed: string[] = [];
-  const env = { ...configured({
+  const env = configured({
     ...rpc,
     authenticateSharedAuth: async (incoming) => incoming.headers.get("cookie") === cookie
       ? { kind: "authenticated", accountId: "tsub_canonical" } : { kind: "unauthenticated" },
-    readNextManagementAuthorization: async (forwarded, session, workspaceId) => {
-      expect(forwarded.body).toBeNull();
-      expect(session).toEqual({ authKind: "session", subject: "tsub_canonical" });
-      observed.push(workspaceId);
-      return funded;
-    },
-  }), TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv;
+  }) as CloudflareWorkerEnv;
   const operations = {
     connectionOAuth: { cloudflare: { complete: async () => ({
       subject: "tsub_canonical",
       request: { scope: "personal", ownerAccountId: "tsub_canonical", provider: "fixture", providerSource: "fixture" },
     }) } },
     workspaces: { listWorkspacesByOwner: async () => [workspace], getWorkspace: async () => workspace },
-    members: { getMember: async () => memberActive
-      ? { workspaceId: workspace.id, accountId: "tsub_canonical", status: "active", roles: ["owner"] }
-      : undefined },
+    members: { getMember: async () => ({ workspaceId: workspace.id, accountId: "tsub_canonical", status: "active", roles: ["owner"] }) },
     createConnection: async () => { minted++; return { connection: { id: `conn_${minted}` } }; },
     testConnection: async () => ({ status: "verified" }),
   } as unknown as ControlPlaneOperations;
@@ -844,37 +782,17 @@ test("official OAuth callback requires the original RP session and funded canoni
   const call = (headers: HeadersInit) => handlePlatformSharedAuthControlRequest(request(path, { headers }), env, {
     store, resolveOperations: async () => operations,
   });
-  expect((await call({}))?.status).toBe(401);
-  expect(minted).toBe(0);
-  const unpaid = await call({ cookie });
-  expect(unpaid?.status).toBe(303);
-  expect(unpaid?.headers.get("location")).toContain("connection_error=management_subscription_required");
-  expect(minted).toBe(0);
-  expect(observed).toEqual([workspace.id]);
-  memberActive = false;
-  funded = true;
-  expect((await call({ cookie }))?.headers.get("location")).toContain("connection_error=management_subscription_required");
-  expect(observed).toHaveLength(1);
-  memberActive = true;
   const approved = await call({ cookie });
   expect(approved?.status).toBe(303);
   expect(approved?.headers.get("location")).toContain("connected=1");
   expect(minted).toBe(1);
 });
 
-test("official Direct Login poll uses the signed state's Workspace and refuses stale membership before mint", async () => {
+test("shared Direct Login poll enforces active Workspace membership on signed state without retired management RPC", async () => {
   let stateWorkspace = "ws_live";
-  let memberActive = true;
-  let funded = false;
+  let memberActive = false;
   let minted = 0;
-  const checked: string[] = [];
-  const env = { ...configured({
-    ...rpc,
-    readNextManagementAuthorization: async (_request, _session, workspaceId) => {
-      checked.push(workspaceId);
-      return funded;
-    },
-  }), TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv;
+  const env = configured({ ...rpc }) as CloudflareWorkerEnv;
   const operations = {
     workspaces: {
       getWorkspace: async (id: string) => ({ id, ownerUserId: "tsub_canonical" }),
@@ -894,16 +812,13 @@ test("official Direct Login poll uses the signed state's Workspace and refuses s
     method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: '{"state":"signed_fixture"}',
   }), env, deps);
   expect((await poll())?.status).toBe(403);
-  expect(checked).toEqual(["ws_live"]);
   expect(minted).toBe(0);
   stateWorkspace = "ws_else";
-  funded = true;
+  memberActive = true;
   expect((await poll())?.status).toBe(403);
-  expect(checked).toHaveLength(1);
   stateWorkspace = "ws_live";
   memberActive = false;
   expect((await poll())?.status).toBe(403);
-  expect(checked).toHaveLength(1);
   expect(minted).toBe(0);
 });
 
@@ -1423,13 +1338,11 @@ test("guarded shared-auth GET allowlist covers app, runs, usage, credential-reci
   }
 });
 
-test("Direct Login reads the private runtime grant only for the current browser subject and bound Host", async () => {
+test("Direct Login never invokes retired Hosted readNextRuntimeAuthorization even on a Workers RPC proxy", async () => {
   const staging = "https://app-staging.takosumi.com";
   const endpoint = "https://runtime.example.test";
-  const fingerprint = "Ab09".repeat(16);
-  const calls: unknown[][] = [];
+  const retiredCalls: string[] = [];
   const polls: unknown[] = [];
-  let waiting = true;
   const operations = {
     workspaces: {
       captureManagementAuthority: async () => ({}),
@@ -1439,83 +1352,40 @@ test("Direct Login reads the private runtime grant only for the current browser 
       workspaceId, accountId: "tsub_canonical", status: "active", roles: ["owner"],
     }) },
     takoformV1DirectLogin: {
-      start: async (_input: unknown, check: (origin: string) => Promise<boolean>) => ({
-        allowed: await check(endpoint),
+      start: async (_input: unknown, check?: (origin: string) => Promise<boolean>) => ({
+        allowed: check ? await check(endpoint) : true,
       }),
       inspectState: async () => ({ scope: "workspace", workspaceId: "ws_live", endpoint }),
-      poll: async (_input: unknown, resolve: () => Promise<unknown>) => {
-        if (waiting) return { status: "pending" };
-        polls.push(await resolve());
+      poll: async (_input: unknown, resolve?: () => Promise<unknown>) => {
+        polls.push(resolve ? await resolve() : undefined);
         return { status: "denied" };
       },
     },
   } as unknown as ControlPlaneOperations;
   const deps = { store: new InMemoryAccountsStore(), resolveOperations: async () => operations };
-  async function login(mode: "valid" | "changed" | "wrong-host" | "header" | "bearer", action = "poll") {
+  const proxiedHosted = new Proxy(rpc as unknown as Record<string, unknown>, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && !(prop in target)) {
+        return async () => {
+          retiredCalls.push(prop);
+          throw new TypeError(`RPC receiver does not implement ${prop}`);
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  for (const action of ["start", "poll"] as const) {
     const value = new Request(staging + "/api/v1/connections/takoform-v1/login/" + action, {
-      method: "POST", body: JSON.stringify(action === "start" ? { workspaceId: "ws_live", endpoint } : { state: "opaque" }),
-      headers: { cookie, origin: staging, "content-type": "application/json", "sec-fetch-site": "same-origin",
-        "cf-cert-fingerprint-sha256": fingerprint, ...(mode === "bearer" ? { authorization: "Bearer invalid" } : {}) },
+      method: "POST",
+      body: JSON.stringify(action === "start" ? { workspaceId: "ws_live", endpoint } : { state: "opaque" }),
+      headers: { cookie, origin: staging, "content-type": "application/json", "sec-fetch-site": "same-origin" },
     });
-    if (mode !== "header") Object.defineProperty(value, "cf", { configurable: true, value: { tlsClientAuth: {
-      certPresented: "1", certVerified: "SUCCESS", certRevoked: "0", certFingerprintSHA256: fingerprint,
-    } } });
-    let authenticated = false;
-    const binding = {
-      ...rpc,
-      authenticateSharedAuth: async () => {
-        Object.defineProperty(value, "cf", { value: undefined });
-        const changed = authenticated && mode === "changed";
-        authenticated = true;
-        return { kind: "authenticated" as const, accountId: changed ? "tsub_other" : "tsub_canonical" };
-      },
-      readNextRuntimeAuthorization: async (...args: unknown[]) => {
-        calls.push(args);
-        return { hostOrigin: mode === "wrong-host" ? origin : endpoint };
-      },
-    };
-    return await handlePlatformSharedAuthControlRequest(value, {
-      ...configured(binding), TAKOSUMI_SHARED_AUTH_ORIGIN: staging,
+    const res = await handlePlatformSharedAuthControlRequest(value, {
+      ...configured(proxiedHosted as unknown as SharedAuthRpc),
+      TAKOSUMI_SHARED_AUTH_ORIGIN: staging,
     } as CloudflareWorkerEnv, deps);
+    expect(res?.status).toBe(200);
   }
-  expect((await login("valid"))?.status).toBe(200);
-  expect(calls).toHaveLength(0);
-  waiting = false;
-  expect((await login("valid"))?.status).toBe(200);
-  expect(calls).toHaveLength(1);
-  const [forwarded, ...args] = calls[0]!;
-  expect(args).toEqual([{ authKind: "session", subject: "tsub_canonical" }, "ws_live",
-    { clientCertificateSha256: fingerprint.toLowerCase() }]);
-  expect((forwarded as Request).body).toBeNull();
-  expect((forwarded as Request).headers.get("cf-cert-fingerprint-sha256")).toBeNull();
-  expect(polls[0]).toMatchObject({ hostOrigin: endpoint });
-  await login("changed");
-  await login("bearer");
-  expect(calls).toHaveLength(1);
-  expect((await login("wrong-host"))?.status).toBe(200);
-  expect(polls.at(-1)).toBeUndefined();
-  expect((await login("header"))?.status).toBe(200);
-  expect(calls).toHaveLength(3);
-  expect(calls.at(-1)).toHaveLength(3);
-  const count = polls.length;
-  const mismatch = spyOn(deps.store, "findConnectionReconnectIntent").mockImplementation(async id => ({
-    id, purpose: "connection_reconnect" as const, flow: "takoform_v1" as const,
-    browserBindingHash: "bound", connectionId: "connection", providerSource: "registry.opentofu.org/takos-inc/edge",
-    actorAccountId: "tsub_canonical", workspaceId: "ws_other", createdAt: Date.now(), expiresAt: Date.now() + 60000,
-  }));
-  try {
-    expect((await login("valid"))?.status).toBe(409);
-    expect(calls).toHaveLength(3);
-    expect(polls).toHaveLength(count);
-  } finally {
-    mismatch.mockRestore();
-  }
-  const start = await login("valid", "start");
-  expect(await start?.json()).toEqual({ allowed: true });
-  expect(calls.at(-1)?.slice(1)).toEqual(args);
-  expect((calls.at(-1)?.[0] as Request).body).toBeNull();
-  expect(await (await login("wrong-host", "start"))?.json()).toEqual({ allowed: false });
-  const beforeChange = calls.length;
-  await login("changed", "start");
-  expect(calls).toHaveLength(beforeChange);
+  expect(retiredCalls).toEqual([]);
+  expect(polls).toEqual([undefined]);
 });

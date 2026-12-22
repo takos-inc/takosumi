@@ -1,3 +1,4 @@
+import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
 import {
   appendServerTiming,
   measureServerTiming,
@@ -130,9 +131,19 @@ const billingViewText = {
 };
 type BillingLanguage = keyof typeof billingViewText;
 
-function parseStandaloneAccountOrigin(
+export interface ParseStandaloneAccountOriginOptions {
+  /**
+   * Explicit staging-only opt-in to allow `*.workers.dev` standalone account
+   * origins. Defaults to `false` (fail-closed) so production and unspecified
+   * environments reject `.workers.dev` targets.
+   */
+  readonly allowWorkersDev?: boolean;
+}
+
+export function parseStandaloneAccountOrigin(
   raw: string | undefined,
   requestOrigin: string,
+  options?: ParseStandaloneAccountOriginOptions,
 ): string | undefined | null {
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
@@ -156,16 +167,47 @@ function parseStandaloneAccountOrigin(
     return null;
   }
   const host = parsed.hostname.toLowerCase();
+  const isBracketedIpv6 = host.startsWith("[") && host.endsWith("]");
   if (
+    host.length === 0 ||
+    host.endsWith(".") ||
+    (!isBracketedIpv6 && !host.includes(".")) ||
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
-    /^127\.|^10\.|^192\.168\.|^169\.254\.|^172\.(?:1[6-9]|2\d|3[01])\.|^0\.|^\[/u.test(host)
+    host.endsWith(".home.arpa")
   ) {
     return null;
   }
+  if (
+    options?.allowWorkersDev !== true &&
+    (host === "workers.dev" || host.endsWith(".workers.dev"))
+  ) {
+    return null;
+  }
+  try {
+    assertHostNotBlocked(host, "TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN");
+  } catch {
+    return null;
+  }
   return parsed.origin;
+}
+
+function parseAcceptedMediaTypes(acceptHeader: string | null): ReadonlySet<string> {
+  const accepted = new Set<string>();
+  for (const entry of (acceptHeader ?? "").split(",")) {
+    const [rawType = "", ...params] = entry.split(";");
+    const mediaType = rawType.trim().toLowerCase();
+    if (!mediaType) continue;
+    let q = 1;
+    for (const param of params) {
+      const match = /^q\s*=\s*(1(?:\.0{1,3})?|0(?:\.[0-9]{1,3})?)$/iu.exec(param.trim());
+      if (match) q = Number(match[1]);
+    }
+    if (q > 0) accepted.add(mediaType);
+  }
+  return accepted;
 }
 
 function escapeHtmlAttr(value: string): string {
@@ -424,16 +466,6 @@ export async function handlePlatformBrowserBillingRequest(
   const method = request.method;
   const headers = new Headers(request.headers);
   const signal = request.signal;
-  const loginPage = (status: number) => hostLoginPage(url.pathname, billingLanguageFromHeader(headers.get("accept-language")), status);
-  if (!login && !readPaths.has(url.pathname) && !actionPaths.has(url.pathname)) {
-    return response(404, "not_found");
-  }
-  const allow = [login || readPaths.has(url.pathname) ? "GET" : "", login || actionPaths.has(url.pathname) ? "POST" : ""]
-    .filter(Boolean);
-  if (!allow.includes(method)) {
-    return response(405, "method_not_allowed", allow.join(", "));
-  }
-
   // Capture all binding methods, configuration and original headers before any
   // await. No live env, route or request-header lookup can retarget this call.
   const binding = env.HOSTED;
@@ -444,15 +476,17 @@ export async function handlePlatformBrowserBillingRequest(
     TAKOSUMI_ENVIRONMENT: env.TAKOSUMI_ENVIRONMENT,
   };
   if (standaloneRaw !== undefined && account && !login) {
-    const standaloneOrigin = parseStandaloneAccountOrigin(standaloneRaw, url.origin);
+    const standaloneOrigin = parseStandaloneAccountOrigin(standaloneRaw, url.origin, {
+      allowWorkersDev: selected.TAKOSUMI_ENVIRONMENT === "staging",
+    });
     if (standaloneOrigin === null || standaloneOrigin === undefined) {
       return response(503, "billing_unavailable");
     }
-    if (method !== "GET") {
-      return response(405, "method_not_allowed", "GET");
-    }
     if (url.pathname !== accountPath && url.pathname !== paymentMethodPath) {
       return response(404, "not_found");
+    }
+    if (method !== "GET") {
+      return response(405, "method_not_allowed", "GET");
     }
     if (url.origin !== selected.TAKOSUMI_SHARED_AUTH_ORIGIN) {
       return response(404, "not_found");
@@ -480,10 +514,9 @@ export async function handlePlatformBrowserBillingRequest(
     const query = url.searchParams;
     const selectedWorkspace = query.get("workspaceId");
     const language = query.get("lang");
-    const acceptTypes = (headers.get("accept") ?? "").split(",")
-      .map((entry) => entry.split(";", 1)[0]?.trim().toLowerCase() ?? "");
-    const acceptsHtml = acceptTypes.includes("text/html");
-    const wantsJson = !acceptsHtml && acceptTypes.includes("application/json");
+    const acceptedTypes = parseAcceptedMediaTypes(headers.get("accept"));
+    const acceptsHtml = acceptedTypes.has("text/html");
+    const wantsJson = !acceptsHtml && acceptedTypes.has("application/json");
     if (url.pathname === accountPath && acceptsHtml && !signal.aborted &&
       !foreignOrigin && (!foreignSite || siteHeader === "cross-site") &&
       headers.get("sec-fetch-mode") === "navigate" && headers.get("sec-fetch-dest") === "document" &&
@@ -524,6 +557,15 @@ export async function handlePlatformBrowserBillingRequest(
         : response(503, "billing_unavailable");
     }
     return standaloneAccountHandoffResponse(standaloneOrigin, locale, wantsJson);
+  }
+  const loginPage = (status: number) => hostLoginPage(url.pathname, billingLanguageFromHeader(headers.get("accept-language")), status);
+  if (!login && !readPaths.has(url.pathname) && !actionPaths.has(url.pathname)) {
+    return response(404, "not_found");
+  }
+  const allow = [login || readPaths.has(url.pathname) ? "GET" : "", login || actionPaths.has(url.pathname) ? "POST" : ""]
+    .filter(Boolean);
+  if (!allow.includes(method)) {
+    return response(405, "method_not_allowed", allow.join(", "));
   }
   const selectedStaging = selected.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
     selected.TAKOSUMI_ENVIRONMENT === "staging";

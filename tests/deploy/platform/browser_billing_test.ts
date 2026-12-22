@@ -2293,25 +2293,65 @@ test("TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN serves thin read-only account handoff w
     }
   }
 
-  // JSON clients receive a compact structured handoff.
-  const jsonRes = await fetch(request(accountUrl, {
-    headers: { accept: "application/json", "sec-fetch-site": "same-origin" },
-  }), standaloneEnv);
-  expect(jsonRes.status).toBe(200);
-  expect(jsonRes.headers.get("referrer-policy")).toBe("no-referrer");
-  expect(await jsonRes.json()).toEqual({
-    kind: "takosumi.account-handoff@v1",
-    accountUrl: `${standaloneOrigin}/account`,
-  });
+  // JSON clients receive a compact structured handoff, including when text/html has q=0.
+  for (const accept of ["application/json", "text/html;q=0, application/json"]) {
+    const jsonRes = await fetch(request(accountUrl, {
+      headers: { accept, "sec-fetch-site": "same-origin" },
+    }), standaloneEnv);
+    expect(jsonRes.status).toBe(200);
+    expect(jsonRes.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(await jsonRes.json()).toEqual({
+      kind: "takosumi.account-handoff@v1",
+      accountUrl: `${standaloneOrigin}/account`,
+    });
+  }
 
-  // Mutations are refused with 405 Allow: GET without calling Hosted billing RPCs.
-  const postRes = await fetch(request(root + "/account/cancel?workspaceId=ws_selected", {
-    method: "POST",
-    headers: { origin, "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" },
-    body: "key=cancel_key_000001&service=runtime",
-  }), standaloneEnv);
-  expect(postRes.status).toBe(405);
-  expect(postRes.headers.get("allow")).toBe("GET");
+  // Non-GET methods on standalone paths return consistent 405 Allow: GET (never advertising POST).
+  for (const targetPath of [accountUrl, paymentUrl]) {
+    for (const method of ["POST", "DELETE"]) {
+      const methodRes = await fetch(request(targetPath, {
+        method,
+        headers: { origin, "sec-fetch-site": "same-origin" },
+      }), standaloneEnv);
+      expect(methodRes.status).toBe(405);
+      expect(methodRes.headers.get("allow")).toBe("GET");
+    }
+  }
+
+  // Retired account subpaths fail closed with 404 across GET/POST/DELETE (never advertising POST).
+  for (const retiredPath of [
+    root + "/account/cancel?workspaceId=ws_selected",
+    root + "/account/quote?workspaceId=ws_selected",
+    root + "/account/statement?workspaceId=ws_selected",
+  ]) {
+    for (const method of ["GET", "POST", "DELETE"]) {
+      const retiredRes = await fetch(request(retiredPath, {
+        method,
+        headers: { origin, "sec-fetch-site": "same-origin" },
+      }), standaloneEnv);
+      expect(retiredRes.status).toBe(404);
+      expect(retiredRes.headers.get("allow")).toBeNull();
+    }
+  }
+
+  // Staging allows *.workers.dev standalone origin; production rejects it fail-closed.
+  const workersDevStandalone = "https://standalone-account.example.workers.dev";
+  const stagingWdev = await fetch(request(accountUrl, {
+    headers: { accept: "application/json", "sec-fetch-site": "same-origin" },
+  }), {
+    ...standaloneEnv,
+    TAKOSUMI_ENVIRONMENT: "staging",
+    TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: workersDevStandalone,
+  });
+  expect(stagingWdev.status).toBe(200);
+  const prodWdev = await fetch(request(accountUrl, {
+    headers: { accept: "application/json", "sec-fetch-site": "same-origin" },
+  }), {
+    ...standaloneEnv,
+    TAKOSUMI_ENVIRONMENT: "production",
+    TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: workersDevStandalone,
+  });
+  expect(prodWdev.status).toBe(503);
 
   // Unauthenticated session is refused cleanly.
   f.rpc.authenticateSharedAuth = async () => ({ kind: "unauthenticated" });
@@ -2320,8 +2360,9 @@ test("TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN serves thin read-only account handoff w
   const unauthJson = await fetch(request(accountUrl, { headers: { accept: "application/json" } }), standaloneEnv);
   expect(unauthJson.status).toBe(401);
 
-  // Malformed, HTTP, loopback, or self-origin standalone targets fail closed with 503.
+  // Malformed, HTTP, loopback, CGNAT, internal, or self-origin standalone targets fail closed with 503.
   for (const bad of ["", "http://account.takoserver.example", "https://localhost", "https://127.0.0.1",
+    "https://100.64.0.1", "https://host.home.arpa", "https://intranet",
     `${standaloneOrigin}/path`, `${standaloneOrigin}?q=1`, origin, "not-a-url"]) {
     const failed = await fetch(request(accountUrl, { headers: { accept: "text/html" } }), {
       ...standaloneEnv, TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: bad,

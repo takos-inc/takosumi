@@ -129,6 +129,23 @@ describe("Takoform v1 login and explicit Allowance binding", () => {
     expect(() => parseTakoformV1PresetHosts(JSON.stringify([{
       id: "wdev-bare", label: "Staging Host", endpoint: "https://workers.dev",
     }]))).toThrow(/cannot use workers\.dev/u);
+    expect(() => parseTakoformV1PresetHosts(JSON.stringify([{
+      id: "wdev-aud",
+      label: "Staging Host",
+      endpoint: origin,
+      federatedAudience: workersDevEndpoint,
+    }]))).toThrow(/cannot use workers\.dev/u);
+    expect(parseTakoformV1PresetHosts(JSON.stringify([{
+      id: "wdev-aud",
+      label: "Staging Host",
+      endpoint: origin,
+      federatedAudience: workersDevEndpoint,
+    }]), { allowWorkersDev: true })).toEqual([{
+      id: "wdev-aud",
+      label: "Staging Host",
+      endpoint: origin,
+      federatedAudience: workersDevEndpoint,
+    }]);
     expect(parseTakoformV1PresetHosts(JSON.stringify([{
       id: "wdev", label: "Staging Host", endpoint: workersDevEndpoint,
     }]), { allowWorkersDev: true })).toEqual([{

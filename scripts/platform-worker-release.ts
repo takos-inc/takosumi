@@ -27,6 +27,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 
 import { isCredentialRecipeRenewableEnv } from "../contract/credential-recipes.ts";
 import { parseTakoformV1PresetHosts } from "../core/api/takoform_v1_direct_login.ts";
+import { parseStandaloneAccountOrigin } from "../deploy/platform/browser-billing.ts";
 import { platformExtensionRoutes } from "../deploy/platform/platform_extensions.ts";
 import { REFERENCE_PROVIDER_RENEWABLE_ENV_CAPABILITIES } from "../providers/credential-recipes.generated.ts";
 import { lineageVerdict } from "./lib/deploy-lineage.ts";
@@ -2359,7 +2360,7 @@ export async function runPlatformNextAccountActivation(
   if (hostPreset && reviewedOrigin) {
     try {
       parseTakoformV1PresetHosts(
-        JSON.stringify([{ ...hostPreset, endpoint: reviewedOrigin, requiresWorkspaceAllowance: true }]),
+        JSON.stringify([{ ...hostPreset, endpoint: reviewedOrigin }]),
         { allowWorkersDev: environment === "staging" },
       );
     } catch {
@@ -2577,7 +2578,7 @@ function platformPinnedActivationPredecessorSource(
       try { presets = JSON.parse(raw); } catch { throw invalid(); }
       if (!Array.isArray(presets) || JSON.stringify(presets) !== raw ||
         !platformWorkerCodeEqual(presets.at(-1), {
-          ...hostPreset, endpoint: reviewedOrigin, requiresWorkspaceAllowance: true,
+          ...hostPreset, endpoint: reviewedOrigin,
         })) throw invalid();
       const previous = presets.slice(0, -1);
       for (const preset of previous) {
@@ -8562,6 +8563,21 @@ export function assertConfigTargetsSource(
       record(versionMetadata) &&
       versionMetadata.binding === "TAKOSUMI_VERSION_METADATA";
     const vars = parsed.vars as Record<string, unknown> | undefined;
+    if (vars?.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== undefined) {
+      throw new Error("platform_worker_release_config_source_invalid");
+    }
+    if (vars?.TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN !== undefined) {
+      if (
+        typeof vars.TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN !== "string" ||
+        !parseStandaloneAccountOrigin(
+          vars.TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN,
+          target.origin,
+          { allowWorkersDev: environment === "staging" },
+        )
+      ) {
+        throw new Error("platform_worker_release_config_source_invalid");
+      }
+    }
     if (vars?.TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS !== undefined) {
       if (typeof vars.TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS !== "string") {
         throw new Error("platform_worker_release_config_source_invalid");

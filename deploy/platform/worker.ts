@@ -86,8 +86,7 @@ import {
   type LegacyWorkspaceSelector,
   type LegacyWorkspaceUse,
 } from "../../accounts/service/src/legacy-workspace-telemetry.ts";
-import type { ControlSession, RunStreamTiming } from "../../accounts/service/src/control/shared.ts";
-import type { TakoformV1ApprovedAllowance } from "../../core/api/takoform_v1_direct_login.ts";
+import type { RunStreamTiming } from "../../accounts/service/src/control/shared.ts";
 import { errorJson as accountsErrorJson } from "../../accounts/service/src/http-helpers.ts";
 import type { OwnNotificationOperations } from "../../core/domains/notifications/compose.ts";
 import {
@@ -130,7 +129,7 @@ import { handleSourceOwnershipMigrationOperatorRequest } from "../../worker/src/
 import { fenceControlDatabase } from "./fenced-control-database.ts";
 import { handlePlatformAppLinksRequest } from "./app-links.ts";
 import { handleStateExport, stateExportEnabled, STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH, type StateExportEnvironment } from "./state-export.ts";
-import { accountPath, handlePlatformBrowserBillingRequest, paymentMethodPath, stagingCertificate } from "./browser-billing.ts";
+import { accountPath, handlePlatformBrowserBillingRequest, paymentMethodPath } from "./browser-billing.ts";
 import { handleSharedAuthApiKeyRequest, matchSharedAuthApiKeyRoute } from "./shared-auth-api-keys.ts";
 import { createCloudflareD1PatWorkspaceMembershipReader } from "./pat-workspace-membership-reader.ts";
 import type {
@@ -2250,60 +2249,17 @@ export async function handlePlatformSharedAuthControlRequest(
     readonly federatedLoginFetch?: typeof fetch;
   } = {},
 ): Promise<Response | undefined> {
-  if (env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== undefined &&
-    (env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== "1" ||
-      env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account")) return sharedAuthUnavailableResponse();
+  // ADR 0043 Cut 2: Hosted removed readNextManagementAuthorization,
+  // readNextMachineManagementAuthorization, and readNextRuntimeAuthorization.
+  // Fail closed whenever the retired flag is still present instead of calling
+  // deleted RPC methods on a Cloudflare Workers Service Binding proxy.
+  if (env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== undefined) {
+    return sharedAuthUnavailableResponse();
+  }
   if (!sharedAuthConfigured(env)) return undefined;
   const url = new URL(request.url);
-  // Preserve the original RP authentication headers before the control route
-  // consumes the POST body. The private read never forwards browser payload.
-  const runtimeAuthHeaders = new Headers();
-  for (const name of ["cookie", "origin", "sec-fetch-site", "accept"]) {
-    const value = request.headers.get(name);
-    if (value !== null) runtimeAuthHeaders.set(name, value);
-  }
-  const hostedBinding = env.HOSTED;
-  const officialManagement = env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION === "1";
-  const managementAuthorizationMethod = hostedBinding && typeof hostedBinding === "object"
-    ? Reflect.get(hostedBinding, "readNextManagementAuthorization") : undefined;
-  const machineManagementAuthorizationMethod = hostedBinding && typeof hostedBinding === "object"
-    ? Reflect.get(hostedBinding, "readNextMachineManagementAuthorization") : undefined;
-  let verifiedSessionSubject: string | undefined;
-  const officialManagementAuthorization = officialManagement
-    ? async (session: ControlSession, workspaceId: string): Promise<boolean> => {
-        if (!workspaceId || session.requireCurrentMembership !== true) return false;
-        try {
-          if (session.reauthorizeBearer && await session.reauthorizeBearer() !== "current") return false;
-          let allowed: unknown;
-          if (session.credential === "session" && session.workspaceId === undefined &&
-            session.appIds === undefined && verifiedSessionSubject === session.subject &&
-            typeof managementAuthorizationMethod === "function") {
-            allowed = await Reflect.apply(managementAuthorizationMethod, hostedBinding, [
-              new Request(request.url, { method: request.method, headers: runtimeAuthHeaders, signal: request.signal }),
-              { authKind: "session", subject: session.subject }, workspaceId,
-            ]);
-          } else if (session.credential === "personal-access-token" &&
-            typeof machineManagementAuthorizationMethod === "function") {
-            // Local Accounts PAT validation and current Workspace membership
-            // have already run. No credential or browser-selected payer crosses RPC.
-            allowed = await Reflect.apply(machineManagementAuthorizationMethod, hostedBinding, [session.subject, workspaceId]);
-          }
-          return allowed === true && (!session.reauthorizeBearer || await session.reauthorizeBearer() === "current");
-        } catch { return false; }
-      }
-    : undefined;
-  const runtimeAuthorizationMethod = hostedBinding && typeof hostedBinding === "object"
-    ? Reflect.get(hostedBinding, "readNextRuntimeAuthorization")
-    : undefined;
-  const runtimeCertificate = request.method === "POST" &&
-    (url.pathname === "/api/v1/connections/takoform-v1/login/start" ||
-      url.pathname === "/api/v1/connections/takoform-v1/login/poll") &&
-    !request.headers.has("authorization") && !request.headers.has("x-takosumi-account-session")
-    ? stagingCertificate(request, env) : undefined;
   const resource = controlInventoryResourceKey(url.pathname);
   if (!resource || !CONTROL_DISPATCH_RESOURCE_KEYS.includes(resource)) return undefined;
-  const appPartitionAuthorizationOnly = dependencies.appPartitionAuthorizationOnly === true &&
-    request.method === "GET" && /^\/api\/v1\/capsules\/[^/]+$/u.test(url.pathname);
   const initialDashboardSession = dependencies.initialDashboardSession &&
     request.method === "GET" && url.pathname === "/api/v1/dashboard/bootstrap" &&
     url.search === "?includeWorkspaces=false";
@@ -2321,7 +2277,6 @@ export async function handlePlatformSharedAuthControlRequest(
     const oauthCallback = connectionOAuthCallbackHelperId(url.pathname, request.method);
     const controlOptions = () => ({
       ...platformLegacyWorkspaceSunsetOption(env),
-      ...(officialManagementAuthorization && !appPartitionAuthorizationOnly ? { officialManagementAuthorization } : {}),
       ...(parseAppOwnershipMutationsFrozen(env.TAKOSUMI_APP_OWNERSHIP_MUTATIONS) ? { appOwnershipMutationsFrozen: true } : {}),
       trustedNativeClients: trustedNativeClientsFromEnv(env.TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS),
       ...platformActivityCursorSealerOption(env),
@@ -2369,36 +2324,11 @@ export async function handlePlatformSharedAuthControlRequest(
       // Keep the attempt cookie for the provider redirect. The Accounts callback
       // checks its own proof and uses the same store as the session-authenticated start.
       const callbackStore = dependencies.store ?? platformAccountsStore(env);
-      let officialConnectionOAuthAuthorization: ((subject: string, workspaceId: string) => Promise<boolean>) | undefined;
-      if (officialManagement) {
-        const identity = await authenticateSharedAuthRequest(request, env);
-        if (identity?.kind === "unavailable") return sharedAuthUnavailableResponse();
-        if (identity?.kind !== "authenticated") return Response.json({ error: "unauthenticated" }, {
-          status: 401, headers: { "cache-control": "no-store" },
-        });
-        const account = await callbackStore.findAccount(identity.accountId as TakosumiSubject);
-        if (!account || account.disabledAt !== undefined) return Response.json({ error: "account_suspended" }, {
-          status: 403, headers: { "cache-control": "no-store" },
-        });
-        verifiedSessionSubject = identity.accountId;
-        officialConnectionOAuthAuthorization = async (subject, workspaceId) => {
-          if (subject !== identity.accountId || !officialManagementAuthorization) return false;
-          const session: ControlSession = {
-            subject, credential: "session", requireCurrentMembership: true, requiredAccess: "write",
-            reauthorizeBearer: async () => {
-              const current = await authenticateSharedAuthRequest(request, env);
-              return current?.kind === "authenticated" && current.accountId === subject ? "current" : "denied";
-            },
-          };
-          return await officialManagementAuthorization(session, workspaceId);
-        };
-      }
       return await handleControlRoute({
         request,
         url,
         store: callbackStore,
         resolveOperations,
-        ...(officialConnectionOAuthAuthorization ? { officialConnectionOAuthAuthorization } : {}),
       }) ?? Response.json({ error: "not found" }, {
         status: 404, headers: { "cache-control": "no-store" },
       });
@@ -2429,7 +2359,6 @@ export async function handlePlatformSharedAuthControlRequest(
         status: 401, headers: { "cache-control": "no-store" },
       });
     }
-    verifiedSessionSubject = identity.accountId;
     const csrfFailure = platformExtensionSessionCsrfFailure(request, env, {
       authenticated: true, authKind: "session", sharedAccount: true,
     });
@@ -2441,23 +2370,6 @@ export async function handlePlatformSharedAuthControlRequest(
         header.startsWith("x-auth-")) headers.delete(header);
     }
     const authenticatedRequest = clonePlatformExtensionRequest(request, headers);
-    const resolveTakoformV1ApprovedAllowance = typeof runtimeAuthorizationMethod === "function"
-      ? async (originalRequest: Request, session: ControlSession, workspaceId: string, endpoint: string): Promise<TakoformV1ApprovedAllowance | undefined> => {
-          if (session.credential !== "session" || session.workspaceId !== undefined || session.appIds !== undefined ||
-            session.requireCurrentMembership !== true || session.subject !== verifiedSessionSubject ||
-            originalRequest !== authenticatedRequest || request.signal.aborted ||
-            originalRequest.url !== request.url || originalRequest.method !== request.method) return undefined;
-          if (session.reauthorizeBearer && await session.reauthorizeBearer() !== "current") return undefined;
-          const approved = await Reflect.apply(runtimeAuthorizationMethod, hostedBinding, [
-            new Request(request.url, { method: request.method, headers: runtimeAuthHeaders, signal: request.signal }),
-            { authKind: "session", subject: session.subject }, workspaceId,
-            ...(runtimeCertificate ? [runtimeCertificate] : []),
-          ]) as unknown;
-          if (!approved || typeof approved !== "object") return undefined;
-          const grant = approved as TakoformV1ApprovedAllowance;
-          return grant.hostOrigin === endpoint ? grant : undefined;
-        }
-      : undefined;
     const sharedIssuer =
       typeof env.TAKOSUMI_ACCOUNTS_ISSUER === "string" &&
       env.TAKOSUMI_ACCOUNTS_ISSUER.trim() !== ""
@@ -2497,7 +2409,6 @@ export async function handlePlatformSharedAuthControlRequest(
       requireCurrentMembership: true,
       entry: "shared_auth",
       ...(initialDashboardSession ? { initialDashboardSession: true } : {}),
-      ...(resolveTakoformV1ApprovedAllowance ? { resolveTakoformV1ApprovedAllowance } : {}),
       ...controlOptions(),
       reauthorizeBearer: async () => {
         const current = await authenticateSharedAuthRequest(request, env);

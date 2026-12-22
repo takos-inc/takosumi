@@ -686,7 +686,8 @@ async function exerciseCodeLane(options: {
   const approvedOrigin = "https://workspace.example";
   const preset = { id: "workspace", label: "Workspace Host",
     endpoint: host === "foreign" ? "https://foreign.example" : approvedOrigin,
-    requiresWorkspaceAllowance: host !== "unscoped", ...(host === "auto" ? { autoConnect: true } : {}) };
+    ...(host === "unscoped" ? { requiresWorkspaceAllowance: true } : {}),
+    ...(host === "auto" ? { autoConnect: true } : {}) };
   const legacy = { id: "legacy", label: "Legacy",
     endpoint: host === "duplicate" ? approvedOrigin + "/" : "https://legacy.example" };
   const withPresets = (presets: unknown[]) => linkSource.replace("[vars]\n",
@@ -4881,6 +4882,35 @@ TAKOSUMI_PLATFORM_EXTENSIONS = '[]'
         env,
       )).toThrow("platform_worker_release_config_source_invalid");
     }
+  }
+
+  // Retired TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION is rejected fail-closed at release validation.
+  for (const [base, env] of [[stagingBase, "staging"], [productionBase, "production"]] as const) {
+    expect(() => assertConfigTargetsSource(
+      base.replace("[vars]\n", '[vars]\nTAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION = "1"\n'),
+      env,
+    )).toThrow("platform_worker_release_config_source_invalid");
+  }
+
+  // TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN allows custom HTTPS in both envs, workers.dev only in staging, and rejects blocked/malformed origins.
+  const withStandalone = (base: string, standalone: string) =>
+    base.replace("[vars]\n", `[vars]\nTAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "${standalone}"\n`);
+  expect(() => assertConfigTargetsSource(withStandalone(stagingBase, validHost), "staging")).not.toThrow();
+  expect(() => assertConfigTargetsSource(withStandalone(productionBase, validHost), "production")).not.toThrow();
+  expect(() => assertConfigTargetsSource(withStandalone(stagingBase, workersDevHost), "staging")).not.toThrow();
+  expect(() => assertConfigTargetsSource(withStandalone(productionBase, workersDevHost), "production"))
+    .toThrow("platform_worker_release_config_source_invalid");
+  for (const badStandalone of [
+    "",
+    "http://account.example",
+    "https://100.64.0.1",
+    "https://127.0.0.1",
+    "https://host.home.arpa",
+    `${validHost}/account`,
+    "https://app.takosumi.com",
+  ]) {
+    expect(() => assertConfigTargetsSource(withStandalone(productionBase, badStandalone), "production"))
+      .toThrow("platform_worker_release_config_source_invalid");
   }
 
   // Pinned add-host activation refuses retired pricing copy and production workers.dev arguments before I/O.
