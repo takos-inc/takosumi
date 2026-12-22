@@ -6,6 +6,7 @@ import {
 import type { CloudflareWorkerEnv } from "./bindings.ts";
 import type { OwnerRunnerRegistration } from "./customer_runner_registration.ts";
 import { createCloudflareD1OpenTofuControlStore } from "./d1_opentofu_store.ts";
+import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
 
 const MAX_CONFIG_BYTES = 32_768;
 const MAX_ENTRIES = 16;
@@ -14,7 +15,8 @@ const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const EXECUTOR_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 const LABEL_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9 ._+-]{0,63}$/;
-const BINDING_NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
+/** Dedicated prefix allowlist: prevents customer traffic from ever reaching internal platform bindings. */
+const SERVICE_BINDING_NAME_PATTERN = /^CUSTOMER_RUNNER_[A-Z0-9_]{1,48}$/;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 
 const ALLOWED_ENTRY_KEYS = new Set([
@@ -31,26 +33,6 @@ const ALLOWED_ENTRY_KEYS = new Set([
   "standardImageDigest",
   "profileName",
   "expiresAt",
-]);
-
-/** Internal platform bindings that must never be targeted as a customer Runner transport. */
-const RESERVED_BINDING_NAMES = new Set([
-  "ASSETS",
-  "COORDINATION",
-  "HOSTED",
-  "LOCAL_SUBSTRATE_OPENTOFU_RUNNER",
-  "OPENTOFU_RUNNER",
-  "OPENTOFU_RUN_OWNER",
-  "R2_ARTIFACTS",
-  "STATE_EXPORT_REVIEW",
-  "TAKOSUMI_ACCOUNTS_DB",
-  "TAKOSUMI_ACCOUNTS_SERVICE",
-  "TAKOSUMI_CONTROL_DB",
-  "TAKOSUMI_DEPLOY_CONTROL_SERVICE",
-  "TAKOSUMI_PLATFORM_WORKERS_AI",
-  "TAKOSUMI_PUBLIC_KEY_CACHE",
-  "TAKOSUMI_RATE_LIMITER",
-  "TAKOSUMI_VERSION_METADATA",
 ]);
 
 export interface CustomerRunnerEnvPin {
@@ -71,6 +53,8 @@ export interface CustomerRunnerEnvPin {
 
 type Snapshot = Readonly<{
   raw: unknown;
+  controlDb: unknown;
+  hostComposition: unknown;
   bindings: ReadonlyArray<readonly [string, unknown]>;
   registrations: readonly OwnerRunnerRegistration[];
 }>;
@@ -103,8 +87,8 @@ function resolveRunnerFetcherBinding(
   serviceBindingName: string,
   pinnedBindings: [string, unknown][],
 ): { fetch(request: Request): Promise<Response> } {
-  if (!BINDING_NAME_PATTERN.test(serviceBindingName) || RESERVED_BINDING_NAMES.has(serviceBindingName)) {
-    invalid(`serviceBindingName ${serviceBindingName} is not permitted`);
+  if (!SERVICE_BINDING_NAME_PATTERN.test(serviceBindingName)) {
+    invalid(`serviceBindingName ${serviceBindingName} must use the CUSTOMER_RUNNER_ prefix`);
   }
   if (!Object.prototype.hasOwnProperty.call(env, serviceBindingName)) {
     invalid(`service binding ${serviceBindingName} is missing from Worker env`);
@@ -164,7 +148,11 @@ function parseEntry(
   ) {
     invalid("remoteOrigin must be an exact https:// origin");
   }
-  const serviceBindingName = requireMatchedString(rawEntry, "serviceBindingName", BINDING_NAME_PATTERN);
+  const serviceBindingName = requireMatchedString(
+    rawEntry,
+    "serviceBindingName",
+    SERVICE_BINDING_NAME_PATTERN,
+  );
   if (executorId === DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID) {
     invalid("executorId cannot reuse the default runner executor");
   }
@@ -263,7 +251,9 @@ function parseEntry(
     }
     if (!controlDb) return false;
     try {
-      const store = createCloudflareD1OpenTofuControlStore(controlDb, {
+      // Read from the primary D1 session so freshly suspended, downgraded, or
+      // archived memberships are never satisfied from a stale read replica.
+      const store = createCloudflareD1OpenTofuControlStore(storedOwnerDatabase(controlDb), {
         schemaMode: "predeployed",
       });
       if (typeof store.readWorkspaceMembership !== "function") return false;
@@ -302,17 +292,21 @@ function parseEntry(
  * - Unset (`undefined`) or empty JSON array (`"[]"`) returns an empty array (complete no-op).
  * - Host-code `OwnerRunnerRegistration[]` arrays pass through unchanged.
  * - JSON string configs are strictly validated fail-closed against closed keys,
- *   pinned digests, live D1 workspace membership, and an explicit Worker
- *   `{ fetch }` binding (supporting mTLS Fetchers and Workers VPC Services).
+ *   pinned digests, live primary-session D1 workspace membership, and an explicit
+ *   `CUSTOMER_RUNNER_*` Worker `{ fetch }` binding (mTLS Fetchers and Workers VPC Services).
  */
 export function customerRunnerRegistrationsFor(
   env: CloudflareWorkerEnv,
 ): readonly OwnerRunnerRegistration[] {
   const raw = env.TAKOSUMI_CUSTOMER_RUNNERS;
+  const controlDb = env.TAKOSUMI_CONTROL_DB;
+  const hostComposition = env.TAKOSUMI_RUNNER_HOST_COMPOSITION;
   const existing = snapshots.get(env);
   if (existing) {
     if (
       existing.raw !== raw ||
+      existing.controlDb !== controlDb ||
+      existing.hostComposition !== hostComposition ||
       existing.bindings.some(([name, binding]) => Reflect.get(env as Record<string, unknown>, name) !== binding)
     ) {
       throw new TypeError("customer Runner composition cannot change");
@@ -341,7 +335,7 @@ export function customerRunnerRegistrationsFor(
     if (parsed.length === 0) {
       registrations = EMPTY_REGISTRATIONS;
     } else {
-      if (env.TAKOSUMI_RUNNER_HOST_COMPOSITION !== undefined) {
+      if (hostComposition !== undefined) {
         invalid("cannot combine TAKOSUMI_CUSTOMER_RUNNERS with TAKOSUMI_RUNNER_HOST_COMPOSITION");
       }
       const seenProfiles = new Set<string>();
@@ -354,6 +348,15 @@ export function customerRunnerRegistrationsFor(
     invalid("must be a JSON string or host-code registration array");
   }
 
-  snapshots.set(env, Object.freeze({ raw, bindings: Object.freeze(pinnedBindings), registrations }));
+  snapshots.set(
+    env,
+    Object.freeze({
+      raw,
+      controlDb,
+      hostComposition,
+      bindings: Object.freeze(pinnedBindings),
+      registrations,
+    }),
+  );
   return registrations;
 }

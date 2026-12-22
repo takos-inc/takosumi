@@ -173,6 +173,34 @@ test("fail-closed validation rejects malformed configs, missing bindings, reserv
     ["non-fetch binding", { TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([valid]), CUSTOMER_RUNNER_VPC: { url: "https://x" } }],
     ["reserved binding HOSTED", { TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...valid, serviceBindingName: "HOSTED" }]), HOSTED: fetcher }],
     ["reserved binding ASSETS", { TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...valid, serviceBindingName: "ASSETS" }]), ASSETS: fetcher }],
+    ["internal binding TAKOSUMI_BILLING rejected by prefix allowlist", {
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...valid, serviceBindingName: "TAKOSUMI_BILLING" }]),
+      TAKOSUMI_BILLING: fetcher,
+    }],
+    ["internal binding TAKOSUMI_CAPSULE_OWNER_SUBJECT rejected", {
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...valid, serviceBindingName: "TAKOSUMI_CAPSULE_OWNER_SUBJECT" }]),
+      TAKOSUMI_CAPSULE_OWNER_SUBJECT: fetcher,
+    }],
+    ["internal binding TAKOSUMI_STORED_OBJECT_OWNERS rejected", {
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...valid, serviceBindingName: "TAKOSUMI_STORED_OBJECT_OWNERS" }]),
+      TAKOSUMI_STORED_OBJECT_OWNERS: fetcher,
+    }],
+    ["internal binding RUNNER rejected", {
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...valid, serviceBindingName: "RUNNER" }]),
+      RUNNER: fetcher,
+    }],
+    ["internal binding RUN_OWNER rejected", {
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...valid, serviceBindingName: "RUN_OWNER" }]),
+      RUN_OWNER: fetcher,
+    }],
+    ["non-prefixed custom binding rejected", {
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...valid, serviceBindingName: "MY_CUSTOM_RUNNER" }]),
+      MY_CUSTOM_RUNNER: fetcher,
+    }],
+    ["empty suffix CUSTOMER_RUNNER_ rejected", {
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...valid, serviceBindingName: "CUSTOMER_RUNNER_" }]),
+      CUSTOMER_RUNNER_: fetcher,
+    }],
     ["duplicate profileId", {
       TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([valid, { ...valid, executorId: "docker.other" }]),
       CUSTOMER_RUNNER_VPC: fetcher,
@@ -215,15 +243,38 @@ test("fail-closed validation rejects malformed configs, missing bindings, reserv
     } as unknown as CloudflareWorkerEnv),
   ).toThrow("release pins");
 
-  // Post-composition mutation of TAKOSUMI_CUSTOMER_RUNNERS or the binding fails closed.
-  const mutable = {
-    ...releasePinEnv(),
-    TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([valid]),
-    CUSTOMER_RUNNER_VPC: fetcher,
-  } as Record<string, unknown>;
-  expect(customerRunnerRegistrationsFor(mutable as unknown as CloudflareWorkerEnv)).toHaveLength(1);
-  mutable.CUSTOMER_RUNNER_VPC = { async fetch() { return new Response("swapped"); } };
-  expect(() => customerRunnerRegistrationsFor(mutable as unknown as CloudflareWorkerEnv)).toThrow("cannot change");
+  // Post-composition mutation of TAKOSUMI_CUSTOMER_RUNNERS, bindings, control DB, or host composition fails closed.
+  {
+    const mutable = {
+      ...releasePinEnv(),
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([valid]),
+      CUSTOMER_RUNNER_VPC: fetcher,
+    } as Record<string, unknown>;
+    expect(customerRunnerRegistrationsFor(mutable as unknown as CloudflareWorkerEnv)).toHaveLength(1);
+    mutable.CUSTOMER_RUNNER_VPC = { async fetch() { return new Response("swapped"); } };
+    expect(() => customerRunnerRegistrationsFor(mutable as unknown as CloudflareWorkerEnv)).toThrow("cannot change");
+  }
+  {
+    const mutableDb = {
+      ...releasePinEnv(),
+      TAKOSUMI_CONTROL_DB: { id: "db1" },
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([valid]),
+      CUSTOMER_RUNNER_VPC: fetcher,
+    } as Record<string, unknown>;
+    expect(customerRunnerRegistrationsFor(mutableDb as unknown as CloudflareWorkerEnv)).toHaveLength(1);
+    mutableDb.TAKOSUMI_CONTROL_DB = { id: "db2" };
+    expect(() => customerRunnerRegistrationsFor(mutableDb as unknown as CloudflareWorkerEnv)).toThrow("cannot change");
+  }
+  {
+    const mutableComp = {
+      ...releasePinEnv(),
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([valid]),
+      CUSTOMER_RUNNER_VPC: fetcher,
+    } as Record<string, unknown>;
+    expect(customerRunnerRegistrationsFor(mutableComp as unknown as CloudflareWorkerEnv)).toHaveLength(1);
+    mutableComp.TAKOSUMI_RUNNER_HOST_COMPOSITION = { profiles: [] };
+    expect(() => customerRunnerRegistrationsFor(mutableComp as unknown as CloudflareWorkerEnv)).toThrow("cannot change");
+  }
 });
 
 test("supports both mTLS Fetcher and Workers VPC Service { fetch } bindings preserving receiver", async () => {
@@ -387,18 +438,26 @@ test("live canRunInWorkspace rejects viewer role, suspended members, wrong accou
     expect(await reg!.canRunInWorkspace(OWNER, WORKSPACE)).toBe(false);
   }
 
-  // Active member passes for exact (OWNER, WORKSPACE) and fails for wrong account/workspace or missing DB.
+  // Active member passes for exact (OWNER, WORKSPACE), uses primary D1 session, and fails for wrong account/workspace or expired pin.
   {
     const { db } = await seedD1("member", "active");
+    const sessionConstraints: string[] = [];
+    const sessionAwareDb = Object.assign(Object.create(db), {
+      withSession(constraint: string) {
+        sessionConstraints.push(constraint);
+        return db;
+      },
+    });
     const [reg] = customerRunnerRegistrationsFor({
       ...releasePinEnv(),
-      TAKOSUMI_CONTROL_DB: db,
+      TAKOSUMI_CONTROL_DB: sessionAwareDb,
       TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([
         basePin(profileId, { expiresAt: Date.now() - 1_000 }),
       ]),
       CUSTOMER_RUNNER_VPC: fetcher,
     } as unknown as CloudflareWorkerEnv);
     expect(await reg!.canRunInWorkspace(OWNER, WORKSPACE)).toBe(true);
+    expect(sessionConstraints).toEqual(["first-primary"]);
     expect(await reg!.canRunInWorkspace("tsub_other", WORKSPACE)).toBe(false);
     expect(await reg!.canRunInWorkspace(OWNER, "ws_other")).toBe(false);
     // Expired image pin fails imagePolicy.verify().
