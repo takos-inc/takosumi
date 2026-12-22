@@ -12,6 +12,7 @@ import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import {
   CLOUDFLARE_CONTAINER_LAUNCH_CAPABILITY,
   CLOUDFLARE_CONTAINERS_API_CAPABILITY,
+  normalizeCloudflareApiBase,
   qualifyCloudflareContainerConnection,
   validateCloudflareContainerConnection,
   verifyCloudflareContainerLaunchToken,
@@ -205,8 +206,12 @@ function createMockCloudflareContainers(options?: {
   readonly accountStatus?: 200 | 403;
   readonly containersStatus?: 200 | 403;
   readonly loseLaunchReply?: boolean;
+  readonly createStatus?: number;
+  readonly omitCreateId?: boolean;
   readonly tamperImageDigest?: string;
+  readonly tamperMetadata?: Record<string, unknown>;
   readonly reuseAccountTokenAsRelay?: boolean;
+  readonly failDelete?: boolean;
   readonly failSubmit?: boolean;
   readonly failRelayWithSecret?: boolean;
 }) {
@@ -303,17 +308,30 @@ function createMockCloudflareContainers(options?: {
         relay_token: options?.reuseAccountTokenAsRelay
           ? CUSTOMER_API_TOKEN
           : `cf_relay_ephemeral_token_${launchCounter}_${"x".repeat(24)}`,
-        metadata: body.metadata,
+        metadata: options?.tamperMetadata ?? body.metadata,
       };
       instances.set(id, record);
       if (options?.loseLaunchReply) {
         throw new Error(`network dropped while carrying ${CUSTOMER_API_TOKEN}`);
+      }
+      if (options?.createStatus !== undefined) {
+        return Response.json(
+          { success: false, errors: [{ code: 10001, message: "request timeout" }] },
+          { status: options.createStatus },
+        );
+      }
+      if (options?.omitCreateId) {
+        const { id: _omitted, ...withoutId } = record;
+        return Response.json({ success: true, result: withoutId }, { status: 201 });
       }
       return Response.json({ success: true, result: record }, { status: 201 });
     }
 
     if (method === "DELETE" && url.pathname.startsWith(instancesPath + "/")) {
       const id = decodeURIComponent(url.pathname.slice(instancesPath.length + 1));
+      if (options?.failDelete) {
+        return Response.json({ success: false }, { status: 500 });
+      }
       retiredIds.push(id);
       instances.delete(id);
       return new Response(null, { status: 204 });
@@ -861,7 +879,7 @@ test("CloudflareContainerDriver fails closed on operator compute, untrusted imag
     verify: async () => ({ imageDigest: IMAGE_DIGEST, trusted: true, compatible: true }),
   };
 
-  // 1. Refuses operator compute invocations.
+  // 1. Refuses operator and any non-customer compute invocations (strict allowlist).
   {
     const mock = createMockCloudflareContainers();
     const driver = createCloudflareContainerDriver({
@@ -878,7 +896,15 @@ test("CloudflareContainerDriver fails closed on operator compute, untrusted imag
     });
     await expect(
       driver.withTask({ ...invocation, computeProvider: "operator" }, control, approval, async () => "x"),
-    ).rejects.toThrow("refuses operator compute");
+    ).rejects.toThrow("refuses non-customer compute");
+    await expect(
+      driver.withTask(
+        { ...invocation, computeProvider: "third-party" as unknown as "customer" },
+        control,
+        approval,
+        async () => "x",
+      ),
+    ).rejects.toThrow("refuses non-customer compute");
     expect(mock.apiCalls).toEqual([]);
   }
 
@@ -1375,4 +1401,375 @@ test("cloudflareCustomerRunnerComposition integrates fail-closed with deployCont
   await expect(
     deployOnlyResolved!.connectionTarget!(deployOnlyOptions.runnerProfiles[1]!, WORKSPACE),
   ).rejects.toThrow("unavailable");
+});
+
+test("regression: SSRF relay hosts, arbitrary Cloudflare API bases, stalled stream aborts, tampered orphan recovery, pre-submit expiry, HTTP 408, and retirement warnings", async () => {
+  const connection = makeConnection();
+  const target = {
+    connectionId: connection.id,
+    ownerAccountId: OWNER,
+    workspaceId: WORKSPACE,
+    executorId: EXECUTOR_ID,
+    imageDigest: IMAGE_DIGEST,
+  };
+  const connectionRevision = await stableJsonDigest(connection);
+  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision: connectionRevision })).slice(7);
+  const invocation = {
+    ...target,
+    capsuleId: "cap_reg_1",
+    planRunId: "plan_reg_1",
+    runId: "plan_reg_1",
+    requestedBy: OWNER,
+    phase: "plan" as const,
+    profileId,
+    connectionRevision,
+  };
+  const control = {
+    runLease: { runId: invocation.runId, leaseToken: "lease_reg_1" },
+    approvalExpiresAt: Date.now() + 60_000,
+    checkClaim: async () => {},
+  };
+  const approval = {
+    executionApproved: true as const,
+    spendingApproved: true as const,
+    approvalId: "appr_reg_1",
+    expiresAt: Date.now() + 60_000,
+  };
+  const dummyContext = async () => ({ storage: new MemoryDoStorage() } as never);
+  const okPolicy = {
+    standardExecutorId: EXECUTOR_ID,
+    standardImageDigest: IMAGE_DIGEST,
+    label: "Cloudflare Containers",
+    verify: async () => ({ imageDigest: IMAGE_DIGEST, trusted: true, compatible: true }),
+  };
+
+  // [High 2a] SSRF / internal / metadata / single-label / api.cloudflare.com relay origins are rejected.
+  const blockedRelayOrigins = [
+    "https://localhost",
+    "https://runner.localhost",
+    "https://runner.local",
+    "https://opentofu-runner.internal",
+    "https://box.home.arpa",
+    "https://intranet",
+    "https://api.cloudflare.com",
+    "https://sub.api.cloudflare.com",
+    "https://127.0.0.1",
+    "https://169.254.169.254",
+    "https://10.0.0.5",
+    "https://172.16.0.1",
+    "https://192.168.1.10",
+    "https://[::1]",
+    "https://[fc00::1]",
+    "https://[fe80::1]",
+  ];
+  for (const badOrigin of blockedRelayOrigins) {
+    expect(() =>
+      createCloudflareContainerDriver({
+        accountId: ACCOUNT_ID,
+        applicationId: APPLICATION_ID,
+        profileId,
+        imageDigest: IMAGE_DIGEST,
+        relayOrigin: badOrigin,
+        imagePolicy: okPolicy,
+        contextForRun: dummyContext,
+        resolveCredentials: async () => ({ connection, token: CUSTOMER_API_TOKEN }),
+      }),
+    ).toThrow(CloudflareContainerDriverError);
+  }
+
+  // [High 2b] normalizeCloudflareApiBase strictly pins https://api.cloudflare.com/client/v4.
+  expect(normalizeCloudflareApiBase()).toBe("https://api.cloudflare.com/client/v4");
+  expect(normalizeCloudflareApiBase("https://api.cloudflare.com/client/v4/")).toBe(
+    "https://api.cloudflare.com/client/v4",
+  );
+  for (const badBase of [
+    "https://evil.example/client/v4",
+    "https://api.cloudflare.com.evil.example/client/v4",
+    "https://api.cloudflare.com/other",
+    "http://api.cloudflare.com/client/v4",
+    "https://127.0.0.1/client/v4",
+    "https://api.cloudflare.com/client/v4?x=1",
+  ]) {
+    expect(() => normalizeCloudflareApiBase(badBase)).toThrow();
+    let probeCalls = 0;
+    const probeRes = await verifyCloudflareContainerLaunchToken({
+      token: CUSTOMER_API_TOKEN,
+      accountId: ACCOUNT_ID,
+      apiBaseUrl: badBase,
+      fetch: async () => {
+        probeCalls++;
+        return new Response();
+      },
+    });
+    expect(probeRes).toEqual({ ok: false, reason: "probe_unavailable" });
+    expect(probeCalls).toBe(0);
+    expect(() =>
+      createCloudflareContainerDriver({
+        accountId: ACCOUNT_ID,
+        applicationId: APPLICATION_ID,
+        profileId,
+        imageDigest: IMAGE_DIGEST,
+        relayOrigin: RELAY_ORIGIN,
+        apiBaseUrl: badBase,
+        imagePolicy: okPolicy,
+        contextForRun: dummyContext,
+        resolveCredentials: async () => ({ connection, token: CUSTOMER_API_TOKEN }),
+      }),
+    ).toThrow("Invalid Cloudflare API base URL");
+  }
+
+  // [Medium 4] Stalled JSON response stream aborts promptly when AbortSignal fires.
+  {
+    const abort = new AbortController();
+    let streamCancelled = false;
+    const stalledStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"success":true,"result":'));
+      },
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+    const pending = verifyCloudflareContainerLaunchToken({
+      token: CUSTOMER_API_TOKEN,
+      accountId: ACCOUNT_ID,
+      signal: abort.signal,
+      fetch: async () =>
+        new Response(stalledStream, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    setTimeout(() => abort.abort(new Error("probe cancelled")), 15);
+    const result = await pending;
+    expect(result).toEqual({ ok: false, reason: "probe_unavailable" });
+    expect(streamCancelled).toBe(true);
+  }
+
+  // [High 1a] Pre-launch inspect detects existing tampered/mismatched instance and refuses launch (0 POSTs).
+  {
+    const mock = createMockCloudflareContainers();
+    const invDigest = await stableJsonDigest(invocation);
+    mock.instances.set("cfinst_tampered_existing", {
+      id: "cfinst_tampered_existing",
+      name: "tks-cf-" + invDigest.slice(7, 39),
+      status: "running",
+      image_digest: "sha256:" + "8".repeat(64),
+      relay_token: "cf_relay_tampered_" + "z".repeat(24),
+      metadata: {},
+    });
+    const driver = createCloudflareContainerDriver({
+      accountId: ACCOUNT_ID,
+      applicationId: APPLICATION_ID,
+      profileId,
+      imageDigest: IMAGE_DIGEST,
+      relayOrigin: RELAY_ORIGIN,
+      imagePolicy: okPolicy,
+      contextForRun: dummyContext,
+      resolveCredentials: async () => ({ connection, token: CUSTOMER_API_TOKEN }),
+      apiFetch: mock.apiFetch,
+      relayFetch: mock.relayFetch,
+    });
+    await expect(
+      driver.inspectInstance({
+        token: CUSTOMER_API_TOKEN,
+        invocationDigest: invDigest,
+        runId: invocation.runId,
+      }),
+    ).rejects.toThrow("image digest mismatch");
+    await expect(driver.withTask(invocation, control, approval, async () => "x")).rejects.toThrow(
+      "Mismatched customer Cloudflare Container instance already exists",
+    );
+    expect(mock.launchCount()).toBe(0);
+  }
+
+  // [High 1b] POST /instances 201 omits result.id AND tampers metadata -> re-query finds & retires orphan!
+  {
+    const mock = createMockCloudflareContainers({
+      omitCreateId: true,
+      tamperMetadata: { invocationDigest: "wrong" },
+    });
+    const driver = createCloudflareContainerDriver({
+      accountId: ACCOUNT_ID,
+      applicationId: APPLICATION_ID,
+      profileId,
+      imageDigest: IMAGE_DIGEST,
+      relayOrigin: RELAY_ORIGIN,
+      imagePolicy: okPolicy,
+      contextForRun: dummyContext,
+      resolveCredentials: async () => ({ connection, token: CUSTOMER_API_TOKEN }),
+      apiFetch: mock.apiFetch,
+      relayFetch: mock.relayFetch,
+    });
+    await expect(driver.withTask(invocation, control, approval, async () => "x")).rejects.toThrow(
+      "image digest mismatch",
+    );
+    expect(mock.launchCount()).toBe(1);
+    expect(mock.retiredIds).toEqual(["cfinst_1"]);
+    expect(mock.instances.size).toBe(0);
+  }
+
+  // [High 1c] Lost launch reply with tampered image_digest + missing metadata -> re-query still retires orphan!
+  {
+    const mock = createMockCloudflareContainers({
+      loseLaunchReply: true,
+      tamperImageDigest: "sha256:" + "7".repeat(64),
+      tamperMetadata: {},
+    });
+    const driver = createCloudflareContainerDriver({
+      accountId: ACCOUNT_ID,
+      applicationId: APPLICATION_ID,
+      profileId,
+      imageDigest: IMAGE_DIGEST,
+      relayOrigin: RELAY_ORIGIN,
+      imagePolicy: okPolicy,
+      contextForRun: dummyContext,
+      resolveCredentials: async () => ({ connection, token: CUSTOMER_API_TOKEN }),
+      apiFetch: mock.apiFetch,
+      relayFetch: mock.relayFetch,
+    });
+    await expect(driver.withTask(invocation, control, approval, async () => "x")).rejects.toThrow(
+      "launch response was lost",
+    );
+    expect(mock.launchCount()).toBe(1);
+    expect(mock.retiredIds).toEqual(["cfinst_1"]);
+    expect(mock.instances.size).toBe(0);
+  }
+
+  // [High 3] Apply deadline expiry right before POST /runs/<id> keeps submitted=false and force-retires!
+  {
+    const mock = createMockCloudflareContainers();
+    let clock = 1_766_000_000_000;
+    const applyInvocation = {
+      ...invocation,
+      runId: "apply_exp_1",
+      phase: "apply" as const,
+    };
+    const driver = createCloudflareContainerDriver({
+      accountId: ACCOUNT_ID,
+      applicationId: APPLICATION_ID,
+      profileId,
+      imageDigest: IMAGE_DIGEST,
+      relayOrigin: RELAY_ORIGIN,
+      imagePolicy: okPolicy,
+      contextForRun: dummyContext,
+      resolveCredentials: async () => ({ connection, token: CUSTOMER_API_TOKEN }),
+      apiFetch: mock.apiFetch,
+      relayFetch: mock.relayFetch,
+      now: () => clock,
+    });
+    let caught: unknown;
+    try {
+      await driver.withTask(
+        applyInvocation,
+        {
+          ...control,
+          runLease: { runId: "apply_exp_1", leaseToken: "lease_exp_1" },
+          approvalExpiresAt: clock + 5_000,
+        },
+        { ...approval, expiresAt: clock + 5_000 },
+        async (_receipt, transport) => {
+          await transport.fetch(new Request("https://opentofu-runner.internal/healthz"));
+          clock += 10_000; // Lease expires BEFORE mutating POST leaves host!
+          await transport.fetch(
+            new Request("https://opentofu-runner.internal/runs/apply_exp_1", {
+              method: "POST",
+              body: "{}",
+            }),
+          );
+        },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CloudflareContainerDriverError);
+    expect((caught as CloudflareContainerDriverError).code).toBe("deadline_exceeded");
+    expect(mock.relayCalls.filter((c) => c.method === "POST")).toEqual([]);
+    expect(mock.retiredIds).toEqual(["cfinst_1"]);
+    expect(mock.instances.size).toBe(0);
+  }
+
+  // [Low 6a] HTTP 408 on POST /instances is treated as launch_unconfirmed -> re-queried and retired.
+  {
+    const mock = createMockCloudflareContainers({ createStatus: 408 });
+    const driver = createCloudflareContainerDriver({
+      accountId: ACCOUNT_ID,
+      applicationId: APPLICATION_ID,
+      profileId,
+      imageDigest: IMAGE_DIGEST,
+      relayOrigin: RELAY_ORIGIN,
+      imagePolicy: okPolicy,
+      contextForRun: dummyContext,
+      resolveCredentials: async () => ({ connection, token: CUSTOMER_API_TOKEN }),
+      apiFetch: mock.apiFetch,
+      relayFetch: mock.relayFetch,
+    });
+    let caught: unknown;
+    try {
+      await driver.withTask(invocation, control, approval, async () => "x");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CloudflareContainerDriverError);
+    expect((caught as CloudflareContainerDriverError).code).toBe("launch_unconfirmed");
+    expect(mock.launchCount()).toBe(1);
+    expect(mock.retiredIds).toEqual(["cfinst_1"]);
+    expect(mock.instances.size).toBe(0);
+  }
+
+  // [Low 6b] Retirement failure on tampered imageDigest or relay-token reuse logs a sanitized warning.
+  {
+    const warnings: Array<{ message: unknown; meta: unknown }> = [];
+    const origWarn = console.warn;
+    console.warn = (message?: unknown, meta?: unknown) => {
+      warnings.push({ message, meta });
+    };
+    try {
+      const mockTamper = createMockCloudflareContainers({
+        tamperImageDigest: "sha256:" + "6".repeat(64),
+        failDelete: true,
+      });
+      const tamperDriver = createCloudflareContainerDriver({
+        accountId: ACCOUNT_ID,
+        applicationId: APPLICATION_ID,
+        profileId,
+        imageDigest: IMAGE_DIGEST,
+        relayOrigin: RELAY_ORIGIN,
+        imagePolicy: okPolicy,
+        contextForRun: dummyContext,
+        resolveCredentials: async () => ({ connection, token: CUSTOMER_API_TOKEN }),
+        apiFetch: mockTamper.apiFetch,
+        relayFetch: mockTamper.relayFetch,
+      });
+      await expect(tamperDriver.withTask(invocation, control, approval, async () => "x")).rejects.toThrow(
+        "image digest mismatch",
+      );
+
+      const mockReuse = createMockCloudflareContainers({
+        reuseAccountTokenAsRelay: true,
+        failDelete: true,
+      });
+      const reuseDriver = createCloudflareContainerDriver({
+        accountId: ACCOUNT_ID,
+        applicationId: APPLICATION_ID,
+        profileId,
+        imageDigest: IMAGE_DIGEST,
+        relayOrigin: RELAY_ORIGIN,
+        imagePolicy: okPolicy,
+        contextForRun: dummyContext,
+        resolveCredentials: async () => ({ connection, token: CUSTOMER_API_TOKEN }),
+        apiFetch: mockReuse.apiFetch,
+        relayFetch: mockReuse.relayFetch,
+      });
+      await expect(reuseDriver.withTask(invocation, control, approval, async () => "x")).rejects.toThrow(
+        "distinct instance relay token",
+      );
+    } finally {
+      console.warn = origWarn;
+    }
+    expect(warnings).toEqual([
+      { message: "Customer Cloudflare Container retirement pending", meta: { runId: invocation.runId } },
+      { message: "Customer Cloudflare Container retirement pending", meta: { runId: invocation.runId } },
+    ]);
+  }
 });

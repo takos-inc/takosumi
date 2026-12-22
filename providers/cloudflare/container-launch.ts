@@ -12,7 +12,9 @@ export const CLOUDFLARE_CONTAINER_LAUNCH_CAPABILITY = "runner.oci.launch" as con
 export const CLOUDFLARE_CONTAINERS_API_CAPABILITY =
   "cloudflare.account-containers-launch.v1" as const;
 
-const DEFAULT_CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
+const CLOUDFLARE_API_ORIGIN = "https://api.cloudflare.com";
+const CLOUDFLARE_API_PATH = "/client/v4";
+const DEFAULT_CLOUDFLARE_API_BASE = `${CLOUDFLARE_API_ORIGIN}${CLOUDFLARE_API_PATH}`;
 const MAX_PROBE_RESPONSE_BYTES = 65_536;
 const TOKEN_CONTROL_CHAR_PATTERN = /[\u0000-\u0020\u007f]/u;
 const APPLICATION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -70,24 +72,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Strictly pins Cloudflare API calls to `https://api.cloudflare.com/client/v4`
+ * so customer Cloudflare API tokens can never be redirected to an arbitrary host.
+ */
 export function normalizeCloudflareApiBase(apiBaseUrl?: string): string {
-  const raw = apiBaseUrl ?? DEFAULT_CLOUDFLARE_API_BASE;
+  if (apiBaseUrl === undefined) return DEFAULT_CLOUDFLARE_API_BASE;
   let parsed: URL;
   try {
-    parsed = new URL(raw);
+    parsed = new URL(apiBaseUrl);
   } catch {
     throw new TypeError("Invalid Cloudflare API base URL");
   }
+  const normalizedPath = parsed.pathname.replace(/\/+$/u, "");
   if (
     parsed.protocol !== "https:" ||
+    parsed.origin !== CLOUDFLARE_API_ORIGIN ||
+    normalizedPath !== CLOUDFLARE_API_PATH ||
     parsed.username ||
     parsed.password ||
     parsed.search ||
     parsed.hash
   ) {
-    throw new TypeError("Cloudflare API base URL must be a clean https:// URL");
+    throw new TypeError(
+      "Cloudflare API base URL must be https://api.cloudflare.com/client/v4",
+    );
   }
-  return `${parsed.origin}${parsed.pathname.replace(/\/+$/u, "")}`;
+  return DEFAULT_CLOUDFLARE_API_BASE;
 }
 
 /**
@@ -143,8 +154,11 @@ export function validateCloudflareContainerConnection(
   return { ok: true, accountId, workersSubdomain: subdomain };
 }
 
-async function readBoundedJson(response: Response): Promise<unknown | undefined> {
-  if (response.redirected || (response.status >= 300 && response.status < 400)) {
+async function readBoundedJson(
+  response: Response,
+  signal?: AbortSignal,
+): Promise<unknown | undefined> {
+  if (signal?.aborted || response.redirected || (response.status >= 300 && response.status < 400)) {
     await response.body?.cancel().catch(() => {});
     return undefined;
   }
@@ -159,11 +173,23 @@ async function readBoundedJson(response: Response): Promise<unknown | undefined>
   }
   const reader = response.body?.getReader();
   if (!reader) return undefined;
+  const abortRead = (): void => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener("abort", abortRead, { once: true });
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     for (;;) {
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => {});
+        return undefined;
+      }
       const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => {});
+        return undefined;
+      }
       if (done) break;
       total += value.byteLength;
       if (total > MAX_PROBE_RESPONSE_BYTES) {
@@ -172,7 +198,10 @@ async function readBoundedJson(response: Response): Promise<unknown | undefined>
       }
       chunks.push(value);
     }
+  } catch {
+    return undefined;
   } finally {
+    signal?.removeEventListener("abort", abortRead);
     reader.releaseLock();
   }
   const bytes = new Uint8Array(total);
@@ -194,6 +223,7 @@ async function probeGet(
   token: string,
   signal?: AbortSignal,
 ): Promise<{ readonly status: number; readonly body: unknown } | null> {
+  if (signal?.aborted) return null;
   try {
     const response = await fetchImpl(url, {
       method: "GET",
@@ -208,7 +238,8 @@ async function probeGet(
       await response.body?.cancel().catch(() => {});
       return null;
     }
-    const body = await readBoundedJson(response);
+    const body = await readBoundedJson(response, signal);
+    if (signal?.aborted) return null;
     return { status: response.status, body };
   } catch {
     return null;

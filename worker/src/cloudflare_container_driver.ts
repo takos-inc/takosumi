@@ -1,4 +1,5 @@
 import type { ProviderConnection } from "takosumi-contract/connections";
+import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
 import type { LaunchApproval } from "../../core/domains/deploy-control/connection_launch.ts";
 import type {
   ConnectionRunnerHost,
@@ -166,6 +167,33 @@ function validateRelayOrigin(origin: string): string {
   if (parsed.protocol !== "https:" || parsed.origin !== origin || parsed.username || parsed.password) {
     throw new CloudflareContainerDriverError("invalid_configuration", "Customer Container relay origin must be exact https://");
   }
+  const host = parsed.hostname.toLowerCase();
+  const isBracketedIpv6 = host.startsWith("[") && host.endsWith("]");
+  if (
+    host.length === 0 ||
+    host.endsWith(".") ||
+    (!isBracketedIpv6 && !host.includes(".")) ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".home.arpa") ||
+    host === "api.cloudflare.com" ||
+    host.endsWith(".api.cloudflare.com")
+  ) {
+    throw new CloudflareContainerDriverError(
+      "invalid_configuration",
+      "Customer Container relay origin must be a public customer HTTPS host",
+    );
+  }
+  try {
+    assertHostNotBlocked(host, "Customer Container relay origin");
+  } catch {
+    throw new CloudflareContainerDriverError(
+      "invalid_configuration",
+      "Customer Container relay origin host is blocked",
+    );
+  }
   return origin;
 }
 
@@ -210,6 +238,21 @@ function allowedRelayPath(
     return true;
   }
   return false;
+}
+
+function matchesInvocationCandidate(
+  candidate: unknown,
+  expected: Readonly<{ name: string; invocationDigest: string }>,
+): candidate is Record<string, unknown> {
+  if (!isRecord(candidate)) return false;
+  if (candidate.name === expected.name) return true;
+  return isRecord(candidate.metadata) && candidate.metadata.invocationDigest === expected.invocationDigest;
+}
+
+interface InspectedInstanceMatches {
+  readonly valid: readonly CloudflareContainerInstanceRecord[];
+  readonly mismatchedIds: readonly string[];
+  readonly hasAnyMismatch: boolean;
 }
 
 function parseInstanceRecord(
@@ -305,14 +348,14 @@ export function createCloudflareContainerDriver(
   };
   const instancesUrl = `${apiBase}/accounts/${encodeURIComponent(options.accountId)}/containers/applications/${encodeURIComponent(options.applicationId)}/instances`;
 
-  async function inspectInstance(input: {
+  async function inspectMatchingInstances(input: {
     readonly token: string;
     readonly invocationDigest: string;
     readonly runId: string;
     readonly signal?: AbortSignal;
-  }): Promise<CloudflareContainerInstanceRecord | null> {
+  }): Promise<InspectedInstanceMatches> {
     if (!DIGEST_PATTERN.test(input.invocationDigest) || !INSTANCE_ID_PATTERN.test(input.runId)) {
-      return null;
+      return { valid: [], mismatchedIds: [], hasAnyMismatch: false };
     }
     const name = deterministicInstanceName(input.invocationDigest);
     const timeout = AbortSignal.timeout(reconcileTimeoutMs);
@@ -340,7 +383,7 @@ export function createCloudflareContainerDriver(
     }
     if (response.status === 404) {
       await response.body?.cancel().catch(() => {});
-      return null;
+      return { valid: [], mismatchedIds: [], hasAnyMismatch: false };
     }
     if (response.status !== 200 || !isJsonContentType(response.headers.get("content-type"))) {
       await response.body?.cancel().catch(() => {});
@@ -366,13 +409,86 @@ export function createCloudflareContainerDriver(
       runId: input.runId,
       profileId: options.profileId,
     };
-    const matches = payload.result
-      .map((item) => parseInstanceRecord(item, expected))
-      .filter((item): item is CloudflareContainerInstanceRecord => item !== null);
-    if (matches.length > 1) {
-      throw new CloudflareContainerDriverError("duplicate_instance", "Multiple customer Container instances matched one invocation");
+    const valid: CloudflareContainerInstanceRecord[] = [];
+    const mismatchedIds: string[] = [];
+    let hasAnyMismatch = false;
+    for (const item of payload.result) {
+      if (!matchesInvocationCandidate(item, expected)) continue;
+      const parsed = parseInstanceRecord(item, expected);
+      if (parsed) {
+        valid.push(parsed);
+      } else {
+        hasAnyMismatch = true;
+        if (typeof item.id === "string" && INSTANCE_ID_PATTERN.test(item.id)) {
+          mismatchedIds.push(item.id);
+        }
+      }
     }
-    return matches[0] ?? null;
+    return { valid, mismatchedIds, hasAnyMismatch };
+  }
+
+  async function inspectInstance(input: {
+    readonly token: string;
+    readonly invocationDigest: string;
+    readonly runId: string;
+    readonly signal?: AbortSignal;
+  }): Promise<CloudflareContainerInstanceRecord | null> {
+    const inspected = await inspectMatchingInstances(input);
+    if (inspected.hasAnyMismatch) {
+      throw new CloudflareContainerDriverError(
+        "image_untrusted",
+        "Customer Cloudflare Container instance identity or image digest mismatch",
+      );
+    }
+    if (inspected.valid.length > 1) {
+      throw new CloudflareContainerDriverError(
+        "duplicate_instance",
+        "Multiple customer Container instances matched one invocation",
+      );
+    }
+    return inspected.valid[0] ?? null;
+  }
+
+  async function retireAllMatchingInstances(input: {
+    readonly token: string;
+    readonly invocationDigest: string;
+    readonly runId: string;
+    readonly knownId?: unknown;
+  }): Promise<void> {
+    const ids = new Set<string>();
+    if (typeof input.knownId === "string" && INSTANCE_ID_PATTERN.test(input.knownId)) {
+      ids.add(input.knownId);
+    }
+    let inspectFailed = false;
+    let unretirableMismatch = false;
+    try {
+      const inspected = await inspectMatchingInstances({
+        token: input.token,
+        invocationDigest: input.invocationDigest,
+        runId: input.runId,
+      });
+      for (const record of inspected.valid) ids.add(record.instanceId);
+      for (const id of inspected.mismatchedIds) ids.add(id);
+      if (inspected.hasAnyMismatch && inspected.mismatchedIds.length === 0 && ids.size === 0) {
+        unretirableMismatch = true;
+      }
+    } catch {
+      inspectFailed = true;
+    }
+    let retirementPending = inspectFailed || unretirableMismatch;
+    for (const id of ids) {
+      const retired = await retireInstance({
+        token: input.token,
+        instanceId: id,
+        invocationDigest: input.invocationDigest,
+      });
+      if (!retired) retirementPending = true;
+    }
+    if (retirementPending) {
+      console.warn("Customer Cloudflare Container retirement pending", {
+        runId: input.runId,
+      });
+    }
   }
 
   async function retireInstance(input: {
@@ -425,11 +541,11 @@ export function createCloudflareContainerDriver(
         transport: { fetch(request: Request): Promise<Response> },
       ) => Promise<T>,
     ): Promise<T> {
-      // 1. Enforce customer-owned compute (zero operator billing) and exact pin match.
-      if (invocation.computeProvider === "operator") {
+      // 1. Enforce customer-owned compute (allowlist only undefined / "customer") and exact pin match.
+      if (invocation.computeProvider !== undefined && invocation.computeProvider !== "customer") {
         throw new CloudflareContainerDriverError(
           "customer_compute_required",
-          "Customer Cloudflare Containers driver refuses operator compute invocations",
+          "Customer Cloudflare Containers driver refuses non-customer compute invocations",
         );
       }
       if (
@@ -534,16 +650,23 @@ export function createCloudflareContainerDriver(
       await control.checkClaim();
       launchSignal.throwIfAborted();
 
-      // 4. Deterministic instance identity + pre-launch re-query prevents duplicate launches.
+      // 4. Deterministic instance identity + pre-launch re-query prevents duplicate launches
+      // (including existing tampered or mismatched-metadata instances for this invocation).
       const invocationDigest = await stableJsonDigest(invocation);
       const instanceName = deterministicInstanceName(invocationDigest);
-      const existing = await inspectInstance({
+      const existing = await inspectMatchingInstances({
         token: credentials.token,
         invocationDigest,
         runId: invocation.runId,
         signal: launchSignal,
       });
-      if (existing) {
+      if (existing.hasAnyMismatch) {
+        throw new CloudflareContainerDriverError(
+          "image_untrusted",
+          "Mismatched customer Cloudflare Container instance already exists for this invocation",
+        );
+      }
+      if (existing.valid.length > 0) {
         throw new CloudflareContainerDriverError(
           "duplicate_instance",
           "Customer Cloudflare Container instance already exists for this invocation",
@@ -582,8 +705,8 @@ export function createCloudflareContainerDriver(
         if (isRedirectResponse(created) || (created.status !== 200 && created.status !== 201)) {
           const status = created.status;
           await created.body?.cancel().catch(() => {});
-          if (status >= 500 || isRedirectResponse(created)) {
-            throw new CloudflareContainerDriverError("launch_unconfirmed", "Cloudflare Containers launch returned server error");
+          if (status === 408 || status >= 500 || isRedirectResponse(created)) {
+            throw new CloudflareContainerDriverError("launch_unconfirmed", "Cloudflare Containers launch returned unconfirmed status");
           }
           throw new CloudflareContainerDriverError("launch_failed", "Cloudflare Containers launch was refused");
         }
@@ -607,14 +730,14 @@ export function createCloudflareContainerDriver(
           profileId: options.profileId,
         });
         if (!parsed) {
-          const strayId = rawPayload.result.id;
-          if (typeof strayId === "string" && INSTANCE_ID_PATTERN.test(strayId)) {
-            await retireInstance({
-              token: credentials.token,
-              instanceId: strayId,
-              invocationDigest,
-            });
-          }
+          // Force-retire both the reported id (if present) and any matching/tampered
+          // instance found via re-query (covers missing/omitted result.id too).
+          await retireAllMatchingInstances({
+            token: credentials.token,
+            invocationDigest,
+            runId: invocation.runId,
+            knownId: rawPayload.result.id,
+          });
           throw new CloudflareContainerDriverError(
             "image_untrusted",
             "Customer Cloudflare Container instance identity or image digest mismatch",
@@ -623,11 +746,16 @@ export function createCloudflareContainerDriver(
         instanceId = parsed.instanceId;
         const candidateRelayToken = rawPayload.result.relay_token ?? rawPayload.result.relayToken ?? credentials.relayToken;
         if (!validRelayToken(candidateRelayToken) || candidateRelayToken === credentials.token) {
-          await retireInstance({
+          const retired = await retireInstance({
             token: credentials.token,
             instanceId,
             invocationDigest,
           });
+          if (!retired) {
+            console.warn("Customer Cloudflare Container retirement pending", {
+              runId: invocation.runId,
+            });
+          }
           throw new CloudflareContainerDriverError(
             "launch_failed",
             "Customer Cloudflare Container did not issue a distinct instance relay token",
@@ -638,20 +766,14 @@ export function createCloudflareContainerDriver(
         if (error instanceof CloudflareContainerDriverError && error.code !== "launch_unconfirmed") {
           throw error;
         }
-        // Lost/ambiguous launch reply: re-query by invocation identity and force-retire
-        // any container that started before we lost the reply, never starting a second one.
-        const recovered = await inspectInstance({
+        // Lost/ambiguous launch reply (including HTTP 408/5xx/malformed payload):
+        // re-query by invocation identity and force-retire every matching container
+        // (including tampered/mismatched metadata records), never starting a second one.
+        await retireAllMatchingInstances({
           token: credentials.token,
           invocationDigest,
           runId: invocation.runId,
-        }).catch(() => null);
-        if (recovered) {
-          await retireInstance({
-            token: credentials.token,
-            instanceId: recovered.instanceId,
-            invocationDigest,
-          });
-        }
+        });
         throw new CloudflareContainerDriverError(
           "launch_unconfirmed",
           "Customer Cloudflare Container launch response was lost",
@@ -678,14 +800,15 @@ export function createCloudflareContainerDriver(
             if (!allowedRelayPath(parsedUrl, request.method, invocation) || request.headers.has(STORED_RUN_LEASE_HEADER)) {
               throw new CloudflareContainerDriverError("relay_unavailable", "Disallowed Container relay request");
             }
-            if (request.method === "POST" && /^\/runs\/[^/]+$/.test(path)) {
-              if (submitted) {
-                throw new CloudflareContainerDriverError("relay_unavailable", "Duplicate run submission refused");
-              }
-              submitted = true;
-            }
             if (request.method !== "GET" && now() >= expiresAt) {
               throw new CloudflareContainerDriverError("deadline_exceeded", "Runner container lease expired");
+            }
+            if (request.signal?.aborted) {
+              throw new CloudflareContainerDriverError("relay_unavailable", "Customer Cloudflare Container relay request aborted");
+            }
+            const isRunSubmit = request.method === "POST" && /^\/runs\/[^/]+$/.test(path);
+            if (isRunSubmit && submitted) {
+              throw new CloudflareContainerDriverError("relay_unavailable", "Duplicate run submission refused");
             }
             const headers = new Headers();
             for (const name of SAFE_RELAY_HEADERS) {
@@ -708,6 +831,10 @@ export function createCloudflareContainerDriver(
                 duplex: "half",
               } as RequestInit,
             );
+            // Flip `submitted` only after all local validation/deadline/request construction succeeds.
+            if (isRunSubmit) {
+              submitted = true;
+            }
             let response: Response;
             try {
               response = await relayClient.fetch(outgoing);
