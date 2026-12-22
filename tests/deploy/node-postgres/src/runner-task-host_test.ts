@@ -160,7 +160,7 @@ test("the same owner decision funds one exact launch and remains revocable befor
   const origin = "https://runner.invalid";
   let reply: Response | undefined;
   const lookup = remoteRunnerApproval({ origin, client: { async fetch(req) {
-    expect(req.redirect).toBe("error");
+    expect(req.redirect).toBe("manual");
     expect(new URL(req.url).pathname.endsWith("/approval")).toBeTrue();
     expect(Object.keys(await req.clone().json() as object)).toEqual(["nonce"]);
     const response = await handle(req);
@@ -190,6 +190,10 @@ test("the same owner decision funds one exact launch and remains revocable befor
     await expect(declined(invocation, control)).rejects.toThrow("not admitted");
     const replay = remoteRunnerApproval({ origin, client: { fetch: async () => reply! } });
     await expect(replay(invocation, control)).rejects.toThrow("not admitted");
+    const redirected = remoteRunnerApproval({ origin, client: {
+      fetch: async () => new Response(null, { status: 302, headers: { location: "https://other.invalid/approval" } }),
+    } });
+    await expect(redirected(invocation, control)).rejects.toThrow("not admitted");
     expect(database.prepare("select * from runner_tasks").all()).toEqual([]);
     const issued = { ...ticket(), expiresAt: approval.expiresAt, approvalDigest: await stableJsonDigest(approval.approvalId) };
     for (const change of [{ expiresAt: approval.expiresAt + 1 }, { runId: "other" }, { approvalDigest: digest }])
