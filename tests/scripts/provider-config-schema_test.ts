@@ -111,3 +111,69 @@ test("collection refuses invalid identifiers before Docker and mismatched provid
   await expect(collectMirrorSnapshot(source, version, image, async () => "plugin-supplied message"))
     .rejects.toThrow("Invalid schema collection response");
 });
+
+test("committed offline mirror snapshots validate against recipe sources without exposing secret keys", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const schemaDir = resolve(import.meta.dir, "../../recipes/provider-schemas");
+
+  const cloudflare = JSON.parse(readFileSync(resolve(schemaDir, "cloudflare-5.19.1.json"), "utf8"));
+  expect(Object.keys(cloudflare.fields).sort()).toEqual(["base_url", "email", "user_agent_operator_suffix"]);
+  expect(
+    providerConfigPresentation(
+      cloudflare,
+      {
+        snapshot: "cloudflare-5.19.1.json",
+        source: "registry.opentofu.org/cloudflare/cloudflare",
+        version: "5.19.1",
+        public_fields: ["base_url"],
+        labels: { base_url: { en: "API base URL", ja: "API ベース URL" } },
+      },
+      ["cloudflare/cloudflare", "registry.opentofu.org/cloudflare/cloudflare"],
+    ),
+  ).toEqual({
+    providerConfigFields: { base_url: { en: "API base URL", ja: "API ベース URL" } },
+    providerConfigOptions: { base_url: { type: "string", required: false } },
+  });
+  expect(() =>
+    providerConfigPresentation(
+      cloudflare,
+      {
+        snapshot: "cloudflare-5.19.1.json",
+        source: "registry.opentofu.org/cloudflare/cloudflare",
+        version: "5.19.1",
+        public_fields: ["api_token"],
+      },
+      ["registry.opentofu.org/cloudflare/cloudflare"],
+    ),
+  ).toThrow("Unsupported provider config field");
+
+  for (const [file, sourceAddr] of [
+    ["takoform-v1-1.0.1.json", "registry.opentofu.org/takos-inc/takoform"],
+    ["edge-1.0.1.json", "registry.opentofu.org/takos-inc/edge"],
+  ] as const) {
+    const snap = JSON.parse(readFileSync(resolve(schemaDir, file), "utf8"));
+    expect(Object.keys(snap.fields).sort()).toEqual([
+      "allow_insecure_loopback",
+      "endpoint",
+      "host_api_root",
+      "settlement_allowance_id",
+    ]);
+    expect(
+      providerConfigPresentation(
+        snap,
+        {
+          snapshot: file,
+          source: sourceAddr,
+          version: "1.0.1",
+          public_fields: ["host_api_root"],
+          labels: { host_api_root: { en: "Host API root URL", ja: "Host APIのルートURL" } },
+        },
+        [sourceAddr],
+      ),
+    ).toEqual({
+      providerConfigFields: { host_api_root: { en: "Host API root URL", ja: "Host APIのルートURL" } },
+      providerConfigOptions: { host_api_root: { type: "string", required: false } },
+    });
+  }
+});
