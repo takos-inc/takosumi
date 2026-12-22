@@ -2691,11 +2691,12 @@ test("public URL resubmission retains the exact in-memory value and reopened inp
 });
 
 test("only a known operator Plan offers a read-only retry after 401 or 403", async () => {
-  const { useInstallRunnerReview } = await import(resolve(dashboard, "src/views/new/install-runner-review.ts"));
+  const { useInstallRunnerReview, runnerReviewMessage } = await import(resolve(dashboard, "src/views/new/install-runner-review.ts"));
   const saved = new Map(["window", "document", "fetch"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const requests: string[] = [];
   const win = new EventTarget();
   let status = 401;
+  let state = "review";
   const fetchReview = async (url: string, init?: RequestInit) => {
     if (url === "/__takosumi/platform/contributions") return Response.json({
       kind: "takosumi.platform-extension-contributions@v1",
@@ -2703,7 +2704,7 @@ test("only a known operator Plan offers a read-only retry after 401 or 403", asy
         href: "/api/v1/billing/account", label: "Account" }],
     });
     requests.push((init?.method ?? "GET") + " " + url);
-    return status === 200 ? Response.json({ state: "review" }) : new Response(SECRET, { status });
+    return status === 200 ? Response.json({ state }) : new Response(SECRET, { status });
   };
   const [provider, setProvider] = solid.createSignal<"operator" | "customer" | undefined>();
   const pending = respond({ kind: "wait", phase: "planning" }, 2);
@@ -2741,11 +2742,19 @@ test("only a known operator Plan offers a read-only retry after 401 or 403", asy
     await until(() => review()?.state === "review", "restored approval");
     const href = "/api/v1/billing/account?workspaceId=ws_alpha&runnerPlanId=plan_a";
     expect(review()?.href).toBe(href);
+    for (const [next, key] of [["limit", "runnerLimit"], ["paused", "runnerPaused"]]) {
+      state = next!;
+      win.dispatchEvent(new Event("focus"));
+      await until(() => review()?.state === next, next!);
+      expect(review()?.href).toBe(href);
+      expect(runnerReviewMessage(next, false)).toBe("installStore." + key);
+      expect(runnerReviewMessage(next, true)).toBe("installStore.runnerReadOnly");
+    }
     setProvider(undefined);
     retry();
     await settle();
     expect(review()).toBeUndefined();
-    expect(requests).toEqual(Array(3).fill("GET " + href));
+    expect(requests).toEqual(Array(5).fill("GET " + href));
   } finally {
     dispose();
     for (const [key, descriptor] of saved) {

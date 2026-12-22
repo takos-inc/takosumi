@@ -30,8 +30,21 @@ export function useDeniedPlanAccount(workspaceId: string | undefined) {
 }
 
 type Review =
-  | { readonly href: string; readonly state: "review" | "resume" | "blocked"; readonly retry?: never }
+  | { readonly href: string; readonly state: "review" | "resume" | "blocked" | "limit" | "paused"; readonly retry?: never }
   | { readonly href?: never; readonly state: "unauthorized" | "forbidden"; readonly retry: () => void };
+
+export function runnerReviewMessage(state: Review["state"], readOnly: boolean) {
+  if (state === "unauthorized") return "installStore.reviewSignIn";
+  if (state === "forbidden") return "installStore.reviewPermission";
+  if (readOnly) return "installStore.runnerReadOnly";
+  switch (state) {
+    case "limit": return "installStore.runnerLimit";
+    case "paused": return "installStore.runnerPaused";
+    case "blocked": return "installStore.runnerBlocked";
+    case "resume": return "installStore.runnerReserved";
+    case "review": return "installStore.runnerPending";
+  }
+}
 
 // The quote can arrive after the first queue delivery. Retry only
 // read-only probes, bounded to the normal five-minute approval window.
@@ -119,7 +132,8 @@ export function usePlanRunnerReview(target: () => string | undefined, knownOpera
         const value = await result.json();
         if (!current() || id !== generation) return;
         if (value && Object.keys(value).join() === "state" &&
-            (value.state === "review" || value.state === "resume" || value.state === "blocked")) {
+            (value.state === "review" || value.state === "resume" || value.state === "blocked" ||
+              value.state === "limit" || value.state === "paused")) {
           setReview({ href, state: value.state });
           return;
         }

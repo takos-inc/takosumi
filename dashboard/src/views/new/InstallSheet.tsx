@@ -45,7 +45,7 @@ import { friendlyError } from "../../lib/error-copy.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { interfaceLabel } from "../../lib/interface-labels.ts";
 import { providerConnectionStatusLabel } from "../../lib/labels.ts";
-import { useInstallRunnerReview } from "./install-runner-review.ts";
+import { useInstallRunnerReview, runnerReviewMessage } from "./install-runner-review.ts";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { listConnections } from "../../lib/control-api-connections-read.ts";
 import { installDestination } from "./install-destination.ts";
@@ -1650,10 +1650,7 @@ export function InstallScreen(props: {
       <div class="iv-install-live" data-testid="install-live-status" ref={setStatusMount} hidden={holdInitialReview()} />
       <Show when={runnerReview()}>
         {(review) => <aside class="iv-setup-note" data-testid="install-runner-review">
-          <strong role="status">{t(review().state === "unauthorized" ? "installStore.reviewSignIn"
-            : review().state === "forbidden" ? "installStore.reviewPermission"
-            : billingReadOnly() ? "installStore.runnerReadOnly" : review().state === "blocked" ? "installStore.runnerBlocked"
-            : review().state === "resume" ? "installStore.runnerReserved" : "installStore.runnerPending")}</strong>
+          <strong role="status">{t(runnerReviewMessage(review().state, billingReadOnly()))}</strong>
           <Show when={review().href && !billingReadOnly()}><p>{t("installStore.runnerReturn")}</p></Show>
           <div class="iv-action-row">
             <Show when={review().retry} keyed>

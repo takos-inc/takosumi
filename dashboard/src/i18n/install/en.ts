@@ -199,6 +199,8 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.runnerReadOnly": "The plan has stopped. Charges cannot be approved or the plan resumed on this device.",
   "installStore.runnerPending": "Review the execution charge to continue",
   "installStore.runnerReserved": "Funds for execution are reserved. Resume the pending plan.",
+  "installStore.runnerLimit": "The remaining monthly budget is too low for this run. No funds were reserved.",
+  "installStore.runnerPaused": "Runs on Takoserver are paused. Check your billing status.",
   "installStore.runnerBlocked": "Execution cannot start. Check the spending limit and payment status.",
   "installStore.runnerReturn": "Check the payer and spending limit for this workspace in a new tab. Takoserver charges one $2 monthly fee per organization for execution and hosting combined, plus usage. Return here after review.",
   "installStore.runnerReview": "Review execution charges",

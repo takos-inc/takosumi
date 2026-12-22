@@ -5,7 +5,7 @@ import { t } from "../../i18n/index.ts";
 import { getRun } from "../../lib/control-api-runs-read.ts";
 import { queuedRevisionQuery } from "../../lib/git-revision-plan.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
-import { usePlanRunnerReview } from "../new/install-runner-review.ts";
+import { usePlanRunnerReview, runnerReviewMessage } from "../new/install-runner-review.ts";
 
 /** Mounted for one pending revision only. The coordinator still owns progression. */
 export default function RevisionRunnerReview(props: { readonly plan: GitRevisionPlan }) {
@@ -44,10 +44,7 @@ export default function RevisionRunnerReview(props: { readonly plan: GitRevision
         <div ref={element => queueMicrotask(() => {
           if (element.isConnected) element.scrollIntoView({ block: "nearest" });
         })}>
-          <strong role="status">{t(offer().state === "unauthorized" ? "installStore.reviewSignIn"
-            : offer().state === "forbidden" ? "installStore.reviewPermission"
-            : billingReadOnly() ? "installStore.runnerReadOnly" : offer().state === "blocked"
-            ? "installStore.runnerBlocked" : offer().state === "resume" ? "installStore.runnerReserved" : "installStore.runnerPending")}</strong>
+          <strong role="status">{t(runnerReviewMessage(offer().state, billingReadOnly()))}</strong>
           <Show when={offer().href && !billingReadOnly()}><p>{t("installStore.runnerReturn")}</p></Show>
         </div>
         <Show when={offer().retry} keyed>

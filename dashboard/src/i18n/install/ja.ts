@@ -197,6 +197,8 @@ export const jaInstall = {
   "installStore.runnerReadOnly": "実行計画の処理が止まっています。この端末では料金の承認や計画の再開はできません。",
   "installStore.runnerPending": "続けるには実行料金の承認が必要です",
   "installStore.runnerReserved": "実行に必要な利用枠を確保しました。待機中の計画を再開してください。",
+  "installStore.runnerLimit": "月間上限の残りが今回の実行に必要な金額を下回っています。利用枠は確保されていません。",
+  "installStore.runnerPaused": "Takoserver での実行は停止中です。請求状況を確認してください。",
   "installStore.runnerBlocked": "実行を開始できません。月間上限と支払い状況をご確認ください。",
   "installStore.runnerReturn": "別のタブでこのスペースの請求先と支出上限を確認できます。Takoserver の基本料は実行とアプリの稼働を合わせて組織ごとに月 $2 で、従量料金が別途かかります。確認後はこの画面に戻ってください。",
   "installStore.runnerReview": "実行料金を確認",

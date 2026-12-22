@@ -1,7 +1,7 @@
 import { SharedAuthSessionPreflightError } from "../../lib/shared-auth-session-preflight.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import "./install-browse.css";
-import { useDeniedPlanAccount, usePlanRunnerReview } from "./install-runner-review.ts";
+import { useDeniedPlanAccount, usePlanRunnerReview, runnerReviewMessage } from "./install-runner-review.ts";
 import "./install-view.css";
 import "./install-sheet.css";
 import {
@@ -1633,8 +1633,7 @@ export default function InstallExecution(props: Props) {
                 </Show>
                 <Show when={runnerReview()}>
                   {(review) => <aside class="iv-setup-note" data-testid="update-runner-review">
-                    <strong role="status">{t(billingReadOnly() ? "installStore.runnerReadOnly" : review().state === "blocked" ? "installStore.runnerBlocked"
-                      : review().state === "resume" ? "installStore.runnerReserved" : "installStore.runnerPending")}</strong>
+                    <strong role="status">{t(runnerReviewMessage(review().state, billingReadOnly()))}</strong>
                     <Show when={!billingReadOnly()}>
                       <p>{t("installStore.runnerReturn")}</p>
                       <Button href={review().href} target="_blank" rel="noopener noreferrer" variant="primary"
