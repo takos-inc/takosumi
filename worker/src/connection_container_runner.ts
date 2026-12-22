@@ -9,7 +9,7 @@ import type { LaunchApproval } from "../../core/domains/deploy-control/connectio
 import type { D1LaunchControl, D1RunnerRegistration } from "./d1_connection_runner.ts";
 import { STORED_RUN_LEASE_HEADER } from "./stored-service-owner-context.ts";
 
-type ContainerReceipt = Readonly<{
+export type ContainerReceipt = Readonly<{
   runId: string;
   profileId: string;
   imageDigest: string;
@@ -18,7 +18,7 @@ type ContainerReceipt = Readonly<{
 
 /** The trusted host allocates a fresh task and owns recovery on lost replies.
  * Its private client supplies just an HTTP channel to the guest. */
-interface ContainerDriver {
+export interface ContainerDriver {
   withTask<T>(
     invocation: ConnectionRunnerInvocation, control: D1LaunchControl, approval: LaunchApproval,
     use: (receipt: ContainerReceipt, transport: { fetch(request: Request): Promise<Response> }) => Promise<T>,
