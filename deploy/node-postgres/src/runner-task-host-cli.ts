@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync } from "node:fs";
 import type { Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { dirname, resolve } from "node:path";
@@ -18,8 +18,42 @@ import { reconcileRunnerTasks, runnerTaskHandler } from "./runner-task-host.ts";
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const profilePattern = /^oci-[a-f0-9]{64}$/;
 const certPinPattern = /^[a-f0-9]{64}$/;
+const runIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const decimalIntPattern = /^\d+$/;
 const egressHostPattern =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const MAX_APPROVAL_TTL_SECONDS = 86_400;
+const MAX_APPROVAL_TTL_MS = MAX_APPROVAL_TTL_SECONDS * 1000;
+
+const ALLOWED_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  serve: new Set([
+    "origin",
+    "listen-host",
+    "port",
+    "db",
+    "profile-id",
+    "image-digest",
+    "capacity",
+    "cert",
+    "key",
+    "ca",
+    "client-cert-sha256",
+    "egress-host",
+    "egress-gateway-image",
+    "enroll",
+    "settle",
+  ]),
+  enroll: new Set(["db", "profile-id", "image-digest"]),
+  withdraw: new Set(["db", "profile-id"]),
+  approve: new Set(["db", "invocation-file", "approval-id", "expires-at", "ttl-seconds"]),
+  revoke: new Set(["db", "invocation-digest"]),
+  inspect: new Set(["db", "invocation-digest"]),
+  list: new Set(["db"]),
+  reconcile: new Set(["db", "settle"]),
+  help: new Set(),
+  "--help": new Set(),
+  "-h": new Set(),
+};
 
 export interface RunnerTaskHostConfig {
   readonly origin: string;
@@ -64,6 +98,20 @@ export interface RunningRunnerTaskHost {
   close(): Promise<void>;
 }
 
+function restrictSqliteFilePermissions(dbPath: string): void {
+  if (dbPath === ":memory:") return;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    try {
+      chmodSync(dbPath + suffix, 0o600);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "ENOSYS" && code !== "EPERM") {
+        throw error;
+      }
+    }
+  }
+}
+
 export function openRunnerHostDatabase(dbPath: string): DatabaseSync {
   if (!dbPath || dbPath !== dbPath.trim()) {
     throw new TypeError("Invalid runner host SQLite database path");
@@ -84,6 +132,7 @@ export function openRunnerHostDatabase(dbPath: string): DatabaseSync {
   ); create index if not exists runner_active_tasks on runner_tasks(state) where state!='removed'`);
   initializeEgress(database);
   initializeRunnerTaskApprovalStore(database);
+  restrictSqliteFilePermissions(dbPath);
   return database;
 }
 
@@ -207,19 +256,19 @@ export async function startRunnerTaskHost(
     });
     server = httpsServer;
 
-    const address = await new Promise<AddressInfo>((resolve, reject) => {
+    const address = await new Promise<AddressInfo>((resolveAddr, rejectAddr) => {
       const onError = (error: Error) => {
         httpsServer.off("listening", onListening);
-        reject(error);
+        rejectAddr(error);
       };
       const onListening = () => {
         httpsServer.off("error", onError);
         const addr = httpsServer.address();
         if (!addr || typeof addr === "string") {
-          reject(new Error("Runner HTTPS listener did not bind a TCP address"));
+          rejectAddr(new Error("Runner HTTPS listener did not bind a TCP address"));
           return;
         }
-        resolve(addr);
+        resolveAddr(addr);
       };
       httpsServer.once("error", onError);
       httpsServer.once("listening", onListening);
@@ -242,14 +291,14 @@ export async function startRunnerTaskHost(
       closing ??= (async () => {
         try {
           if (httpsServer.listening) {
-            await new Promise<void>((resolve) => {
+            await new Promise<void>((resolveClose) => {
               const force = setTimeout(() => {
                 httpsServer.closeAllConnections?.();
-                resolve();
+                resolveClose();
               }, 5_000);
               httpsServer.close(() => {
                 clearTimeout(force);
-                resolve();
+                resolveClose();
               });
               httpsServer.closeIdleConnections?.();
             });
@@ -290,8 +339,8 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   const flags = new Map<string, string[]>();
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i]!;
-    if (!token.startsWith("--")) {
-      throw new TypeError(`Unexpected positional argument: ${token}`);
+    if (!token.startsWith("--") || token === "--") {
+      throw new TypeError(`Unexpected argument: ${token}`);
     }
     const eq = token.indexOf("=");
     let name: string;
@@ -309,11 +358,29 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
         i++;
       }
     }
+    if (!name) {
+      throw new TypeError(`Invalid flag syntax: ${token}`);
+    }
     const list = flags.get(name) ?? [];
     list.push(value);
     flags.set(name, list);
   }
   return { command, flags };
+}
+
+function assertAllowedFlags(
+  command: string,
+  flags: ReadonlyMap<string, readonly string[]>,
+): void {
+  const allowed = ALLOWED_FLAGS[command];
+  if (!allowed) {
+    throw new TypeError(`Unknown command: ${command}`);
+  }
+  for (const name of flags.keys()) {
+    if (!allowed.has(name)) {
+      throw new TypeError(`Unknown flag --${name} for ${command}`);
+    }
+  }
 }
 
 function singleFlag(flags: ReadonlyMap<string, readonly string[]>, name: string): string | undefined {
@@ -329,11 +396,22 @@ function requiredFlag(flags: ReadonlyMap<string, readonly string[]>, name: strin
   return value;
 }
 
+function parseStrictInteger(raw: string, label: string, min: number, max: number): number {
+  if (!decimalIntPattern.test(raw)) {
+    throw new TypeError(`Invalid ${label} (expected decimal integer ${min}..${max})`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new TypeError(`Invalid ${label} (expected decimal integer ${min}..${max})`);
+  }
+  return value;
+}
+
 function parseSettlementEntries(entries: readonly string[]) {
   const settled = new Set<string>();
   for (const entry of entries) {
-    const match = /^(sha256:[a-f0-9]{64}):([A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}):(apply|destroy)$/.exec(entry);
-    if (!match) {
+    const match = /^(sha256:[a-f0-9]{64}):([a-zA-Z0-9][a-zA-Z0-9._-]{0,127}):(apply|destroy)$/.exec(entry);
+    if (!match || !runIdPattern.test(match[2]!)) {
       throw new TypeError("Invalid --settle value (expected sha256:<hex>:<runId>:<apply|destroy>)");
     }
     settled.add(`${match[1]}|${match[2]}|${match[3]}`);
@@ -346,8 +424,11 @@ export function parseRunnerTaskHostServeConfig(
   flags: ReadonlyMap<string, readonly string[]>,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): RunnerTaskHostConfig {
-  const pick = (flag: string, envName: string): string | undefined =>
-    singleFlag(flags, flag) ?? env[envName];
+  assertAllowedFlags("serve", flags);
+  const pick = (flag: string, envName: string): string | undefined => {
+    const fromFlag = singleFlag(flags, flag);
+    return fromFlag !== undefined ? fromFlag : env[envName];
+  };
   const req = (flag: string, envName: string): string => {
     const value = pick(flag, envName);
     if (!value || value === "true") throw new TypeError(`Missing --${flag} (or ${envName})`);
@@ -355,18 +436,30 @@ export function parseRunnerTaskHostServeConfig(
   };
   const origin = req("origin", "TAKOSUMI_RUNNER_HOST_ORIGIN");
   const parsedOrigin = URL.parse(origin);
-  const defaultPort = parsedOrigin?.port ? Number(parsedOrigin.port) : 443;
+  if (!parsedOrigin || parsedOrigin.protocol !== "https:" || parsedOrigin.origin !== origin) {
+    throw new TypeError("Invalid --origin (expected exact https:// origin)");
+  }
+  const defaultPort = parsedOrigin.port ? Number(parsedOrigin.port) : 443;
   const portText = pick("port", "TAKOSUMI_RUNNER_HOST_PORT");
-  const listenPort = portText !== undefined ? Number(portText) : defaultPort;
+  const listenPort =
+    portText !== undefined ? parseStrictInteger(portText, "--port", 0, 65535) : defaultPort;
   const capacityText = pick("capacity", "TAKOSUMI_RUNNER_HOST_CAPACITY");
-  const capacity = capacityText !== undefined ? Number(capacityText) : 1;
+  const capacity =
+    capacityText !== undefined ? parseStrictInteger(capacityText, "--capacity", 1, 64) : 1;
   const egressHost = pick("egress-host", "TAKOSUMI_RUNNER_HOST_EGRESS_HOST");
   const egressGatewayImage = pick("egress-gateway-image", "TAKOSUMI_RUNNER_HOST_EGRESS_GATEWAY_IMAGE");
   if ((egressHost !== undefined) !== (egressGatewayImage !== undefined)) {
     throw new TypeError("Both --egress-host and --egress-gateway-image must be provided together");
   }
   const enrollFlag = singleFlag(flags, "enroll");
-  const enroll = enrollFlag === "true" || env.TAKOSUMI_RUNNER_HOST_ENROLL === "1";
+  if (enrollFlag !== undefined && enrollFlag !== "true") {
+    throw new TypeError("Invalid --enroll flag (boolean switch takes no value)");
+  }
+  const enrollEnv = env.TAKOSUMI_RUNNER_HOST_ENROLL;
+  if (enrollEnv !== undefined && enrollEnv !== "0" && enrollEnv !== "1") {
+    throw new TypeError("Invalid TAKOSUMI_RUNNER_HOST_ENROLL (expected '0' or '1')");
+  }
+  const enroll = enrollFlag === "true" || enrollEnv === "1";
   return {
     origin,
     listenHost: pick("listen-host", "TAKOSUMI_RUNNER_HOST_LISTEN_HOST") ?? "127.0.0.1",
@@ -379,7 +472,7 @@ export function parseRunnerTaskHostServeConfig(
     keyPath: req("key", "TAKOSUMI_RUNNER_HOST_TLS_KEY"),
     caPath: req("ca", "TAKOSUMI_RUNNER_HOST_TLS_CA"),
     clientCertificateSha256: req("client-cert-sha256", "TAKOSUMI_RUNNER_HOST_CLIENT_CERT_SHA256"),
-    ...(egressHost && egressGatewayImage
+    ...(egressHost !== undefined && egressGatewayImage !== undefined
       ? { egress: { hostname: egressHost, gatewayImage: egressGatewayImage } }
       : {}),
     enroll,
@@ -394,17 +487,23 @@ function parseExpiresAt(flags: ReadonlyMap<string, readonly string[]>, nowMs: nu
     throw new TypeError("Specify either --expires-at or --ttl-seconds, not both");
   }
   if (explicit !== undefined) {
-    const numeric = /^\d+$/.test(explicit) ? Number(explicit) : Date.parse(explicit);
-    if (!Number.isSafeInteger(numeric) || numeric <= nowMs) {
-      throw new TypeError("Invalid --expires-at (must be a future epoch ms or ISO-8601 timestamp)");
+    if (!explicit || explicit === "true") {
+      throw new TypeError("Invalid --expires-at (missing value)");
+    }
+    const numeric = decimalIntPattern.test(explicit) ? Number(explicit) : Date.parse(explicit);
+    if (
+      !Number.isSafeInteger(numeric) ||
+      numeric <= nowMs ||
+      numeric > nowMs + MAX_APPROVAL_TTL_MS
+    ) {
+      throw new TypeError(
+        `Invalid --expires-at (must be a future timestamp within ${MAX_APPROVAL_TTL_SECONDS} seconds)`,
+      );
     }
     return numeric;
   }
   if (ttl !== undefined) {
-    const seconds = Number(ttl);
-    if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86_400) {
-      throw new TypeError("Invalid --ttl-seconds (expected integer 1..86400)");
-    }
+    const seconds = parseStrictInteger(ttl, "--ttl-seconds", 1, MAX_APPROVAL_TTL_SECONDS);
     return nowMs + seconds * 1000;
   }
   throw new TypeError("Missing --expires-at or --ttl-seconds");
@@ -441,6 +540,8 @@ export async function runRunnerTaskHostCli(
   },
 ): Promise<number> {
   const { command, flags } = parseArgs(argv);
+  assertAllowedFlags(command, flags);
+
   if (command === "--help" || command === "-h" || command === "help") {
     io.stdout(usage());
     return 0;
@@ -467,7 +568,11 @@ export async function runRunnerTaskHostCli(
     const db = openRunnerHostDatabase(requiredFlag(flags, "db"));
     try {
       const store = createRunnerTaskApprovalStore(db, { now });
-      const record = store.withdraw(singleFlag(flags, "profile-id"));
+      const profileId = singleFlag(flags, "profile-id");
+      if (profileId === "" || profileId === "true") {
+        throw new TypeError("Invalid --profile-id");
+      }
+      const record = store.withdraw(profileId);
       io.stdout(JSON.stringify({ enrollment: record }) + "\n");
       return 0;
     } finally {
@@ -557,7 +662,7 @@ export async function runRunnerTaskHostCli(
       ...io.deps,
       log: (event) => io.stdout(JSON.stringify(event) + "\n"),
     });
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolveServe) => {
       let stopping = false;
       const stop = (signal: NodeJS.Signals) => {
         if (stopping) return;
@@ -567,7 +672,7 @@ export async function runRunnerTaskHostCli(
         io.stdout(JSON.stringify({ event: "runner_task_host.stopping", signal }) + "\n");
         void running.close().finally(() => {
           io.stdout(JSON.stringify({ event: "runner_task_host.stopped", signal }) + "\n");
-          resolve();
+          resolveServe();
         });
       };
       const onTerm = () => stop("SIGTERM");

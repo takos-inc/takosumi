@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { X509Certificate } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,11 +10,10 @@ import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { createRunnerTaskApprovalStore } from "../../../../deploy/node-postgres/src/runner-task-approvals.ts";
 import {
   openRunnerHostDatabase,
+  parseRunnerTaskHostServeConfig,
   runRunnerTaskHostCli,
   startRunnerTaskHost,
 } from "../../../../deploy/node-postgres/src/runner-task-host-cli.ts";
-
-const NODE_BIN = "/root/dev/tools/node-24.21.0/node";
 
 if (process.versions.bun) {
   const { test } = await import("bun:test");
@@ -36,7 +35,7 @@ if (process.versions.bun) {
     try {
       const cliPath = join(scratch, "runner-task-host-cli.mjs");
       writeFileSync(cliPath, await cliBuilt.outputs[0]!.text());
-      execFileSync(NODE_BIN, ["--input-type=module"], {
+      execFileSync("node", ["--input-type=module"], {
         input: await built.outputs[0]!.text(),
         env: { ...process.env, RUNNER_HOST_CLI_BUNDLE: cliPath },
         timeout: 30_000,
@@ -185,6 +184,71 @@ async function runAll(dir: string) {
     assert.equal(inspected.status, "approved");
     assert.equal(inspected.consumed, false);
     assert.equal(inspected.approvalId, "appr-1");
+
+    // 1b. CLI strict flag validation, numeric parsing, TTL upper bound, and runId regex.
+    for (const badArgs of [
+      ["enroll", "--db", dbPath, "--profile", profileId, "--image-digest", imageDigest],
+      ["serve", "--db", dbPath, "--egress-hostname", "api.example.com"],
+      ["reconcile", "--db", dbPath, "--settled", "x"],
+      ["approve", "--db", dbPath, "--invocation-file", invocationFile, "--approval-id", "appr-x", "--ttl-seconds="],
+      ["approve", "--db", dbPath, "--invocation-file", invocationFile, "--approval-id", "appr-x", "--ttl-seconds", "10.5"],
+      ["approve", "--db", dbPath, "--invocation-file", invocationFile, "--approval-id", "appr-x", "--expires-at", String(Date.now() + 86_401 * 1000)],
+      ["list", "--db", dbPath, "--unknown", "1"],
+    ]) {
+      await assert.rejects(runRunnerTaskHostCli(badArgs, io), TypeError);
+    }
+
+    // Empty --port= or empty env port/capacity must fail closed (never coerce to 0).
+    const baseServeFlags = new Map<string, readonly string[]>([
+      ["origin", [origin]],
+      ["db", [dbPath]],
+      ["profile-id", [profileId]],
+      ["image-digest", [imageDigest]],
+      ["cert", [serverCert.certPath]],
+      ["key", [serverCert.keyPath]],
+      ["ca", [caPath]],
+      ["client-cert-sha256", [clientPin]],
+    ]);
+    assert.throws(
+      () => parseRunnerTaskHostServeConfig(new Map([...baseServeFlags, ["port", [""]]]), {}),
+      /Invalid --port/,
+    );
+    assert.throws(
+      () => parseRunnerTaskHostServeConfig(baseServeFlags, { TAKOSUMI_RUNNER_HOST_PORT: "" }),
+      /Invalid --port/,
+    );
+    assert.throws(
+      () => parseRunnerTaskHostServeConfig(baseServeFlags, { TAKOSUMI_RUNNER_HOST_CAPACITY: "" }),
+      /Invalid --capacity/,
+    );
+    assert.throws(
+      () => parseRunnerTaskHostServeConfig(new Map([...baseServeFlags, ["unknown-flag", ["1"]]]), {}),
+      /Unknown flag --unknown-flag/,
+    );
+
+    // Invalid runId characters (like ':' or '/') rejected by approval store to match runner-task-host.
+    {
+      const badRunDb = openRunnerHostDatabase(dbPath);
+      try {
+        // SQLite DB file should be restricted to owner-only 0600 permissions.
+        assert.equal(statSync(dbPath).mode & 0o777, 0o600);
+        const store = createRunnerTaskApprovalStore(badRunDb);
+        await assert.rejects(
+          store.approve({
+            invocation: { ...invocation, runId: "plan:bad/1", planRunId: "plan:bad/1" },
+            approval: {
+              executionApproved: true,
+              spendingApproved: true,
+              approvalId: "appr-bad-run",
+              expiresAt: Date.now() + 60_000,
+            },
+          }),
+          /Invalid runId/,
+        );
+      } finally {
+        badRunDb.close();
+      }
+    }
 
     // Seed two pre-existing orphaned rows in runner_tasks to prove pre-listen reconciliation:
     // - one unstarted orphan ('starting') that MUST be reclaimed before listen
@@ -406,13 +470,24 @@ async function runAll(dir: string) {
     );
     assert.equal(launchCount, 1);
 
-    // Once consumed, /approval MUST fail closed (403) and /open MUST return 409.
+    // Once consumed, /approval MUST fail closed (403) and consumedAt MUST survive runner_tasks pruning.
     assert.equal(
       (await sendMtls(port, `/v1/tasks/${invocationDigest.slice(7)}/approval`, { nonce: crypto.randomUUID() })).status,
       403,
     );
+    const consumedSummary = host.approvalStore.inspect(invocationDigest);
+    assert.equal(consumedSummary?.consumed, true);
+    assert.equal(typeof consumedSummary?.consumedAt, "number");
+    assert.equal(consumedSummary?.taskState, "removed");
+
+    // Even if runner_tasks rows are manually pruned, consumed_at stays durable and prevents reuse.
+    host.database.prepare("delete from runner_tasks where invocation=?").run(invocationDigest);
+    assert.equal(await host.approvalStore.lookupApproval(invocationDigest), undefined);
     assert.equal(host.approvalStore.inspect(invocationDigest)?.consumed, true);
-    assert.equal(host.approvalStore.inspect(invocationDigest)?.taskState, "removed");
+    assert.equal(
+      (await sendMtls(port, `/v1/tasks/${invocationDigest.slice(7)}/approval`, { nonce: crypto.randomUUID() })).status,
+      403,
+    );
   } finally {
     await host.close();
   }
@@ -481,7 +556,7 @@ async function runAll(dir: string) {
   assert.ok(cliBundle);
   const subDbPath = join(dir, "subprocess.sqlite");
   const child = spawn(
-    NODE_BIN,
+    process.execPath,
     [
       cliBundle,
       "serve",
