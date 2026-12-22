@@ -5,7 +5,7 @@ export const enUsage: Record<keyof typeof jaUsage, string> = {
   "billing.management.title": "Takosumi management",
   "billing.management.free": "Managing apps, connecting external clouds and storing State are free in Takosumi.",
   "billing.management.storageUnavailable": "Storage usage, history retention and the number of backup versions are unavailable here.",
-  "billing.management.runner": "Choose where installs and updates run independently of where the app is deployed. Other cloud providers bill you directly for execution.",
+  "billing.management.runner": "Choose where installs and updates run independently of where the app is hosted. Other cloud providers bill you directly for execution.",
   "billing.management.connections": "Cloud connections",
   "billing.management.contract": "Takoserver subscription and statements",
   "billing.management.price": "Takoserver charges one $2 monthly fee per organization, shared by execution and app hosting. Execution time and app hosting usage are billed separately.",

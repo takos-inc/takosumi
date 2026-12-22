@@ -29,7 +29,7 @@ import {
   type JSX,
 } from "solid-js";
 import { useIsRouting, useLocation, useNavigate } from "@solidjs/router";
-import type { DestroyProviderConnectionReplacement } from "takosumi-contract";
+import type { DestroyProviderConnectionReplacement, GitRevisionPlan } from "takosumi-contract";
 import LazySectionError from "../../components/LazySectionError.tsx";
 import { Button, Toast } from "../../components/ui/index.ts";
 import {
@@ -1643,8 +1643,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       ];
     }
   };
-  const [pendingRevision, setPendingRevision] = createSignal<import("takosumi-contract").GitRevisionPlan>();
-  const observeRevision = (isCurrent?: () => boolean): import("../../lib/git-revision-plan.ts").RevisionProgress => {
+  const [pendingRevision, setPendingRevision] = createSignal<GitRevisionPlan>();
+  const observeRevision = (isCurrent?: () => boolean): ((plan: GitRevisionPlan | undefined) => void) => {
     const action = starting();
     return (plan) => {
       if (!action || starting() !== action || !isCurrent?.()) return;

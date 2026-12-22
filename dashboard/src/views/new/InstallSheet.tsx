@@ -1194,20 +1194,6 @@ export function InstallScreen(props: {
             </Button>
           </div>
         </Show>
-        <Show when={!expiredMatch() && recovery()}>
-          {(key) => (
-            <p class="iv-muted" role="status" style={{ "overflow-wrap": "anywhere" }}>
-              {t(key(), { provider: requirement().provider, version: requirement().runtimeInputProviderVersion ?? "" })}
-            </p>
-          )}
-        </Show>
-        <Show when={(expiredMatch() || recovery() !== "installStore.connectionVersionMissing") && requirement().incompatibleConnectionsHidden && requirement().runtimeInputProviderVersion}>
-          {(version) => (
-            <p class="iv-muted">
-              {t("installStore.connectionVersionFilter", { version: version() })}
-            </p>
-          )}
-        </Show>
         <Show when={!resubmitting() && connectionsEditable()}>
           <div class="iv-action-row">
             <Button
@@ -1226,6 +1212,20 @@ export function InstallScreen(props: {
                   : t("installStore.addConnection")}
             </Button>
           </div>
+        </Show>
+        <Show when={!expiredMatch() && recovery()}>
+          {(key) => (
+            <p class="iv-muted" role="status" style={{ "overflow-wrap": "anywhere" }}>
+              {t(key(), { provider: requirement().provider, version: requirement().runtimeInputProviderVersion ?? "" })}
+            </p>
+          )}
+        </Show>
+        <Show when={(expiredMatch() || recovery() !== "installStore.connectionVersionMissing") && requirement().incompatibleConnectionsHidden && requirement().runtimeInputProviderVersion}>
+          {(version) => (
+            <p class="iv-muted">
+              {t("installStore.connectionVersionFilter", { version: version() })}
+            </p>
+          )}
         </Show>
         <DestinationHint attempt={props.attempt} providers={[requirement().provider]} />
         <Show when={rowErrors()[connectionKey(requirement())]}>

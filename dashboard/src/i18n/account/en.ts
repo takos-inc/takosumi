@@ -84,7 +84,7 @@ export const enAccount: Record<keyof typeof jaAccount, string> = {
   "account.runner.choose": "The default destination is unavailable. Select another destination.",
   "account.runner.none": "No execution destination is available. Ask your administrator to configure one, then retry.",
   "account.runner.missing": "The selected destination is unavailable.",
-  "account.runner.destinations": "Choose an available connection to Takoserver, another supported cloud or Docker independently of where the app is deployed. All use the same open-source Runner.",
+  "account.runner.destinations": "Choose an available connection to Takoserver, another supported cloud or Docker independently of where the app is hosted. All use the same open-source Runner.",
   "account.runner.costs": "Paid execution requires approval in advance. Takoserver charges for execution time and shares one $2 monthly fee per organization with app hosting. Other clouds bill you directly.",
   "account.runner.connection": "{name} ({ref})",
   "account.runner.failed": "Could not save the execution destination.",

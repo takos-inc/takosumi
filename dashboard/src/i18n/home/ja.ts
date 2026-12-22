@@ -130,7 +130,7 @@ export const jaHome = {
   "installStore.continue": "続ける",
   "installStore.fromGit": "Gitからインストール",
   "installStore.gitHint": "Git リポジトリから直接インストール",
-  "installStore.invalidInstallLink": "インストールリンクが無効です。配布元に確認するかGit URLから追加してください。",
+  "installStore.invalidInstallLink": "インストールリンクが無効です。配布元に確認するかGit URLから導入してください。",
   "installStore.invalidSource": "有効なhttpsのGit URLを入力してください。",
   "installStore.progress.checkingApps": "インストール状況を確認中…",
   "installStore.sourceUrl": "Git URL",
