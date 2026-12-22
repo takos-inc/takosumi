@@ -290,7 +290,7 @@ paid official Runner entitlement.
 
 ### Connection Runners on a Worker with Control D1
 
-Use the [Control D1 rollout](../operations/control-d1-schema-predeploy.md)
+Use the [Control D1 rollout](https://github.com/takos-inc/takosumi/blob/main/docs/operations/control-d1-schema-predeploy.md)
 before enabling a connection launcher. The API and RunOwner both require
 the same trusted host code and reviewed profile. A Provider connection by
 itself does not enable container launches.
@@ -451,7 +451,7 @@ the risk of endpoints sharing an address. Direct Git checkout and access to
 additional registry hosts are outside this profile.
 
 Keep the guest's writable tmpfs non-executable. For provider binaries use
-[the unpacked mirror image](../../runner/Dockerfile.readonly-mirror) built
+[the unpacked mirror image](https://github.com/takos-inc/takosumi/blob/main/runner/Dockerfile.readonly-mirror) built
 offline with a reviewed linux/amd64 Runner as `RUNNER_IMAGE`. Verify the
 resulting single-platform image digest and provider lockfile before launch.
 Mirror-only initialization can link executables from the read-only image.
