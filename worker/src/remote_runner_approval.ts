@@ -25,10 +25,11 @@ export function remoteRunnerApproval(remote: {
     const signal = control.signal ? AbortSignal.any([control.signal, timeout]) : timeout;
     signal.throwIfAborted();
     const response = await client.fetch(new Request(origin + "/v1/tasks/" + digest.slice(7) + "/approval", {
-      method: "POST", redirect: "error", signal, headers: { "content-type": "application/json" },
+      method: "POST", redirect: "manual", signal, headers: { "content-type": "application/json" },
       body: JSON.stringify({ nonce }),
     }));
-    if (response.status !== 200 || response.redirected || response.headers.get("content-type") !== "application/json") {
+    if (response.status !== 200 || response.redirected || response.type === "opaqueredirect" ||
+        response.headers.get("content-type") !== "application/json") {
       await response.body?.cancel().catch(() => {});
       refuseConnectionLaunch();
     }

@@ -146,7 +146,11 @@ function isJsonContentType(value: string | null): boolean {
 }
 
 function isRedirectResponse(response: Response): boolean {
-  return response.redirected || (response.status >= 300 && response.status < 400);
+  return (
+    response.redirected ||
+    response.type === "opaqueredirect" ||
+    (response.status >= 300 && response.status < 400)
+  );
 }
 
 function assertBoundedTimeout(value: number | undefined, fallback: number, max: number, label: string): number {
@@ -364,7 +368,7 @@ export function createCloudflareContainerDriver(
     try {
       response = await apiFetch(`${instancesUrl}?name=${encodeURIComponent(name)}`, {
         method: "GET",
-        redirect: "error",
+        redirect: "manual",
         signal,
         headers: {
           authorization: `Bearer ${input.token}`,
@@ -506,7 +510,7 @@ export function createCloudflareContainerDriver(
         `${instancesUrl}/${encodeURIComponent(input.instanceId)}`,
         {
           method: "DELETE",
-          redirect: "error",
+          redirect: "manual",
           signal,
           headers: {
             authorization: `Bearer ${input.token}`,
@@ -679,7 +683,7 @@ export function createCloudflareContainerDriver(
       try {
         const created = await apiFetch(instancesUrl, {
           method: "POST",
-          redirect: "error",
+          redirect: "manual",
           signal: launchSignal,
           headers: {
             authorization: `Bearer ${credentials.token}`,
@@ -825,7 +829,7 @@ export function createCloudflareContainerDriver(
               {
                 method: request.method,
                 headers,
-                redirect: "error",
+                redirect: "manual",
                 signal: request.signal,
                 body: request.body,
                 duplex: "half",

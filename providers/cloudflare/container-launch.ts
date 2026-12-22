@@ -158,7 +158,12 @@ async function readBoundedJson(
   response: Response,
   signal?: AbortSignal,
 ): Promise<unknown | undefined> {
-  if (signal?.aborted || response.redirected || (response.status >= 300 && response.status < 400)) {
+  if (
+    signal?.aborted ||
+    response.redirected ||
+    response.type === "opaqueredirect" ||
+    (response.status >= 300 && response.status < 400)
+  ) {
     await response.body?.cancel().catch(() => {});
     return undefined;
   }
@@ -227,14 +232,18 @@ async function probeGet(
   try {
     const response = await fetchImpl(url, {
       method: "GET",
-      redirect: "error",
+      redirect: "manual",
       signal,
       headers: {
         authorization: `Bearer ${token}`,
         accept: "application/json",
       },
     });
-    if (response.redirected || (response.status >= 300 && response.status < 400)) {
+    if (
+      response.redirected ||
+      response.type === "opaqueredirect" ||
+      (response.status >= 300 && response.status < 400)
+    ) {
       await response.body?.cancel().catch(() => {});
       return null;
     }

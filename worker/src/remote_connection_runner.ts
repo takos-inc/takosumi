@@ -27,10 +27,11 @@ export function enrolledRemoteConnection(env: CloudflareWorkerEnv, host: RemoteH
       const nonce = crypto.randomUUID();
       const signal = AbortSignal.timeout(5000);
       const response = await client.fetch(new Request(origin + "/v1/tasks/" + profileId.slice(4) + "/verify", {
-        method: "POST", redirect: "error", signal, headers: { "content-type": "application/json" },
+        method: "POST", redirect: "manual", signal, headers: { "content-type": "application/json" },
         body: JSON.stringify({ imageDigest, nonce }),
       }));
-      if (response.status !== 200 || response.redirected || response.headers.get("content-type") !== "application/json") {
+      if (response.status !== 200 || response.redirected || response.type === "opaqueredirect" ||
+          response.headers.get("content-type") !== "application/json") {
         await response.body?.cancel().catch(() => {});
         return false;
       }
@@ -68,11 +69,14 @@ export function remoteConnectionLauncher(env: CloudflareWorkerEnv, host: RemoteH
       const timeout = AbortSignal.timeout(ms);
       const signal = control.signal ? AbortSignal.any([timeout, control.signal]) : timeout;
       const opened = await client.fetch(new Request(root + "/open", {
-        method: "POST", redirect: "error", signal, body: payload,
+        method: "POST", redirect: "manual", signal, body: payload,
         headers: { "content-type": "application/json" },
       }));
-      if (opened.status !== 201 || opened.redirected ||
-          opened.headers.get("content-type") !== "application/json") unavailable();
+      if (opened.status !== 201 || opened.redirected || opened.type === "opaqueredirect" ||
+          opened.headers.get("content-type") !== "application/json") {
+        await opened.body?.cancel().catch(() => {});
+        unavailable();
+      }
       const receipt = JSON.parse(new TextDecoder().decode(
         await readBoundedResponseBytes(opened, "runner_response", 2048, signal),
       )) as Record<string, unknown>;
@@ -102,12 +106,16 @@ export function remoteConnectionLauncher(env: CloudflareWorkerEnv, host: RemoteH
             // source archive would compete with the original in one isolate.
             if (request.method !== "GET" && Date.now() >= expiresAt) unavailable();
             const init = {
-              method: request.method, headers, redirect: "error" as const, signal: request.signal,
+              method: request.method, headers, redirect: "manual" as const, signal: request.signal,
               body: request.body, duplex: "half" as const,
             };
             const outgoing = new Request(root + "/relay" + path, init);
             const response = await client.fetch(outgoing);
-            if (response.redirected || response.status >= 300 && response.status < 400) unavailable();
+            if (response.redirected || response.type === "opaqueredirect" ||
+                (response.status >= 300 && response.status < 400)) {
+              await response.body?.cancel().catch(() => {});
+              unavailable();
+            }
             return response;
           },
         });
@@ -117,9 +125,12 @@ export function remoteConnectionLauncher(env: CloudflareWorkerEnv, host: RemoteH
         // A missing mutation result must retain its original task for recovery.
         if (!submitted || completed || input.phase === "plan") {
           const retired = await client.fetch(new Request(root + "/retire", {
-            method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+            method: "POST", redirect: "manual", signal: AbortSignal.timeout(30_000),
           })).catch(() => undefined);
-          if (retired?.status !== 204) console.warn("Private Runner cleanup pending", { runId: input.runId });
+          await retired?.body?.cancel().catch(() => {});
+          if (retired?.status !== 204 || retired.redirected || retired.type === "opaqueredirect") {
+            console.warn("Private Runner cleanup pending", { runId: input.runId });
+          }
         }
       }
     },

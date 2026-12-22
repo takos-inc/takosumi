@@ -327,8 +327,11 @@ test("a private launch verification rejects an old response or a different image
     origin: "https://runner.invalid", profileId, imageDigest,
     contextForRun: async () => { throw Error("no task"); },
     client: { async fetch(request) {
-      expect(request.redirect).toBe("error");
+      expect(request.redirect).toBe("manual");
       expect(request.url).toBe("https://runner.invalid/v1/tasks/" + profileId.slice(4) + "/verify");
+      if (mode === "redirect") {
+        return new Response(null, { status: 302, headers: { location: "https://evil.example/steal" } });
+      }
       const { nonce } = await request.json() as { nonce: string };
       const proof = { nonce, capability: "runner.oci.launch", profileId, imageDigest };
       const reply = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
@@ -341,6 +344,8 @@ test("a private launch verification rejects an old response or a different image
   mode = "replay";
   expect(await launchVerifier.verify()).toBe(false);
   mode = "other";
+  expect(await launchVerifier.verify()).toBe(false);
+  mode = "redirect";
   expect(await launchVerifier.verify()).toBe(false);
 });
 
