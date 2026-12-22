@@ -352,7 +352,7 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // Co-locate `/new?...` install flow helpers so plain Git and TCS
                 // installs avoid 4 extra micro-chunks without touching `/new` Store.
                 name: "install-flow-helpers",
-                test: /\/dashboard\/src\/views\/new\/(?:(?:install-draft-history|install-screen|install-runner|install-labels)\.ts|InstallProgressCard\.tsx)$/,
+                test: /\/dashboard\/src\/views\/new\/(?:(?:install-draft-history|install-screen|install-runner(?:-review)?|install-labels)\.ts|InstallProgressCard\.tsx)$/,
               },
               {
                 // Store startup reads its directory, sources, labels and client together.
