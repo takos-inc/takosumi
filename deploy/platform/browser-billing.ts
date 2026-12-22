@@ -5,6 +5,7 @@ import {
 } from "../../accounts/service/src/server-timing.ts";
 import {
   authenticateSharedAuthRequest,
+  authenticateSharedAuthWithContentionRetry,
   sharedAuthConfigured,
   type SharedAuthEnvironment,
   type SharedAuthRpc,
@@ -570,10 +571,16 @@ export async function handlePlatformBrowserBillingRequest(
   // read exists. Only the narrow dashboard RPC receives the bounded body bytes.
   if (signal.aborted) return response(400, login ? "invalid_login_request" : "invalid_billing_request");
   const timings: ServerTimingBucket = baseView && method === "GET" && !query.has("format") ? [] : undefined;
+  const authRequest = new Request(url, {
+    method, headers: privateHeaders, redirect: "manual", signal,
+  });
   const identity = await measureServerTiming(timings, "tk_billing_rp_auth", () =>
-    authenticateSharedAuthRequest(new Request(url, {
-      method, headers: privateHeaders, redirect: "manual",
-    }), capturedEnv, billingTrace));
+    account && method === "GET"
+      ? authenticateSharedAuthWithContentionRetry(authRequest, capturedEnv, billingTrace)
+      : authenticateSharedAuthRequest(
+        authRequest, capturedEnv, billingTrace,
+        account ? { browserAuthDeadline: true } : undefined,
+      ));
   if (signal.aborted) return response(400, login ? "invalid_login_request" : "invalid_billing_request");
   if (identity?.kind === "unauthenticated") return signInRequired();
   if (identity?.kind !== "authenticated") {

@@ -2167,3 +2167,90 @@ test("a failed account return keeps its status and offers only a clean Workspace
     expect(await api.result.json()).toEqual({ error: "account_scope_changed" });
   }
 });
+
+test("Next account GET uses the 40s browser auth deadline and retries only explicit RP unavailable contention", async () => {
+  const path = root + "/account?workspaceId=ws_selected";
+  const quotePath = root + "/account/quote?workspaceId=ws_selected";
+  const quoteBody = new URLSearchParams({
+    key: "quote-contention-0001",
+    paymentMethodId: "method-1",
+    maximumUsd: "10",
+    management: "1",
+  }).toString();
+
+  // 1. Retries explicit RP { kind: "unavailable" } on GET and succeeds once peer refresh settles.
+  {
+    const f = portalFixture();
+    f.enable();
+    let attempts = 0;
+    f.rpc.authenticateSharedAuth = async (value) => {
+      f.seen.auth.push(value);
+      attempts++;
+      return attempts < 3
+        ? { kind: "unavailable" }
+        : { kind: "authenticated", accountId: "tsub_canonical" };
+    };
+    const original = globalThis.setTimeout;
+    const delays: number[] = [];
+    globalThis.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+      delays.push(delay ?? 0);
+      return original(handler, delay === 300 || delay === 900 || delay === 1_800 ? 0 : delay, ...args);
+    }) as typeof setTimeout;
+    try {
+      const res = await fetch(request(path), f.env);
+      expect(res.status).toBe(200);
+      expect(attempts).toBe(3);
+      expect(delays).toContain(40_000);
+      expect(delays).toContain(300);
+      expect(delays).toContain(900);
+      expect(delays).not.toContain(5_000);
+      expect(f.seen.dashboard).toHaveLength(1);
+    } finally {
+      globalThis.setTimeout = original;
+    }
+  }
+
+  // 2. Never retries unauthenticated, thrown RPC errors, or mutating POST requests.
+  for (const mode of ["unauthenticated", "throw", "post"] as const) {
+    const f = portalFixture();
+    f.enable();
+    let attempts = 0;
+    f.rpc.authenticateSharedAuth = async (value) => {
+      f.seen.auth.push(value);
+      attempts++;
+      if (mode === "unauthenticated") return { kind: "unauthenticated" };
+      if (mode === "throw") throw new Error("synthetic transport error");
+      return { kind: "unavailable" };
+    };
+    const target = mode === "post"
+      ? request(quotePath, {
+          method: "POST",
+          headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+          body: quoteBody,
+        })
+      : request(path);
+    const { result } = await captureFailurePhase(() => fetch(target, f.env));
+    expect(result.status).toBe(mode === "unauthenticated" ? 401 : 503);
+    expect(attempts).toBe(1);
+    expect(f.seen.dashboard).toHaveLength(0);
+  }
+
+  // 3. Aborts immediately during retry wait when client disconnects.
+  {
+    const f = portalFixture();
+    f.enable();
+    const controller = new AbortController();
+    let attempts = 0;
+    f.rpc.authenticateSharedAuth = async (value) => {
+      f.seen.auth.push(value);
+      attempts++;
+      controller.abort();
+      return { kind: "unavailable" };
+    };
+    const { result } = await captureFailurePhase(() =>
+      fetch(new Request(request(path), { signal: controller.signal }), f.env),
+    );
+    expect(result.status).toBe(400);
+    expect(attempts).toBe(1);
+  }
+});

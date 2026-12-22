@@ -73,6 +73,7 @@ const SHARED_AUTH_PATHS = new Set([
 ]);
 const SHARED_AUTH_ABSENCE_HEADER = "x-takosumi-shared-auth-absent";
 const BROWSER_AUTH_DEADLINE_MS = 40_000;
+const SHARED_AUTH_CONTENTION_RETRY_MS = [300, 900, 1_800] as const;
 const NOTIFICATION_PUSHER_ROUTE = /^\/api\/v1\/account\/notification-pushers(?:\/[^/]+)?$/u;
 const BILLING_TRACE_HEADER = "x-takosumi-internal-billing-trace";
 const BILLING_TRACE = /^brpc_[0-9a-f]{32}$/u;
@@ -171,6 +172,23 @@ function isSharedStagingAppAuthorizeRequest(request: Request, url: URL): boolean
     !request.headers.has("authorization");
 }
 
+async function waitForContentionRetry(delayMs: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false;
+  if (delayMs <= 0) return true;
+  return await new Promise<boolean>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(false);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(!signal?.aborted);
+    }, delayMs);
+  });
+}
+
 export function sharedStagingAppAuthorizeSessionResolver(
   env: SharedAuthEnvironment,
 ): CapsuleAuthorizeSessionResolver | undefined {
@@ -182,17 +200,30 @@ export function sharedStagingAppAuthorizeSessionResolver(
     try {
       const rpc = composition(env)?.rpc;
       if (!rpc?.authenticateAppAuthorization) return { kind: "unavailable" };
-      const proof = await boundedRpc(
-        () => rpc.authenticateAppAuthorization!(requestForRpc(request)), 5_000,
-      );
-      if (proof?.kind === "unauthenticated") return { kind: "unauthenticated" };
-      if (proof?.kind !== "authenticated" || !safeId(proof.subject) || !proof.subject.startsWith("tsub_") ||
-          proof.issuer !== AUTH_STAGING_ISSUER || proof.clientId !== STAGING_HOSTED_RP.clientId ||
-          !safeId(proof.sessionId) || !proof.sessionId.startsWith("hsid_") ||
-          !Number.isSafeInteger(proof.identityGeneration) || proof.identityGeneration < 0 ||
-          !Number.isSafeInteger(proof.expiresAt) || proof.expiresAt <= Date.now()
-      ) return { kind: "unavailable" };
-      return proof;
+      const deadline = Date.now() + BROWSER_AUTH_DEADLINE_MS;
+      for (const delay of [0, ...SHARED_AUTH_CONTENTION_RETRY_MS]) {
+        if (delay > 0) {
+          const remainingBeforeWait = deadline - Date.now();
+          if (remainingBeforeWait <= delay || !(await waitForContentionRetry(delay, request.signal))) {
+            return { kind: "unavailable" };
+          }
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0 || request.signal.aborted) return { kind: "unavailable" };
+        const proof = await boundedRpc(
+          () => rpc.authenticateAppAuthorization!(requestForRpc(request)), remaining,
+        );
+        if (proof?.kind === "unavailable") continue;
+        if (proof?.kind === "unauthenticated") return { kind: "unauthenticated" };
+        if (proof?.kind !== "authenticated" || !safeId(proof.subject) || !proof.subject.startsWith("tsub_") ||
+            proof.issuer !== AUTH_STAGING_ISSUER || proof.clientId !== STAGING_HOSTED_RP.clientId ||
+            !safeId(proof.sessionId) || !proof.sessionId.startsWith("hsid_") ||
+            !Number.isSafeInteger(proof.identityGeneration) || proof.identityGeneration < 0 ||
+            !Number.isSafeInteger(proof.expiresAt) || proof.expiresAt <= Date.now()
+        ) return { kind: "unavailable" };
+        return proof;
+      }
+      return { kind: "unavailable" };
     } catch {
       return { kind: "unavailable" };
     }
@@ -482,7 +513,11 @@ export async function authenticateSharedAuthRequest(
   request: Request,
   env: SharedAuthEnvironment,
   billingTrace?: string,
-  options?: { readonly initialDashboardSession: true },
+  options?: {
+    readonly initialDashboardSession?: true;
+    readonly browserAuthDeadline?: true;
+    readonly timeoutMs?: number;
+  },
 ): Promise<SharedAuthIdentity | { readonly kind: "unavailable"; readonly reportedByRp: true } | undefined> {
   if (!sharedAuthConfigured(env)) return undefined;
   // Explicit credentials have their own verifier; a failed bearer, forged
@@ -497,9 +532,11 @@ export async function authenticateSharedAuthRequest(
     if (new URL(request.url).origin !== selected.origin) {
       return { kind: "unauthenticated" };
     }
+    const timeoutMs = options?.timeoutMs ??
+      (options?.initialDashboardSession || options?.browserAuthDeadline ? BROWSER_AUTH_DEADLINE_MS : 5_000);
     const identity = await boundedRpc(
       () => selected.rpc.authenticateSharedAuth(requestForRpc(request, false, billingTrace)),
-      options?.initialDashboardSession ? BROWSER_AUTH_DEADLINE_MS : 5_000,
+      timeoutMs,
     );
     if (identity?.kind === "unauthenticated") return { kind: "unauthenticated" };
     if (identity?.kind === "authenticated" && safeId(identity.accountId)) {
@@ -518,6 +555,34 @@ export async function authenticateSharedAuthRequest(
   } catch {
     return { kind: "unavailable" };
   }
+}
+
+/** Read-only browser navigations may ride out a peer's in-flight RP refresh
+ * within one bounded browser auth deadline. Never retry transport timeouts or
+ * unauthenticated results, and never use this on state-changing requests. */
+export async function authenticateSharedAuthWithContentionRetry(
+  request: Request,
+  env: SharedAuthEnvironment,
+  billingTrace?: string,
+): Promise<SharedAuthIdentity | { readonly kind: "unavailable"; readonly reportedByRp: true } | undefined> {
+  if (request.method !== "GET") {
+    return await authenticateSharedAuthRequest(request, env, billingTrace, { browserAuthDeadline: true });
+  }
+  const deadline = Date.now() + BROWSER_AUTH_DEADLINE_MS;
+  let last: SharedAuthIdentity | { readonly kind: "unavailable"; readonly reportedByRp: true } | undefined;
+  for (const delay of [0, ...SHARED_AUTH_CONTENTION_RETRY_MS]) {
+    if (delay > 0) {
+      const remainingBeforeWait = deadline - Date.now();
+      if (remainingBeforeWait <= delay || !(await waitForContentionRetry(delay, request.signal))) {
+        return last ?? { kind: "unavailable" };
+      }
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0 || request.signal.aborted) return last ?? { kind: "unavailable" };
+    last = await authenticateSharedAuthRequest(request, env, billingTrace, { timeoutMs: remaining });
+    if (!(last?.kind === "unavailable" && "reportedByRp" in last)) return last;
+  }
+  return last;
 }
 
 export async function resolveSharedAuthWorkspace(
