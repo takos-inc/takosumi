@@ -2254,3 +2254,106 @@ test("Next account GET uses the 40s browser auth deadline and retries only expli
     expect(attempts).toBe(1);
   }
 });
+
+test("TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN serves thin read-only account handoff without billing HTML proxy or mTLS", async () => {
+  const standaloneOrigin = "https://account.takoserver.example";
+  const accountUrl = root + "/account?workspaceId=ws_selected";
+  const paymentUrl = "/account/payment-method?workspaceId=ws_selected";
+  const f = portalFixture();
+  f.enable();
+  let dashboardCalls = 0;
+  let portalCalls = 0;
+  f.rpc.fetchWorkspaceDashboard = async () => { dashboardCalls++; return new Response("must not be called"); };
+  f.rpc.fetchNextPaymentMethod = async () => { portalCalls++; return new Response("must not be called"); };
+  const standaloneEnv = {
+    ...f.env,
+    TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: standaloneOrigin,
+  };
+
+  // GET HTML (ja and en) succeeds without client-cert mTLS or billing RPC calls.
+  for (const [lang, expectedTitle] of [
+    ["ja,en;q=0.8", "Takoserver アカウントを開く"],
+    ["en-US,en;q=0.9", "Manage your Takoserver account"],
+  ] as const) {
+    for (const path of [accountUrl, paymentUrl, accountUrl + "&runnerPlanId=plan_1"]) {
+      const res = await fetch(request(path, {
+        headers: { accept: "text/html", "accept-language": lang, "sec-fetch-site": "same-origin" },
+      }), standaloneEnv);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(res.headers.get("content-security-policy")).toContain("form-action 'none'");
+      const html = await res.text();
+      expect(html).toContain(expectedTitle);
+      expect(html).toContain(`href="${standaloneOrigin}/account"`);
+      expect(html).not.toContain("ws_selected");
+      expect(html).not.toContain("tsub_canonical");
+      expect(html).not.toContain("<form");
+    }
+  }
+
+  // JSON clients receive a compact structured handoff.
+  const jsonRes = await fetch(request(accountUrl, {
+    headers: { accept: "application/json", "sec-fetch-site": "same-origin" },
+  }), standaloneEnv);
+  expect(jsonRes.status).toBe(200);
+  expect(jsonRes.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(await jsonRes.json()).toEqual({
+    kind: "takosumi.account-handoff@v1",
+    accountUrl: `${standaloneOrigin}/account`,
+  });
+
+  // Mutations are refused with 405 Allow: GET without calling Hosted billing RPCs.
+  const postRes = await fetch(request(root + "/account/cancel?workspaceId=ws_selected", {
+    method: "POST",
+    headers: { origin, "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" },
+    body: "key=cancel_key_000001&service=runtime",
+  }), standaloneEnv);
+  expect(postRes.status).toBe(405);
+  expect(postRes.headers.get("allow")).toBe("GET");
+
+  // Unauthenticated session is refused cleanly.
+  f.rpc.authenticateSharedAuth = async () => ({ kind: "unauthenticated" });
+  const unauthHtml = await fetch(request(accountUrl, { headers: { accept: "text/html" } }), standaloneEnv);
+  expect(unauthHtml.status).toBe(401);
+  const unauthJson = await fetch(request(accountUrl, { headers: { accept: "application/json" } }), standaloneEnv);
+  expect(unauthJson.status).toBe(401);
+
+  // Malformed, HTTP, loopback, or self-origin standalone targets fail closed with 503.
+  for (const bad of ["", "http://account.takoserver.example", "https://localhost", "https://127.0.0.1",
+    `${standaloneOrigin}/path`, `${standaloneOrigin}?q=1`, origin, "not-a-url"]) {
+    const failed = await fetch(request(accountUrl, { headers: { accept: "text/html" } }), {
+      ...standaloneEnv, TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: bad,
+    });
+    expect(failed.status).toBe(503);
+  }
+
+  expect(dashboardCalls).toBe(0);
+  expect(portalCalls).toBe(0);
+});
+
+test("paymentMethod preserves no-referrer and 405 Allow from thin Hosted handoff", async () => {
+  const f = portalFixture();
+  f.enable();
+  f.rpc.fetchNextPaymentMethod = async (value) => {
+    if (value.method === "POST") {
+      return Response.json({ error: "method_not_allowed" }, { status: 405, headers: { allow: "GET, HEAD" } });
+    }
+    return new Response("<!doctype html><a href=\"https://account.takoserver.example/account\">Account</a>", {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "content-language": "en",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": "default-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+      },
+    });
+  };
+  const getRes = await fetch(request("/account/payment-method?workspaceId=ws_selected", {
+    headers: { accept: "text/html", "sec-fetch-site": "same-origin" },
+  }), f.env);
+  expect(getRes.status).toBe(200);
+  expect(getRes.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(await getRes.text()).toContain("https://account.takoserver.example/account");
+});

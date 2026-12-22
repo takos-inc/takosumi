@@ -107,6 +107,55 @@ describe("Takoform v1 login and explicit Allowance binding", () => {
     expect(() => parseTakoformV1PresetHosts(JSON.stringify([{
       id: "money", label: "Money", endpoint: origin, defaultAllowanceLimit: "1.50",
     }]))).toThrow(/cannot configure a login Allowance/u);
+    for (const retired of [
+      "Takoserver ($1.50)",
+      "Host $ 1.50 bonus",
+      "Host with free credit",
+      "Host Free Tier",
+      "初回無料クレジット付き",
+      "無料枠ありホスト",
+    ]) {
+      expect(() => parseTakoformV1PresetHosts(JSON.stringify([{
+        id: "retired-main", label: retired, endpoint: origin,
+      }]))).toThrow(/retired pricing copy/u);
+      expect(() => parseTakoformV1PresetHosts(JSON.stringify([{
+        id: "retired-loc", label: "Host", labels: { ja: retired }, endpoint: origin,
+      }]))).toThrow(/retired pricing copy/u);
+    }
+    const workersDevEndpoint = "https://synthetic-host.example.workers.dev";
+    expect(() => parseTakoformV1PresetHosts(JSON.stringify([{
+      id: "wdev", label: "Staging Host", endpoint: workersDevEndpoint,
+    }]))).toThrow(/cannot use workers\.dev/u);
+    expect(() => parseTakoformV1PresetHosts(JSON.stringify([{
+      id: "wdev-bare", label: "Staging Host", endpoint: "https://workers.dev",
+    }]))).toThrow(/cannot use workers\.dev/u);
+    expect(parseTakoformV1PresetHosts(JSON.stringify([{
+      id: "wdev", label: "Staging Host", endpoint: workersDevEndpoint,
+    }]), { allowWorkersDev: true })).toEqual([{
+      id: "wdev", label: "Staging Host", endpoint: workersDevEndpoint,
+    }]);
+    expect(() => createTakoformV1DirectLoginServiceFromEnv({
+      env: {
+        TAKOSUMI_ENVIRONMENT: "production",
+        TAKOSUMI_TAKOFORM_V1_LOGIN_STATE_SECRET: secret,
+        TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS: JSON.stringify([{
+          id: "wdev", label: "Staging Host", endpoint: workersDevEndpoint,
+        }]),
+      },
+      credentialRecipes: REFERENCE_CREDENTIAL_RECIPES,
+    })).toThrow(/cannot use workers\.dev/u);
+    expect(createTakoformV1DirectLoginServiceFromEnv({
+      env: {
+        TAKOSUMI_ENVIRONMENT: "staging",
+        TAKOSUMI_TAKOFORM_V1_LOGIN_STATE_SECRET: secret,
+        TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS: JSON.stringify([{
+          id: "wdev", label: "Staging Host", endpoint: workersDevEndpoint,
+        }]),
+      },
+      credentialRecipes: REFERENCE_CREDENTIAL_RECIPES,
+    })?.descriptor().presets).toEqual([{
+      id: "wdev", label: "Staging Host", endpoint: workersDevEndpoint,
+    }]);
   });
 
   test("Workspace-only Host checks the selected owner grant even for a manually entered URL", async () => {
@@ -416,8 +465,8 @@ describe("Direct Login route and origin safeguards", () => {
         [TAKOFORM_V1_PRESET_HOSTS_ENV]: JSON.stringify([
           {
             id: "free-host",
-            label: "Example Free Host",
-            labels: { ja: "Example Free Host（無料枠）" },
+            label: "Example Host",
+            labels: { ja: "Example Host（日本語）" },
             endpoint: HOST_ORIGIN,
           },
         ]),

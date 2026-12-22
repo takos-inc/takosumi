@@ -56,6 +56,13 @@ export interface SharedAuthEnvironment {
   /** Explicit Hosted-only management subscription admission on Control routes. */
   readonly TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION?: string;
   readonly TAKOSUMI_SHARED_AUTH_ORIGIN?: string;
+  /**
+   * Optional ADR 0043 standalone account origin (e.g. a Takoserver origin).
+   * When configured, `/api/v1/billing/account` and `/account/payment-method`
+   * return a thin, read-only handoff link to `<origin>/account` directly without
+   * proxying billing HTML or requiring client-certificate mTLS.
+   */
+  readonly TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN?: string;
   readonly TAKOSUMI_HOSTED_AUTH_MAINTENANCE_ENABLED?: string;
   readonly TAKOSUMI_SHARED_AUTH_API_KEYS?: string;
   readonly TAKOSUMI_ENVIRONMENT?: string;

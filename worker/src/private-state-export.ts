@@ -8,7 +8,7 @@ import { createCloudflareD1OpenTofuControlStore, initializeD1OpenTofuLedgerSchem
 import { frozenSource, verifyTransferState, type FrozenStateSelection } from "../../core/domains/deploy-control/frozen_state_transfer.ts";
 import { stableStringify } from "../../core/shared/runtime/digest.ts";
 import type { D1Database, R2Bucket } from "./bindings.ts";
-import { readVerifiedTransferState } from "./durable/OpenTofuRunnerObject.ts";
+import { readVerifiedTransferState } from "./connection_run_relay.ts";
 import { StateArtifactCrypto } from "./state_crypto.ts";
 
 export interface PrivateStateExportApproval extends FrozenStateSelection {

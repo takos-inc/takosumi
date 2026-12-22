@@ -2,7 +2,7 @@ import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { readBoundedResponseBytes } from "./runner_artifact_reads.ts";
 import { connectionContainerLauncher } from "./connection_container_runner.ts";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
-import type { ContainerHostContext } from "./durable/OpenTofuRunnerObject.ts";
+import type { ContainerHostContext } from "./connection_run_relay.ts";
 
 type RemoteHost = {
   readonly origin: string;

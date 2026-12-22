@@ -252,6 +252,11 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * the Direct Login UI (`[{ id, label, labels?, endpoint }]`).
    */
   readonly TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS?: string;
+  /**
+   * Optional ADR 0043 standalone account origin for thin read-only account
+   * handoff links (no billing HTML proxying or client-certificate mTLS).
+   */
+  readonly TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN?: string;
   /** Dedicated AES-GCM/HKDF state secret for Takoform v1 Direct Login flows. */
   readonly TAKOSUMI_TAKOFORM_V1_LOGIN_STATE_SECRET?: string;
   /**

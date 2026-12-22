@@ -1,4 +1,4 @@
-import type { ContainerHostContext } from "./durable/OpenTofuRunnerObject.ts";
+import type { ContainerHostContext } from "./connection_run_relay.ts";
 
 type Storage = ContainerHostContext["storage"];
 type Transaction = Parameters<Parameters<Storage["transaction"]>[0]>[0];

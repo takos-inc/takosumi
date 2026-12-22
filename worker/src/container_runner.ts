@@ -1,5 +1,5 @@
 import { committedApplyReceiptProbeCommand } from "../../core/domains/deploy-control/committed_apply_receipt.ts";
-import type { RunnerMutationAuthorityInspection } from "./durable/OpenTofuRunnerObject.ts";
+import type { RunnerMutationAuthorityInspection } from "./connection_run_relay.ts";
 import type {
   ServiceDataArtifactPointer,
   ServiceDataBackupRunner,

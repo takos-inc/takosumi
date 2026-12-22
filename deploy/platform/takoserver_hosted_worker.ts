@@ -1,6 +1,6 @@
 import { customerRunnerRegistrationsFor } from "../../worker/src/customer_runner_env.ts";
 import { ownerRunnerComposition } from "../../worker/src/customer_runner_registration.ts";
-import type { ContainerHostContext } from "../../worker/src/durable/OpenTofuRunnerObject.ts";
+import type { ContainerHostContext } from "../../worker/src/connection_run_relay.ts";
 import platformWorker, {
   type CloudflareWorkerEnv,
   type PlatformExecutionContext,

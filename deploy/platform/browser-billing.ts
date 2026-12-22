@@ -105,6 +105,9 @@ const billingViewText = {
     sessionHelp: "Try again. If the problem continues, sign in again to return to billing for this workspace.",
     retry: "Try again",
     signInAgain: "Sign in again",
+    standaloneTitle: "Manage your Takoserver account",
+    standaloneBody: "Billing, payment methods, spending limits, and usage are managed directly in Takoserver.",
+    standaloneOpen: "Open Takoserver Account",
   },
   ja: {
     title: "請求画面へ進む",
@@ -120,9 +123,97 @@ const billingViewText = {
     sessionHelp: "再試行しても開けない場合は、ログインし直すとこのワークスペースの請求画面に戻れます。",
     retry: "再試行",
     signInAgain: "ログインし直す",
+    standaloneTitle: "Takoserver アカウントを開く",
+    standaloneBody: "請求・支払い方法・利用上限・利用量は Takoserver のアカウント画面で直接管理します。",
+    standaloneOpen: "Takoserver アカウントを開く",
   },
 };
 type BillingLanguage = keyof typeof billingViewText;
+
+function parseStandaloneAccountOrigin(
+  raw: string | undefined,
+  requestOrigin: string,
+): string | undefined | null {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed !== raw || /[\u0000-\u001f\u007f]/u.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    parsed.origin !== trimmed ||
+    parsed.origin === requestOrigin
+  ) {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    /^127\.|^10\.|^192\.168\.|^169\.254\.|^172\.(?:1[6-9]|2\d|3[01])\.|^0\.|^\[/u.test(host)
+  ) {
+    return null;
+  }
+  return parsed.origin;
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("'", "&#39;");
+}
+
+function standaloneAccountHandoffResponse(
+  standaloneOrigin: string,
+  locale: BillingLanguage,
+  wantsJson: boolean,
+): Response {
+  const accountUrl = `${standaloneOrigin}/account`;
+  if (wantsJson) {
+    return Response.json(
+      { kind: "takosumi.account-handoff@v1", accountUrl },
+      {
+        status: 200,
+        headers: {
+          "cache-control": "private, no-store",
+          "referrer-policy": "no-referrer",
+          "x-content-type-options": "nosniff",
+        },
+      },
+    );
+  }
+  const text = billingViewText[locale];
+  const escaped = escapeHtmlAttr(accountUrl);
+  return new Response(
+    `<!doctype html><html lang="${locale}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${text.standaloneTitle}</title><style>body{margin:0;padding:1.25rem;background:#f4f7fa;color:#17212b;font:1rem/1.6 system-ui,sans-serif}main{max-width:32rem;margin:8vh auto;padding:clamp(1.25rem,5vw,2rem);background:#fff;border:1px solid #d6dee7;border-radius:1rem}h1{font-size:1.5rem;margin:0}p{margin:1rem 0 1.5rem}a{display:block;padding:.8rem;text-align:center;text-decoration:none;background:#1657c5;color:#fff;font-weight:650;border-radius:.5rem}a:focus-visible{outline:3px solid #17212b;outline-offset:4px}</style><main><h1>${text.standaloneTitle}</h1><p>${text.standaloneBody}</p><a href="${escaped}" rel="noopener noreferrer" referrerpolicy="no-referrer">${text.standaloneOpen}</a></main></html>`,
+    {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "content-language": locale,
+        "cache-control": "private, no-store",
+        "referrer-policy": "no-referrer",
+        "content-security-policy":
+          "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+        "x-content-type-options": "nosniff",
+      },
+    },
+  );
+}
 
 // The Hosted 303 has no representation language. Match the language order
 // used by the Hosted billing document for the same forwarded preference.
@@ -346,11 +437,94 @@ export async function handlePlatformBrowserBillingRequest(
   // Capture all binding methods, configuration and original headers before any
   // await. No live env, route or request-header lookup can retarget this call.
   const binding = env.HOSTED;
+  const standaloneRaw = env.TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN;
   const selected = {
     TAKOSUMI_SHARED_AUTH_PROFILE: env.TAKOSUMI_SHARED_AUTH_PROFILE,
     TAKOSUMI_SHARED_AUTH_ORIGIN: env.TAKOSUMI_SHARED_AUTH_ORIGIN,
     TAKOSUMI_ENVIRONMENT: env.TAKOSUMI_ENVIRONMENT,
   };
+  if (standaloneRaw !== undefined && account && !login) {
+    const standaloneOrigin = parseStandaloneAccountOrigin(standaloneRaw, url.origin);
+    if (standaloneOrigin === null || standaloneOrigin === undefined) {
+      return response(503, "billing_unavailable");
+    }
+    if (method !== "GET") {
+      return response(405, "method_not_allowed", "GET");
+    }
+    if (url.pathname !== accountPath && url.pathname !== paymentMethodPath) {
+      return response(404, "not_found");
+    }
+    if (url.origin !== selected.TAKOSUMI_SHARED_AUTH_ORIGIN) {
+      return response(404, "not_found");
+    }
+    for (const name of headers.keys()) {
+      if (name === "authorization" || name === "proxy-authorization" ||
+        name.startsWith("x-auth-") || name.startsWith("x-takosumi-") ||
+        name.startsWith("x-financial-") ||
+        ["x-principal", "x-payer", "x-authority", "x-source-epoch", "x-organization-id", "x-workspace-ref"].includes(name)) {
+        return response(401, "unauthenticated");
+      }
+    }
+    const candidate = binding && typeof binding === "object" ? (binding as Partial<SharedAuthRpc>) : undefined;
+    const authenticate = candidate?.authenticateSharedAuth;
+    const authFetch = candidate?.fetchSharedAuth;
+    const resolve = candidate?.resolveSharedAuthWorkspace;
+    if (!binding || typeof binding !== "object" ||
+      typeof authenticate !== "function" || typeof authFetch !== "function" || typeof resolve !== "function") {
+      return response(503, "billing_unavailable");
+    }
+    const originHeader = headers.get("origin");
+    const siteHeader = headers.get("sec-fetch-site");
+    const foreignOrigin = originHeader !== null && originHeader !== url.origin;
+    const foreignSite = siteHeader !== null && siteHeader !== "same-origin" && siteHeader !== "none";
+    const query = url.searchParams;
+    const selectedWorkspace = query.get("workspaceId");
+    const language = query.get("lang");
+    const acceptTypes = (headers.get("accept") ?? "").split(",")
+      .map((entry) => entry.split(";", 1)[0]?.trim().toLowerCase() ?? "");
+    const acceptsHtml = acceptTypes.includes("text/html");
+    const wantsJson = !acceptsHtml && acceptTypes.includes("application/json");
+    if (url.pathname === accountPath && acceptsHtml && !signal.aborted &&
+      !foreignOrigin && (!foreignSite || siteHeader === "cross-site") &&
+      headers.get("sec-fetch-mode") === "navigate" && headers.get("sec-fetch-dest") === "document" &&
+      query.size === 3 && query.get("resume") === "1" && exactViewWorkspace(selectedWorkspace) &&
+      (language === "en" || language === "ja")) {
+      return viewNavigationRecovery(selectedWorkspace, language, 200, true);
+    }
+    if (foreignOrigin || foreignSite) return response(403, "csrf_failed");
+    const allowedQuery = payment ? ["workspaceId"] : ["workspaceId", "orderId", "runnerPlanId"];
+    if (!exactViewWorkspace(selectedWorkspace) ||
+      [...query.keys()].some((key) => !allowedQuery.includes(key) || query.getAll(key).length !== 1) ||
+      (query.has("orderId") && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(query.get("orderId") ?? "")) ||
+      (query.has("runnerPlanId") && (query.has("orderId") || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(query.get("runnerPlanId") ?? "")))) {
+      return response(400, "invalid_billing_request");
+    }
+    if (signal.aborted) return response(400, "invalid_billing_request");
+    const rpc: SharedAuthRpc = Object.freeze({
+      fetchSharedAuth: (value: Request) => Reflect.apply(authFetch, binding, [value]),
+      authenticateSharedAuth: (value: Request) => Reflect.apply(authenticate, binding, [value]),
+      resolveSharedAuthWorkspace: (value: Request, id: string) => Reflect.apply(resolve, binding, [value, id]),
+    });
+    const capturedEnv = Object.freeze({ ...selected, HOSTED: rpc });
+    const privateHeaders = new Headers();
+    for (const name of ["cookie", "origin", "sec-fetch-site", "accept"]) {
+      const value = headers.get(name);
+      if (value !== null) privateHeaders.set(name, value);
+    }
+    const authRequest = new Request(url, { method: "GET", headers: privateHeaders, redirect: "manual", signal });
+    const identity = await authenticateSharedAuthWithContentionRetry(authRequest, capturedEnv);
+    if (signal.aborted) return response(400, "invalid_billing_request");
+    const locale = billingLanguageFromHeader(headers.get("accept-language"));
+    if (identity?.kind === "unauthenticated") {
+      return acceptsHtml ? viewNavigationRecovery(selectedWorkspace, locale, 401, true) : response(401, "unauthenticated");
+    }
+    if (identity?.kind !== "authenticated") {
+      return acceptsHtml
+        ? viewNavigationRecovery(selectedWorkspace, locale, "session-unavailable", true)
+        : response(503, "billing_unavailable");
+    }
+    return standaloneAccountHandoffResponse(standaloneOrigin, locale, wantsJson);
+  }
   const selectedStaging = selected.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
     selected.TAKOSUMI_ENVIRONMENT === "staging";
   const baseView = url.pathname === basePath;
@@ -993,7 +1167,11 @@ async function paymentMethod(
       void result.body?.cancel().catch(() => undefined);
       return recovery(result.status);
     }
-    const safe = new Headers({ "cache-control": "private, no-store", "referrer-policy": "same-origin", "x-content-type-options": "nosniff" });
+    const safe = new Headers({
+      "cache-control": "private, no-store",
+      "referrer-policy": result.headers.get("referrer-policy") === "no-referrer" ? "no-referrer" : "same-origin",
+      "x-content-type-options": "nosniff",
+    });
     if (result.status >= 300 && result.status < 400) {
       void result.body?.cancel().catch(() => undefined);
       const location = result.headers.get("location");
@@ -1009,6 +1187,10 @@ async function paymentMethod(
     for (const name of ["content-type", "content-security-policy", "content-language"]) {
       const value = result.headers.get(name);
       if (value !== null) safe.set(name, value);
+    }
+    if (result.status === 405) {
+      const allowHeader = result.headers.get("allow");
+      if (allowHeader !== null) safe.set("allow", allowHeader);
     }
     if (callback && html) {
       // These are small confirmation documents. A closed or empty RPC stream

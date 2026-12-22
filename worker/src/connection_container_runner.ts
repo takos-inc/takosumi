@@ -4,7 +4,7 @@ import type { OpenTofuApplyJob, OpenTofuDestroyJob, OpenTofuPlanJob, OpenTofuRun
 import { executionEvidenceAuthoritiesEqual } from "../../core/domains/deploy-control/runner_profiles.ts";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
 import { CloudflareContainerOpenTofuRunner } from "./container_runner.ts";
-import { connectionRunRelay, type ContainerHostContext } from "./durable/OpenTofuRunnerObject.ts";
+import { connectionRunRelay, type ContainerHostContext } from "./connection_run_relay.ts";
 import type { LaunchApproval } from "../../core/domains/deploy-control/connection_launch.ts";
 import type { D1LaunchControl, D1RunnerRegistration } from "./d1_connection_runner.ts";
 import { STORED_RUN_LEASE_HEADER } from "./stored-service-owner-context.ts";

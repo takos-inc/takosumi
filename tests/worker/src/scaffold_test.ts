@@ -126,31 +126,45 @@ test("OpenTofu runner DO routes M2 state through R2_STATE with at-rest encryptio
   const container = await readText(
     new URL("durable/OpenTofuRunnerObject.ts", workerSrcRoot),
   );
+  const relay = await readText(
+    new URL("connection_run_relay.ts", workerSrcRoot),
+  );
+  const connectionRunner = await readText(
+    new URL("connection_container_runner.ts", workerSrcRoot),
+  );
   const stateCrypto = await readText(new URL("state_crypto.ts", workerSrcRoot));
+
+  // The DO wrapper delegates its relay core to `connection_run_relay.ts`, while
+  // connection-owned runners consume the container-independent relay directly.
+  assert.match(container, /connection_run_relay\.ts/);
+  assert.doesNotMatch(relay, /@cloudflare\/containers|cloudflare:workers|OpenTofuRunnerObject/);
+  assert.doesNotMatch(connectionRunner, /OpenTofuRunnerObject|@cloudflare\/containers/);
 
   // State goes to the R2_STATE bucket under the spec key layout, encrypted at
   // rest, with current.json written AFTER the state object.
-  assert.match(container, /env\.R2_STATE/);
-  assert.match(container, /workspaces\/\$\{[\s\S]*?state-versions/);
-  assert.match(container, /\.tfstate\.enc/);
-  assert.match(container, /current\.json/);
-  assert.match(container, /padStart\(8, "0"\)/);
-  assert.match(container, /readLedgerPriorState/);
+  assert.match(relay, /env\.R2_STATE/);
+  assert.match(relay, /workspaces\/\$\{[\s\S]*?state-versions/);
+  assert.match(relay, /\.tfstate\.enc/);
+  assert.match(relay, /current\.json/);
+  assert.match(relay, /padStart\(8, "0"\)/);
+  assert.match(relay, /readLedgerPriorState/);
+  assert.doesNotMatch(relay, /recoverCurrentState/);
   assert.doesNotMatch(container, /recoverCurrentState/);
-  assert.match(container, /etagDoesNotMatch:\s*"\*"/);
-  assert.match(container, /takosumi-cache-only/);
+  assert.match(relay, /etagDoesNotMatch:\s*"\*"/);
+  assert.match(relay, /takosumi-cache-only/);
   // When no stateScope is present the legacy R2_ARTIFACTS path is used.
-  assert.match(container, /parseStateScope/);
-  assert.match(container, /stateArtifactKeys/);
+  assert.match(relay, /parseStateScope/);
+  assert.match(relay, /stateArtifactKeys/);
   // Plan binary + plan JSON artifacts also gain `.enc` encryption.
-  assert.match(container, /encryptedKey\(key\)/);
-  assert.match(container, /encryptedKey\(planJsonArtifactKey/);
-  assert.match(container, /persistPlanJsonArtifact/);
+  assert.match(relay, /encryptedKey\(key\)/);
+  assert.match(relay, /encryptedKey\(planJsonArtifactKey/);
+  assert.match(relay, /persistPlanJsonArtifact/);
   // The DO reuses the existing secret-store crypto; it does NOT mint a new one.
-  assert.match(container, /StateArtifactCrypto/);
+  assert.match(relay, /StateArtifactCrypto/);
   assert.match(stateCrypto, /selectSecretBoundaryCrypto/);
   assert.match(stateCrypto, /content digest mismatch/);
   // The container never sees the passphrase; decryption happens in the DO.
+  assert.doesNotMatch(relay, /TAKOSUMI_SECRET_STORE_PASSPHRASE/);
   assert.doesNotMatch(container, /TAKOSUMI_SECRET_STORE_PASSPHRASE/);
 });
 

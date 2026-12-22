@@ -4826,3 +4826,74 @@ test("Capsule owner subject rejects drift, duplicate or unrelated changes and un
     "--entry-digest", "sha256:" + "a".repeat(64), "--dashboard-digest", "sha256:" + "b".repeat(64)],
     "production")).rejects.toThrow("capsule_owner_subject_activation_arguments_invalid");
 });
+
+test("TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS rejects retired pricing copy in all environments and workers.dev in production", async () => {
+  const stagingBase = codeConfigSource();
+  const productionBase = `
+name = "takosumi"
+compatibility_flags = ["nodejs_compat", "enable_request_signal"]
+[assets]
+binding = "ASSETS"
+[version_metadata]
+binding = "TAKOSUMI_VERSION_METADATA"
+[[services]]
+binding = "HOSTED"
+service = "takosumi-hosted"
+[vars]
+TAKOSUMI_ENVIRONMENT = "production"
+TAKOSUMI_ACCOUNTS_PLATFORM_ACCESS = "open"
+TAKOSUMI_ALLOW_OPERATOR_BACKED_PROVIDER_ENVS = "false"
+TAKOSUMI_PLATFORM_EXTENSIONS = '[]'
+`;
+  const withPresets = (base: string, presets: unknown[]) =>
+    base.replace("[vars]\n", `[vars]\nTAKOSUMI_TAKOFORM_V1_PRESET_HOSTS = '${JSON.stringify(presets)}'\n`);
+
+  const workersDevHost = "https://synthetic-staging.example.workers.dev";
+  const validHost = "https://host.example";
+
+  // Staging allows explicit workers.dev preset with clean label.
+  expect(() => assertConfigTargetsSource(
+    withPresets(stagingBase, [{ id: "stg", label: "Takoserver Staging", endpoint: workersDevHost }]),
+    "staging",
+  )).not.toThrow();
+
+  // Production rejects workers.dev preset fail-closed.
+  expect(() => assertConfigTargetsSource(
+    withPresets(productionBase, [{ id: "prod-wdev", label: "Takoserver", endpoint: workersDevHost }]),
+    "production",
+  )).toThrow("platform_worker_release_config_source_invalid");
+
+  // Production allows clean custom HTTPS origin.
+  expect(() => assertConfigTargetsSource(
+    withPresets(productionBase, [{ id: "prod", label: "Takoserver", endpoint: validHost }]),
+    "production",
+  )).not.toThrow();
+
+  // Both staging and production reject retired pricing copy in label or labels[lang].
+  for (const [base, env] of [[stagingBase, "staging"], [productionBase, "production"]] as const) {
+    for (const retired of ["Takoserver ($1.50)", "Host free credit", "Host Free Tier", "無料クレジット", "無料枠"]) {
+      expect(() => assertConfigTargetsSource(
+        withPresets(base, [{ id: "retired", label: retired, endpoint: validHost }]),
+        env,
+      )).toThrow("platform_worker_release_config_source_invalid");
+      expect(() => assertConfigTargetsSource(
+        withPresets(base, [{ id: "retired-ja", label: "Takoserver", labels: { ja: retired }, endpoint: validHost }]),
+        env,
+      )).toThrow("platform_worker_release_config_source_invalid");
+    }
+  }
+
+  // Pinned add-host activation refuses retired pricing copy and production workers.dev arguments before I/O.
+  const pinnedArgs = [
+    "--config", "/fixture", "--predecessor", CODE_PREDECESSOR_ID, "--hosted-version", STATUS_VERSION_ID,
+    "--entry-digest", "sha256:" + "a".repeat(64), "--dashboard-digest", "sha256:" + "b".repeat(64),
+  ];
+  await expect(runPlatformNextAccountActivation(
+    ["add-host", "--host-origin", validHost, "--host-id", "retired", "--host-label", "Host free credit", ...pinnedArgs],
+    "staging",
+  )).rejects.toThrow("platform_worker_next_account_activation_arguments_invalid");
+  await expect(runPlatformNextAccountActivation(
+    ["add-host", "--host-origin", workersDevHost, "--host-id", "wdev", "--host-label", "Takoserver", ...pinnedArgs],
+    "production",
+  )).rejects.toThrow("platform_worker_next_account_activation_arguments_invalid");
+});

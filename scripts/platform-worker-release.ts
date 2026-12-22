@@ -26,6 +26,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { isCredentialRecipeRenewableEnv } from "../contract/credential-recipes.ts";
+import { parseTakoformV1PresetHosts } from "../core/api/takoform_v1_direct_login.ts";
 import { platformExtensionRoutes } from "../deploy/platform/platform_extensions.ts";
 import { REFERENCE_PROVIDER_RENEWABLE_ENV_CAPABILITIES } from "../providers/credential-recipes.generated.ts";
 import { lineageVerdict } from "./lib/deploy-lineage.ts";
@@ -2355,6 +2356,16 @@ export async function runPlatformNextAccountActivation(
     !/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(hostPreset.id) ||
     !/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,119}$/u.test(hostPreset.label) ||
     hostPreset.label.trim() !== hostPreset.label)) throw invalid();
+  if (hostPreset && reviewedOrigin) {
+    try {
+      parseTakoformV1PresetHosts(
+        JSON.stringify([{ ...hostPreset, endpoint: reviewedOrigin, requiresWorkspaceAllowance: true }]),
+        { allowWorkersDev: environment === "staging" },
+      );
+    } catch {
+      throw invalid();
+    }
+  }
   const { config, ...pins } = parsePinnedPlatformActivationArgs(
     host || checkout ? ["apply", ...argv.slice(host ? 7 : 3)] : argv, environment, "--hosted-version",
     "platform_worker_next_account_activation_arguments_invalid",
@@ -2555,6 +2566,13 @@ function platformPinnedActivationPredecessorSource(
       const raw = config.vars[key];
       if (!hostPreset || !reviewedOrigin || typeof raw !== "string" ||
         reviewedOrigin === config.vars[checkoutOriginFlag]) throw invalid();
+      try {
+        parseTakoformV1PresetHosts(raw, {
+          allowWorkersDev: config.vars.TAKOSUMI_ENVIRONMENT === "staging",
+        });
+      } catch {
+        throw invalid();
+      }
       let presets: unknown;
       try { presets = JSON.parse(raw); } catch { throw invalid(); }
       if (!Array.isArray(presets) || JSON.stringify(presets) !== raw ||
@@ -8544,6 +8562,14 @@ export function assertConfigTargetsSource(
       record(versionMetadata) &&
       versionMetadata.binding === "TAKOSUMI_VERSION_METADATA";
     const vars = parsed.vars as Record<string, unknown> | undefined;
+    if (vars?.TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS !== undefined) {
+      if (typeof vars.TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS !== "string") {
+        throw new Error("platform_worker_release_config_source_invalid");
+      }
+      parseTakoformV1PresetHosts(vars.TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS, {
+        allowWorkersDev: environment === "staging",
+      });
+    }
     const descriptors = JSON.parse(
       String(vars?.TAKOSUMI_PLATFORM_EXTENSIONS),
     ) as unknown;

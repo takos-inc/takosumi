@@ -63,7 +63,7 @@ export type OwnerRunnerRegistration = Omit<Registration, "remote" | "authorize">
 
 export function ownerRunnerComposition(
   env: CloudflareWorkerEnv, registrations: readonly OwnerRunnerRegistration[],
-  storage?: import("./durable/OpenTofuRunnerObject.ts").ContainerHostContext["storage"],
+  storage?: import("./connection_run_relay.ts").ContainerHostContext["storage"],
 ): RunnerHostComposition {
   if (!Array.isArray(registrations) || !registrations.length || env.TAKOSUMI_RUNNER_HOST_COMPOSITION)
     throw new Error("Invalid customer Runner catalog");

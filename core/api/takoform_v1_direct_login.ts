@@ -322,13 +322,35 @@ function isDisallowedInternalHostname(hostname: string): boolean {
   );
 }
 
+export interface ParseTakoformV1PresetHostsOptions {
+  /**
+   * Explicit staging-only opt-in to allow `*.workers.dev` preset host origins.
+   * Defaults to `false` (fail-closed) so production and unspecified
+   * environments reject `.workers.dev` preset endpoints.
+   */
+  readonly allowWorkersDev?: boolean;
+}
+
+const RETIRED_PRESET_LABEL_PATTERN =
+  /(?:\$\s*1\.50|＄\s*1\.50|\bfree\s+(?:credit|credits|tier|tiers)\b|無料\s*クレジット|無料枠)/iu;
+
+function assertPresetHostLabelAllowed(label: string, context: string): void {
+  if (RETIRED_PRESET_LABEL_PATTERN.test(label)) {
+    throw new TypeError(
+      `${TAKOFORM_V1_PRESET_HOSTS_ENV} ${context} contains retired pricing copy`,
+    );
+  }
+}
+
 /**
  * Parses operator-configured `TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS`. Empty or
- * unset returns an empty list (OSS self-host default); malformed JSON or
- * invalid endpoints fail loudly at composition time.
+ * unset returns an empty list (OSS self-host default); malformed JSON,
+ * retired pricing labels, `.workers.dev` origins (unless explicitly opted in
+ * for staging), or invalid endpoints fail loudly at composition time.
  */
 export function parseTakoformV1PresetHosts(
   raw: string | undefined,
+  options?: ParseTakoformV1PresetHostsOptions,
 ): readonly TakoformV1PresetHost[] {
   if (raw === undefined || raw.trim() === "") return [];
   let parsed: unknown;
@@ -367,6 +389,7 @@ export function parseTakoformV1PresetHosts(
         `${TAKOFORM_V1_PRESET_HOSTS_ENV} preset ${id} label is invalid`,
       );
     }
+    assertPresetHostLabelAllowed(label, `preset ${id} label`);
     if (typeof entry.endpoint !== "string") {
       throw new TypeError(
         `${TAKOFORM_V1_PRESET_HOSTS_ENV} preset ${id} endpoint must be a string`,
@@ -378,6 +401,15 @@ export function parseTakoformV1PresetHosts(
     } catch (error) {
       throw new TypeError(
         `${TAKOFORM_V1_PRESET_HOSTS_ENV} preset ${id} endpoint is invalid: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const endpointHost = new URL(endpoint).hostname.toLowerCase();
+    if (
+      options?.allowWorkersDev !== true &&
+      (endpointHost === "workers.dev" || endpointHost.endsWith(".workers.dev"))
+    ) {
+      throw new TypeError(
+        `${TAKOFORM_V1_PRESET_HOSTS_ENV} preset ${id} endpoint cannot use workers.dev`,
       );
     }
     let labels: Record<string, string> | undefined;
@@ -398,7 +430,12 @@ export function parseTakoformV1PresetHosts(
             `${TAKOFORM_V1_PRESET_HOSTS_ENV} preset ${id} label for ${lang} is invalid`,
           );
         }
-        labels[lang] = value.trim();
+        const trimmedLabel = value.trim();
+        assertPresetHostLabelAllowed(
+          trimmedLabel,
+          `preset ${id} label for ${lang}`,
+        );
+        labels[lang] = trimmedLabel;
       }
     }
     if (entry.defaultAllowanceLimit !== undefined || entry.defaultAllowanceWindow !== undefined) {
@@ -480,6 +517,7 @@ export function createTakoformV1DirectLoginServiceFromEnv(input: {
 }): TakoformV1DirectLoginService | undefined {
   const presets = parseTakoformV1PresetHosts(
     input.env[TAKOFORM_V1_PRESET_HOSTS_ENV],
+    { allowWorkersDev: input.env.TAKOSUMI_ENVIRONMENT === "staging" },
   );
   const stateSecret = takoformV1LoginStateSecretFromEnv(input.env);
   if (!stateSecret) return undefined;

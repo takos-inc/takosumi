@@ -30,7 +30,7 @@ import type {
 } from "./d1_connection_runner.ts";
 import { createCloudflareD1OpenTofuControlStore } from "./d1_opentofu_store.ts";
 import { executionEvidenceAuthorityFromEnv } from "./deploy_control_seam.ts";
-import type { ContainerHostContext } from "./durable/OpenTofuRunnerObject.ts";
+import type { ContainerHostContext } from "./connection_run_relay.ts";
 import { runOwnerReceiptContext } from "./run_owner_receipts.ts";
 import { readBoundedResponseBytes } from "./runner_artifact_reads.ts";
 import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
