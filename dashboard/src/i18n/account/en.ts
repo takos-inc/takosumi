@@ -116,6 +116,7 @@ export const enAccount: Record<keyof typeof jaAccount, string> = {
   "billing.quota.month": "Last 30 days",
   "billing.quota.ratioItems": "{used} / {limit}",
   "billing.quota.ratioRuns": "{used} / {limit}",
+  "billing.quota.safetyTitle": "Safety limits",
   "billing.quota.sources": "Sources",
   "billing.quota.title": "Run quota usage",
   "billing.quota.today": "Last 24 hours",

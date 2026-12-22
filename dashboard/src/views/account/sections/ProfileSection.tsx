@@ -556,7 +556,9 @@ export default function ProfileSection(props: {
             onTouchStart={() => preloadAccountSection("usage")}
           >
             <div class="tg-settings-row-text">
-              <h2 id="account-quota-heading" class="tg-settings-heading">{t("billing.quota.title")}</h2>
+              <h2 id="account-quota-heading" class="tg-settings-heading">
+                {t(quotaRows().some((row) => row.key === "today" || row.key === "month") ? "billing.quota.title" : "billing.quota.safetyTitle")}
+              </h2>
               <div class="acct-quota-compact-metrics" id="account-quota-metrics">
                 <For each={compactQuotaRows()}>
                   {(row) => (

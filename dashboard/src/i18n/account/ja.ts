@@ -114,6 +114,7 @@ export const jaAccount = {
   "billing.quota.month": "過去30日間",
   "billing.quota.ratioItems": "{used} / {limit} 件",
   "billing.quota.ratioRuns": "{used} / {limit} 回",
+  "billing.quota.safetyTitle": "安全のための上限",
   "billing.quota.sources": "取得元",
   "billing.quota.title": "実行上限の利用状況",
   "billing.quota.today": "過去24時間",

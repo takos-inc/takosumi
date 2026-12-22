@@ -100,6 +100,11 @@ describe("AccountView", () => {
     expect(profile).toContain('data-testid="account-run-quota-summary"');
     expect(profile).toContain("runQuotaDisplayRows");
     expect(profile).toContain('href="/account/usage"');
+    expect(profile).toContain(
+      'quotaRows().some((row) => row.key === "today" || row.key === "month") ? "billing.quota.title" : "billing.quota.safetyTitle"',
+    );
+    expect(ja["billing.quota.safetyTitle"]).toBe("安全のための上限");
+    expect(en["billing.quota.safetyTitle"]).toBe("Safety limits");
 
     expect(runQuotaDisplayRows(undefined)).toEqual([]);
     expect(
