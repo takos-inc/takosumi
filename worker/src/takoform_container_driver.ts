@@ -500,8 +500,11 @@ export function createTakoformContainerDriver(
     300,
     "startupTimeoutSeconds",
   );
-  if (options.ephemeralInstance !== undefined && typeof options.ephemeralInstance !== "boolean") {
-    throw new TakoformContainerDriverError("invalid_configuration", "Invalid ephemeralInstance");
+  if (options.ephemeralInstance !== undefined && options.ephemeralInstance !== false) {
+    throw new TakoformContainerDriverError(
+      "invalid_configuration",
+      "ephemeralInstance must be false or omitted for multi-request OpenTofu Container runs (Container/2.0.0 [CNT-6] requires minInstances=0 for ephemeralInstance=true)",
+    );
   }
   if (!options.imagePolicy || typeof options.imagePolicy.verify !== "function") {
     throw new TakoformContainerDriverError("invalid_configuration", "Reviewed imagePolicy is required");
@@ -907,7 +910,7 @@ export function createTakoformContainerDriver(
           secretName === REGISTRY_AUTH_SECRET_NAME ||
           typeof secretValue !== "string" ||
           new TextEncoder().encode(secretValue).byteLength > MAX_SECRET_BYTES ||
-          secretValue === input.credentials.token
+          secretValue.includes(input.credentials.token)
         ) {
           throw new TakoformContainerDriverError(
             "invalid_configuration",
@@ -928,9 +931,7 @@ export function createTakoformContainerDriver(
       memoryMb,
       diskMb,
       shutdownGraceSeconds,
-      ...(options.ephemeralInstance !== undefined
-        ? { ephemeralInstance: options.ephemeralInstance }
-        : {}),
+      ephemeralInstance: false,
       healthCheck: {
         path: "/healthz",
         timeoutSeconds: healthCheckTimeoutSeconds,
@@ -1057,7 +1058,7 @@ export function createTakoformContainerDriver(
           "Resolved Takoform connection does not match invocation owner or connectionId",
         );
       }
-      if (!validRelayToken(credentials.relayToken) || credentials.relayToken === credentials.token) {
+      if (!validRelayToken(credentials.relayToken) || credentials.relayToken.includes(credentials.token)) {
         throw new TakoformContainerDriverError(
           "invalid_configuration",
           "Customer Takoform Container requires a distinct relay token",

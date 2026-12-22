@@ -705,6 +705,7 @@ test("TakoformContainerDriver launches private Container/2.0.0/ (async 202 + pol
     memoryMb: 1024,
     diskMb: 2048,
     shutdownGraceSeconds: 45,
+    ephemeralInstance: false,
     egress: "internet",
     scaling: { minInstances: 1, maxInstances: 1 },
     healthCheck: { path: "/healthz", timeoutSeconds: 5, startupTimeoutSeconds: 60 },
@@ -772,12 +773,37 @@ test("TakoformContainerDriver enforces private exposure, pinned digest, operator
   ).rejects.toMatchObject({ code: "customer_compute_required" });
   expect(operatorHost.createPayloads).toHaveLength(0);
 
-  // 2. Rejects relayToken === host token & reserved TAKOFORM_/CLOUDFLARE_ runtime secret names.
+  // 1b. Rejects ephemeralInstance: true fail-closed before any Host HTTP call (Container/2.0.0 [CNT-6]).
+  const ephemeralHost = createMockTakoformV2Host();
+  expect(() =>
+    createTakoformContainerDriver({
+      hostOrigin: HOST_ORIGIN,
+      profileId,
+      imageRef: IMAGE_REF,
+      imageDigest: IMAGE_DIGEST,
+      relayOrigin: RELAY_ORIGIN,
+      ephemeralInstance: true,
+      imagePolicy: makeImagePolicy(),
+      contextForRun: async () => ({ storage: new FakeDoStorage() }),
+      resolveCredentials: async () => ({
+        connection: makeTakoformConnection(),
+        token: HOST_API_TOKEN,
+        relayToken: RELAY_BEARER_TOKEN,
+      }),
+      hostFetch: ephemeralHost.hostFetch,
+      now: () => nowMs,
+    }),
+  ).toThrow(TakoformContainerDriverError);
+  expect(ephemeralHost.createPayloads).toHaveLength(0);
+
+  // 2. Rejects relayToken equal to or containing host token, reserved TAKOFORM_/CLOUDFLARE_ names, and runtimeSecrets containing host token.
   for (const badCreds of [
     { token: HOST_API_TOKEN, relayToken: HOST_API_TOKEN },
+    { token: HOST_API_TOKEN, relayToken: `relay-${HOST_API_TOKEN}-suffix` },
     { token: HOST_API_TOKEN, relayToken: RELAY_BEARER_TOKEN, runtimeSecrets: { TAKOFORM_SECRET: "x" } },
     { token: HOST_API_TOKEN, relayToken: RELAY_BEARER_TOKEN, runtimeSecrets: { CLOUDFLARE_TOKEN: "x" } },
     { token: HOST_API_TOKEN, relayToken: RELAY_BEARER_TOKEN, runtimeSecrets: { RUNNER_KEY: HOST_API_TOKEN } },
+    { token: HOST_API_TOKEN, relayToken: RELAY_BEARER_TOKEN, runtimeSecrets: { RUNNER_KEY: `bearer ${HOST_API_TOKEN}` } },
   ]) {
     const h = createMockTakoformV2Host();
     const d = createTakoformContainerDriver({
