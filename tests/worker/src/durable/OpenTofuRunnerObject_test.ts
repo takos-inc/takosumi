@@ -9586,7 +9586,7 @@ for (const mode of ["capacity", "takeover", "wrong-ack", "lost-provider", "faile
     if (retried) assert.deepEqual(observations[1], observations[0]);
     if (observations.length) {
       assert.equal(observations[0]![0],action);
-      assert.deepEqual(observations[0]!.slice(4),[planRunId,runId,lease]);
+      assert.deepEqual(observations[0]!.slice(4),[planRunId,runId,lease,null]);
       assert.equal(mutationAuthorityPhase(storage),"completed");
     }
     const admitted = recorded || retried || mode === "failed-provider" || mode === "lost-provider";

@@ -677,7 +677,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       );
       await fixture.startApply();
       const status = page.getByTestId("install-live-status");
-      await expect(status.getByRole("alert").filter({ hasText: unknown ? "operation's outcome is unknown" : "Check the reason and logs" })).toBeVisible();
+      await expect(status.getByRole("alert").filter({ hasText: unknown ? "operation's outcome is unknown" : "Check the logs and cloud resources before retrying" })).toBeVisible();
       await expect(status.getByRole("link", { name: "Technical details" })).toHaveAttribute("href", "/runs/run_provider_apply_e2e");
       const retry = page.getByRole("button", { name: "Retry installation", exact: true });
       if (unknown) await expect(retry).toHaveCount(0);
@@ -1358,12 +1358,12 @@ test.describe("Takosumi dashboard browser surface", () => {
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
     // Receiving the response does not guarantee the page has scheduled its retry yet.
     const readinessTimers = await page.evaluateHandle(() => {
-      const scheduled = { retries: 0, refetches: 0 };
+      const scheduled = { retries: [] as number[], refetches: 0 };
       const setTimer = globalThis.setTimeout;
       globalThis.setTimeout = new Proxy(setTimer, {
         apply(target, receiver, args) {
           const timer = Reflect.apply(target, receiver, args);
-          if (args[1] === 1_000) scheduled.retries += 1;
+          if (args[1] === 2_000 || args[1] === 4_000) scheduled.retries.push(args[1] as number);
           if (args[1] === 3_000) scheduled.refetches += 1;
           return timer;
         },
@@ -1373,18 +1373,19 @@ test.describe("Takosumi dashboard browser surface", () => {
     await Promise.all([versionsResponse(503), addButton.click()]);
     await expect.poll(() => applyPosts.length).toBe(1);
     await assertNoPageErrors(errors);
-    for (const retry of [1, 2]) {
-      await expect.poll(() => readinessTimers.evaluate(({ scheduled }) => scheduled.retries)).toBe(retry);
-      await Promise.all([versionsResponse(503), page.clock.runFor(1_000)]);
+    for (const [index, delayMs] of ([2_000, 4_000] as const).entries()) {
+      await expect.poll(() => readinessTimers.evaluate(({ scheduled }) => scheduled.retries.length)).toBe(index + 1);
+      expect(await readinessTimers.evaluate(({ scheduled }) => scheduled.retries[scheduled.retries.length - 1])).toBe(delayMs);
+      await Promise.all([versionsResponse(503), page.clock.runFor(delayMs)]);
     }
-    await expect(page.getByRole("alert")).toContainText(/readiness could not be checked/u);
-    await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText(/Your changes were applied\. Check again to see if the app is ready to open\./u);
+    await expect(page.getByRole("button", { name: "Check again", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Technical details" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
 
     await Promise.all([
       versionsResponse(200),
-      page.getByRole("button", { name: "Retry", exact: true }).click(),
+      page.getByRole("button", { name: "Check again", exact: true }).click(),
     ]);
     await expect(page.getByTestId("install-apply-progress").getByText("Almost ready to open…", { exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);

@@ -312,7 +312,7 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       await expect(sharing).toContainText("所有権の譲渡が届いています");
       await sharing.getByRole("button", { name: "所有権を受け取る" }).click();
       const dialog = page.getByRole("dialog");
-      await expect(dialog).toContainText("利用料金を支払います");
+      await expect(dialog).toContainText("所有者と支払者になります");
       await dialog.getByRole("button", { name: "所有権を受け取る" }).click();
       await expect(sharing).toContainText("共有を更新しました");
       await expect(sharing.getByRole("textbox", { name: "メールアドレス" })).toBeVisible();

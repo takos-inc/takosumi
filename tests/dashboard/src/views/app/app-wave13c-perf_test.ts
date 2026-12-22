@@ -419,7 +419,7 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
     const reAdoptionSlice = between(
       workspace,
       "/** The server binds this optional locator to the latest failed revision Plan. */",
-      "\nconst AppAttentionSection =",
+      "\nconst RevisionRunnerReview =",
     );
     const { reAdoptionRevisionFromApp, reAdoptionRevisionFromError, reinstallHref } = new Function(
       "ControlApiError",

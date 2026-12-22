@@ -281,6 +281,9 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
   const { ControlApiError } = await import(
     "../../../../../dashboard/src/lib/control-api-core.ts"
   );
+  const { SharedAuthSessionPreflightError } = await import(
+    "../../../../../dashboard/src/lib/shared-auth-session-preflight.ts"
+  );
   const { friendlyError, fetchFailedMessage } = await import(
     "../../../../../dashboard/src/lib/error-copy.ts"
   );
@@ -313,10 +316,12 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
   const boundedRead = new Function(
     "READINESS_READ_ATTEMPTS",
     "READINESS_RETRY_DELAY_MS",
+    "ControlApiError",
+    "SharedAuthSessionPreflightError",
     new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(
       `${boundedReadSlice}\nreturn boundedRead;`,
     ),
-  )(3, 1_000) as <T>(
+  )(3, 1_000, ControlApiError, SharedAuthSessionPreflightError) as <T>(
     read: () => Promise<T>,
     options?: { attempts?: number; delayMs?: number; signal?: AbortSignal },
   ) => Promise<T>;

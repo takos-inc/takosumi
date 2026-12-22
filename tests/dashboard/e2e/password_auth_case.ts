@@ -142,6 +142,9 @@ export function registerPasswordAuthCases(mode: DashboardE2EMode) {
         await expect(page.getByRole("link", { name: "Continue with Google" })).toBeInViewport();
         await expect(page.getByRole("link", { name: "Continue with GitHub" })).toBeInViewport();
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+        if (destination === productReturn) {
+          await page.getByText("Use an existing password", { exact: true }).click();
+        }
         const form = page.getByRole("form", { name: "Sign in with a password" });
         await form.getByLabel("Username", { exact: true }).fill(username);
         await form.getByLabel("Password", { exact: true }).fill(password);

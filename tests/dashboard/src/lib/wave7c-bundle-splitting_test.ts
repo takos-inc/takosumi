@@ -427,7 +427,7 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       expect(appStateRank(state)).toBe(appPageAppStateRank(state));
     }
     const homeLauncher = readLib("home-launcher.ts");
-    expect(homeLauncher).toContain('import { type AppState, appStateRank } from "./app-screens.ts";');
+    expect(homeLauncher).toContain('import { type AppState, appStateRank, removalPending } from "./app-screens.ts";');
     expect(homeLauncher).not.toContain("./app-page.ts");
 
     // 2. appPathForSignIn parity between zero-dep app-url.ts and app-links.ts re-export.

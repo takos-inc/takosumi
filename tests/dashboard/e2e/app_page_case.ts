@@ -224,7 +224,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         if (pathname.startsWith("/api/v1/capsules/")) reads.push(pathname);
       });
       await page.goto("/apps/cap_repository_office?launch=if_repository_home&launch=if_other");
-      await expect(page.getByTestId("app-launch-unavailable")).toContainText("このアプリ");
+      await expect(page.getByTestId("app-launch-unavailable")).toContainText("アプリのリンクが無効です");
       await expect(page.getByTestId("app-management")).toHaveCount(0);
       expect(reads).toEqual([]);
       // Home may independently resolve missing screen data from a legacy list.

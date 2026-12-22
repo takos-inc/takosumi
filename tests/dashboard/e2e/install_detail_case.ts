@@ -1873,7 +1873,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
       const row = connectionRows(page);
       await row.getByRole("button", { name: "Connect", exact: true }).click();
-      await expect(row).toContainText("incompatible runtime settings for provider 5.0.0");
+      await expect(row).toContainText("cannot supply the settings required by registry.terraform.io/tako0614/takoform 5.0.0");
       await expect(row.locator("#connection-auth-method")).toHaveCount(0);
       await expect(row.getByRole("search")).toHaveCount(0);
       const token = row.locator("#connection-field-TAKOFORM_TOKEN");
@@ -3522,7 +3522,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           const mutations = f.mutations.length;
           await page.reload({ waitUntil: "domcontentloaded" });
           await waitForPlan(page);
-          await expect(installSheet(page)).toContainText("pc_previous");
+          await expect(installSheet(page)).toContainText("Cloudflare · …previous");
           expect(f.mutations).toHaveLength(mutations);
         }
         await expandDetails(page, "install-customization");
@@ -3641,7 +3641,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         } finally {
           release.resolve();
         }
-        await expect(reload).toHaveCount(0);
+        if (outcome === "blocked") {
+          await expect(reload).toBeEnabled();
+        } else {
+          await expect(reload).toHaveCount(0);
+        }
         expect(reads).toBe(1);
         expect(f.mutations.filter((m) => m === attemptPost)).toHaveLength(1);
         expect(f.mutations).not.toContain(applyMutation);
@@ -4589,7 +4593,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByRole("button", { name: "Install", exact: true }).click();
       const problem = page.getByTestId("install-attempt-problem");
       await expect(problem).toHaveAttribute("data-install-stage", "failed");
-      await expect(problem).toContainText("The Git repository couldn't be read.");
+      await expect(problem).toContainText("The app could not be fetched.");
       await problem.getByRole("button", { name: "Start over", exact: true }).click();
       await expect.poll(() => f.mutations.filter((m) => m === attemptPost).length).toBe(2);
       expect(f.mutations.filter((m) => m.startsWith("DELETE /api/v1/install-plans/"))).toHaveLength(1);

@@ -1344,7 +1344,7 @@ export function registerHomeSearchCases(mode: string): void {
       }).toMatchObject({
         headingVisible: true,
         searchVisible: true,
-        error: expect.stringContaining("読み込めませんでした。時間をおいてもう一度お試しください。"),
+        error: expect.stringContaining("読み込めませんでした。時間をおいて再試行してください。"),
       });
       await expect(alert).not.toContainText("Hosted session probe");
       await expect(search).toHaveValue("broken");
