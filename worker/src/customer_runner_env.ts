@@ -1,12 +1,31 @@
-import type { ConnectionRunnerTarget } from "../../core/domains/deploy-control/connection_runner.ts";
+import { refuseConnectionLaunch } from "../../core/domains/deploy-control/connection_launch.ts";
+import type {
+  ConnectionRunnerInvocation,
+  ConnectionRunnerTarget,
+} from "../../core/domains/deploy-control/connection_runner.ts";
 import {
   createDefaultRunnerProfiles,
   DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID,
 } from "../../core/domains/deploy-control/runner_profiles.ts";
+import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
+import {
+  normalizeTakoformHostOrigin,
+  qualifyTakoformContainerConnection,
+  validatePinnedOciImageRef,
+  validateTakoformContainerConnection,
+  validateTakoformRegistryAuthJson,
+  type TakoformContainerFetch,
+} from "../../providers/takoform/container-launch.ts";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
 import type { OwnerRunnerRegistration } from "./customer_runner_registration.ts";
+import type { D1LaunchControl } from "./d1_connection_runner.ts";
 import { createCloudflareD1OpenTofuControlStore } from "./d1_opentofu_store.ts";
 import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
+import {
+  normalizeTakoformEgressConfig,
+  type TakoformContainerCpu,
+  type TakoformContainerEgress,
+} from "./takoform_container_driver.ts";
 
 const MAX_CONFIG_BYTES = 32_768;
 const MAX_ENTRIES = 16;
@@ -17,9 +36,15 @@ const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 const LABEL_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9 ._+-]{0,63}$/;
 /** Dedicated prefix allowlist: prevents customer traffic from ever reaching internal platform bindings. */
 const SERVICE_BINDING_NAME_PATTERN = /^CUSTOMER_RUNNER_[A-Z0-9_]{1,48}$/;
+/** Dedicated secret prefix allowlist: prevents customer runners from reading unrelated Worker secrets. */
+const SECRET_BINDING_NAME_PATTERN = /^CUSTOMER_RUNNER_TOKEN_[A-Z0-9_]{1,48}$/;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
+const TOKEN_CONTROL_CHAR_PATTERN = /[\u0000-\u0020\u007f]/u;
+const ALLOWED_CPU_VALUES = new Set<number>([0.25, 0.5, 1, 2, 4]);
+const MAX_SECRET_BYTES = 32_768;
 
-const ALLOWED_ENTRY_KEYS = new Set([
+const ALLOWED_REMOTE_ENTRY_KEYS = new Set([
+  "kind",
   "profileId",
   "connectionId",
   "ownerAccountId",
@@ -35,7 +60,37 @@ const ALLOWED_ENTRY_KEYS = new Set([
   "expiresAt",
 ]);
 
-export interface CustomerRunnerEnvPin {
+const ALLOWED_TAKOFORM_ENTRY_KEYS = new Set([
+  "kind",
+  "profileId",
+  "connectionId",
+  "ownerAccountId",
+  "workspaceId",
+  "executorId",
+  "imageRef",
+  "imageDigest",
+  "hostOrigin",
+  "relayOrigin",
+  "tokenSecretName",
+  "relayTokenSecretName",
+  "registryAuthSecretName",
+  "serviceBindingName",
+  "port",
+  "cpu",
+  "memoryMb",
+  "diskMb",
+  "shutdownGraceSeconds",
+  "egress",
+  "egressAllowlist",
+  "label",
+  "standardExecutorId",
+  "standardImageDigest",
+  "profileName",
+  "expiresAt",
+]);
+
+export interface CustomerRemoteRunnerEnvPin {
+  readonly kind?: "remote";
   readonly profileId: string;
   readonly connectionId: string;
   readonly ownerAccountId: string;
@@ -51,10 +106,42 @@ export interface CustomerRunnerEnvPin {
   readonly expiresAt?: number;
 }
 
+export interface CustomerTakoformRunnerEnvPin {
+  readonly kind: "takoform";
+  readonly profileId: string;
+  readonly connectionId: string;
+  readonly ownerAccountId: string;
+  readonly workspaceId: string;
+  readonly executorId: string;
+  readonly imageRef: string;
+  readonly imageDigest: string;
+  readonly hostOrigin: string;
+  readonly relayOrigin?: string;
+  readonly tokenSecretName: string;
+  readonly relayTokenSecretName?: string;
+  readonly registryAuthSecretName?: string;
+  readonly serviceBindingName?: string;
+  readonly port?: number;
+  readonly cpu?: TakoformContainerCpu;
+  readonly memoryMb?: number;
+  readonly diskMb?: number;
+  readonly shutdownGraceSeconds?: number;
+  readonly egress?: TakoformContainerEgress;
+  readonly egressAllowlist?: readonly string[];
+  readonly label?: string;
+  readonly standardExecutorId?: string;
+  readonly standardImageDigest?: string;
+  readonly profileName?: string;
+  readonly expiresAt?: number;
+}
+
+export type CustomerRunnerEnvPin = CustomerRemoteRunnerEnvPin | CustomerTakoformRunnerEnvPin;
+
 type Snapshot = Readonly<{
   raw: unknown;
   controlDb: unknown;
   hostComposition: unknown;
+  environment: unknown;
   bindings: ReadonlyArray<readonly [string, unknown]>;
   registrations: readonly OwnerRunnerRegistration[];
 }>;
@@ -78,6 +165,20 @@ function requireMatchedString(
   const value = record[key];
   if (typeof value !== "string" || value !== value.trim() || !pattern.test(value)) {
     invalid(`${key} is missing or malformed`);
+  }
+  return value;
+}
+
+function optionalBoundedInteger(
+  record: Record<string, unknown>,
+  key: string,
+  min: number,
+  max: number,
+): number | undefined {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    invalid(`${key} must be an integer between ${min} and ${max}`);
   }
   return value;
 }
@@ -113,46 +214,56 @@ function resolveRunnerFetcherBinding(
   });
 }
 
-function parseEntry(
-  rawEntry: unknown,
+function resolveRunnerSecretBinding(
   env: CloudflareWorkerEnv,
+  secretBindingName: string,
+  label: string,
+  pinnedBindings: [string, unknown][],
+  mode: "bearer" | "registry-json",
+): string {
+  if (!SECRET_BINDING_NAME_PATTERN.test(secretBindingName)) {
+    invalid(`${label} must use the CUSTOMER_RUNNER_TOKEN_ prefix`);
+  }
+  if (!Object.prototype.hasOwnProperty.call(env, secretBindingName)) {
+    invalid(`secret binding ${secretBindingName} is missing from Worker env`);
+  }
+  const value = Reflect.get(env as Record<string, unknown>, secretBindingName);
+  if (typeof value !== "string") {
+    invalid(`secret binding ${secretBindingName} must be a non-empty string`);
+  }
+  if (mode === "bearer") {
+    if (
+      value.length < 16 ||
+      value.length > 4096 ||
+      TOKEN_CONTROL_CHAR_PATTERN.test(value)
+    ) {
+      invalid(`secret binding ${secretBindingName} is not a valid bearer token`);
+    }
+  } else {
+    if (
+      new TextEncoder().encode(value).byteLength > MAX_SECRET_BYTES ||
+      !validateTakoformRegistryAuthJson(value)
+    ) {
+      invalid(`secret binding ${secretBindingName} is not valid registry auth JSON`);
+    }
+  }
+  pinnedBindings.push([secretBindingName, value]);
+  return value;
+}
+
+function parseCommonFields(
+  rawEntry: Record<string, unknown>,
+  defaultLabel: string,
   seenProfiles: Set<string>,
   seenExecutors: Set<string>,
-  pinnedBindings: [string, unknown][],
-): OwnerRunnerRegistration {
-  if (!isPlainObject(rawEntry)) invalid("each entry must be a JSON object");
-  for (const key of Object.keys(rawEntry)) {
-    if (!ALLOWED_ENTRY_KEYS.has(key)) invalid(`unknown key ${key}`);
-  }
+) {
   const profileId = requireMatchedString(rawEntry, "profileId", PROFILE_ID_PATTERN);
   const connectionId = requireMatchedString(rawEntry, "connectionId", IDENTIFIER_PATTERN);
   const ownerAccountId = requireMatchedString(rawEntry, "ownerAccountId", IDENTIFIER_PATTERN);
   const workspaceId = requireMatchedString(rawEntry, "workspaceId", IDENTIFIER_PATTERN);
   const executorId = requireMatchedString(rawEntry, "executorId", EXECUTOR_ID_PATTERN);
   const imageDigest = requireMatchedString(rawEntry, "imageDigest", DIGEST_PATTERN);
-  const remoteOrigin = rawEntry.remoteOrigin;
-  if (typeof remoteOrigin !== "string" || remoteOrigin !== remoteOrigin.trim()) {
-    invalid("remoteOrigin is missing or malformed");
-  }
-  let parsedOrigin: URL;
-  try {
-    parsedOrigin = new URL(remoteOrigin);
-  } catch {
-    invalid("remoteOrigin is not a valid URL");
-  }
-  if (
-    parsedOrigin.protocol !== "https:" ||
-    parsedOrigin.origin !== remoteOrigin ||
-    parsedOrigin.username ||
-    parsedOrigin.password
-  ) {
-    invalid("remoteOrigin must be an exact https:// origin");
-  }
-  const serviceBindingName = requireMatchedString(
-    rawEntry,
-    "serviceBindingName",
-    SERVICE_BINDING_NAME_PATTERN,
-  );
+
   if (executorId === DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID) {
     invalid("executorId cannot reuse the default runner executor");
   }
@@ -162,7 +273,7 @@ function parseEntry(
   seenExecutors.add(executorId);
 
   const label = rawEntry.label === undefined
-    ? "Docker"
+    ? defaultLabel
     : requireMatchedString(rawEntry, "label", LABEL_PATTERN);
   const standardExecutorId = rawEntry.standardExecutorId === undefined
     ? executorId
@@ -203,49 +314,28 @@ function parseEntry(
     expiresAt = rawEntry.expiresAt;
   }
 
-  const client = resolveRunnerFetcherBinding(env, serviceBindingName, pinnedBindings);
-  const target = Object.freeze({
+  return {
+    profileId,
     connectionId,
     ownerAccountId,
     workspaceId,
     executorId,
     imageDigest,
-  });
-
-  const { executionEvidenceAuthority: _ignored, ...baseProfile } = createDefaultRunnerProfiles(1)[0]!;
-  const profile = Object.freeze({
-    ...baseProfile,
-    name: profileName ?? `Customer Runner (${label})`,
-    substrate: "oci-remote",
-    description: "Isolated single-run OCI task executed on an enrolled customer Runner host.",
-  });
-
-  const imagePolicy = Object.freeze({
+    label,
     standardExecutorId,
     standardImageDigest,
-    label,
-    async verify(candidate: ConnectionRunnerTarget) {
-      const ok =
-        candidate.computeProvider === undefined &&
-        candidate.connectionId === connectionId &&
-        candidate.ownerAccountId === ownerAccountId &&
-        candidate.workspaceId === workspaceId &&
-        candidate.executorId === executorId &&
-        candidate.imageDigest === imageDigest &&
-        (expiresAt === undefined || expiresAt > Date.now());
-      return {
-        imageDigest: candidate.imageDigest,
-        trusted: ok,
-        compatible: ok,
-      };
-    },
-  });
+    profileName,
+    expiresAt,
+  };
+}
 
+function buildWorkspaceAuthorizer(
+  env: CloudflareWorkerEnv,
+  ownerAccountId: string,
+  workspaceId: string,
+): (accountId: string, candidateWorkspaceId: string) => Promise<boolean> {
   const controlDb = env.TAKOSUMI_CONTROL_DB;
-  const canRunInWorkspace = async (
-    accountId: string,
-    candidateWorkspaceId: string,
-  ): Promise<boolean> => {
+  return async (accountId: string, candidateWorkspaceId: string): Promise<boolean> => {
     if (accountId !== ownerAccountId || candidateWorkspaceId !== workspaceId) {
       return false;
     }
@@ -275,15 +365,422 @@ function parseEntry(
       return false;
     }
   };
+}
+
+function buildImagePolicy(params: {
+  readonly connectionId: string;
+  readonly ownerAccountId: string;
+  readonly workspaceId: string;
+  readonly executorId: string;
+  readonly imageDigest: string;
+  readonly standardExecutorId: string;
+  readonly standardImageDigest: string;
+  readonly label: string;
+  readonly expiresAt?: number;
+}) {
+  return Object.freeze({
+    standardExecutorId: params.standardExecutorId,
+    standardImageDigest: params.standardImageDigest,
+    label: params.label,
+    async verify(candidate: ConnectionRunnerTarget) {
+      const ok =
+        candidate.computeProvider === undefined &&
+        candidate.connectionId === params.connectionId &&
+        candidate.ownerAccountId === params.ownerAccountId &&
+        candidate.workspaceId === params.workspaceId &&
+        candidate.executorId === params.executorId &&
+        candidate.imageDigest === params.imageDigest &&
+        (params.expiresAt === undefined || params.expiresAt > Date.now());
+      return {
+        imageDigest: candidate.imageDigest,
+        trusted: ok,
+        compatible: ok,
+      };
+    },
+  });
+}
+
+async function derivePerRunRelayToken(
+  profileId: string,
+  runId: string,
+  leaseToken: string,
+): Promise<string> {
+  const digest = await stableJsonDigest({
+    kind: "takosumi.takoform.relay-token.v1",
+    profileId,
+    runId,
+    leaseToken,
+  });
+  return `rtk_${digest.slice(7)}`;
+}
+
+function parseRemoteEntry(
+  rawEntry: Record<string, unknown>,
+  env: CloudflareWorkerEnv,
+  seenProfiles: Set<string>,
+  seenExecutors: Set<string>,
+  pinnedBindings: [string, unknown][],
+): OwnerRunnerRegistration {
+  for (const key of Object.keys(rawEntry)) {
+    if (!ALLOWED_REMOTE_ENTRY_KEYS.has(key)) invalid(`unknown key ${key}`);
+  }
+  const common = parseCommonFields(rawEntry, "Docker", seenProfiles, seenExecutors);
+  const remoteOrigin = rawEntry.remoteOrigin;
+  if (typeof remoteOrigin !== "string" || remoteOrigin !== remoteOrigin.trim()) {
+    invalid("remoteOrigin is missing or malformed");
+  }
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(remoteOrigin);
+  } catch {
+    invalid("remoteOrigin is not a valid URL");
+  }
+  if (
+    parsedOrigin.protocol !== "https:" ||
+    parsedOrigin.origin !== remoteOrigin ||
+    parsedOrigin.username ||
+    parsedOrigin.password
+  ) {
+    invalid("remoteOrigin must be an exact https:// origin");
+  }
+  const serviceBindingName = requireMatchedString(
+    rawEntry,
+    "serviceBindingName",
+    SERVICE_BINDING_NAME_PATTERN,
+  );
+
+  const client = resolveRunnerFetcherBinding(env, serviceBindingName, pinnedBindings);
+  const target = Object.freeze({
+    connectionId: common.connectionId,
+    ownerAccountId: common.ownerAccountId,
+    workspaceId: common.workspaceId,
+    executorId: common.executorId,
+    imageDigest: common.imageDigest,
+  });
+
+  const { executionEvidenceAuthority: _ignored, ...baseProfile } = createDefaultRunnerProfiles(1)[0]!;
+  const profile = Object.freeze({
+    ...baseProfile,
+    name: common.profileName ?? `Customer Runner (${common.label})`,
+    substrate: "oci-remote",
+    description: "Isolated single-run OCI task executed on an enrolled customer Runner host.",
+  });
 
   return Object.freeze({
-    approved: Object.freeze({ profileId, target }),
+    approved: Object.freeze({ profileId: common.profileId, target }),
     profile,
     remote: Object.freeze({ origin: remoteOrigin, client }),
-    imagePolicy,
-    canRunInWorkspace,
+    imagePolicy: buildImagePolicy(common),
+    canRunInWorkspace: buildWorkspaceAuthorizer(env, common.ownerAccountId, common.workspaceId),
     authorize: "task-owner" as const,
   });
+}
+
+function parseTakoformEntry(
+  rawEntry: Record<string, unknown>,
+  env: CloudflareWorkerEnv,
+  seenProfiles: Set<string>,
+  seenExecutors: Set<string>,
+  pinnedBindings: [string, unknown][],
+): OwnerRunnerRegistration {
+  for (const key of Object.keys(rawEntry)) {
+    if (!ALLOWED_TAKOFORM_ENTRY_KEYS.has(key)) invalid(`unknown key ${key}`);
+  }
+  const common = parseCommonFields(rawEntry, "Takoform", seenProfiles, seenExecutors);
+  const allowWorkersDev = env.TAKOSUMI_ENVIRONMENT === "staging";
+
+  let hostOrigin: string;
+  try {
+    hostOrigin = normalizeTakoformHostOrigin(rawEntry.hostOrigin as string, { allowWorkersDev });
+  } catch (error) {
+    invalid(error instanceof Error ? error.message : "hostOrigin is invalid");
+  }
+
+  let relayOrigin = hostOrigin;
+  if (rawEntry.relayOrigin !== undefined) {
+    try {
+      relayOrigin = normalizeTakoformHostOrigin(rawEntry.relayOrigin as string, { allowWorkersDev });
+    } catch (error) {
+      invalid(error instanceof Error ? error.message : "relayOrigin is invalid");
+    }
+  }
+
+  let pinnedImageRef: string;
+  try {
+    pinnedImageRef = validatePinnedOciImageRef(rawEntry.imageRef as string, common.imageDigest).imageRef;
+  } catch (error) {
+    invalid(error instanceof Error ? error.message : "imageRef is invalid");
+  }
+
+  const tokenSecretName = requireMatchedString(
+    rawEntry,
+    "tokenSecretName",
+    SECRET_BINDING_NAME_PATTERN,
+  );
+  const hostToken = resolveRunnerSecretBinding(
+    env,
+    tokenSecretName,
+    "tokenSecretName",
+    pinnedBindings,
+    "bearer",
+  );
+
+  let configuredRelayToken: string | undefined;
+  let relayTokenSecretName: string | undefined;
+  if (rawEntry.relayTokenSecretName !== undefined) {
+    relayTokenSecretName = requireMatchedString(
+      rawEntry,
+      "relayTokenSecretName",
+      SECRET_BINDING_NAME_PATTERN,
+    );
+    if (relayTokenSecretName === tokenSecretName) {
+      invalid("relayTokenSecretName must be distinct from tokenSecretName");
+    }
+    configuredRelayToken = resolveRunnerSecretBinding(
+      env,
+      relayTokenSecretName,
+      "relayTokenSecretName",
+      pinnedBindings,
+      "bearer",
+    );
+    if (
+      configuredRelayToken.includes(hostToken) ||
+      hostToken.includes(configuredRelayToken)
+    ) {
+      invalid("relayTokenSecretName value must be distinct from Host token");
+    }
+  }
+
+  let registryAuthJson: string | undefined;
+  let registryAuthSecretName: string | undefined;
+  if (rawEntry.registryAuthSecretName !== undefined) {
+    registryAuthSecretName = requireMatchedString(
+      rawEntry,
+      "registryAuthSecretName",
+      SECRET_BINDING_NAME_PATTERN,
+    );
+    if (
+      registryAuthSecretName === tokenSecretName ||
+      registryAuthSecretName === relayTokenSecretName
+    ) {
+      invalid("registryAuthSecretName must be distinct from token bindings");
+    }
+    registryAuthJson = resolveRunnerSecretBinding(
+      env,
+      registryAuthSecretName,
+      "registryAuthSecretName",
+      pinnedBindings,
+      "registry-json",
+    );
+    if (registryAuthJson.includes(hostToken)) {
+      invalid("registryAuthSecretName value cannot contain the Host token");
+    }
+  }
+
+  let customClient: { fetch(request: Request): Promise<Response> } | undefined;
+  if (rawEntry.serviceBindingName !== undefined) {
+    const serviceBindingName = requireMatchedString(
+      rawEntry,
+      "serviceBindingName",
+      SERVICE_BINDING_NAME_PATTERN,
+    );
+    if (
+      serviceBindingName === tokenSecretName ||
+      serviceBindingName === relayTokenSecretName ||
+      serviceBindingName === registryAuthSecretName
+    ) {
+      invalid("serviceBindingName cannot reuse a secret binding name");
+    }
+    customClient = resolveRunnerFetcherBinding(env, serviceBindingName, pinnedBindings);
+  }
+
+  const port = optionalBoundedInteger(rawEntry, "port", 1, 65_535);
+  let cpu: TakoformContainerCpu | undefined;
+  if (rawEntry.cpu !== undefined) {
+    if (typeof rawEntry.cpu !== "number" || !ALLOWED_CPU_VALUES.has(rawEntry.cpu)) {
+      invalid("cpu must be one of 0.25, 0.5, 1, 2, or 4");
+    }
+    cpu = rawEntry.cpu as TakoformContainerCpu;
+  }
+  const memoryMb = optionalBoundedInteger(rawEntry, "memoryMb", 128, 16_384);
+  const diskMb = optionalBoundedInteger(rawEntry, "diskMb", 256, 20_480);
+  const shutdownGraceSeconds = optionalBoundedInteger(rawEntry, "shutdownGraceSeconds", 5, 900);
+
+  let egressConfig: ReturnType<typeof normalizeTakoformEgressConfig>;
+  try {
+    egressConfig = normalizeTakoformEgressConfig(rawEntry.egress, rawEntry.egressAllowlist);
+  } catch (error) {
+    invalid(error instanceof Error ? error.message : "egress configuration is invalid");
+  }
+
+  const target = Object.freeze({
+    connectionId: common.connectionId,
+    ownerAccountId: common.ownerAccountId,
+    workspaceId: common.workspaceId,
+    executorId: common.executorId,
+    imageDigest: common.imageDigest,
+  });
+
+  const { executionEvidenceAuthority: _ignored, ...baseProfile } = createDefaultRunnerProfiles(1)[0]!;
+  const profile = Object.freeze({
+    ...baseProfile,
+    name: common.profileName ?? `Customer Runner (${common.label})`,
+    substrate: "oci-remote",
+    description: "Isolated single-run OCI task executed on an enrolled Takoform Container Host.",
+  });
+
+  const controlDb = env.TAKOSUMI_CONTROL_DB;
+  const canRunInWorkspace = buildWorkspaceAuthorizer(env, common.ownerAccountId, common.workspaceId);
+  const hostFetch: TakoformContainerFetch | undefined = customClient
+    ? (input, init) => {
+        const request =
+          input instanceof Request ? new Request(input, init) : new Request(input, init);
+        return customClient!.fetch(request);
+      }
+    : undefined;
+
+  const readQualifiedConnection = async () => {
+    if (!controlDb) return null;
+    const store = createCloudflareD1OpenTofuControlStore(storedOwnerDatabase(controlDb), {
+      schemaMode: "predeployed",
+    });
+    const connection = await store.getConnection(common.connectionId);
+    if (
+      !connection ||
+      connection.id !== common.connectionId ||
+      connection.ownerAccountId !== common.ownerAccountId
+    ) {
+      return null;
+    }
+    const checked = validateTakoformContainerConnection(connection, hostOrigin, { allowWorkersDev });
+    if (!checked.ok) return null;
+    return connection;
+  };
+
+  return Object.freeze({
+    approved: Object.freeze({ profileId: common.profileId, target }),
+    profile,
+    takoform: Object.freeze({
+      hostOrigin,
+      allowWorkersDev,
+      imageRef: pinnedImageRef,
+      relayOrigin,
+      ...(port !== undefined ? { port } : {}),
+      ...(cpu !== undefined ? { cpu } : {}),
+      ...(memoryMb !== undefined ? { memoryMb } : {}),
+      ...(diskMb !== undefined ? { diskMb } : {}),
+      ...(shutdownGraceSeconds !== undefined ? { shutdownGraceSeconds } : {}),
+      egress: egressConfig.egress,
+      ...(egressConfig.egressAllowlist ? { egressAllowlist: egressConfig.egressAllowlist } : {}),
+      ...(hostFetch ? { hostFetch } : {}),
+      ...(customClient ? { relayFetch: customClient } : {}),
+      async verifyEnrollment(): Promise<boolean> {
+        if (common.expiresAt !== undefined && common.expiresAt <= Date.now()) return false;
+        try {
+          return (await readQualifiedConnection()) !== null;
+        } catch {
+          return false;
+        }
+      },
+      async resolveCredentials(
+        invocation: ConnectionRunnerInvocation,
+        control: D1LaunchControl,
+      ) {
+        const connection = await readQualifiedConnection();
+        if (
+          !connection ||
+          invocation.connectionId !== common.connectionId ||
+          invocation.ownerAccountId !== common.ownerAccountId ||
+          !control.runLease?.leaseToken
+        ) {
+          refuseConnectionLaunch();
+        }
+        const relayToken =
+          configuredRelayToken ??
+          (await derivePerRunRelayToken(common.profileId, invocation.runId, control.runLease.leaseToken));
+        return Object.freeze({
+          connection,
+          token: hostToken,
+          relayToken,
+          ...(registryAuthJson !== undefined ? { registryAuthJson } : {}),
+        });
+      },
+    }),
+    imagePolicy: buildImagePolicy(common),
+    canRunInWorkspace,
+    async authorize(invocation, control) {
+      if (
+        (invocation.computeProvider !== undefined && invocation.computeProvider !== "customer") ||
+        invocation.connectionId !== common.connectionId ||
+        invocation.ownerAccountId !== common.ownerAccountId ||
+        invocation.workspaceId !== common.workspaceId ||
+        invocation.executorId !== common.executorId ||
+        invocation.imageDigest !== common.imageDigest ||
+        invocation.profileId !== common.profileId ||
+        (common.expiresAt !== undefined && common.expiresAt <= Date.now()) ||
+        !control.runLease?.leaseToken ||
+        control.runLease.runId !== invocation.runId ||
+        control.signal?.aborted
+      ) {
+        refuseConnectionLaunch();
+      }
+      const allowedMember = await canRunInWorkspace(invocation.requestedBy, invocation.workspaceId);
+      if (!allowedMember) refuseConnectionLaunch();
+
+      const connection = await readQualifiedConnection().catch(() => null);
+      if (!connection || (await stableJsonDigest(connection)) !== invocation.connectionRevision) {
+        refuseConnectionLaunch();
+      }
+
+      const deadline = Math.min(Date.now() + 900_000, control.deadlineAt ?? Infinity);
+      const remainingMs = Math.floor(deadline - Date.now());
+      if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) refuseConnectionLaunch();
+      const timeout = AbortSignal.timeout(Math.min(remainingMs, 15_000));
+      const signal = control.signal ? AbortSignal.any([control.signal, timeout]) : timeout;
+
+      const qualification = await qualifyTakoformContainerConnection({
+        connection,
+        token: hostToken,
+        expectedHostOrigin: hostOrigin,
+        allowWorkersDev,
+        ...(hostFetch ? { fetch: hostFetch } : {}),
+        signal,
+      });
+      if (!qualification.ok || signal.aborted || Date.now() >= deadline) {
+        refuseConnectionLaunch();
+      }
+
+      const approvalDigest = await stableJsonDigest({
+        kind: "takosumi.takoform.approval.v1",
+        invocation,
+        leaseToken: control.runLease.leaseToken,
+      });
+      return {
+        executionApproved: true,
+        spendingApproved: true,
+        approvalId: `tf-appr-${approvalDigest.slice(7, 39)}`,
+        expiresAt: Math.floor(deadline),
+      };
+    },
+  });
+}
+
+function parseEntry(
+  rawEntry: unknown,
+  env: CloudflareWorkerEnv,
+  seenProfiles: Set<string>,
+  seenExecutors: Set<string>,
+  pinnedBindings: [string, unknown][],
+): OwnerRunnerRegistration {
+  if (!isPlainObject(rawEntry)) invalid("each entry must be a JSON object");
+  const kind = rawEntry.kind ?? "remote";
+  if (kind === "remote") {
+    return parseRemoteEntry(rawEntry, env, seenProfiles, seenExecutors, pinnedBindings);
+  }
+  if (kind === "takoform") {
+    return parseTakoformEntry(rawEntry, env, seenProfiles, seenExecutors, pinnedBindings);
+  }
+  invalid(`unsupported kind ${String(kind)}`);
 }
 
 /**
@@ -291,9 +788,10 @@ function parseEntry(
  *
  * - Unset (`undefined`) or empty JSON array (`"[]"`) returns an empty array (complete no-op).
  * - Host-code `OwnerRunnerRegistration[]` arrays pass through unchanged.
- * - JSON string configs are strictly validated fail-closed against closed keys,
- *   pinned digests, live primary-session D1 workspace membership, and an explicit
- *   `CUSTOMER_RUNNER_*` Worker `{ fetch }` binding (mTLS Fetchers and Workers VPC Services).
+ * - JSON string configs support `kind: "remote"` (default) and `kind: "takoform"`
+ *   (Edge Forms `Container/2.0.0/`), strictly validated fail-closed against closed keys,
+ *   pinned digests, live primary-session D1 workspace membership, explicit `CUSTOMER_RUNNER_*`
+ *   fetcher bindings, and `CUSTOMER_RUNNER_TOKEN_*` secret bindings.
  */
 export function customerRunnerRegistrationsFor(
   env: CloudflareWorkerEnv,
@@ -301,12 +799,14 @@ export function customerRunnerRegistrationsFor(
   const raw = env.TAKOSUMI_CUSTOMER_RUNNERS;
   const controlDb = env.TAKOSUMI_CONTROL_DB;
   const hostComposition = env.TAKOSUMI_RUNNER_HOST_COMPOSITION;
+  const environment = env.TAKOSUMI_ENVIRONMENT;
   const existing = snapshots.get(env);
   if (existing) {
     if (
       existing.raw !== raw ||
       existing.controlDb !== controlDb ||
       existing.hostComposition !== hostComposition ||
+      existing.environment !== environment ||
       existing.bindings.some(([name, binding]) => Reflect.get(env as Record<string, unknown>, name) !== binding)
     ) {
       throw new TypeError("customer Runner composition cannot change");
@@ -354,6 +854,7 @@ export function customerRunnerRegistrationsFor(
       raw,
       controlDb,
       hostComposition,
+      environment,
       bindings: Object.freeze(pinnedBindings),
       registrations,
     }),

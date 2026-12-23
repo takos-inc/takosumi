@@ -67,6 +67,7 @@ const DEFAULT_RECONCILE_TIMEOUT_MS = 15_000;
 const DEFAULT_POLL_INTERVAL_MS = 200;
 
 export type TakoformContainerCpu = 0.25 | 0.5 | 1 | 2 | 4;
+export type TakoformContainerEgress = "internet" | "allowlist";
 
 export interface TakoformCustomerCredentials {
   readonly connection: ProviderConnection;
@@ -111,6 +112,8 @@ export interface TakoformContainerDriverOptions {
   readonly healthCheckTimeoutSeconds?: number;
   readonly startupTimeoutSeconds?: number;
   readonly ephemeralInstance?: boolean;
+  readonly egress?: TakoformContainerEgress;
+  readonly egressAllowlist?: readonly string[];
   /** Reviewed image catalog check executed before every launch. */
   readonly imagePolicy: NonNullable<ConnectionRunnerHost["imagePolicy"]>;
   readonly contextForRun: (runId: string) => Promise<ContainerHostContext>;
@@ -256,6 +259,241 @@ function validateRelayOrigin(origin: string, allowWorkersDev: boolean): string {
   return origin;
 }
 
+const EGRESS_DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
+const RESERVED_EGRESS_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".internal",
+  ".lan",
+  ".home.arpa",
+  ".test",
+  ".invalid",
+  ".example",
+] as const;
+
+const BLOCKED_IPV4_CIDRS: ReadonlyArray<readonly [number, number]> = [
+  [0x00000000, 8], // 0.0.0.0/8
+  [0x0a000000, 8], // 10.0.0.0/8
+  [0x64400000, 10], // 100.64.0.0/10
+  [0x7f000000, 8], // 127.0.0.0/8
+  [0xa9fe0000, 16], // 169.254.0.0/16
+  [0xac100000, 12], // 172.16.0.0/12
+  [0xc0000000, 24], // 192.0.0.0/24
+  [0xc0000200, 24], // 192.0.2.0/24
+  [0xc0a80000, 16], // 192.168.0.0/16
+  [0xc6120000, 15], // 198.18.0.0/15
+  [0xc6336400, 24], // 198.51.100.0/24
+  [0xcb007100, 24], // 203.0.113.0/24
+  [0xe0000000, 4], // 224.0.0.0/4 multicast
+  [0xf0000000, 4], // 240.0.0.0/4 reserved
+];
+
+function parseIpv4Literal(input: string): number | null {
+  const parts = input.split(".");
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^(?:0|[1-9][0-9]{0,2})$/u.test(part)) return null;
+    const octet = Number(part);
+    if (octet < 0 || octet > 255) return null;
+    value = ((value << 8) | octet) >>> 0;
+  }
+  return value;
+}
+
+function ipv4Mask(bits: number): number {
+  return bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+}
+
+function ipv4CidrOverlaps(baseA: number, bitsA: number, baseB: number, bitsB: number): boolean {
+  const minBits = Math.min(bitsA, bitsB);
+  const mask = ipv4Mask(minBits);
+  return ((baseA & mask) >>> 0) === ((baseB & mask) >>> 0);
+}
+
+function formatIpv4(value: number): string {
+  return `${(value >>> 24) & 0xff}.${(value >>> 16) & 0xff}.${(value >>> 8) & 0xff}.${value & 0xff}`;
+}
+
+function parseIpv6Literal(input: string): bigint | null {
+  if (!input.includes(":") || input.includes("[") || input.includes("]")) return null;
+  const halves = input.split("::");
+  if (halves.length > 2) return null;
+  const parsePart = (part: string): number[] | null => {
+    if (part === "") return [];
+    const tokens = part.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]!;
+      if (token.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = parseIpv4Literal(token);
+        if (v4 === null) return null;
+        groups.push((v4 >>> 16) & 0xffff, v4 & 0xffff);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/u.test(token)) return null;
+        groups.push(Number.parseInt(token, 16));
+      }
+    }
+    return groups;
+  };
+  const left = parsePart(halves[0]!);
+  const right = halves.length === 2 ? parsePart(halves[1]!) : [];
+  if (!left || !right) return null;
+  if (halves.length === 1 && left.length !== 8) return null;
+  if (halves.length === 2 && left.length + right.length >= 8) return null;
+  const zeros = halves.length === 2 ? 8 - left.length - right.length : 0;
+  const all = [...left, ...new Array<number>(zeros).fill(0), ...right];
+  if (all.length !== 8) return null;
+  let result = 0n;
+  for (const group of all) {
+    result = (result << 16n) | BigInt(group);
+  }
+  return result;
+}
+
+function ipv6Mask(bits: number): bigint {
+  if (bits === 0) return 0n;
+  const allOnes = (1n << 128n) - 1n;
+  return (allOnes << BigInt(128 - bits)) & allOnes;
+}
+
+function ipv6CidrOverlaps(baseA: bigint, bitsA: number, baseB: bigint, bitsB: number): boolean {
+  const mask = ipv6Mask(Math.min(bitsA, bitsB));
+  return (baseA & mask) === (baseB & mask);
+}
+
+function formatIpv6(value: bigint): string {
+  const groups: string[] = [];
+  for (let shift = 112n; shift >= 0n; shift -= 16n) {
+    groups.push(((value >> shift) & 0xffffn).toString(16));
+  }
+  return groups.join(":");
+}
+
+const IPV6_GLOBAL_UNICAST_BASE = 0x2000_0000_0000_0000_0000_0000_0000_0000n;
+const IPV6_DOC_BASE = 0x2001_0db8_0000_0000_0000_0000_0000_0000n;
+
+function canonicalizeEgressAllowlistEntry(raw: string): string | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 255 || /[\u0000-\u0020\u007f?#\\@*]/u.test(raw)) {
+    return null;
+  }
+  if (raw.includes("/")) {
+    const slash = raw.indexOf("/");
+    if (raw.indexOf("/", slash + 1) !== -1) return null;
+    const addr = raw.slice(0, slash);
+    const prefixText = raw.slice(slash + 1);
+    if (!/^[1-9][0-9]{0,2}$/u.test(prefixText)) return null;
+    const bits = Number(prefixText);
+    const v4 = parseIpv4Literal(addr);
+    if (v4 !== null) {
+      if (bits < 1 || bits > 32) return null;
+      const base = (v4 & ipv4Mask(bits)) >>> 0;
+      if (BLOCKED_IPV4_CIDRS.some(([b, bBits]) => ipv4CidrOverlaps(base, bits, b, bBits))) {
+        return null;
+      }
+      return `${formatIpv4(base)}/${bits}`;
+    }
+    const v6 = parseIpv6Literal(addr);
+    if (v6 !== null) {
+      if (bits < 3 || bits > 128) return null;
+      const base = v6 & ipv6Mask(bits);
+      if (
+        !ipv6CidrOverlaps(base, bits, IPV6_GLOBAL_UNICAST_BASE, 3) ||
+        ipv6CidrOverlaps(base, bits, IPV6_DOC_BASE, 32)
+      ) {
+        return null;
+      }
+      return `${formatIpv6(base)}/${bits}`;
+    }
+    return null;
+  }
+
+  const v4 = parseIpv4Literal(raw);
+  if (v4 !== null) {
+    if (BLOCKED_IPV4_CIDRS.some(([b, bBits]) => ipv4CidrOverlaps(v4, 32, b, bBits))) {
+      return null;
+    }
+    return formatIpv4(v4);
+  }
+  const v6 = parseIpv6Literal(raw);
+  if (v6 !== null) {
+    if (
+      !ipv6CidrOverlaps(v6, 128, IPV6_GLOBAL_UNICAST_BASE, 3) ||
+      ipv6CidrOverlaps(v6, 128, IPV6_DOC_BASE, 32)
+    ) {
+      return null;
+    }
+    return formatIpv6(v6);
+  }
+
+  if (raw !== raw.toLowerCase() || raw.includes(":") || raw.endsWith(".") || !raw.includes(".")) {
+    return null;
+  }
+  const labels = raw.split(".");
+  if (labels.length < 2 || !labels.every((label) => EGRESS_DNS_LABEL_PATTERN.test(label))) {
+    return null;
+  }
+  if (raw === "localhost" || RESERVED_EGRESS_SUFFIXES.some((suffix) => raw.endsWith(suffix))) {
+    return null;
+  }
+  try {
+    assertHostNotBlocked(raw, "Container egressAllowlist entry");
+  } catch {
+    return null;
+  }
+  return raw;
+}
+
+export function normalizeTakoformEgressConfig(
+  egress: unknown,
+  egressAllowlist: unknown,
+): {
+  readonly egress: TakoformContainerEgress;
+  readonly egressAllowlist?: readonly string[];
+} {
+  const resolvedEgress = egress ?? "internet";
+  if (resolvedEgress !== "internet" && resolvedEgress !== "allowlist") {
+    throw new TakoformContainerDriverError(
+      "invalid_configuration",
+      "Container egress must be \"internet\" or \"allowlist\"",
+    );
+  }
+  if (resolvedEgress === "internet") {
+    if (egressAllowlist !== undefined) {
+      throw new TakoformContainerDriverError(
+        "invalid_configuration",
+        "egressAllowlist is only allowed when egress is \"allowlist\"",
+      );
+    }
+    return Object.freeze({ egress: "internet" });
+  }
+  if (!Array.isArray(egressAllowlist) || egressAllowlist.length < 1 || egressAllowlist.length > 64) {
+    throw new TakoformContainerDriverError(
+      "invalid_configuration",
+      "egressAllowlist must contain 1..64 public destinations when egress is \"allowlist\"",
+    );
+  }
+  const seen = new Set<string>();
+  const canonical: string[] = [];
+  for (const item of egressAllowlist) {
+    const entry = typeof item === "string" ? canonicalizeEgressAllowlistEntry(item) : null;
+    if (!entry || seen.has(entry)) {
+      throw new TakoformContainerDriverError(
+        "invalid_configuration",
+        "Invalid or duplicate Container egressAllowlist entry",
+      );
+    }
+    seen.add(entry);
+    canonical.push(entry);
+  }
+  canonical.sort();
+  return Object.freeze({
+    egress: "allowlist",
+    egressAllowlist: Object.freeze(canonical),
+  });
+}
+
 function deterministicResourceName(invocationDigest: string): string {
   return "tks-tf-" + invocationDigest.slice(7, 39);
 }
@@ -350,6 +588,8 @@ function parseVerifiedPrivateContainer(
     imageRef: string;
     imageDigest: string;
     invocationDigest: string;
+    egress: TakoformContainerEgress;
+    egressAllowlist?: readonly string[];
     requireReady: boolean;
   }>,
 ): TakoformContainerResourceRecord | null {
@@ -371,8 +611,20 @@ function parseVerifiedPrivateContainer(
     !spec ||
     spec.exposure !== "private" ||
     spec.image !== expected.imageRef ||
-    spec.egress !== "internet"
+    spec.egress !== expected.egress
   ) {
+    return null;
+  }
+  if (expected.egress === "allowlist") {
+    if (
+      !Array.isArray(spec.egressAllowlist) ||
+      !expected.egressAllowlist ||
+      spec.egressAllowlist.length !== expected.egressAllowlist.length ||
+      spec.egressAllowlist.some((item, i) => item !== expected.egressAllowlist![i])
+    ) {
+      return null;
+    }
+  } else if (spec.egressAllowlist !== undefined) {
     return null;
   }
   // Edge Forms Container/2.0.0 [CNT-2]: private exposure MUST omit output.url.
@@ -506,6 +758,7 @@ export function createTakoformContainerDriver(
       "ephemeralInstance must be false or omitted for multi-request OpenTofu Container runs (Container/2.0.0 [CNT-6] requires minInstances=0 for ephemeralInstance=true)",
     );
   }
+  const egressConfig = normalizeTakoformEgressConfig(options.egress, options.egressAllowlist);
   if (!options.imagePolicy || typeof options.imagePolicy.verify !== "function") {
     throw new TakoformContainerDriverError("invalid_configuration", "Reviewed imagePolicy is required");
   }
@@ -662,6 +915,8 @@ export function createTakoformContainerDriver(
       imageRef: pinnedImage.imageRef,
       imageDigest: pinnedImage.digest,
       invocationDigest: input.invocationDigest,
+      egress: egressConfig.egress,
+      egressAllowlist: egressConfig.egressAllowlist,
       requireReady: false,
     };
     const valid: TakoformContainerResourceRecord[] = [];
@@ -941,7 +1196,8 @@ export function createTakoformContainerDriver(
         minInstances: 1,
         maxInstances: 1,
       },
-      egress: "internet",
+      egress: egressConfig.egress,
+      ...(egressConfig.egressAllowlist ? { egressAllowlist: [...egressConfig.egressAllowlist] } : {}),
       env,
       ...(requiredSecrets.length > 0 ? { requiredSecrets } : {}),
       ...(input.credentials.registryAuthJson !== undefined
@@ -1207,6 +1463,8 @@ export function createTakoformContainerDriver(
           imageRef: pinnedImage.imageRef,
           imageDigest: pinnedImage.digest,
           invocationDigest,
+          egress: egressConfig.egress,
+          egressAllowlist: egressConfig.egressAllowlist,
           requireReady: true,
         });
         if (!parsed) {

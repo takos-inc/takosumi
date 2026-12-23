@@ -73,6 +73,17 @@ function stagingLocalExecInstallConfig(): InstallConfig {
   });
 }
 
+function stripCustomerRunnerEnvBindings(raw: CloudflareWorkerEnv): CloudflareWorkerEnv {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === "TAKOSUMI_CUSTOMER_RUNNERS" || key.startsWith("CUSTOMER_RUNNER_TOKEN_")) {
+      continue;
+    }
+    out[key] = value;
+  }
+  return out as CloudflareWorkerEnv;
+}
+
 export function composeTakoserverHostedWorkerEnv(
   raw: CloudflareWorkerEnv,
   storage?: ContainerHostContext["storage"],
@@ -83,13 +94,13 @@ export function composeTakoserverHostedWorkerEnv(
   const ownerSpecific = registrations.length > 0 && storage !== undefined;
   const existing = ownerSpecific ? undefined : composed.get(raw);
   if (existing) return existing;
-  let env = raw;
+  const stripped = stripCustomerRunnerEnvBindings(raw);
+  let env = stripped;
   if (registrations.length > 0) {
-    const { TAKOSUMI_CUSTOMER_RUNNERS: _, ...bindings } = raw;
-    env = { ...bindings, TAKOSUMI_RUNNER_HOST_COMPOSITION: ownerRunnerComposition(raw, registrations, storage) };
-  } else if (raw.TAKOSUMI_CUSTOMER_RUNNERS !== undefined) {
-    const { TAKOSUMI_CUSTOMER_RUNNERS: _, ...bindings } = raw;
-    env = bindings;
+    env = {
+      ...stripped,
+      TAKOSUMI_RUNNER_HOST_COMPOSITION: ownerRunnerComposition(raw, registrations, storage),
+    };
   }
   // The platform runtime deliberately builds its string environment from
   // Object.entries(env).  An Object.create(env) wrapper therefore hides every
