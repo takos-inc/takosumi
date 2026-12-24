@@ -201,7 +201,7 @@ describe("install activity pointers", () => {
       new Response(child.stderr).text(),
     ]);
     expect({ code, stdout, stderr }).toMatchObject({ code: 0 });
-    expect(stderr).toContain("6 pass");
+    expect(stderr).toContain("7 pass");
     expect(stderr).toContain("0 fail");
   }, 10_000);
 });
@@ -344,7 +344,7 @@ describe("install activity pointers", () => {
     });
   });
 
-  test("falls back safely to failed when getCapsuleApp fails transiently", async () => {
+  test("removes failed receipt when getCapsuleApp fails transiently", async () => {
     installWindow();
     installDocument();
     rememberInstallActivity(owner, ATTEMPT_ID);
@@ -353,9 +353,26 @@ describe("install activity pointers", () => {
       const reader = followInstallActivity(() => owner, () => () => true);
       try {
         await settle(50);
-        expect(reader.activities()).toHaveLength(1);
-        expect(reader.activities()[0]!.stage).toBe("failed");
-        expect(readInstallActivityIds(owner)).toEqual([ATTEMPT_ID]);
+        expect(reader.activities()).toEqual([]);
+        expect(readInstallActivityIds(owner)).toEqual([]);
+      } finally {
+        dispose();
+      }
+    });
+  });
+
+  test("removes failed receipt immediately when getCapsuleApp confirms unapplied needs_attention", async () => {
+    installWindow();
+    installDocument();
+    rememberInstallActivity(owner, ATTEMPT_ID);
+    stubReaderFetch(() => Response.json(capsuleAppResponse({ applied: false, state: "needs_attention" })));
+    await solid.createRoot(async (dispose: () => void) => {
+      const reader = followInstallActivity(() => owner, () => () => true);
+      try {
+        await settle(50);
+        expect(reader.activities()).toEqual([]);
+        expect(readInstallActivityIds(owner)).toEqual([]);
+        expect(reader.inventoryChange()).toBeUndefined();
       } finally {
         dispose();
       }

@@ -58,10 +58,11 @@ describe("Home", () => {
 
     const toggleStart = appList.indexOf('data-testid="home-manage-toggle"');
     const toggleBlock = appList.slice(toggleStart - 220, toggleStart + 220);
-    expect(toggleBlock).toContain("disabled={!managing() && !apps().length && !draftRecoveries().length}");
-    expect(appList).toContain("managing() && draftRecoveries().length > 0");
-    expect(appList).toContain('appPageHref(draft.id, "attention")');
-    expect(toggleBlock).not.toContain("disabled={!apps().length}");
+    expect(toggleBlock).toContain("disabled={!managing() && !apps().length}");
+    expect(appList).not.toContain("draftRecoveries");
+    expect(appList).not.toContain("apps.incompleteInstalls");
+    expect(appList).not.toContain("apps.checkingInstalls");
+    expect(appList).not.toContain("HomeInstallTile");
   });
 
   test("HomeInstallTile uses alert state for failed installs, warn for review, and renders static attention badge when not spinning", () => {
@@ -73,11 +74,10 @@ describe("Home", () => {
     expect(installTile).toContain("<AlertCircle size={12} />");
   });
 
-  test("Home completion toast only allows off-page fallback for verified completions and preserves uninstall toast and route transition", () => {
+  test("Home preserves uninstall toast and route transition without late install-activity pop-ins", () => {
     expect(appList).not.toContain("list-return-cache");
     expect(appList).toContain('data-testid="home-uninstall-toast"');
-    expect(appList).toContain("update.verifiedCompleted === true");
-    expect(appList).toContain("entry.verified === true && Boolean(entry.fallbackName)");
+    expect(appList).not.toContain("createInstallActivityFeed");
     expect(router).not.toContain("prefetchDefaultStoreCatalog");
     expect(router).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
     expect(router).toContain("const target = location.search ? InstallDetailView : InstallView;");

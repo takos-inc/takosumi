@@ -358,9 +358,9 @@ export async function readCapsuleAppLiveAttentionCounts(
           }))
         : optional(() => configs.getInstallConfig(capsule.installConfigId));
       const { view } = await readAppOverview(ctx, capsule, now, config, inventory);
-      if (view.state === "needs_attention") needsAttentionApps += 1;
+      if (view.applied && view.state === "needs_attention") needsAttentionApps += 1;
       pendingApprovals += view.problems.filter((problem) => problem.code === "interface_link_approval_pending").length;
-      if (view.latestRun?.status === "waiting_approval" && view.progress.review?.runId === view.latestRun.id) {
+      if (view.applied && view.latestRun?.status === "waiting_approval" && view.progress.review?.runId === view.latestRun.id) {
         pendingApprovals += 1;
       }
     }));

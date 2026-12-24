@@ -866,7 +866,25 @@ describe("In-Place Connection Reconnect (OAuth helper + Takoform v1 Direct Login
 
     const counts = await readCapsuleAppLiveAttentionCounts(ctx, capsules as never, Date.now());
     expect(counts).toEqual({ needsAttentionApps: 3, pendingApprovals: 0 });
-    expect(configBatchSizes).toEqual([40, 40, 10]);
+    const withUnapplied = [
+      ...capsules,
+      {
+        id: "cap_unapplied_err",
+        workspaceId: "ws_chunk",
+        projectId: "proj_chunk",
+        sourceId: "src_unapplied_err",
+        installConfigId: "cfg_unapplied_err",
+        name: "app-unapplied-err",
+        environment: "production",
+        status: "error",
+        currentStateGeneration: 0,
+        createdAt: "2026-12-09T00:00:00.000Z",
+        updatedAt: "2026-12-09T00:00:00.000Z",
+      },
+    ];
+    const countsWithUnapplied = await readCapsuleAppLiveAttentionCounts(ctx, withUnapplied as never, Date.now());
+    expect(countsWithUnapplied).toEqual({ needsAttentionApps: 3, pendingApprovals: 0 });
+    expect(configBatchSizes).toEqual([40, 40, 10, 40, 40, 11]);
     expect(Math.max(...configBatchSizes)).toBeLessThanOrEqual(40);
     // Each app issues up to 2 run-page reads (latest lifecycle + drift), across at most 8 apps concurrently.
     expect(maxConcurrentRunsReads).toBeLessThanOrEqual(16);

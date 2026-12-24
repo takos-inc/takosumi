@@ -229,36 +229,29 @@ export function followInstallActivity(
             return;
           }
           if (stage === "failed") {
-            verifiedStage = "failed";
-            try {
-              const app = await getCapsuleApp(plan.capsuleId, {
-                workspaceId: plan.workspaceId, signal: controller.signal, isCurrent: isAttemptCurrent,
-              });
-              if (!isAttemptCurrent()) return;
-              if (app.capsuleId === plan.capsuleId && app.workspaceId === plan.workspaceId) {
-                if (app.applied && app.state === "installed") {
-                  remove();
-                  completed = app.capsuleId;
-                  return;
+            if (plan.capsuleId) {
+              try {
+                const app = await getCapsuleApp(plan.capsuleId, {
+                  workspaceId: plan.workspaceId, signal: controller.signal, isCurrent: isAttemptCurrent,
+                });
+                if (!isAttemptCurrent()) return;
+                if (app.capsuleId === plan.capsuleId && app.workspaceId === plan.workspaceId) {
+                  if (app.applied && app.state === "installed") {
+                    remove();
+                    completed = app.capsuleId;
+                    return;
+                  }
+                  if (app.state === "installing") {
+                    verifiedStage = "installing";
+                  }
                 }
-                if (app.status === "destroyed") {
-                  remove();
-                  return;
-                }
-                if (app.state === "installing") {
-                  verifiedStage = "installing";
-                }
+              } catch {
+                if (!isAttemptCurrent()) return;
               }
-            } catch (failure) {
-              if (!isAttemptCurrent()) return;
-              if (
-                failure instanceof ControlApiError &&
-                (failure.status === 403 || (failure.status === 404 && Date.now() - at >= ACCEPTANCE_CHECK_MS))
-              ) {
-                remove();
-                return;
-              }
-              // Transient read errors leave the verified failed receipt intact.
+            }
+            if (!verifiedStage) {
+              remove();
+              return;
             }
           } else if (stage === "preparing" || stage === "review" || stage === "installing") {
             verifiedStage = stage;
@@ -300,7 +293,11 @@ export function followInstallActivity(
           (result.userAction.kind === "choose_module" || result.userAction.kind === "provide_inputs")) {
           verifiedStage = fresh ? "checking" : "review";
         } else if (plan.phase === "creating_capsule" || plan.phase === "planning") {
-          verifiedStage = fresh ? "checking" : "failed";
+          if (fresh) verifiedStage = "checking";
+          else {
+            remove();
+            return;
+          }
         }
         if (!verifiedStage) {
           if (result.nextAction === "none" || result.invalidated ||

@@ -92,11 +92,7 @@ function homeRows(page: { readonly apps: readonly AccessibleApp[]; readonly proj
       apps.push(fromSummary(entry));
     } else if (page.projection === "home") {
       // A draft can decorate an independently verified receipt, never create
-      // a tile, supply a launch link or enter installed-app search and counts.
-      if (entry.applied === false && entry.state === "needs_attention") {
-        recoveries.push({ id: entry.capsuleId, name: entry.name || entry.capsuleId,
-          displayName: entry.displayName, action: entry.primaryAction });
-      }
+      // a tile, supply a launch link, or appear in installed-app/recovery lists.
       pending ??= new Map();
       pending.set(entry.capsuleId, entry.applied === false
         ? { displayName: entry.displayName, iconUrl: safeInstalledAppIcon(entry.iconUrl) }

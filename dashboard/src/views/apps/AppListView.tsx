@@ -2,13 +2,11 @@ import "../../styles/app-views.css";
 import {
   batch,
   createMemo,
-  createRoot,
   createSelector,
   createEffect,
   createSignal,
   createUniqueId,
   ErrorBoundary,
-  For,
   type JSX,
   lazy,
   Match,
@@ -24,7 +22,6 @@ import {
 import { A, useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { Inbox, MoreVertical, Plus, Search, Settings2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
-import type { HomeInstallation } from "./HomeInstallTile.tsx";
 import HomeLauncherSkeleton from "./HomeLauncherSkeleton.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
@@ -33,7 +30,7 @@ import AppFace from "../../components/AppFace.tsx";
 import { resolveAppIcon } from "../../lib/app-face.ts";
 import { type AppState } from "../../lib/app-screens.ts";
 import { homeAppOpens, homeAppWaiting } from "../../lib/home-launcher.ts";
-import { locale, type MessageKey, t } from "../../i18n/index.ts";
+import { type MessageKey, t } from "../../i18n/index.ts";
 import { Button, Input, Spinner, Toast } from "../../components/ui/index.ts";
 import { appPageHref, PROVIDER_CONNECTIONS_PATH } from "../../lib/app-url.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
@@ -45,7 +42,6 @@ import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { syncLiveNeedsAttentionAppsCount } from "../../lib/live-attention.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import { createInstallActivityFeed, installActivityLabel, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import {
   cancelDashboardRecovery,
   checkingDashboardAsset,
@@ -55,8 +51,6 @@ import {
 import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 
-const loadHomeInstallTile = routeModule(() => import("./HomeInstallTile.tsx"));
-const HomeInstallTile = lazy(loadHomeInstallTile);
 const HomeTileContextMenu = lazy(routeModule(() => import("./HomeTileContextMenu.tsx")));
 const preloadTileContextMenu = () => {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
@@ -66,7 +60,6 @@ const preloadTileContextMenu = () => {
 type MarkKind = "alert" | "info" | "warn" | "quiet";
 type HomeFocus = {
   readonly capsuleId?: string;
-  readonly receiptHref?: string;
   readonly query: string;
   readonly top: number;
   readonly pages: number;
@@ -88,13 +81,10 @@ const STATE_MARK: Readonly<Partial<Record<AppState, { readonly label: MessageKey
 };
 
 export default function AppListView() {
-  return <Page title={t("apps.title")}>{(session) => <Inner
-    principalId={session().subject}
-    accountId={session().primaryAccountId ?? session().subject}
-  />}</Page>;
+  return <Page title={t("apps.title")}>{() => <Inner />}</Page>;
 }
 
-function Inner(props: { readonly principalId: string; readonly accountId: string }) {
+function Inner() {
   const location = useLocation();
   const browse = useTabBrowse(location.state);
   const navigate = useNavigate();
@@ -126,15 +116,10 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     event.preventDefault();
     navigate(link.pathname + link.search + link.hash, { state });
   }
-  const returned = browse?.homeReturn;
   const entry = location.state;
-  const activityFocus: HomeFocus | undefined = returned?.homeTop === undefined ? undefined : {
-    capsuleId: returned.activity.capsuleId, receiptHref: returned.activity.href,
-    query: browse?.memory.homeQuery ?? "", top: returned.homeTop, pages: 1,
-  };
-  const initialQuery = activityFocus?.query ?? homeFocus(entry)?.query ??
+  const initialQuery = homeFocus(entry)?.query ??
     (browse?.returning && !location.search && !readHomeToast(entry) ? browse.memory.homeQuery : undefined);
-  const { home, firstPage, cursor, pageCount, apps, names, draftRecoveries, installFace, query, setQuery, term, matches,
+  const { home, firstPage, cursor, pageCount, apps, names, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary(initialQuery);
   type ScreenEntry = ReturnType<typeof screens> extends Map<string, infer V> ? V : never;
@@ -273,78 +258,6 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     }
   };
   if (browse) createEffect(() => { browse.memory.homeQuery = query(); });
-  const installActivity = createInstallActivityFeed(() => ({
-    principalId: props.principalId,
-    accountId: props.accountId,
-    workspaceId: currentWorkspaceId() || undefined,
-  }), currentSessionCheck);
-  // Several installs can finish while a single inventory read is pending.
-  // Share that read, keeping every affected id until the response arrives.
-  // A second notification may describe the first row returned, not the last.
-  const inventoryUpdate = installActivity.inventoryChange;
-  const [settled, setSettled] = createSignal<ReturnType<typeof inventoryUpdate>>();
-  const [installCompletedToast, setInstallCompletedToast] = createSignal<{
-    readonly capsuleId: string;
-    readonly fallbackName?: string;
-  }>();
-  const completedInstallLabels = new Map<string, string>();
-  const completedCandidates = new Map<
-    string,
-    { readonly fallbackName?: string; readonly verified: boolean }
-  >();
-  const pending = new Set<string>();
-  let requested: ReturnType<typeof inventoryUpdate>;
-  let unresolved = false;
-  createEffect(on([inventoryUpdate, () => home.loading] as const, ([update, loading], previous) => {
-    if (!update) {
-      pending.clear();
-      completedCandidates.clear();
-      requested = undefined;
-      unresolved = false;
-      setSettled(undefined);
-      setInstallCompletedToast(undefined);
-      return;
-    }
-    if (update === settled()) return;
-    if (update !== previous?.[0]) {
-      const verified = update.verifiedCompleted === true;
-      for (const id of update.capsuleIds) {
-        pending.add(id);
-        const prev = completedCandidates.get(id);
-        const fallbackName = completedInstallLabels.get(id) ?? prev?.fallbackName;
-        completedCandidates.set(id, {
-          fallbackName,
-          verified: (prev?.verified ?? false) || verified,
-        });
-      }
-      unresolved ||= !!update.unresolved;
-    }
-    if (loading) return;
-    const needsRead = unresolved || [...pending].some((id) => !names().has(id));
-    unresolved = false;
-    // One read per notification at most, even if an app is inaccessible
-    // or outside the current page. Never turn missing rows into a retry loop.
-    if (needsRead && requested !== update && !home.error) {
-      requested = update;
-      void refresh();
-    } else {
-      if (!home.error && firstPage()) {
-        const candidates = [...completedCandidates.entries()].reverse();
-        const confirmed = candidates.find(([id]) => names().has(id));
-        const offPage = !confirmed && Boolean(cursor())
-          ? candidates.find(([, entry]) => entry.verified === true && Boolean(entry.fallbackName))
-          : undefined;
-        const picked = confirmed ?? offPage;
-        if (picked) {
-          const [capsuleId, entry] = picked;
-          setInstallCompletedToast({ capsuleId, fallbackName: entry.fallbackName });
-        }
-      }
-      pending.clear();
-      completedCandidates.clear();
-      setSettled(update);
-    }
-  }));
   const [searchParams, setSearchParams] = useSearchParams<{ manage?: string }>();
   const routing = useIsRouting();
   // During a slow in-app transition the launcher stays interactive. Mark
@@ -389,11 +302,11 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     }
   });
   const [handledRestore, setHandledRestore] = createSignal<unknown>();
-  const restoreKey = () => activityFocus && location.state === entry ? activityFocus : location.state;
+  const restoreKey = () => location.state;
   const restoreFocus = createMemo(() => {
     const state = restoreKey();
     if (routing() || location.pathname !== "/" || state === handledRestore()) return;
-    return state === activityFocus && returned?.isCurrent() ? activityFocus : homeFocus(state);
+    return homeFocus(state);
   });
   let library: HTMLDivElement | undefined;
   createEffect(() => {
@@ -410,10 +323,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
       setHandledRestore(state);
       return;
     }
-    const receipt = target.receiptHref && installations().find((item) =>
-      item.href === target.receiptHref && (!target.capsuleId || item.capsuleId === target.capsuleId));
-    if (!receipt && !matches().some((app) => app.id === target.capsuleId)) {
-      if (target.receiptHref && installActivity.loading()) return;
+    if (!matches().some((app) => app.id === target.capsuleId)) {
       // Follow only the current response's cursors and at most as far as
       // we already browsed. Never use a prior session's tile as data.
       if (cursor() && pageCount() < target.pages) void loadNext();
@@ -422,9 +332,9 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     }
     // Wait for the router's main-area focus and measured grid positions.
     const frame = requestAnimationFrame(() => {
-      const tile = library?.querySelector<HTMLElement>(receipt
-        ? `a.av-install-tile[href="${CSS.escape(receipt.href)}"]`
-        : `[data-capsule-id="${CSS.escape(target.capsuleId!)}"] .av-tile`);
+      const tile = library?.querySelector<HTMLElement>(
+        `[data-capsule-id="${CSS.escape(target.capsuleId!)}"] .av-tile`,
+      );
       const active = document.activeElement;
       if (tile && (active === document.body || active === library?.closest("main"))) {
         restoreListFocus(tile, target.top);
@@ -494,129 +404,19 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     const count = apps().filter((app) => app.state === "needs_attention").length;
     syncLiveNeedsAttentionAppsCount(count);
   });
-  // Keep uncommitted attempts separate from installed apps. In particular,
-  // they are neither launcher targets nor candidates for management actions.
-  const trackedInstalls = createMemo<readonly VerifiedInstallActivity[]>((previous) => {
-    if (managing()) return [];
-    const rows = installActivity.activities().filter((item) => !item.capsuleId || !names().has(item.capsuleId));
-    const update = inventoryUpdate();
-    if (update && update !== settled()) {
-      // Keep the relative order of surviving links. Using an old absolute
-      // index after an earlier icon has moved to the launcher would move a
-      // focused neighbour through the DOM and drop keyboard focus.
-      let slot = 0;
-      for (const item of previous) {
-        const present = rows.findIndex((row) => row.attemptId === item.attemptId);
-        if (present >= 0) {
-          slot = present + 1;
-        } else if (item.capsuleId && !names().has(item.capsuleId) &&
-          (item.stage === "refreshing" || update.capsuleIds.includes(item.capsuleId))) {
-          rows.splice(slot++, 0, { ...item, stage: "refreshing" });
-        }
-      }
-    }
-    return rows;
-  }, []);
-  const [resolvedInstallTiles, setResolvedInstallTiles] =
-    createSignal<() => readonly HomeInstallation[]>();
-  const [installTileRetry, setInstallTileRetry] = createSignal(0);
-  let installTileLoadStarted = false;
-  let disposeInstallTiles: (() => void) | undefined;
-  onCleanup(() => {
-    disposeInstallTiles?.();
-    disposeInstallTiles = undefined;
-  });
-  createEffect(() => {
-    installTileRetry();
-    if (trackedInstalls().length === 0 || installTileLoadStarted) return;
-    installTileLoadStarted = true;
-    void loadHomeInstallTile()
-      .then(({ createInstallTiles }) => {
-        if (disposed) return;
-        createRoot((dispose) => {
-          disposeInstallTiles = dispose;
-          const tiles = createInstallTiles(trackedInstalls, installFace);
-          setResolvedInstallTiles(() => tiles);
-        });
-      })
-      .catch(() => {
-        if (!disposed) installTileLoadStarted = false;
-      });
-  });
-  const installTiles = createMemo<readonly HomeInstallation[]>(() => {
-    const rows = trackedInstalls();
-    if (rows.length === 0) return [];
-    const loaded = resolvedInstallTiles();
-    if (loaded) return loaded();
-    return rows.map((item) => {
-      const face = installFace(item.capsuleId);
-      return face && !face.laterPage
-        ? { ...item, label: face.label || item.label, iconUrl: face.iconUrl }
-        : item;
-    });
-  });
-  createEffect(() => {
-    for (const tile of installTiles()) {
-      if (tile.capsuleId && tile.label) completedInstallLabels.set(tile.capsuleId, tile.label);
-    }
-  });
-  const completedInstallBanner = createMemo(() => {
-    const done = installCompletedToast();
-    if (!done) return undefined;
-    const base = apps().find((app) => app.id === done.capsuleId);
-    const detail = base ? readScreenDetail(base.id) : undefined;
-    const resolved = base ? (detail ? { ...base, ...detail } : base) : undefined;
-    const name = names().get(done.capsuleId) ?? done.fallbackName;
-    if (!name) return undefined;
-    const surface = resolved && homeAppOpens(resolved) ? resolved.surfaces[0] : undefined;
-    const openRoute = surface ? screenOpenRoute(resolved!.id, surface) : undefined;
-    const openAnchor = openRoute ? openRouteAnchor(openRoute) : undefined;
-    return {
-      name,
-      manageHref: appPageHref(done.capsuleId),
-      openRoute,
-      openAnchor,
-    };
-  });
-  const installations = createMemo(() => {
-    const search = term();
-    return search ? installTiles().filter((item) => item.label.toLowerCase().includes(search)) : installTiles();
-  });
   // Home is already signed in. Keep search and the Store usable while the
   // first list is in flight. A late empty response must not remove an input
   // the person is composing in or a link they just pressed.
-  // A slow receipt read must not turn a completed, empty inventory into
-  // another grid of placeholders. Keep the toolbar and the Store reachable.
-  const checkingInstalls = createMemo(() => {
-    if (managing() || installActivity.unavailable() || !firstPage()) return false;
-    if (installActivity.loading() && !home.loading) return true;
-    // When the first read already says complete there is no earlier tile
-    // to retain. Carry this same hint through the inventory handoff.
-    const change = inventoryUpdate();
-    return !!change && change !== settled() && !installations().length && !term();
-  });
-  const [slowCheck, setSlowCheck] = createSignal(false);
-  createEffect(() => {
-    if (!checkingInstalls()) {
-      setSlowCheck(false);
-      return;
-    }
-    const timer = setTimeout(() => setSlowCheck(true), 350);
-    onCleanup(() => clearTimeout(timer));
-  });
-  const showInstallCheck = createMemo(() =>
-    checkingInstalls() && (slowCheck() || (!matches().length && !installations().length)));
-  const hasLibraryContent = () =>
-    !!((managing() && draftRecoveries().length) || apps().length || cursor() || term() || installations().length || checkingInstalls());
+  const hasLibraryContent = () => Boolean(apps().length || cursor() || term());
   const [usingTools, setUsingTools] = createSignal(false);
   const firstPagePending = () => home.loading && !firstPage();
   const holdTools = () => {
-    if (!firstPage() || checkingInstalls()) setUsingTools(true);
+    if (!firstPage()) setUsingTools(true);
   };
   const showSearch = createMemo<boolean>((wasShown) => {
-    if (managing() || usingTools() || term() || installations().length || firstPagePending() || checkingInstalls()) return true;
+    if (managing() || usingTools() || term() || firstPagePending()) return true;
     if (home.loading || home.error) return wasShown;
-    return Boolean(firstPage() && (apps().length > 0 || draftRecoveries().length || cursor()));
+    return Boolean(firstPage() && (apps().length > 0 || cursor()));
   }, false);
   let searchInput: HTMLInputElement | undefined;
   let composing = false;
@@ -634,34 +434,6 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
             </div>
           )}
         </Show>
-        <Show when={completedInstallBanner()}>
-          {(done) => (
-            <div class="av-home-toast-floating" data-testid="home-install-completed-toast">
-              <Toast tone="success" onDismiss={() => setInstallCompletedToast(undefined)}>
-                <span>{t("apps.installCompleted", { name: done().name })}</span>
-                <Show
-                  when={done().openAnchor}
-                  fallback={
-                    <Button variant="secondary" size="sm" href={done().manageHref}>
-                      {t("apps.manage")}
-                    </Button>
-                  }
-                >
-                  {(openAnchor) => (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      {...openAnchor()}
-                      aria-label={openRouteAria(done().openRoute!, done().name)}
-                    >
-                      {t("app.open.cta")}
-                    </Button>
-                  )}
-                </Show>
-              </Toast>
-            </div>
-          )}
-        </Show>
         <Show when={showSearch() || home.error || retryingHome()}>
           <div class="av-section-head">
             <h1 id={titleId} tabindex="-1">{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
@@ -669,7 +441,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
               <div class="av-home-toolbar">
                 <button
                   ref={manageToggle}
-                  disabled={!managing() && !apps().length && !draftRecoveries().length}
+                  disabled={!managing() && !apps().length}
                   type="button"
                   class="av-home-manage-toggle"
                   data-testid="home-manage-toggle"
@@ -745,11 +517,6 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
               </a>
             </Show>
           </div>
-          <div class="av-home-check" aria-live="polite" aria-atomic="true" role={showInstallCheck() ? "status" : undefined}>
-            <Show when={showInstallCheck()}>
-              <span><Spinner decorative size={13} />{t("apps.checkingInstalls")}</span>
-            </Show>
-          </div>
         </Show>
         <Switch>
           <Match when={home.error || retryingHome()}>
@@ -765,15 +532,9 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
           <Match when={firstPage()}>
             <Show when={hasLibraryContent()} fallback={
               <Show when={home.loading} fallback={
-                <AppStartPanel hasToolbar={showSearch()} progress={installActivity} />
+                <AppStartPanel hasToolbar={showSearch()} />
               }><HomeLauncherSkeleton /></Show>
             }>
-              <Show when={installActivity.unavailable()}>
-                <div class="install-status-notice">
-                  <p role="alert">{t("installStore.activityUnavailable")}</p>
-                  <RetryInstallStatus progress={installActivity} />
-                </div>
-              </Show>
               <Show when={firstPage()?.surfacesFailed || failedScreens() || retryingScreens() || retryingScreenIds().size > 0}>
                 <Toast tone="error">
                   {t("apps.listIncomplete")}
@@ -786,22 +547,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                   <Button variant="secondary" size="sm" type="button" busy={retryingMore() || loadingMore()} onClick={() => void retryMore()}>{t("common.retry")}</Button>
                 </Toast>
               </Show>
-              <Show when={managing() && draftRecoveries().length > 0}>
-                <section class="install-status-notice">
-                  <h2>{t("apps.incompleteInstalls")}</h2>
-                  <ul>
-                    <For each={draftRecoveries()}>{(draft) => (
-                      <li>
-                        <A href={appPageHref(draft.id, "attention")}>
-                          {draft.name} · {t(draft.action === "fix_connection" ? "apps.state.reconnect" : "apps.reviewInstall")}
-                        </A>
-                      </li>
-                    )}</For>
-                  </ul>
-                </section>
-              </Show>
-              <Show when={term() && !(managing() && draftRecoveries().length) && !matches().length && !installations().length && searchComplete() &&
-                !installActivity.loading() && !installActivity.unavailable()}>
+              <Show when={term() && !matches().length && searchComplete()}>
                 <div class="av-search-empty-wrap">
                   <p class="av-search-empty" role="status">{t("apps.noMatches")}</p>
                   <Button variant="secondary" size="sm" type="button" onClick={clearSearch}>
@@ -815,28 +561,11 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                 <Show when={openingName()}>{(name) => t("apps.openingManagement", { name: name() })}</Show>
               </span>
               <HomeAppGrid
-                apps={matches()} installations={installations()} labelId={titleId}
+                apps={matches()} installations={[]} labelId={titleId}
                 restoreId={restoreFocus()?.capsuleId}
                 onVisible={handleVisibleApps}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
-                renderInstallation={(activity, position) => (
-                  <ErrorBoundary
-                    fallback={(_error, retry) => (
-                      <FallbackInstallTile
-                        activity={activity()}
-                        position={position()}
-                        onRetry={() => {
-                          setInstallTileRetry((n) => n + 1);
-                          retry();
-                        }}
-                      />
-                    )}
-                  >
-                    <Suspense fallback={<FallbackInstallTile activity={activity()} position={position()} />}>
-                      <HomeInstallTile activity={activity()} position={position()} />
-                    </Suspense>
-                  </ErrorBoundary>
-                )}
+                renderInstallation={() => null}
                 render={(app, position) => {
                   const mergedApp = createMemo(() => {
                     const base = app();
@@ -860,57 +589,6 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
         onChanged={refresh}
       />
     </>
-  );
-}
-
-function FallbackInstallTile(props: {
-  readonly activity: HomeInstallation;
-  readonly position: JSX.CSSProperties;
-  readonly onRetry?: () => void;
-}) {
-  let link: HTMLAnchorElement | undefined;
-  onCleanup(() => {
-    if (!link || document.activeElement !== link) return;
-    const grid = link.closest("ul");
-    const href = link.getAttribute("href") || props.activity?.href;
-    if (!grid || !href) return;
-    queueMicrotask(() => {
-      if (!grid.isConnected || document.activeElement !== document.body) return;
-      const replacement = grid.querySelector<HTMLAnchorElement>(`a.av-install-tile[href="${CSS.escape(href)}"]`);
-      replacement?.focus({ preventScroll: true });
-    });
-  });
-  onMount(() => {
-    if (!props.onRetry) return;
-    const retry = () => props.onRetry?.();
-    window.addEventListener("online", retry, { once: true });
-    onCleanup(() => window.removeEventListener("online", retry));
-  });
-  return (
-    <li style={props.position} data-testid="home-install-activity" data-capsule-id={props.activity.capsuleId}>
-      <a
-        ref={link}
-        class="av-tile av-install-tile"
-        href={props.activity.href}
-        aria-label={`${props.activity.label} · ${installActivityLabel(props.activity.stage, locale())}`}
-      >
-        <span class="av-tile-face">
-          <AppFace
-            name={props.activity.label}
-            iconUrl={props.activity.iconUrl}
-            class="av-tile-icon"
-            imageFrameClass="av-tile-icon-image"
-            imageClass="av-tile-image"
-            monogramFrameClass="av-tile-k-default"
-            monogramClass="av-tile-mono"
-          />
-          <span class="av-install-indicator" aria-hidden="true" />
-        </span>
-        <span class="av-tile-label">
-          <span class="av-tile-name">{props.activity.label}</span>
-        </span>
-      </a>
-    </li>
   );
 }
 
@@ -1387,62 +1065,23 @@ function HomeAppTile(props: {
   );
 }
 
-type ProgressReader = ReturnType<typeof createInstallActivityFeed>;
-
-function RetryInstallStatus(props: { readonly progress: ProgressReader; readonly primary?: boolean }) {
-  let button!: HTMLButtonElement;
-  let previous: Set<string> | undefined;
-  onCleanup(() => {
-    if (!previous || document.activeElement !== button) return;
-    const home = button.closest("main");
-    // Focus a single newly recovered tile, never an unrelated app. If
-    // the search or someone else's action moved focus, leave it alone.
-    queueMicrotask(() => {
-      if (!home?.isConnected || document.hidden || document.activeElement !== document.body) return;
-      const links = [...home.querySelectorAll<HTMLAnchorElement>("a.av-install-tile")]
-        .filter(link => !previous?.has(link.getAttribute("href") ?? ""));
-      const target = links.length === 1 ? links[0] : home.querySelector<HTMLElement>("h1");
-      if (target) restoreListFocus(target);
-    });
-  });
+function AppStartPanel(props: { readonly hasToolbar: boolean }) {
+  const title = () => t("apps.start.titleEmpty");
   return (
-    <button
-      ref={button}
-      type="button"
-      class={props.primary ? "av-start-action" : "tg-btn tg-btn-secondary tg-btn-sm"}
-      aria-label={t("common.retry")}
-      aria-busy={props.progress.loading()}
-      aria-disabled={props.progress.loading()}
-      onFocus={() => { previous = new Set(props.progress.activities().map(row => row.href)); }}
-      onClick={() => props.progress.retry()}
-    >
-      {t(props.progress.loading() ? "common.loading" : "common.retry")}
-    </button>
-  );
-}
-
-function AppStartPanel(props: { readonly hasToolbar: boolean; readonly progress: ProgressReader }) {
-  const title = () => t(props.progress.unavailable() ? "apps.sectionYours" : "apps.start.titleEmpty");
-  return (
-    <section class="av-start" aria-label={props.progress.unavailable() ? title() : t("apps.start.aria")}>
+    <section class="av-start" aria-label={t("apps.start.aria")}>
       <div class="av-start-copy">
         <Show when={props.hasToolbar} fallback={<h1 class="av-start-title" tabindex="-1">{title()}</h1>}>
-          <Show when={!props.progress.unavailable()}><h2 class="av-start-title">{title()}</h2></Show>
+          <h2 class="av-start-title">{title()}</h2>
         </Show>
-        <Show when={props.progress.unavailable()} fallback={<p class="av-start-sub">{t("apps.start.subtitleEmpty")}</p>}>
-          <p class="av-start-sub" role="alert">{t("installStore.activityUnavailable")}</p>
-        </Show>
+        <p class="av-start-sub">{t("apps.start.subtitleEmpty")}</p>
       </div>
       <div class="av-start-actions">
-        <Show when={props.progress.unavailable()}><RetryInstallStatus progress={props.progress} primary /></Show>
         <Show when={!props.hasToolbar}>
-          <a href="/new" class={props.progress.unavailable() ? "av-start-secondary" : "av-start-action"}>
+          <a href="/new" class="av-start-action">
             <span>{t("apps.start.optionStore")}</span>
           </a>
         </Show>
-        <Show when={!props.progress.unavailable()}>
-          <a href={PROVIDER_CONNECTIONS_PATH} class="av-start-secondary">{t("apps.start.optionConnect")}</a>
-        </Show>
+        <a href={PROVIDER_CONNECTIONS_PATH} class="av-start-secondary">{t("apps.start.optionConnect")}</a>
       </div>
     </section>
   );
