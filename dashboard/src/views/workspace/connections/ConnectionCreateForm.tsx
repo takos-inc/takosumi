@@ -175,7 +175,7 @@ function AllowanceReview(props: { workspaceId: string }) {
   const current = currentSessionCheck();
   const standaloneOrigin = runtimeStandaloneAccountOrigin();
   const [href, setHref] = createSignal<string>(
-    standaloneOrigin ? `${standaloneOrigin}/account/payment-method` : undefined as unknown as string,
+    standaloneOrigin ? `${standaloneOrigin}/account` : undefined as unknown as string,
   );
   if (billingReadOnly()) return null;
   if (!standaloneOrigin && (!isKnownSharedAuthRoutePresent() || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(props.workspaceId))) return null;

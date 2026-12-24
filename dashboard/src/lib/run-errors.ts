@@ -122,7 +122,7 @@ export function runFailureShowsHealthyStillRunning(
 }
 
 const ALLOWANCE_DIAGNOSTIC_PATTERN =
-  /\b(?:402\s+payment\s+required|payment[_ -]required|payment[_ -]failed|payment\s+method\s+(?:is\s+)?required|allowance_exhausted|insufficient_allowance|credit_limit_exceeded|allowance\s+(?:exhausted|exceeded|limit))\b/iu;
+  /\b(?:402\s+payment\s+required|payment[_ -]required|payment[_ -]failed|payment\s+method\s+(?:is\s+)?required|requires\s+an\s+allowance|settlement_allowance_id|allowance_exhausted|insufficient_allowance|credit_limit_exceeded|allowance\s+(?:exhausted|exceeded|limit))\b/iu;
 
 const DIAGNOSTIC_HTTPS_URL_PATTERN =
   /https:\/\/[a-z0-9.-]+(?::\d+)?\/account\/payment-method\b/iu;
@@ -173,7 +173,7 @@ export function billingSetupUrlForRunFailure(
       }
     }
   }
-  return normalizedOrigin ? `${normalizedOrigin}/account/payment-method` : undefined;
+  return normalizedOrigin ? `${normalizedOrigin}/account` : undefined;
 }
 
 /** Translate a run-error key, falling back to `run.summary.failedHint` if unloaded. */

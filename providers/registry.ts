@@ -27,7 +27,10 @@ export {
 } from "./types.ts";
 import { cloudflareCredentialDriver } from "./cloudflare/connection.ts";
 import { readCloudflareUsage } from "./cloudflare/usage.ts";
-import { readTakoformV1Usage } from "./takoform-v1/usage.ts";
+import {
+  mintTakoformV1Credentials,
+  readTakoformV1Usage,
+} from "./takoform-v1/usage.ts";
 import {
   mintAwsAssumeRoleCredentials,
   verifyAwsAssumeRole,
@@ -411,6 +414,7 @@ const googleServiceAccountDriver: CredentialRecipeRuntimeDriver = {
 
 const takoformV1UsageDriver: CredentialRecipeRuntimeDriver = {
   evidenceIssuer: "takoform_v1",
+  mint: mintTakoformV1Credentials,
   readUsage: readTakoformV1Usage,
 };
 

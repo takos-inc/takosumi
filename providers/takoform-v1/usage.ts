@@ -22,6 +22,7 @@ const DECIMAL_AMOUNT_PATTERN = /^-?\d+(?:\.\d+)?$/u;
 
 interface DiscoveryResult {
   readonly baseUrl: string;
+  readonly hasSettlement: boolean;
   readonly manageUrl?: string;
 }
 
@@ -67,6 +68,102 @@ function resolveRecipeEnvValue(
     }
   }
   return undefined;
+}
+
+function resolveRecipeEnvName(
+  input: CredentialRecipeDriverContext,
+  logicalName: "endpoint" | "token" | "allowance_id",
+): string | undefined {
+  const recipeRef = input.connection.credentialRecipe;
+  const recipe = REFERENCE_CREDENTIAL_RECIPES.find(
+    (candidate) => candidate.id === (recipeRef?.id ?? "takoform-v1"),
+  );
+  const mode = recipeRef?.authMode
+    ? recipe?.authModes[recipeRef.authMode]
+    : recipe?.authModes.direct_login ?? recipe?.authModes.token;
+  if (mode?.env) {
+    for (const [envName, binding] of Object.entries(mode.env)) {
+      if (binding.name === logicalName) {
+        return envName;
+      }
+    }
+  }
+  return undefined;
+}
+
+const ACTIVE_ALLOWANCE_ID_PATTERN = /^[A-Za-z0-9._:-]+$/u;
+
+export async function mintTakoformV1Credentials(
+  input: CredentialRecipeDriverContext,
+): Promise<{
+  readonly env: Readonly<Record<string, string>>;
+  readonly evidence: ReturnType<CredentialRecipeDriverContext["staticEvidence"]>;
+}> {
+  const env: Record<string, string> = { ...input.values };
+  const existingAllowance = resolveRecipeEnvValue(input, "allowance_id");
+  const rawEndpoint =
+    resolveRecipeEnvValue(input, "endpoint") ??
+    nonEmpty(readStringConfig(input.connection.scopeHints?.providerConfig, "endpoint"));
+  const token = resolveRecipeEnvValue(input, "token");
+
+  if (!existingAllowance && rawEndpoint && token) {
+    let origin: string | undefined;
+    try {
+      origin = validatePublicHttpsOrigin(rawEndpoint);
+    } catch {
+      origin = undefined;
+    }
+    if (origin) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), USAGE_TIMEOUT_MS);
+      try {
+        const discovery = await discoverTakoformV1(
+          origin,
+          input.fetch,
+          controller.signal,
+        );
+        if (discovery?.hasSettlement) {
+          const res = await safeJsonGet(
+            `${discovery.baseUrl}/allowances?status=active`,
+            {
+              accept: "application/json",
+              authorization: `Bearer ${token}`,
+            },
+            input.fetch,
+            controller.signal,
+          );
+          if (res.kind === "http" && res.ok) {
+            const active = parseAllowances(res.json).find(
+              (item) =>
+                (item.status === undefined || item.status === "active") &&
+                typeof item.id === "string" &&
+                item.id.length > 0 &&
+                item.id.length <= 128 &&
+                ACTIVE_ALLOWANCE_ID_PATTERN.test(item.id),
+            );
+            if (active?.id) {
+              const allowanceEnvName =
+                resolveRecipeEnvName(input, "allowance_id") ??
+                "TAKOFORM_ALLOWANCE_ID";
+              env[allowanceEnvName] = active.id;
+            }
+          }
+        }
+      } catch {
+        // Fail soft: leave env unchanged so non-settlement hosts and plans proceed.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  return {
+    env,
+    evidence: {
+      ...input.staticEvidence(),
+      issuer: "takoform_v1",
+    },
+  };
 }
 
 export async function readTakoformV1Usage(
@@ -277,6 +374,7 @@ async function discoverTakoformV1(
 
   return {
     baseUrl,
+    hasSettlement: doc.settlement !== undefined && doc.settlement !== null,
     ...(manageUrl ? { manageUrl } : {}),
   };
 }
