@@ -52,7 +52,8 @@ import {
 import CostSummary from "../../components/run/CostSummary.tsx";
 import PlanResourceList from "../../components/run/PlanResourceList.tsx";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
-import { isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
+import { billingSetupUrlForRunFailure, isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
+import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, retryPlanForRun } from "../../lib/run-retry.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
@@ -1683,6 +1684,23 @@ export default function InstallExecution(props: Props) {
                   )}
                 </Show>
                 <Show when={current().status === "waiting_approval"}>
+                  <Show when={isInstall() && isReviewRun(current().type) && runtimeStandaloneAccountOrigin()}>
+                    {(origin) => (
+                      <aside class="iv-setup-note" data-testid="standalone-billing-review-note">
+                        <p>{t("runError.billingReviewNotice")}</p>
+                        <Button
+                          href={`${origin()}/account/payment-method`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          variant="secondary"
+                          size="sm"
+                          icon={<ExternalLink size={16} />}
+                        >
+                          {t("runError.billingReviewCta")}
+                        </Button>
+                      </aside>
+                    )}
+                  </Show>
                   <div class="iv-action-row">
                     <Button
                       type="button"
@@ -1845,6 +1863,19 @@ export default function InstallExecution(props: Props) {
                 <p>{planBillingDenied() && current().errorCode === "plan_billing_denied" && billingReadOnly()
                   ? t("installStore.runnerReadOnly") : runFailureHint(current().errorCode, logLatest()?.logs.diagnostics)}</p>
                 <div class="iv-action-row">
+                  <Show when={billingSetupUrlForRunFailure(current().errorCode, logLatest()?.logs.diagnostics, runtimeStandaloneAccountOrigin())}>
+                    {(setupUrl) => (
+                      <Button
+                        href={setupUrl()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        variant="primary"
+                        icon={<ExternalLink size={16} />}
+                      >
+                        {t("runError.billingSetupCta")}
+                      </Button>
+                    )}
+                  </Show>
                   <Show when={!applyRequiresRecovery() && isInstall() && isApplyRun(current().type) && canRetryApply()}>
                     <Button type="button" variant="primary" busy={restarting()} disabled={discarding()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>
                   </Show>

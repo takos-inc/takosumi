@@ -35,6 +35,7 @@ import { billingReadOnly } from "../../account/lib/billing-display.ts";
 import { billingContributionHref, isHostedBillingLink } from "../../../lib/hosted-billing-link.ts";
 import { loadPlatformContributions, platformContributionsForSlot } from "../../../lib/platform-contributions.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
+import { runtimeStandaloneAccountOrigin } from "../../../lib/runtime-capabilities.ts";
 import { registerSessionReset } from "../../../lib/session-reset.ts";
 import { ExternalLink, Plus, Trash } from "lucide-solid";
 import {
@@ -172,19 +173,25 @@ function credentialFieldKey(field: ProviderCredentialField): string {
 function AllowanceReview(props: { workspaceId: string }) {
   const id = createUniqueId();
   const current = currentSessionCheck();
-  const [href, setHref] = createSignal<string>();
-  if (billingReadOnly() || !isKnownSharedAuthRoutePresent() || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(props.workspaceId)) return null;
+  const standaloneOrigin = runtimeStandaloneAccountOrigin();
+  const [href, setHref] = createSignal<string>(
+    standaloneOrigin ? `${standaloneOrigin}/account/payment-method` : undefined as unknown as string,
+  );
+  if (billingReadOnly()) return null;
+  if (!standaloneOrigin && (!isKnownSharedAuthRoutePresent() || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(props.workspaceId))) return null;
   // The optional billing link must not suspend or replace the connection form.
-  const controller = new AbortController();
-  onCleanup(() => controller.abort());
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
-  void loadPlatformContributions({ signal }).then((catalog) => {
-    if (signal.aborted || !current() || !isKnownSharedAuthRoutePresent()) return;
-    const account = platformContributionsForSlot(catalog, "workspace.billing").find(
-      (item) => isHostedBillingLink(item) && item.href === "/api/v1/billing/account",
-    );
-    if (account) setHref(billingContributionHref(account, props.workspaceId, false));
-  }).catch(() => {});
+  if (!standaloneOrigin && isKnownSharedAuthRoutePresent() && /^[A-Za-z0-9_.:-]{1,128}$/u.test(props.workspaceId)) {
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
+    void loadPlatformContributions({ signal }).then((catalog) => {
+      if (signal.aborted || !current() || !isKnownSharedAuthRoutePresent()) return;
+      const account = platformContributionsForSlot(catalog, "workspace.billing").find(
+        (item) => isHostedBillingLink(item) && item.href === "/api/v1/billing/account",
+      );
+      if (account) setHref(billingContributionHref(account, props.workspaceId, false));
+    }).catch(() => {});
+  }
   return (
     <Show when={href()} keyed>
       {(url) => (
