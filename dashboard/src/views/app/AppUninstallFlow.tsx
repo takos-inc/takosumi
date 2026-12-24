@@ -68,6 +68,7 @@ export interface AppUninstallFlowProps {
   ) => JSX.Element;
   readonly onDone: () => void;
   readonly onClose: () => void;
+  readonly onForceRemove?: () => void;
 }
 
 function isRunReadUnavailable(error: unknown): boolean {
@@ -833,6 +834,11 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
             />
             {technicalDetails()}
             <div class="ap-row-actions">
+              <Show when={props.onForceRemove}>
+                <Button variant="danger" type="button" onClick={() => props.onForceRemove?.()}>
+                  {t("app.uninstall.forceRemoveCta")}
+                </Button>
+              </Show>
               <Button variant="secondary" type="button" onClick={props.onClose}>
                 {t("app.review.close")}
               </Button>
@@ -864,6 +870,11 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
               </Show>
               {technicalDetails()}
               <div class="ap-row-actions">
+                <Show when={props.onForceRemove}>
+                  <Button variant="danger" type="button" onClick={() => props.onForceRemove?.()}>
+                    {t("app.uninstall.forceRemoveCta")}
+                  </Button>
+                </Show>
                 <Button variant="ghost" type="button" onClick={props.onClose}>
                   {t("app.review.close")}
                 </Button>
@@ -965,6 +976,11 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
                   onClick={(event) => retryTransition(event.currentTarget)}
                 >
                   {t("common.retry")}
+                </Button>
+              </Show>
+              <Show when={props.onForceRemove}>
+                <Button variant="danger" type="button" onClick={() => props.onForceRemove?.()}>
+                  {t("app.uninstall.forceRemoveCta")}
                 </Button>
               </Show>
               <Button

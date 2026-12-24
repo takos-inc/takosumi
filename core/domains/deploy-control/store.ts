@@ -1561,6 +1561,16 @@ export type CommitCapsuleAbandonmentResult =
   | { readonly kind: "conflict"; readonly current: Capsule }
   | { readonly kind: "not-found" };
 
+/** Atomically removes a Capsule (applied or unapplied) from Takosumi without remote destroy. */
+export interface CommitCapsuleForceRemovalInput {
+  readonly capsuleId: string;
+  readonly expected: CapsuleAbandonmentExpected;
+  readonly expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority;
+  readonly updatedAt: string;
+}
+
+export type CommitCapsuleForceRemovalResult = CommitCapsuleAbandonmentResult;
+
 export type CapsuleLifecycleMutation =
   | {
       readonly kind: "status";
@@ -1691,6 +1701,44 @@ export function capsuleAbandonmentTerminalCapsule(
   });
 }
 
+/** Build the terminal force-removal projection from an observed Capsule. */
+export function capsuleForceRemovalTerminalCapsule(
+  capsule: Capsule,
+  updatedAt: string,
+): Capsule {
+  const {
+    uninstall: _uninstall,
+    currentOutputId: _currentOutputId,
+    ...rest
+  } = capsule;
+  return normalizeCapsule({
+    ...rest,
+    status: "destroyed",
+    updatedAt,
+  });
+}
+
+/**
+ * Read-only exact replay fence for owner force removal without remote destroy.
+ */
+export function capsuleForceRemovalTerminalMatches(
+  capsule: Capsule,
+  executionAuthorityEpoch: number,
+  expected: CapsuleAbandonmentExpected,
+  updatedAt: string,
+): boolean {
+  return expected.status !== "destroyed" &&
+    capsule.workspaceId === expected.workspaceId &&
+    capsule.environment === expected.environment &&
+    capsule.status === "destroyed" &&
+    capsule.updatedAt === updatedAt &&
+    executionAuthorityEpoch === expected.executionAuthorityEpoch + 1 &&
+    capsule.currentStateVersionId === expected.currentStateVersionId &&
+    capsule.currentStateGeneration === expected.currentStateGeneration &&
+    capsule.currentOutputId === undefined &&
+    capsule.uninstall === undefined;
+}
+
 /**
  * Read-only exact replay fence for local abandonment. A destroyed row never
  * authorizes a new cleanup; replay is accepted only when the terminal record
@@ -1747,6 +1795,13 @@ export function assertCapsuleAbandonmentInput(
   if (typeof input.updatedAt !== "string" || input.updatedAt.trim().length === 0) {
     throw new TypeError("updatedAt must be a non-empty string");
   }
+}
+
+/** Validate force-removal command shape before an adapter opens a transaction. */
+export function assertCapsuleForceRemovalInput(
+  input: CommitCapsuleForceRemovalInput,
+): void {
+  assertCapsuleAbandonmentInput(input);
 }
 
 export function capsuleLifecycleMutationPatch(
@@ -3926,6 +3981,10 @@ export interface OpenTofuControlStore
   commitCapsuleAbandonment(
     input: CommitCapsuleAbandonmentInput,
   ): Promise<CommitCapsuleAbandonmentResult>;
+  /** Atomically removes any Capsule without running remote OpenTofu destroy. */
+  commitCapsuleForceRemoval?(
+    input: CommitCapsuleForceRemovalInput,
+  ): Promise<CommitCapsuleForceRemovalResult>;
   /** Private epoch read that does not reinterpret current Run safety. */
   getCapsuleExecutionAuthorityEpoch(
     capsuleId: string,
@@ -7027,6 +7086,82 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     }
 
     const updated = capsuleAbandonmentTerminalCapsule(current, input.updatedAt);
+    if (bindingCandidates.length > 0) {
+      for (const [key, candidate] of this.#providerBindingSets) {
+        if (
+          candidate.capsuleId === current.id &&
+          candidate.environment === current.environment
+        ) {
+          this.#providerBindingSets.delete(key);
+        }
+      }
+    }
+    this.#setCapsule(updated);
+    return Promise.resolve({ kind: "updated", capsule: updated });
+  }
+
+  commitCapsuleForceRemoval(
+    input: CommitCapsuleForceRemovalInput,
+  ): Promise<CommitCapsuleForceRemovalResult> {
+    input = structuredClone(input);
+    assertCapsuleForceRemovalInput(input);
+    const current = this.#capsules.get(input.capsuleId);
+    if (!current) return Promise.resolve({ kind: "not-found" });
+    const epoch = this.#capsuleExecutionAuthorityEpochs.get(current.id) ?? 1;
+    const bindingCandidates = Array.from(this.#providerBindingSets.values())
+      .filter(
+        (candidate) =>
+          candidate.capsuleId === current.id &&
+          candidate.environment === current.environment,
+      );
+    const binding = bindingCandidates[0];
+    if (
+      binding === undefined &&
+      capsuleForceRemovalTerminalMatches(
+        current,
+        epoch,
+        input.expected,
+        input.updatedAt,
+      )
+    ) {
+      return Promise.resolve({ kind: "unchanged", capsule: current });
+    }
+    if (
+      current.status === "destroyed" ||
+      current.workspaceId !== input.expected.workspaceId ||
+      current.environment !== input.expected.environment ||
+      !capsuleLifecycleRevisionMatches(current, epoch, input.expected)
+    ) {
+      return Promise.resolve({ kind: "conflict", current });
+    }
+    if (
+      bindingCandidates.some(
+        (candidate) => !providerBindingSetTargetsCapsule(candidate, current),
+      )
+    ) {
+      return Promise.resolve({ kind: "conflict", current });
+    }
+    const management = this.#workspaceManagement.get(current.workspaceId);
+    if (
+      management === undefined ||
+      management.managementState !== "active" ||
+      input.expectedWorkspaceManagementAuthority.workspaceId !==
+        current.workspaceId ||
+      input.expectedWorkspaceManagementAuthority.managementEpoch !==
+        management.managementEpoch
+    ) {
+      return Promise.resolve({ kind: "conflict", current });
+    }
+    const applyInFlight = Array.from(this.#runs.values()).some(
+      (row) =>
+        isApplyRunRecord(row) &&
+        row.capsuleId === current.id &&
+        (row.status === "queued" || row.status === "running"),
+    );
+    if (applyInFlight) {
+      return Promise.resolve({ kind: "conflict", current });
+    }
+    const updated = capsuleForceRemovalTerminalCapsule(current, input.updatedAt);
     if (bindingCandidates.length > 0) {
       for (const [key, candidate] of this.#providerBindingSets) {
         if (

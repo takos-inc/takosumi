@@ -155,6 +155,7 @@ export interface AppReviewPanelController {
   readonly reservedRemovalControl: (readReceipt: () => RemovalReceipt | undefined) => JSX.Element;
   readonly refreshUnconfirmedUninstallReview: (held?: ActiveReview) => void;
   readonly openRunReview: (runId: string, runType: RunType) => void;
+  readonly onForceRemove?: () => void;
   readonly navigate: (path: string) => void;
   readonly sectionLoading: () => JSX.Element;
 }
@@ -365,6 +366,7 @@ export default function AppReviewPanel(props: {
                 uninstallReviewRecovery(active(), runId, stage, disabled)}
               onDone={props.onDone}
               onClose={props.onClose}
+              {...(ctrl.onForceRemove ? { onForceRemove: ctrl.onForceRemove } : {})}
             />
           </Suspense>
         </ErrorBoundary>

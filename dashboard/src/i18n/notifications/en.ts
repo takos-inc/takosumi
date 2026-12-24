@@ -40,6 +40,8 @@ export const enNotifications: Record<keyof typeof jaNotifications, string> = {
   "notif.event.driftNamed": "The cloud state of “{name}” differs from its record",
   "notif.event.failed": "{operation} failed",
   "notif.event.failedNamed": "{operation} for “{name}” failed",
+  "notif.event.forceRemoved": "Removed an app from Takosumi",
+  "notif.event.forceRemovedNamed": "Removed “{name}” from Takosumi",
   "notif.event.groupCreated": "Started a grouped update",
   "notif.event.installCreated": "Started installing “{name}”",
   "notif.event.installCreatedEnv": "Environment: {env}",

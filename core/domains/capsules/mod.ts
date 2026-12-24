@@ -1360,6 +1360,91 @@ export class CapsulesService {
       : await abandon();
   }
 
+  async forceRemoveCapsule(
+    id: string,
+    reason: string,
+    expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
+  ): Promise<Capsule> {
+    const suppliedAuthority = expectedWorkspaceManagementAuthority === undefined
+      ? undefined
+      : { ...expectedWorkspaceManagementAuthority };
+    const existing = await this.#requireCapsule(id);
+    if (existing.status === "destroyed") {
+      await this.#revokeCapsuleInterfaceLinks?.(existing.workspaceId, existing.id);
+      await this.#retireAbandonedSource(existing);
+      return existing;
+    }
+    const commit = this.#store.commitCapsuleForceRemoval;
+    if (typeof commit !== "function") {
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        `capsule ${id} force removal is unavailable`,
+        { reason: "capsule_force_remove_unavailable" },
+      );
+    }
+    const prepared = await this.#prepareCapsuleLifecycle(id, suppliedAuthority);
+    const remove = async (): Promise<Capsule> => {
+      const current = prepared.capsule;
+      const result = await commit.call(this.#store, {
+        capsuleId: current.id,
+        expected: {
+          ...capsuleLifecycleExpected(
+            current,
+            prepared.executionAuthorityEpoch,
+          ),
+          workspaceId: current.workspaceId,
+          environment: current.environment,
+        },
+        expectedWorkspaceManagementAuthority:
+          prepared.expectedWorkspaceManagementAuthority,
+        updatedAt: this.#now().toISOString(),
+      });
+      if (result.kind === "not-found") {
+        throw new OpenTofuControllerError(
+          "not_found",
+          `capsule ${current.id} not found`,
+        );
+      }
+      if (result.kind === "conflict") {
+        throw new OpenTofuControllerError(
+          "failed_precondition",
+          `capsule ${current.id} lifecycle changed or has an active apply run before force removal`,
+          { reason: CAPSULE_LIFECYCLE_BUSY_REASON },
+        );
+      }
+      const updated = result.capsule;
+      await this.#revokeCapsuleInterfaceLinks?.(updated.workspaceId, updated.id);
+      if (result.kind === "unchanged") {
+        await this.#retireAbandonedSource(updated);
+        return updated;
+      }
+      await this.#activity.record({
+        workspaceId: updated.workspaceId,
+        action: "capsule.force_removed",
+        targetType: "capsule",
+        targetId: updated.id,
+        metadata: {
+          name: updated.name,
+          environment: updated.environment,
+          reason,
+          remoteDestroySkipped: true,
+        },
+      });
+      await this.#retireAbandonedSource(updated);
+      return updated;
+    };
+    const admission = this.#capsuleLifecycleAdmission;
+    return admission
+      ? await admission(
+          {
+            capsule: structuredClone(prepared.capsule),
+            holderId: this.#newId("capsule-force-remove"),
+          },
+          () => remove(),
+        )
+      : await remove();
+  }
+
   async #retireAbandonedSource(capsule: Capsule): Promise<void> {
     if (!this.#retireOwnedSource) return;
     try {

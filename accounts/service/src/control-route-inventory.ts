@@ -324,6 +324,12 @@ export const PUBLIC_SESSION_CONTROL_ENDPOINTS: readonly PublicSessionControlEndp
     },
     {
       method: "POST",
+      path: "/api/v1/capsules/{capsuleId}/force-remove",
+      summary: "Remove a Capsule from Takosumi without running remote OpenTofu destroy",
+      auth: "account-session",
+    },
+    {
+      method: "POST",
       path: "/api/v1/capsules/{capsuleId}/cancel-uninstall",
       summary: "Cancel a scheduled uninstall during its grace period",
       auth: "account-session",

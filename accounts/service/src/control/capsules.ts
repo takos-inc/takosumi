@@ -171,6 +171,7 @@ export async function handleCapsules(
         (method === "DELETE" && segments.length === 2) ||
         (method === "POST" && segments.length === 3 && (
           segments[2] === "abandon" ||
+          segments[2] === "force-remove" ||
           segments[2] === "uninstall" ||
           segments[2] === "cancel-uninstall" ||
           segments[2] === "cancel-uninstall-reservation"
@@ -286,6 +287,42 @@ export async function handleCapsules(
         reason: "restart requested before first successful apply",
         expectedWorkspaceManagementAuthority: requireCapturedManagement(),
       });
+    }
+    if (leaf === "force-remove" && segments.length === 3) {
+      if (method !== "POST") return methodNotAllowed("POST");
+      if (!directUninstallRequester || ctx.session.uninstallRequester?.subject !== actor) {
+        return errorJson(
+          "forbidden",
+          "Force removal requires an authenticated direct owner session.",
+          403,
+          undefined,
+          {},
+          { reason: "capsule_uninstall_requester_unavailable" },
+        );
+      }
+      const forceRemove = operations.capsules.forceRemoveCapsule;
+      if (typeof forceRemove !== "function") {
+        throw new OpenTofuControllerError(
+          "failed_precondition",
+          `capsule ${capsule.id} force removal is unavailable`,
+          { reason: "capsule_force_remove_unavailable" },
+        );
+      }
+      if (capsule.status === "destroyed") {
+        await forceRemove.call(
+          operations.capsules,
+          capsule.id,
+          "owner requested force removal without remote destroy",
+        );
+        return json({ capsule: publicCapsule(capsule), alreadyDeleted: true });
+      }
+      const updated = await forceRemove.call(
+        operations.capsules,
+        capsule.id,
+        "owner requested force removal without remote destroy",
+        requireCapturedManagement(),
+      );
+      return json({ capsule: publicCapsule(updated), forceRemoved: true });
     }
     if (leaf === "uninstall" && (segments.length === 3 || method === "DELETE")) {
       if (segments.length === 3 && method !== "POST") return methodNotAllowed("POST");
@@ -672,6 +709,7 @@ async function capsuleRouteAppAction(
   if (leaf === undefined) return method === "DELETE" ? "uninstall" : "change_settings";
   switch (leaf) {
     case "abandon":
+    case "force-remove":
     case "uninstall":
     case "cancel-uninstall":
     case "cancel-uninstall-reservation":

@@ -87,6 +87,7 @@ function eventTime(event: ActivityEvent): number {
  * never-applied app, or a discarded install) or torn down by a destroy. */
 const APP_REMOVED_ACTIONS: ReadonlySet<string> = new Set([
   "capsule.abandoned",
+  "capsule.force_removed",
   "run.destroyed",
 ]);
 

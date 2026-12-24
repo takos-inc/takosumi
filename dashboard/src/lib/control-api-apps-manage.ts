@@ -288,6 +288,7 @@ export interface DeleteCapsuleResult {
   readonly run?: unknown;
   readonly graceDays?: number;
   readonly abandoned?: boolean;
+  readonly forceRemoved?: boolean;
   readonly alreadyDeleted?: boolean;
   readonly projectionStatus?: string;
 }
@@ -366,6 +367,16 @@ export async function abandonUnappliedCapsule(
   const capsule = await withControlDeadline("Unfinished install read", { ...options, cache: "no-store" },
     (scope) => getCapsule(expected.id, scope));
   return matchesAbandonedCapsule(capsule, expected);
+}
+
+export async function forceRemoveCapsule(
+  capsuleId: string,
+  options: Pick<RequestOpts, "isCurrent"> = {},
+): Promise<DeleteCapsuleResult> {
+  return await controlFetch<DeleteCapsuleResult>(
+    `${BASE}/capsules/${encodeURIComponent(capsuleId)}/force-remove`,
+    { method: "POST", ...options },
+  );
 }
 
 /**

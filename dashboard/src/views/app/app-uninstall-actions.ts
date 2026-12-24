@@ -1,6 +1,6 @@
 import type { Capsule, CapsuleAppView, RunType } from "../../lib/control-api-core.ts";
 import { ControlApiError, extractRunId } from "../../lib/control-api-core.ts";
-import { cancelCapsuleUninstall, deleteCapsule } from "../../lib/control-api-apps.ts";
+import { cancelCapsuleUninstall, deleteCapsule, forceRemoveCapsule } from "../../lib/control-api-apps.ts";
 import { getRun } from "../../lib/control-api-runs.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
 import {
@@ -252,6 +252,44 @@ export async function executeCancelUninstall(ctx: UninstallActionContext): Promi
       return;
     }
     await executeRecoverUninstall(ctx, { ...operation, message: friendlyError(cause, t).message });
+  } finally {
+    if (ctx.sameUninstallScope(operation)) ctx.setUninstallBusy(false);
+  }
+}
+
+export async function executeForceRemoveCapsule(ctx: UninstallActionContext): Promise<void> {
+  const inst = ctx.capsule();
+  if (!inst || !ctx.isOwner() || ctx.uninstallBusy()) return;
+  const selection = ctx.uninstallAttempt("schedule", inst);
+  ctx.refs.confirmation?.abort();
+  const confirmation = new AbortController();
+  ctx.refs.confirmation = confirmation;
+  const ok = await ctx.confirm({
+    signal: confirmation.signal,
+    title: t("app.uninstall.forceRemoveConfirmTitle", { name: ctx.displayName() }),
+    message: t("app.uninstall.forceRemoveConfirmBody"),
+    confirmText: t("app.uninstall.forceRemoveCta"),
+    cancelText: t("common.cancel"),
+    danger: true,
+  });
+  if (ctx.refs.confirmation === confirmation) ctx.refs.confirmation = undefined;
+  if (!ok || !ctx.ownsUninstall(selection) || ctx.uninstallBusy()) return;
+  const operation = { ...selection, epoch: ctx.nextUninstallEpoch() };
+  ctx.setUninstallBusy(true);
+  ctx.setUninstallError(undefined);
+  ctx.setUninstallRecovery(undefined);
+  try {
+    const result = await forceRemoveCapsule(inst.id, { isCurrent: () => ctx.ownsUninstall(operation) });
+    if (!ctx.ownsUninstall(operation)) return;
+    if (result.capsule?.status === "destroyed" || result.forceRemoved || result.alreadyDeleted) {
+      ctx.leaveRemovedApp();
+      return;
+    }
+    await executeRecoverUninstall(ctx, operation);
+  } catch (cause) {
+    if (!ctx.ownsUninstall(operation)) return;
+    ctx.setReview(undefined);
+    ctx.setUninstallError(friendlyError(cause, t).message);
   } finally {
     if (ctx.sameUninstallScope(operation)) ctx.setUninstallBusy(false);
   }
