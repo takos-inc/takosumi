@@ -1689,7 +1689,7 @@ export default function InstallExecution(props: Props) {
                       <aside class="iv-setup-note" data-testid="standalone-billing-review-note">
                         <p>{t("runError.billingReviewNotice")}</p>
                         <Button
-                          href={`${origin()}/account/payment-method`}
+                          href={`${origin()}/account`}
                           target="_blank"
                           rel="noopener noreferrer"
                           variant="secondary"

@@ -2,7 +2,10 @@
 import { describe, expect, test } from "bun:test";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../providers/credential-recipes.generated.ts";
-import { readTakoformV1Usage } from "../../providers/takoform-v1/usage.ts";
+import {
+  mintTakoformV1Credentials,
+  readTakoformV1Usage,
+} from "../../providers/takoform-v1/usage.ts";
 
 const NOW = new Date("2026-12-10T12:00:00.000Z");
 
@@ -424,5 +427,133 @@ describe("Takoform v1 native usage driver", () => {
         }
       }
     }
+  });
+});
+
+describe("Takoform v1 dynamic allowance minting", () => {
+  test("injects active allowance ID when settlement is advertised and none is stored", async () => {
+    const requested: string[] = [];
+    const minted = await mintTakoformV1Credentials({
+      connection: fakeConnection({
+        envNames: ["TAKOFORM_ENDPOINT", "TAKOFORM_TOKEN"],
+      }),
+      values: {
+        TAKOFORM_ENDPOINT: "https://api.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async (url, init) => {
+        requested.push(url);
+        if (url === "https://api.example.com/.well-known/takoform") {
+          return Response.json({
+            api: "takoform.com/v1",
+            baseUrl: "https://api.example.com/takoform/v1",
+            settlement: { publicOfferings: false },
+          });
+        }
+        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer synthetic-token");
+        if (url === "https://api.example.com/takoform/v1/allowances?status=active") {
+          return Response.json({
+            items: [
+              { id: "alw_closed", status: "closed", asset: "USD" },
+              { id: "alw_active_01", status: "active", asset: "USD" },
+            ],
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    expect(requested).toEqual([
+      "https://api.example.com/.well-known/takoform",
+      "https://api.example.com/takoform/v1/allowances?status=active",
+    ]);
+    expect(minted.env).toEqual({
+      TAKOFORM_ENDPOINT: "https://api.example.com",
+      TAKOFORM_TOKEN: "synthetic-token",
+      TAKOFORM_ALLOWANCE_ID: "alw_active_01",
+    });
+  });
+
+  test("preserves existing allowance ID without issuing remote requests", async () => {
+    let calls = 0;
+    const minted = await mintTakoformV1Credentials({
+      connection: fakeConnection(),
+      values: {
+        TAKOFORM_ENDPOINT: "https://api.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+        TAKOFORM_ALLOWANCE_ID: "alw_pinned",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async () => {
+        calls += 1;
+        return new Response(null, { status: 500 });
+      },
+    });
+    expect(calls).toBe(0);
+    expect(minted.env.TAKOFORM_ALLOWANCE_ID).toBe("alw_pinned");
+  });
+
+  test("fails soft when host omits settlement, returns no active allowance, or errors", async () => {
+    const noSettlement = await mintTakoformV1Credentials({
+      connection: fakeConnection({ envNames: ["TAKOFORM_ENDPOINT", "TAKOFORM_TOKEN"] }),
+      values: {
+        TAKOFORM_ENDPOINT: "https://api.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async (url) => {
+        if (url.endsWith("/.well-known/takoform")) {
+          return Response.json({
+            api: "takoform.com/v1",
+            baseUrl: "https://api.example.com/takoform/v1",
+          });
+        }
+        throw new Error("should not query allowances without settlement");
+      },
+    });
+    expect(noSettlement.env.TAKOFORM_ALLOWANCE_ID).toBeUndefined();
+
+    const emptyAllowances = await mintTakoformV1Credentials({
+      connection: fakeConnection({ envNames: ["TAKOFORM_ENDPOINT", "TAKOFORM_TOKEN"] }),
+      values: {
+        TAKOFORM_ENDPOINT: "https://api.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async (url) => {
+        if (url.endsWith("/.well-known/takoform")) {
+          return Response.json({
+            api: "takoform.com/v1",
+            baseUrl: "https://api.example.com/takoform/v1",
+            settlement: { publicOfferings: false },
+          });
+        }
+        return Response.json({ items: [] });
+      },
+    });
+    expect(emptyAllowances.env.TAKOFORM_ALLOWANCE_ID).toBeUndefined();
+
+    const networkErr = await mintTakoformV1Credentials({
+      connection: fakeConnection({ envNames: ["TAKOFORM_ENDPOINT", "TAKOFORM_TOKEN"] }),
+      values: {
+        TAKOFORM_ENDPOINT: "https://api.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async () => {
+        throw new Error("offline");
+      },
+    });
+    expect(networkErr.env.TAKOFORM_ALLOWANCE_ID).toBeUndefined();
   });
 });

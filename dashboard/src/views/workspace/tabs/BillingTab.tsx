@@ -949,22 +949,22 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
               <CardSection>
                 <div class="iv-action-row">
                   <Button
-                    href={`${origin()}/account/payment-method`}
+                    href={`${origin()}/account`}
                     target="_blank"
                     rel="noopener noreferrer"
                     variant="primary"
                     icon={<ExternalLink size={16} />}
                   >
-                    {t("billing.standalone.addPaymentMethod")}
+                    {t("billing.standalone.openAccount")}
                   </Button>
                   <Button
-                    href={`${origin()}/account`}
+                    href={`${origin()}/account/payment-method`}
                     target="_blank"
                     rel="noopener noreferrer"
                     variant="secondary"
                     icon={<ExternalLink size={16} />}
                   >
-                    {t("billing.standalone.openAccount")}
+                    {t("billing.standalone.addPaymentMethod")}
                   </Button>
                 </div>
               </CardSection>

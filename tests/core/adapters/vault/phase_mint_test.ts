@@ -1811,3 +1811,55 @@ test("mintForCapsuleProviderBindings bundle never serializes its values", async 
   expect(JSON.stringify(bundle)).not.toContain("cf-secret-token");
   expect(`${bundle}`).not.toContain("cf-secret-token");
 });
+
+test("mintForCapsuleProviderBindings permits takoform-v1 dynamic TAKOFORM_ALLOWANCE_ID", async () => {
+  const { store, vault } = makeVault({
+    fetch: (async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target === "https://api.example.com/.well-known/takoform") {
+        return Response.json({
+          api: "takoform.com/v1",
+          baseUrl: "https://api.example.com/takoform/v1",
+          settlement: { publicOfferings: false },
+        });
+      }
+      if (target === "https://api.example.com/takoform/v1/allowances?status=active") {
+        return Response.json({
+          items: [{ id: "alw_vault_01", status: "active", asset: "USD" }],
+        });
+      }
+      return new Response(null, { status: 404 });
+    }) as typeof fetch,
+  });
+  const created = await vault.register(
+    {
+      provider: "registry.opentofu.org/takos-inc/edge",
+      credentialRecipe: {
+        id: "takoform-v1",
+        authMode: "direct_login",
+        secretPartition: "provider-credentials",
+      },
+      scope: "workspace",
+      workspaceId: "space_1",
+      values: {
+        TAKOFORM_ENDPOINT: "https://api.example.com",
+        TAKOFORM_TOKEN: "tok_synthetic_vault",
+      },
+    },
+    undefined,
+    "fixture-owner",
+  );
+  await markVerified(store, created);
+  const bundle = await vault.mintForCapsuleProviderBindings("space_1", [
+    {
+      provider: "registry.opentofu.org/takos-inc/edge",
+      alias: "main",
+      connectionId: created.id,
+    },
+  ]);
+  expect(bundle.env).toEqual({
+    TAKOFORM_ENDPOINT: "https://api.example.com",
+    TAKOFORM_TOKEN: "tok_synthetic_vault",
+    TAKOFORM_ALLOWANCE_ID: "alw_vault_01",
+  });
+});

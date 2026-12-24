@@ -2983,7 +2983,19 @@ export class StaticSecretConnectionVault implements ConnectionVault {
             ),
           })
         : await driver.mint(baseContext);
-      assertDriverMintMatchesResolvedRecipe(connection, minted);
+      const installedMode =
+        connection.credentialRecipe && !connection.credentialRecipe.declaredEnv
+          ? this.#credentialRecipeResolver(connection.credentialRecipe.id)
+              ?.authModes[connection.credentialRecipe.authMode]
+          : undefined;
+      const recipeAllowedEnvNames = installedMode?.env
+        ? Object.keys(installedMode.env).filter((name) => name !== "*")
+        : [];
+      assertDriverMintMatchesResolvedRecipe(
+        connection,
+        minted,
+        recipeAllowedEnvNames,
+      );
       const evidence = validatedProviderCredentialMintEvidence({
         evidence: minted.evidence,
         connectionId: connection.id,
@@ -4418,8 +4430,12 @@ function assertDriverMintMatchesResolvedRecipe(
     readonly env: Readonly<Record<string, string>>;
     readonly files?: readonly MintedFile[];
   },
+  extraAllowedEnvNames: readonly string[] = [],
 ): void {
-  const allowedEnvNames = new Set(connection.envNames);
+  const allowedEnvNames = new Set([
+    ...connection.envNames,
+    ...extraAllowedEnvNames,
+  ]);
   for (const name of Object.keys(minted.env)) {
     if (!allowedEnvNames.has(name)) {
       throw new ConnectionVaultError(
