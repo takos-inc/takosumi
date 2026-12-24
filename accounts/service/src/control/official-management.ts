@@ -42,7 +42,7 @@ function exempt(method: string, parts: readonly string[]): boolean {
   // Stopping work and cancellation stay possible during suspension.
   if (method === "POST" && root === "runs" && parts.length === 3 && detail === "cancel") return true;
   if (method === "POST" && root === "capsules" && parts.length === 3 && detail === "uninstall") return true;
-  if (method === "POST" && root === "capsules" && parts.length === 3 && ["destroy-plan", "backups", "abandon"].includes(detail ?? "")) return true;
+  if (method === "POST" && root === "capsules" && parts.length === 3 && ["destroy-plan", "backups", "abandon", "force-remove"].includes(detail ?? "")) return true;
   if (method === "POST" && root === "workspaces" && parts.length === 3 && detail === "backups") return true;
   if (method === "POST" && root === "state-versions" && parts.length === 3 && ["rollback-plan", "rollback-plan-if-current"].includes(detail ?? "")) return true;
   if (method === "DELETE" && root === "capsules" && parts.length === 2) return true;

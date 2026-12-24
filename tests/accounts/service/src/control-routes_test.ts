@@ -1314,6 +1314,93 @@ test("Capsule abandon action is idempotent and never falls through to a destroy 
   expect(destroyPlanCalls).toBe(0);
 });
 
+test("POST /capsules/:id/force-remove removes an applied capsule for direct owner and rejects invalid method or non-direct requester", async () => {
+  const fixture = operationsFixture();
+  let capsule = {
+    ...(await fixture.operations.capsules.getCapsule("cap_1")),
+    status: "active" as const,
+    currentStateVersionId: "state_1",
+    currentStateGeneration: 1,
+  };
+  let calls = 0;
+  const operations = {
+    ...fixture.operations,
+    capsules: {
+      ...fixture.operations.capsules,
+      getCapsule: async () => capsule,
+      forceRemoveCapsule: async () => {
+        calls += 1;
+        capsule = { ...capsule, status: "destroyed" as const };
+        return capsule;
+      },
+    },
+  } as ControlPlaneOperations;
+
+  const wrongMethod = await handleCapsules(
+    context(
+      operations,
+      new Request("https://app.example.test/api/v1/capsules/cap_1/force-remove", {
+        method: "GET",
+      }),
+    ),
+    ["capsules", "cap_1", "force-remove"],
+    "GET",
+  );
+  expect(wrongMethod?.status).toBe(405);
+
+  const directCtx = () => {
+    const base = context(
+      operations,
+      new Request("https://app.example.test/api/v1/capsules/cap_1/force-remove", {
+        method: "POST",
+      }),
+    );
+    return {
+      ...base,
+      session: {
+        ...base.session,
+        credential: "session" as const,
+        uninstallRequester: { subject: base.session.subject },
+      },
+    };
+  };
+
+  const okRes = await handleCapsules(
+    directCtx(),
+    ["capsules", "cap_1", "force-remove"],
+    "POST",
+  );
+  expect(okRes?.status).toBe(200);
+  expect(await okRes?.json()).toMatchObject({
+    forceRemoved: true,
+    capsule: { id: "cap_1", status: "destroyed" },
+  });
+
+  const retry = await handleCapsules(
+    directCtx(),
+    ["capsules", "cap_1", "force-remove"],
+    "POST",
+  );
+  expect(retry?.status).toBe(200);
+  expect(await retry?.json()).toMatchObject({
+    alreadyDeleted: true,
+    capsule: { id: "cap_1", status: "destroyed" },
+  });
+  expect(calls).toBe(2);
+
+  const noRequester = await handleCapsules(
+    context(
+      operations,
+      new Request("https://app.example.test/api/v1/capsules/cap_1/force-remove", {
+        method: "POST",
+      }),
+    ),
+    ["capsules", "cap_1", "force-remove"],
+    "POST",
+  );
+  expect(noRequester?.status).toBe(403);
+});
+
 test("unapplied Capsule DELETE revokes links and replays revocation", async () => {
   const fixture = operationsFixture();
   let capsule = await fixture.operations.capsules.getCapsule("cap_1");

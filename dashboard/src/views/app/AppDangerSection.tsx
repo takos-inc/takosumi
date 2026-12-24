@@ -19,6 +19,7 @@ export {
   executeCancelUninstall,
   executeCheckReservedRemovalReview,
   executeConfirmAndUninstall,
+  executeForceRemoveCapsule,
   executeRetryUninstallRead,
   executeScheduleUninstall,
 } from "./app-uninstall-actions.ts";
@@ -27,6 +28,7 @@ const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUnins
 
 export type AppDangerActionKind =
   | "confirm_uninstall"
+  | "force_remove"
   | "schedule_uninstall"
   | "cancel_uninstall"
   | "retry_read";
@@ -46,6 +48,7 @@ export interface AppDangerController {
   readonly uninstallPlanUnconfirmed: () => boolean;
   readonly hasPendingUninstallReview: () => boolean;
   readonly onConfirmAndUninstall: () => void;
+  readonly onForceRemove?: () => void;
   readonly onScheduleUninstall: () => void;
   readonly onReviewUninstallWithConnection: (replacements: readonly DestroyProviderConnectionReplacement[]) => void;
   readonly loadingFallback: () => JSX.Element;
@@ -173,6 +176,23 @@ export default function AppDangerSection(props: {
               onClick={ctrl.onScheduleUninstall}
             >
               {uninstallScheduleLabel()}
+            </Button>
+          </div>
+        </details>
+      </Show>
+      <Show when={view().uninstall.mode !== "discard" && ctrl.onForceRemove}>
+        <details class="ap-uninstall-schedule-disclosure" data-testid="app-force-remove-options">
+          <summary>{t("app.uninstall.forceRemoveToggle")}</summary>
+          <div class="ap-uninstall-schedule-body">
+            <p class="ap-muted">{t("app.uninstall.forceRemoveHint")}</p>
+            <Button
+              variant="danger"
+              type="button"
+              busy={ctrl.busyDangerAction?.() === "force_remove"}
+              disabled={ctrl.uninstallBusy() || ctrl.reviewBusy()}
+              onClick={() => ctrl.onForceRemove?.()}
+            >
+              {t("app.uninstall.forceRemoveCta")}
             </Button>
           </div>
         </details>

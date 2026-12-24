@@ -301,6 +301,13 @@ export function describeActivityEvent(
           : t("notif.event.abandoned"),
       };
     }
+    case "capsule.force_removed": {
+      return {
+        title: name
+          ? t("notif.event.forceRemovedNamed", { name })
+          : t("notif.event.forceRemoved"),
+      };
+    }
     case "capsule.install_config_rebound": {
       return {
         title: name

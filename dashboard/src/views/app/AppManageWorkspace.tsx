@@ -1576,6 +1576,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     reservedRemovalControl,
     refreshUnconfirmedUninstallReview,
     openRunReview,
+    onForceRemove: () => void forceRemove(),
     navigate,
     sectionLoading: () => sectionLoading(),
   };
@@ -2125,6 +2126,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     return pending?.runType === "destroy_plan" ? pending : undefined;
   };
   const confirmAndUninstall = () => withDangerBundle("confirm_uninstall", ({ executeConfirmAndUninstall }) => executeConfirmAndUninstall(uninstallActionContext));
+  const forceRemove = () => withDangerBundle("force_remove", ({ executeForceRemoveCapsule }) => executeForceRemoveCapsule(uninstallActionContext));
   const uninstallNow = () => {
     void confirmAndUninstall();
   };
@@ -2431,6 +2433,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     uninstallPlanUnconfirmed: () => Boolean(sectionError()?.uninstallPlanUnconfirmed),
     hasPendingUninstallReview: () => Boolean(pendingUninstallReview()),
     onConfirmAndUninstall: () => void confirmAndUninstall(),
+    onForceRemove: () => void forceRemove(),
     onScheduleUninstall: () => void uninstall(),
     onReviewUninstallWithConnection: reviewUninstallWithConnection,
     loadingFallback: () => sectionLoading("danger"),

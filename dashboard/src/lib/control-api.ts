@@ -195,6 +195,7 @@ export {
   createStateVersionRollbackPlan,
   decideInterfaceLink,
   deleteCapsule,
+  forceRemoveCapsule,
   dismissCapsulePlan,
   getAppConnectionChoices,
   getAppConnectionLabels,

@@ -249,6 +249,8 @@ import type {
   MarkCapsuleStaleResult,
   CommitCapsuleAbandonmentInput,
   CommitCapsuleAbandonmentResult,
+  CommitCapsuleForceRemovalInput,
+  CommitCapsuleForceRemovalResult,
   CapsuleApplyRunAdmissionFence,
   UpdateCapsuleLifecycleCommand,
   UpdateCapsuleLifecycleResult,
@@ -327,8 +329,11 @@ import {
   capsuleLifecycleMutationPatch,
   capsuleUninstallAdmissionAuthority,
   assertCapsuleAbandonmentInput,
+  assertCapsuleForceRemovalInput,
   capsuleAbandonmentTerminalMatches,
   capsuleAbandonmentTerminalCapsule,
+  capsuleForceRemovalTerminalMatches,
+  capsuleForceRemovalTerminalCapsule,
   assertCapsuleApplyRunAdmissionFenceInput,
   capsuleApplyRunAdmissionFenceMatchesRun,
   capsuleApplyRunAdmissionFenceMatchesCurrent,
@@ -8919,6 +8924,255 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
       // Deleting the binding in this transaction makes a delete/update fault
       // roll back both rows. Missing binding is an ordinary successful
       // abandonment and therefore does not require a separate write.
+      if (binding !== undefined) {
+        await db
+          .delete(pgSchema.providerBindingSets)
+          .where(
+            and(
+              eq(pgSchema.providerBindingSets.capsuleId, input.capsuleId),
+              eq(pgSchema.providerBindingSets.environment, current.environment),
+            ),
+          );
+      }
+      return {
+        kind: "updated" as const,
+        capsule: normalizeCapsuleRecord(
+          parseRow(updatedRows[0]) as Capsule,
+        ),
+      };
+    });
+  }
+
+  async commitCapsuleForceRemoval(
+    input: CommitCapsuleForceRemovalInput,
+  ): Promise<CommitCapsuleForceRemovalResult> {
+    input = structuredClone(input);
+    assertCapsuleForceRemovalInput(input);
+
+    return await this.#client.transaction(async (transaction) => {
+      const observedRows = await transaction.query<{
+        readonly workspaceId: string | null;
+        readonly environment: string | null;
+      }>(
+        `select space_id as "workspaceId", environment
+           from takosumi_capsules
+          where id = $1
+          limit 1`,
+        [input.capsuleId],
+      );
+      const persistedWorkspaceId = observedRows.rows[0]?.workspaceId;
+      if (!persistedWorkspaceId) return { kind: "not-found" as const };
+      const observedEnvironment = observedRows.rows[0]?.environment;
+      if (!observedEnvironment) return { kind: "not-found" as const };
+      const management = await pgWorkspaceManagementForTransaction(
+        transaction,
+        persistedWorkspaceId,
+      );
+      const bindingRows = await transaction.query<{
+        readonly json: unknown;
+        readonly id: string;
+        readonly workspaceId: string;
+        readonly capsuleId: string;
+        readonly environment: string;
+      }>(
+        `select id,
+                space_id as "workspaceId",
+                installation_id as "capsuleId",
+                environment,
+                profile_json as "json"
+           from takosumi_provider_env_binding_sets
+          where installation_id = $1
+            and environment = $2
+          for update`,
+        [input.capsuleId, observedEnvironment],
+      );
+      const capsuleRows = await transaction.query<{
+        readonly json: unknown;
+        readonly id: string;
+        readonly workspaceId: string | null;
+        readonly environment: string | null;
+        readonly status: string | null;
+        readonly epoch: number | string | null;
+      }>(
+        `select id,
+                installation_json as "json",
+                space_id as "workspaceId",
+                environment,
+                status,
+                execution_authority_epoch as "epoch"
+           from takosumi_capsules
+          where id = $1
+          for update`,
+        [input.capsuleId],
+      );
+      const capsuleRow = capsuleRows.rows[0];
+      if (!capsuleRow) return { kind: "not-found" as const };
+      const current = normalizeCapsuleRecord(
+        parseRow(capsuleRow) as Capsule,
+      );
+      const epoch = Number(capsuleRow.epoch);
+      const binding = bindingRows.rows[0]
+        ? parseRow(bindingRows.rows[0]) as ProviderBindingSet
+        : undefined;
+      const bindingRow = bindingRows.rows[0];
+
+      if (
+        binding === undefined &&
+        capsuleRow.id === current.id &&
+        capsuleRow.id === input.capsuleId &&
+        capsuleRow.workspaceId === current.workspaceId &&
+        capsuleRow.environment === current.environment &&
+        capsuleRow.status === current.status &&
+        capsuleForceRemovalTerminalMatches(
+          current,
+          epoch,
+          input.expected,
+          input.updatedAt,
+        )
+      ) {
+        return { kind: "unchanged" as const, capsule: current };
+      }
+
+      const expected = input.expected;
+      const expectedStateVersion = expected.currentStateVersionId === undefined
+        ? isNull(pgSchema.capsules.currentStateVersionId)
+        : eq(pgSchema.capsules.currentStateVersionId, expected.currentStateVersionId);
+      const expectedOutput = expected.currentOutputId === undefined
+        ? sql`${pgSchema.capsules.capsuleJson} ->> 'currentOutputId' IS NULL`
+        : sql`${pgSchema.capsules.capsuleJson} ->> 'currentOutputId' = ${expected.currentOutputId}`;
+      const expectedAutoUpdate = expected.autoUpdate === undefined
+        ? sql`${pgSchema.capsules.capsuleJson} ->> 'autoUpdate' IS NULL`
+        : sql`${pgSchema.capsules.capsuleJson} ->> 'autoUpdate' = ${String(expected.autoUpdate)}`;
+      const expectedAutoUpdateAttempt =
+        expected.autoUpdateAttemptSourceSnapshotId === undefined
+          ? sql`${pgSchema.capsules.capsuleJson} ->> 'autoUpdateAttemptSourceSnapshotId' IS NULL`
+          : sql`${pgSchema.capsules.capsuleJson} ->> 'autoUpdateAttemptSourceSnapshotId' = ${expected.autoUpdateAttemptSourceSnapshotId}`;
+      const expectedCompatibilityReport =
+        expected.compatibilityReportId === undefined
+          ? sql`${pgSchema.capsules.capsuleJson} ->> 'compatibilityReportId' IS NULL`
+          : sql`${pgSchema.capsules.capsuleJson} ->> 'compatibilityReportId' = ${expected.compatibilityReportId}`;
+      const expectedCompatibilityStatus = expected.compatibilityStatus === undefined
+        ? sql`${pgSchema.capsules.capsuleJson} ->> 'compatibilityStatus' IS NULL`
+        : sql`${pgSchema.capsules.capsuleJson} ->> 'compatibilityStatus' = ${expected.compatibilityStatus}`;
+      const db = this.#drizzleForClient(transaction);
+      const applyInFlightAbsent = notExists(
+        db
+          .select({ id: pgSchema.runs.id })
+          .from(pgSchema.runs)
+          .where(
+            and(
+              eq(pgSchema.runs.capsuleId, input.capsuleId),
+              sql`${pgSchema.runs.kind} in ('apply', 'destroy_apply')`,
+              inArray(pgSchema.runs.status, ["queued", "running"]),
+            ),
+          ),
+      );
+      const bindingSlotFence = binding === undefined
+        ? notExists(
+            db
+              .select({ id: pgSchema.providerBindingSets.id })
+              .from(pgSchema.providerBindingSets)
+              .where(
+                and(
+                  eq(pgSchema.providerBindingSets.capsuleId, input.capsuleId),
+                  eq(
+                    pgSchema.providerBindingSets.environment,
+                    current.environment,
+                  ),
+                ),
+              ),
+          )
+        : exists(
+            db
+              .select({ id: pgSchema.providerBindingSets.id })
+              .from(pgSchema.providerBindingSets)
+              .where(
+                and(
+                  eq(pgSchema.providerBindingSets.id, binding.id),
+                  eq(
+                    pgSchema.providerBindingSets.workspaceId,
+                    binding.workspaceId,
+                  ),
+                  eq(
+                    pgSchema.providerBindingSets.capsuleId,
+                    binding.capsuleId,
+                  ),
+                  eq(
+                    pgSchema.providerBindingSets.environment,
+                    binding.environment,
+                  ),
+                  eq(pgSchema.providerBindingSets.profileJson, binding),
+                ),
+              ),
+          );
+
+      if (
+        current.status === "destroyed" ||
+        capsuleRow.id !== current.id ||
+        capsuleRow.id !== input.capsuleId ||
+        capsuleRow.workspaceId !== current.workspaceId ||
+        capsuleRow.environment !== current.environment ||
+        capsuleRow.status !== current.status ||
+        current.workspaceId !== expected.workspaceId ||
+        current.environment !== expected.environment ||
+        !Number.isSafeInteger(epoch) ||
+        epoch !== expected.executionAuthorityEpoch ||
+        current.currentStateVersionId !== expected.currentStateVersionId ||
+        current.currentStateGeneration !== expected.currentStateGeneration ||
+        current.status !== expected.status ||
+        (binding !== undefined && (!providerBindingSetTargetsCapsule(binding, current) ||
+          !bindingRow ||
+          bindingRow.id !== binding.id ||
+          bindingRow.workspaceId !== binding.workspaceId ||
+          bindingRow.capsuleId !== binding.capsuleId ||
+          bindingRow.environment !== binding.environment)) ||
+        !management ||
+        management.managementState !== "active" ||
+        management.managementEpoch !==
+          input.expectedWorkspaceManagementAuthority.managementEpoch ||
+        input.expectedWorkspaceManagementAuthority.workspaceId !==
+          current.workspaceId
+      ) {
+        return { kind: "conflict" as const, current };
+      }
+
+      const terminal = capsuleForceRemovalTerminalCapsule(
+        current,
+        input.updatedAt,
+      );
+      const terminalValues = capsuleValues(terminal);
+      const updatedRows = await db
+        .update(pgSchema.capsules)
+        .set({
+          status: "destroyed",
+          capsuleJson: terminalValues.capsuleJson,
+          updatedAt: terminal.updatedAt,
+        })
+        .where(
+          and(
+            eq(pgSchema.capsules.id, input.capsuleId),
+            eq(pgSchema.capsules.workspaceId, expected.workspaceId),
+            eq(pgSchema.capsules.environment, expected.environment),
+            eq(
+              pgSchema.capsules.executionAuthorityEpoch,
+              expected.executionAuthorityEpoch,
+            ),
+            expectedStateVersion,
+            sql`COALESCE((${pgSchema.capsules.capsuleJson} ->> 'currentStateGeneration')::integer, 0) = ${expected.currentStateGeneration}`,
+            expectedOutput,
+            eq(pgSchema.capsules.status, expected.status),
+            ne(pgSchema.capsules.status, "destroyed"),
+            expectedAutoUpdate,
+            expectedAutoUpdateAttempt,
+            expectedCompatibilityReport,
+            expectedCompatibilityStatus,
+            applyInFlightAbsent,
+            bindingSlotFence,
+          ),
+        )
+        .returning({ json: pgSchema.capsules.capsuleJson });
+      if (!updatedRows[0]) return { kind: "conflict" as const, current };
+
       if (binding !== undefined) {
         await db
           .delete(pgSchema.providerBindingSets)

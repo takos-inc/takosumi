@@ -38,6 +38,8 @@ export const jaNotifications = {
   "notif.event.driftNamed": "「{name}」のクラウド上の状態が記録とずれています",
   "notif.event.failed": "{operation}に失敗しました",
   "notif.event.failedNamed": "「{name}」の{operation}に失敗しました",
+  "notif.event.forceRemoved": "アプリを Takosumi から強制解除しました",
+  "notif.event.forceRemovedNamed": "「{name}」を Takosumi から強制解除しました",
   "notif.event.groupCreated": "まとめての更新を開始しました",
   "notif.event.installCreated": "「{name}」のインストールを始めました",
   "notif.event.installCreatedEnv": "環境: {env}",

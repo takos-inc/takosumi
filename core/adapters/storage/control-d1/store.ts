@@ -267,6 +267,8 @@ import type {
   BeginWorkspaceDrainingResult,
   CommitCapsuleAbandonmentInput,
   CommitCapsuleAbandonmentResult,
+  CommitCapsuleForceRemovalInput,
+  CommitCapsuleForceRemovalResult,
   FreezeWorkspaceManagementExpectation,
   FreezeWorkspaceManagementResult,
   ProjectCreationInput,
@@ -331,6 +333,7 @@ import {
   assertSourceConfigurationWriteInput,
   assertSourceHookSecretRotationInput,
   assertCapsuleAbandonmentInput,
+  assertCapsuleForceRemovalInput,
   CapsulePlanCreationFenceConflictError,
   CapsuleApplyRunAdmissionConflictError,
   assertPlanRunPreparation,
@@ -351,6 +354,7 @@ import {
   assertCapsuleApplyRunAdmissionFenceInput,
   capsuleApplyRunAdmissionFenceMatchesRun,
   capsuleAbandonmentTerminalMatches,
+  capsuleForceRemovalTerminalMatches,
   capsuleRuntimeSafetyFromRun,
   capsuleUsageTotalsFromGroups,
   PLAN_RUN_LOOKUP_BATCH_SIZE,
@@ -8945,6 +8949,110 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       : { kind: "conflict", current };
   }
 
+  async commitCapsuleForceRemoval(
+    input: CommitCapsuleForceRemovalInput,
+  ): Promise<CommitCapsuleForceRemovalResult> {
+    input = structuredClone(input);
+    assertCapsuleForceRemovalInput(input);
+    assertD1AtomicCommitBatch(this.db, "commitCapsuleForceRemoval");
+    await this.#ensureSchema();
+
+    const eligibility = d1CapsuleForceRemovalEligibility(this.#orm, input);
+    const bindingDelete = this.#orm
+      .delete(schema.providerBindingSets)
+      .where(
+        and(
+          eq(schema.providerBindingSets.capsuleId, input.capsuleId),
+          eq(
+            schema.providerBindingSets.environment,
+            input.expected.environment,
+          ),
+          exists(
+            this.#orm
+              .select({ one: sql`1` })
+              .from(schema.capsules)
+              .where(eligibility),
+          ),
+        ),
+      );
+    const capsuleUpdate = this.#orm
+      .update(schema.capsules)
+      .set({
+        status: "destroyed",
+        currentOutputId: null,
+        recordJson: sql`json_remove(json_patch(
+          ${schema.capsules.recordJson},
+          ${JSON.stringify({ status: "destroyed", updatedAt: input.updatedAt })}
+        ), '$.uninstall', '$.currentOutputId', '$.ownerAccountId', '$.ownershipEpoch', '$.managementState', '$.managementEpoch', '$.storageRoot')`,
+        updatedAt: input.updatedAt,
+      })
+      .where(eligibility);
+    const finalSnapshot = this.#orm
+      .select({
+        id: schema.capsules.id,
+        json: schema.capsules.recordJson,
+        workspaceId: schema.capsules.workspaceId,
+        environment: schema.capsules.environment,
+        status: schema.capsules.status,
+        currentStateVersionId: schema.capsules.currentStateVersionId,
+        currentStateGeneration: schema.capsules.currentStateGeneration,
+        currentOutputId: schema.capsules.currentOutputId,
+        updatedAt: schema.capsules.updatedAt,
+        epoch: schema.capsules.executionAuthorityEpoch,
+        bindingExists: sql<number>`EXISTS (
+          SELECT 1
+            FROM ${schema.providerBindingSets}
+           WHERE ${schema.providerBindingSets.capsuleId} = ${input.capsuleId}
+             AND ${schema.providerBindingSets.environment} = ${input.expected.environment}
+        )`,
+      })
+      .from(schema.capsules)
+      .where(eq(schema.capsules.id, input.capsuleId))
+      .limit(1);
+
+    const results = await this.#orm.batch([
+      bindingDelete,
+      capsuleUpdate,
+      finalSnapshot,
+    ]);
+    const updateResult = results[1] as D1Result;
+    const row = results[2][0];
+    const current = row === undefined
+      ? undefined
+      : normalizeOptionalCapsuleRecord(
+          jsonRecordFromD1Value(row.json) as unknown as Capsule,
+        );
+    if (changes(updateResult) > 0) {
+      return current
+        ? { kind: "updated", capsule: current }
+        : { kind: "not-found" };
+    }
+    if (row === undefined || current === undefined) {
+      return { kind: "not-found" };
+    }
+    const bindingExists = Number(row.bindingExists) !== 0;
+    const exactReplay =
+      !bindingExists &&
+      row.id === input.capsuleId &&
+      current.id === input.capsuleId &&
+      row.workspaceId === input.expected.workspaceId &&
+      row.environment === input.expected.environment &&
+      row.status === "destroyed" &&
+      row.updatedAt === input.updatedAt &&
+      row.currentStateVersionId === (input.expected.currentStateVersionId ?? null) &&
+      row.currentStateGeneration === input.expected.currentStateGeneration &&
+      row.currentOutputId === null &&
+      capsuleForceRemovalTerminalMatches(
+        current,
+        Number(row.epoch),
+        input.expected,
+        input.updatedAt,
+      );
+    return exactReplay
+      ? { kind: "unchanged", capsule: current }
+      : { kind: "conflict", current };
+  }
+
   /**
    * Atomic provider-applied / destroy-apply ledger commit (spec §20 / §21 / §16) for D1.
    *
@@ -13284,6 +13392,107 @@ function d1CapsuleAbandonmentEligibility(
   )!;
 }
 
+function d1CapsuleForceRemovalEligibility(
+  orm: DrizzleD1Database<typeof schema>,
+  input: CommitCapsuleForceRemovalInput,
+): SQL {
+  const expected = input.expected;
+  const capsule = schema.capsules;
+  const workspace = schema.workspaces;
+  const workspaceAuthority = orm
+    .select({ one: sql`1` })
+    .from(workspace)
+    .where(
+      and(
+        eq(workspace.id, expected.workspaceId),
+        eq(workspace.managementState, "active"),
+        eq(
+          workspace.managementEpoch,
+          input.expectedWorkspaceManagementAuthority.managementEpoch,
+        ),
+      ),
+    );
+  const applyInFlight = orm
+    .select({ one: sql`1` })
+    .from(schema.runs)
+    .where(
+      and(
+        eq(schema.runs.capsuleId, input.capsuleId),
+        inArray(schema.runs.type, [RUN_KIND_APPLY, "destroy_apply"]),
+        inArray(schema.runs.status, ["queued", "running"]),
+      ),
+    );
+  const invalidBindingSlot = orm
+    .select({ one: sql`1` })
+    .from(schema.providerBindingSets)
+    .where(
+      and(
+        eq(schema.providerBindingSets.capsuleId, input.capsuleId),
+        eq(
+          schema.providerBindingSets.environment,
+          expected.environment,
+        ),
+        or(
+          ne(schema.providerBindingSets.workspaceId, expected.workspaceId),
+          sql`json_type(${schema.providerBindingSets.recordJson}, '$.id') IS NULL
+            OR json_type(${schema.providerBindingSets.recordJson}, '$.id') <> 'text'
+            OR length(COALESCE(json_extract(${schema.providerBindingSets.recordJson}, '$.id'), '')) = 0
+            OR json_extract(${schema.providerBindingSets.recordJson}, '$.id') <> ${schema.providerBindingSets.id}`,
+          sql`json_type(${schema.providerBindingSets.recordJson}, '$.workspaceId') IS NULL
+            OR json_type(${schema.providerBindingSets.recordJson}, '$.workspaceId') <> 'text'
+            OR json_extract(${schema.providerBindingSets.recordJson}, '$.workspaceId') <> ${expected.workspaceId}`,
+          sql`json_type(${schema.providerBindingSets.recordJson}, '$.capsuleId') IS NULL
+            OR json_type(${schema.providerBindingSets.recordJson}, '$.capsuleId') <> 'text'
+            OR json_extract(${schema.providerBindingSets.recordJson}, '$.capsuleId') <> ${input.capsuleId}`,
+          sql`json_type(${schema.providerBindingSets.recordJson}, '$.environment') IS NULL
+            OR json_type(${schema.providerBindingSets.recordJson}, '$.environment') <> 'text'
+            OR json_extract(${schema.providerBindingSets.recordJson}, '$.environment') <> ${expected.environment}`,
+        ),
+      ),
+    );
+  return and(
+    eq(capsule.id, input.capsuleId),
+    eq(capsule.workspaceId, expected.workspaceId),
+    eq(capsule.environment, expected.environment),
+    eq(capsule.executionAuthorityEpoch, expected.executionAuthorityEpoch),
+    expected.currentStateVersionId === undefined
+      ? isNull(capsule.currentStateVersionId)
+      : eq(capsule.currentStateVersionId, expected.currentStateVersionId),
+    eq(capsule.currentStateGeneration, expected.currentStateGeneration),
+    expected.currentOutputId === undefined
+      ? isNull(capsule.currentOutputId)
+      : eq(capsule.currentOutputId, expected.currentOutputId),
+    eq(capsule.status, expected.status),
+    ne(capsule.status, "destroyed"),
+    sql`json_extract(${capsule.recordJson}, '$.id') = ${input.capsuleId}`,
+    sql`json_extract(${capsule.recordJson}, '$.workspaceId') = ${expected.workspaceId}`,
+    sql`json_extract(${capsule.recordJson}, '$.environment') = ${expected.environment}`,
+    sql`json_extract(${capsule.recordJson}, '$.status') = ${expected.status}`,
+    sql`json_extract(${capsule.recordJson}, '$.currentStateGeneration') = ${expected.currentStateGeneration}`,
+    expected.currentStateVersionId === undefined
+      ? sql`json_extract(${capsule.recordJson}, '$.currentStateVersionId') IS NULL`
+      : sql`json_extract(${capsule.recordJson}, '$.currentStateVersionId') = ${expected.currentStateVersionId}`,
+    expected.currentOutputId === undefined
+      ? sql`json_extract(${capsule.recordJson}, '$.currentOutputId') IS NULL`
+      : sql`json_extract(${capsule.recordJson}, '$.currentOutputId') = ${expected.currentOutputId}`,
+    expected.autoUpdate === undefined
+      ? sql`json_extract(${capsule.recordJson}, '$.autoUpdate') IS NULL`
+      : sql`json_extract(${capsule.recordJson}, '$.autoUpdate') = ${expected.autoUpdate ? 1 : 0}`,
+    expected.autoUpdateAttemptSourceSnapshotId === undefined
+      ? sql`json_extract(${capsule.recordJson}, '$.autoUpdateAttemptSourceSnapshotId') IS NULL`
+      : sql`json_extract(${capsule.recordJson}, '$.autoUpdateAttemptSourceSnapshotId') = ${expected.autoUpdateAttemptSourceSnapshotId}`,
+    expected.compatibilityReportId === undefined
+      ? sql`json_extract(${capsule.recordJson}, '$.compatibilityReportId') IS NULL`
+      : sql`json_extract(${capsule.recordJson}, '$.compatibilityReportId') = ${expected.compatibilityReportId}`,
+    expected.compatibilityStatus === undefined
+      ? sql`json_extract(${capsule.recordJson}, '$.compatibilityStatus') IS NULL`
+      : sql`json_extract(${capsule.recordJson}, '$.compatibilityStatus') = ${expected.compatibilityStatus}`,
+    exists(workspaceAuthority),
+    notExists(applyInFlight),
+    notExists(invalidBindingSlot),
+  )!;
+}
+
 /** App authority lives in JSON until v77 physical columns are available. */
 function d1AppPlanAuthorityWhere(capsuleJson: SQL, planJson: SQL, continuation: SQL,
   physical: boolean): SQL {
@@ -14967,6 +15176,7 @@ function assertD1AtomicCommitBatch(
     | "commitRestoredState"
     | "commitSourceSyncSuccess"
     | "commitCapsuleAbandonment"
+    | "commitCapsuleForceRemoval"
     | "rebindCapsuleInstallConfig"
     | "createCapsuleInitialAuthority",
 ): void {

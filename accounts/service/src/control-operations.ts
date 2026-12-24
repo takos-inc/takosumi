@@ -454,6 +454,12 @@ export interface ControlPlaneOperations {
       reason: string,
       expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
     ): Promise<Capsule>;
+    /** Removes a Capsule from Takosumi without running remote OpenTofu destroy. */
+    forceRemoveCapsule?(
+      id: string,
+      reason: string,
+      expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
+    ): Promise<Capsule>;
     /** Stage one of a two-stage uninstall; absent on hosts without it. */
     scheduleCapsuleUninstall?(
       id: string,
