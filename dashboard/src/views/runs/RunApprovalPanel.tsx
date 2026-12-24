@@ -23,6 +23,8 @@ import type { RunCostDisplayState } from "../../lib/run-cost.ts";
 import type { CostSummaryProps } from "../../components/run/CostSummary.tsx";
 import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
+import { billingSetupUrlForRunFailure } from "../../lib/run-errors.ts";
+import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import {
   canApproveRun,
   isDeployApprovalCandidate,
@@ -376,6 +378,19 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
                 ? t("run.deployBlocked")
                 : t("run.deploy")}
           </Button>
+        </Show>
+
+        <Show when={r().status === "failed" ? billingSetupUrlForRunFailure(r().errorCode, undefined, runtimeStandaloneAccountOrigin()) : undefined}>
+          {(setupUrl) => (
+            <Button
+              href={setupUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              variant="primary"
+            >
+              {t("runError.billingSetupCta")}
+            </Button>
+          )}
         </Show>
 
         {/* A failed first-install Plan must abandon its never-

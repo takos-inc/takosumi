@@ -1173,6 +1173,37 @@ export default {
     env: CloudflareWorkerEnv,
     context?: PlatformExecutionContext,
   ): Promise<Response> {
+    const url = new URL(request.url);
+    const standaloneOrigin = standaloneAccountOriginFromEnv(env);
+    if (
+      request.method === "GET" &&
+      standaloneOrigin &&
+      !sharedAuthConfigured(env) &&
+      (url.pathname === "/api/v1/billing/account" ||
+        url.pathname === "/account/payment-method")
+    ) {
+      const target =
+        url.pathname === "/account/payment-method"
+          ? `${standaloneOrigin}/account/payment-method`
+          : `${standaloneOrigin}/account`;
+      if (
+        url.pathname === "/api/v1/billing/account" &&
+        (request.headers.get("accept") ?? "").includes("application/json")
+      ) {
+        return Response.json(
+          { url: target, origin: standaloneOrigin },
+          { status: 200, headers: { "cache-control": "no-store" } },
+        );
+      }
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: target,
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        },
+      });
+    }
     const response = await platformWorker.fetch(request, env, context);
     const legacyTags = platformLegacyWorkspaceMetricTags.get(response) ??
       legacyWorkspaceMetricTags(request, response);
@@ -1362,6 +1393,29 @@ export async function schedulePlatformSideEffect(
   await task;
 }
 
+function standaloneAccountOriginFromEnv(
+  env: CloudflareWorkerEnv,
+): string | undefined {
+  const raw = env.TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN?.trim();
+  if (!raw || raw.endsWith("/")) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.origin !== raw
+    ) {
+      return undefined;
+    }
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
 function platformDiscoveryOptions(
   origin: string,
   env: CloudflareWorkerEnv,
@@ -1371,6 +1425,7 @@ function platformDiscoveryOptions(
   const operator = platformOperatorCapabilities(env);
   const mobileOidcClientId = configuredTakosumiMobileOidcClientId(env);
   const storeEndpoint = normalizePublicStoreEndpoint(env.TAKOSUMI_TCS_STORE_URL);
+  const standaloneAccountOrigin = standaloneAccountOriginFromEnv(env);
   const sharedDashboardSession = sharedDashboardSessionEnabled(origin, env);
   const stateExport = stateExportEnabled(env, origin);
   const oidcIssuer = env.TAKOSUMI_ACCOUNTS_ISSUER?.trim() || undefined;
@@ -1395,6 +1450,7 @@ function platformDiscoveryOptions(
         ...(stateExport ? [STATE_EXPORT_CAPABILITY] : []),
         ...(operatorControlMcp ? ["mcp.operator-control.v1"] : []),
         ...(storeEndpoint ? ["takosumi.tcs-store.v1"] : []),
+        ...(standaloneAccountOrigin ? ["takosumi.standalone-account.v1"] : []),
         ...(sharedDashboardSession ? [TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY] : []),
       ]),
     ],
@@ -1407,6 +1463,9 @@ function platformDiscoveryOptions(
           : []),
         ...(storeEndpoint
           ? ([["takosumi.tcs-store.v1", storeEndpoint]] as const)
+          : []),
+        ...(standaloneAccountOrigin
+          ? ([["takosumi.standalone-account.v1", standaloneAccountOrigin]] as const)
           : []),
         ...(sharedDashboardSession
           ? ([[TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY, TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH]] as const)

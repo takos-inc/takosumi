@@ -56,7 +56,7 @@ import {
   type PlatformContribution,
 } from "../../../lib/platform-contributions.ts";
 import { billingContributionHref, isHostedBillingLink } from "../../../lib/hosted-billing-link.ts";
-import { hasPlatformExtensionCapability } from "../../../lib/runtime-capabilities.ts";
+import { hasPlatformExtensionCapability, runtimeStandaloneAccountOrigin } from "../../../lib/runtime-capabilities.ts";
 import { isKnownSharedAuthRoutePresent, SharedAuthSessionPreflightError } from "../../../lib/shared-auth-session-preflight.ts";
 import { currentSessionCheck, readSession } from "../../account/lib/session.ts";
 import { listWorkspacesCached } from "../../../lib/workspace-list.ts";
@@ -939,6 +939,38 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       </Show>
 
       <Show when={!aboveHistoryPending()}>
+        <Show when={!props.workspaceId && !commercialBillingEnabled() && runtimeStandaloneAccountOrigin()}>
+          {(origin) => (
+            <Card class="usage-standalone-billing" data-testid="standalone-account-billing">
+              <CardHeader
+                title={t("billing.standalone.title")}
+                subtitle={t("billing.standalone.description")}
+              />
+              <CardSection>
+                <div class="iv-action-row">
+                  <Button
+                    href={`${origin()}/account/payment-method`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    variant="primary"
+                    icon={<ExternalLink size={16} />}
+                  >
+                    {t("billing.standalone.addPaymentMethod")}
+                  </Button>
+                  <Button
+                    href={`${origin()}/account`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    variant="secondary"
+                    icon={<ExternalLink size={16} />}
+                  >
+                    {t("billing.standalone.openAccount")}
+                  </Button>
+                </div>
+              </CardSection>
+            </Card>
+          )}
+        </Show>
         <Show when={!props.workspaceId}>
           <ManagementUsage
             quota={runQuota()}

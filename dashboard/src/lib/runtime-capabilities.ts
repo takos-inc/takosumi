@@ -15,12 +15,40 @@ import type {
 const [runtimeCapabilities, setRuntimeCapabilities] =
   createSignal<TakosumiProductCapabilities>();
 const [runtimeStoreUrlSignal, setRuntimeStoreUrl] = createSignal<string>();
+const [runtimeStandaloneAccountOriginSignal, setRuntimeStandaloneAccountOrigin] =
+  createSignal<string>();
 const [runtimeDiscoveryState, setRuntimeDiscoveryState] =
   createSignal<"loading" | "ready" | "unavailable">("loading");
 export { runtimeDiscoveryState };
 
 export function runtimeStoreUrl(): string | undefined {
   return runtimeStoreUrlSignal();
+}
+
+export function runtimeStandaloneAccountOrigin(): string | undefined {
+  return runtimeStandaloneAccountOriginSignal();
+}
+
+function normalizeHttpsOrigin(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim().replace(/\/$/u, "");
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.origin !== trimmed
+    ) {
+      return undefined;
+    }
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
 }
 let capabilityLoad:
   Promise<TakosumiProductCapabilities | undefined> | undefined;
@@ -88,6 +116,9 @@ export async function loadTakosumiRuntimeCapabilities(
   }
   setRuntimeStoreUrl(normalizePublicStoreEndpoint(
     wellKnown.endpoints?.extensions?.["takosumi.tcs-store.v1"],
+  ));
+  setRuntimeStandaloneAccountOrigin(normalizeHttpsOrigin(
+    wellKnown.endpoints?.extensions?.["takosumi.standalone-account.v1"],
   ));
   return capabilities;
 }

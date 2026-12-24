@@ -122,7 +122,59 @@ export function runFailureShowsHealthyStillRunning(
 }
 
 const ALLOWANCE_DIAGNOSTIC_PATTERN =
-  /\b(?:402\s+payment\s+required|payment_required|allowance_exhausted|insufficient_allowance|credit_limit_exceeded|allowance\s+(?:exhausted|exceeded|limit))\b/iu;
+  /\b(?:402\s+payment\s+required|payment[_ -]required|payment[_ -]failed|payment\s+method\s+(?:is\s+)?required|allowance_exhausted|insufficient_allowance|credit_limit_exceeded|allowance\s+(?:exhausted|exceeded|limit))\b/iu;
+
+const DIAGNOSTIC_HTTPS_URL_PATTERN =
+  /https:\/\/[a-z0-9.-]+(?::\d+)?\/account\/payment-method\b/iu;
+
+export function isBillingOrPaymentFailure(
+  errorCode: string | undefined,
+  diagnostics?: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[],
+): boolean {
+  if (errorCode && isPlanBillingDenial(errorCode)) return true;
+  if (errorCode && KNOWN_RUN_ERROR_HINTS[errorCode] === "runError.allowanceExhausted") return true;
+  if (diagnostics?.length) {
+    for (const diag of diagnostics) {
+      if (diag.code && KNOWN_RUN_ERROR_HINTS[diag.code] === "runError.allowanceExhausted") {
+        return true;
+      }
+      const text = `${diag.message ?? ""} ${diag.detail ?? ""}`;
+      if (ALLOWANCE_DIAGNOSTIC_PATTERN.test(text)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns a validated HTTPS payment-method setup URL when a run failed because
+ * of billing / payment / allowance limits. Prefers a matching standalone account
+ * origin when configured, and never follows arbitrary URLs from diagnostics.
+ */
+export function billingSetupUrlForRunFailure(
+  errorCode: string | undefined,
+  diagnostics: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[] | undefined,
+  standaloneAccountOrigin: string | undefined,
+): string | undefined {
+  if (!isBillingOrPaymentFailure(errorCode, diagnostics)) return undefined;
+  const normalizedOrigin = standaloneAccountOrigin?.trim().replace(/\/$/u, "");
+  if (diagnostics?.length && normalizedOrigin) {
+    for (const diag of diagnostics) {
+      const text = `${diag.message ?? ""} ${diag.detail ?? ""}`;
+      const match = DIAGNOSTIC_HTTPS_URL_PATTERN.exec(text);
+      if (match) {
+        try {
+          const parsed = new URL(match[0]);
+          if (parsed.protocol === "https:" && parsed.origin === normalizedOrigin) {
+            return `${parsed.origin}/account/payment-method`;
+          }
+        } catch {
+          /* fall back to configured origin */
+        }
+      }
+    }
+  }
+  return normalizedOrigin ? `${normalizedOrigin}/account/payment-method` : undefined;
+}
 
 /** Translate a run-error key, falling back to `run.summary.failedHint` if unloaded. */
 function translateRunHint(key: MessageKey): string {
