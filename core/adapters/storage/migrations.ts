@@ -753,6 +753,19 @@ export const postgresStorageTableDefinitions: readonly StorageTableDefinition[] 
       indexes: [["space_id"], ["space_id", "created_at", "id"]],
     },
     {
+      name: "takosumi_connection_runner_launches",
+      domain: "deploy",
+      columns: ["run_id", "approval_digest", "invocation_digest", "claimed_at", "docker_attempt", "docker_image", "docker_state", "docker_request"],
+      uniqueConstraints: [["approval_digest"]],
+      primaryKey: ["run_id"],
+    },
+    {
+      name: "takosumi_install_runner_preferences",
+      domain: "deploy",
+      columns: ["actor_subject", "scope_key", "revision", "runner_profile_id"],
+      primaryKey: ["actor_subject", "scope_key"],
+    },
+    {
       name: "takosumi_git_install_plans",
       domain: "deploy",
       columns: [
@@ -5366,5 +5379,59 @@ create index if not exists takosumi_connections_owner_created_idx
   on takosumi_connections (owner_account_id, created_at, id);
 create index if not exists takosumi_capsule_ownership_transfers_capsule_state_epoch_idx
   on takosumi_capsule_ownership_transfers (capsule_id, state, ownership_epoch);`,
+    },
+    {
+      id: "deploy.install_runner_preferences.create",
+      version: 126,
+      domain: "deploy",
+      description: "Add server-side account and Workspace Runner preference storage. Stores only scope, revision, and optional Runner profile reference.",
+      sql: `create table if not exists takosumi_install_runner_preferences (
+  actor_subject text not null,
+  scope_key text not null,
+  revision integer not null,
+  runner_profile_id text,
+  primary key (actor_subject, scope_key)
+);`,
+    },
+    {
+      id: "deploy.connection_runner_launches.create",
+      version: 127,
+      domain: "deploy",
+      description: "Consume a Node OCI launch approval and Run once, even after an uncertain launch response.",
+      sql: `create table if not exists takosumi_connection_runner_launches (
+  run_id text primary key,
+  approval_digest text not null unique,
+  invocation_digest text not null,
+  claimed_at timestamptz not null default clock_timestamp()
+);`,
+    },
+    {
+      id: "deploy.connection_runner_launches.docker",
+      version: 128,
+      domain: "deploy",
+      description: "Record a single Docker container identity before creation and fence recovery before dispatch.",
+      sql: `alter table takosumi_connection_runner_launches
+  add column docker_attempt uuid,
+  add column docker_image text,
+  add column docker_state text,
+  add constraint takosumi_connection_runner_docker_state check (
+    (docker_attempt is null and docker_image is null and docker_state is null) or
+    (docker_attempt is not null and docker_image is not null and docker_state is not null
+      and docker_state in ('starting','dispatched','retiring','removed'))
+  );`,
+    },
+    {
+      id: "deploy.connection_runner_launches.request",
+      version: 129,
+      domain: "deploy",
+      description: "Retain a single host-observed request with the retiring Docker attempt.",
+      sql: `alter table takosumi_connection_runner_launches
+  add column docker_request jsonb,
+  add constraint takosumi_docker_request_retired check (
+    docker_request is null or (
+      docker_attempt is not null and docker_state in ('retiring','removed')
+      and jsonb_typeof(docker_request) = 'object'
+    )
+  );`,
     },
   ]);

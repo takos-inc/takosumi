@@ -4,25 +4,28 @@
  * connection each cloud is reached through, what the operator hosts for it,
  * and what it has cost so far. An unknown cost is said to be unknown.
  */
-import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
+import "./app-page-panes.css";
+import { createEffect, createMemo, For, type JSX, Match, on, Show, Switch } from "solid-js";
 import { Badge, Button, Skeleton } from "../../components/ui/index.ts";
 import type {
-  CapsuleCurrentResourceInventory,
   CapsuleUsageSummary,
   ProviderBinding,
   ProviderConnection,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-core.ts";
+import type { CapsuleCurrentResourceInventory } from "../../lib/control-api-apps.ts";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { formatUsdMicros } from "../../lib/billing-format.ts";
 import {
   appCostState,
   groupInventoryResources,
   recordedInventoryResources,
-} from "../../lib/app-page.ts";
+} from "../../lib/app-page-details.ts";
 import type { AppHostedResource } from "../../lib/app-hosted-resources.ts";
 import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";
 import { t } from "../../i18n/index.ts";
 import { AppSection } from "./app-ui.tsx";
+
+export { listAppHostedResources } from "../../lib/app-hosted-resources.ts";
 
 const ONE_CENT_MICROS = 10_000;
 
@@ -36,7 +39,11 @@ export default function AppCreatedSection(props: {
   readonly usage?: CapsuleUsageSummary;
   readonly usageLoading: boolean;
   readonly usageFailed: boolean;
+  readonly onRetryUsage?: () => void;
   readonly hosted: readonly AppHostedResource[];
+  readonly hostedLoading?: boolean;
+  readonly hostedFailed?: boolean;
+  readonly onRetryHosted?: () => void;
 }): JSX.Element {
   const groups = createMemo(() =>
     groupInventoryResources(recordedInventoryResources(props.inventory) ?? []),
@@ -54,6 +61,44 @@ export default function AppCreatedSection(props: {
   const cost = createMemo(() =>
     appCostState(props.usage, { loading: props.usageLoading, failed: props.usageFailed }),
   );
+  let hostedHeadingRef: HTMLHeadingElement | undefined;
+  let costHeadingRef: HTMLHeadingElement | undefined;
+  let inventoryRetryPending = false;
+  let hostedRetryPending = false;
+  let usageRetryPending = false;
+
+  const restoreFocusIfLost = (resolveTarget: () => HTMLElement | null | undefined) => {
+    if (typeof document === "undefined") return;
+    queueMicrotask(() => {
+      const focused = document.activeElement;
+      if (focused !== null && focused !== document.body) return;
+      const target = resolveTarget();
+      if (target && target.isConnected && !target.closest("[hidden]")) {
+        target.focus({ preventScroll: true });
+      }
+    });
+  };
+
+  createEffect(on(() => props.inventoryFailed, (failed, wasFailed) => {
+    if (wasFailed === true && !failed && inventoryRetryPending) {
+      inventoryRetryPending = false;
+      restoreFocusIfLost(() => document.getElementById("created-title"));
+    }
+  }, { defer: true }));
+
+  createEffect(on(() => props.hostedFailed, (failed, wasFailed) => {
+    if (wasFailed === true && !failed && hostedRetryPending) {
+      hostedRetryPending = false;
+      restoreFocusIfLost(() => hostedHeadingRef ?? document.getElementById("created-title"));
+    }
+  }, { defer: true }));
+
+  createEffect(on(() => props.usageFailed, (failed, wasFailed) => {
+    if (wasFailed === true && !failed && usageRetryPending) {
+      usageRetryPending = false;
+      restoreFocusIfLost(() => costHeadingRef ?? document.getElementById("created-title"));
+    }
+  }, { defer: true }));
 
   return (
     <AppSection
@@ -63,16 +108,25 @@ export default function AppCreatedSection(props: {
       testId="app-created"
     >
       <Switch>
-        <Match when={props.inventoryLoading && !props.inventory}>
-          <Skeleton variant="row" count={2} />
-        </Match>
         <Match when={props.inventoryFailed && !props.inventory}>
-          <div class="ap-row-actions">
+          <div class="ap-row-actions" data-testid="app-created-load-error">
             <p class="wa-error" role="alert">{t("app.created.loadFailed")}</p>
-            <Button type="button" variant="secondary" size="sm" onClick={props.onRetryInventory}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              busy={props.inventoryLoading}
+              onClick={() => {
+                inventoryRetryPending = true;
+                props.onRetryInventory();
+              }}
+            >
               {t("common.retry")}
             </Button>
           </div>
+        </Match>
+        <Match when={props.inventoryLoading && !props.inventory}>
+          <Skeleton variant="row" count={2} />
         </Match>
         <Match when={props.inventory?.availability === "legacy_unavailable"}>
           <p class="ap-muted">{t("app.created.legacy")}</p>
@@ -121,7 +175,7 @@ export default function AppCreatedSection(props: {
 
       <Show when={props.hosted.length > 0}>
         <div class="ap-subsection" data-testid="app-hosted">
-          <h3>{t("app.created.hostedTitle")}</h3>
+          <h3 ref={hostedHeadingRef} tabindex="-1">{t("app.created.hostedTitle")}</h3>
           <ul class="ap-list">
             <For each={props.hosted}>
               {(resource) => (
@@ -142,14 +196,57 @@ export default function AppCreatedSection(props: {
         </div>
       </Show>
 
+      <Show when={props.hostedFailed && props.hosted.length === 0}>
+        <div class="ap-subsection" data-testid="app-hosted-error">
+          <h3>{t("app.created.hostedTitle")}</h3>
+          <div class="ap-row-actions">
+            <p class="wa-error" role="alert">{t("app.created.loadFailed")}</p>
+            <Show when={props.onRetryHosted}>
+              {(retry) => (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  busy={props.hostedLoading}
+                  onClick={() => {
+                    hostedRetryPending = true;
+                    retry()();
+                  }}
+                >
+                  {t("common.retry")}
+                </Button>
+              )}
+            </Show>
+          </div>
+        </div>
+      </Show>
+
       <div class="ap-subsection" data-testid="app-cost">
-        <h3>{t("app.created.costTitle")}</h3>
+        <h3 ref={costHeadingRef} tabindex="-1">{t("app.created.costTitle")}</h3>
         <Switch>
+          <Match when={cost().kind === "unavailable"}>
+            <div class="ap-row-actions" data-testid="app-cost-load-error">
+              <p role={props.usageFailed ? "alert" : undefined}>{t("app.created.costUnavailable")}</p>
+              <Show when={props.usageFailed && props.onRetryUsage}>
+                {(retry) => (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    busy={props.usageLoading}
+                    onClick={() => {
+                      usageRetryPending = true;
+                      retry()();
+                    }}
+                  >
+                    {t("run.cost.retry")}
+                  </Button>
+                )}
+              </Show>
+            </div>
+          </Match>
           <Match when={cost().kind === "loading"}>
             <Skeleton variant="row" count={1} />
-          </Match>
-          <Match when={cost().kind === "unavailable"}>
-            <p>{t("app.created.costUnavailable")}</p>
           </Match>
           <Match when={cost().kind === "not_recorded"}>
             <p>{t("app.created.costNotRecorded")}</p>

@@ -1,63 +1,30 @@
-/**
- * Free-tier-only launch pricing copy. `app.takosumi.com` launches with free
- * Run quotas and no credit card requirement; Takoserver provides personal-org
- * monthly $1.50 free credit via `takoform.com/v1` (`takos-inc/edge` 1.0.1 and
- * `takos-inc/takoform` 1.0.1). Paid plans are planned for a later release.
- * Internal allowance, payment-provider IDs, cost estimates, and readiness
- * evidence stay in operator-private state.
- */
+/** Official USD terms for the upcoming Hosted service. No checkout is enabled. */
+export const OFFICIAL_RATES = [
+  { item: "公式 Runner", price: "$0.01/分", note: "作業ごとに実行時間を合計し、分単位に切り上げます。待機時間と運営側の再試行は除きます。" },
+  { item: "Worker の呼び出し", price: "$0.50/100万回", note: "Takoserver で実行した回数に応じて計算します。" },
+  { item: "Worker の CPU 時間", price: "$0.03/100万 CPU ms", note: "Takoserver で実際に使った CPU 時間が対象です。" },
+] as const;
 
-export interface PlanFeature {
-  readonly label: string;
-}
-
-export interface PricingPlan {
-  readonly id: "self-host" | "platform";
-  readonly name: string;
-  /** Short, honest price line. Never a fabricated number. */
-  readonly price: string;
-  readonly priceNote: string;
-  readonly features: readonly PlanFeature[];
-  readonly cta: { readonly label: string; readonly href: string };
-}
-
-export const PRICING_PLANS: readonly PricingPlan[] = [
+export const BILLING_QUESTIONS = [
   {
-    id: "self-host",
-    name: "自分で動かす (セルフホスト)",
-    price: "無料",
-    priceNote: "オープンソース。Takosumi への利用料はありません。",
-    features: [
-      {
-        label:
-          "自分の環境で Takosumi を動かし、デプロイの設定も実行記録も自分で持ちます",
-      },
-      {
-        label: "サーバー代は、あなたがクラウドに直接払います (Takosumi には払いません)",
-      },
-      { label: "課金画面も従量課金もありません。止める人も、値上げする人もいません" },
-      { label: "すべてオープンソース。中身を読めて、直せて、引っ越せます" },
-    ],
-    cta: { label: "セルフホストガイド", href: "/docs/" },
+    question: "Takoserver の料金はいつ支払いますか？",
+    answer: "登録や見積もりの確認は無料です。申込みは Web で行い、モバイルアプリでは利用状況と明細を確認できます。適用単価、月間上限、更新日、支払い方法を確認して申し込むと、最初に基本料 $2 を支払います。確定した未精算の従量料金が $10 に達するたびに $10 を決済し、月の締め日に残りを精算します。継続する場合は次の月の基本料も一緒に支払います。",
+    example: "従量料金が月 $23.40 なら、途中の決済は $10 が2回。継続時の引き落としは、残り $3.40 と次の月の基本料 $2 を合わせた $5.40 です。",
   },
   {
-    id: "platform",
-    name: "Takosumi Hosted（無料枠ローンチ）",
-    price: "Free（$0 / カード不要）",
-    priceNote:
-      "app.takosumi.com は無料 Run クォータで公開中。Takoserver 個人組織の毎月 $1.50 無料クレジットと組み合わせて始められます。有料プランは後日提供予定です。",
-    features: [
-      { label: "Free はカード不要。app.takosumi.com の無料 Run クォータ範囲で利用できます" },
-      {
-        label:
-          "Takoserver（takoform.com/v1）の個人組織に毎月 $1.50/月分の無料クレジットを付与（takos-inc/edge 1.0.1・takos-inc/takoform 1.0.1 対応）",
-      },
-      {
-        label:
-          "上限到達時は停止が初期値。意図せず有料プランへ切り替わることはありません",
-      },
-      { label: "有料プランと追加残高の提供は後日案内します" },
-    ],
-    cta: { label: "無料枠の詳細を見る", href: "https://app.takosumi.com/docs/pricing" },
+    question: "自分の Cloudflare にアプリを置く場合は？",
+    answer: "アプリの通信や実行には、ご自身の Cloudflare 契約の料金が適用されます。デプロイに自前の Runner を使えば、Takoserver の契約は不要です。公式 Runner を選ぶ場合は、別途 Takoserver の基本料と Runner の利用料がかかります。",
   },
-];
+  {
+    question: "月間上限に達したり、支払いに失敗したら？",
+    answer: "上限を超える新しい有料処理は開始しません。支払いの確認が必要な場合も新しい有料処理を一時停止します。明細と支払い状況は引き続き確認できます。",
+  },
+  {
+    question: "Takoserver を解約すると、管理データはどうなりますか？",
+    answer: "Takosumi での管理は無料で続けられます。無料の保存容量を超えていても管理データはすぐには削除されず、閲覧・エクスポート・削除ができます。",
+  },
+  {
+    question: "Takoserver の解約時や再開時の請求は？",
+    answer: "同じ請求期間内に再開しても基本料は1回です。カード払いでは、1セント未満の端数を月に1回だけ切り捨てます。締め日に契約が終了していて、残りが申込み時に示した最低決済額を下回る場合、その残額は運営が負担します。",
+  },
+] as const;

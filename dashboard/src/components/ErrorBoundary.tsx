@@ -11,38 +11,88 @@
  * reduced-motion preference is honored globally by base.css; nothing here
  * animates.
  */
-import { ErrorBoundary as SolidErrorBoundary, type JSX } from "solid-js";
-import { reloadForStaleAsset } from "../lib/chunk-reload.ts";
+import { ErrorBoundary as SolidErrorBoundary, type JSX, onCleanup, Show } from "solid-js";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  reloadDashboard,
+  reloadForStaleAsset,
+} from "../lib/chunk-reload.ts";
+import { createOfflineState, OfflineRouteError } from "../lib/offline.ts";
 import { t } from "../i18n/index.ts";
+
+function ErrorFallback(props: {
+  readonly err: unknown;
+  readonly reset: () => void;
+}): JSX.Element {
+  const unrequested = props.err instanceof OfflineRouteError;
+  const offline = createOfflineState();
+  onCleanup(() => cancelDashboardRecovery(props.err));
+
+  return (
+    <main class="auth-page">
+      <div class="sign-in-panel notfound-panel" role="alert">
+        <h1 class="sign-in-title">
+          {unrequested
+            ? t(offline() ? "errorBoundary.offlineTitle" : "errorBoundary.routeReconnected")
+            : t("errorBoundary.title")}
+        </h1>
+        <Show when={!unrequested || offline()}>
+          <p class="sign-in-sub">
+            {unrequested
+              ? t("errorBoundary.routeOffline")
+              : t(offline() ? "common.startupOffline" : "errorBoundary.body")}
+          </p>
+        </Show>
+        <Show
+          when={unrequested}
+          fallback={
+            <button
+              type="button"
+              class="tg-btn tg-btn-primary"
+              disabled={offline()}
+              aria-disabled={offline() || checkingDashboardAsset(props.err) ? "true" : undefined}
+              aria-busy={checkingDashboardAsset(props.err) ? "true" : undefined}
+              onClick={() => {
+                if (!offline() && !checkingDashboardAsset(props.err)) {
+                  reloadDashboard(props.err);
+                }
+              }}
+            >
+              {t("errorBoundary.reload")}
+            </button>
+          }
+        >
+          <button
+            type="button"
+            class="tg-btn tg-btn-primary"
+            disabled={offline()}
+            onClick={() => {
+              if (!offline()) props.reset();
+            }}
+          >
+            {t("errorBoundary.tryAgain")}
+          </button>
+        </Show>
+      </div>
+    </main>
+  );
+}
 
 export default function ErrorBoundary(props: {
   readonly children: JSX.Element;
 }): JSX.Element {
   return (
     <SolidErrorBoundary
-      fallback={(err) => {
-        // Log for diagnostics; the visible copy stays generic and reassuring.
-        console.error("[dashboard] Unhandled UI error", err);
-        // Signed-out routes have no RouteErrorBoundary; a stale lazy chunk
-        // after a deploy reaches here instead of the window listeners.
-        reloadForStaleAsset(err);
-        return (
-          <main class="auth-page">
-            <div class="sign-in-panel notfound-panel">
-              <h1 class="sign-in-title">{t("errorBoundary.title")}</h1>
-              <p class="sign-in-sub">{t("errorBoundary.body")}</p>
-              <button
-                type="button"
-                class="tg-btn tg-btn-primary"
-                onClick={() => {
-                  if (typeof location !== "undefined") location.reload();
-                }}
-              >
-                {t("errorBoundary.reload")}
-              </button>
-            </div>
-          </main>
-        );
+      fallback={(err, reset) => {
+        if (!(err instanceof OfflineRouteError)) {
+          // Log for diagnostics; the visible copy stays generic and reassuring.
+          console.error("[dashboard] Unhandled UI error", err);
+          // Signed-out routes have no RouteErrorBoundary; a stale lazy chunk
+          // after a deploy reaches here instead of the window listeners.
+          reloadForStaleAsset(err);
+        }
+        return <ErrorFallback err={err} reset={reset} />;
       }}
     >
       {props.children}

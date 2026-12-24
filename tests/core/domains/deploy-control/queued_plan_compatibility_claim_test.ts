@@ -1,7 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import { createDefaultRunnerProfiles } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 
 import {
   OpenTofuController,
+  createConnectionRunner,
+  type ConnectionRunnerHost,
   type OpenTofuPlanJob,
   type OpenTofuRunner,
 } from "../../../../core/domains/deploy-control/mod.ts";
@@ -912,3 +915,236 @@ for (const phase of ["preclaim", "leased"] as const) {
     expect(notifications).toEqual(["failed"]);
   });
 }
+
+test("a restarted Plan cannot dispatch a different executor under the same profile ID", async () => {
+  const { store, planRun } = await createQueuedPlanFixture();
+  const replacement = recordingRunner();
+  const previous = createDefaultRunnerProfiles(1)[0]!;
+  const changed = { ...previous, executorId: "other.executor" };
+  const controller = new OpenTofuController({
+    store,
+    runnerProfiles: [changed],
+    runnerExecutors: new Map([[changed.executorId, replacement]]),
+    now: () => 1,
+    newId: newIdFactory(),
+  });
+  expect(planRun.runnerAssignment).toEqual({
+    runnerProfileId: previous.id, executorId: previous.executorId, selfManaged: false,
+  });
+  await expect(controller.runQueuedPlan(planRun.id)).rejects.toMatchObject({
+    details: { reason: "runner_assignment_changed" },
+  });
+  expect(replacement.planJobs).toHaveLength(0);
+  expect((await store.getPlanRun(planRun.id))?.runnerAssignment).toEqual(planRun.runnerAssignment);
+});
+
+test("an executor cannot take over an old Plan by changing from official to customer-owned", async () => {
+  const { store, planRun } = await createQueuedPlanFixture();
+  const replacement = { ...recordingRunner(), customerOwnerAccountId: "another-owner" };
+  const controller = new OpenTofuController({ store, runner: replacement, now: () => 1, newId: newIdFactory() });
+  expect((await controller.listRunnerProfiles("not-the-owner")).runnerProfiles).toEqual([]);
+  await expect(controller.runQueuedPlan(planRun.id)).rejects.toMatchObject({
+    details: { reason: "runner_assignment_changed" },
+  });
+  expect(replacement.planJobs).toHaveLength(0);
+});
+
+async function connectedFixture(imagePolicy?: ConnectionRunnerHost["imagePolicy"], computeProvider?: "customer" | "operator") {
+  const store = new CompatibilityReadPauseStore();
+  const ownerAccountId = "user_test";
+  const workspaceId = "workspace_test";
+  const connectionId = "conn_existing";
+  const executorId = "oci.host";
+  const time = "2026-12-17T00:00:00Z";
+  const target = { connectionId, ownerAccountId, workspaceId, executorId, computeProvider,
+    imageDigest: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY.runnerArtifact.digest };
+  const connection = {
+    id: connectionId, ownerAccountId, workspaceId, scope: "workspace" as const,
+    provider: "team/cloud", providerSource: "registry.example/team/cloud",
+    displayName: "Existing cloud", status: "verified" as const, materialization: "secret" as const,
+    envNames: ["CLOUD_TOKEN"], createdAt: time, updatedAt: time, verifiedAt: time,
+    credentialVerification: { kind: "takosumi.credential-verification@v1" as const,
+      verifierId: "team.cloud", capabilities: ["runner.oci.launch"] },
+  };
+  await store.putConnection(connection);
+  const isolated = recordingRunner();
+  const events: string[] = [];
+  const access = { allowed: true, spend: true, execute: true, revokeOnLaunch: false, wrongImage: false };
+  const host: ConnectionRunnerHost = {
+    imagePolicy,
+    getConnection: (id) => store.getConnection(id),
+    getOwnership: async (id) => store.getCapsuleOwnership(id),
+    canRunInWorkspace: async (account, workspace) => access.allowed && account === ownerAccountId && workspace === workspaceId,
+    authorize: async (input, control) => {
+      expect(input.runId).toBe(control.runLease?.runId);
+      expect(input.requestedBy).toBe(ownerAccountId);
+      events.push("authorize");
+      return { executionApproved: access.execute, spendingApproved: access.spend };
+    },
+    withIsolatedRunner: async (input, _control, dispatch) => {
+      expect(input.connectionId).toBe(connection.id);
+      expect(input).not.toHaveProperty("credentials");
+      expect(input).not.toHaveProperty("variables");
+      events.push("launch");
+      if (access.revokeOnLaunch) access.allowed = false;
+      try {
+        return await dispatch(isolated, {
+          runId: input.runId, profileId: input.profileId, isolation: "single-run",
+          imageDigest: access.wrongImage ? PLAN_DIGEST : input.imageDigest,
+        });
+      } finally { events.push("cleanup"); }
+    },
+  };
+  const { profileId, runner } = await createConnectionRunner(target, host);
+  const base = createDefaultRunnerProfiles(1)[0]!;
+  const profile = { ...base, id: profileId, executorId, executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY };
+  const seeded = await seedCapsuleModel(store, {
+    workspaceId, environment: "preview", requiredProviders: [], installConfig: { runnerId: profileId },
+  });
+  const owner = { capsuleId: seeded.capsule.id, ownerAccountId, ownershipEpoch: 1,
+    managementState: "active" as const, managementEpoch: 1, storageRoot: "apps/" + seeded.capsule.id };
+  expect(store.setCapsuleOwnership(owner)).toBe(true);
+  const controller = new OpenTofuController({
+    store, runnerProfiles: [base, profile], runnerExecutors: new Map([[executorId, runner]]),
+    artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+    vault: fakeProviderVault() as never, executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
+    now: () => 1, newId: newIdFactory(), enqueueRun: () => Promise.resolve(),
+  });
+  const create = () => controller.createCapsulePlan(seeded.capsule.id, { actor: ownerAccountId });
+  return { controller, create, access, events, isolated, store, connection, owner, profile, runner, target, host };
+}
+
+test("an owned Runner reuses one verified connection without adding a deployment credential", async () => {
+  const f = await connectedFixture();
+  const { ownerAccountId, workspaceId } = f.target;
+  expect((await f.controller.listRunnerProfiles(ownerAccountId, workspaceId)).runnerConnectionNames)
+    .toEqual({ [f.profile.id]: "Existing cloud" });
+  for (const [user, workspace] of [["other", workspaceId], [ownerAccountId, "other"], [ownerAccountId, undefined]]) {
+    expect((await f.controller.listRunnerProfiles(user, workspace)).runnerProfiles.some((p) => p.id === f.profile.id)).toBe(false);
+  }
+  const { planRun } = await f.create();
+  expect(f.events).toEqual([]);
+  const saved = await f.store.getPlanRun(planRun.id);
+  expect(saved?.runnerAssignment).toMatchObject({ selfManaged: true, connectionBacked: true, runnerProfileId: f.profile.id });
+  expect(JSON.stringify(saved?.runnerAssignment)).not.toContain(f.connection.id);
+  const result = await f.controller.runQueuedPlan(planRun.id);
+  expect(result?.status).not.toBe("failed");
+  expect(f.events).toEqual(["authorize", "launch", "cleanup"]);
+  expect(f.isolated.planJobs).toHaveLength(1);
+  expect(f.isolated.planJobs[0]?.credentials?.env ?? {}).toEqual({});
+});
+
+test("a deployment-only connection, revoked access or changed revision cannot start an OCI Runner", async () => {
+  const f = await connectedFixture();
+  const { planRun } = await f.create();
+  await f.store.putConnection({ ...f.connection, credentialVerification: undefined });
+  await expect(createConnectionRunner(f.target, f.host)).rejects.toThrow("unavailable");
+  await expect(f.controller.runQueuedPlan(planRun.id)).rejects.toThrow("unavailable");
+  await f.store.putConnection({ ...f.connection, updatedAt: "2026-12-18T00:00:00Z" });
+  expect((await createConnectionRunner(f.target, f.host)).profileId).not.toBe(f.profile.id);
+  await expect(f.controller.runQueuedPlan(planRun.id)).rejects.toThrow("unavailable");
+  expect(f.events).toEqual([]);
+});
+
+for (const flag of ["spend", "execute", "revokeOnLaunch", "wrongImage"] as const) {
+  test("connection-backed Plan stops before job delivery on " + flag, async () => {
+    const f = await connectedFixture();
+    const { planRun } = await f.create();
+    const launched = flag === "revokeOnLaunch" || flag === "wrongImage";
+    f.access[flag] = launched;
+    const result = await f.controller.runQueuedPlan(planRun.id);
+    expect(result?.status).toBe("failed");
+    expect(f.isolated.planJobs).toHaveLength(0);
+    expect(f.events).toEqual(launched ? ["authorize", "launch", "cleanup"] : ["authorize"]);
+  });
+}
+
+test("a Runner connection must be chosen explicitly and match the approved OCI image", async () => {
+  const f = await connectedFixture();
+  await expect(f.runner.connectionTarget!({
+    ...f.profile, executionEvidenceAuthority: {
+      ...FIXTURE_EXECUTION_EVIDENCE_AUTHORITY, runnerArtifact: { digest: PLAN_DIGEST, immutable: true },
+    },
+  }, f.target.workspaceId)).rejects.toThrow("unavailable");
+  expect(() => new OpenTofuController({
+    store: f.store, runnerProfiles: [f.profile], defaultRunnerProfileId: f.profile.id,
+    runnerExecutors: new Map([[f.target.executorId, f.runner]]),
+  })).toThrow("selected explicitly");
+  expect(f.events).toEqual([]);
+});
+
+test("an interrupted Plan cannot use a plain customer executor under a connection-backed profile", async () => {
+  const f = await connectedFixture();
+  const { planRun } = await f.create();
+  const other = { ...recordingRunner(), customerOwnerAccountId: f.target.ownerAccountId };
+  const restarted = new OpenTofuController({
+    store: f.store, runnerProfiles: [createDefaultRunnerProfiles(1)[0]!, f.profile],
+    runnerExecutors: new Map([[f.target.executorId, other]]),
+  });
+  await expect(restarted.runQueuedPlan(planRun.id)).rejects.toMatchObject({
+    details: { reason: "runner_assignment_changed" },
+  });
+  expect(other.planJobs).toHaveLength(0);
+});
+
+test("billing admission for a connection Runner uses the live target and cannot switch to official funding", async () => {
+  const f = await connectedFixture();
+  const { planRun } = await f.create();
+  const request = { workspaceId: f.target.workspaceId, planRunId: planRun.id, phase: "admit" } as const;
+  expect(await f.controller.readRunnerExecution(request)).toEqual({
+    workspaceId: f.target.workspaceId, planRunId: planRun.id, capsuleId: f.owner.capsuleId,
+    billingSubjectId: f.owner.ownerAccountId, runnerProfileId: f.profile.id, funding: "self", authorized: true,
+  });
+  f.access.allowed = false;
+  await expect(f.controller.readRunnerExecution(request)).rejects.toMatchObject({
+    details: { reason: "runner_connection_unavailable" },
+  });
+  expect((await f.controller.listRunnerProfiles(f.target.ownerAccountId, f.target.workspaceId))
+    .runnerProfiles.some((profile) => profile.id === f.profile.id)).toBe(false);
+  expect(f.events).toEqual([]);
+});
+
+
+test("withdrawing a reviewed custom image after queuing never launches the standard or custom Runner", async () => {
+  let trusted = true;
+  const f = await connectedFixture({
+    standardExecutorId: "standard.host", standardImageDigest: PLAN_DIGEST, label: "Custom",
+    verify: async (target) => ({ imageDigest: target.imageDigest, compatible: true, trusted }),
+  });
+  const { planRun } = await f.create();
+  expect(planRun.runnerProfileId).toBe(f.profile.id);
+  trusted = false;
+  await expect(f.controller.runQueuedPlan(planRun.id)).rejects.toThrow("unavailable");
+  expect(f.isolated.planJobs).toHaveLength(0);
+  expect(f.events).toEqual([]);
+});
+
+test("an account-owned connection can use operator compute without inheriting a customer exemption", async () => {
+  const f = await connectedFixture(undefined, "operator");
+  const customer = await connectedFixture(undefined, "customer");
+  const legacy = await connectedFixture();
+  expect(customer.profile.id).toBe(legacy.profile.id);
+  expect(f.profile.id).not.toBe(customer.profile.id);
+  expect(f.target.imageDigest).toBe(customer.target.imageDigest);
+  const { ownerAccountId, workspaceId } = f.target;
+  const catalog = await f.controller.listRunnerProfiles(ownerAccountId, workspaceId);
+  expect(catalog.operatorRunnerProfileIds).toEqual([f.profile.id]);
+  expect((await f.controller.listRunnerProfiles("other", workspaceId)).operatorRunnerProfileIds).toBeUndefined();
+  const { planRun } = await f.create();
+  const proof = { workspaceId, planRunId: planRun.id, phase: "admit" as const };
+  expect(await f.controller.readRunnerExecution(proof)).toMatchObject({
+    authorized: true, billingSubjectId: ownerAccountId, funding: "official", runnerProfileId: f.profile.id, awaitingDispatch: true,
+  });
+  expect(planRun).not.toHaveProperty("runnerAssignment");
+  expect((await f.store.getPlanRun(planRun.id))?.runnerAssignment).toMatchObject({ selfManaged: false, connectionBacked: true });
+  const changed = new OpenTofuController({
+    store: f.store, runnerProfiles: [createDefaultRunnerProfiles(1)[0]!, f.profile],
+    runnerExecutors: new Map([[f.target.executorId, customer.runner]]),
+  });
+  await expect(changed.readRunnerExecution(proof)).rejects.toMatchObject({ details: { reason: "runner_assignment_changed" } });
+  await expect(changed.runQueuedPlan(planRun.id)).rejects.toMatchObject({ details: { reason: "runner_assignment_changed" } });
+  expect(customer.events).toEqual([]);
+  expect((await f.controller.runQueuedPlan(planRun.id)).status).not.toBe("failed");
+  expect(f.events).toEqual(["authorize", "launch", "cleanup"]);
+  expect(f.isolated.planJobs).toHaveLength(1);
+});

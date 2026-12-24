@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { locale, setLocale, t } from "../../../../../dashboard/src/i18n/index.ts";
+import { rememberInstallInputs, returnedInstallInputs } from "../../../../../dashboard/src/views/new/install-input-return.ts";
 import { runFailureHint } from "../../../../../dashboard/src/lib/run-errors.ts";
 import type {
   GitInstallPlan,
@@ -21,6 +22,7 @@ import {
   attemptProblemKey,
   bindingsWith,
   canAdvance,
+  connectionRecoveryKey,
   continueVariables,
   deriveInstallView,
   installAttemptId,
@@ -40,6 +42,7 @@ import {
   sheetVariables,
   variableInitialText,
   versionLabel,
+  versionSummaryLabel,
   withInstallAttempt,
   withoutInstallContext,
   type InstallPrimary,
@@ -67,6 +70,17 @@ function plan(overrides: Partial<GitInstallPlan> = {}): GitInstallPlan {
     ...overrides,
   };
 }
+
+test("a selected Runner survives restart and replan independently of the destination", () => {
+  const candidate = { url: plan().source.url, ref: "", sourcePath: ".", modulePath: "" };
+  expect(attemptCreateRequest(candidate).options).toBeUndefined();
+  const runnerProfileId = "team-runner";
+  expect(attemptCreateRequest({ ...candidate, runnerProfileId }).options).toEqual({ runnerProfileId });
+  const current = plan({ options: { modulePath: "cloudflare", runnerProfileId } });
+  expect(restartRequest(current).options).toEqual({ modulePath: "cloudflare", runnerProfileId });
+  expect(replanRequest(current, { name: "office", ref: COMMIT, modulePath: "host", providerBindings: [] }).options)
+    .toEqual({ modulePath: "host", runnerProfileId });
+});
 
 function respond(
   userAction: GitInstallPlanUserAction,
@@ -252,6 +266,17 @@ describe("the sheet", () => {
     expect(view.missingConnections).toHaveLength(1);
   });
 
+  test("connection recovery distinguishes unavailable, incompatible and stale choices", () => {
+    const pinned = requirement({ runtimeInputProviderVersion: "1.2.3" });
+    expect(connectionRecoveryKey(pinned)).toBe("installStore.connectionRequired");
+    const filtered = { ...pinned, incompatibleConnectionsHidden: true as const };
+    expect(connectionRecoveryKey(filtered)).toBe("installStore.connectionVersionMissing");
+    expect(connectionRecoveryKey({ ...filtered, candidates: [candidate] })).toBeUndefined();
+    expect(connectionRecoveryKey(requirement({ candidates: [candidate], selectedConnectionId: "conn_revoked" })))
+      .toBe("installStore.connectionNoLongerAvailable");
+    expect(connectionRecoveryKey(requirement({ candidates: [candidate], selectedConnectionId: candidate.id }))).toBeUndefined();
+  });
+
   test("a stale selection that is no longer offered counts as missing", () => {
     const stale = requirement({ candidates: [candidate], selectedConnectionId: "conn_revoked" });
     expect(missingConnections([stale])).toEqual([stale]);
@@ -271,6 +296,52 @@ describe("the sheet", () => {
     expect(view.nameProblem).toBeUndefined();
     // An empty resubmission list still means nothing else may change.
     expect(sheetVariables(inputs({ variables: action.variables, resubmitVariables: [] }))).toEqual([]);
+  });
+});
+
+describe("returning to an unfinished install form", () => {
+  const owner = { principalId: "sub_me", accountId: "account" };
+  const at = Date.parse("2026-10-28T00:00:00.000Z");
+  const pending = {
+    awaitingInput: "inputs" as const, expiresAt: new Date(at + 3_600_000).toISOString(),
+    installModulePath: ".", sourceSnapshotId: "snap_a",
+  };
+  const text = { name: "greeting", type: "string", userEditable: true, required: true, sensitive: false } as const;
+  const sheet = inputs({ variables: [text] });
+  const draft = { value: "Welcome", touched: true };
+  const fresh = respond(sheet, pending);
+
+  test("keeps only touched non-secret scalars explicitly owned by the user", () => {
+    const fields = [text, { ...text, name: "secret", sensitive: true }, { ...text, name: "managed", userEditable: false },
+      { ...text, name: "legacy", userEditable: undefined }, { ...text, name: "object", type: "json" as const },
+      { ...text, name: "unknown", type: "unknown" as const }, { ...text, name: "url", publicEndpoint: {
+        serviceNameSource: "capsule_name" as const, serviceNameVariable: "app",
+      } }, { ...text, name: "suggestion", derivedDefault: "capsule_name" as const }];
+    const response = respond(inputs({ variables: fields }), pending);
+    const drafts = Object.fromEntries(fields.map(field => [field.name, field === text ? draft : { ...draft, value: "omit-me" }]));
+    const saved = rememberInstallInputs(owner, response, drafts, () => true, at);
+    expect(saved?.drafts).toEqual({ greeting: draft });
+    expect(JSON.stringify(saved)).not.toContain("omit-me");
+    expect(rememberInstallInputs(owner, fresh, { greeting: { ...draft, touched: false } }, () => true, at)).toBeUndefined();
+  });
+
+  test("a new user, Workspace, revision, generation or schema never inherits a pending answer", () => {
+    let live = true;
+    const saved = rememberInstallInputs(owner, fresh, { greeting: draft }, () => live, at);
+    const restore = (value = fresh, who = owner, time = at + 1) => returnedInstallInputs(saved, who, value, time);
+    expect(restore()).toEqual({ greeting: draft });
+    for (const delta of [
+      { workspaceId: "ws_beta" }, { createdBy: "other" }, { id: "other" }, { generation: 4 },
+      { sourceSnapshotId: "snap_b" }, { requestDigest: "changed" }, { installModulePath: "deploy" },
+      { planRunId: "plan_done" }, { capsuleId: "cap_a" }, { expiresAt: new Date(at).toISOString() },
+    ]) expect(restore(respond(sheet, { ...pending, ...delta }))).toBeUndefined();
+    expect(restore(respond(inputs({ variables: [{ ...text, sensitive: true }] }), pending))).toBeUndefined();
+    expect(restore(respond(inputs({ variables: [text], resubmitVariables: ["greeting"] }), pending))).toBeUndefined();
+    expect(restore(respond(sheet, pending, "workspace_management_changed"))).toBeUndefined();
+    expect(restore(fresh, { ...owner, accountId: "other" })).toBeUndefined();
+    expect(restore(fresh, owner, at + 10 * 60_000)).toBeUndefined();
+    live = false;
+    expect(restore()).toBeUndefined();
   });
 });
 
@@ -461,9 +532,20 @@ describe("the URL holds the attempt id and app context", () => {
 describe("words", () => {
   test("problems are localized by code with a generic fallback", () => {
     expect(attemptProblemKey("install_attempt_expired")).toBe("installStore.problem.expired");
+    expect(attemptProblemKey("install_module_inspection_failed")).toBe("installStore.problem.inspectionFailed");
+    expect(attemptProblemKey("repository_install_ux_compatibility_report_unsupported")).toBe("installStore.problem.compatibility");
+    for (const code of ["runner_connection_unavailable", "runner_settings_unavailable", "runner_profile_unavailable", "runner_capability_missing"]) {
+      expect(attemptProblemKey(code)).toBe("installStore.runnerProfileUnavailable");
+    }
+    expect(attemptProblemKey("source_sync_runner_rejected")).toBe("installStore.problem.syncRejected");
+    expect(attemptProblemKey("source_sync_runner_unavailable")).toBe("installStore.problem.syncUnavailable");
+    expect(attemptProblemKey("source_sync_revision_unavailable")).toBe("installStore.problem.syncRevision");
     expect(attemptProblemKey("source_sync_failed")).toBe("installStore.problem.sourceSync");
     expect(attemptProblemKey("interface_link_unavailable")).toBe("installStore.problem.interfaceUnavailable");
     expect(attemptProblemKey("interface_choice_conflict")).toBe("installStore.problem.interfaceConflict");
+    expect(attemptProblemKey("repository_install_ux_manifest_api_version_required")).toBe("installStore.problem.manifestVersion");
+    expect(attemptProblemKey("install_compilation_identity_changed")).toBe("installStore.problem.configurationChanged");
+    expect(attemptProblemKey("interface_candidate_unavailable")).toBe("installStore.problem.interfaceUnavailable");
     expect(attemptProblemKey("something_new")).toBe("installStore.problem.generic");
     expect(attemptProblemKey(undefined)).toBe("installStore.problem.generic");
     expect(attemptProblemKey("capsule_name_conflict")).toBe("installStore.problem.nameTaken");
@@ -474,6 +556,7 @@ describe("words", () => {
     expect(attemptProblemKey("free_quota_sources_exceeded")).toBe("controlError.freeQuotaSources");
     expect(attemptProblemKey("free_quota_connections_exceeded")).toBe("controlError.freeQuotaConnections");
     expect(attemptProblemKey("source_build_disabled")).toBe("controlError.sourceBuildDisabled");
+    expect(attemptProblemKey("repository_source_build_disabled")).toBe("controlError.sourceBuildDisabled");
   });
 
   test("a missing required output explains how to choose a compatible version", () => {
@@ -502,6 +585,38 @@ describe("words", () => {
     expect(versionLabel(COMMIT)).toBe("0123456");
     expect(versionLabel("HEAD")).toBeUndefined();
     expect(versionLabel("v1.4.2")).toBe("v1.4.2");
+  });
+
+  test("versionSummaryLabel distinguishes Store HEAD, empty/whitespace, and direct Git refs in both locales", () => {
+    const previous = locale();
+    try {
+      setLocale("en");
+      expect(versionSummaryLabel(undefined, true, t)).toBe("Latest");
+      expect(versionSummaryLabel("", true, t)).toBe("Latest");
+      expect(versionSummaryLabel("   ", true, t)).toBe("Latest");
+      expect(versionSummaryLabel("HEAD", true, t)).toBe("Development preview");
+      expect(versionSummaryLabel("  HEAD  ", true, t)).toBe("Development preview");
+      expect(versionSummaryLabel("v1.4.2", true, t)).toBe("v1.4.2");
+      expect(versionSummaryLabel("  v1.4.2  ", true, t)).toBe("v1.4.2");
+      expect(versionSummaryLabel(` ${COMMIT} `, true, t)).toBe("0123456");
+      expect(versionSummaryLabel(undefined, false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("   ", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("HEAD", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("  HEAD  ", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("main", false, t)).toBe("main");
+      expect(versionSummaryLabel(COMMIT, false, t)).toBe("0123456");
+
+      setLocale("ja");
+      expect(versionSummaryLabel("", true, t)).toBe("最新");
+      expect(versionSummaryLabel("   ", true, t)).toBe("最新");
+      expect(versionSummaryLabel("HEAD", true, t)).toBe("開発版");
+      expect(versionSummaryLabel("  HEAD  ", true, t)).toBe("開発版");
+      expect(versionSummaryLabel("", false, t)).toBe("既定のブランチ");
+      expect(versionSummaryLabel("HEAD", false, t)).toBe("既定のブランチ");
+    } finally {
+      setLocale(previous);
+    }
   });
 });
 
@@ -551,6 +666,15 @@ describe("the one install screen", () => {
     const reading = respond({ kind: "wait", phase: "syncing_source" }, { phase: "syncing_source" });
     expect(deriveInstallView(reading, { driving: true, replanning: true })).toMatchObject({ applyBlock: "replanning", progress: "replanning" });
     expect(deriveInstallView(respond(inputs()), { armed: true, replanning: true })).toMatchObject({ applyBlock: "replanning" });
+    // A background-capable replacement stops at its ready sheet so the person confirms the new version explicitly.
+    expect(deriveInstallView({ ...respond(inputs()), canInstallInBackground: true }, { armed: true, replanning: true }).applyBlock).toBeUndefined();
+    // A disarmed sheet or idle paused attempt must not stay stuck behind replanning.
+    expect(deriveInstallView(respond(inputs()), { armed: false, replanning: true }))
+      .toMatchObject({ stage: "provide_inputs", readyToConfirm: true, applyBlock: "paused", progress: "paused" });
+    expect(deriveInstallView(reading, { replanning: true }))
+      .toMatchObject({ stage: "paused", primary: "continue", applyBlock: "paused", progress: "paused" });
+    expect(deriveInstallView(reading, { mutating: true, replanning: true }))
+      .toMatchObject({ stage: "paused", applyBlock: "replanning", progress: "replanning" });
     // …until it needs the person again or its Plan is ready.
     const missing = inputs({ connections: [requirement()], missing: ["connections"] });
     expect(deriveInstallView(respond(missing), { replanning: true })).toMatchObject({ applyBlock: "connections" });
@@ -633,6 +757,18 @@ describe("what holds 「許可してインストール」 after a change", () =>
     expect(deriveInstallView(respond(inputs()), { armed: true, editing: true }).applyBlock).toBe("editing");
     // Reading is reading, whatever is typed meanwhile.
     expect(deriveInstallView(respond({ kind: "wait", phase: "syncing_source" }, { phase: "syncing_source" }), { driving: true, editing: true }).applyBlock).toBe("reading");
+  });
+
+  test("typing does not obscure the remaining setup step", () => {
+    const local = { armed: true, editing: true };
+    const missingConnection = respond(inputs({ connections: [requirement()] }));
+    expect(deriveInstallView(missingConnection, local)).toMatchObject({ readyToConfirm: false, applyBlock: "connections" });
+    const missingLink = respond(inputs({ missing: ["interfaces"] }));
+    expect(deriveInstallView(missingLink, local)).toMatchObject({ readyToConfirm: false, applyBlock: "interfaces" });
+    const missingSetting = respond(inputs({ variables: [{ name: "region", required: true, type: "string", sensitive: false }] }));
+    expect(deriveInstallView(missingSetting, local)).toMatchObject({ readyToConfirm: false, applyBlock: "settings" });
+    expect(deriveInstallView(missingSetting, { ...local, drafts: { region: { value: "east", touched: true } } }))
+      .toMatchObject({ readyToConfirm: true, applyBlock: "editing" });
   });
 
   test("an out-of-date Plan is held: by an invalid name, by typing, or until preparing again is continued", () => {

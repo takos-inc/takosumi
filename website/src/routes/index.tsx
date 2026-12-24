@@ -1,5 +1,6 @@
-import { For } from "solid-js";
+import { createSignal, For, onMount } from "solid-js";
 import AdringWidget from "~/components/AdringWidget";
+import Pricing from "~/components/Pricing";
 import { FEATURED_APPS, type FeaturedApp } from "~/content/apps";
 import { CAPTURES, DASHBOARD_CAPTURES } from "~/content/captures";
 
@@ -82,10 +83,18 @@ const APP_SCREEN_ALT: Record<FeaturedApp["id"], string> = {
 function AppShelfItem(props: { app: FeaturedApp }) {
   const source = new URL(props.app.install).searchParams;
   const repo = source.get("git")!.replace(/\.git$/, "");
-  const path = source.get("path")!;
   const ref = source.get("ref")!;
-  const moduleUrl =
-    repo + "/tree/" + encodeURIComponent(ref) + (path === "." ? "" : "/" + path);
+  const cloudflare = props.app.hostedReady ? props.app.cloudflareModule : undefined;
+  const [interactive, setInteractive] = createSignal(false);
+  onMount(() => setInteractive(true));
+  const [ownCloud, setOwnCloud] = createSignal(Boolean(cloudflare));
+  const path = () => (ownCloud() && cloudflare) || source.get("path")!;
+  const installUrl = () => {
+    const url = new URL(props.app.install);
+    url.searchParams.set("path", path());
+    return url.toString();
+  };
+  const moduleUrl = () => repo + "/tree/" + encodeURIComponent(ref) + (path() === "." ? "" : "/" + path());
   const repoName = new URL(repo).pathname.slice(1);
   const refLabel = /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 7) : ref;
   const capture = CAPTURES[props.app.id];
@@ -138,33 +147,57 @@ function AppShelfItem(props: { app: FeaturedApp }) {
         {props.app.summary}
         {props.app.use}
       </p>
-      <p class="app-prerequisite">{props.app.prerequisite}</p>
+      {cloudflare && (
+        <fieldset class="destination-choice" disabled={!interactive()}>
+          <legend>公開先を選ぶ</legend>
+          <div>
+            <label>
+              <input type="radio" name={props.app.id + "-target"} checked={ownCloud()} onChange={() => setOwnCloud(true)} />
+              自分の Cloudflare
+            </label>
+            <label>
+              <input type="radio" name={props.app.id + "-target"} checked={!ownCloud()} onChange={() => setOwnCloud(false)} />
+              対応ホストを選ぶ
+            </label>
+          </div>
+          <p class="app-prerequisite" aria-live="polite">
+            {ownCloud()
+              ? "次の画面で自分の Cloudflare アカウントを接続します。アプリの稼働料は Cloudflare から請求されます。"
+              : "次の画面で Takoform 対応ホストの URL と接続方法を確認します。稼働料は接続先との契約で決まります。公式の Takoserver は提供準備中です。"}
+          </p>
+          {!ownCloud() && <p class="app-prerequisite">{props.app.prerequisite}</p>}
+        </fieldset>
+      )}
+      <p class="app-prerequisite">
+        {cloudflare ? (
+          <>
+            Takosumi の管理は無料です。公開先にかかわらず、公式 Runner を使うには Takoserver の契約が必要です。{" "}
+            <a class="destination-fees" href="#pricing">料金と月間上限を見る</a>
+          </>
+        ) : props.app.prerequisite}
+      </p>
 
       <div class="app-foot">
         {props.app.hostedReady ? (
           <a
             class="button button-primary app-install-btn"
-            href={props.app.install}
-            aria-label={props.app.name + " の追加画面を開く"}
+            href={installUrl()}
+            aria-label={props.app.name + (cloudflare ? (ownCloud() ? " を自分の Cloudflare で追加" : " を対応ホストで追加") : " の追加画面を開く")}
           >
-            追加画面を開く <Arrow />
+            {cloudflare ? (ownCloud() ? "Cloudflare で追加" : "対応ホストで追加") : "追加画面を開く"} <Arrow />
           </a>
         ) : (
           <a
             class="button button-secondary app-install-btn"
-            href={moduleUrl}
+            href={moduleUrl()}
             aria-label={props.app.name + " のセルフホスト構成を見る"}
           >
             セルフホスト構成を見る <Arrow />
           </a>
         )}
         <div class="app-links">
-          <a href={moduleUrl}>
-            公開元（{repoName}@{refLabel}） <Arrow />
-          </a>
-          <a href={props.app.site}>
-            サイト <Arrow />
-          </a>
+          <a href={moduleUrl()}>公開元（{repoName}@{refLabel}） <Arrow /></a>
+          <a href={props.app.site}>サイト <Arrow /></a>
         </div>
       </div>
     </article>
@@ -205,7 +238,7 @@ export default function Home() {
               アプリ感覚で自分のクラウドへ。
             </h1>
             <p class="hero-description">
-              公開リポジトリの OpenTofu 定義から、{" "}
+              Takosumi はカード不要で無料です。公開リポジトリの OpenTofu 定義から、{" "}
               <span class="nowrap">作成・変更・削除</span>{" "}
               されるリソース数を確かめて自分のアカウントへ追加できます。
             </p>
@@ -237,14 +270,13 @@ export default function Home() {
             <div class="section-heading-copy">
               <h2 id="apps-title">公開リポジトリから選ぶ</h2>
               <p>
-                公式ホスティング（app.takosumi.com）の無料枠では{" "}
-                <code>takos-inc/edge 1.0.1</code> 対応の Edge Counter（スターター）や
-                Yurucommu をすぐ試せます。セルフホストでは他の OpenTofu 定義も Git URL
-                から同じ手順で追加できます。
+                Edge Counter と Yurucommu は Takoform v1 に対応しています。公式 Hosted
+                で利用できるアプリと条件はサービス開始前に案内します。セルフホストでは、ほかの OpenTofu
+                定義も Git URL から追加できます。
               </p>
             </div>
             <a class="text-link" href="https://store.takosumi.com/">
-              ストアで無料枠対応アプリを見る <Arrow />
+              ストアでアプリを見る <Arrow />
             </a>
           </div>
 
@@ -310,6 +342,8 @@ export default function Home() {
           </div>
         </section>
 
+        <Pricing />
+
         <section id="start" class="section-block site-width" aria-labelledby="start-title">
           <div class="section-heading">
             <div class="section-heading-copy">
@@ -334,16 +368,13 @@ export default function Home() {
             </div>
 
             <div class="start-column">
-              <h3>公式ホスティング</h3>
+              <h3>公式サービス</h3>
               <p>
-                カード不要の無料枠（app.takosumi.com 無料 Run クォータ＋Takoserver 個人組織の毎月 $1.50 無料クレジット）で公開中です。有料プランは後日提供予定です。
+                提供準備中です。Takosumi でのアプリ管理は無料です。公式 Runner や公式の公開先を使う場合は Takoserver を契約します。
               </p>
               <div class="start-actions">
-                <a class="button button-secondary" href="https://app.takosumi.com/">
-                  公式ホスティングを開く <Arrow />
-                </a>
-                <a class="text-link" href="https://app.takosumi.com/docs/pricing">
-                  無料枠・料金 <Arrow />
+                <a class="button button-secondary" href="#pricing">
+                  料金の考え方を見る <Arrow />
                 </a>
                 <a class="text-link" href="https://app.takosumi.com/docs/">
                   ドキュメント <Arrow />
@@ -359,29 +390,18 @@ export default function Home() {
                 <dd>
                   OSS 現行{" "}
                   <a href="https://github.com/takos-inc/takosumi/releases">v2.0.0</a>（
-                  <a href="/docs/">OSS ドキュメント</a>）／ 公式ホスティング{" "}
-                  <a href="https://app.takosumi.com/">app.takosumi.com</a>（無料枠ローンチ、
-                  <a href="https://app.takosumi.com/docs/">Hosted ドキュメント</a>）／
+                  <a href="/docs/">OSS ドキュメント</a>）／ 公式ホスティングは提供準備中 ／
                   アプリ一覧 <a href="https://store.takosumi.com/">store.takosumi.com</a>
                 </dd>
               </div>
               <div>
                 <dt>Takoform / Takoserver</dt>
                 <dd>
-                  <a href="https://takoserver.com/">Takoserver</a>（<code>takoform.com/v1</code>
-                  ・個人組織へ毎月 <code>$1.50</code> 無料クレジット、カード不要）・
+                  <a href="https://takoserver.com/">Takoserver</a>（<code>takoform.com/v1</code>）・
                   <a href="https://takoform.com/">Takoform v1 仕様</a>・
                   OpenTofu / Terraform Provider <code>takos-inc/edge</code>{" "}
                   <code>1.0.1</code>・<code>takos-inc/takoform</code>{" "}
                   <code>1.0.1</code>
-                </dd>
-              </div>
-              <div>
-                <dt>無料枠と有料プラン</dt>
-                <dd>
-                  <code>app.takosumi.com</code> は無料 Run クォータで運用しており、
-                  <code>takos-inc/edge</code> <code>1.0.1</code>・
-                  <code>takos-inc/takoform</code> <code>1.0.1</code> を使ったアプリ追加をカード不要で試せます。有料プランは後日提供予定です。
                 </dd>
               </div>
             </dl>
@@ -403,7 +423,7 @@ export default function Home() {
             <a href="https://store.takosumi.com/">
               ストア <Arrow />
             </a>
-            <a href="https://app.takosumi.com/docs/pricing">無料枠・料金</a>
+            <a href="#pricing">料金</a>
             <a href="https://takoserver.com/">
               Takoserver <Arrow />
             </a>

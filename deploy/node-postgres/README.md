@@ -165,6 +165,104 @@ This reference composition has no OpenTofu runner. Git sync, plan, and apply
 fail with `runner_capability_missing` until an operator composition supplies
 one (see `deploy/local-substrate/`).
 
+A custom host can pass `connectionRunners` to `buildComposedServer`. Each
+registration supplies a target, a profile with the approved immutable image
+digest, and a host implementing Workspace checks, spending approval and
+single-run OCI launch. The server reads the connection and app owner from
+its own stores. Use a distinct executor ID for each registration. See the
+[connection Runner requirements](../../docs/concepts/credentials.md#reuse-a-connection-for-an-oci-runner).
+
+At startup the server omits withdrawn or unverified connections. The same
+catalog serves requests and startup recovery. Access is checked again on
+listing and dispatch. Restart the composition to register a new or replaced
+connection. A changed connection gets a new profile ID and the user must
+select it again in settings. The stock distribution supplies no OCI launch
+permissions or cloud-specific launcher.
+
+For reviewed Docker variants, `createDockerImagePolicy` in
+`src/docker-image-policy.ts` implements the registration's `host.imagePolicy`.
+First verify the image source and local identity through your release process.
+Run the compatibility probe only on an already trusted Linux/amd64 image
+on a dedicated Docker host. It runs provider-free Plan, Apply, Destroy Plan
+and Destroy in four containers without external networking. It transfers
+the saved plans and State and checks State lineage, serial and outputs.
+
+```sh
+TMPDIR="$PRIVATE_SCRATCH" TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE="$LOCAL_IMAGE_ID" \
+  bun tests/runner/prove-connection-runner-docker.ts > "$PRIVATE_SCRATCH/compatibility.json"
+```
+
+Use the report only after the command exits successfully. Pass its exact bytes
+as `report`, with the standard executor ID, standard image digest and display
+label. Supply `lookupApproval(target)` from the operator's independent, current
+review records. Each approval binds the connection, account, Workspace,
+executor, local image ID, reviewed manifest descriptor digest, SHA-256 of
+the exact report bytes (including the final newline, prefixed with `sha256:`)
+and `expiresAt` in epoch milliseconds. Removing the approval withdraws the
+choice. Never derive the approval automatically from the report. A passing
+compatibility test alone cannot attest provenance or grant launch permission.
+
+PostgreSQL migration 127 adds the single-use launch ledger. The trusted
+host's `authorize` must verify the exact invocation and spending decision
+and return a globally unique `approvalId` and an absolute `expiresAt`
+(epoch milliseconds) with each approval. Use the same ID on retries.
+The Node adapter commits the Run ID and digests of the approval ID and
+invocation against the current Run lease before calling `withIsolatedRunner`.
+Keep this ledger with the control database during backup and recovery.
+A crash between admission and launch can leave a consumed approval with
+no task. Reconcile uncertain launches with the execution backend by Run ID
+before authorizing a new Run. Never delete a claim to retry a launch.
+The launcher must still check live credential authority and enforce a single
+task per Run at the backend, including when its own request is retried.
+
+For a trusted, offline Docker host with PostgreSQL migration 128, use
+`dockerConnectionLauncher(sqlClient, connect)` from
+`src/docker-connection-runner.ts` as the registration's `withIsolatedRunner`.
+Use the same service SQL database and a local immutable image ID. The host
+must already have permission to use the local Docker daemon. The adapter
+never pulls images, publishes ports or mounts host directories. The guest
+has no external network. This adapter is for offline jobs with trusted
+images. Cloud deployments need their own authorized transport and egress.
+The host's `connect` prepares an OpenTofuRunner transport to the exact
+container ID. Submit jobs only through the returned executor. It must save
+the Plan, State and other required artifacts outside the guest before it
+returns a successful result.
+
+If the local executor loses its Apply or Destroy reply, the Docker
+launcher asks that exact adapter for a committed receipt while it still
+owns the dispatch. An authenticated encrypted State and matching Run,
+Plan, execution artifacts and commit coordinates are required. A successful
+Apply also confirms the allocated raw-output reference. A provider failure
+with persisted State remains a failure. Core performs its usual evidence
+checks and ledger commit. This path never sends another mutation. It does
+not cover private files, lifecycle actions, legacy operator modules or a
+host process that already exited. Without a matching receipt the original
+error propagates and the container stays available for reconciliation.
+
+For restart recovery, set the registration's `dockerRecovery.reader` to a
+local adapter using the same encrypted State store and keys. The startup
+passes below match the current connection revision, execution profile,
+requester, image and Run to the original SQL launch. They read only local
+receipts. Core settles the existing Apply or Destroy under its original
+identity. Docker cleanup requires a terminal ledger row and a matching
+State generation and digest. A missing receipt, revoked connection or
+mismatch leaves the Run and container untouched. Without this optional
+reader the server cannot reconcile a Docker mutation after a restart.
+
+On lost create/start responses, call `recoverDockerRunner(sqlClient, runId)`
+on the same Docker host. Recovery fences an unfinished startup before
+removing the container by full ID after verifying its name, image and
+invocation digest. A `dispatched` result means the job may have run. Retain
+the guest and reconcile the job and artifacts before manual intervention.
+An error or `unconfirmed` result requires inspection. Neither authorizes
+another launch. Supply the fourth callback to queue unresolved Run IDs for
+operator review. No background sweep is enabled by default.
+
+The optional local check `bun tests/deploy/node-postgres/src/prove-docker-launch.ts`
+uses `TAKOSUMI_CONNECTION_RUNNER_PROOF_IMAGE` set to a local Runner image ID.
+It simulates loss of the create and start responses, reloads SQL snapshots
+and runs a provider-free OpenTofu Plan in the successful case.
+
 The `takosumi-runtime` volume preserves control and pre-destroy exports at
 `TAKOSUMI_BACKUP_ARTIFACTS_DIR` (default `/var/lib/takosumi/backups`). The image
 initializes this path for uid/gid 1000:1000 with mode 0700. Custom bind mounts
@@ -326,9 +424,9 @@ once more after Core's existing ten-minute heartbeat window. Each pass examines
 at most 25 recoverable rows using the existing durable sweep cursor, excluding
 queued and terminal accounting work, and admits work for at most five seconds;
 this is a bounded window, not a full-ledger sweep. It considers only stale
-Capsule Apply runs whose last heartbeat predates this startup. Fresh running
-work, queued work, accounting tails, Destroy, lifecycle commands, and private
-Run file grants stay with their existing consumers.
+Capsule Apply and Destroy runs whose last heartbeat predates this startup.
+Fresh running work, queued work, accounting tails, lifecycle commands and
+private Run file grants stay with their existing consumers.
 
 Before an HTTP local Apply dispatch, the file artifact store also encrypts
 only the original receipt lookup identity and execution-evidence projection.

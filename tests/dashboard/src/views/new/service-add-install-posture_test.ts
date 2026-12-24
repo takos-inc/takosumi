@@ -22,7 +22,9 @@ describe("app install posture", () => {
     expect(homeSource).not.toContain('href="/workloads/new"');
     expect(homeSource).not.toContain("createService(");
     expect(installViewSource).toContain("StoreBrowser");
-    expect(installViewSource).toContain("attempt.start(");
+    expect(installViewSource).toContain('import("./AppInstallPage.tsx")');
+    const detail = readFileSync(resolve(here, "../../../../../dashboard/src/views/new/AppInstallPage.tsx"), "utf8");
+    expect(detail).toContain("attempt.start(");
     expect(en["installStore.browseTitle"]).toBe("Find apps");
     expect(ja["installStore.browseTitle"]).toBe("アプリを探す");
   });

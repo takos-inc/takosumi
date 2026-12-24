@@ -133,6 +133,10 @@ export function createAuthStagingWorker(dependencies: {
   const accounts = suppliedAccounts ?? createCloudflareWorker<AuthEnv>({
     controlPlaneOperations: controlOperations,
     hostedAppAuthorizationClientId: AUTH_STAGING_CLIENTS[0].clientId,
+    loginCancellation: {
+      clientId: AUTH_STAGING_CLIENTS[0].clientId,
+      redirectUri: AUTH_STAGING_CLIENTS[0].redirectUris[0],
+    },
     // This exact cached operations instance owns the canonical Core Workspace
     // service. ownerBundle(env).store is a different AccountsStore instance and
     // must never stand in for the HTTP handler's actual D1 store.

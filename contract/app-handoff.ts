@@ -1,25 +1,23 @@
+import {
+  TAKOSUMI_APP_HANDOFF_PUBLIC_PATH,
+  TAKOSUMI_APP_INSTALL_HANDLER_TEMPLATE,
+  TAKOSUMI_APP_INSTALL_SCHEME,
+} from "./app-handoff-constants.ts";
 import { isCanonicalRepositoryDirectoryPath } from "./sources.ts";
+import { isSafeLinkHref, UNSAFE_LINK_PROTOCOLS } from "./safe-link.ts";
 
-export const TAKOSUMI_APP_HANDOFF_PUBLIC_PATH = "/install" as const;
+export {
+  isSafeLinkHref,
+  TAKOSUMI_APP_HANDOFF_PUBLIC_PATH,
+  TAKOSUMI_APP_INSTALL_HANDLER_TEMPLATE,
+  TAKOSUMI_APP_INSTALL_SCHEME,
+};
+
 export const TAKOSUMI_APP_HANDOFF_DASHBOARD_PATH = "/new" as const;
-
-/**
- * Custom URL scheme for the "install into your own home Takosumi" deep link.
- * A registered protocol handler routes `web+takosumi:install?...` to the user's
- * chosen home (`navigator.registerProtocolHandler("web+takosumi",
- * "/install?handoff=%s")`), which decodes it and pre-fills `/new`. Opaque form
- * (`web+takosumi:install?...`, action read from `pathname`) — never the
- * authority form `web+takosumi://install`, whose keyword lands in `host` and is
- * lowercased/punycode-normalized. Canonical spec: docs/reference/app-handoff.md.
- */
-export const TAKOSUMI_APP_INSTALL_SCHEME = "web+takosumi" as const;
 export const TAKOSUMI_APP_INSTALL_SCHEME_ACTION = "install" as const;
 /** Base opaque URL the builder appends the query onto. */
 export const TAKOSUMI_APP_INSTALL_SCHEME_BASE =
   `${TAKOSUMI_APP_INSTALL_SCHEME}:${TAKOSUMI_APP_INSTALL_SCHEME_ACTION}` as const;
-/** The `%s` placeholder target passed to `navigator.registerProtocolHandler`. */
-export const TAKOSUMI_APP_INSTALL_HANDLER_TEMPLATE =
-  `${TAKOSUMI_APP_HANDOFF_PUBLIC_PATH}?handoff=%s` as const;
 /** Upper bound on a decoded handoff string before it is parsed. */
 export const TAKOSUMI_APP_INSTALL_SCHEME_MAX_LENGTH = 4096 as const;
 
@@ -427,44 +425,6 @@ export function requireTakosumiAppProductKey(
   const product = parseTakosumiAppProductKey(value);
   if (product) return product;
   throw new Error(`${label} key is invalid.`);
-}
-
-/**
- * Schemes a browser can turn into script or inline content. A `return_uri` is
- * rendered as an anchor href on the run screen, and the authority form of these
- * schemes survives URL parsing: `javascript://x/%0Aalert(1)//` keeps
- * `javascript:` as its protocol, and the connect payload appended after it
- * lands behind the `//` line comment, so the click executes in the dashboard
- * origin. A client scheme (`notesapp://connect`) stays allowed.
- */
-const UNSAFE_LINK_PROTOCOLS = new Set([
-  "javascript:",
-  "data:",
-  "vbscript:",
-  "blob:",
-  "file:",
-  "about:",
-  "filesystem:",
-  "view-source:",
-]);
-
-/**
- * True when a value is safe to place in an anchor `href`. Fail-closed: an
- * unparseable value, a control byte, or a script-capable scheme is not safe.
- * Site-relative paths stay allowed so ordinary in-app links pass unchanged.
- */
-export function isSafeLinkHref(value: unknown): boolean {
-  if (typeof value !== "string") return false;
-  const raw = value.trim();
-  if (!raw || hasUnsafeBytes(raw)) return false;
-  if (raw.startsWith("/") && !raw.startsWith("//")) return true;
-  try {
-    return !UNSAFE_LINK_PROTOCOLS.has(new URL(raw).protocol.toLowerCase());
-  } catch {
-    // A relative value with no base is not a scheme, so it cannot be one of
-    // the script-capable schemes above.
-    return !/^[a-z][a-z0-9+.-]*:/i.test(raw);
-  }
 }
 
 export function parseTakosumiAppReturnUri(value: unknown): string | undefined {

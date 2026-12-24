@@ -416,15 +416,17 @@ well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
 The authoritative session-route inventory is
-`accounts/service/src/control-route-inventory.ts`; it currently contains 124
+`accounts/service/src/control-route-inventory.ts`; it currently contains 126
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
 ### App ownership and personal resources
 
-`GET /api/v1/apps?cursor&limit` lists the caller's owned and shared apps, with a live `role`, owner display name, app state and primary action. Using an app does not grant management access.
+`GET /api/v1/apps?cursor&limit` lists the caller's owned and shared apps, with a live `role`, owner display name, app state and primary action. `projection=home` selects the Home launcher response `{ projection: "home", apps, nextCursor?, appliedQuery? }`; it keeps the same safe launcher fields and authorization checks, reads dependency facts that affect lifecycle health, and omits uninstall-admission reads. Connection inventory is read only for apps with bindings. Unknown projections return `400`; an absent projection keeps the legacy response. An action is a navigation hint; the destination rechecks authority before acting. Using an app does not grant management access.
 
-Each entry also includes authorized `screens` and optional `incomplete` sections. Home can launch from the collection without fetching every app detail again. State and primary action use the same rules as the detail view; source/version history and linked-app display metadata are read only for details. Install configs are batched per page, and connection and screen-failure inventories are shared only within the request.
+For `projection=home&q=...`, the server can examine up to three candidate pages in one request. Each candidate is checked against current access before matching. A response with `nextCursor` can have more matches on later pages, even when it contains no apps. The cursor is scoped to the same account, query and projection.
+
+Each entry also includes authorized `screens` and optional `incomplete` sections. An empty `screens` array means no authorized launch screens were found; `incomplete` containing `screens` means the read was unavailable or incomplete. Home can launch from the collection without fetching every app detail again. State uses the shared status derivation; source/version history and linked-app display metadata are read only for details. Install configs are batched per page, and screen-failure reads are shared only within the request.
 
 Home shows launch and lifecycle state. Update availability is checked on the app detail page, where version history is read, rather than scanning that history while loading the launcher.
 
@@ -447,6 +449,24 @@ Home shows launch and lifecycle state. Update availability is checked on the app
 | GET | `/api/v1/source-ref-resolutions?url=…` | Account credential with write scope; starts a runner to resolve a public Git source's stable SemVer tag |
 | POST | `/api/v1/install-plans` | Account credential, or a designated delegate app's token acting for its user; an install attempt (`mode: "attempt"`) or the plain install-plan body of the Workspace route (no `mode`, stops at review), never a workspace field; caller (the user, for a delegate) owns app. A malformed plain body is refused before any internal namespace is created |
 | GET | `/api/v1/usage` | Account credential; caller's payer usage only. An independent meter event is attributed only when its usage span (event time ±2 hours, never before the app's creation or after it was recorded) lies inside one ownership interval delimited by accepted transfers; otherwise, or with incomplete transfer history, it stays unattributed |
+
+The dashboard requests `GET /api/v1/usage?order=created_desc` to show the
+most recent records first. The default and `order=created_asc` keep the
+oldest records first. A newest-first page returns `appliedOrder: "created_desc"`.
+If a host omits that field on the first page, continue in the default order.
+When sending `nextCursor` as `cursor`, keep the order of the first response.
+Equal timestamps use the event ID in the selected direction.
+Filtering by the signed-in payer precedes pagination in both orders.
+
+On `GET /api/v1/usage`, the optional `runQuota` describes account-wide limits
+independently of the page of usage events. When a rolling run limit is full,
+`runQuota.rollingSlotEstimateAt` can give the earliest whole UTC minute when
+both the 24-hour and 30-day limits would allow another run, assuming no new
+runs or policy changes. The timestamp is an ISO 8601 estimate. Each new run
+still goes through the usual checks. The service omits the estimate if the
+concurrency limit is full, a count exceeds its limit, or a full window lacks
+reliable timing exclusively for this account's own runs. Clients can refresh
+the counts with `GET /api/v1/usage?limit=1` without replacing visible history.
 
 While the operator sets `TAKOSUMI_APP_OWNERSHIP_MUTATIONS=frozen`, member add/remove/leave and transfer offer/accept/cancel return `409 failed_precondition` with `details.reason: "app_ownership_mutations_frozen"` before any app is read. Member addition returns `202 { accepted: true }` for both unknown emails and verified accounts. The owner consent `connections_and_code` is retained in the audit ledger. Accepting a transfer removes all existing members and records notification recipients in the audit ledger. Member management, transfers, acceptance, cancellation and uninstall require the person's own session or a PAT with explicit scopes; installed-app OAuth access tokens are refused.
 
@@ -714,6 +734,9 @@ a window of Workspace-wide Runs.
 
 - `state`: `installing` / `installed` / `updating` / `needs_attention` /
   `stopped` / `uninstall_scheduled` / `uninstalling` / `uninstalled`
+- `viewerRole`: the authorized browser session's `owner` or `member` role on
+  this app. `null` covers Workspace-only access, destroyed apps and other
+  credentials. Older servers omit this field. Each action checks authorization when requested.
 - `primaryAction`: `open` / `view_resources` / `review` / `retry` /
   `retry_screen` / `fix_connection` / `fix_interface_link` / `continue_install` /
   `cancel_uninstall` / `uninstall_now` / `reinstall` / `none` (`review_interface_link` is a problem card's own action and never the `primaryAction`)
@@ -872,10 +895,68 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | --- | --- | --- |
 | POST | `/api/v1/workspaces/{workspaceId}/install-plans` | Create or replay an idempotent Git install plan or install attempt |
 | GET | `/api/v1/workspaces/{workspaceId}/install-plans` | List the caller's unfinished installs (`open=1`) |
+| PUT | `/api/v1/install-plans/runner-preference` | Save the signed-in account's Runner choice |
+| PUT | `/api/v1/workspaces/{workspaceId}/install-plans/runner-preference` | Save the signed-in user's Runner choice in this Workspace |
 | GET | `/api/v1/install-plans/{installPlanId}` | Read an install plan without advancing it |
 | PATCH | `/api/v1/install-plans/{installPlanId}` | Answer an install attempt that is waiting for input (generation CAS) |
 | DELETE | `/api/v1/install-plans/{installPlanId}` | Discard an install attempt, or an install plan before it recorded its app |
 | POST | `/api/v1/install-plans/{installPlanId}/reconcile` | Explicitly advance an install plan toward a reviewable Run |
+
+For an account credential, add `&runnerProfiles=1` to the open install
+plan listing to request `runnerProfileIds`. For a signed-in account session,
+`defaultRunnerAvailable: false` means that new installs cannot use the default.
+Keep the default disabled and let the user select an available profile or retry
+discovery. Omission makes no assertion. The server rechecks availability on
+creation, and existing receipts retain their original assignment. The optional
+`runnerConnectionNames` map gives the existing connection label for an
+offered account-scoped OCI profile. The optional `operatorRunnerProfileIds`
+lists the connection profiles using service-provided compute. This is a
+display hint only. It cannot authorize spending or change who pays.
+For connections with reviewed image variants,
+`runnerImages` maps each offered ID to `{standardProfileId, digest, label}`.
+The standard profile references itself. Group variants by standard ID, never
+by a display name. The dashboard lists the connection once and exposes the
+image choice in its advanced settings. Saving a choice sends only the opaque
+profile ID. A withdrawn choice requires an explicit change in settings.
+Only active, available profiles are returned. Ordinary listings skip discovery. If the catalog is
+unavailable, the list of attempts still works and the field is omitted.
+
+Account > Runner settings controls new installations across devices using
+the same account session identity. The legacy Workspace route keeps a
+separate choice per account and Workspace. The installation screen links to
+settings when a profile is unavailable. No credential or spending approval
+is stored in the preference.
+
+A signed-in session requesting `open=1&runnerProfiles=1` receives
+`runnerPreference: {revision, runnerProfileId}` on D1 v80 or PostgreSQL v126.
+Revision zero means there is no saved choice. PUT to the matching collection's
+`runner-preference` path with `{expectedRevision, runnerProfileId}`. Use
+`null` to restore the service default. A successful PUT advances the revision.
+HTTP 409 requires a fresh read. An unconfirmed write must be reconciled by
+reading the settings before trying another change. A previous schema omits
+the preference, retaining browser-local selection. Once synchronization is
+available the owner can explicitly adopt an existing browser choice.
+
+After a Runner refusal, Retry reads the current settings without creating an attempt.
+A withdrawn profile keeps Install disabled. Retry can recover a saved
+non-default profile from the current account or Workspace, even when browser
+storage is unavailable. It shows the
+profile and known compute provider before Install. The dashboard rechecks
+the revision, ID and compute provider on Install and submits the explicit
+ID. A changed or unavailable selection requires another review. Recovery
+alone never starts an installation or selects the service default.
+
+For a new attempt, an explicit `options.runnerProfileId` takes precedence.
+If omitted, the account session uses the saved choice or the configured
+default. The server resolves that choice after checking for an idempotent
+retry, then pins the selected ID in the new attempt. A saved profile cannot
+arm automatic Apply. The server checks the catalog
+before accepting a new choice. An unavailable selected profile or missing
+service default returns HTTP 400 `runner_profile_unavailable` before a new
+attempt is recorded. Matching retries can still recover their original
+attempt. The Run owner checks the selected profile
+and provider policy at execution. Selecting a profile does not provide a
+Runner URL, access to credentials or approval to spend.
 
 An install plan created with `mode: "attempt"` is owned end to end by the
 coordinator. It syncs the Source, scans modules, analyzes compatibility and
@@ -943,8 +1024,35 @@ acknowledgement exactly as for an attempt, and records `discarded`
 expire, and a drain settles only plans that were never claimed, so this
 `DELETE` is how a stopped plan stops blocking Workspace management.
 
+For a new app, a direct input sheet may include `canInstallInBackground: true`.
+Only the creator's current, unrestricted browser session can opt in. Include
+`installWhenReady: true` with the explicit `continue: true` confirmation and
+`expectedGeneration`. The request authorizes this initial Plan only. Omit the
+flag for a preview. A read, retry, saved link or edited field cannot opt in.
+Clients should treat the outcome of an interrupted request as unknown and
+read the same attempt before deciding what to do.
+
+When the Run service takes ownership, the direct response includes
+`backgroundInstall`. The coordinator's `reviewable` phase and `review_run`
+action point to the exact Plan. Use `backgroundInstall.stage` to display
+progress.
+
+| Stage | Next action |
+| --- | --- |
+| `preparing` | The Plan or its continuation is pending. The browser may close. |
+| `review` | Read the changes and costs. Use the normal Run controls to approve or apply where appropriate. |
+| `installing` | Follow `applyRunId`. Do not submit another Apply. |
+| `complete` | The original Apply and its committed StateVersion match. Read the app for authorized launch options. |
+| `failed` | Inspect this Plan or the identified Apply and offer recovery. |
+
+Only a verified, zero-cost initial Plan with no external resource changes,
+additional grants or commands and no required approval can continue unattended.
+Use `GET /api/v1/install-plans/{installPlanId}?summary=0` for status only.
+This skips settings and connection enrichment. No status read advances a Run.
+
 Once an attempt has created its Capsule and reached `planning` or `reviewable`,
-GET and the open-attempt list include `reviewSummary`. It reconstructs the
+GET and the open-attempt list normally include `reviewSummary`. Direct reads
+omit it while background preparation is pending or when `summary=0` is requested. It reconstructs the
 module path, app name, environment, committed Provider Binding connection IDs
 and display labels, Interface choices, and setting names and set markers from
 the stored InstallConfig and BindingSet. A setting `value` appears only for a
@@ -953,6 +1061,16 @@ variables and sensitive settings expose only `sensitive: true` and `set`, never
 their values. Historical automatic Provider Connection selection cannot be
 recovered from a committed binding, so its `autoSelected` is `null`. These
 reads do not advance Plan or Apply.
+
+For `userAction.kind: "provide_inputs"`, each connection row matches the
+analyzed provider source, including its registry. If runtime bindings require
+an exact provider release, the coordinator excludes connections declaring an
+incompatible runtime input protocol. The row carries the exact
+`runtimeInputProviderVersion` and marks `incompatibleConnectionsHidden` when
+it excluded any connections. A connection with no declaration remains a manual
+choice and cannot establish runtime input support. Confirmation rechecks the
+live candidates before creation. Recovery of an already submitted creation
+keeps its frozen bindings.
 
 For `userAction.kind: "provide_inputs"`, `interfaces` lists each `requirementKey`, exact
 type/version, permissions, value-free candidates, `choice`, and `autoSelected`. No candidates
@@ -1171,9 +1289,9 @@ DB-owned InstallConfig, Capsule, and canonical Plan Run. Private variable values
 supplied at creation remain only in non-public coordinator state until the
 atomic initial-authority commit, are never projected, and are removed from the
 coordinator immediately after that commit. Credentials, tokens, and Output
-values are rejected. Reconciliation stops at a reviewable Plan Run;
-approval and apply remain exclusively on the Run API, with no install-plan apply
-route.
+values are rejected. Reconciliation ends at the canonical Plan Run. Approval
+and Apply belong to the Run service, including when it continues a confirmed
+initial install. There is no install-plan Apply route.
 
 `POST /api/v1/capsules/{capsuleId}/configuration-plans` accepts the closed
 body `{variablePatch:{set,remove},providerBindings,interfaceBlueprints,expected:{authorityGuard}}`.

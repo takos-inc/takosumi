@@ -1,7 +1,10 @@
-import { createEffect, onCleanup, Show } from "solid-js";
-import { Icons } from "../lib/Icons.tsx";
+import "./ConfirmDialogRenderer.css";
+import { createEffect, createUniqueId, on, onCleanup, Show } from "solid-js";
+import { type Location, useLocation } from "@solidjs/router";
+import { AlertTriangle } from "lucide-solid";
 import { t } from "../i18n/index.ts";
 import {
+  cancelConfirmDialog,
   useConfirmDialogActions,
   useConfirmDialogState,
 } from "../lib/confirm-dialog.ts";
@@ -21,9 +24,33 @@ import { openModalDialog } from "../lib/modal-dialog.ts";
 export function ConfirmDialogRenderer() {
   const state = useConfirmDialogState();
   const { handleConfirm, handleCancel } = useConfirmDialogActions();
+  const titleId = createUniqueId();
+  let location: Location | undefined;
+  try {
+    location = useLocation();
+  } catch {
+    // Allow standalone mounts outside a Router without throwing.
+  }
   let overlayRef: HTMLDivElement | undefined;
   let cardRef: HTMLDivElement | undefined;
   let cancelRef: HTMLButtonElement | undefined;
+
+  onCleanup(() => {
+    cancelConfirmDialog();
+  });
+
+  if (location) {
+    const route = location;
+    createEffect(
+      on(
+        () => `${route.pathname}${route.search}${route.hash}`,
+        () => {
+          if (state().isOpen) cancelConfirmDialog();
+        },
+        { defer: true },
+      ),
+    );
+  }
 
   // aria-modal contract from lib/modal-dialog.ts — shared with the store's
   // detail drawer. The local copy this replaces collected only `button` as
@@ -47,7 +74,7 @@ export function ConfirmDialogRenderer() {
         class="tg-confirm-overlay"
         role="dialog"
         aria-modal="true"
-        aria-label={state().title}
+        aria-labelledby={titleId}
         // The message body is what the user is actually confirming — wire it
         // as the accessible description so SR users hear it with the title.
         aria-describedby="tg-confirm-message"
@@ -56,17 +83,19 @@ export function ConfirmDialogRenderer() {
           if (e.target === e.currentTarget) handleCancel();
         }}
       >
-        <div class="tg-confirm-card" ref={cardRef}>
+        <div class="tg-confirm-card" tabindex="-1" ref={cardRef}>
           <div
             class="tg-confirm-icon"
             classList={{ danger: Boolean(state().danger) }}
           >
-            <Icons.AlertTriangle
+            <AlertTriangle
               style={{ width: "1.25rem", height: "1.25rem" }}
               aria-hidden="true"
             />
           </div>
-          <h3 class="tg-confirm-title">{state().title}</h3>
+          <h2 id={titleId} class="tg-confirm-title">
+            {state().title}
+          </h2>
           <p class="tg-confirm-message" id="tg-confirm-message">
             {state().message}
           </p>
@@ -100,3 +129,5 @@ export function ConfirmDialogRenderer() {
     </Show>
   );
 }
+
+export default ConfirmDialogRenderer;

@@ -100,7 +100,7 @@ async function fixture(options: {
       workspaceId: WORKSPACE, action: "capsule.updated", targetType: "capsule", targetId: capsuleId, metadata: {},
     });
   }
-  return { core, runs, runReads, session, get, record, recordAt, extra, sealer };
+  return { operations, core, runs, runReads, session, get, record, recordAt, extra, sealer };
 }
 
 async function drain(h: Awaited<ReturnType<typeof fixture>>, path: string, credential: Record<string, string>, limit: number) {
@@ -120,6 +120,37 @@ async function drain(h: Awaited<ReturnType<typeof fixture>>, path: string, crede
 }
 
 describe("Activity review follow-ups", () => {
+  test("activation seeks only the selected app's StateVersion and seals the narrower cursor", async () => {
+    const h = await fixture();
+    const owner = h.session(OWNER);
+    const path = `/capsules/${MINE}/activity`;
+    const versionPath = `${path}?stateVersionId=sv_mine`;
+    h.operations.getStateVersion = async (id) => ({
+      stateVersion: { id, workspaceId: WORKSPACE, capsuleId: id === "sv_other" ? THEIRS : MINE },
+    } as Awaited<ReturnType<ControlPlaneOperations["getStateVersion"]>>);
+    h.operations.activity.listAcrossWorkspacesPage = async () => {
+      throw new Error("activation must not scan partition history");
+    };
+    for (const targetId of ["sv_mine", "sv_other", "sv_mine"]) {
+      await h.record({
+        action: "release_activation.pending", targetType: "state_version", targetId,
+        metadata: { capsuleId: targetId === "sv_other" ? THEIRS : MINE, stateVersionId: targetId },
+      });
+    }
+    await h.record({
+      action: "release_activation.failed", targetType: "state_version", targetId: "sv_mine",
+      metadata: { capsuleId: THEIRS },
+    });
+    const { seen, cursors } = await drain(h, versionPath, owner, 1);
+    expect(seen.map((event) => event.action)).toEqual(["release_activation.pending", "release_activation.pending"]);
+    expect(cursors.length).toBeGreaterThan(0);
+    const cursor = encodeURIComponent(cursors[0]!);
+    expect((await h.get(`${path}?cursor=${cursor}`, owner)).status).toBe(400);
+    expect((await h.get(`${path}?stateVersionId=sv_new&cursor=${cursor}`, owner)).status).toBe(400);
+    expect((await h.get(`${path}?stateVersionId=sv_other`, owner)).status).toBe(404);
+    expect((await h.get(versionPath, h.session(OTHER))).status).not.toBe(200);
+  });
+
   test("a request spends one lookup budget, and paging still returns every visible event", async () => {
     const h = await fixture();
     const expected: string[] = [];

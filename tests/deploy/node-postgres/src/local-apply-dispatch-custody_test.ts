@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import { PartitionedSecretBoundaryCrypto } from "../../../../core/adapters/secret-store/memory.ts";
 import { createFileLocalApplyDispatchCustodyStore, type LocalApplyDispatchCustody } from "../../../../deploy/node-postgres/src/local-apply-dispatch-custody.ts";
@@ -21,7 +21,7 @@ async function files(root: string): Promise<string[]> {
 const crypto = () => new PartitionedSecretBoundaryCrypto({ globalPassphrase: "local-dispatch-custody-synthetic-test-passphrase" });
 
 test("dispatch custody is encrypted, immutable per epoch, and selects only the highest saved epoch", async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-dispatch-custody-"));
+  const root = await mkdtemp(join(runnerTestDirectory(), "takosumi-dispatch-custody-"));
   try {
     const store = createFileLocalApplyDispatchCustodyStore(root, crypto());
     expect(await store.readApplyDispatchCustody(record())).toBeUndefined();
@@ -49,7 +49,7 @@ test("dispatch custody is encrypted, immutable per epoch, and selects only the h
 });
 
 test("dispatch custody never falls back past a corrupt, oversized or linked newest epoch", async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-dispatch-refusal-"));
+  const root = await mkdtemp(join(runnerTestDirectory(), "takosumi-dispatch-refusal-"));
   try {
     const store = createFileLocalApplyDispatchCustodyStore(root, crypto());
     await store.commitApplyDispatchCustody(record());

@@ -341,6 +341,68 @@ describe("per-app ownership routes", () => {
     expect((await call(context("GET", "apps?limit=0", "owner", port()), ["apps"])).status).toBe(400);
   });
 
+  test("Home search fills a result page from bounded candidate reads without skipping matches", async () => {
+    const ids = Array.from({ length: 8 }, (_, i) => `cap${i + 1}`);
+    const hits = new Set(["cap3", "cap5", "cap7"]);
+    const candidateReads: { cursor?: string; limit: number }[] = [];
+    const ownership = port({
+      listAccessibleApps: async (_accountId, options) => {
+        const limit = options?.limit ?? 50;
+        const after = options?.cursor;
+        candidateReads.push({ cursor: after, limit });
+        const start = after === undefined ? 0 : ids.indexOf(after) + 1;
+        const items = ids.slice(start, start + limit);
+        return {
+          apps: items.map((capsuleId) => ({
+            capsuleId, role: "owner", ownerAccountId: "owner", ownershipEpoch: 4,
+          })),
+          ...(start + items.length < ids.length ? { nextCursor: items.at(-1) } : {}),
+        };
+      },
+    });
+    const read = (q: string, cursor?: string) => {
+      const params = new URLSearchParams({ projection: "home", limit: "2", q });
+      if (cursor) params.set("cursor", cursor);
+      const ctx = context("GET", `apps?${params}`, "owner", ownership);
+      Object.assign(ctx.operations, {
+        listCapsuleRunsPage: async () => ({ runs: [] }),
+        gitInstallPlans: { preparingCoordinatorForCapsule: async () => undefined },
+        capsules: {
+          getCapsulesByIds: async (capsuleIds: readonly string[]) => capsuleIds.map(id => ({
+            id, workspaceId: "ws1", name: hits.has(id) ? `needle-${id}` : id,
+            status: "active", currentStateGeneration: 1, installConfigId: "cfg1",
+          })),
+          getInstallConfigsByIds: async () => [{ id: "cfg1" }],
+          getProviderBindingSetByCapsule: async () => undefined,
+        },
+      });
+      return call(ctx, ["apps"]);
+    };
+
+    const first = await read("needle");
+    expect(first.status).toBe(200);
+    const page = await first.json();
+    expect(page.apps.map((row: { capsuleId: string }) => row.capsuleId)).toEqual(["cap3", "cap5"]);
+    expect(page.nextCursor).toBeDefined();
+    expect(candidateReads).toEqual([
+      { cursor: undefined, limit: 2 }, { cursor: "cap2", limit: 2 }, { cursor: "cap4", limit: 1 },
+    ]);
+
+    const continued = await (await read("needle", page.nextCursor)).json();
+    expect(continued.apps.map((row: { capsuleId: string }) => row.capsuleId)).toEqual(["cap7"]);
+    expect(continued.nextCursor).toBeUndefined();
+
+    candidateReads.length = 0;
+    const empty = await (await read("absent")).json();
+    expect(empty.apps).toEqual([]);
+    expect(candidateReads).toHaveLength(3);
+    expect(empty.nextCursor).toBeDefined();
+    expect((await read("needle", empty.nextCursor)).status).toBe(400);
+    expect(await (await read("absent", empty.nextCursor)).json()).toEqual({
+      projection: "home", apps: [], appliedQuery: "absent",
+    });
+  });
+
   test("apps list batches Capsule rows after live AppAccess rechecks", async () => {
     const ownership = port({ listAccessibleApps: async () => ({ apps: [
       { capsuleId: "cap1", role: "owner", ownerAccountId: "owner", ownershipEpoch: 4 },

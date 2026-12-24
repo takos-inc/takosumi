@@ -8,6 +8,19 @@ import { parseInstallPrefill } from "../../../dashboard/src/lib/install-link.ts"
 
 /** The existing built SPA must reach the server-owned login route as a document. */
 export function registerInstallAuthReturnCase(mode: DashboardE2EMode): void {
+  test("anonymous discovery works while app and account reads stay private", async ({ context }) => {
+    test.skip(mode !== "portable", "This test checks only the local portable server.");
+    await context.clearCookies();
+    const origin = resolvePortableOrigin();
+    for (const path of ["/.well-known/takosumi?include=capabilities", "/api/v1/capabilities"]) {
+      const result = await context.request.get(origin + path);
+      expect(result.status()).toBe(200);
+      expect(await result.json()).toMatchObject({ apiVersion: "takosumi.dev/v1alpha1" });
+    }
+    for (const path of ["/api/v1/account/session/me", "/api/v1/dashboard/bootstrap", "/api/v1/apps"]) {
+      expect((await context.request.get(origin + path)).status()).toBe(401);
+    }
+  });
   test("installed app sign-in reaches the server with its complete local return", async ({ page, context }) => {
     test.skip(mode !== "portable", "This test supplies only local portable authentication responses.");
     const origin = resolvePortableOrigin();
@@ -237,9 +250,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function knownAppRead(url: URL): boolean {
   const p = url.searchParams;
-  if (["/.well-known/takosumi", "/api/v1/capabilities", "/__takosumi/platform/contributions", "/api/v1/account/session/me"].includes(url.pathname)) return url.search === "";
+  if (url.pathname === "/.well-known/takosumi") {
+    return url.search === "" || url.search === "?include=capabilities";
+  }
+  if (["/api/v1/capabilities", "/__takosumi/platform/contributions", "/api/v1/account/session/me"].includes(url.pathname)) return url.search === "";
   if (url.pathname === "/api/v1/apps") return exactKeys(p, ["cursor", "limit", "projection"]) &&
-    (p.get("projection") === null || p.get("projection") === "installed") &&
+    (p.get("projection") === null || p.get("projection") === "installed" || p.get("projection") === "home") &&
     (p.get("limit") === null || /^\d+$/u.test(p.get("limit")!)) && (p.get("cursor")?.length ?? 0) <= 2048;
   if (url.pathname === "/api/v1/dashboard/bootstrap") {
     return exactKeys(p, ["includeWorkspaces", "workspaceLimit", "workspaceId", "includeNotifications"]) &&
@@ -267,10 +283,10 @@ function knownAppRead(url: URL): boolean {
 function assertAuthorization(url: URL, input: LiveInstallInputs): void {
   const p = url.searchParams;
   if (url.origin !== input.issuer || url.pathname !== "/oauth/authorize" || url.hash ||
-    !exactKeys(p, ["client_id", "redirect_uri", "response_type", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "prompt"]) ||
+    !exactKeys(p, ["client_id", "redirect_uri", "response_type", "scope", "state", "nonce", "code_challenge", "code_challenge_method"]) ||
     p.get("client_id") !== sharedClientId || p.get("redirect_uri") !== input.app + "/auth/oidc/callback" ||
     p.get("response_type") !== "code" || p.get("scope") !== "openid email offline_access" ||
-    p.get("prompt") !== "consent" || p.get("code_challenge_method") !== "S256" ||
+    p.get("code_challenge_method") !== "S256" ||
     !/^[A-Za-z0-9_-]{43}$/u.test(p.get("code_challenge") ?? "") ||
     ["state", "nonce"].some((key) => !p.get(key) || p.get(key)!.length > 512)) {
     throw new Error("unexpected issuer authorization request");
@@ -314,6 +330,13 @@ function classifyTransport(r: TransportRequest, input: LiveInstallInputs, custod
     }
     if (knownAppRead(url)) return "app-read";
     if (url.pathname === "/auth/oidc/session" && url.search === "") return "app-auth-read";
+    if (
+      r.method === "GET" &&
+      r.resourceType === "fetch" &&
+      url.pathname === "/auth/oidc/login" &&
+      exactKeys(url.searchParams, ["return"]) &&
+      url.searchParams.get("return") === input.returnPath
+    ) return "rp-login-json";
     if ((url.pathname.startsWith("/assets/") || url.pathname.startsWith("/brand/") || ["/favicon.ico", "/tako.png"].includes(url.pathname)) &&
       ["script", "stylesheet", "image", "font", "other"].includes(r.resourceType)) return "static";
     throw new Error("unknown app read transport");
@@ -477,8 +500,11 @@ function allowSharedAuthRedirect(
     try { assertAuthorization(target, input); return true; } catch { return false; }
   }
   if (sourceUrl.origin === input.issuer && sourceUrl.pathname === "/oauth/authorize") {
-    if (status !== 302 || source.method !== "POST" || sourceKind !== "issuer-consent" || consentRedirectHandled() ||
-      counts.get("issuer-consent") !== 1) return false;
+    if (status !== 302 || consentRedirectHandled() || source.url !== custody.authorization ||
+      counts.get("issuer-authorization") !== 1) return false;
+    const reused = sourceKind === "issuer-authorization" && !custody.transaction && !counts.has("issuer-consent");
+    const approved = sourceKind === "issuer-consent" && counts.get("issuer-consent") === 1;
+    if (!reused && !approved) return false;
     const callbackKind = allowedTransport({
       url: target.href, method: "GET", resourceType: "document", mainNavigation: true,
     }, input, custody);
@@ -788,21 +814,25 @@ export function registerLiveInstallReturnCase(mode: DashboardE2EMode): void {
         });
         await page.goto(input.installPath, { waitUntil: "commit" });
         await expect.poll(() => {
-          const url = new URL(page.url()); return url.origin + url.pathname;
-        }, { message: "issuer consent document must be reached" }).toBe(input.issuer + "/oauth/authorize");
-        expect(failures, "pre-consent transport must match the declared flow").toEqual([]);
+          const url = new URL(page.url());
+          return (callbackSucceeded && url.href === input.app + input.returnPath) ||
+            (url.origin === input.issuer && url.pathname === "/oauth/authorize");
+        }, { message: "issuer must request consent or return to the install" }).toBe(true);
+        expect(failures, "login transport must match the declared flow").toEqual([]);
         expect(authorization !== undefined, "actual issuer authorization request required").toBe(true);
-        const form = page.locator("form");
-        await expect(page.getByRole("heading", { name: "Continue sign-in", exact: true })).toBeVisible();
-        await expect(form).toHaveCount(1);
-        const action = await form.getAttribute("action");
-        expect(action !== null && new URL(action, input.issuer).href === authorization, "consent action must be the observed authorization").toBe(true);
-        expect((await form.getAttribute("method"))?.toLowerCase(), "real consent form method").toBe("post");
-        const hidden = form.locator('input[type="hidden"][name="consent_transaction"]');
-        await expect(hidden).toHaveCount(1);
-        transaction = await hidden.inputValue();
-        expect(/^hcons_[A-Za-z0-9_-]+$/u.test(transaction), "real one-use consent transaction required").toBe(true);
-        await form.getByRole("button", { name: "Continue", exact: true }).click({ noWaitAfter: true });
+        if (page.url() === authorization) {
+          const form = page.locator("form");
+          await expect(page.getByRole("heading", { name: "Sign in to Takosumi", exact: true })).toBeVisible();
+          await expect(form).toHaveCount(1);
+          const action = await form.getAttribute("action");
+          expect(action !== null && new URL(action, input.issuer).href === authorization, "consent action must be the observed authorization").toBe(true);
+          expect((await form.getAttribute("method"))?.toLowerCase(), "real consent form method").toBe("post");
+          const hidden = form.locator('input[type="hidden"][name="consent_transaction"]');
+          await expect(hidden).toHaveCount(1);
+          transaction = await hidden.inputValue();
+          expect(/^hcons_[A-Za-z0-9_-]+$/u.test(transaction), "real one-use consent transaction required").toBe(true);
+          await form.getByRole("button", { name: "Allow and continue", exact: true }).click({ noWaitAfter: true });
+        }
         await expect.poll(() => page.url() === input.app + input.returnPath, { message: "callback must restore the exact local install context" }).toBe(true);
         // The returned app page names the app and shows the exact source and
         // version plainly; nothing has been installed. The subtree and module
@@ -826,7 +856,15 @@ export function registerLiveInstallReturnCase(mode: DashboardE2EMode): void {
         expect(signedOutObserved, "signed-out entry must be observed before callback").toBe(true);
         expect(authenticatedBootstrap, "authenticated account bootstrap required").toBe(true);
         expect(callbackSucceeded, "actual successful callback required").toBe(true);
-        for (const kind of ["install-document", "sign-in-document", "rp-login", "issuer-authorization", "issuer-consent", "rp-callback", "returned-document"]) expect(counts.get(kind), kind).toBe(1);
+        expect(counts.get("issuer-consent") ?? 0).toBe(transaction ? 1 : 0);
+        for (const kind of ["install-document", "issuer-authorization", "rp-callback", "returned-document"]) expect(counts.get(kind), kind).toBe(1);
+        const directRpLogin = (counts.get("rp-login-json") ?? 0) === 1 &&
+          (counts.get("sign-in-document") ?? 0) === 0 &&
+          (counts.get("rp-login") ?? 0) === 0;
+        const redirectRpLogin = (counts.get("sign-in-document") ?? 0) === 1 &&
+          (counts.get("rp-login") ?? 0) === 1 &&
+          (counts.get("rp-login-json") ?? 0) === 0;
+        expect(directRpLogin || redirectRpLogin, "exactly one RP login handoff path").toBe(true);
         const appCookies = await isolated.cookies(input.app);
         const rp = appCookies.filter((cookie) => cookie.name === rpSessionCookie);
         expect(rp.length, "server-issued RP session required").toBe(1);
@@ -859,7 +897,7 @@ function registerInstallReturnInputCases(): void {
     TAKOSUMI_E2E_INSTALL_RETURN_QUERY: "git=https%3A%2F%2Fgit.example.test%2Facme%2Fnotes.git&ref=v1&name=notes&product=notes-app&return_uri=notesapp%3A%2F%2Fconnect",
   });
   const cookie = () => ({ name: issuerSessionCookie, value: "synthetic-selector-input-only", domain: "auth-staging.takos.jp", path: "/", secure: true, httpOnly: true, sameSite: "Lax" as const, expires: 2000 });
-  const authorization = () => sharedIssuerOrigin + "/oauth/authorize?client_id=takosumi-hosted-staging-v1&redirect_uri=https%3A%2F%2Fapp-staging.takosumi.com%2Fauth%2Foidc%2Fcallback&response_type=code&scope=openid+email+offline_access&state=original-state&nonce=original-nonce&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&prompt=consent";
+  const authorization = () => sharedIssuerOrigin + "/oauth/authorize?client_id=takosumi-hosted-staging-v1&redirect_uri=https%3A%2F%2Fapp-staging.takosumi.com%2Fauth%2Foidc%2Fcallback&response_type=code&scope=openid+email+offline_access&state=original-state&nonce=original-nonce&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256";
   const consent = (): TransportRequest => ({ url: authorization(), method: "POST", mainNavigation: true, resourceType: "document", origin: sharedIssuerOrigin, contentType: "application/x-www-form-urlencoded", body: "approve=yes&consent_transaction=hcons_actual_transaction" });
   test.describe("install-return isolated-input contracts", () => {
     test("issuer SSO selection excludes all RP cookies and origin storage", () => {
@@ -890,6 +928,22 @@ function registerInstallReturnInputCases(): void {
         const query = new URLSearchParams(base.TAKOSUMI_E2E_INSTALL_RETURN_QUERY);
         query.set(key, value);
         expect(() => liveInstallInputs({ ...base, TAKOSUMI_E2E_INSTALL_RETURN_QUERY: query.toString() })).toThrow("live install return source or nested app context invalid");
+      }
+    });
+    test("issuer redirects once for existing consent or a verified approval", () => {
+      const input = liveInstallInputs(environment());
+      const callback = new URL(input.app + "/auth/oidc/callback?code=fixture&state=original-state");
+      const get = { url: authorization(), method: "GET", mainNavigation: true, resourceType: "document" };
+      for (const source of [get, consent()]) {
+        const counts = new Map([["issuer-authorization", 1]]);
+        if (source.method === "POST") counts.set("issuer-consent", 1);
+        const custody = { authorization: authorization(), transaction: source.method === "POST" ? "hcons_actual_transaction" : undefined };
+        let handled = false;
+        const allow = (target: URL) => allowSharedAuthRedirect(source, 302, target, true, input, custody, counts,
+          () => handled, () => { handled = true; });
+        expect(allow(new URL(callback.href.replace("original-state", "other-state")))).toBe(false);
+        expect(allow(callback)).toBe(true);
+        expect(allow(callback)).toBe(false);
       }
     });
     test("browser transport separates consent from forbidden install and payment writes", () => {
@@ -1110,7 +1164,7 @@ function registerInstallReturnInputCases(): void {
     });
     test("browser transport recognizes existing bootstrap and Workspace REST reads", () => {
       const input = liveInstallInputs(environment());
-      for (const path of ["/api/v1/account/session/me", "/api/v1/dashboard/bootstrap?includeWorkspaces=false", "/api/v1/dashboard/bootstrap?includeWorkspaces=true&workspaceLimit=50", "/api/v1/workspaces?limit=50&order=updated_desc", "/api/v1/workspaces/ws_owned/activity?limit=50", "/__takosumi/platform/contributions", "/.well-known/takosumi", "/api/v1/capabilities"]) {
+      for (const path of ["/api/v1/account/session/me", "/api/v1/dashboard/bootstrap?includeWorkspaces=false", "/api/v1/dashboard/bootstrap?includeWorkspaces=true&workspaceLimit=50", "/api/v1/workspaces?limit=50&order=updated_desc", "/api/v1/workspaces/ws_owned/activity?limit=50", "/__takosumi/platform/contributions", "/.well-known/takosumi", "/.well-known/takosumi?include=capabilities", "/api/v1/capabilities", "/api/v1/apps?projection=home"]) {
         expect(classifyTransport({ url: input.app + path, method: "GET", resourceType: "fetch", mainNavigation: false }, input, {})).toBe("app-read");
       }
       expect(() => classifyTransport({ url: input.app + "/api/v1/workspaces?limit=all", method: "GET", resourceType: "fetch", mainNavigation: false }, input, {})).toThrow();

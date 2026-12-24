@@ -1,6 +1,6 @@
 # Takosumi hosted service SLA
 
-> **Free-tier launch (AS-IS):** During the current free-tier-only launch, `app.takosumi.com` is provided as-is without a binding uptime SLA. The targets below are planned GA operating targets; `sla://takosumi-cloud/official-sla-v1` takes effect only once GA and paid plans open. The technical identifier remains unchanged for compatibility.
+> **Planned availability targets.** The original launch was provided AS-IS without a binding uptime SLA. The targets below are planned for general availability. `sla://takosumi-cloud/official-sla-v1` takes effect only once GA and paid plans open. The technical identifier remains unchanged for compatibility.
 
 ## Monthly availability targets (planned GA targets)
 

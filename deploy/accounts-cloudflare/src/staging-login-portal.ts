@@ -7,7 +7,9 @@ const portalCopy = {
   en: {
     title: "Sign in",
     otherMethods: "or",
-    setUsername: "Set a username",
+    firstVisit: (names: string[]) => `First time here? Continue with ${names.join(" or ")}.`,
+    existingPassword: "Use an existing password",
+    manage: "Manage sign-in methods (opens a new tab)",
     stage: "Staging",
     notFound: "Not found",
     method: "Reopen this page to sign in.",
@@ -25,7 +27,9 @@ const portalCopy = {
   ja: {
     title: "ログイン",
     otherMethods: "または",
-    setUsername: "ユーザー名を設定",
+    firstVisit: (names: string[]) => `初めての方は ${names.join(" または ")} で続けてください。`,
+    existingPassword: "設定済みのパスワードでログイン",
+    manage: "ログイン方法の設定（別タブで開く）",
     stage: "ステージング",
     notFound: "ページが見つかりません。",
     method: "このページを開き直してください。",
@@ -100,9 +104,13 @@ export async function handleStagingLoginPortal(input: {
       }
       return `<li><a class="auth-button auth-provider-choice" href="${escapeHtml(target.pathname + target.search)}">${icon}<span>${escapeHtml(copy.provider(provider.label))}</span></a></li>`;
     }).join("");
-    const explanation = returnTo ? (continuation.fresh ? copy.fresh : "") : copy.start;
+    const providersFirst = passwordEnabled && !continuation.fresh && providers.length > 0 &&
+      returnTo?.startsWith("/oauth/authorize?") === true;
+    const explanation = !returnTo ? copy.start : continuation.fresh ? copy.fresh
+      : providersFirst ? copy.firstVisit(providers.map(provider => provider.label)) : "";
     return portalResponse(input.request, explanation, 200, {}, {
       choices,
+      providersFirst,
       passwordReturn: passwordEnabled ? returnTo : undefined,
       passkeyReturn: passkeyEnabled ? returnTo : undefined,
       product: continuation.product,
@@ -233,21 +241,20 @@ function portalResponse(
   message: string,
   status: number,
   extraHeaders: Record<string, string> = {},
-  { choices = "", passwordReturn, passkeyReturn, product }: { choices?: string; passwordReturn?: string; passkeyReturn?: string; product?: string } = {},
+  { choices = "", passwordReturn, passkeyReturn, product, providersFirst = false }: {
+    choices?: string; passwordReturn?: string; passkeyReturn?: string; product?: string; providersFirst?: boolean;
+  } = {},
 ): Response {
   const language = authLanguage(request);
   const copy = portalCopy[language];
   const nonce = crypto.randomUUID();
-  const form = passwordReturn || passkeyReturn ? signInForm(language, nonce, passwordReturn, passkeyReturn) : "";
+  const form = passwordReturn || passkeyReturn ? signInForm(language, nonce, providersFirst, passwordReturn, passkeyReturn) : "";
   const divider = form && choices ? `<p class="auth-divider">${copy.otherMethods}</p>` : "";
   const providers = choices ? `<ul class="auth-providers">${choices}</ul>` : "";
-  const setup = passwordReturn?.startsWith("/oauth/authorize?")
-    ? `<p class="auth-summary"><a class="auth-setup-link" href="/account">${copy.setUsername}</a></p>`
-    : "";
   const html = authPage({
     language, nonce, issuer: stagingIssuer, badge: copy.stage,
     title: product ? authSignInTitle(language, product) : copy.title,
-    description: message, body: form + divider + providers + setup,
+    description: message, body: providersFirst ? providers + divider + form : form + divider + providers,
   });
   return new Response(request.method === "HEAD" ? null : html, {
     status,
@@ -277,7 +284,7 @@ const passwordCopy = {
   },
 } as const;
 
-function signInForm(language: "ja" | "en", nonce: string, passwordReturn?: string, passkeyReturn?: string): string {
+function signInForm(language: "ja" | "en", nonce: string, providersFirst: boolean, passwordReturn?: string, passkeyReturn?: string): string {
   const copy = passwordCopy[language];
   const methods = portalCopy[language];
   const h = escapeHtml;
@@ -293,6 +300,12 @@ function signInForm(language: "ja" | "en", nonce: string, passwordReturn?: strin
 <label>${h(copy.password)}<input name="password" type="password" autocomplete="current-password" required></label>
 <button class="auth-button auth-button--primary" type="submit">${h(copy.title)}</button>
 </fieldset></form>` : "";
+  // A separate account-management login returns to /account, never the app.
+  // Keep the pending authorization in this tab and out of the settings URL.
+  const passwordChoice = providersFirst
+    ? `<details><summary>${h(methods.existingPassword)}</summary>${passwordFields}
+<p class="auth-summary"><a class="auth-setup-link" href="/account" target="_blank" rel="noopener noreferrer">${h(methods.manage)}</a></p></details>`
+    : passwordFields;
   return `<style nonce="${h(nonce)}">
 .auth-password fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: var(--auth-space-sm); min-width: 0; }
 .auth-password label { display: grid; gap: .25rem; font-size: .8125rem; }
@@ -300,10 +313,12 @@ function signInForm(language: "ja" | "en", nonce: string, passwordReturn?: strin
 .auth-password input:focus-visible { outline: 2px solid var(--auth-accent); outline-offset: 2px; }
 #passkey-sign-in[hidden] { display: none; }
 #sign-in-error:empty { display: none; }
+.auth-password summary { cursor: pointer; text-align: center; font-size: .875rem; padding: .75rem 0; }
+.auth-password summary:focus-visible { outline: 2px solid var(--auth-accent); outline-offset: 2px; }
 .auth-setup-link { color: var(--auth-fg); text-underline-offset: .2em; }
 </style>
 <section class="auth-password" id="sign-in-root" data-return-path="${h(returnTo)}">
-${passkeyButton}${passwordFields}<p class="warn" id="sign-in-error" role="alert"></p>${passwordReturn ? `<noscript><p>${h(copy.noScript)}</p></noscript>` : ""}</section>
+${passkeyButton}${passwordChoice}<p class="warn" id="sign-in-error" role="alert"></p>${passwordReturn ? `<noscript><p>${h(copy.noScript)}</p></noscript>` : ""}</section>
 <script nonce="${h(nonce)}">(() => {
 "use strict";
 const copy = ${messages};

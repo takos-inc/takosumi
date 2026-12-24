@@ -7,7 +7,10 @@ import { usageEventFromRow } from "../deploy-control/store_row_mappers.ts";
 
 export interface AccountResourceReader {
   listConnections(accountId: string, page: PageParams): Promise<Page<ProviderConnection>>;
-  listUsage(accountId: string, page: PageParams): Promise<Page<UsageEvent>>;
+  listUsage(
+    accountId: string,
+    page: PageParams & { readonly order?: "created_desc" },
+  ): Promise<Page<UsageEvent> & { readonly appliedOrder?: "created_desc" }>;
 }
 
 type UsageRow = Parameters<typeof usageEventFromRow>[0] & { payerAccountId: string };
@@ -18,12 +21,13 @@ type Query = <T extends Record<string, unknown>>(sql: string, values: readonly (
 function reader(query: Query, dialect: "postgres" | "d1"): AccountResourceReader {
   const prefix = dialect === "postgres" ? "takosumi_" : "";
   const parameter = (position: number) => dialect === "postgres" ? `$${position}` : `?${position}`;
-  const keyset = (page: PageParams, values: (string | number)[]): string => {
+  const keyset = (page: PageParams, values: (string | number)[], newestFirst = false): string => {
     const cursor = decodeCursor(page.cursor);
     if (page.cursor && !cursor) throw new TypeError("Malformed page cursor");
     if (!cursor) return "";
     values.push(cursor.createdAt, cursor.id);
-    return ` and (created_at > ${parameter(values.length - 1)} or (created_at = ${parameter(values.length - 1)} and id > ${parameter(values.length)}))`;
+    const op = newestFirst ? "<" : ">";
+    return ` and (created_at ${op} ${parameter(values.length - 1)} or (created_at = ${parameter(values.length - 1)} and id ${op} ${parameter(values.length)}))`;
   };
   return {
     async listConnections(accountId, page) {
@@ -52,15 +56,18 @@ function reader(query: Query, dialect: "postgres" | "d1"): AccountResourceReader
     },
     async listUsage(accountId, page) {
       const values: (string | number)[] = [accountId];
-      const after = keyset(page, values);
+      const newestFirst = page.order === "created_desc";
+      const after = keyset(page, values, newestFirst);
+      const order = newestFirst ? "created_at desc, id desc" : "created_at, id";
       const limit = clampPageLimit(page.limit);
       values.push(limit + 1);
-      const rows = await query<UsageRow>(`select id, workspace_id as "workspaceId", capsule_id as "capsuleId", run_id as "runId", payer_account_id as "payerAccountId", meter_id as "meterId", resource_family as "resourceFamily", resource_id as "resourceId", operation, resource_metadata_json as "resourceMetadataJson", kind, quantity, usd_micros as "usdMicros", rating_status as "ratingStatus", source, idempotency_key as "idempotencyKey", created_at as "createdAt" from ${prefix}usage_events where payer_account_id = ${parameter(1)}${after} order by created_at, id limit ${parameter(values.length)}`, values);
+      const rows = await query<UsageRow>(`select id, workspace_id as "workspaceId", capsule_id as "capsuleId", run_id as "runId", payer_account_id as "payerAccountId", meter_id as "meterId", resource_family as "resourceFamily", resource_id as "resourceId", operation, resource_metadata_json as "resourceMetadataJson", kind, quantity, usd_micros as "usdMicros", rating_status as "ratingStatus", source, idempotency_key as "idempotencyKey", created_at as "createdAt" from ${prefix}usage_events where payer_account_id = ${parameter(1)}${after} order by ${order} limit ${parameter(values.length)}`, values);
       const events = rows.map((row) => {
         if (row.payerAccountId !== accountId) throw new Error("Usage payer projection is inconsistent");
         return { ...usageEventFromRow(row), payerAccountId: row.payerAccountId };
       });
-      return pageFromProbe(events, limit);
+      const result = pageFromProbe(events, limit);
+      return newestFirst ? { ...result, appliedOrder: "created_desc" } : result;
     },
   };
 }

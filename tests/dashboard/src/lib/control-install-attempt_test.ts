@@ -14,12 +14,13 @@ import {
   reconcileGitInstallPlan,
   resetAppOwnershipCache,
 } from "../../../../dashboard/src/lib/control-api.ts";
+import { readInstallRunnerSettings } from "../../../../dashboard/src/lib/control-api-install-profiles.ts";
 
 const ID = "gip_0123456789abcdef";
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
-type Call = { url: string; method: string; key: string | null; body: unknown };
+type Call = { url: string; method: string; key: string | null; body: unknown; keepalive?: true };
 
 function record(reply: (call: Call) => unknown = () => ({
   installPlan: { id: ID, workspaceId: "ws_one", createdBy: "user_one", generation: 2 },
@@ -32,11 +33,15 @@ function record(reply: (call: Call) => unknown = () => ({
     const call = {
       url: String(input),
       method: init?.method ?? "GET",
+      ...(init?.keepalive ? { keepalive: true as const } : {}),
       key: new Headers(init?.headers).get("idempotency-key"),
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     };
     calls.push(call);
-    return new Response(JSON.stringify(call.url === "/api/v1/apps" ? { apps: [] } : reply(call)), { headers: { "content-type": "application/json" } });
+    const body = call.url === "/api/v1/apps?projection=home"
+      ? { projection: "home", apps: [] }
+      : call.url === "/api/v1/apps" ? { apps: [] } : reply(call);
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   return calls;
 }
@@ -48,7 +53,7 @@ test("starting sends the value-free attempt body with the caller's key", async (
     { mode: "attempt", source: { url: "https://github.com/example/office.git" } },
     "key_one",
   );
-  expect(calls).toEqual([{ url: "/api/v1/apps", method: "GET", key: null, body: undefined }, {
+  expect(calls).toEqual([{ url: "/api/v1/apps?projection=home", method: "GET", key: null, body: undefined }, {
     url: "/api/v1/install-plans",
     method: "POST",
     key: "key_one",
@@ -68,7 +73,7 @@ test.each([
   try {
     resetAppOwnershipCache();
     globalThis.fetch = (async (input, init) => {
-      if (String(input) === "/api/v1/apps") return Response.json({ apps: [] });
+      if (String(input) === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
       writes.push(init ?? {});
       return {
         status,
@@ -110,7 +115,7 @@ test("a retired install cannot dispatch its create after account discovery", asy
   let current = true;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-    if (String(input) !== "/api/v1/apps") throw new Error("unexpected create");
+    if (String(input) !== "/api/v1/apps?projection=home") throw new Error("unexpected create");
     requested.resolve();
     return await discovery.promise;
   }) as typeof fetch;
@@ -124,7 +129,7 @@ test("a retired install cannot dispatch its create after account discovery", asy
   current = false;
   discovery.resolve(Response.json({ apps: [] }));
   await expect(result).rejects.toMatchObject({ name: "AbortError" });
-  expect(calls).toEqual(["GET /api/v1/apps"]);
+  expect(calls).toEqual(["GET /api/v1/apps?projection=home"]);
 });
 
 test("a current legacy install can use a workspace created before its first caller left", async () => {
@@ -137,7 +142,7 @@ test("a current legacy install can use a workspace created before its first call
   let creates = 0;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
-    if (path === "/api/v1/apps") return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
+    if (path === "/api/v1/apps?projection=home") return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
     if (path.startsWith("/api/v1/workspaces?")) {
       listings += 1;
       if (listings === 2) secondList.resolve();
@@ -167,6 +172,28 @@ test("reading is one GET; advancing is the explicit reconcile command", async ()
     `GET /api/v1/install-plans/${ID}`,
     `POST /api/v1/install-plans/${ID}/reconcile`,
   ]);
+});
+
+test("only a small explicit handoff can outlive the view, and the activity read requests no summary", async () => {
+  const calls = record();
+  let dispatches = 0;
+  const options = { beforeDispatch: () => { dispatches++; } };
+  const answer = { expectedGeneration: 2, continue: true, installWhenReady: true } as const;
+  await expect(answerGitInstallAttempt(ID, answer, { ...options, isCurrent: () => false }))
+    .rejects.toMatchObject({ name: "AbortError" });
+  expect(calls).toHaveLength(0);
+  expect(dispatches).toBe(0);
+  await answerGitInstallAttempt(ID, answer, options);
+  await getGitInstallPlan(ID, { omitReviewSummary: true });
+  await answerGitInstallAttempt(ID, { expectedGeneration: 2, continue: true }, options);
+  // The transport budget is in UTF-8 bytes, not JavaScript string units.
+  await answerGitInstallAttempt(ID, { ...answer, variables: { note: "あ".repeat(21_000) } }, options);
+  expect(dispatches).toBe(3);
+  expect(calls.map(({ method, keepalive }) => [method, keepalive])).toEqual([
+    ["PATCH", true], ["GET", undefined], ["PATCH", undefined], ["PATCH", undefined],
+  ]);
+  expect(calls[0]!.body).toEqual(answer);
+  expect(calls[1]!.url).toBe("/api/v1/install-plans/" + ID + "?summary=0");
 });
 
 test("an answer is a generation-fenced PATCH; discarding sends the generation in the body", async () => {
@@ -236,4 +263,51 @@ test("none of the attempt routes approves or applies", async () => {
   await discardGitInstallAttempt(ID, 3);
   await listOpenGitInstallAttempts("ws_one");
   expect(calls.some(({ url }) => /\/(approve|apply)$/u.test(url))).toBe(false);
+});
+
+test("Runner choices use the install collection and never accept URLs, malformed IDs or internal profile objects", async () => {
+  const calls = record(() => ({ installPlans: [], runnerConnectionNames: { "team-1": "Tokyo", missing: "Other" }, runnerProfileIds: [
+    "team-1", "https://example.org", "team-1", "other.local_2", "a".repeat(129), "", null, { id: "not-a-string" },
+  ] }));
+  expect((await readInstallRunnerSettings("ws_one")).profiles).toEqual([{ id: "team-1", connectionName: "Tokyo" }, { id: "other.local_2" }]);
+  expect(calls.map(({ method, url }) => [method, url])).toEqual([
+    ["GET", "/api/v1/apps?projection=home"], ["GET", "/api/v1/install-plans?open=1&runnerProfiles=1"],
+  ]);
+  record(() => ({ installPlans: [] }));
+  expect((await readInstallRunnerSettings(undefined)).profiles).toEqual([]);
+});
+
+test("legacy Runner discovery reads only the selected Workspace and never creates one", async () => {
+  resetAppOwnershipCache();
+  const calls: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    calls.push(`${init?.method ?? "GET"} ${input}`);
+    if (String(input).startsWith("/api/v1/apps")) {
+      return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
+    }
+    return Response.json({ installPlans: [], runnerProfileIds: ["workspace-runner"] });
+  }) as typeof fetch;
+  expect((await readInstallRunnerSettings("ws_one")).profiles).toEqual([{ id: "workspace-runner" }]);
+  expect(calls).toEqual([
+    "GET /api/v1/apps?projection=home",
+    "GET /api/v1/workspaces/ws_one/install-plans?open=1&runnerProfiles=1",
+  ]);
+});
+
+test("Runner settings save only the chosen ID with the observed revision and check the response", async () => {
+  const calls = record(({ method }) => method === "PUT"
+    ? { runnerPreference: { revision: 4, runnerProfileId: "team" } }
+    : { runnerProfileIds: ["team"], runnerPreference: { revision: 3, runnerProfileId: null } });
+  const settings = await readInstallRunnerSettings(undefined);
+  expect(await settings.save!("team", settings.preference!.revision, {})).toEqual({ revision: 4, runnerProfileId: "team" });
+  expect(calls.at(-1)).toMatchObject({
+    method: "PUT", url: "/api/v1/install-plans/runner-preference",
+    body: { expectedRevision: 3, runnerProfileId: "team" },
+  });
+  await expect(settings.save!(null, 3, {})).rejects.toThrow("not confirmed");
+});
+
+test("malformed synchronized preferences never become a browser-only selection", async () => {
+  record(() => ({ runnerPreference: { runnerProfileId: "team", revision: -1 } }));
+  await expect(readInstallRunnerSettings(undefined)).rejects.toThrow("Invalid Runner preference");
 });

@@ -6,6 +6,9 @@
  * per-consumer sanitization.
  */
 
+import { hasCredentialQueryParams } from "./credential-query.ts";
+export { hasCredentialQueryParams };
+
 export const INTERFACE_DISPLAY_TITLE_MAX_LENGTH = 256;
 export const INTERFACE_DISPLAY_DESCRIPTION_MAX_LENGTH = 1_024;
 export const INTERFACE_DISPLAY_CATEGORY_MAX_LENGTH = 64;
@@ -150,47 +153,4 @@ function boundedText(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== "string") return undefined;
   const normalized = value.trim();
   return normalized && normalized.length <= maxLength ? normalized : undefined;
-}
-
-const CREDENTIAL_QUERY_NAMES = new Set([
-  "accesskey",
-  "accesstoken",
-  "apikey",
-  "auth",
-  "authorization",
-  "bearertoken",
-  "clientsecret",
-  "cookie",
-  "credential",
-  "credentials",
-  "credentialvalue",
-  "jwt",
-  "passwd",
-  "password",
-  "privatekey",
-  "proxyauthorization",
-  "refreshtoken",
-  "secret",
-  "session",
-  "sessionid",
-  "sessiontoken",
-  "sig",
-  "signature",
-  "signingkey",
-  "token",
-  "xamzcredential",
-  "xamzsecuritytoken",
-  "xamzsignature",
-  "xgoogcredential",
-  "xgoogsignature",
-  "xapikey",
-]);
-
-/** True when a query string carries a credential-named parameter. */
-export function hasCredentialQueryParams(parameters: URLSearchParams): boolean {
-  for (const [name, value] of parameters) {
-    const normalizedName = name.toLowerCase().replace(/[^a-z0-9]/gu, "");
-    if (value.trim() && CREDENTIAL_QUERY_NAMES.has(normalizedName)) return true;
-  }
-  return false;
 }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../helpers/isolated_workerd.ts";
 import type { InterfaceLink } from "takosumi-contract/interfaces";
 import { createD1InterfaceStores } from "../../../core/domains/interfaces/d1_stores.ts";
 import { ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
@@ -9,10 +9,10 @@ import { workerdD1Database, workerdD1Module } from "../../helpers/deploy-control
 // The runtime and DB are local isolated workerd/D1 fixtures. This proves the
 // native batch/changes()/constraint semantics, not a deployed D1 timing result.
 test("native D1 InterfaceLink races, atomic replacement rollback and management fencing", async () => {
-  const runtime = new Miniflare({
+  const runtime = await isolatedWorkerRuntime({
     host: "127.0.0.1", port: 0, compatibilityDate: "2026-06-01",
     modules: [workerdD1Module("interface-links-native.mjs")], d1Databases: { CONTROL: "interface-links-native" },
-  });
+  }, "database");
   try {
     const db = workerdD1Database(runtime);
     await ensureD1OpenTofuLedgerSchema(db);

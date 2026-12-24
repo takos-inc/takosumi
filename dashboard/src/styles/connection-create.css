@@ -1,0 +1,100 @@
+/* Connections guided token + env-pair editor styles (ConnectionCreateForm.tsx),
+   split out of wave-c.css so /connections and /new inline-connect avoid loading
+   Notifications feed rules. */
+
+.wc-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-4);
+}
+.wc-form input[readonly] {
+  background-color: var(--tg-bg-subtle);
+  color: var(--tg-fg-muted);
+  cursor: default;
+}
+.wc-form-actions {
+  display: flex;
+  gap: var(--tg-s-3);
+  flex-wrap: wrap;
+  align-items: center;
+}
+.wc-inline-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-3);
+  flex-wrap: wrap;
+}
+.wc-guided {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-4);
+}
+.wc-allowance-hint,
+.wc-allowance-review p {
+  margin: 0;
+  font-size: var(--tg-fs-sm);
+  overflow-wrap: anywhere;
+}
+.wc-allowance-review {
+  display: grid;
+  justify-items: start;
+  gap: var(--tg-s-2);
+  font-size: var(--tg-fs-sm);
+  overflow-wrap: anywhere;
+}
+.wc-allowance-review .tg-btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+.wc-direct-login-presets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+  padding-top: var(--tg-s-3);
+  border-top: 1px solid var(--tg-line);
+}
+.wc-direct-login-presets-title {
+  margin: 0;
+  font-size: var(--tg-fs-xs);
+  color: var(--tg-fg-muted);
+}
+.wc-steps {
+  margin: 0 0 var(--tg-s-4);
+  padding-left: var(--tg-s-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+}
+.wc-env-pair {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) auto;
+  gap: var(--tg-s-3);
+  align-items: end;
+}
+@media (max-width: 640px) {
+  .wc-inline-feedback {
+    align-items: stretch;
+  }
+  .wc-env-pair {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+}
+
+.wc-provider-results {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tg-s-2);
+  margin-block-start: var(--tg-s-2);
+}
+.wc-provider-results button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}

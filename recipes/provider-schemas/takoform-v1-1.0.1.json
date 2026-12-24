@@ -1,0 +1,22 @@
+{
+  "source": "registry.opentofu.org/takos-inc/takoform",
+  "version": "1.0.1",
+  "fields": {
+    "allow_insecure_loopback": {
+      "type": "bool",
+      "required": false
+    },
+    "endpoint": {
+      "type": "string",
+      "required": false
+    },
+    "host_api_root": {
+      "type": "string",
+      "required": false
+    },
+    "settlement_allowance_id": {
+      "type": "string",
+      "required": false
+    }
+  }
+}

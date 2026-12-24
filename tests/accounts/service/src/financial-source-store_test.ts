@@ -1,7 +1,13 @@
 /** Actual native D1 atomic boundaries. Control/challenge/receiver ports are
  * synthetic fixtures and provide no deployed graph or payer qualification. */
-import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { afterEach, expect, test } from "bun:test";
+import type { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
+import {
+  workerdD1Database,
+  workerdD1Module,
+} from "../../../helpers/deploy-control/workerd_d1.ts";
+import { closeActiveIdentityContextFixtures } from "../fixtures/identity-context-fixture.ts";
 import { D1AccountsStore, type D1Database } from "../../../../accounts/service/src/d1-store.ts";
 import { D1IdentityRecordRepository } from "../../../../accounts/service/src/d1-identity-records.ts";
 import { applyD1AccountsMigrationBatch, loadD1AccountsMigrationCatalog } from "../../../../accounts/service/src/d1-migrations.ts";
@@ -17,36 +23,58 @@ import { createCredentialUnlinkIntent, completeCredentialUnlink } from "../../..
 import type { CredentialUnlinkReceipt } from "../../../../accounts/service/src/identity-unlink-state.ts";
 
 const slots=["grant","issuerSession","client","accountGeneration"] as const;
+const activeClosers = new Set<() => Promise<void>>();
+afterEach(async () => {
+  const closers = [...activeClosers];
+  activeClosers.clear();
+  await Promise.all([
+    ...closers.map((close) => close().catch(() => {})),
+    closeActiveIdentityContextFixtures(),
+  ]);
+}, 15_000);
 async function fixture(existing?:Awaited<ReturnType<typeof prepareIsolatedReserveMutation>>) {
   let mf:Miniflare|undefined;
   let db:D1Database,store:D1AccountsStore,repository:D1IdentityRecordRepository;
-  if(existing){store=existing.store as D1AccountsStore;repository=existing.repository as D1IdentityRecordRepository;db=repository.db;}
-  else{
-    mf=new Miniflare({modules:true,script:"export default {fetch(){return new Response('isolated');}}",compatibilityDate:"2026-07-01",d1Databases:{ACCOUNTS:"financial-source-native"}});
-    db=await mf.getD1Database("ACCOUNTS") as unknown as D1Database;
-    for(const migration of (await loadD1AccountsMigrationCatalog()).migrations)await applyD1AccountsMigrationBatch(db,migration,100);
-    store=new D1AccountsStore(db,{schemaMode:"predeployed"});
-    repository=new D1IdentityRecordRepository(db,async()=>{},sha256Text);
+  let close = async () => {};
+  try {
+    if(existing){store=existing.store as D1AccountsStore;repository=existing.repository as D1IdentityRecordRepository;db=repository.db;}
+    else{
+      mf=await isolatedWorkerRuntime({modules:[workerdD1Module("financial-source-native.mjs",["ACCOUNTS"])],compatibilityDate:"2026-07-01",d1Databases:{ACCOUNTS:"financial-source-native"}},"database");
+      const runtime = mf;
+      let closing: Promise<void> | undefined;
+      close = () => {
+        activeClosers.delete(close);
+        return closing ??= Promise.resolve().then(() => runtime.dispose());
+      };
+      activeClosers.add(close);
+      db=workerdD1Database(runtime,"ACCOUNTS") as unknown as D1Database;
+      for(const migration of (await loadD1AccountsMigrationCatalog()).migrations)await applyD1AccountsMigrationBatch(db,migration,100);
+      store=new D1AccountsStore(db,{schemaMode:"predeployed"});
+      repository=new D1IdentityRecordRepository(db,async()=>{},sha256Text);
+    }
+    let now=existing?.clock()??1_000_000;
+    const subject=existing?.operation.sourceSubject??"tsub_financial_native",token="isolated-native-access-never-persist";
+    if(!existing)await store.saveAccount({subject,createdAt:now,updatedAt:now});
+    const issuer="https://native-financial.example.test";
+    const record:TokenRecord={clientId:"native-hosted",scope:"openid",subject,takosumiSubject:subject,oidcProfile:"shared-account",issuer,authTime:1000,sid:"native-sid",issuerSessionId:"native-issuer-session",identityGeneration:0,expiresAt:now+200000};
+    const grant:HostedOidcGrantRecord={sid:record.sid!,issuerSessionId:record.issuerSessionId!,clientId:record.clientId,subject,scope:record.scope,issuer,authTime:1000,identityGeneration:0,createdAt:now,absoluteExpiresAt:now+300000};
+    await store.saveAccessToken(token,record);await store.saveHostedOidcGrant(grant);
+    await repository.put("isolated_original_refs","original",{subject,workspaceId:"workspace-original",organizationId:"org-original",balance:123456,pendingOriginalKey:"pending-original"});
+    const original=await repository.get("isolated_original_refs","original");
+    const registration={registrationRef:"native-reg",incarnation:"native-inc",genesisDigest:`sha256:${"a".repeat(64)}` as const,receivers:[{receiverRef:"native-A",targetRef:"target-A"},{receiverRef:"native-B",targetRef:"target-B"}]};
+    await store.registerFinancialSourceRegistration(registration);
+    const challenge={v:1 as const,challengeRef:"native-challenge",registrationRef:registration.registrationRef,clientId:record.clientId,workspaceId:"workspace-original",organizationId:"org-original",workspaceRef:"workspace-original-ref",requestFingerprint:`sha256:${"b".repeat(64)}` as const,createdAt:now,expiresAt:now+120000};
+    const control:AccountsFinancialControlSnapshot={accountId:subject,workspaceId:challenge.workspaceId,organizationId:challenge.organizationId,workspaceRef:challenge.workspaceRef,evidence:{evidenceRef:"native-control",evidenceDigest:`sha256:${"c".repeat(64)}` as const,expiresAt:now+120000,source:{registrationRef:"native-core-reg",incarnation:"native-core-inc",affectedRef:challenge.workspaceId,sequence:0,eventRef:null,eventDigest:`sha256:${"d".repeat(64)}` as const,receivers:[{receiverRef:"core-receiver",targetRef:"core-target"}]}}};
+    const received=new Map<string,FinancialSourceMaterialization>();
+    const receipt=(m:FinancialSourceMaterialization):FinancialSourceReceipt=>({v:1,eventRef:m.event.eventRef,eventDigest:m.eventDigest,receiptRef:`receipt/${m.event.eventRef}`,incarnation:m.event.incarnation,sequence:m.event.sequence,state:m.event.kind==="close"?"admission-closed":"advanced"});
+    const producer=createAccountsFinancialSource({store,issuer,registration,now:()=>now,clients:[{clientId:record.clientId,profile:"shared-account",enabled:true,allowedScopes:["openid"],redirectUris:["https://native-client.example.test/callback"]}],challenges:{read:async()=>structuredClone(challenge)},control:{capture:async()=>structuredClone(control),assertCurrent:async()=>true},receivers:registration.receivers.map(r=>({...r,read:async m=>{const prior=received.get(r.receiverRef+"/"+m.event.eventRef);return prior?receipt(prior):undefined;},deliver:async m=>{received.set(r.receiverRef+"/"+m.event.eventRef,structuredClone(m));return receipt(m);}}))});
+    const scopes={grant:{kind:"grant",sid:record.sid!},issuerSession:{kind:"issuer-session",issuerSessionId:record.issuerSessionId!},client:{kind:"client",clientId:record.clientId},accountGeneration:{kind:"account-generation",subject,identityGeneration:0}} satisfies Record<typeof slots[number],FinancialSourceParentScope>;
+    const rows=async(bucket:string)=>(await db.prepare("SELECT key,document FROM takosumi_accounts_documents WHERE bucket=? ORDER BY key").bind(bucket).all<{key:string;document:string}>()).results??[];
+    return {store,db,repository,producer,scopes,subject,token,record,grant,registration,challenge,original,time:(value:number)=>{now=value;},clock:()=>now,rows,prove:()=>producer.prove({accessToken:token,challengeRef:challenge.challengeRef}),close};
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
   }
-  let now=existing?.clock()??1_000_000;
-  const subject=existing?.operation.sourceSubject??"tsub_financial_native",token="isolated-native-access-never-persist";
-  if(!existing)await store.saveAccount({subject,createdAt:now,updatedAt:now});
-  const issuer="https://native-financial.example.test";
-  const record:TokenRecord={clientId:"native-hosted",scope:"openid",subject,takosumiSubject:subject,oidcProfile:"shared-account",issuer,authTime:1000,sid:"native-sid",issuerSessionId:"native-issuer-session",identityGeneration:0,expiresAt:now+200000};
-  const grant:HostedOidcGrantRecord={sid:record.sid!,issuerSessionId:record.issuerSessionId!,clientId:record.clientId,subject,scope:record.scope,issuer,authTime:1000,identityGeneration:0,createdAt:now,absoluteExpiresAt:now+300000};
-  await store.saveAccessToken(token,record);await store.saveHostedOidcGrant(grant);
-  await repository.put("isolated_original_refs","original",{subject,workspaceId:"workspace-original",organizationId:"org-original",balance:123456,pendingOriginalKey:"pending-original"});
-  const original=await repository.get("isolated_original_refs","original");
-  const registration={registrationRef:"native-reg",incarnation:"native-inc",genesisDigest:`sha256:${"a".repeat(64)}` as const,receivers:[{receiverRef:"native-A",targetRef:"target-A"},{receiverRef:"native-B",targetRef:"target-B"}]};
-  await store.registerFinancialSourceRegistration(registration);
-  const challenge={v:1 as const,challengeRef:"native-challenge",registrationRef:registration.registrationRef,clientId:record.clientId,workspaceId:"workspace-original",organizationId:"org-original",workspaceRef:"workspace-original-ref",requestFingerprint:`sha256:${"b".repeat(64)}` as const,createdAt:now,expiresAt:now+120000};
-  const control:AccountsFinancialControlSnapshot={accountId:subject,workspaceId:challenge.workspaceId,organizationId:challenge.organizationId,workspaceRef:challenge.workspaceRef,evidence:{evidenceRef:"native-control",evidenceDigest:`sha256:${"c".repeat(64)}` as const,expiresAt:now+120000,source:{registrationRef:"native-core-reg",incarnation:"native-core-inc",affectedRef:challenge.workspaceId,sequence:0,eventRef:null,eventDigest:`sha256:${"d".repeat(64)}` as const,receivers:[{receiverRef:"core-receiver",targetRef:"core-target"}]}}};
-  const received=new Map<string,FinancialSourceMaterialization>();
-  const receipt=(m:FinancialSourceMaterialization):FinancialSourceReceipt=>({v:1,eventRef:m.event.eventRef,eventDigest:m.eventDigest,receiptRef:`receipt/${m.event.eventRef}`,incarnation:m.event.incarnation,sequence:m.event.sequence,state:m.event.kind==="close"?"admission-closed":"advanced"});
-  const producer=createAccountsFinancialSource({store,issuer,registration,now:()=>now,clients:[{clientId:record.clientId,profile:"shared-account",enabled:true,allowedScopes:["openid"],redirectUris:["https://native-client.example.test/callback"]}],challenges:{read:async()=>structuredClone(challenge)},control:{capture:async()=>structuredClone(control),assertCurrent:async()=>true},receivers:registration.receivers.map(r=>({...r,read:async m=>{const prior=received.get(r.receiverRef+"/"+m.event.eventRef);return prior?receipt(prior):undefined;},deliver:async m=>{received.set(r.receiverRef+"/"+m.event.eventRef,structuredClone(m));return receipt(m);}}))});
-  const scopes={grant:{kind:"grant",sid:record.sid!},issuerSession:{kind:"issuer-session",issuerSessionId:record.issuerSessionId!},client:{kind:"client",clientId:record.clientId},accountGeneration:{kind:"account-generation",subject,identityGeneration:0}} satisfies Record<typeof slots[number],FinancialSourceParentScope>;
-  const rows=async(bucket:string)=>(await db.prepare("SELECT key,document FROM takosumi_accounts_documents WHERE bucket=? ORDER BY key").bind(bucket).all<{key:string;document:string}>()).results??[];
-  return {store,db,repository,producer,scopes,subject,token,record,grant,registration,challenge,original,time:(value:number)=>{now=value;},clock:()=>now,rows,prove:()=>producer.prove({accessToken:token,challengeRef:challenge.challengeRef}),close:async()=>{await mf?.dispose();}};
 }
 async function enrolled(f:Awaited<ReturnType<typeof fixture>>){await expect(f.prove()).rejects.toThrow("source_pending");expect(await f.rows(financialSourceBuckets.parents)).toHaveLength(4);}
 async function unchanged(f:Awaited<ReturnType<typeof fixture>>){expect(await f.repository.get("isolated_original_refs","original")).toEqual(f.original);expect(JSON.stringify(await f.rows(financialSourceBuckets.raw))).not.toContain(f.token);expect(await f.rows("financial_source_cas_claims")).toHaveLength(0);}

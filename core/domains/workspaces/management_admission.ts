@@ -42,6 +42,51 @@ export type FreezeWorkspaceManagementExpectation = WorkspaceManagement & {
   readonly managementState: "draining";
 };
 
+/** Private decisions for the entire Workspace. Approval and external writer
+ * verification belong to the operator, never to an individual Capsule export. */
+export type WorkspaceManagementDecision = {
+  readonly workspaceId: string;
+  readonly ownerUserId: string;
+  readonly managementEpoch: number;
+} & (
+  | { readonly action: "abort-drain"; readonly managementState: "draining" }
+  | { readonly action: "release"; readonly managementState: "frozen" }
+);
+
+export type WorkspaceManagementDecisionResult =
+  | { readonly status: "resumed" | "released" | "existing" | "conflict"; readonly management: WorkspaceManagement }
+  | { readonly status: "not_found" };
+
+export function workspaceManagementDecision(input: WorkspaceManagementDecision) {
+  const decision = { ...input };
+  const { workspaceId, ownerUserId, managementEpoch, managementState, action } = decision;
+  if (typeof workspaceId !== "string" || !workspaceId.trim() ||
+    typeof ownerUserId !== "string" || !ownerUserId.trim() ||
+    !Number.isSafeInteger(managementEpoch) || managementEpoch < 2 ||
+    !((action === "abort-drain" && managementState === "draining" && managementEpoch < Number.MAX_SAFE_INTEGER) ||
+      (action === "release" && managementState === "frozen"))) {
+    throw new TypeError("Invalid Workspace management decision");
+  }
+  const next: WorkspaceManagement = {
+    workspaceId,
+    managementState: action === "abort-drain" ? "active" : "released",
+    managementEpoch: action === "abort-drain" ? managementEpoch + 1 : managementEpoch,
+  };
+  return {
+    expected: decision,
+    next,
+    applied(): WorkspaceManagementDecisionResult {
+      return { status: action === "abort-drain" ? "resumed" : "released", management: { ...next } };
+    },
+    observed(current: WorkspaceManagement | undefined, owner: unknown): WorkspaceManagementDecisionResult {
+      if (!current) return { status: "not_found" };
+      const existing = owner === ownerUserId && current.workspaceId === workspaceId &&
+        current.managementState === next.managementState && current.managementEpoch === next.managementEpoch;
+      return { status: existing ? "existing" : "conflict", management: { ...current } };
+    },
+  };
+}
+
 export class WorkspaceManagementAdmissionConflictError extends Error {
   override readonly name = "WorkspaceManagementAdmissionConflictError";
 

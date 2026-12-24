@@ -15,27 +15,29 @@ const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 const section = read("views/app/AppPhoneSection.tsx");
 const css = read("views/app/app-phone.css");
 const page = read("views/app/AppManagePage.tsx");
+const workspace = read("views/app/AppManageWorkspace.tsx");
 const launchLink = read("lib/app-launch-link.ts");
 const appUi = read("views/app/app-ui.tsx");
-const install = read("views/new/InstallView.tsx");
+const install = read("views/new/InstallAttemptRunner.tsx");
 const run = read("views/runs/RunView.tsx");
+const completedLaunchSection = read("views/runs/RunCompletedLaunchSection.tsx");
 const completedRunLaunch = read("views/runs/run-completed-launch.ts");
 const indexHtml = readFileSync(resolve(root, "../index.html"), "utf8");
 
 describe("use on your phone", () => {
   test("the app opens phone guidance on demand for the screen Open offers or the URL names", () => {
-    const attention = page.indexOf("<AppAttentionSection");
-    const phone = page.indexOf("<AppPhoneSection");
-    const settings = page.indexOf("<AppSettingsSection");
+    const attention = workspace.indexOf("<AppAttentionSection");
+    const phone = workspace.indexOf("<AppPhoneSection");
+    const settings = workspace.indexOf("<AppSettingsSection");
     expect(attention).toBeGreaterThan(0);
     expect(phone).toBeGreaterThan(attention);
     expect(phone).toBeGreaterThan(settings);
-    expect(page).toContain('sectionVisited("phone") && (view().primaryAction === "open" || secondaryScreens(view()))');
-    expect(page).toContain('? chooserScreen() : undefined');
+    expect(workspace).toContain('sectionVisited("phone") && (view().primaryAction === "open" || secondaryScreens(view()))');
+    expect(workspace).toContain('? chooserScreen() : undefined');
     // The chooser is for the screen the URL (`?open=`) or Open named, else the primary one.
     expect(page).toContain("list.find((screen) => screen.interfaceId === wanted) ?? list[0]");
     // It knows the app, the screen and its server-verified native clients.
-    const mount = page.slice(phone, phone + 600);
+    const mount = workspace.slice(phone, phone + 600);
     for (const prop of ["capsuleId={capsuleId()}", "interfaceId={screen().interfaceId}", "clients={screen().clients}"]) {
       expect({ prop, found: mount.includes(prop) }).toEqual({ prop, found: true });
     }
@@ -43,7 +45,7 @@ describe("use on your phone", () => {
 
   test("the end of an install shows it with the screen it opens, outside the completion's live region", () => {
     // An App Handoff return goes back to the app that sent the person here.
-    expect(install).toContain("<Show when={!handoff() && done().url}>");
+    expect(install).toContain("<Show when={!props.handoff() && done().url}>");
     expect(install).toContain("<AppPhoneSection url={url()}");
     // Outside the completion's live region, so it is not read out whole.
     expect(install.indexOf("<AppPhoneSection")).toBeGreaterThan(install.indexOf('data-testid="install-complete"'));
@@ -51,18 +53,20 @@ describe("use on your phone", () => {
   });
 
   test("the end of an applied run shows it beside the summary card, never during an App Handoff return", () => {
-    const mount = run.indexOf("<AppPhoneSection");
+    const mount = completedLaunchSection.indexOf("<AppPhoneSection");
     expect(mount).toBeGreaterThan(0);
-    expect(run.indexOf("<AppPhoneSection", mount + 1)).toBe(-1);
-    // The exact condition, App Handoff exclusion first.
-    const condition = '<Show when={!appHandoff && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>';
-    expect(run).toContain(condition);
-    expect(run.lastIndexOf("<Show when=", mount)).toBe(run.indexOf(condition));
-    // Its own card: the nearest Card before it is already closed.
-    const before = run.slice(0, mount);
+    expect(completedLaunchSection.indexOf("<AppPhoneSection", mount + 1)).toBe(-1);
+    // The exact condition, App Handoff exclusion first (inside lazy RunCompletedLaunchSection).
+    expect(completedLaunchSection).toMatch(
+      /<Show\s+when=\{\s*!props\.appHandoff\(\) &&\s*props\.runLatest\(\)\?\.status === "succeeded" &&\s*props\.runLatest\(\)\?\.type === "apply" &&\s*completedRunLaunchUrl\(\)\s*\}\s*>/u,
+    );
+    // RunView mounts RunCompletedLaunchSection after the summary Card is closed.
+    const sectionMount = run.indexOf("<RunCompletedLaunchSection");
+    expect(sectionMount).toBeGreaterThan(0);
+    const before = run.slice(0, sectionMount);
     expect(before.lastIndexOf("</Card>")).toBeGreaterThan(before.lastIndexOf("<Card>"));
     // The screen's display name, then the app's name; the section has its own fallback.
-    expect(run.slice(mount, mount + 300)).toContain('completedRunLaunchName() ?? appName() ?? ""');
+    expect(completedLaunchSection.slice(mount, mount + 300)).toContain('completedRunLaunchName() ?? props.appName() ?? ""');
     expect(completedRunLaunch).toContain("name: () => completedRunUiSurfaceRead()?.surfaces[0]?.name");
     expect(section).toContain('t("app.phone.qrAriaUnnamed")');
   });
@@ -199,5 +203,51 @@ describe("use on your phone", () => {
     // Where notifications go is said for each way of opening.
     expect(ja["app.phone.nativeNotify"]).toContain("専用アプリ");
     expect(ja["app.phone.webNotify"]).toContain("ホーム画面に追加したときだけ");
+  });
+
+  test("switching screens resets local remember, confirmation, error, and share outcome state", () => {
+    const resetEffect = section.slice(
+      section.indexOf("const screenIdentity = createMemo("),
+      section.indexOf("const settle ="),
+    );
+    expect(resetEffect).toContain("props.url");
+    expect(resetEffect).toContain("props.identity?.capsuleId");
+    expect(resetEffect).toContain("props.identity?.interfaceId");
+    expect(resetEffect).toContain("createEffect(");
+    expect(resetEffect).toContain("on(");
+    expect(resetEffect).toContain("{ defer: true }");
+    expect(resetEffect).toContain("clearTimeout(clearTimer);");
+    expect(resetEffect).toContain("setRemember(false);");
+    expect(resetEffect).toContain("setConfirming(false);");
+    expect(resetEffect).toContain("setRememberFailed(false);");
+    expect(resetEffect).toContain("setOutcome(undefined);");
+  });
+
+  test("the Forget button is a sibling outside the remembered status live region", () => {
+    const rowStart = section.indexOf('<div class="ap-phone-remembered-row">');
+    expect(rowStart).toBeGreaterThan(0);
+    const rowEnd = section.indexOf("</div>", rowStart);
+    const row = section.slice(rowStart, rowEnd);
+    const statusOpen = row.indexOf('<p class="ap-phone-remembered" role="status" aria-live="polite" data-testid="app-phone-remembered">');
+    const statusClose = row.indexOf("</p>", statusOpen);
+    const forgetButton = row.indexOf('t("app.phone.forget")');
+    expect(statusOpen).toBeGreaterThan(0);
+    expect(statusClose).toBeGreaterThan(statusOpen);
+    expect(forgetButton).toBeGreaterThan(statusClose);
+    expect(row.slice(statusOpen, statusClose)).not.toContain("<Button");
+    expect(css).toContain(".ap-phone-remembered-row");
+  });
+
+  test("narrow viewports and 200% text zoom avoid horizontal overflow in app-page.css and app-phone.css", () => {
+    const appPageCss = read("views/app/app-page.css");
+    const appPagePanesCss = read("views/app/app-page-panes.css");
+    expect(appPagePanesCss).toContain("minmax(min(100%, 12rem), 1fr)");
+    expect(css).toContain("minmax(min(100%, 15rem), 1fr)");
+    const narrowBlock = appPageCss.slice(
+      appPageCss.indexOf("@media (max-width: 39.99rem)"),
+      appPageCss.indexOf("@container dashboard-shell"),
+    );
+    expect(narrowBlock).toMatch(/\.ap-row-actions \.tg-btn\s*\{[^}]*white-space:\s*normal;/u);
+    expect(narrowBlock).toMatch(/\.ap-menu-detail\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
   });
 });

@@ -35,6 +35,12 @@ process.stdout.write = (...args) => {
       }[];
     };
     expect(contract.surfaces).toEqual([
+      expect.objectContaining({ surface: "takosumi-runner-next-staging", target: "cloudflare-worker:takosumi-runner-next-staging",
+        lineage: "rehearsal", triggers: [] }),
+      expect.objectContaining({ surface: "takosumi-runner-next-schema", target: "cloudflare-d1:takosumi-runner-next-staging",
+        lineage: "rehearsal", triggers: ["irreversible", "authority"] }),
+      expect.objectContaining({ surface:"takosumi-runner-next-owner",target:"cloudflare-durable-object:takosumi-runner-next-staging/RehearsalRunOwner",
+        lineage:"rehearsal",triggers:["irreversible","authority"] }),
       expect.objectContaining({
         surface: "takosumi-platform-staging-hosted-auth-maintenance",
         target: "cloudflare-worker:takosumi-staging",
@@ -50,6 +56,13 @@ process.stdout.write = (...args) => {
         },
       }),
       expect.objectContaining({ surface: "takosumi-platform-staging-api-keys", target: "cloudflare-worker:takosumi-staging", triggers: ["authority"] }),
+      ...["install-limits", "next-account", "capsule-owner-subject", "runner-billing", "runner-reader", "next-handlers", "workspace-directory"].map((name) => expect.objectContaining({
+        surface: `takosumi-platform-staging-${name}`,
+        target: "cloudflare-worker:takosumi-staging",
+        lineage: "integration",
+        triggers: ["authority"],
+        obligations: expect.objectContaining({ "independent-review": expect.any(String) }),
+      })),
       expect.objectContaining({ surface: "takosumi-platform-staging-login-admission", target: "cloudflare-worker:takosumi-staging", triggers: ["authority"] }),
       expect.objectContaining({
         surface: "takosumi-platform-staging-code",

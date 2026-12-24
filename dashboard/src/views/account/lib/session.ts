@@ -20,17 +20,13 @@
  * server-side revocation within a reasonable window.
  */
 import {
-  clearWorkspaceListCache,
-  primeWorkspaceListCache,
-} from "../../../lib/workspace-list.ts";
-import {
+  clearDashboardBootstrapCache,
   fetchDashboardBootstrap,
   fetchDashboardWorkspaceBootstrap,
   fetchInitialSharedDashboardBootstrap,
   DashboardBootstrapError,
   dashboardFailureKind,
   dashboardResponseErrorDetails,
-  type DashboardBootstrapResponse,
 } from "../../../lib/dashboard-bootstrap.ts";
 import { TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY } from "takosumi-contract";
 import {
@@ -38,22 +34,23 @@ import {
   isSharedAuthSessionExplicitlyAbsent,
 } from "../../../lib/runtime-capabilities.ts";
 import { SESSION_ME } from "./paths.ts";
-import { beginControlSessionVerification, clearControlSessionProjections, type Workspace } from "../../../lib/control-api.ts";
+import type { Workspace } from "../../../lib/control-api.ts";
 import {
-  clearNotificationFeeds,
-  primeHomeNotificationFeed,
-  setNotificationSubject,
-  shareHomeNotificationRefresh,
-  shouldShareHomeNotificationRead,
-} from "../../../lib/notifications.ts";
-import { clearCapsuleListCache } from "../../../lib/capsule-list.ts";
-import { clearInstallConfigListCache } from "../../../lib/install-config-list.ts";
+  beginControlSessionVerification,
+  clearControlSessionProjections,
+} from "../../../lib/control-transport.ts";
+import {
+  primeWorkspaceListCacheFromSession,
+  setNotificationSubjectFromSession,
+} from "../../../lib/control-session-bridge.ts";
+import { cancelConfirmDialog } from "../../../lib/confirm-dialog.ts";
 import {
   clearSharedAuthSessionPreflight,
   isKnownSharedAuthRoutePresent,
   probeInitialSharedAuthSession,
   SharedAuthSessionPreflightError,
 } from "../../../lib/shared-auth-session-preflight.ts";
+export { registerSessionReset } from "../../../lib/session-reset.ts";
 
 export interface SessionRecord {
   readonly subject: string;
@@ -96,6 +93,7 @@ export type SessionState =
 const SESSION_ME_PATH = SESSION_ME;
 const CACHE_TTL_MS = 30_000;
 const SESSION_READ_DEADLINE_MS = 10_000;
+const SESSION_INVALIDATION_SIGNAL_KEY = "takosumi.session-check";
 
 const listeners = new Set<(s: SessionRecord | null) => void>();
 const stateListeners = new Set<(state: SessionState) => void>();
@@ -104,6 +102,13 @@ let cachedError: SessionError | null = null;
 let cachedAt = 0;
 let initialized = false;
 let inflight: Promise<SessionRecord | null> | null = null;
+let verificationId = 0;
+
+/** Join an existing cookie check without starting another one. Even the same
+ * account must recheck app access after a later server verification. */
+export function currentSessionVerification() {
+  return { id: verificationId, pending: inflight };
+}
 let stopStartupVisibilityWatch: (() => void) | undefined;
 let signOutInFlight: {
   readonly request: Promise<boolean>;
@@ -181,8 +186,6 @@ interface SessionRefreshOptions {
   readonly includeWorkspaces?: boolean;
   /** Only the first guarded shell read waits for the existing RP health path. */
   readonly initialSharedAuthPreflight?: boolean;
-  /** The signed-in Home navigation can share the active app badge refresh. */
-  readonly shareHomeNotificationRead?: boolean;
 }
 
 /** The guarded shell's first session read (AuthGuard). */
@@ -194,17 +197,12 @@ export const initialSessionOptions: SessionRefreshOptions = {
 interface SessionProbeResult {
   readonly session: SessionRecord | null;
   readonly workspaces?: readonly Workspace[];
-  readonly notifications?: DashboardBootstrapResponse["notifications"];
-  readonly notificationsAcknowledgedAt?: DashboardBootstrapResponse["notificationsAcknowledgedAt"];
-  readonly liveAttention?: DashboardBootstrapResponse["liveAttention"];
 }
 
 function clearSessionProjections(): void {
+  cancelConfirmDialog();
+  clearDashboardBootstrapCache();
   clearControlSessionProjections();
-  clearNotificationFeeds();
-  clearWorkspaceListCache();
-  clearCapsuleListCache();
-  clearInstallConfigListCache();
 }
 
 async function fetchSessionMe(
@@ -236,30 +234,7 @@ async function fetchSessionMe(
     }
     const sharedAuthRoute = initialHealth?.route ??
       (isKnownSharedAuthRoutePresent() ? "present" : "absent");
-    const shareHomeNotificationRead = options.shareHomeNotificationRead && sharedAuthRoute === "present";
-    if (shareHomeNotificationRead) {
-      try {
-        // The badge waits for the session owner. Keep its HTTP request out of
-        // the shared transport cache so a later navigation gets the current cookie.
-        const dashboard = await withSessionDeadline(SESSION_READ_DEADLINE_MS, freshSignal =>
-          fetchDashboardBootstrap({ includeNotifications: true, initialHealthTicket: initialHealth?.ticket, freshSignal }));
-        const session = dashboard && pickResponseRecord(dashboard);
-        if (session) {
-          return {
-            session,
-            notifications: dashboard.notifications,
-            notificationsAcknowledgedAt: dashboard.notificationsAcknowledgedAt,
-            liveAttention: dashboard.liveAttention,
-          };
-        }
-      } catch (error) {
-        if (error instanceof DashboardBootstrapError && error.status === 401) return { session: null };
-        if (error instanceof SharedAuthSessionPreflightError ||
-          (error instanceof DashboardBootstrapError && error.kind === "maintenance")) throw error;
-      }
-    }
-    // The notification bootstrap already used the initial health ticket.
-    const initialHealthTicket = shareHomeNotificationRead ? undefined : initialHealth?.ticket;
+    const initialHealthTicket = initialHealth?.ticket;
     // The health result grants nothing. Canonical bootstrap must still
     // authenticate the Cookie (and authorize any explicitly requested list).
     const data = options.includeWorkspaces
@@ -457,7 +432,7 @@ function startSessionRefresh(
     return cachedSession;
   }
   const request = read()
-    .then(({ session: s, workspaces, notifications, notificationsAcknowledgedAt, liveAttention }) => {
+    .then(({ session: s, workspaces }) => {
       verification?.finish();
       if (epoch !== sessionEpoch || inflight !== request || verification?.signal?.aborted) return replacement();
       // A refresh can observe revocation before the sign-out response arrives.
@@ -474,16 +449,10 @@ function startSessionRefresh(
       cachedError = null;
       cachedAt = Date.now();
       initialized = true;
-      setNotificationSubject(s?.subject);
+      setNotificationSubjectFromSession(s?.subject);
       // Prime only the new authenticated identity's projection, after clearing
       // the previous identity. Preserve the legacy combined bootstrap sharing.
-      if (s && workspaces) primeWorkspaceListCache(workspaces);
-      if (sameSession && Array.isArray(notifications)) {
-        primeHomeNotificationFeed(notifications, {
-          ...(notificationsAcknowledgedAt ? { acknowledgedAt: notificationsAcknowledgedAt } : {}),
-          ...(liveAttention ? { liveAttention } : {}),
-        });
-      }
+      if (s && workspaces) primeWorkspaceListCacheFromSession(workspaces);
       notify(s);
       notifyState(
         s ? { kind: "authenticated", session: s } : { kind: "unauthenticated", preserveReturn },
@@ -513,6 +482,7 @@ function startSessionRefresh(
     .finally(() => {
       if (inflight === request) inflight = null;
     });
+  verificationId++;
   inflight = request;
   return request;
 }
@@ -555,6 +525,18 @@ export function preloadInitialSession(): void {
   void refreshSession(initialSessionOptions).catch(() => undefined);
 }
 
+/** Side-effect-free read of the currently cached session without triggering a background refresh. */
+export function peekSession(): SessionRecord | null {
+  if (
+    cachedSession &&
+    cachedSession.expiresAt > 0 &&
+    cachedSession.expiresAt < Date.now()
+  ) {
+    return null;
+  }
+  return cachedSession;
+}
+
 /**
  * Synchronous accessor for the cached session. Returns null until the
  * first `refreshSession()` resolves. Callers that need a guaranteed
@@ -576,7 +558,6 @@ export function readSession(
 /** Synchronous session/auth state mirror for guards and shell composition. */
 export function readSessionState(
   options: SessionRefreshOptions = {},
-  navigation?: { readonly returningHome: boolean },
 ): SessionState {
   if (stopStartupVisibilityWatch &&
     (document.visibilityState === "hidden" || (initialized && !cacheIsFresh()))) {
@@ -586,14 +567,9 @@ export function readSessionState(
   if (!initialized && !inflight) {
     void refreshSession(options).catch(() => undefined);
   } else if (!inflight && !cacheIsFresh()) {
-    const shareHomeNotificationRead = navigation?.returningHome && isKnownSharedAuthRoutePresent() && cachedSession &&
-      (cachedSession.expiresAt === 0 || cachedSession.expiresAt >= Date.now()) &&
-      !signOutInFlight?.stillCurrent() && shouldShareHomeNotificationRead();
-    if (shareHomeNotificationRead) {
-      shareHomeNotificationRefresh(refreshSession({ ...options, shareHomeNotificationRead: true }));
-    } else {
-      void refreshSession(options).catch(() => undefined);
-    }
+    // Notification history is a separate, on-demand read. Session freshness
+    // must never wait for the activity projection or reuse its errors.
+    void refreshSession(options).catch(() => undefined);
   }
   if (
     cachedSession &&
@@ -634,6 +610,7 @@ export function writeSession(_s: SessionRecord): void {
 function discardSessionSnapshot(): void {
   stopWatchingStartupVisibility();
   sessionEpoch++;
+  verificationId++;
   inflight = null;
   clearSessionProjections();
   clearSharedAuthSessionPreflight();
@@ -651,20 +628,43 @@ function clearLocalSession(): void {
   notifyState({ kind: "unauthenticated", preserveReturn: false });
 }
 
+/**
+ * Notify other same-origin tabs that a confirmed local invalidation occurred.
+ * The storage event carries no identity or authority; listeners must verify
+ * the current cookie with the server before changing their session mirror.
+ */
+function signalOtherTabsToCheckSession(): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(SESSION_INVALIDATION_SIGNAL_KEY, `${Date.now()}:${Math.random()}`);
+  } catch {
+    // Storage can be disabled; visibility return still performs verification.
+  }
+}
+
+/** Listen for a same-origin invalidation hint. The hint itself is not trusted. */
+export function onSessionInvalidationSignal(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === SESSION_INVALIDATION_SIGNAL_KEY && event.newValue !== null) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
 /** Clear an expired session and request best-effort server cleanup. */
 export function clearSession(): void {
   clearLocalSession();
   if (typeof fetch !== "undefined") {
-    // keepalive: the caller navigates to /sign-in right after this, which
-    // would otherwise abort the revocation and leave the cookie valid
-    // server-side while the user believes they signed out. Retry once.
-    const revoke = () =>
-      fetch(SESSION_ME_PATH, {
-        method: "DELETE",
-        credentials: "include",
-        keepalive: true,
-      });
-    revoke().catch(() => revoke().catch(() => undefined));
+    // Navigation may lose the reply after the server cleared the cookie.
+    // A later retry would use whatever cookie is current by then, possibly
+    // a new login. Explicit sign-out has its own confirmation flow below.
+    void fetch(SESSION_ME_PATH, {
+      method: "DELETE",
+      credentials: "include",
+      keepalive: true,
+      redirect: "error",
+    }).catch(() => undefined);
   }
 }
 
@@ -708,7 +708,10 @@ export async function readSharedAccountProfile(
 /** Confirm explicit sign-out before the browser leaves the authenticated view. */
 export function signOutSession(): Promise<boolean> {
   if (signOutInFlight) return signOutInFlight.request;
+  const epoch = sessionEpoch;
   const stillCurrent = currentSessionCheck();
+  const revokedInSameEpoch = () =>
+    epoch === sessionEpoch && cachedSession === null;
   const request = (async () => {
     let confirmed = false;
     try {
@@ -723,7 +726,7 @@ export function signOutSession(): Promise<boolean> {
     } catch {
       // A transport failure can follow a committed revocation.
     }
-    if (!stillCurrent()) return false;
+    if (!stillCurrent() && !revokedInSameEpoch()) return false;
     if (!confirmed) {
       try {
         confirmed = (await withSessionDeadline(8_000, signal => fetchAccountSessionMe({ signal }))) === null;
@@ -731,13 +734,32 @@ export function signOutSession(): Promise<boolean> {
         return false;
       }
     }
-    if (!confirmed || !stillCurrent()) return false;
-    clearLocalSession();
-    return true;
+    if (!confirmed) return false;
+    if (stillCurrent()) {
+      clearLocalSession();
+      signalOtherTabsToCheckSession();
+      return true;
+    }
+    // A concurrent background refresh in the same epoch can observe the server
+    // revocation and clear cachedSession to null before DELETE returns. Keep
+    // cross-tab invalidation intact without disturbing a newer epoch/subject.
+    if (revokedInSameEpoch()) {
+      if (cachedError !== null) {
+        clearLocalSession();
+      } else {
+        clearSharedAuthSessionPreflight();
+      }
+      signalOtherTabsToCheckSession();
+      return true;
+    }
+    return false;
   })().finally(() => {
     signOutInFlight = null;
   });
-  signOutInFlight = { request, stillCurrent };
+  signOutInFlight = {
+    request,
+    stillCurrent: () => stillCurrent() || revokedInSameEpoch(),
+  };
   return request;
 }
 

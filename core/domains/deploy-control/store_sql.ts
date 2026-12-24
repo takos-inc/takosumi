@@ -397,6 +397,8 @@ import {
   validateCommitRestoredStateInterfaceMaterialization,
   validateCommitRunStateInterfaceMaterializationIntent,
 } from "./store.ts";
+import { workspaceManagementDecision, type WorkspaceManagementDecision,
+  type WorkspaceManagementDecisionResult } from "../workspaces/management_admission.ts";
 import { pgWorkspaceManagementForTransaction } from "../workspaces/management_admission_sql.ts";
 export { pgWorkspaceManagementForTransaction };
 import {
@@ -5454,6 +5456,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
   async beginWorkspaceDraining(
     workspaceId: string,
     expectedInput: WorkspaceManagementAuthority,
+    expectedOwnerUserId?: string,
   ): Promise<BeginWorkspaceDrainingResult> {
     const expected = { ...expectedInput };
     assertWorkspaceManagementAuthorityInput(expected, workspaceId);
@@ -5465,6 +5468,9 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         workspaceId,
       );
       if (current === undefined) return { status: "not_found" as const };
+      if (expectedOwnerUserId !== undefined && (await transaction.query<{ owner_user_id: string }>(
+        "select owner_user_id from takosumi_workspaces where id = $1", [expected.workspaceId],
+      )).rows[0]?.owner_user_id !== expectedOwnerUserId) return { status: "conflict" as const, management: current };
       if (
         current.managementState === "active" &&
         current.managementEpoch === expected.managementEpoch
@@ -5511,8 +5517,32 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     });
   }
 
+  async decideWorkspaceManagement(input: WorkspaceManagementDecision): Promise<WorkspaceManagementDecisionResult> {
+    const decision = workspaceManagementDecision(input);
+    const { expected, next } = decision;
+    return this.#client.transaction(async transaction => {
+      const current = await pgWorkspaceManagementForTransaction(transaction, expected.workspaceId);
+      if (!current) return { status: "not_found" as const };
+      const owner = (await transaction.query<{ owner_user_id: string }>(
+        "select owner_user_id from takosumi_workspaces where id = $1", [expected.workspaceId],
+      )).rows[0]?.owner_user_id;
+      if (owner !== expected.ownerUserId || current.managementState !== expected.managementState ||
+        current.managementEpoch !== expected.managementEpoch) return decision.observed(current, owner);
+      const changed = await transaction.query<{ id: string }>(
+        `update takosumi_workspaces set management_state = $1, management_epoch = $2
+          where id = $3 and owner_user_id = $4 and management_state = $5 and management_epoch = $6
+          returning id`,
+        [next.managementState, next.managementEpoch, expected.workspaceId, owner,
+          expected.managementState, expected.managementEpoch],
+      );
+      if (changed.rows[0]?.id !== expected.workspaceId) throw new Error("Workspace management decision failed");
+      return decision.applied();
+    });
+  }
+
   async freezeWorkspaceManagementIfQuiescent(
     expectedInput: FreezeWorkspaceManagementExpectation,
+    expectedOwnerUserId?: string,
   ): Promise<FreezeWorkspaceManagementResult> {
     const expected = structuredClone(expectedInput);
     assertWorkspaceFreezeExpectation(expected);
@@ -5525,6 +5555,9 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         expected.workspaceId,
       );
       if (current === undefined) return { status: "not_found" as const };
+      if (expectedOwnerUserId !== undefined && (await transaction.query<{ owner_user_id: string }>(
+        "select owner_user_id from takosumi_workspaces where id = $1", [expected.workspaceId],
+      )).rows[0]?.owner_user_id !== expectedOwnerUserId) return { status: "conflict" as const, management: current };
       if (current.managementEpoch !== expected.managementEpoch) {
         return {
           status: "conflict" as const,
@@ -10470,46 +10503,58 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     windows: RunQuotaCountWindow,
   ): Promise<RunQuotaUsageCounts> {
     const ownerId = await this.#resolveQuotaOwnerId(workspaceId, undefined);
-    const createdAtMs = pgRunCreatedAtMillisOrder();
-    const countable = pgRunCountedInRollingQuotaSql();
     const scopeWhere = ownerId
       ? sql`(${pgSchema.runs.workspaceId} = ${workspaceId} or ${pgSchema.runs.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
       : eq(pgSchema.runs.workspaceId, workspaceId);
-    const [row] = await this.#db
-      .select({
-        active: sql<number>`coalesce(sum(case when ${pgSchema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)::int`,
-        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} and ${countable} then 1 else 0 end), 0)::int`,
-        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} and ${countable} then 1 else 0 end), 0)::int`,
-      })
-      .from(pgSchema.runs)
-      .where(scopeWhere);
-    return {
-      active: Number(row?.active ?? 0),
-      lastDay: Number(row?.lastDay ?? 0),
-      lastMonth: Number(row?.lastMonth ?? 0),
-    };
+    return this.#countRunQuota(scopeWhere, windows);
   }
 
   async countAccountRunQuotaUsage(
     accountId: string,
     windows: RunQuotaCountWindow,
   ): Promise<RunQuotaUsageCounts> {
+    return this.#countRunQuota(
+      sql`${pgSchema.runs.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${accountId})`,
+      windows,
+      windows.includeRollingEstimate ? accountId : undefined,
+    );
+  }
+
+  async #countRunQuota(
+    scopeWhere: SQL,
+    windows: RunQuotaCountWindow,
+    estimateFor?: string,
+  ): Promise<RunQuotaUsageCounts> {
     const createdAtMs = pgRunCreatedAtMillisOrder();
     const countable = pgRunCountedInRollingQuotaSql();
-    const [row] = await this.#db
+    const counted = (since: number) => sql`${createdAtMs} >= ${since} and ${countable}`;
+    // A single other or unknown creator suppresses timing for that window.
+    const oldest = (since: number) => sql<number | null>`min(case when ${counted(since)}
+      then case when (${pgSchema.runs.runJson} ->> 'createdBy') = ${estimateFor} then ${createdAtMs} else -1 end
+    end)`;
+    // The pg-proxy adapter maps named columns back to positional rows.
+    // Keep nested expressions out of the outer projection and give each
+    // aggregate its own name, even when the SQL functions are identical.
+    const totals = this.#db
       .select({
-        active: sql<number>`coalesce(sum(case when ${pgSchema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)::int`,
-        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} and ${countable} then 1 else 0 end), 0)::int`,
-        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} and ${countable} then 1 else 0 end), 0)::int`,
+        active: sql<number>`count(*) filter (where ${pgSchema.runs.status} in ('queued', 'running'))::int`.as("active"),
+        lastDay: sql<number>`count(*) filter (where ${counted(windows.daySinceMs)})::int`.as("last_day"),
+        lastMonth: sql<number>`count(*) filter (where ${counted(windows.monthSinceMs)})::int`.as("last_month"),
+        ...(estimateFor !== undefined ? {
+          oldestDayMs: oldest(windows.daySinceMs).as("oldest_day_ms"),
+          oldestMonthMs: oldest(windows.monthSinceMs).as("oldest_month_ms"),
+        } : {}),
       })
       .from(pgSchema.runs)
-      .where(
-        sql`${pgSchema.runs.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${accountId})`,
-      );
+      .where(scopeWhere)
+      .as("run_totals");
+    const [row] = await this.#db.select().from(totals);
     return {
       active: Number(row?.active ?? 0),
       lastDay: Number(row?.lastDay ?? 0),
       lastMonth: Number(row?.lastMonth ?? 0),
+      ...(row?.oldestDayMs != null ? { oldestDayMs: Number(row.oldestDayMs) } : {}),
+      ...(row?.oldestMonthMs != null ? { oldestMonthMs: Number(row.oldestMonthMs) } : {}),
     };
   }
 
@@ -10544,21 +10589,18 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           ? sql`(${pgSchema.connections.ownerAccountId} = ${ownerId} or ${pgSchema.connections.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
           : eq(pgSchema.connections.workspaceId, workspaceId!);
     const isUntouchedDraftSql = sql`(${pgSchema.capsules.status} = 'pending' and ${pgSchema.capsules.currentStateVersionId} is null and not exists (select 1 from ${pgSchema.runs} r where r.installation_id = ${pgSchema.capsules.id} and r.kind in ('apply', 'destroy_apply', 'destroy', 'restore')))`;
+    const appCounts = this.#db
+      .select({
+        count: sql<number>`count(*) filter (where not ${isUntouchedDraftSql})::int`.as("app_count"),
+        draftCount: sql<number>`count(*) filter (where ${isUntouchedDraftSql})::int`.as("draft_count"),
+      })
+      .from(pgSchema.capsules)
+      .where(and(sql`${pgSchema.capsules.status} <> 'destroyed'`, capsuleScope))
+      .as("app_totals");
     const [[capsuleRow], [sourceRow], [connectionRow]] = await Promise.all([
+      this.#db.select().from(appCounts),
       this.#db
-        .select({
-          count: sql<number>`coalesce(sum(case when not ${isUntouchedDraftSql} then 1 else 0 end), 0)::int`,
-          draftCount: sql<number>`coalesce(sum(case when ${isUntouchedDraftSql} then 1 else 0 end), 0)::int`,
-        })
-        .from(pgSchema.capsules)
-        .where(
-          and(
-            sql`${pgSchema.capsules.status} <> 'destroyed'`,
-            capsuleScope,
-          ),
-        ),
-      this.#db
-        .select({ count: sql<number>`count(*)::int` })
+        .select({ count: sql<number>`count(*)::int`.as("count") })
         .from(pgSchema.sources)
         .where(
           and(
@@ -10569,7 +10611,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           ),
         ),
       this.#db
-        .select({ count: sql<number>`count(*)::int` })
+        .select({ count: sql<number>`count(*)::int`.as("count") })
         .from(pgSchema.connections)
         .where(
           and(

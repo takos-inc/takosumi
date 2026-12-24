@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../../core/adapters/storage/artifact-references.ts";
 import { PhaseMintBundle } from "../../../../core/adapters/vault/mod.ts";
 import { D1AppOwnershipStore } from "../../../../core/domains/app-ownership/store.ts";
@@ -20,7 +20,7 @@ import { workerdD1Database, workerdD1Module } from "../../../helpers/deploy-cont
 const DIGEST = `sha256:${"a".repeat(64)}`;
 
 test("RunEngine resolves physical D1 app ownership before minting a same-Workspace connection", async () => {
-  const runtime = new Miniflare({
+  const runtime = await isolatedD1Runtime({
     compatibilityDate: "2026-07-17",
     modules: [workerdD1Module("run-engine-app-ownership.mjs")],
     d1Databases: { CONTROL: "run-engine-app-ownership" },

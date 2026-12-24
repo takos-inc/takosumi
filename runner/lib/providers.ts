@@ -65,6 +65,7 @@ import {
   compileOpenTofuConfigurationGraphFromLoader,
   DEFAULT_OPENTOFU_CONFIGURATION_LIMITS,
   openTofuConfigurationFileKind,
+  incompatibleProviderLocks,
   parseOpenTofuProviderLockObservation,
   type OpenTofuModuleDirectory,
 } from "../../lib/opentofu-configuration/src/mod.ts";
@@ -145,13 +146,7 @@ export async function requiredProvidersForGeneratedRoot(
       );
     }
   }
-  return {
-    providers: observed.providers,
-    requirements: observed.requirements,
-    files: observed.files,
-    diagnostics: observed.diagnostics,
-    complete: observed.complete,
-  };
+  return observed;
 }
 
 export async function requiredProviderSourcesFromTerraformTree(
@@ -174,6 +169,7 @@ export async function requiredProviderSourcesFromTerraformTree(
       graph.providerPackages.map((providerPackage) => providerPackage.source),
     ),
     requirements: graph.rootProviderRequirements,
+    versionConstraints: graph.versionConstraints,
     files: graph.files,
     diagnostics: graph.diagnostics,
     complete: graph.complete,
@@ -202,6 +198,9 @@ export function assertProviderSetStableAfterInit(
     throw new Error(
       "OpenTofu provider requirements changed after init and before provider execution",
     );
+  }
+  if (JSON.stringify(before.versionConstraints) !== JSON.stringify(after.versionConstraints)) {
+    throw new Error("OpenTofu provider version constraints changed during init");
   }
   if (JSON.stringify(before.providers) !== JSON.stringify(after.providers)) {
     throw new Error(
@@ -232,6 +231,9 @@ export function assertProviderSetStableAfterInit(
     throw new Error(
       "OpenTofu dependency lock provider set does not match the statically derived provider set",
     );
+  }
+  if (incompatibleProviderLocks(before.versionConstraints, observed).length) {
+    throw new Error("OpenTofu dependency lock does not satisfy the provider version constraints");
   }
 }
 
@@ -270,6 +272,7 @@ function incompleteProviderScan(
   return {
     providers: [],
     requirements: [],
+    versionConstraints: [],
     files: [],
     diagnostics: [
       {

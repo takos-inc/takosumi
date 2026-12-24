@@ -69,6 +69,13 @@ If `return_uri` is absent, the flow is a normal app-install link. In that case, 
 Takosumi preserves `product`, `return_uri`, and optional `handoff_nonce` through sign-in, provider
 connection setup, plan, and apply screens.
 
+If a Plan blocks an install for payment or quota, the billing or usage link
+opens a separate tab during an app handoff. The dashboard keeps the original
+review open and sends no handoff parameters or referrer with the link.
+Return to the original tab and reload costs. The dashboard keeps the action
+disabled through a failed reload or a reply for another Plan. A fresh decision
+for this Plan can clear the refusal. The user still confirms the action.
+
 These forms do not exist:
 
 ```text

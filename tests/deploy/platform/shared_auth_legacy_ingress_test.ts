@@ -98,6 +98,68 @@ test("only the official staging authorize request can use the private Hosted app
   expect(calls).toBe(2);
 });
 
+test("staging app authorize resolver uses the 40s deadline and retries only explicit RP unavailable contention", async () => {
+  const stageOrigin = "https://app-staging.takosumi.com";
+  const route = "/oauth/authorize?client_id=toc_fixture";
+  const proof = {
+    kind: "authenticated" as const, subject: "tsub_current" as const,
+    issuer: "https://auth-staging.takos.jp", clientId: "takosumi-hosted-staging-v1",
+    sessionId: "hsid_current", identityGeneration: 3, expiresAt: Date.now() + 30_000,
+  };
+  const makeEnv = (handler: (request: Request) => Promise<unknown>) => ({
+    ...env,
+    TAKOSUMI_SHARED_AUTH_ORIGIN: stageOrigin,
+    TAKOSUMI_ACCOUNTS_ISSUER: stageOrigin,
+    HOSTED: { ...(env.HOSTED as object), authenticateAppAuthorization: handler },
+  }) as CloudflareWorkerEnv;
+  const req = (signal?: AbortSignal) => new Request(stageOrigin + route, {
+    headers: { cookie: "__Host-rp=fixture" },
+    ...(signal ? { signal } : {}),
+  });
+
+  // 1. Retries explicit RP { kind: "unavailable" } using the 40s budget and returns valid proof.
+  {
+    let attempts = 0;
+    const resolver = sharedStagingAppAuthorizeSessionResolver(makeEnv(async () => {
+      attempts++;
+      return attempts < 3 ? { kind: "unavailable" } : proof;
+    }))!;
+    const original = globalThis.setTimeout;
+    const delays: number[] = [];
+    globalThis.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+      delays.push(delay ?? 0);
+      return original(handler, delay === 300 || delay === 900 || delay === 1_800 ? 0 : delay, ...args);
+    }) as typeof setTimeout;
+    try {
+      expect(await resolver(req())).toEqual(proof);
+      expect(attempts).toBe(3);
+      expect(delays).toContain(40_000);
+      expect(delays).toContain(300);
+      expect(delays).toContain(900);
+      expect(delays).not.toContain(5_000);
+    } finally {
+      globalThis.setTimeout = original;
+    }
+  }
+
+  // 2. Never retries unauthenticated, malformed proof, thrown errors, or aborted requests.
+  for (const mode of ["unauthenticated", "malformed", "throw", "abort"] as const) {
+    let attempts = 0;
+    const controller = new AbortController();
+    const resolver = sharedStagingAppAuthorizeSessionResolver(makeEnv(async () => {
+      attempts++;
+      if (mode === "unauthenticated") return { kind: "unauthenticated" };
+      if (mode === "malformed") return { ...proof, clientId: "other-client" };
+      if (mode === "throw") throw new Error("synthetic transport error");
+      controller.abort();
+      return { kind: "unavailable" };
+    }))!;
+    const result = await resolver(req(mode === "abort" ? controller.signal : undefined));
+    expect(result).toEqual({ kind: mode === "unauthenticated" ? "unauthenticated" : "unavailable" });
+    expect(attempts).toBe(1);
+  }
+});
+
 test("alternate URL Control requests and invalid shared composition never fall through to legacy Accounts", async () => {
   let operations = 0;
   for (const alias of aliases.slice(1)) {

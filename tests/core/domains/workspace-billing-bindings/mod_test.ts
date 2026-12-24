@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
+import { rethrowAfterCleanup, withD1Cleanup } from "../../../helpers/closed_d1_template.ts";
 import type { Workspace, WorkspaceMember } from "takosumi-contract/workspaces";
 import { WorkspacesService } from "../../../../core/domains/workspaces/mod.ts";
 import { InMemoryOpenTofuControlStore, type OpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
@@ -18,11 +19,13 @@ const authority = "billing-owner-fixture";
 const account = "canonical_actor";
 
 async function adapters() {
-  const postgres = await PGliteSqlClient.create();
-  const runtime = new Miniflare({
+  const runtime = await isolatedD1Runtime({
     compatibilityDate: "2026-07-17", modules: [workerdD1Module("workspace-billing-binding-native.mjs")],
     d1Databases: { CONTROL: "workspace-billing-binding-native" },
   });
+  const postgres = await PGliteSqlClient.create().catch((error) =>
+    rethrowAfterCleanup(error, () => runtime.dispose())
+  );
   const native = workerdD1Database(runtime);
   const memory = new InMemoryOpenTofuControlStore();
   const rows: readonly {label: string; first: OpenTofuControlStore; second: OpenTofuControlStore}[] = [
@@ -30,7 +33,7 @@ async function adapters() {
     { label: "postgres", first: new SqlOpenTofuControlStore({client:postgres}), second: new SqlOpenTofuControlStore({client:postgres}) },
     { label: "d1-workerd", first: new CloudflareD1OpenTofuControlStore(native), second: new CloudflareD1OpenTofuControlStore(native) },
   ];
-  return { rows, native, postgres, close: async () => { await runtime.dispose(); await postgres.close(); } };
+  return { rows, native, postgres, close: () => withD1Cleanup(() => runtime.dispose(), () => postgres.close()) };
 }
 
 function service(store: OpenTofuControlStore, prefix: string) {
@@ -212,7 +215,7 @@ test("archive/delete/current membership changes preserve historical binding, org
 },30_000);
 
 test("ordinary predeployed runtime bridges exact v71/v72 without DDL while binding capability and staging qualification require v72", async () => {
-  const runtime = new Miniflare({compatibilityDate:"2026-07-17",modules:[workerdD1Module("workspace-billing-bridge-native.mjs")],d1Databases:{CONTROL:"workspace-billing-bridge-native"}});
+  const runtime = await isolatedD1Runtime({compatibilityDate:"2026-07-17",modules:[workerdD1Module("workspace-billing-bridge-native.mjs")],d1Databases:{CONTROL:"workspace-billing-bridge-native"}});
   try {
     const native = workerdD1Database(runtime);
     await ensureD1OpenTofuLedgerSchema(native,{throughMigrationVersion:71});
@@ -289,6 +292,6 @@ test("Postgres v119 expands protected-shaped v118 rows without rewriting Workspa
     expect(await store.getWorkspaceMember(workspace.id,account)).toEqual(originalMember);
     expect(await store.getWorkspaceBillingBindingIntent(workspace.id)).toBeUndefined();
     expect(await store.getWorkspaceBillingBinding(workspace.id)).toBeUndefined();
-    expect(postgresStorageMigrationStatements.filter((row)=>row.version>118).map((row)=>row.version)).toEqual([119,120,121,122,123,124,125]);
+    expect(postgresStorageMigrationStatements.filter((row)=>row.version>118).map((row)=>row.version)).toEqual([119,120,121,122,123,124,125,126,127,128,129]);
   } finally { await client.close(); }
 },30_000);

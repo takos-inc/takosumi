@@ -114,6 +114,8 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
   readonly autoSelectedProviderBindings?: readonly GitInstallPlanProviderBindingRequest[];
   /** Implicit choices frozen at confirmation, including `later` with no provider. */
   readonly autoSelectedInterfaceKeys?: readonly string[];
+  /** The specific first Plan acknowledged the handoff. Never permission to create or apply a Run. */
+  readonly backgroundPlanAccepted?: true;
   /** Private attempt facts; projected only through `userAction`. */
   readonly attemptFacts?: GitInstallAttemptFacts;
   /** Private create-only configuration retained until atomic initial creation. */
@@ -463,6 +465,14 @@ export async function activeGitRevisionPreparation(
 
 export interface GitInstallPlanStore {
   readonly durable: boolean;
+  readRunnerPreference(actorSubject: string, workspaceId?: string): Promise<RunnerPreference>;
+  saveRunnerPreference(input: {
+    actorSubject: string;
+    workspaceId?: string;
+    expectedRevision: number;
+    runnerProfileId: string | null;
+  }): Promise<RunnerPreference | undefined>;
+  supportsRunnerPreferences(): Promise<boolean>;
   create(
     plan: StoredGitInstallPlan,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
@@ -540,6 +550,32 @@ export interface GitInstallPlanStore {
   ): Promise<readonly StoredGitInstallPlan[]>;
 }
 
+export interface RunnerPreference {
+  readonly revision: number;
+  readonly runnerProfileId: string | null;
+}
+
+export function assertRunnerPreferenceInput(actorSubject: string, revision?: number, profileId?: string | null): void {
+  if (typeof actorSubject !== "string" || actorSubject.trim() === "") throw new TypeError("Runner preference actor is invalid");
+  if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0)) throw new TypeError("Runner preference revision is invalid");
+  if (profileId !== undefined && profileId !== null && (typeof profileId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(profileId))) throw new TypeError("Runner profile ID is invalid");
+}
+
+export function runnerPreferenceScope(workspaceId?: string): string {
+  if (workspaceId === undefined) return "account";
+  if (typeof workspaceId !== "string" || workspaceId.trim() === "" || workspaceId.length > 256) throw new TypeError("Runner preference workspace is invalid");
+  return `workspace:${workspaceId}`;
+}
+
+export function parseRunnerPreference(revision: unknown, runnerProfileId: unknown): RunnerPreference {
+  const numericRevision = typeof revision === "number" ? revision : typeof revision === "string" && /^(0|[1-9][0-9]*)$/.test(revision) ? Number(revision) : NaN;
+  if (!Number.isSafeInteger(numericRevision) || numericRevision < 1 ||
+    (runnerProfileId !== null && (typeof runnerProfileId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(runnerProfileId)))) {
+    throw new TypeError("Stored Runner preference is invalid");
+  }
+  return { revision: numericRevision, runnerProfileId: runnerProfileId as string | null };
+}
+
 function clone<T>(value: T): T {
   return structuredClone(value);
 }
@@ -554,6 +590,7 @@ interface InMemoryEntry {
 export class InMemoryGitInstallPlanStore implements GitInstallPlanStore {
   readonly durable = false;
   readonly #entries = new Map<string, InMemoryEntry>();
+  readonly #runnerPreferences = new Map<string, RunnerPreference>();
   readonly #scopeIndex = new Map<string, string>();
   readonly #workspaceManagementValidator?: WorkspaceManagementAdmissionValidator;
 
@@ -561,6 +598,24 @@ export class InMemoryGitInstallPlanStore implements GitInstallPlanStore {
     workspaceManagementValidator?: WorkspaceManagementAdmissionValidator,
   ) {
     this.#workspaceManagementValidator = workspaceManagementValidator;
+  }
+
+  async supportsRunnerPreferences(): Promise<boolean> { return true; }
+
+  async readRunnerPreference(actorSubject: string, workspaceId?: string): Promise<RunnerPreference> {
+    assertRunnerPreferenceInput(actorSubject);
+    const key = `${actorSubject}\0${runnerPreferenceScope(workspaceId)}`;
+    return clone(this.#runnerPreferences.get(key) ?? { revision: 0, runnerProfileId: null });
+  }
+
+  async saveRunnerPreference(input: { actorSubject: string; workspaceId?: string; expectedRevision: number; runnerProfileId: string | null }): Promise<RunnerPreference | undefined> {
+    assertRunnerPreferenceInput(input.actorSubject, input.expectedRevision, input.runnerProfileId);
+    const key = `${input.actorSubject}\0${runnerPreferenceScope(input.workspaceId)}`;
+    const current = this.#runnerPreferences.get(key) ?? { revision: 0, runnerProfileId: null };
+    if (current.revision !== input.expectedRevision || current.revision >= Number.MAX_SAFE_INTEGER) return undefined;
+    const next = { revision: current.revision + 1, runnerProfileId: input.runnerProfileId };
+    this.#runnerPreferences.set(key, next);
+    return clone(next);
   }
 
   /** Whether this Git store shares the exact admission validator instance. */
@@ -892,6 +947,7 @@ export function publicGitInstallPlan(plan: StoredGitInstallPlan): GitInstallPlan
     sourceCreatedByAttempt: _sourceCreatedByAttempt,
     autoSelectedProviderBindings: _autoSelectedProviderBindings,
     autoSelectedInterfaceKeys,
+    backgroundPlanAccepted: _backgroundPlanAccepted,
     attemptFacts: _attemptFacts,
     ...publicPlan
   } = plan as StoredGitInstallPlan & { readonly sourceCreatedByAttempt?: boolean };
@@ -931,6 +987,7 @@ export function assertImmutableScope(
     canonicalJson(current.source) !== canonicalJson(next.source) ||
     canonicalJson(current.capsule) !== canonicalJson(next.capsule) ||
     canonicalJson(current.options) !== canonicalJson(next.options) ||
+    current.runnerComputeProvider !== next.runnerComputeProvider ||
     canonicalJson(current.preflight) !== canonicalJson(next.preflight) ||
     canonicalJson(current.revision) !== canonicalJson(next.revision) ||
     (current.preflight !== undefined &&

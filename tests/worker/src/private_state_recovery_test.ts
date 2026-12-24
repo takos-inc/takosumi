@@ -1,8 +1,13 @@
+import { exportOwnedState } from "../../../worker/src/owned-state-export.ts";
+import { D1AppOwnershipStore } from "../../../core/domains/app-ownership/store.ts";
+import { Decrypter, generateIdentity, identityToRecipient } from "age-encryption";
+import { CloudflareD1OpenTofuControlStore } from "../../../core/adapters/storage/control-d1/store.ts";
+import { createPrivateR2StateExportOperator, type PrivateStateExportApproval } from "../../../worker/src/private-state-export.ts";
 import { expect, spyOn, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
 import { stableStringify } from "../../../core/adapters/source/digest.ts";
-import { createLocalOperatorRecoveryFixture } from "../../helpers/deploy-control/local_operator_recovery_fixture.ts";
+import { createLocalOperatorRecoveryFixture, recoveryApprovalWindow, seedOperatorRecovery } from "../../helpers/deploy-control/local_operator_recovery_fixture.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 import type { ArtifactStorageUsagePort } from "../../../worker/src/artifact-storage-usage.ts";
 import type { R2Bucket, R2Object, R2ObjectBody, R2PutOptions, D1Database } from "../../../worker/src/bindings.ts";
@@ -45,8 +50,9 @@ class Bucket implements R2Bucket {
   async delete(key: string) { this.deletes++; this.objects.delete(key); }
 }
 
-async function fixture() {
-  const f = await createLocalOperatorRecoveryFixture();
+async function fixture(local?: Awaited<ReturnType<typeof createLocalOperatorRecoveryFixture>>, store?: CloudflareD1OpenTofuControlStore) {
+  const f = local ?? await seedOperatorRecovery(store);
+  const window = local?.profile ?? recoveryApprovalWindow();
   const bucket = new Bucket();
   const crypto = StateArtifactCrypto.fromEnv({ TAKOSUMI_SECRET_STORE_PASSPHRASE: KEY });
   const artifacts = new R2RecoveryStateArtifactStore({ bucket, crypto,
@@ -56,7 +62,7 @@ async function fixture() {
     approvedOperatorId: "test-qualified-operator", selectedTargetId: "test-selected-target",
     workspaceId: f.seeded.workspace.id, capsuleId: f.seeded.capsule.id, environment: f.seeded.capsule.environment,
     failedApplyRunId: f.failed.id, recoveryRunId: "worker_private_recovery",
-    sourceSnapshotId: f.seeded.snapshot.id, commandTimestamp: f.profile.commandTimestamp, expiresAt: f.profile.expiresAt,
+    sourceSnapshotId: f.seeded.snapshot.id, commandTimestamp: window.commandTimestamp, expiresAt: window.expiresAt,
     plaintextSha256: await digestBytes(STATE) as Digest, custodyEvidenceDigest: ("sha256:" + "c".repeat(64)) as Digest,
   };
   const approvals = new Map<string, unknown>([["stage-proof", stage]]);
@@ -79,9 +85,142 @@ async function fixture() {
   return { ...f, bucket, crypto, artifacts, stage, approvals, selectedPort, operator, hooks, issueCommit,
     get reads() { return reads; }, get opens() { return opens; }, setNow(value: number) { now = value; } };
 }
+
+test("frozen D1 transfer pins the age recipient, rechecks consent and only reads R2", async () => {
+  const database = new SqliteFakeD1();
+  const store = new CloudflareD1OpenTofuControlStore(database);
+  const f = await fixture(undefined, store);
+  const staged = await f.operator.stageRecoveryState({ approvalRef: "stage-proof", plaintext: STATE });
+  f.issueCommit(staged);
+  const result = await f.operator.commitRecoveryState({ approvalRef: "commit-proof" });
+  if (result.status === "conflict") throw Error("fixture commit failed");
+  const { workspaceId, capsuleId, environment, sourceSnapshotId, selectedTargetId, approvedOperatorId,
+    recoveryRunId, plaintextSha256 } = f.stage;
+  const identity = await generateIdentity();
+  const approval: PrivateStateExportApproval = { format: "takosumi.private-worker-state-export/v1",
+    purpose: "export-frozen-opentofu-state", approvalRef: "export-one", selectedTargetId, approvedOperatorId,
+    ageRecipient: await identityToRecipient(identity), workspaceId, capsuleId, environment, managementEpoch: 2,
+    stateVersionId: result.stateVersionId, createdByRunId: recoveryRunId, sourceSnapshotId, generation: 1,
+    plaintextSha256, ...recoveryApprovalWindow() };
+  let current: PrivateStateExportApproval | undefined = approval;
+  let opens = 0;
+  const operator = createPrivateR2StateExportOperator({ selectedTargetId,
+    readCurrentApproval: async () => current, openBindings: () => {
+      opens++;
+      return { database, bucket: f.bucket, cryptoEnv: { TAKOSUMI_SECRET_STORE_PASSPHRASE: KEY } };
+    } });
+  const request = { approvalRef: approval.approvalRef };
+  const denied = (value: unknown = request) => expect(operator.exportState(value)).rejects.toThrow("private_state_export_refused");
+  await denied({ ...request, ageRecipient: approval.ageRecipient });
+  await denied({ approvalRef: "commit-proof" });
+  current = { ...approval, expiresAt: new Date(0).toISOString() };
+  await denied();
+  expect(opens).toBe(0);
+  current = approval;
+  const get = spyOn(f.bucket, "get");
+  await denied();
+  expect(get).not.toHaveBeenCalled();
+  await store.beginWorkspaceDraining(workspaceId, { workspaceId, managementState: "active", managementEpoch: 1 });
+  expect((await store.freezeWorkspaceManagementIfQuiescent({ workspaceId, managementState: "draining", managementEpoch: 2 })).status).toBe("frozen");
+  const sealed = await operator.exportState(request);
+  const recipient = new Decrypter();
+  recipient.addIdentity(identity);
+  expect(await recipient.decrypt(sealed)).toEqual(STATE);
+  const other = new Decrypter();
+  other.addIdentity(await generateIdentity());
+  await expect(other.decrypt(sealed)).rejects.toThrow();
+  const object = [...f.bucket.objects.values()][0]!;
+  const run = object.metadata["takosumi-run-id"]!;
+  object.metadata["takosumi-run-id"] = "foreign";
+  await denied();
+  object.metadata["takosumi-run-id"] = run;
+  const original = Bucket.prototype.get.bind(f.bucket);
+  get.mockImplementationOnce(async key => { current = undefined; return original(key); });
+  await denied();
+  expect(current).toBeUndefined();
+  expect(f.bucket.puts).toBe(1);
+  expect(f.bucket.deletes).toBe(0);
+  expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("frozen");
+  get.mockRestore();
+});
+
+test("owner export binds membership and login to the persisted app owner and rejects transfer back in flight", async () => {
+  const database = new SqliteFakeD1();
+  const store = new CloudflareD1OpenTofuControlStore(database);
+  const f = await fixture(undefined, store);
+  const { workspaceId, capsuleId, environment, sourceSnapshotId, selectedTargetId, approvedOperatorId,
+    recoveryRunId, plaintextSha256 } = f.stage;
+  const owners = new D1AppOwnershipStore(database, store);
+  const owner = { capsuleId, ownerAccountId: "app_owner", ownershipEpoch: 0, managementEpoch: 0,
+    managementState: "active" as const, storageRoot: (await store.getCapsuleStorageRoot(capsuleId))! };
+  expect(await owners.initializeOwnershipIfMissing(owner)).toBeTrue();
+  f.issueCommit(await f.operator.stageRecoveryState({ approvalRef: "stage-proof", plaintext: STATE }));
+  const result = await f.operator.commitRecoveryState({ approvalRef: "commit-proof" });
+  if (result.status === "conflict") throw Error("fixture commit failed");
+  await store.beginWorkspaceDraining(workspaceId, { workspaceId, managementState: "active", managementEpoch: 1 });
+  expect((await store.freezeWorkspaceManagementIfQuiescent({ workspaceId, managementState: "draining", managementEpoch: 2 })).status).toBe("frozen");
+  const identity = await generateIdentity();
+  const approval: PrivateStateExportApproval = { format: "takosumi.private-worker-state-export/v1",
+    purpose: "export-frozen-opentofu-state", approvalRef: "export-one", selectedTargetId, approvedOperatorId,
+    ageRecipient: await identityToRecipient(identity), workspaceId, capsuleId, environment, managementEpoch: 2,
+    stateVersionId: result.stateVersionId, createdByRunId: recoveryRunId, sourceSnapshotId, generation: 1,
+    plaintextSha256, ...recoveryApprovalWindow() };
+  const session = { accountId: owner.ownerAccountId, workspaceId, capsuleId,
+    sessionProof: "sha256:" + "1".repeat(64), expiresAt: Date.now() + 60_000 };
+  const consent = { approval, ownerAccountId: owner.ownerAccountId, ownershipEpoch: 0, sessionProof: session.sessionProof };
+  let live: typeof session | null = session;
+  let grant: typeof consent | undefined = consent;
+  let opens = 0;
+  let allowRelease = true;
+  const run = () => exportOwnedState({
+    request: new Request("https://synthetic.invalid/account/state-export"),
+    approvalRef: approval.approvalRef, selectedTargetId,
+    readCurrentConsent: async () => grant,
+    release: async value => allowRelease && !!grant && stableStringify(value) === stableStringify(grant),
+    sessions: { readStateExportSession: async () => live },
+    openBindings() { opens++; return { database, bucket: f.bucket, cryptoEnv: { TAKOSUMI_SECRET_STORE_PASSPHRASE: KEY } }; },
+  });
+  const deny = () => expect(run()).rejects.toThrow("private_state_export_refused");
+  for (const invalid of [null, { ...session, accountId: "stranger" }, { ...session, capsuleId: "foreign" },
+    { ...session, expiresAt: 0 }, { ...session, sessionProof: "sha256:" + "2".repeat(64) }]) {
+    live = invalid;
+    await deny();
+  }
+  expect(opens).toBe(0);
+  live = { ...session, accountId: "workspace_admin" };
+  grant = { ...consent, ownerAccountId: "workspace_admin" };
+  const get = spyOn(f.bucket, "get");
+  await deny();
+  expect(get).not.toHaveBeenCalled();
+  live = session;
+  grant = consent;
+  const recipient = new Decrypter();
+  recipient.addIdentity(identity);
+  expect(await recipient.decrypt(await run())).toEqual(STATE);
+  allowRelease = false;
+  await deny();
+  allowRelease = true;
+  const original = Bucket.prototype.get.bind(f.bucket);
+  get.mockImplementationOnce(async key => { live = null; return original(key); });
+  await deny();
+  live = session;
+  get.mockImplementationOnce(async key => { grant = undefined; return original(key); });
+  await deny();
+  grant = consent;
+  get.mockImplementationOnce(async key => {
+    await owners.putOwnership({ ...owner, ownershipEpoch: 1, ownerAccountId: "second" }, 0);
+    await owners.putOwnership({ ...owner, ownershipEpoch: 2 }, 1);
+    return original(key);
+  });
+  await deny();
+  expect((await owners.getOwnership(capsuleId))?.ownershipEpoch).toBe(2);
+  expect(f.bucket.puts).toBe(1);
+  expect(f.bucket.deletes).toBe(0);
+  get.mockRestore();
+});
+
 async function use(run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
-  const f = await fixture();
-  try { await run(f); } finally { await rm(f.root, { recursive: true, force: true }); }
+  await run(await fixture());
 }
 
 test("private operator stages immutable bytes and requires a separate qualified commit with exact replay", async () => {
@@ -114,8 +253,11 @@ test("private operator stages immutable bytes and requires a separate qualified 
 });
 
 test("private operator refuses absent or malformed qualified evidence before opening ledger or crypto", async () => {
-  await use(async f => {
-    const mutations = [undefined, f.profile, true, { ...f.stage, format: "other" },
+  // This case specifically needs an authentic, incompatible local profile.
+  const local = await createLocalOperatorRecoveryFixture();
+  try {
+    const f = await fixture(local);
+    const mutations = [undefined, local.profile, true, { ...f.stage, format: "other" },
       { ...f.stage, purpose: "commit-staged-initial-create-state" }, { ...f.stage, role: "admin" },
       { ...f.stage, approvedOperatorId: "" }, { ...f.stage, selectedTargetId: "other" },
       { ...f.stage, expiresAt: new Date(0).toISOString() },
@@ -131,7 +273,9 @@ test("private operator refuses absent or malformed qualified evidence before ope
     await expect(f.operator.stageRecoveryState({ approvalRef: "stage-proof", plaintext: new Uint8Array([1, 2]) })).rejects.toThrow();
     expect(f.opens).toBe(0);
     expect(f.bucket.puts).toBe(0);
-  });
+  } finally {
+    await rm(local.root, { recursive: true, force: true });
+  }
 });
 
 test("private R2 composition refuses an unprepared schema without bootstrap writes", async () => {

@@ -29,6 +29,8 @@ const REQUIRED_PUBLIC_DOCS = [
   "app-docs/resources.md",
   "app-docs/endpoints.md",
   "app-docs/pricing.md",
+  "app-docs/legacy-pricing.md",
+  "app-docs/prepaid.md",
   "app-docs/support.md",
   "app-docs/sla.md",
 ] as const;
@@ -174,7 +176,9 @@ test("hosted Takosumi availability stays catalog-driven and separate from Form m
   const resources = await readText(new URL("app-docs/resources.md", ROOT));
   const endpoints = await readText(new URL("app-docs/endpoints.md", ROOT));
 
-  assert.match(index, /free-tier-only launch/);
+  assert.match(index, /Takosumi is free\. No card is required/);
+  assert.match(index, /one Takoserver\s+subscription at \$2 per organization/);
+  assert.match(index, /not yet available for purchase or live billing/);
   assert.doesNotMatch(index, /Pre-GA/);
   assert.match(index, /Form maturity/);
   assert.match(index, /authenticated Takosumi catalog/);
@@ -182,9 +186,21 @@ test("hosted Takosumi availability stays catalog-driven and separate from Form m
   assert.doesNotMatch(index, /seven\s+Stable|eight offerings/);
   assert.doesNotMatch(index, /\|\s*(?:Stable|Preview)\s*\|/);
 
-  assert.match(pricing, /unpriced meter, inactive catalog, missing manager/);
-  assert.match(pricing, /\$0\.075/);
-  assert.doesNotMatch(pricing, /\$0\.15/);
+  assert.match(pricing, /\$2 monthly base fee per organization/);
+  assert.match(pricing, /\$0\.01 per work minute/);
+  assert.match(pricing, /Takosumi is free\. No card is required/);
+  assert.match(pricing, /store OpenTofu state and use your own Runner/);
+  assert.match(pricing, /Takoserver subscription to use the official Runner/);
+  assert.match(pricing, /\$1\.00 in Runner usage, or \$3\.00 with the base fee/);
+  assert.doesNotMatch(pricing, /\$0\.03 per GB per 30 days|management is paid/);
+  assert.match(pricing, /\$0\.50 per million/);
+  assert.match(pricing, /\$0\.03 per million CPU ms/);
+  assert.match(pricing, /unsettled usage reaches \$10/);
+  assert.match(pricing, /round down to whole cents once at the monthly close/);
+  assert.match(pricing, /your Takoserver subscription has ended by then/);
+  assert.match(pricing, /equal to the minimum is charged/);
+  assert.match(pricing, /\$5\.40 including the next month/);
+  assert.doesNotMatch(pricing, /\$0\.075|three times|free-tier-only/);
   assert.doesNotMatch(pricing, /app\.takos\.jp/);
   assert.match(resources, /hard-coded resource list/);
   assert.match(resources, /unpublished candidate is\s+never marked available/);
@@ -192,6 +208,24 @@ test("hosted Takosumi availability stays catalog-driven and separate from Form m
   assert.doesNotMatch(endpoints, /\/compat\/s3\/v1/);
   assert.doesNotMatch(endpoints, /\/api\/v1\/ai/);
   assert.doesNotMatch(endpoints, /Resource Shape|TargetPool|NativeResource/);
+});
+
+test("historical prepaid and Free terms stay separate from new USD pricing", async () => {
+  for (const entry of ["index", "pricing"]) {
+    const page = await readText(new URL(`app-docs/${entry}.md`, ROOT));
+    assert.match(page, /\]\(\.\/prepaid\.md\)/);
+  }
+  const prepaid = await readText(new URL("app-docs/prepaid.md", ROOT));
+  assert.match(prepaid, /one monthly\s+base fee/i);
+  assert.match(prepaid, /no free Runner quota/i);
+  assert.match(prepaid, /approve the order/i);
+  assert.match(prepaid, /adding money leaves the limit unchanged/i);
+  assert.doesNotMatch(prepaid, /\$1\.50|\$0\.075|free-tier-only/);
+  const legacy = await readText(new URL("app-docs/legacy-pricing.md", ROOT));
+  assert.match(legacy, /earlier offers/);
+  assert.match(legacy, /\$1\.50/);
+  assert.match(legacy, /\$0\.075/);
+  assert.match(legacy, /not a\s+price list for new subscriptions/);
 });
 
 test("Form package operations require exact Host Support facts, not retired admission authority", async () => {
@@ -342,10 +376,12 @@ test("website starts with app selection and keeps Git installation an explicit h
     } else if (app.id === "yurucommu") {
       assert.equal(app.hostedReady, true);
       assert.equal(url.searchParams.get("ref"), "v2.5.4");
+      assert.equal(app.cloudflareModule, "deploy/cloudflare");
       assert.match(app.prerequisite, /Takoform v1.*takos-inc\/edge 1\.0\.1.*takos-inc\/takoform 1\.0\.1/u);
     } else {
       assert.equal(app.hostedReady, false);
     }
+    if (app.id !== "yurucommu") assert.equal(app.cloudflareModule, undefined);
     assert.equal(url.searchParams.get("name"), app.name === "Takos" ? "takos" : app.name);
   }
 });
@@ -736,17 +772,43 @@ test("hosted Takosumi publishes the reviewed SLA and support boundary", async ()
   }
 });
 
-test("public launch pricing stays free-tier-only and separate from OSS quota policy", async () => {
+test("public pricing presents the adopted new policy separately from OSS quota policy", async () => {
   const pricing = [
     await readText(new URL("website/src/content/pricing.ts", ROOT)),
     await readText(new URL("website/src/components/Pricing.tsx", ROOT)),
-    await readText(new URL("website/src/styles/global.css", ROOT)),
+    await readText(new URL("website/src/styles/pricing.css", ROOT)),
   ].join("\n");
-  assert.match(pricing, /無料枠ローンチ/);
-  assert.match(pricing, /Free はカード不要/);
-  assert.match(pricing, /\$1\.50\/月分/);
-  assert.match(pricing, /有料プラン.*後日/);
-  assert.match(pricing, /上限到達時は停止が初期値/);
+  assert.match(pricing, /月 \$2 \/ 組織 \+ 従量/);
+  assert.match(pricing, /\$0\.01\/分/);
+  assert.match(pricing, /Takosumi は無料で、カード登録は不要/);
+  assert.match(pricing, /外部サービスへの接続、OpenTofu の状態（State）の保存、自前の Runner/);
+  assert.match(pricing, /Takoserver の基本料と Runner の利用料/);
+  assert.match(pricing, /閲覧・エクスポート・削除/);
+  assert.doesNotMatch(pricing, /\$0\.03\/GB・30日|管理データの保存料|\$3\.03/);
+  assert.match(pricing, /\$0\.50/);
+  assert.match(pricing, /\$10/);
+  assert.match(pricing, /提供準備中/);
+  assert.match(pricing, /1セント未満の端数を月に1回/);
+  assert.match(pricing, /最低決済額を下回る場合/);
+  assert.match(pricing, /最初に基本料 \$2/);
+  assert.match(pricing, /公式 Runner で5分の作業を20回.*\$1\.00/);
+  assert.match(pricing, /合計.*\$3\.00/);
+  const landing = await readText(new URL("website/src/routes/index.tsx", ROOT));
+  assert.match(landing, /公式 Runner を使うには Takoserver の契約が必要/);
+  assert.doesNotMatch(landing, /公式の管理は月/);
+  assert.match(pricing, /\$5\.40/);
+  assert.match(pricing, /自分の Cloudflare/);
+  assert.match(pricing, /import "~\/styles\/pricing\.css"/);
+  assert.match(pricing, /pricing-layout/);
+  const terms = await readText(new URL("website/src/routes/legal.tsx", ROOT));
+  assert.match(terms, /未精算の従量料金が \$10/);
+  assert.match(terms, /最低決済額/);
+  assert.match(terms, /Takosumi はカード登録不要で無料/);
+  assert.match(terms, /Takosumi is free without a card/);
+  assert.doesNotMatch(terms, /管理データ保存は \$0\.03|state \$0\.03 per GB/);
+  assert.match(terms, /round down to whole cents/);
+  assert.doesNotMatch(terms, /見積もりの確認は任意です/);
+  assert.doesNotMatch(pricing, /\$1\.50|無料枠ローンチ/);
   assert.doesNotMatch(pricing, /月額固定費なし|\$0\.25/);
   assert.doesNotMatch(pricing, /Lite\s*\/\s*Plus\s*\/\s*Pro/);
   assert.doesNotMatch(pricing, /subscription \+ usage/);

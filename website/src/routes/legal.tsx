@@ -32,12 +32,11 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
           {isPrivacy ? (
             <>
               <header class="legal-header">
-                <p class="legal-eyebrow">Takosumi (app.takosumi.com)</p>
+                <p class="legal-eyebrow">Takosumi Hosted / Takoserver</p>
                 <h1>プライバシーポリシー / Privacy Policy</h1>
                 <p class="legal-lead">
-                  本ポリシーは、Takos Inc.（以下「運営者」）が提供する公式ホスティング{" "}
-                  <code>app.takosumi.com</code> および <code>takosumi.com</code>{" "}
-                  における利用者情報の取り扱いを説明します。セルフホスト環境の情報は各環境の運営者が管理します。
+                  本ポリシーは、Takos Inc.（以下「運営者」）が提供する公式 Takosumi と Takoserver のサービスにおける
+                  利用者情報の取り扱いを説明します。セルフホスト環境の情報は各環境の運営者が管理します。
                 </p>
               </header>
 
@@ -51,7 +50,7 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
                     <strong>接続・設定情報:</strong> 利用者が登録したプロバイダ接続（暗号化保管される認証情報）、アプリ設定、実行ログ・実行履歴。
                   </li>
                   <li>
-                    <strong>無料枠ローンチ時の決済情報:</strong> 無料枠ローンチ時点ではクレジットカードや決済情報の登録は不要であり、運営者はカード番号等を収集しません。
+                    <strong>料金・請求情報:</strong> 料金や請求に伴い取り扱う情報の範囲は、サービスの提供条件とあわせて案内します。
                   </li>
                 </ul>
               </section>
@@ -60,7 +59,7 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
                 <h2>2. 利用目的</h2>
                 <ul>
                   <li>認証、セッション管理、および利用者が開始した OpenTofu 実行（Plan / Apply / Destroy / Sync）の提供。</li>
-                  <li>無料枠クォータ（同時実行数・日次/月次上限・リソース数上限）の管理および不正利用・悪用の防止。</li>
+                  <li>契約、利用状況、料金と利用上限の管理、および不正利用・悪用の防止。</li>
                   <li>障害対応、セキュリティ監査、および利用者からのお問い合わせへの回答。</li>
                 </ul>
               </section>
@@ -84,11 +83,10 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
               <section class="legal-section" lang="en">
                 <h2>English Summary</h2>
                 <p>
-                  This Privacy Policy governs the official Takosumi deployment (<code>app.takosumi.com</code> and{" "}
-                  <code>takosumi.com</code>) operated by Takos Inc. We collect authentication identity data (such as
-                  Google sign-in identity claims), encrypted provider connection settings, and run audit/quota
-                  records solely to operate the service and enforce free-tier quotas. No credit card or payment details
-                  are collected during the free-tier launch. To request account deletion or ask privacy questions, contact{" "}
+                  This Privacy Policy governs official Takosumi services operated by Takos Inc. We handle account
+                  identity, encrypted provider connection settings, and run records. The information handled for
+                  pricing and billing will be described with the applicable service terms. To request account deletion
+                  or ask privacy questions, contact{" "}
                   <a href="mailto:support@takos.jp">support@takos.jp</a>.
                 </p>
               </section>
@@ -96,21 +94,31 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
           ) : (
             <>
               <header class="legal-header">
-                <p class="legal-eyebrow">Takosumi (app.takosumi.com)</p>
+                <p class="legal-eyebrow">Takosumi Hosted / Takoserver</p>
                 <h1>利用規約 / Terms of Service</h1>
                 <p class="legal-lead">
-                  本規約は、Takos Inc.（以下「運営者」）が提供する公式ホスティング{" "}
-                  <code>app.takosumi.com</code> および <code>takosumi.com</code>{" "}
-                  の利用条件を定めるものです。OSS 本体（Takosumi Core）は AGPL-3.0 ライセンスの下で公開されています。
+                  本規約は、Takos Inc.（以下「運営者」）が提供する公式 Takosumi と Takoserver のサービスの
+                  利用条件を定めるものです。OSS 本体（Takosumi Core）は AGPL-3.0 ライセンスの下で公開されています。
                 </p>
               </header>
 
               <section class="legal-section">
-                <h2>1. 提供範囲と無料枠ローンチ</h2>
+                <h2>1. 提供範囲と料金</h2>
                 <p>
-                  <code>app.takosumi.com</code> は、カード不要の無料枠（同時実行数・日次/月次 Run 数・実行時間・リソース数の上限付き）で提供されます。
-                  アプリの実行先クラウドや外部ホスト（Takoserver 個人組織の毎月 $1.50 無料クレジットを含む）の利用条件・料金は、各プロバイダの規約に従います。
-                  上限到達時は実行が停止され、利用者の明示的な選択なく有料プランへ移行することはありません。
+                  新規の提供方針では、Takosumi はカード登録不要で無料です。アプリ管理、外部接続、自前の Runner の利用、管理データの保存を含みます。
+                  Takoserver の公式 Runner またはアプリ稼働を契約すると、組織ごとに月 $2 の基本料と従量料金がかかります。両方を使っても基本料は1回です。
+                  公式 Runner は作業ごとに分単位で $0.01、Takoserver Worker は100万呼出あたり $0.50 と100万 CPU ms あたり $0.03 です。その他の単価は未確定です。
+                  Takoserver の契約中は管理容量が増えます。解約後も Takosumi を利用でき、容量超過時もデータの閲覧、取り出し、削除ができます。
+                  申込み時に契約範囲、適用単価、月間上限、更新日、通貨、決済方法と契約条件を提示し、継続課金への同意を確認します。支払い方法の登録だけでは契約は始まりません。新方式は提供準備中で、現在この表示から購入や実課金はできません。
+                  既存の契約には、それぞれの契約条件が適用されます。
+                  外部クラウド事業者の料金は別途かかる場合があります。
+                </p>
+                <p>
+                  基本料は利用開始時に支払います。確定した未精算の従量料金が $10 に達するたびに $10 を決済します。月の締め日に残額を精算し、継続時は次の月の基本料を合わせて請求します。
+                  同じ請求期間内に解約して再開した利用分は合算し、基本料は重複しません。
+                </p>
+                <p>
+                  新規のカード契約では、公式 Runner とアプリ稼働の利用分を合算して締め日に1セント未満を切り捨てます。締め日に両方が終了していて、残額が申込み時に表示した最低決済額を下回る場合、その残額は運営者が負担します。
                 </p>
               </section>
 
@@ -125,7 +133,7 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
               <section class="legal-section">
                 <h2>3. 禁止事項</h2>
                 <ul>
-                  <li>無料枠クォータや実行制限の回避、暗号資産マイニング、DDoS・スパム・マルウェア配布等の不正利用。</li>
+                  <li>利用制限の回避、暗号資産マイニング、DDoS・スパム・マルウェア配布等の不正利用。</li>
                   <li>実行コンテナや基盤に対する未許可のアクセス試行、または他の利用者の利用を妨害する行為。</li>
                   <li>法令または公序良俗に違反するコンテンツやサービスの公開。</li>
                 </ul>
@@ -137,7 +145,7 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
               <section class="legal-section">
                 <h2>4. 免責・変更・お問い合わせ</h2>
                 <p>
-                  無料枠サービスは現状有姿（AS-IS）で提供され、特定目的適合性や無停止稼働を保証しません。
+                  公式サービスは現状有姿（AS-IS）で提供され、特定目的適合性や無停止稼働を保証しません。
                   アカウント削除や本規約に関するお問い合わせは{" "}
                   <a href="mailto:support@takos.jp">support@takos.jp</a> までご連絡ください。
                 </p>
@@ -146,11 +154,31 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
               <section class="legal-section" lang="en">
                 <h2>English Summary</h2>
                 <p>
-                  <code>app.takosumi.com</code> is operated by Takos Inc. on a free-tier-only launch basis with enforced
-                  run and resource quotas and no credit card requirement. You remain responsible for the repositories
-                  you deploy and the external provider accounts (such as Takoserver or Cloudflare) you connect. Abuse,
-                  quota circumvention, unauthorized security probing, and unlawful workloads are prohibited and may
-                  result in suspension. The service is provided as-is. Contact{" "}
+                  Under the new offer, Takosumi is free without a card. This includes app management, external connections,
+                  your own Runner and management data storage. Takoserver charges $2 per organization per month
+                  plus usage for the official Runner or application hosting. Using both incurs one base fee.
+                  The official Runner costs $0.01 per minute rounded up per job. Worker rates are $0.50 per million
+                  requests and $0.03 per million CPU ms. We show the scope, prices and monthly cap before approval.
+                  A Takoserver subscription increases management storage. After cancellation you keep Takosumi
+                  access and can view, export and delete data even above the free limit.
+                  Existing agreements keep their terms. External provider fees may apply.
+                  The new offer is not yet available for purchase or live billing.
+                </p>
+                <p>
+                  Registration of a payment method alone does not activate service. The $2 base fee is due at activation.
+                  We collect $10 each time unpaid usage reaches $10. At the monthly close we settle the remainder
+                  and add the next base fee if you continue. Restarting in the same billing period keeps the original
+                  base fee and combines all usage for that period.
+                  For new card agreements, we round down to whole cents once on combined usage at the monthly close.
+                  If all paid services have ended and the final balance is below the card minimum shown before approval,
+                  we cover that balance.
+                </p>
+                <p>
+                  Existing agreements remain
+                  subject to their own terms. You remain responsible for the repositories you deploy and
+                  external provider accounts you connect. Abuse, usage-limit circumvention, unauthorized security
+                  probing, and unlawful workloads are prohibited and may result in suspension. The service is provided
+                  as-is. Contact{" "}
                   <a href="mailto:support@takos.jp">support@takos.jp</a> for support or account deletion requests.
                 </p>
               </section>

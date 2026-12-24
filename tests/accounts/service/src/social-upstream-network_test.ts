@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import { resolve } from "node:path";
 import { base64UrlEncodeBytes, base64UrlEncodeJson } from "../../../../accounts/service/src/encoding.ts";
 import { fetchUpstreamJson } from "../../../../accounts/service/src/upstream-http.ts";
@@ -16,7 +16,7 @@ async function runtimeFixture() {
   expect(build.success, build.logs.map(String).join("\n")).toBe(true);
   const output = build.outputs[0];
   if (!output) throw new Error("upstream native network fixture bundle is missing");
-  const runtime = new Miniflare({ compatibilityDate: "2026-07-17", modules: [{ type: "ESModule", path: "social-upstream-network-runtime.mjs", contents: await output.text() }] });
+  const runtime = await isolatedWorkerRuntime({ compatibilityDate: "2026-07-17", modules: [{ type: "ESModule", path: "social-upstream-network-runtime.mjs", contents: await output.text() }] });
   const requests: NativeRequestRecord[] = [];
   const sinkRequests: NativeRequestRecord[] = [];
   let redirectPath: string | undefined;

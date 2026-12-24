@@ -468,6 +468,51 @@ main :is(h1, h2) {
   width: 100%;
 }
 
+.destination-choice {
+  min-inline-size: 0;
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.destination-choice legend {
+  padding: 0;
+  font-weight: 650;
+  font-size: var(--tg-text-sm);
+}
+
+.destination-choice > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+
+.destination-choice label {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: var(--tg-text-sm);
+}
+
+.destination-choice input {
+  margin: 0;
+  width: 17px;
+  height: 17px;
+  accent-color: var(--tg-color-accent-fill);
+}
+
+.destination-choice p {
+  margin-top: 0;
+}
+
+.destination-fees {
+  color: var(--tg-color-accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
 .app-links {
   display: flex;
   flex-wrap: wrap;

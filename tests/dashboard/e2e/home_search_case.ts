@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
 import { PORTABLE_APPS } from "./fixture-data.ts";
 
 function app(id: string, name: string) {
@@ -9,6 +10,36 @@ function heldResponse() {
   const ready = new Promise<void>((resolve) => { release = resolve; });
   return { ready, release };
 }
+function activityKey() {
+  return "takosumi.installActivity.v1." + createHash("sha256").update(JSON.stringify([
+    "sub_portable_e2e", "sub_portable_e2e", "ws_alpha",
+  ])).digest("hex");
+}
+function preparingInstallStatus(id: string) {
+  const capsuleId = "cap_pending_notes";
+  const planRunId = "plan_pending_notes";
+  const now = new Date().toISOString();
+  return {
+    installPlan: {
+      id, workspaceId: "ws_alpha", createdBy: "sub_portable_e2e", mode: "attempt", operation: "install",
+      requestDigest: "sha256:fixture", source: { name: "Pending Notes", url: "https://example.test/notes.git", ref: "main", path: "." },
+      capsule: { name: "Pending Notes", environment: "production" }, options: {}, phase: "reviewable",
+      capsuleId, planRunId, generation: 1, createdAt: now, updatedAt: now,
+    },
+    backgroundInstall: { stage: "preparing" },
+    nextAction: "review_run", userAction: { kind: "review_run", capsuleId, planRunId },
+    links: { self: `/api/v1/install-plans/${id}` },
+  };
+}
+function initialsFit(label: Element): boolean {
+  const text = document.createRange();
+  text.selectNodeContents(label);
+  const face = label.parentElement!.getBoundingClientRect();
+  const ink = text.getBoundingClientRect();
+  return text.getClientRects().length === 1 && ink.left >= face.left - 1 && ink.right <= face.right + 1 &&
+    ink.top >= face.top - 1 && ink.bottom <= face.bottom + 1;
+}
+
 async function openHome(page: Page) {
   await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -21,6 +52,210 @@ export function registerHomeSearchCases(mode: string): void {
   test.describe("Home server search", () => {
     test.skip(mode !== "portable", "synthetic account fixtures; no live account reads");
 
+    test("app reads overlap management download only after opening the app", async ({ page }) => {
+      const id = "cap_repository_office";
+      const path = "/api/v1/capsules/" + id;
+      const reads: string[] = [];
+      const writes: string[] = [];
+      const view = heldResponse();
+      let codePending = false;
+      await page.route(url => /^\/assets\/AppManagePage-[\w-]+\.js$/u.test(url.pathname), async route => {
+        codePending = true;
+        await view.ready;
+        await route.continue();
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: [app(id, "Portable Office")] } }));
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname === path || pathname === path + "/app") reads.push(pathname);
+        if (request.method() !== "GET" && pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      try {
+        const home = await openHome(page);
+        const tile = home.locator(".av-tile").first();
+        await tile.hover();
+        await expect.poll(() => codePending).toBe(true);
+        expect(reads).toEqual([]);
+        await expect(tile).not.toHaveAttribute("aria-busy", "true");
+        await tile.click();
+        await expect.poll(() => [...reads].sort()).toEqual([path, path + "/app"]);
+        await expect(home).toBeVisible();
+        await expect(tile).toHaveAttribute("aria-busy", "true");
+        await expect(tile.locator(".tg-spinner")).toBeVisible();
+        await expect(home.getByRole("status").filter({ hasText: "Portable Office" })).toHaveCount(1);
+        await expect(page.getByTestId("app-management")).toHaveCount(0);
+      } finally {
+        view.release();
+      }
+      await expect(page.getByTestId("app-management")).toBeVisible();
+      expect([...reads].sort()).toEqual([path, path + "/app"]);
+      expect(writes).toEqual([]);
+    });
+
+
+    test("an expired Home session gates app reads and a later access denial removes the app", async ({ page }) => {
+      const id = "cap_repository_office";
+      const path = "/api/v1/capsules/" + id;
+      const verify = heldResponse();
+      const reads: string[] = [];
+      const writes: string[] = [];
+      let hold = false;
+      let revoked = false;
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: [app(id, "Portable Office")] } }));
+      await page.route(url => url.pathname === "/api/v1/dashboard/bootstrap", async route => {
+        if (hold) await verify.ready;
+        await route.fallback();
+      });
+      await page.route(url => url.pathname === path + "/app", route =>
+        revoked ? route.fulfill({ status: 403, json: { error: "forbidden" } }) : route.fallback());
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname === path || pathname === path + "/app") reads.push(pathname);
+        if (request.method() !== "GET" && pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      const home = await openHome(page);
+      const tile = home.locator(".av-tile").first();
+      await expect(tile).toBeVisible();
+      await page.clock.setFixedTime((await page.evaluate(() => Date.now())) + 31_000);
+      hold = true;
+      try {
+        const pending = page.waitForRequest(req => new URL(req.url()).pathname === "/api/v1/dashboard/bootstrap");
+        await tile.click();
+        await pending;
+        await expect(page.getByTestId("app-management")).toHaveCount(0);
+        expect(reads).toEqual([]);
+      } finally {
+        hold = false;
+        verify.release();
+      }
+      await expect(page.getByTestId("app-management")).toBeVisible();
+      expect([...reads].sort()).toEqual([path, path + "/app"]);
+
+      // The user and account stay the same. A later cookie check still has
+      // to reauthorize this app, and a refused view cannot remain on screen.
+      revoked = true;
+      const denied = page.waitForResponse(response =>
+        new URL(response.url()).pathname === path + "/app" && response.status() === 403);
+      await page.evaluate(() => {
+        window.dispatchEvent(new StorageEvent("storage", { key: "takosumi.session-check", newValue: "check" }));
+      });
+      await denied;
+      await expect(page.getByRole("heading", { name: "Couldn't load this app", exact: true })).toBeVisible();
+      await expect(page.getByTestId("app-management")).toHaveCount(0);
+      expect([...reads].sort()).toEqual([path, path, path + "/app", path + "/app"]);
+
+      revoked = false;
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(page.getByTestId("app-management")).toBeVisible();
+      expect([...reads].sort()).toEqual([path, path, path, path + "/app", path + "/app", path + "/app"]);
+      expect(writes).toEqual([]);
+    });
+
+
+    test("a signed-out Home session returns to sign-in without reading the selected app", async ({ page }) => {
+      const id = "cap_repository_office";
+      const reads: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: [app(id, "Portable Office")] } }));
+      const home = await openHome(page);
+      const tile = home.locator(".av-tile").first();
+      await expect(tile).toBeVisible();
+      await page.route("**/api/v1/account/session/me", route => route.fulfill({ json: { session: null } }));
+      await page.route("**/sign-in?**", route => route.fulfill({ contentType: "text/html", body: "<title>Sign in</title>" }));
+      await page.route(url => url.pathname === "/api/v1/dashboard/bootstrap", route =>
+        route.fulfill({ status: 401, json: { error: "unauthenticated" } }));
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/api/v1/capsules/")) reads.push(pathname);
+      });
+      await page.clock.setFixedTime((await page.evaluate(() => Date.now())) + 31_000);
+      await tile.click();
+      await expect(page).toHaveURL(url =>
+        url.pathname === "/sign-in" && url.searchParams.get("return") === "/apps/" + id);
+      await expect(page).toHaveTitle("Sign in");
+      expect(reads).toEqual([]);
+    });
+
+    test("a removed app still takes the Home link back to the same search", async ({ page }) => {
+      const id = "cap_repository_office";
+      let removed = false;
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route => {
+        const q = new URL(route.request().url()).searchParams.get("q");
+        return route.fulfill({ json: {
+          projection: "home", apps: removed ? [] : [app(id, "Paper Office")], ...(q ? { appliedQuery: q } : {}),
+        } });
+      });
+      await page.route(url => url.pathname === "/api/v1/capsules/" + id, route => {
+        removed = true;
+        return route.fulfill({ status: 404, json: { error: "not_found" } });
+      });
+      const home = await openHome(page);
+      const search = home.getByRole("searchbox");
+      const applied = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "paper");
+      await search.fill("Paper");
+      await applied;
+      await home.locator(".av-tile").click();
+      await expect(page.getByRole("heading", { name: "App not found" })).toBeVisible();
+      await page.getByRole("link", { name: "Back to Home", exact: true }).click();
+      await expect(search).toHaveValue("Paper");
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+      await expect(home.locator(".av-search-empty")).toBeVisible();
+      expect(writes).toEqual([]);
+    });
+
+    test("a direct app section overlaps its code with access checks and shows one loading indicator", async ({ page }) => {
+      const gate = heldResponse();
+      const contextPath = "/api/v1/capsules/cap_repository_office";
+      const writes: string[] = [];
+      const sections: string[] = [];
+      const historyReads: string[] = [];
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && path.startsWith("/api/")) writes.push(request.method());
+        if (path === contextPath + "/runs") historyReads.push(path);
+        if (/^\/assets\/App\w+Section-[\w-]+\.js$/u.test(path)) sections.push(path.split("-")[0]!);
+      });
+      let contextPending = false;
+      await page.route(url => url.pathname === contextPath, async route => {
+        contextPending = true;
+        await gate.ready;
+        await route.fulfill({ status: 403, json: { error: "forbidden" } });
+      });
+      const projection = page.waitForResponse(response =>
+        new URL(response.url()).pathname === contextPath + "/app" && response.ok());
+      try {
+        await page.goto("/apps/cap_repository_office#history", { waitUntil: "domcontentloaded" });
+        await projection;
+        await expect.poll(() => contextPending).toBe(true);
+        await expect.poll(() => sections).toEqual(["/assets/AppHistorySection"]);
+        const spinner = page.getByRole("main").locator(".tg-spinner");
+        await expect(spinner.locator("svg")).toBeVisible();
+        await expect(spinner).toHaveCSS("border-top-width", "0px");
+        if (await page.evaluate(() => innerWidth >= 641 && !matchMedia("(pointer: coarse)").matches &&
+          CSS.supports("scrollbar-gutter", "stable"))) {
+          await expect(page.locator("html")).toHaveCSS("scrollbar-gutter", "stable");
+        }
+        await expect(page.getByTestId("app-management")).toHaveCount(0);
+        await expect(page.getByTestId("app-history")).toHaveCount(0);
+        expect(historyReads).toEqual([]);
+      } finally {
+        gate.release();
+      }
+      const back = page.getByTestId("app-home-back");
+      await expect(back).toBeVisible();
+      await expect(page.getByTestId("app-page")).toHaveCount(0);
+      await back.click();
+      await expect(page.getByTestId("home-apps")).toBeVisible();
+      expect(historyReads).toEqual([]);
+      expect(writes).toEqual([]);
+    });
+
     test("returning from the Store keeps it visible until the Home app list arrives", async ({ page }) => {
       const initialTime = Date.parse("2026-12-09T00:00:00Z");
       await page.clock.setFixedTime(initialTime);
@@ -32,7 +267,7 @@ export function registerHomeSearchCases(mode: string): void {
         const path = new URL(request.url()).pathname;
         if (path.startsWith("/api/v1/") && request.method() !== "GET") writes.push(path);
       });
-      await page.route(url => url.pathname === "/api/v1/apps" && !url.search, async route => {
+      await page.route(url => url.pathname === "/api/v1/apps" && url.search === "?projection=home", async route => {
         if (++reads === 1) return route.fulfill({ json: { apps: [app("initial", "Initial app")] } });
         entered.resolve();
         await release.ready;
@@ -86,6 +321,267 @@ export function registerHomeSearchCases(mode: string): void {
       expect(await documentMarker.evaluate(node => node?.isConnected)).toBe(true);
       expect(reads).toBe(2);
       expect(writes).toEqual([]);
+    });
+
+    test("switching primary tabs preserves both searches without reloading the Store catalogue", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL!).origin;
+      const store = origin + "/tab-store";
+      const writes: string[] = [];
+      let catalogueReads = 0;
+      await page.addInitScript(base => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify([base]));
+      }, store);
+      await page.setViewportSize({ width: 375, height: 740 });
+      page.on("request", request => {
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route(store + "/**", route => {
+        catalogueReads++;
+        return route.fulfill({ json: { items: [{
+          id: "test/calendar",
+          source: { git: "https://github.com/example/calendar.git", path: "." },
+          name: { en: "Calendar", ja: "カレンダー" },
+          description: { en: "Schedule meetings", ja: "予定" },
+          suggestedName: "Calendar",
+          createdAt: "2026-12-01T00:00:00Z",
+          updatedAt: "2026-12-01T00:00:00Z",
+        }] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route => {
+        const q = new URL(route.request().url()).searchParams.get("q");
+        return route.fulfill({ json: {
+          projection: "home", apps: [app("office", "Paper notebook")], ...(q ? { appliedQuery: q } : {}),
+        } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.locator('input[name="homeSearch"]');
+      const search = page.locator('input[name="storeSearch"]');
+      const tabs = page.locator(".mobile-tabs");
+      await home.fill("Paper");
+      await tabs.getByRole("link", { name: "Store" }).click();
+      await expect(page.locator(".tcs-card-open")).toHaveText("Calendar");
+      await search.fill("meeting");
+      await tabs.getByRole("link", { name: "Account" }).click();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Account");
+      await tabs.getByRole("link", { name: "Home" }).click();
+      await expect(home).toHaveValue("Paper");
+      await expect(page.getByTestId("home-app")).toContainText("Paper notebook");
+      await tabs.getByRole("link", { name: "Store" }).click();
+      await expect(search).toHaveValue("meeting");
+      await expect(page.locator(".tcs-card-open")).toHaveText("Calendar");
+      expect(catalogueReads).toBe(1);
+      expect(await page.evaluate(() => JSON.stringify([
+        location.href, history.state, sessionStorage, localStorage,
+      ]))).not.toMatch(/Paper|meeting/u);
+      await page.goBack();
+      await expect(home).toHaveValue("Paper");
+      await page.goForward();
+      await expect(search).toHaveValue("meeting");
+      expect(catalogueReads).toBe(1);
+      // An explicit return from setup is a fresh Home visit, so an old
+      // search cannot conceal a newly installing app.
+      await page.locator(".iv-git-link").click();
+      await expect(page).toHaveURL(/\/new\?entry=git$/u);
+      await tabs.getByRole("link", { name: "Home" }).click();
+      await expect(home).toHaveValue("");
+      await tabs.getByRole("link", { name: "Store" }).click();
+      await expect(search).toHaveValue("meeting");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(search).toHaveValue("");
+      await expect(page.locator(".tcs-card-open")).toHaveText("Calendar");
+      expect(catalogueReads).toBe(2);
+      await tabs.getByRole("link", { name: "Home" }).click();
+      await expect(home).toHaveValue("");
+      expect(writes).toEqual([]);
+    });
+
+    for (const [description, update] of [
+      ["a late Home search preserves the open menu and uses the refreshed app role", "same"],
+      ["a removed Home action returns keyboard focus to the remaining menu", "remove-action"],
+      ["a removed Home search result cannot leave an actionable menu behind", "replace"],
+    ] as const) test(description, async ({ page }) => {
+      const retained = update !== "replace";
+      const release = heldResponse();
+      const pending = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      const id = "cap_repository_office";
+      page.on("request", request => {
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", async route => {
+        const q = new URL(route.request().url()).searchParams.get("q");
+        if (!q) return route.fulfill({ json: { projection: "home", apps: [app(id, "Office")] } });
+        pending.resolve();
+        await release.ready;
+        return route.fulfill({ json: {
+          projection: "home", appliedQuery: q,
+          apps: retained
+            ? [{ ...app(id, "Office refreshed"), role: "member" }]
+            : [app("cap_beta_office", "Different Office")],
+        } });
+      });
+      const home = await openHome(page);
+      await page.setViewportSize({ width: 375, height: 740 });
+      const tile = home.locator('[data-capsule-id="cap_repository_office"]');
+      const settings = tile.getByRole("menuitem", { name: "Manage & settings" });
+      try {
+        await home.getByRole("searchbox").fill("Office");
+        await pending.promise;
+        await tile.locator(".av-tile").focus();
+        await page.keyboard.press("Shift+F10");
+        await expect(settings).toBeFocused();
+        const uninstall = tile.getByRole("menuitem", { name: "Uninstall" });
+        await expect(uninstall).toBeVisible();
+        if (update === "remove-action") {
+          await page.keyboard.press("End");
+          await expect(uninstall).toBeFocused();
+        }
+      } finally {
+        release.release();
+      }
+      if (retained) {
+        await expect(tile).toContainText("Office refreshed");
+        await expect(settings).toBeFocused();
+        await expect(tile.getByRole("menuitem", { name: "Uninstall" })).toHaveCount(0);
+        await page.keyboard.press("Enter");
+        await expect(page).toHaveURL(url => url.pathname === "/apps/" + id && !url.hash && !url.search);
+      } else {
+        await expect(home.getByTestId("home-app")).toContainText("Different Office");
+        await expect(tile).toHaveCount(0);
+        await expect(home.getByRole("menu")).toHaveCount(0);
+      }
+      expect(writes).toEqual([]);
+    });
+
+    for (const scenario of ["layout", "search", "composition", "store"] as const) {
+      test(`Home while the first app list is pending retains ${scenario}`, async ({ page }) => {
+        const held = heldResponse();
+        const queries: string[] = [];
+        const writes: string[] = [];
+        const names = ["コミュニティ", "仕事のメモ", "ゆるみーと", "会議", "旅行", "写真"];
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+        await page.setViewportSize({ width: 320, height: 740 });
+        page.on("request", (request) => {
+          if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) {
+            writes.push(request.method());
+          }
+        });
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", async (route) => {
+          const q = new URL(route.request().url()).searchParams.get("q") ?? "";
+          queries.push(q);
+          if (queries.length === 1) await held.ready;
+          const items = q || scenario === "layout" ? names.filter(name => name.includes(q)) : [];
+          await route.fulfill({ json: {
+            projection: "home", apps: items.map((name, i) => app(`cap_early_${i}`, name)),
+            ...(q ? { appliedQuery: q } : {}),
+          } }).catch(() => {});
+        });
+        const home = page.getByTestId("home-apps");
+        const search = home.getByRole("searchbox");
+        const add = home.getByRole("link", { name: "アプリを探す", exact: true });
+        const placeholders = home.locator(".av-tile-skel");
+        const positions = (selector: string) => home.locator(selector).evaluateAll(nodes => nodes.map(node => {
+          const rect = node.getBoundingClientRect();
+          return [rect.x, rect.y, rect.width, rect.height].map(Math.round);
+        }));
+        try {
+          await page.goto("/", { waitUntil: "domcontentloaded" });
+          await expect.poll(() => queries).toEqual([""]);
+          await expect(search).toBeEditable();
+          await expect(add).toHaveAttribute("href", "/new");
+          await expect(home.getByTestId("home-manage-toggle")).not.toBeVisible();
+          await expect(placeholders).toHaveCount(6);
+          await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+          const start = await page.evaluate(() => performance.timeOrigin);
+          if (scenario === "layout") {
+            const pending = await positions(".av-tile-skel");
+            const searchBox = await search.boundingBox();
+            const addBox = await add.boundingBox();
+            held.release();
+            await expect(home.getByTestId("home-app")).toHaveCount(6);
+            await expect.poll(() => positions(".av-tile-icon")).toEqual(pending);
+            expect(await search.boundingBox()).toEqual(searchBox);
+            expect(await add.boundingBox()).toEqual(addBox);
+            await expect(home.getByTestId("home-manage-toggle")).toBeEnabled();
+            const glyphs = await home.locator(".av-tile-mono").all();
+            expect(glyphs).toHaveLength(6);
+            for (const glyph of glyphs) expect(await glyph.evaluate(initialsFit)).toBe(true);
+          } else if (scenario === "store") {
+            const box = (await add.boundingBox())!;
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+            await page.mouse.down();
+            held.release();
+            await expect(home.locator(".av-start")).toBeVisible();
+            expect(await add.boundingBox()).toEqual(box);
+            await page.mouse.up();
+            await expect(page).toHaveURL(/\/new$/u);
+          } else {
+            if (scenario === "composition") {
+              await search.focus();
+              await search.evaluate((field: HTMLInputElement) => {
+                field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+                field.value = "しご";
+                field.dispatchEvent(new InputEvent("input", { bubbles: true, data: "しご", isComposing: true }));
+              });
+              held.release();
+              await expect(home.locator(".av-start")).toBeVisible();
+              await expect(search).toHaveValue("しご");
+              await expect(search).toBeFocused();
+              await expect(home.locator("h1")).toHaveCount(1);
+              await expect(add).toHaveCount(1);
+              expect(queries).toEqual([""]);
+              await search.evaluate((field: HTMLInputElement) => {
+                field.value = "仕事";
+                field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "仕事" }));
+              });
+            } else {
+              await search.fill("仕事");
+            }
+            await expect(home.getByTestId("home-app")).toContainText("仕事のメモ");
+            held.release();
+            await expect(search).toHaveValue("仕事");
+            await expect(search).toBeFocused();
+            expect(queries).toEqual(["", "仕事"]);
+          }
+          expect(await page.evaluate(() => performance.timeOrigin)).toBe(start);
+          expect(writes).toEqual([]);
+        } finally {
+          held.release();
+        }
+      });
+    }
+
+    test("two full-width initials fit the same app in management and the Store at 200% text", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 740 });
+      await page.addInitScript(() => {
+        localStorage.setItem("tg_lang", "ja");
+        localStorage.setItem("tcs.stores", JSON.stringify([location.origin]));
+      });
+      const displayName = { ja: "コミュニティ", en: "Community" };
+      await page.route("**/api/v1/capsules/cap_repository_office/app", async (route) => {
+        const response = await route.fetch();
+        const data = await response.json();
+        await route.fulfill({ response, json: { app: { ...data.app, displayName, iconUrl: undefined, screens: [] } } });
+      });
+      await page.route(url => url.pathname.startsWith("/tcs/"), (route) => {
+        if (route.request().method() === "POST") return route.fulfill({ status: 204 });
+        return route.fulfill({ json: { items: [{
+          id: "example/notes", name: displayName, suggestedName: "notes",
+          description: { ja: "説明", en: "Notes" }, source: { git: "https://github.com/example/notes.git", path: "." },
+          createdAt: "2026-11-21T00:00:00Z", updatedAt: "2026-11-21T00:00:00Z",
+        }] } });
+      });
+      for (const [path, selector] of [
+        ["/apps/cap_repository_office", ".ap-icon > span"],
+        ["/new", '[data-tcs-listing-id="example/notes"] .tcs-app-mono'],
+      ] as const) {
+        await page.goto(path, { waitUntil: "domcontentloaded" });
+        await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+        const label = page.locator(selector).first();
+        await expect(label).toHaveText("コニ");
+        expect(await label.evaluate(initialsFit)).toBe(true);
+      }
     });
 
     test("a stalled home app list offers Retry and then loads with reads only", async ({ page }) => {
@@ -142,6 +638,143 @@ export function registerHomeSearchCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
+    test("an empty Home keeps Store available and lets a person retry an unavailable install status", async ({ page }) => {
+      const attemptId = "gip_0000000000000000";
+      const held = heldResponse();
+      const retryHeld = heldResponse();
+      const writes: string[] = [];
+      let statusReads = 0;
+      await page.clock.install();
+      await page.setViewportSize({ width: 320, height: 568 });
+      await page.addInitScript((key) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: "gip_0000000000000000", at: Date.now() }]));
+      }, activityKey());
+      page.on("request", (request) => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        const sharedRead = "x-takosumi-shared-auth-read";
+        const headers = route.request().headers()[sharedRead] === "1" ? { [sharedRead]: "1" } : undefined;
+        return route.fulfill({ headers, json: { ...(projection === "home" ? { projection: "home" } : {}), apps: [] } });
+      });
+      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, async route => {
+        statusReads++;
+        if (statusReads === 1) {
+          await held.ready;
+          return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
+        }
+        await retryHeld.ready;
+        return route.fulfill({ json: preparingInstallStatus(attemptId) });
+      });
+      try {
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const home = page.getByTestId("home-apps");
+        await expect.poll(() => statusReads).toBe(1);
+        await expect(home.getByRole("alert")).toHaveCount(0);
+        await expect(home.getByText("Checking installs…", { exact: true })).toBeVisible();
+        await expect(home.getByRole("heading", { name: "Your apps" })).toBeVisible();
+        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toBeVisible();
+        await expect(home.locator(".av-tile-skel, .av-start")).toHaveCount(0);
+        held.release();
+        await expect(home.getByRole("alert")).toHaveText("Couldn’t check installation progress.");
+        await expect(home.getByRole("heading", { name: "Your apps" })).toBeVisible();
+        await expect(home.getByRole("heading", { name: "No apps yet" })).toHaveCount(0);
+        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toHaveAttribute("href", "/new");
+        expect(await home.evaluate(element => element.scrollWidth <= window.innerWidth)).toBe(true);
+
+        const retry = home.getByRole("button", { name: "Retry", exact: true });
+        await retry.focus();
+        await page.keyboard.press("Enter");
+        await expect.poll(() => statusReads).toBe(2);
+        await expect(retry).toHaveAttribute("aria-busy", "true");
+        await expect(retry).toBeFocused();
+        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toBeVisible();
+        retryHeld.release();
+        await expect(home.locator(".av-install-tile")).toContainText("Preparing");
+        await expect(home.locator(".av-install-tile")).toBeFocused();
+        expect(statusReads).toBe(2);
+        expect(writes).toEqual([]);
+      } finally {
+        held.release();
+        retryHeld.release();
+      }
+    });
+
+    test("an unavailable install status does not hide existing Home apps", async ({ page }) => {
+      const attemptId = "gip_0000000000000000";
+      const held = heldResponse();
+      let statusReads = 0;
+      const writes: string[] = [];
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.addInitScript((key) => {
+        localStorage.setItem("tg_lang", "ja");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: "gip_0000000000000000", at: Date.now() }]));
+      }, activityKey());
+      page.on("request", (request) => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        const sharedRead = "x-takosumi-shared-auth-read";
+        const headers = route.request().headers()[sharedRead] === "1" ? { [sharedRead]: "1" } : undefined;
+        const q = new URL(route.request().url()).searchParams.get("q");
+        return route.fulfill({ json: {
+          ...(projection === "home" ? { projection: "home" } : {}),
+          ...(q ? { apps: [], appliedQuery: q } : { apps: [app("existing_home_app", "既存アプリ")] }),
+        }, headers });
+      });
+      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, async route => {
+        statusReads++;
+        await held.ready;
+        if (statusReads > 1) return route.fulfill({ json: preparingInstallStatus(attemptId) });
+        return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
+      });
+      try {
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const home = page.getByTestId("home-apps");
+        const existing = home.getByTestId("home-app");
+        await expect(existing).toContainText("既存アプリ");
+        await expect.poll(() => statusReads).toBe(1);
+        await expect(home.getByRole("alert")).toHaveCount(0);
+        await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+        const notice = home.getByText("インストールを確認中", { exact: true });
+        const progress = home.locator(".av-home-check");
+        await expect(notice).toHaveCount(0);
+        await expect(progress).not.toHaveAttribute("role", "status");
+        const originalTop = await existing.evaluate(tile => tile.getBoundingClientRect().top);
+        await page.clock.fastForward(400);
+        await expect(notice).toBeVisible();
+        await expect(progress).toHaveAttribute("role", "status");
+        expect(await existing.evaluate(tile => tile.getBoundingClientRect().top)).toBe(originalTop);
+        held.release();
+        await expect(home.getByRole("alert")).toHaveText("インストール状況を確認できません。");
+        await expect(progress).not.toHaveAttribute("role", "status");
+        await expect(home.getByTestId("home-app")).toContainText("既存アプリ");
+        const query = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "pending");
+        await home.getByRole("searchbox").fill("pending");
+        await page.clock.fastForward(250);
+        await query;
+        await expect(home.getByTestId("home-app")).toHaveCount(0);
+        await expect(home.getByRole("alert")).toBeVisible();
+        await expect(home.locator(".av-search-empty")).toHaveCount(0);
+        await home.getByRole("button", { name: "再試行", exact: true }).press("Enter");
+        await expect(home.locator(".av-install-tile")).toBeFocused();
+        await expect(home.getByRole("searchbox")).toHaveValue("pending");
+        await expect(home.getByRole("alert")).toHaveCount(0);
+        expect(statusReads).toBe(2);
+        expect(writes).toEqual([]);
+      } finally {
+        held.release();
+      }
+    });
+
     test("applied-query search follows an empty candidate page without showing false no-results", async ({ page }) => {
       const held = heldResponse();
       let waiting = false;
@@ -170,6 +803,434 @@ export function registerHomeSearchCases(mode: string): void {
       } finally { held.release(); }
     });
 
+    for (const oldFailsFirst of [false, true]) test(oldFailsFirst
+      ? "a route waits for the selected language when the previous dictionary fails first"
+      : "an in-flight route follows a language change even if the previous dictionary fails", async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.goto("/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      const held = heldResponse();
+      const started = Promise.withResolvers<void>();
+      const lateLanguage = /\/assets\/ja-[^/]+\.js$/u;
+      const english = heldResponse();
+      if (oldFailsFirst) await page.route(/\/assets\/en-[^/]+\.js$/u, async route => {
+        await english.ready;
+        await route.fallback();
+      });
+      const reloads: string[] = [];
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      page.on("request", request => {
+        if (request.isNavigationRequest()) reloads.push(new URL(request.url()).pathname);
+      });
+      await page.route(lateLanguage, async route => {
+        started.resolve();
+        await held.ready;
+        await route.abort();
+      });
+      try {
+        await page.locator('.mobile-tabs a[href="/account"]').click();
+        await started.promise;
+        await page.locator(".topbar-user").click();
+        await page.getByRole("button", { name: "English", exact: true }).click();
+        if (oldFailsFirst) {
+          await expect(page.locator(".user-menu-lang[aria-busy]")).toHaveAttribute("aria-busy", "true");
+        } else {
+          // The old request is still stalled. The loaded language can open Account immediately.
+          await expect(page.locator("main h1")).toHaveText("Account", { timeout: 3_000 });
+        }
+        const retired = page.waitForEvent("requestfailed", request => lateLanguage.test(request.url()));
+        held.release();
+        await retired;
+        if (oldFailsFirst) {
+          // Give the failed import a turn to settle before allowing the new language to finish.
+          await page.evaluate(() => new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+          english.release();
+        }
+        await expect(page.locator("html")).toHaveAttribute("lang", "en");
+        await expect(page.locator('select[name="language"]')).toHaveValue("en");
+        await expect(page.locator("main h1")).toHaveText("Account");
+        expect(reloads).toEqual([]);
+        expect(errors).toEqual([]);
+      } finally {
+        held.release();
+        english.release();
+      }
+    });
+
+    test("phone Home and Store only fetch the selected entry language until a full page opens", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 390, height: 844 });
+      const languages = { ja: new Set<string>(), en: new Set<string>() };
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (/^\/assets\/ja-[^/]+\.js$/u.test(path)) languages.ja.add(path);
+        if (/^\/assets\/en-[^/]+\.js$/u.test(path)) languages.en.add(path);
+      });
+      await page.goto("/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      const tabs = page.locator(".mobile-tabs");
+      await tabs.locator('a[href="/new"]').click();
+      await expect(page.locator(".iv-git-link")).toHaveText("Gitからインストール");
+      expect(languages.ja.size).toBe(1);
+      expect(languages.en.size).toBe(0);
+      await tabs.locator('a[href="/account"]').click();
+      await expect(page.locator("main h1")).toHaveText("アカウント");
+      const language = page.locator('select[name="language"]');
+      await expect(language).toHaveValue("ja");
+      expect(languages.ja.size).toBe(2);
+      expect(languages.en.size).toBe(0);
+      await language.selectOption("en");
+      await expect(page.locator("main h1")).toHaveText("Account");
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      await tabs.locator('a[href="/"]').click();
+      await expect(page.getByRole("searchbox", { name: "Search your apps" })).toBeVisible();
+      expect(languages.en.size).toBe(2);
+      expect(languages.ja.size).toBe(2);
+    });
+
+    test("composing Japanese text keeps the grid stable and submits only the confirmed search", async ({ page }) => {
+      const reads: string[] = [];
+      await page.clock.install();
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const q = new URL(route.request().url()).searchParams.get("q");
+        if (q) reads.push(q);
+        return route.fulfill({ json: {
+          projection: "home", apps: [app(q ? "match" : "initial", q || "Initial app")],
+          ...(q ? { appliedQuery: q } : {}),
+        } });
+      });
+      const home = await openHome(page);
+      const search = home.getByRole("searchbox");
+      await search.focus();
+      await search.evaluate((field: HTMLInputElement) => {
+        field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        field.value = "しゃ";
+        field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true }));
+      });
+      await page.clock.fastForward(500);
+      await expect(search).toHaveValue("しゃ");
+      await expect(home.getByTestId("home-app")).toContainText("Initial app");
+      expect(reads).toEqual([]);
+      await search.evaluate((field: HTMLInputElement) => {
+        field.value = "写真";
+        field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "写真" }));
+        field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      });
+      await page.clock.fastForward(250);
+      await expect(home.getByTestId("home-app")).toContainText("写真");
+      await expect(search).toBeFocused();
+      expect(reads).toEqual(["写真"]);
+      await search.press("Escape");
+      await expect(search).toHaveValue("");
+      await expect(home.getByTestId("home-app")).toContainText("Initial app");
+    });
+
+    test.describe("phone launcher", () => {
+      test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+      test("the app Home link returns to the selected search result without moving the icons", async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+        const id = "cap_repository_office";
+        const writes: string[] = [];
+        const documents: string[] = [];
+        page.on("request", request => {
+          if (request.isNavigationRequest()) documents.push(new URL(request.url()).pathname);
+          if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+        });
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route => {
+          const q = new URL(route.request().url()).searchParams.get("q");
+          return route.fulfill({ json: {
+            projection: "home", apps: [app(id, "Bluefin Office"), ...(!q ? [app("example", "Weather")] : [])],
+            ...(q ? { appliedQuery: q } : {}),
+          } });
+        });
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const search = page.locator('input[name="homeSearch"]');
+        await search.fill("Bluefin");
+        await expect(page.getByTestId("home-app")).toHaveCount(1);
+        const tile = page.locator('[data-capsule-id="cap_repository_office"] .av-tile');
+        const face = tile.locator(".av-tile-face");
+        const toggle = page.getByTestId("home-manage-toggle");
+        for (const width of [320, 375]) {
+          await page.setViewportSize({ width, height: 812 });
+          await expect(face).toBeVisible();
+          const geometry = await face.boundingBox();
+          expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter)).not.toBe("stable");
+          await toggle.tap();
+          await expect(tile.locator(".av-tile-manage-badge")).toBeVisible();
+          expect(await face.boundingBox()).toEqual(geometry);
+          if (width === 320) {
+            await toggle.tap();
+            await expect(toggle).toHaveAttribute("aria-pressed", "false");
+          }
+        }
+        await tile.tap();
+        await page.locator('[data-app-section-link="settings"]').tap();
+        await page.getByTestId("app-section-back").tap();
+        await page.getByTestId("app-home-back").tap();
+        await expect(search).toHaveValue("Bluefin");
+        await expect(toggle).toHaveAttribute("aria-pressed", "false");
+        await expect(tile).toBeFocused();
+        await expect(tile).toBeInViewport({ ratio: 1 });
+        await expect(page.getByTestId("home-app")).toHaveCount(1);
+        expect(await page.evaluate(() => JSON.stringify([location.href, history.state, sessionStorage, localStorage])))
+          .not.toContain("Bluefin");
+        expect(documents).toEqual(["/"]);
+        expect(writes).toEqual([]);
+      });
+
+      test("the launcher follows a new viewport width before a delayed animation frame", async ({ page }) => {
+        await page.clock.install();
+        const apps = Array.from({ length: 50 }, (_, i) => app("cap_width_" + i, "Test " + i));
+        const writes: string[] = [];
+        page.on("request", request => {
+          if (request.method() !== "GET") writes.push(new URL(request.url()).pathname);
+        });
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home",
+          route => route.fulfill({ json: { projection: "home", apps } }));
+        const grid = await openHome(page);
+        const items = grid.getByTestId("home-app");
+        const columns = () => items.evaluateAll(nodes =>
+          new Set(nodes.map(node => Math.round(node.getBoundingClientRect().left))).size);
+        await expect.poll(columns).toBe(5);
+        const tile = items.nth(1).locator(".av-tile");
+        await tile.focus();
+        const selected = await items.nth(1).getAttribute("data-capsule-id");
+        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
+        try {
+          await page.setViewportSize({ width: 320, height: 844 });
+          await expect.poll(columns).toBe(3);
+          expect(await items.count()).toBeLessThan(apps.length);
+          await expect(tile).toBeFocused();
+          expect(await items.nth(1).getAttribute("data-capsule-id")).toBe(selected);
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await expect.poll(columns).toBe(5);
+        } finally {
+          await page.clock.resume();
+        }
+        await expect(tile).toBeFocused();
+        expect(writes).toEqual([]);
+      });
+
+      test("large text keeps the launcher, app management and account navigation usable", async ({ page }) => {
+        await page.setViewportSize({ width: 320, height: 640 });
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const writes: string[] = [];
+        page.on("request", request => {
+          if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+        });
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+          route.fulfill({ json: {
+            projection: "home", apps: [app("cap_repository_office", "Repository Office"), app("cap_beta_office", "Beta Office")],
+          } }));
+        await page.goto("/");
+        const grid = page.getByTestId("home-apps");
+        const tile = grid.locator('[data-capsule-id="cap_repository_office"] .av-tile');
+        await expect(tile).toBeVisible();
+        // Change text size after the virtual grid has measured its first row.
+        // The container width and browser viewport stay identical.
+        const layout = grid.locator(".av-home-grid");
+        await expect.poll(() => layout.evaluate(el => el.style.gridTemplateColumns !== "")).toBe(true);
+        for (const size of ["200%", "100%", "200%"]) {
+          await page.evaluate(size => { document.documentElement.style.fontSize = size; }, size);
+          await expect.poll(() => layout.evaluate(el => {
+            const row = parseFloat(getComputedStyle(el).gridAutoRows);
+            return Math.abs(el.clientHeight - row) < 1 && el.scrollHeight <= el.clientHeight + 1 &&
+              el.getBoundingClientRect().bottom <= document.querySelector(".app-shell-footer")!.getBoundingClientRect().top;
+          })).toBe(true);
+        }
+        const tabs = page.locator(".mobile-tabs");
+        await expect(tabs.getByRole("link")).toHaveCount(4);
+        await expect.poll(() => tabs.locator(".mobile-tab-label").evaluateAll(labels =>
+          labels.every(el => el.clientWidth >= el.scrollWidth && el.clientHeight >= el.scrollHeight)
+        )).toBe(true);
+        await expect(page.locator(".wordmark")).toHaveAccessibleName("Takosumi");
+        expect(await page.locator(".topbar").evaluate(header => {
+          const brand = header.querySelector(".wordmark")!.getBoundingClientRect();
+          return brand.width >= 44 && brand.right <= header.querySelector(".topbar-user")!.getBoundingClientRect().left;
+        })).toBe(true);
+        await expect.poll(() => grid.locator(".av-tile-face").evaluateAll(faces => {
+          const rects = faces.map(face => face.getBoundingClientRect());
+          return rects.length === 2 && rects.every(r => r.left >= 0 && r.right <= innerWidth) && rects[0]!.right <= rects[1]!.left;
+        })).toBe(true);
+        await tile.locator(".av-tile-face").tap();
+        const management = page.getByTestId("app-management");
+        await expect(management).toBeVisible();
+        const rows = management.locator(".ap-menu-row");
+        await expect(rows.first()).toBeVisible();
+        expect(await rows.evaluateAll(links => links.every(link => {
+          const r = link.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.height >= 44 && link.scrollWidth <= link.clientWidth + 1;
+        }))).toBe(true);
+        await page.goBack();
+        await expect(tile).toBeFocused();
+        await tabs.locator('a[href="/account"]').tap();
+        const identity = page.locator(".tg-settings-values .tg-settings-row").first();
+        await expect(identity).toBeVisible();
+        const title = page.getByRole("heading", { level: 1, name: "Account", exact: true });
+        await expect(title).toBeVisible();
+        expect(await title.evaluate(heading => heading.getBoundingClientRect().top >=
+          document.querySelector(".topbar")!.getBoundingClientRect().bottom)).toBe(true);
+        expect(await identity.evaluate(row => row.querySelector("dt")!.getBoundingClientRect().bottom <=
+          row.querySelector("dd")!.getBoundingClientRect().top)).toBe(true);
+        const lastLink = page.locator(".app-shell-footer a").last();
+        await lastLink.focus();
+        await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+        await expect(lastLink).toBeFocused();
+        expect(await lastLink.evaluate(link => {
+          const rect = link.getBoundingClientRect();
+          const bar = document.querySelector(".mobile-tabs")!.getBoundingClientRect();
+          const reserve = getComputedStyle(document.querySelector(".app-shell-main")!).paddingBottom;
+          return parseFloat(reserve) >= bar.height && rect.bottom <= bar.top &&
+            link.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+        })).toBe(true);
+        expect(writes).toEqual([]);
+      });
+
+      test("the right edge of an icon opens it and Back restores a tile on the second page", async ({ page }) => {
+        const targetId = "cap_repository_office";
+        const rows = Array.from({ length: 100 }, (_, i) =>
+          app(i === 99 ? targetId : "entry_" + i, "App " + String(i).padStart(3, "0")));
+        const reads: number[] = [];
+        const writes: string[] = [];
+        page.on("request", request => {
+          if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+        });
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route => {
+          const offset = Number(new URL(route.request().url()).searchParams.get("cursor") || 0);
+          reads.push(offset);
+          return route.fulfill({ json: {
+            projection: "home", apps: rows.slice(offset, offset + 50),
+            ...(offset === 0 ? { nextCursor: "50" } : {}),
+          } });
+        });
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const grid = page.getByTestId("home-apps");
+        const tile = grid.locator('[data-capsule-id="cap_repository_office"] .av-tile');
+        await expect(grid.getByTestId("home-app").first()).toBeVisible();
+        const scrollToEnd = () => page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" }));
+        await scrollToEnd();
+        await expect.poll(() => reads.length).toBe(2);
+        await expect.poll(async () => {
+          await scrollToEnd();
+          return tile.count();
+        }).toBe(1);
+        await tile.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+        const top = await tile.evaluate(el => el.getBoundingClientRect().top);
+        const face = await tile.locator(".av-tile-face").boundingBox();
+        if (!face) throw new Error("Missing app icon");
+        await page.touchscreen.tap(face.x + face.width - 3, face.y + 10);
+        await expect(page.getByTestId("app-management")).toBeVisible();
+        await expect(page).toHaveURL(/\/apps\/cap_repository_office$/u);
+        await page.goBack();
+        await expect(tile).toBeFocused();
+        await expect(tile).toBeInViewport({ ratio: 1 });
+        expect(Math.abs(await tile.evaluate(el => el.getBoundingClientRect().top) - top)).toBeLessThan(2);
+        expect(await grid.getByTestId("home-app").count()).toBeLessThan(50);
+        expect(reads).toEqual([0, 50]);
+        expect(writes).toEqual([]);
+      });
+
+      for (const returnVia of ["app Home link", "browser Back"] as const) {
+        for (const changeSearch of [false, true]) test(
+          changeSearch ? `a new Home search cancels old page restoration via ${returnVia}`
+            : `searched second-page management return via ${returnVia} keeps its selection`,
+          async ({ page }) => {
+            const targetId = "cap_repository_office";
+            const rows = Array.from({ length: 100 }, (_, i) =>
+              app(i === 99 ? targetId : "entry_" + i, "App " + String(i).padStart(3, "0")));
+            const reads: string[] = [];
+            const writes: string[] = [];
+            const restoreEntered = Promise.withResolvers<void>();
+            const restoreGate = heldResponse();
+            const restoreFinished = Promise.withResolvers<void>();
+            page.on("request", request => {
+              if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+            });
+            await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", async route => {
+              const params = new URL(route.request().url()).searchParams;
+              const q = params.get("q") ?? "";
+              const cursor = params.get("cursor");
+              if (q) reads.push(q + ":" + (cursor ?? "first"));
+              if (q === "weather") return route.fulfill({ json: {
+                projection: "home", apps: [app("weather_app", "Weather app")], appliedQuery: q,
+              } });
+              const returning = q === "app" && reads.length >= 3;
+              const held = changeSearch && returning && !cursor;
+              if (held) {
+                restoreEntered.resolve();
+                await restoreGate.ready;
+              }
+              await route.fulfill({ json: {
+                projection: "home", apps: cursor ? rows.slice(50) : rows.slice(0, 50),
+                ...(!cursor ? { nextCursor: returning ? "fresh" : "next" } : {}),
+                ...(q ? { appliedQuery: q } : {}),
+              } });
+              if (held) restoreFinished.resolve();
+            });
+            try {
+              await page.setViewportSize({ width: 1440, height: 900 });
+              await page.goto("/", { waitUntil: "domcontentloaded" });
+              const grid = page.getByTestId("home-apps");
+              const search = page.getByRole("searchbox", { name: "Search your apps" });
+              await search.fill("App");
+              const tile = grid.locator('[data-capsule-id="cap_repository_office"] .av-tile');
+              // A response can arrive before the virtual grid has measured the
+              // first page. Scroll the rendered list until the tile is mounted.
+              await expect.poll(async () => {
+                await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" }));
+                return tile.count();
+              }).toBe(1);
+              await expect.poll(() => reads).toEqual(["app:first", "app:next"]);
+              await tile.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+              const top = await tile.evaluate(el => el.getBoundingClientRect().top);
+              await tile.click();
+              await expect(page.getByTestId("app-management")).toBeVisible();
+              if (returnVia === "app Home link") await page.getByTestId("app-home-back").click();
+              else await page.goBack();
+              if (changeSearch) {
+                await restoreEntered.promise;
+                await search.fill("Weather");
+                await expect(grid.locator('[data-capsule-id="weather_app"] .av-tile')).toBeVisible();
+                restoreGate.release();
+                await restoreFinished.promise;
+                await expect(search).toHaveValue("Weather");
+                await expect(tile).toHaveCount(0);
+              } else {
+                await expect(tile).toBeFocused();
+                await expect(tile).toBeInViewport({ ratio: 1 });
+                expect(Math.abs(await tile.evaluate(el => el.getBoundingClientRect().top) - top)).toBeLessThan(2);
+              }
+              expect(reads).toEqual(["app:first", "app:next", "app:first", changeSearch ? "weather:first" : "app:fresh"]);
+              expect(writes).toEqual([]);
+            } finally {
+              restoreGate.release();
+            }
+          },
+        );
+      }
+    });
+
+    test("Home sends the strict projection selector for browse and applied-query search", async ({ page }) => {
+      const selectors: string[] = [];
+      await page.route("**/api/v1/apps**", (route) => {
+        const url = new URL(route.request().url());
+        selectors.push(url.searchParams.get("projection") ?? "");
+        const q = url.searchParams.get("q") ?? "";
+        return route.fulfill({ json: { projection: "home", apps: [app(q || "initial", q ? "Archive app" : "Initial app")],
+          ...(q ? { appliedQuery: q } : {}) } });
+      });
+      const home = await openHome(page);
+      await expect(home.getByTestId("home-app")).toContainText("Initial app");
+      await page.getByRole("searchbox").fill("archive");
+      await expect(home.getByTestId("home-app")).toContainText("Archive app");
+      expect(selectors).toEqual(["home", "home"]);
+    });
+
     test("a delayed old query cannot replace the current search or append stale rows", async ({ page }) => {
       const held = heldResponse();
       let oldStarted = false;
@@ -196,9 +1257,11 @@ export function registerHomeSearchCases(mode: string): void {
     });
 
     test("legacy ignored-q pages remain searchable and a failed page cannot claim no matches", async ({ page }) => {
+      const selectors: string[] = [];
       let fail = true;
       await page.route("**/api/v1/apps**", async (route) => {
         const url = new URL(route.request().url());
+        selectors.push(url.searchParams.get("projection") ?? "");
         const q = url.searchParams.get("q");
         if (!q) return route.fulfill({ json: { apps: [app("alpha", "Alpha mail")] } });
         if (!url.searchParams.has("cursor")) {
@@ -219,6 +1282,8 @@ export function registerHomeSearchCases(mode: string): void {
       fail = false;
       await home.getByRole("button", { name: "Retry", exact: true }).click();
       await expect(home.locator(".av-search-empty")).toHaveText("No matching apps. Try another name.");
+      expect(selectors.length).toBeGreaterThan(0);
+      expect(selectors.every((selector) => selector === "home")).toBe(true);
     });
 
     test("a first search-page failure preserves the search and can retry or clear", async ({ page }) => {
@@ -279,7 +1344,7 @@ export function registerHomeSearchCases(mode: string): void {
       }).toMatchObject({
         headingVisible: true,
         searchVisible: true,
-        error: expect.stringContaining("読み込めませんでした。時間をおいてもう一度お試しください。"),
+        error: expect.stringContaining("読み込めませんでした。時間をおいて再試行してください。"),
       });
       await expect(alert).not.toContainText("Hosted session probe");
       await expect(search).toHaveValue("broken");

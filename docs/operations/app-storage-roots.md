@@ -104,6 +104,16 @@ every other object keeps the Workspace it has always been attributed to.
   (`worker/src/stored-service-owner-context.ts`) pins the same owner, and a
   Source sync may write an `apps/` archive only under its own Source's owner
   prefix.
+- Operators using the complete stored-service profile can also bind the
+  private `TAKOSUMI_RUNNER_STORAGE_RESERVATIONS` service. Before dispatching
+  Apply or Destroy, the Runner reserves the maximum sealed State size and
+  execution evidence size together, plus sealed raw outputs for Apply. The
+  reservation uses the same stored owner as the writes. The service receives
+  opaque object references and byte limits. It must accept the complete set
+  atomically and honor the reservation on the matching PUTs. The optional
+  `current.json` cache uses ordinary admission. A lost response can leave a
+  reservation open for reconciliation. Confirm the run's terminal outcome
+  and outstanding writes before releasing unused capacity.
 - Private Run files stay Workspace-scoped until stage 9.5/9.6.
 - A current pointer is matched against the root of the latest retained
   StateVersion's own key, not a root rebuilt from its Workspace column.

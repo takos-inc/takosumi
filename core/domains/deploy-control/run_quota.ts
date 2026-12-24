@@ -70,12 +70,17 @@ export interface OperatorRunQuotaConfig {
 export interface RunQuotaCountWindow {
   readonly daySinceMs: number;
   readonly monthSinceMs: number;
+  /** Optional timing for the personal readout only. Admissions need counts alone. */
+  readonly includeRollingEstimate?: true;
 }
 
 export interface RunQuotaUsageCounts {
   readonly active: number;
   readonly lastDay: number;
   readonly lastMonth: number;
+  /** Internal only. A negative minimum means the window contains another or unknown actor. */
+  readonly oldestDayMs?: number;
+  readonly oldestMonthMs?: number;
 }
 
 export interface FreeTierResourceCounts {
@@ -91,7 +96,15 @@ export function freeTierUntouchedDraftCapsuleCap(maxCapsules: number): number {
   return Math.max(10, maxCapsules * 3);
 }
 
+export interface RunQuotaStatusScope {
+  readonly workspaceId?: string;
+  readonly accountId?: string;
+  readonly includeRollingEstimate?: boolean;
+}
+
 export interface RunQuotaUsageSummary {
+  /** Account-only estimate for one rolling slot, never an admission decision. */
+  readonly rollingSlotEstimateAt?: string;
   readonly active: number;
   readonly maxConcurrent?: number;
   readonly usedToday: number;
@@ -420,19 +433,55 @@ export function assertSourceBuildAllowed(
   }
 }
 
+// Only a window exactly at its limit will have room after its oldest
+// counted run leaves. An over-limit window needs more than that one run.
+// Never substitute a partial usage history or a member's timestamp.
+function rollingSlotEstimate(
+  counts: RunQuotaUsageCounts,
+  config: OperatorRunQuotaConfig,
+  windows: RunQuotaCountWindow,
+  nowMs: number,
+): string | undefined {
+  if (config.maxConcurrent !== undefined && counts.active >= config.maxConcurrent) return undefined;
+  let cutoff: number | undefined;
+  for (const [used, limit, oldest, since, duration] of [
+    [counts.lastDay, config.maxPerDay, counts.oldestDayMs, windows.daySinceMs, ROLLING_DAY_MS],
+    [counts.lastMonth, config.maxPerMonth, counts.oldestMonthMs, windows.monthSinceMs, ROLLING_MONTH_MS],
+  ] as const) {
+    if (limit === undefined) continue;
+    if (!Number.isSafeInteger(used) || used < 0 || !Number.isSafeInteger(limit) || limit <= 0) return undefined;
+    if (used < limit) continue;
+    if (used > limit || oldest === undefined || !Number.isSafeInteger(oldest) ||
+        oldest <= 0 || oldest < since || oldest > nowMs) return undefined;
+    cutoff = Math.max(cutoff ?? 0, oldest + duration);
+  }
+  if (cutoff === undefined) return undefined;
+  // Quota windows include the cutoff millisecond. Show the first whole
+  // minute strictly after every full window has freed a slot.
+  const minute = new Date((Math.floor(cutoff / 60_000) + 1) * 60_000);
+  return Number.isFinite(minute.getTime()) ? minute.toISOString() : undefined;
+}
+
 export async function readRunQuotaUsageSummary(
   store: RunQuotaStoreReader,
-  scope: { readonly workspaceId?: string; readonly accountId?: string },
+  scope: RunQuotaStatusScope,
   config: OperatorRunQuotaConfig | undefined,
   nowMs = Date.now(),
 ): Promise<RunQuotaUsageSummary | undefined> {
   if (!config) return undefined;
   const windows = runQuotaCountWindow(nowMs, config);
   let counts: RunQuotaUsageCounts = { active: 0, lastDay: 0, lastMonth: 0 };
+  let rollingSlotEstimateAt: string | undefined;
   if (scope.workspaceId && store.countWorkspaceRunQuotaUsage) {
     counts = await store.countWorkspaceRunQuotaUsage(scope.workspaceId, windows);
   } else if (scope.accountId && store.countAccountRunQuotaUsage) {
-    counts = await store.countAccountRunQuotaUsage(scope.accountId, windows);
+    const estimate = scope.workspaceId === undefined && scope.includeRollingEstimate === true &&
+      (config.maxPerDay !== undefined || config.maxPerMonth !== undefined);
+    counts = await store.countAccountRunQuotaUsage(
+      scope.accountId,
+      estimate ? { ...windows, includeRollingEstimate: true } : windows,
+    );
+    if (estimate) rollingSlotEstimateAt = rollingSlotEstimate(counts, config, windows, nowMs);
   }
   let resources: RunQuotaUsageSummary["resources"];
   if (hasResourceQuota(config) && store.countFreeTierResources) {
@@ -460,6 +509,7 @@ export async function readRunQuotaUsageSummary(
     ...(config.maxConcurrent !== undefined
       ? { maxConcurrent: config.maxConcurrent }
       : {}),
+    ...(rollingSlotEstimateAt ? { rollingSlotEstimateAt } : {}),
     usedToday: counts.lastDay,
     ...(config.maxPerDay !== undefined ? { maxPerDay: config.maxPerDay } : {}),
     usedMonth: counts.lastMonth,

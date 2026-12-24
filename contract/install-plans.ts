@@ -3,7 +3,8 @@
  *
  * An install plan is orchestration evidence only. It may register/sync a Git
  * Source, compile a Takosumi-owned InstallConfig, create a Capsule and create
- * one canonical Plan Run. It never approves or applies that Run.
+ * one canonical Plan Run. Only the Run service may continue a confirmed
+ * initial install. The coordinator never approves or applies a Run.
  *
  * An install plan created with `mode: "attempt"` is an install attempt: the
  * coordinator owns the whole attempt (Source sync, module scan, compatibility
@@ -165,12 +166,17 @@ export interface CreateGitInstallAttemptRequest {
     readonly authConnectionId?: string;
   };
   readonly capsule?: {
-    /** Defaults to a server-assigned `app-<UUID>` technical name. */
+    /** Defaults to a server-assigned `app-` prefix and 32 lowercase UUID hexadecimal digits. */
     readonly name?: string;
     /** Defaults to `production`. */
     readonly environment?: string;
   };
-  readonly options?: GitInstallPlanOptions;
+  readonly options?: GitInstallAttemptOptions;
+}
+
+/** Only a configured ID. Never accepts a URL or executor configuration. */
+export interface GitInstallAttemptOptions extends GitInstallPlanOptions {
+  readonly runnerProfileId?: string;
 }
 
 /**
@@ -213,6 +219,11 @@ export interface PatchGitInstallPlanRequest {
   }[];
   readonly variables?: Readonly<Record<string, JsonValue>>;
   readonly continue?: boolean;
+  /**
+   * This confirmation only. Asks the Run service to continue the initial
+   * install if no decision remains. Never implied by continue or replay.
+   */
+  readonly installWhenReady?: true;
 }
 
 /**
@@ -265,7 +276,9 @@ export interface GitInstallPlan {
   readonly requestDigest: string;
   readonly source: GitInstallPlanSourceRequest;
   readonly capsule: GitInstallPlanCapsuleRequest;
-  readonly options: GitInstallPlanOptions;
+  readonly options: GitInstallAttemptOptions;
+  /** Display only, from the selected connection or resolved default at creation. Never grants execution or spending. */
+  readonly runnerComputeProvider?: "customer" | "operator";
   /** Implicit Interface answers in `options`, so restart keeps only choices the person made. */
   readonly implicitInterfaceKeys?: readonly string[];
   /** Exact value-free preflight identity, when supplied by an installer. */
@@ -350,6 +363,10 @@ export interface GitInstallPlanConnectionRequirement {
   readonly moduleLocalName: string;
   readonly childAlias?: string;
   readonly rootAlias?: string;
+  /** Analyzed exact release when the app needs runtime binding delivery. */
+  readonly runtimeInputProviderVersion?: string;
+  /** An otherwise offerable connection declares an incompatible protocol. */
+  readonly incompatibleConnectionsHidden?: true;
   /** Eligible connections under the Workspace and install policy. */
   readonly candidates: readonly GitInstallPlanConnectionCandidate[];
   /** Explicit answer, or the only candidate when `autoSelected`. */
@@ -564,6 +581,13 @@ export interface GitInstallPlanReviewSummary {
 }
 
 export interface GitInstallPlanResponse {
+  /** Only a current owner browser session may request this on the input sheet. */
+  readonly canInstallInBackground?: true;
+  /** Read-only status of the exact first Plan handed to the Run service. */
+  readonly backgroundInstall?: {
+    readonly stage: "preparing" | "review" | "installing" | "complete" | "failed";
+    readonly applyRunId?: string;
+  };
   readonly installPlan: GitInstallPlan;
   readonly nextAction: "reconcile" | "review_run" | "none";
   readonly userAction: GitInstallPlanUserAction;
@@ -588,6 +612,21 @@ export interface GitInstallPlanResponse {
  * that stopped there can be discarded. The listing itself never writes.
  */
 export interface ListOpenGitInstallPlansResponse {
+  /** Only for the signed-in user on an explicit Runner settings read. */
+  readonly runnerPreference?: { readonly revision: number; readonly runnerProfileId: string | null };
+  /** Explicit settings read only. Absence makes no assertion about the default. */
+  readonly defaultRunnerAvailable?: boolean;
+  readonly runnerConnectionNames?: Readonly<Record<string, string>>;
+  /** Account-scoped connections using operator compute. Display only. */
+  readonly operatorRunnerProfileIds?: readonly string[];
+  /** Reviewed images only, keyed by the opaque profile used for saving a choice. */
+  readonly runnerImages?: Readonly<Record<string, {
+    readonly standardProfileId: string;
+    readonly digest: string;
+    readonly label: string;
+  }>>;
+  /** Active execution choices only. Omitted when the catalog is unavailable. */
+  readonly runnerProfileIds?: readonly string[];
   readonly installPlans: readonly GitInstallPlanResponse[];
 }
 

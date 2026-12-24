@@ -1,11 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { appendAppHandoff, appHandoffFromSearch } from "../../../../../dashboard/src/lib/app-handoff.ts";
+import { parseInstallPrefill, parseInstallPrefillFromInput } from "../../../../../dashboard/src/lib/install-link.ts";
+import {
+  installReturnContext,
+  installReturnPathFromPrefill,
+  providerConnectionsHrefForInstallReturn,
+} from "../../../../../dashboard/src/lib/install-return-context.ts";
 
 const root = resolve(import.meta.dir, "../../../../../");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 const sheet = read("dashboard/src/views/new/InstallSheet.tsx");
-const view = read("dashboard/src/views/new/InstallView.tsx");
+const view = read("dashboard/src/views/new/AppInstallPage.tsx");
+const runner = read("dashboard/src/views/new/InstallAttemptRunner.tsx");
 const controller = read("dashboard/src/views/new/use-install-attempt.ts");
 const connections = read(
   "dashboard/src/views/workspace/tabs/ConnectionsTab.tsx",
@@ -22,7 +30,7 @@ describe("/new Provider Connections return context", () => {
     for (const source of [sheet, controller]) {
       expect(source).not.toContain("providerConnectionsHrefForInstallReturn");
     }
-    for (const source of [sheet, view, controller]) {
+    for (const source of [sheet, view, runner, controller]) {
       expect(source).not.toContain("sessionStorage");
       expect(source).not.toContain("localStorage");
     }
@@ -44,7 +52,7 @@ describe("/new Provider Connections return context", () => {
     expect(sheet).toContain("const rows = () => props.attempt.connectionRows();");
     expect(controller).toContain("withConnectionOverrides(retained.connections, overrides())");
     expect(sheet).toContain("requirement().candidates");
-    for (const source of [sheet, view, controller]) {
+    for (const source of [sheet, view, runner, controller]) {
       expect(source).not.toContain("listProviderConnections");
       expect(source).not.toContain("isProviderConnectionCandidate");
       expect(source).not.toContain("rootProviderRequirements");
@@ -74,5 +82,85 @@ describe("/new Provider Connections return context", () => {
     expect(view).toContain("authConnectionId: selected.id");
     expect(view).not.toContain("createSource(");
     expect(view).not.toContain("putCapsuleProviderBindingSet(");
+  });
+
+  test("private Git to Connections links build canonical return paths for packed source, Store+Git, and handoff URLs", () => {
+    const gitConnectionHrefBlock = view.slice(
+      view.indexOf("const gitConnectionHref = () => {"),
+      view.indexOf("const [connections,"),
+    );
+    expect(gitConnectionHrefBlock).toContain("installReturnPathFromPrefill({");
+    expect(gitConnectionHrefBlock).toContain("appendAppHandoff(path, handoff()) ?? path");
+    expect(gitConnectionHrefBlock).toContain("providerConnectionsHrefForInstallReturn(");
+
+    // Packed source=git::...?ref=... preserves ?return= instead of failing duplicate ref checks.
+    const packedSearch =
+      "?source=" + encodeURIComponent("git::https://github.com/acme/private-app.git//deploy/cf?ref=v1.2.3") +
+      "&product=notes-app&return_uri=" + encodeURIComponent("notesapp://connect") +
+      "&handoff_nonce=nonce_roundtrip_0123456789";
+    const packedPrefill = parseInstallPrefill(packedSearch)!;
+    const packedHandoff = appHandoffFromSearch(packedSearch);
+    const canonicalPath = installReturnPathFromPrefill({
+      git: packedPrefill.git,
+      ref: "v2.0.0",
+      sourcePath: packedPrefill.sourcePath,
+      path: packedPrefill.path,
+      name: packedPrefill.name,
+    });
+    const href = providerConnectionsHrefForInstallReturn(
+      appendAppHandoff(canonicalPath, packedHandoff) ?? canonicalPath,
+    );
+    const parsedUrl = new URL(href, "https://app.takosumi.test");
+    expect(parsedUrl.pathname).toBe("/connections");
+    expect(parsedUrl.searchParams.get("return")).toBeDefined();
+    expect(installReturnContext(parsedUrl.searchParams.get("return"))).toMatchObject({
+      git: "https://github.com/acme/private-app.git",
+      ref: "v2.0.0",
+      path: "deploy/cf",
+      handoff: {
+        product: "notes-app",
+        returnUri: "notesapp://connect",
+        handoffNonce: "nonce_roundtrip_0123456789",
+      },
+    });
+
+    // Standalone Store+Git entry URLs with extra tcsBase/tcsListing params still produce a valid ?return=.
+    const storeGitPath = installReturnPathFromPrefill({
+      git: "https://github.com/acme/store-private.git",
+      ref: "  main  ",
+      sourcePath: ".",
+      path: "infra",
+    });
+    const storeGitHref = providerConnectionsHrefForInstallReturn(storeGitPath);
+    expect(new URL(storeGitHref, "https://app.takosumi.test").searchParams.get("return")).toBe(
+      "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fstore-private.git&ref=main&path=infra",
+    );
+
+    // Pasted full /install?... URLs on GitInstallPage unwrap cleanly before building /new?... paths.
+    for (const [input, expected] of [
+      [
+        "https://app.takosumi.test/install?git=https%3A%2F%2Fgithub.com%2Facme%2Fworker.git&ref=v1.0.0&path=deploy",
+        "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fworker.git&ref=v1.0.0&path=deploy",
+      ],
+      [
+        "https://app.takosumi.test/install?source=" +
+          encodeURIComponent("git::https://github.com/acme/worker.git//infra?ref=main"),
+        "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fworker.git&ref=main&path=infra",
+      ],
+      [
+        "https://github.com/acme/worker.git",
+        "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fworker.git",
+      ],
+    ] as const) {
+      const parsed = parseInstallPrefillFromInput(input);
+      expect(installReturnPathFromPrefill(parsed ?? { git: input })).toBe(expected);
+    }
+    expect(
+      installReturnPathFromPrefill(
+        parseInstallPrefillFromInput("https://app.takosumi.test/install?git=http://evil.example/repo.git") ?? {
+          git: "https://app.takosumi.test/install?git=http://evil.example/repo.git",
+        },
+      ),
+    ).toBeUndefined();
   });
 });

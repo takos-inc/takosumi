@@ -68,6 +68,7 @@ import {
   type LocalRunnerImageIdentity,
   type MaterializedRunnerSource,
   type RunnerImageNativeCandidateRecord,
+  type RunnerImageNativeCommand,
 } from "./lib/runner-image-native-proof.ts";
 import {
   injectPlatformSourcePaths,
@@ -921,7 +922,7 @@ async function buildRunnerImage(
       context.repository.root,
       context.repository.commit,
       workspace,
-      command,
+      nativeProofCommand(command),
       materializeSource,
       context.profile,
     );
@@ -959,7 +960,7 @@ async function buildRunnerImage(
       await verifyRunnerOpenTofuSigstore(
         new TextDecoder("utf-8", { fatal: true }).decode(dockerfileSource),
         workspace,
-        command,
+        nativeProofCommand(command),
         context.repository.root,
       );
       await checkedCommand(
@@ -979,6 +980,7 @@ async function buildRunnerImage(
           sealedSource,
         ],
         workspace,
+        { omitProviderCredentials: true },
       );
       if (
         JSON.stringify(dashboardAssetTreeSeal(sealedSource)) !==
@@ -991,19 +993,20 @@ async function buildRunnerImage(
         "docker",
         ["image", "inspect", localTag, "--format", "{{json .}}"],
         workspace,
+        { omitProviderCredentials: true },
       );
       localIdentity = parseLocalRunnerImageIdentity(localImage.stdout);
       if (context.profile === HOSTED_METERED_RUNNER_PROFILE) {
         meteredReport = await proveRunnerImageMeteredNative(
           localIdentity,
           sealedSource,
-          (executable, args, cwd) => command(executable, args, cwd, { omitProviderCredentials: true }),
+          nativeProofCommand(command),
         );
         if (JSON.stringify(dashboardAssetTreeSeal(sealedSource)) !== JSON.stringify(buildContext)) {
           throw new Error("runner_image_sealed_source_drift");
         }
       } else {
-        await proveRunnerImageHardenedNative(localIdentity, transportTag, command, workspace);
+        await proveRunnerImageHardenedNative(localIdentity, transportTag, nativeProofCommand(command), workspace);
       }
     }
     const runtimeInputPlanProof = runnerImageRuntimeInputPlanProof(
@@ -1804,7 +1807,7 @@ async function reconcileRunnerImage(
       context.repository.root,
       attempt.source.commit,
       workspace,
-      command,
+      nativeProofCommand(command),
       materializeSource,
       runnerImageProfile(attempt.profile),
     );
@@ -2602,7 +2605,8 @@ function validLegacyBuildRecord(
     }
   }
   const attemptObservedAt = Date.parse(attempt.observedAt);
-  return attemptObservedAt <= Date.parse(value.observedAt) &&
+  return typeof resolution.observedAt === "string" &&
+    attemptObservedAt <= Date.parse(value.observedAt) &&
     Date.parse(value.observedAt) <= Date.parse(resolution.observedAt);
 }
 
@@ -2705,7 +2709,7 @@ function validPublicationResolution(value: Record<string, unknown>): boolean {
   );
 }
 
-function validSourceAuthority(value: unknown): value is Readonly<{
+function validSourceAuthority(value: unknown): value is Record<string, unknown> & Readonly<{
   repository: string;
   commit: string;
   authoritySha256: string;
@@ -3731,6 +3735,17 @@ class CommandTimeoutError extends Error {
     super(`${label} timed out after ${timeoutMilliseconds}ms`);
     this.name = "CommandTimeoutError";
   }
+}
+
+// Native proof tools have no use for the publisher's Cloudflare identity.
+// A native environment must never be interpreted as release command options.
+function nativeProofCommand(
+  command: NonNullable<RunnerImageReleaseRuntime["command"]>,
+): RunnerImageNativeCommand {
+  return (executable, args, cwd, environment) => {
+    if (environment !== undefined) throw new Error("runner_image_native_environment_unsupported");
+    return command(executable, args, cwd, { omitProviderCredentials: true });
+  };
 }
 
 function releaseCommand(

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ProviderConnection, GitInstallPlanConnectionRequirement } from "takosumi-contract";
-import { connectionSettingChoices, continueVariables } from "../../../../../dashboard/src/views/new/install-attempt.ts";
+import { connectionSettingChoices, continueVariables, expiredInstallProviders } from "../../../../../dashboard/src/views/new/install-attempt.ts";
 const provider = "registry.opentofu.org/cloudflare/cloudflare";
 const requirement: GitInstallPlanConnectionRequirement = { provider, moduleLocalName: "cf", autoSelected: false,
   selectedConnectionId: "a", candidates: [{ id: "a", displayName: "A", scope: "personal", status: "verified" }] };
@@ -51,4 +51,14 @@ test("a generated proposal cannot replace a changed sensitive, typed or supplied
       variables: [variable], name: { current: "x", proposed: "x", conflict: false }, missing: [] } as const;
     expect(continueVariables(action, { deployment: draft })).toMatchObject({ ok: false, invalid: ["deployment"] });
   }
+});
+
+test("expired connection hints stay within the install owner and workspace and expose only provider sources", () => {
+  const expired = { ...connection, status: "expired" as const };
+  expect(expiredInstallProviders([expired], "me", "ws")).toEqual([provider]);
+  expect(expiredInstallProviders([{ ...expired, scope: "workspace", workspaceId: "ws" }], "me", "ws")).toEqual([provider]);
+  expect(expiredInstallProviders([
+    connection, { ...expired, ownerAccountId: "other" }, { ...expired, scope: "operator" },
+    { ...expired, scope: "workspace", workspaceId: "other" }, { ...expired, kind: "source_git_https_token" },
+  ], "me", "ws")).toEqual([]);
 });

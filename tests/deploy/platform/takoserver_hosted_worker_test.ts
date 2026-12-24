@@ -456,3 +456,57 @@ test("storage profile RunOwner refuses missing selector or incomplete graph befo
     expect(() => new entry.OpenTofuRunOwnerObject({ storage: {} } as never, invalid as never)).toThrow();
   }
 });
+
+test("private execution lookup rejects caller funding and resolves only exact Plan references", async () => {
+  const { readPlatformRunnerExecution } = await import("../../../deploy/platform/worker.ts");
+  const lookup = { workspaceId: "ws_1", planRunId: "plan_1", phase: "admit" } as const;
+  const env = { TAKOSUMI_BILLING_REQUIRED: "1" } as never;
+  const calls: unknown[] = [];
+  const operations = async () => ({
+    controller: { readRunnerExecution(input: unknown) { calls.push(input); return null; } },
+  } as never);
+  expect(await readPlatformRunnerExecution({} as never, lookup, operations)).toBeNull();
+  for (const patch of [{ funding: "self" }, { workspaceId: " " }, { phase: "settle" },
+    { phase: "unknown" }, { planRunId: "../another" }, { applyRunId: "app_1" }, { billingSubjectId: "x" }]) {
+    expect(await readPlatformRunnerExecution(env, { ...lookup, ...patch } as never, operations)).toBeNull();
+  }
+  expect(calls).toEqual([]);
+  const close = { ...lookup, phase: "settle", applyRunId: "apply_1" } as const;
+  await readPlatformRunnerExecution(env, lookup, operations);
+  await readPlatformRunnerExecution(env, close, operations);
+  expect(calls).toEqual([lookup, close]);
+});
+
+test("private Runner dispatch requires observed billing and only exact opaque identifiers",async()=>{
+  const {resumePlatformRunnerPlan}=await import("../../../deploy/platform/worker.ts");
+  const calls:unknown[]=[];
+  const operations=async()=>({controller:{resumeRunnerPlan(input:unknown){calls.push(input);return true;}}} as never);
+  const input={workspaceId:"workspace",planRunId:"plan",billingSubjectId:"payer"};
+  const env={TAKOSUMI_BILLING_REQUIRED:"1",TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS:"1"};
+  for(const patch of [{TAKOSUMI_BILLING_REQUIRED:undefined},{TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS:undefined}]){
+    expect(await resumePlatformRunnerPlan({...env,...patch} as never,input,operations)).toBe(false);
+  }
+  for(const patch of [{funding:"official"},{amount:0},{planRunId:""},{workspaceId:".."}]){
+    expect(await resumePlatformRunnerPlan(env as never,{...input,...patch},operations)).toBe(false);
+  }
+  expect(calls).toEqual([]);
+  expect(await resumePlatformRunnerPlan(env as never,input,operations)).toBe(true);
+  expect(calls).toEqual([input]);
+});
+
+test("scoped Runner proof and wake reject other Workspaces before opening Control", async () => {
+  const { readPlatformRunnerExecution, resumePlatformRunnerPlan } = await import("../../../deploy/platform/worker.ts");
+  const env = { TAKOSUMI_BILLING_REQUIRED: "1", TAKOSUMI_ENVIRONMENT: "staging",
+    TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID: "selected", TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "1" };
+  let opened = 0;
+  const open = async () => {
+    opened++;
+    return { controller: { readRunnerExecution: () => null, resumeRunnerPlan: () => true } } as never;
+  };
+  for (const workspaceId of ["other", "selected"]) {
+    const run = { workspaceId, planRunId: "plan" };
+    await readPlatformRunnerExecution(env as never, { ...run, phase: "admit" }, open);
+    expect(await resumePlatformRunnerPlan(env as never, { ...run, billingSubjectId: "payer" }, open)).toBe(workspaceId === "selected");
+    expect(opened).toBe(workspaceId === "selected" ? 2 : 0);
+  }
+});

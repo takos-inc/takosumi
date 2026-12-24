@@ -77,7 +77,7 @@ async function fixture() {
       addMember: async () => { throw new Error("A suspended account cannot reach the member writer"); },
       acceptTransfer: async () => { throw new Error("A suspended account cannot reach the transfer writer"); },
     },
-    workspaces: { getWorkspace: async () => ({ id: workspaceId, ownerUserId: subject }) },
+    workspaces: { getWorkspace: async (id: string) => ({ id, ownerUserId: subject }) },
     members: { getMember: async () => ({ workspaceId, accountId: subject, status: memberStatus, roles: ["owner"] }) },
     listCapsuleRunsPage: async () => ({ runs: [] }),
   } as unknown as ControlPlaneOperations;
@@ -163,6 +163,50 @@ test("shared Control checks the PAT, its scopes, app fence and current Workspace
   h.removeAppRole();
   expect((await h.control(request(runsPath)))?.status).toBe(403);
   expect(h.browserCalls()).toBe(0);
+});
+
+test("shared PAT control enforces active Workspace membership and fails closed on retired TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION", async () => {
+  const h = await fixture();
+  const token = "synthetic-next-machine-key";
+  await h.store.savePersonalAccessToken(token, {
+    tokenId: "pat_next_machine", tokenPrefix: "fixture", subject, name: "Next machine fixture",
+    scopes: ["read", "write"], createdAt: h.now,
+  });
+  const retiredCalls: string[] = [];
+  const proxiedHosted = new Proxy(h.env.HOSTED as Record<string, unknown>, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && !(prop in target)) {
+        return async () => {
+          retiredCalls.push(prop);
+          throw new TypeError(`RPC receiver does not implement ${prop}`);
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const activeEnv = { ...h.env, HOSTED: proxiedHosted } as CloudflareWorkerEnv;
+  const get = (chosen = activeEnv) => h.control(new Request(origin + "/api/v1/workspaces/" + workspaceId, {
+    headers: bearer(token),
+  }), chosen);
+  expect((await get())?.status).toBe(200);
+  const scopedToken = "synthetic-next-workspace-key";
+  await h.store.savePersonalAccessToken(scopedToken, {
+    tokenId: "pat_next_workspace", tokenPrefix: "fixture", subject, name: "Next Workspace fixture",
+    scopes: ["read"], workspaceId, createdAt: h.now,
+  });
+  expect((await h.control(new Request(origin + "/api/v1/workspaces/" + workspaceId, {
+    headers: bearer(scopedToken),
+  }), activeEnv))?.status).toBe(200);
+  h.setMemberStatus("suspended");
+  expect((await get())?.status).toBe(403);
+  h.setMemberStatus("active");
+  const wrongScope = await h.control(new Request(origin + "/api/v1/workspaces/ws_else", {
+    headers: bearer(token),
+  }), activeEnv);
+  expect(wrongScope?.status).toBe(403);
+  // Retired flag fails closed (503) without invoking removed Hosted RPC methods.
+  expect((await get({ ...activeEnv, TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv))?.status).toBe(503);
+  expect(retiredCalls).toEqual([]);
 });
 
 test("shared PATs cannot use app management or a pending transfer while membership is suspended", async () => {

@@ -27,6 +27,8 @@ export const PUBLIC_SESSION_CONTROL_ENDPOINTS: readonly PublicSessionControlEndp
     { method: "POST", path: "/api/v1/capsules/{capsuleId}/ownership-transfers", summary: "Offer app ownership to another account", auth: "account-session" },
     { method: "POST", path: "/api/v1/ownership-transfers/{transferId}/accept", summary: "Accept ownership after draining; reset provider bindings", auth: "account-session" },
     { method: "DELETE", path: "/api/v1/ownership-transfers/{transferId}", summary: "Cancel a pending app ownership transfer", auth: "account-session" },
+    { method: "PUT", path: "/api/v1/install-plans/runner-preference", summary: "Save the current account's Runner preference for new installs", auth: "account-session" },
+    { method: "PUT", path: "/api/v1/workspaces/{workspaceId}/install-plans/runner-preference", summary: "Save the caller's Runner preference for this Workspace", auth: "account-session" },
     { method: "POST", path: "/api/v1/install-plans", summary: "Create an app install attempt owned by the caller", auth: "account-session" },
     { method: "GET", path: "/api/v1/usage", summary: "List usage charged to the caller", auth: "account-session" },
     { method: "GET", path: "/api/v1/install-plans", summary: "List the caller's own open install attempts in every namespace (open=1; account credential)", auth: "account-session", queryParameters: [{ name: "open", in: "query", required: true, schema: { type: "string", enum: ["1", "true"] } }] },

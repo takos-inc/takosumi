@@ -1,4 +1,4 @@
-import type { Run } from "../../lib/control-api.ts";
+import type { Run } from "../../lib/control-api-core.ts";
 
 type UninstallFlowRunSnapshot = Pick<
   Run,

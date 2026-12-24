@@ -14,7 +14,22 @@
 import { t } from "../i18n/index.ts";
 import type { MessageKey } from "../i18n/index.ts";
 
+const PLAN_BILLING_DENIAL_HINTS = {
+  plan_billing_denied: "runError.planBillingDenied",
+  plan_billing_subscription_required: "runError.planBillingSubscriptionRequired",
+  plan_billing_monthly_spending_limit: "runError.planBillingMonthlySpendingLimit",
+  plan_billing_payment_method_required: "runError.planBillingPaymentMethodRequired",
+  plan_billing_sales_paused: "runError.planBillingSalesPaused",
+  plan_billing_billing_permission_required: "runError.planBillingPermissionRequired",
+  plan_billing_payment_required: "runError.planBillingPaymentRequired",
+} as const satisfies Record<string, MessageKey>;
+
+export function isPlanBillingDenial(code: string | undefined): boolean {
+  return code !== undefined && Object.hasOwn(PLAN_BILLING_DENIAL_HINTS, code);
+}
+
 const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
+  ...PLAN_BILLING_DENIAL_HINTS,
   source_sync_failed: "runError.sourceSyncFailed",
   source_ref_not_found: "runError.sourceRefNotFound",
   state_generation_mismatch: "runError.stateGenerationMismatch",
@@ -109,6 +124,12 @@ export function runFailureShowsHealthyStillRunning(
 const ALLOWANCE_DIAGNOSTIC_PATTERN =
   /\b(?:402\s+payment\s+required|payment_required|allowance_exhausted|insufficient_allowance|credit_limit_exceeded|allowance\s+(?:exhausted|exceeded|limit))\b/iu;
 
+/** Translate a run-error key, falling back to `run.summary.failedHint` if unloaded. */
+function translateRunHint(key: MessageKey): string {
+  const rendered = t(key);
+  return rendered === key ? t("run.summary.failedHint") : rendered;
+}
+
 /** Friendly failure hint for a run summary, never exposing the raw error code. */
 export function runFailureHint(
   errorCode: string | undefined,
@@ -116,18 +137,18 @@ export function runFailureHint(
 ): string {
   const key = errorCode ? KNOWN_RUN_ERROR_HINTS[errorCode] : undefined;
   if (key && key !== "runError.applyFailed" && key !== "runError.planFailed" && key !== "runError.runFailed") {
-    return t(key);
+    return translateRunHint(key);
   }
   if (diagnostics?.length) {
     for (const diag of diagnostics) {
       if (diag.code && KNOWN_RUN_ERROR_HINTS[diag.code] === "runError.allowanceExhausted") {
-        return t("runError.allowanceExhausted");
+        return translateRunHint("runError.allowanceExhausted");
       }
       const text = `${diag.message ?? ""} ${diag.detail ?? ""}`;
       if (ALLOWANCE_DIAGNOSTIC_PATTERN.test(text)) {
-        return t("runError.allowanceExhausted");
+        return translateRunHint("runError.allowanceExhausted");
       }
     }
   }
-  return t(key ?? "run.summary.failedHint");
+  return translateRunHint(key ?? "run.summary.failedHint");
 }

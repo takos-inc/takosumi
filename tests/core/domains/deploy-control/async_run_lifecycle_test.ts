@@ -2475,7 +2475,7 @@ test("state generation: a stale plan is rejected at apply (state_generation_mism
   // currentStateVersion guard, to prove both admission and execution reject it.
   const stalePlan = (await store.getPlanRun(updateB.id))!;
   const forgedId = "plan_forged_stale";
-  const forgedInputs = { planRunId: forgedId, variables: {} } as const;
+  const forgedInputs = { planRunId: forgedId, variables: {}, runnerAssignment: stalePlan.runnerAssignment } as const;
   const forgedPlan = {
     ...stalePlan,
     id: forgedId,

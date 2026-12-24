@@ -1,5 +1,12 @@
-import { expect, test } from "bun:test";
-import { identityContextFixture, acceptIsolatedIdentityContexts, isolatedContextReconciler, contextA, contextB } from "../fixtures/identity-context-fixture.ts";
+import { afterEach, expect, test } from "bun:test";
+import {
+  acceptIsolatedIdentityContexts,
+  closeActiveIdentityContextFixtures,
+  contextA,
+  contextB,
+  identityContextFixture,
+  isolatedContextReconciler,
+} from "../fixtures/identity-context-fixture.ts";
 import { createAccountsIdentityReconciliationAuthority, identityMergeOwnerContext } from "../../../../accounts/service/src/control-identity-reconciler.ts";
 import { createAccountsOwnerOperationReader } from "../../../../accounts/service/src/owner-operation-admission.ts";
 import { consentIdentityMerge, activateIdentityMerge } from "../../../../accounts/service/src/identity-merge.ts";
@@ -12,52 +19,59 @@ import type { ControlIdentityReceipt } from "../../../../contract/identity-recon
 const ownerKinds = ["financial", "hosted-intents", "rp-sessions", "resource-bindings"] as const;
 const retryFixture = { pendingCapacity: 100, assertAvailable: async () => {} };
 
+afterEach(() => closeActiveIdentityContextFixtures(), 15_000);
+
 /** Synthetic Core and external receipts exercise Accounts read custody only.
  * Actual Core application/crash/rollback coverage is in the adjacent suite. */
 async function fixture(kind: "memory" | "d1" | "postgres" | "native-d1" = "memory") {
   const f = await identityContextFixture(kind);
-  let operation = await acceptIsolatedIdentityContexts(f.store, f.operation, f.now);
-  let clock = f.now;
-  let coreReceipt: ControlIdentityReceipt | undefined;
-  const target = { ownerKind: "hosted-intents" as const, ownerClientId: "isolated-owner-admission", targetBindingDigest: await sha256Text("isolated-owner-admission-graph") };
-  const authority = createAccountsIdentityReconciliationAuthority({ store: f.store, now: () => clock });
-  const plan = (await f.store.findIdentityMergeContextPlan!(operation.contextPlan!.planId))!;
-  const control = { async read() { return { plan: plan.controlPlan, ...(coreReceipt ? { receipt: coreReceipt } : {}), status: coreReceipt ? "applied" as const : "prepared" as const, revision: coreReceipt?.revision ?? 0 }; } };
-  const reader = createAccountsOwnerOperationReader({ store: f.store, authority, control, target, now: () => clock });
-  const request = (purpose: OwnerOperationRequest["purpose"]): OwnerOperationRequest => ({ operationId: operation.operationId, kind: "merge", planDigest: operation.contextPlan!.planDigest, purpose });
-  let contextEvidence: OwnerOperationContextEvidence;
-  async function reserve() {
-    operation = await consentIdentityMerge({ store: f.store, operation, session: f.session(), now: f.now, consent: true,
-      retryCapability: retryFixture, reconciler: isolatedContextReconciler(f.store, f.now) });
-    const admission = (await authority.readMergeAdmission({ operationId: operation.operationId, phase: "reserved", planDigest: operation.contextPlan!.planDigest }))!;
-    coreReceipt = { operationId: operation.operationId, receiptId: "isolated-core-original", authorityVersion: "control-identity-reconciliation/v1", kind: "merge-applied",
-      planDigest: operation.contextPlan!.planDigest, inventoryDigest: await sha256Text("isolated-core-after-census"), revision: 1, recordedAt: new Date(f.now).toISOString(), personalWorkspaceId: plan.controlPlan.personalWorkspaceId };
-    const context = { ...await identityMergeOwnerContext(operation, admission, plan), controlReceiptId: coreReceipt.receiptId };
-    const body = { version: "takosumi.accounts.owner-context@v1" as const, context, coreReceipt, target, capturedOperationRevision: operation.revision, capturedAt: f.now };
-    contextEvidence = { ...body, evidenceId: await ownerOperationContextEvidenceId(body) };
-    expect(await f.store.createOwnerOperationContextEvidence!(contextEvidence)).toBe(true);
-    return contextEvidence;
-  }
-  async function owners() {
-    const result = {} as Record<typeof ownerKinds[number], OwnerOperationReceiptEvidence>;
-    for (const ownerKind of ownerKinds) {
-      const r = { contextEvidenceId: contextEvidence.evidenceId, ownerKind,
-        receipt: { ...contextEvidence.context, receiptId: `isolated-${ownerKind}-original`, ownerId: `isolated-${ownerKind}`, ownerVersion: "fixture/v1", recordedAt: f.now }, observedAt: f.now };
-      expect(await f.store.createOwnerOperationReceiptEvidence!(r)).toBe(true);
-      result[ownerKind] = r;
+  try {
+    let operation = await acceptIsolatedIdentityContexts(f.store, f.operation, f.now);
+    let clock = f.now;
+    let coreReceipt: ControlIdentityReceipt | undefined;
+    const target = { ownerKind: "hosted-intents" as const, ownerClientId: "isolated-owner-admission", targetBindingDigest: await sha256Text("isolated-owner-admission-graph") };
+    const authority = createAccountsIdentityReconciliationAuthority({ store: f.store, now: () => clock });
+    const plan = (await f.store.findIdentityMergeContextPlan!(operation.contextPlan!.planId))!;
+    const control = { async read() { return { plan: plan.controlPlan, ...(coreReceipt ? { receipt: coreReceipt } : {}), status: coreReceipt ? "applied" as const : "prepared" as const, revision: coreReceipt?.revision ?? 0 }; } };
+    const reader = createAccountsOwnerOperationReader({ store: f.store, authority, control, target, now: () => clock });
+    const request = (purpose: OwnerOperationRequest["purpose"]): OwnerOperationRequest => ({ operationId: operation.operationId, kind: "merge", planDigest: operation.contextPlan!.planDigest, purpose });
+    let contextEvidence: OwnerOperationContextEvidence;
+    async function reserve() {
+      operation = await consentIdentityMerge({ store: f.store, operation, session: f.session(), now: f.now, consent: true,
+        retryCapability: retryFixture, reconciler: isolatedContextReconciler(f.store, f.now) });
+      const admission = (await authority.readMergeAdmission({ operationId: operation.operationId, phase: "reserved", planDigest: operation.contextPlan!.planDigest }))!;
+      coreReceipt = { operationId: operation.operationId, receiptId: "isolated-core-original", authorityVersion: "control-identity-reconciliation/v1", kind: "merge-applied",
+        planDigest: operation.contextPlan!.planDigest, inventoryDigest: await sha256Text("isolated-core-after-census"), revision: 1, recordedAt: new Date(f.now).toISOString(), personalWorkspaceId: plan.controlPlan.personalWorkspaceId };
+      const context = { ...await identityMergeOwnerContext(operation, admission, plan), controlReceiptId: coreReceipt.receiptId };
+      const body = { version: "takosumi.accounts.owner-context@v1" as const, context, coreReceipt, target, capturedOperationRevision: operation.revision, capturedAt: f.now };
+      contextEvidence = { ...body, evidenceId: await ownerOperationContextEvidenceId(body) };
+      expect(await f.store.createOwnerOperationContextEvidence!(contextEvidence)).toBe(true);
+      return contextEvidence;
     }
-    return result;
+    async function owners() {
+      const result = {} as Record<typeof ownerKinds[number], OwnerOperationReceiptEvidence>;
+      for (const ownerKind of ownerKinds) {
+        const r = { contextEvidenceId: contextEvidence.evidenceId, ownerKind,
+          receipt: { ...contextEvidence.context, receiptId: `isolated-${ownerKind}-original`, ownerId: `isolated-${ownerKind}`, ownerVersion: "fixture/v1", recordedAt: f.now }, observedAt: f.now };
+        expect(await f.store.createOwnerOperationReceiptEvidence!(r)).toBe(true);
+        result[ownerKind] = r;
+      }
+      return result;
+    }
+    async function activate() {
+      const r = await owners();
+      operation = await activateIdentityMerge({ store: f.store, operation, now: f.now, reconciler: { reconcile: async () => ({
+        operationId: operation.operationId, sourceSubject: contextB, targetSubject: contextA, externalBindings: r["resource-bindings"].receipt.receiptId,
+        workspaceMembership: coreReceipt!.receiptId, billingLedger: r.financial.receipt.receiptId, consumerIntentCustody: r["hosted-intents"].receipt.receiptId,
+        rpSessions: r["rp-sessions"].receipt.receiptId, personalWorkspaceId: plan.controlPlan.personalWorkspaceId, reconciledAt: f.now,
+      }) } });
+    }
+    return { ...f, authority, control, target, reader, request, reserve, activate, operation: () => operation,
+      evidence: () => contextEvidence, time(value: number) { clock = value; }, nowValue: () => clock };
+  } catch (error) {
+    await f.close().catch(() => {});
+    throw error;
   }
-  async function activate() {
-    const r = await owners();
-    operation = await activateIdentityMerge({ store: f.store, operation, now: f.now, reconciler: { reconcile: async () => ({
-      operationId: operation.operationId, sourceSubject: contextB, targetSubject: contextA, externalBindings: r["resource-bindings"].receipt.receiptId,
-      workspaceMembership: coreReceipt!.receiptId, billingLedger: r.financial.receipt.receiptId, consumerIntentCustody: r["hosted-intents"].receipt.receiptId,
-      rpSessions: r["rp-sessions"].receipt.receiptId, personalWorkspaceId: plan.controlPlan.personalWorkspaceId, reconciledAt: f.now,
-    }) } });
-  }
-  return { ...f, authority, control, target, reader, request, reserve, activate, operation: () => operation,
-    evidence: () => contextEvidence, time(value: number) { clock = value; }, nowValue: () => clock };
 }
 
 for (const kind of ["memory", "d1", "postgres", "native-d1"] as const) {

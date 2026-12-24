@@ -1,5 +1,7 @@
-import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { afterAll, expect, test } from "bun:test";
+import { join } from "node:path";
+import { closedD1Template, rethrowAfterCleanup, withD1Cleanup } from "../../../helpers/closed_d1_template.ts";
+import type { Miniflare } from "miniflare";
 import type { WorkspaceBillingBinding } from "takosumi-contract";
 import type { InterfaceBinding } from "takosumi-contract/interfaces";
 import type {
@@ -15,8 +17,9 @@ import {
 } from "../../../../core/domains/interfaces/stores.ts";
 import { createSqlInterfaceStores } from "../../../../core/domains/interfaces/sql_stores.ts";
 import { createD1InterfaceStores } from "../../../../core/domains/interfaces/d1_stores.ts";
-import { CloudflareD1OpenTofuControlStore } from "../../../../worker/src/d1_opentofu_store.ts";
+import { CloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../../worker/src/d1_opentofu_store.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 import { workerdD1Database, workerdD1Module } from "../../../helpers/deploy-control/workerd_d1.ts";
 
 const NOW = Date.parse("2026-10-16T12:00:00.000Z");
@@ -33,6 +36,23 @@ interface Backend {
     readonly close: () => Promise<void>;
   }>;
 }
+
+function identityRuntime(directory?: string) {
+  return isolatedD1Runtime({
+    ...(directory ? { d1Persist: join(directory, "d1") } : {}),
+    compatibilityDate: "2026-07-17",
+    modules: [workerdD1Module("control-identity-reconciliation.mjs")],
+    d1Databases: { CONTROL: "control-identity-reconciliation" },
+  });
+}
+
+const identitySchema = closedD1Template("identity-reconciliation", async (directory) => {
+  const runtime = await identityRuntime(directory);
+  await withD1Cleanup(async () => {
+    await ensureD1OpenTofuLedgerSchema(workerdD1Database(runtime));
+  }, () => runtime.dispose());
+});
+afterAll(() => identitySchema.close());
 
 const backends: readonly Backend[] = [
   {
@@ -63,29 +83,60 @@ const backends: readonly Backend[] = [
   },
   {
     label: "native-d1",
-    async open() {
-      const runtime = new Miniflare({
-        compatibilityDate: "2026-07-17",
-        modules: [workerdD1Module("control-identity-reconciliation.mjs")],
-        d1Databases: { CONTROL: "control-identity-reconciliation" },
-      });
-      const db = workerdD1Database(runtime);
-      return {
-        first: new CloudflareD1OpenTofuControlStore(db),
-        second: new CloudflareD1OpenTofuControlStore(db),
-        bindings: createD1InterfaceStores(db).bindings,
-        async corruptPin(binding) {
-          await db.prepare(`update workspace_billing_bindings
-            set organization_ref = ?, record_json = ? where workspace_id = ?`)
-            .bind(binding.organizationRef, JSON.stringify(binding), binding.workspaceId).run();
-        },
-        close: () => runtime.dispose(),
-      };
-    },
+    open: () => openNativeIdentity(true),
   },
 ];
 
 type Resources = Awaited<ReturnType<Backend["open"]>>;
+async function openNativeIdentity(prepared: boolean): Promise<Resources> {
+  const seed = prepared ? await identitySchema.open() : undefined;
+  let runtime: Miniflare | undefined;
+  async function close() {
+    await withD1Cleanup(
+      async () => { await runtime?.dispose(); },
+      async () => { await seed?.close(); },
+    );
+  }
+  try {
+    runtime = await identityRuntime(seed?.directory);
+    const db = workerdD1Database(runtime);
+    return {
+      first: new CloudflareD1OpenTofuControlStore(db),
+      second: new CloudflareD1OpenTofuControlStore(db),
+      bindings: createD1InterfaceStores(db).bindings,
+      async corruptPin(binding) {
+        await db.prepare(`update workspace_billing_bindings
+          set organization_ref = ?, record_json = ? where workspace_id = ?`)
+          .bind(binding.organizationRef, JSON.stringify(binding), binding.workspaceId).run();
+      },
+      close,
+    };
+  } catch (error) { return rethrowAfterCleanup(error, close); }
+}
+
+// Keep the original automatic, empty-store bootstrap as well as proving
+// that neither copy of the prepared schema inherits any Workspace.
+test("native D1 identity setup starts empty on cold boot and on independent copies", async () => {
+  let previous: string | undefined;
+  for (const prepared of [false, true, true]) {
+    const resources = await openNativeIdentity(prepared);
+    await withD1Cleanup(async () => {
+      if (previous) expect(await resources.first.getWorkspace(previous)).toBeUndefined();
+      let sequence = 0;
+      const workspaces = new WorkspacesService({
+        store: resources.first,
+        newId: (kind) => `${kind}_cold_fixture_${++sequence}`,
+        now: () => new Date(NOW),
+      });
+      const workspace = await workspaces.ensurePersonalWorkspaceForSharedAccount(
+        "identity_cold_owner", "identity-cold-owner",
+      );
+      expect((await resources.second.getWorkspace(workspace.id))?.id).toBe(workspace.id);
+      previous = workspace.id;
+    }, resources.close);
+  }
+}, 60_000);
+
 let caseSequence = 0;
 
 async function context(resources: Resources, pendingSourceBilling = false) {

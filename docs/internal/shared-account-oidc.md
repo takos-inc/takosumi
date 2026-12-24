@@ -25,6 +25,8 @@ Organization, resource, ledger or pending billing-operation references.
 Ordinary self-host login, installed/Capsule client pairwise subjects, Interface
 OAuth, PAT and session-only business endpoints keep their existing contracts.
 Shared profile admission is limited to the explicit directory route below.
+The optional [official management authorization](./official-management-authorization.md)
+is a separate Control composition and does not follow from login alone.
 
 ## Registration and protocol
 

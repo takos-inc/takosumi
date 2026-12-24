@@ -4,15 +4,20 @@
  * (`TAKOSUMI_OPERATOR_NAME`, `TAKOSUMI_SUPPORT_EMAIL`, `TAKOSUMI_SUPPORT_URL`)
  * or host `legal.*` extension contributions, never hardcoded in OSS Core.
  */
+import "../../styles/legal.css";
 import { A, useParams } from "@solidjs/router";
-import { createEffect, For, Show } from "solid-js";
+import { createEffect, For, lazy, Show, Suspense } from "solid-js";
 import type { TakosumiOperatorLegalInfo } from "takosumi-contract";
 import {
   dashboardProductName,
   runtimeOperatorLegal,
 } from "../../lib/runtime-capabilities.ts";
 import { locale, setDocumentTitle, t } from "../../i18n/index.ts";
-import NotFoundView from "../NotFoundView.tsx";
+import { routeModule } from "../../lib/route-module.ts";
+import RuntimeDiscovery from "../../components/RuntimeDiscovery.tsx";
+import LogoMark from "../account/components/brand/LogoMark.tsx";
+
+const NotFoundView = lazy(routeModule(() => import("../NotFoundView.tsx")));
 
 type LegalPage =
   | "terms-of-service"
@@ -84,7 +89,7 @@ function buildCopy(
           {
             heading: "3. 外部接続先・免責",
             paragraphs: [
-              "Takosumi を通じて接続する外部インフラ・アプリ・データの管理および課金責任は、利用者および各接続先事業者に帰属します。無料枠は現状有姿（AS-IS）で提供され、特定目的への適合性や継続稼働を保証しません。",
+              "Takosumi を通じて接続する外部インフラ・アプリ・データの管理および課金責任は、利用者および各接続先事業者に帰属します。このサービスの提供条件や稼働保証については、運用者が公開する規約をご確認ください。",
             ],
           },
         ],
@@ -117,13 +122,13 @@ function buildCopy(
       },
       "refund-policy": {
         title: "返金ポリシー",
-        lead: "無料枠には Takosumi のプラットフォーム利用料金が発生しません。OSS Takosumi 自体は支払いを処理しません。",
+        lead: "このサービスの料金と返金条件は、運用者が公開する規約をご確認ください。OSS Takosumi 自体は支払いを処理しません。",
         sections: [
           {
-            heading: "1. 無料枠および外部接続先の料金",
+            heading: "1. サービスと外部接続先の料金",
             paragraphs: [
-              "無料枠の利用においてプラットフォーム利用料金の請求や返金は発生しません。利用者が接続した外部クラウド・ホスティング先で発生する料金・返金・クレジットの条件は、各事業者の規約に従います。",
-              "有料機能を提供する運用者の環境では、その運用者が公開する返金規約および適用法令が適用されます。",
+              "接続した外部クラウドやホスティング先の料金、返金、クレジットには、各事業者の規約が適用されます。",
+              "このサービスの利用料については、運用者の返金規約と適用法令に従います。",
             ],
           },
         ],
@@ -135,7 +140,7 @@ function buildCopy(
           {
             heading: "1. アプリ・接続先の削除とアカウント削除",
             paragraphs: [
-              "各アプリの設定画面からアンインストールを実行すると、確認のうえで管理対象リソースの削除が行われます。接続先認証情報は「接続先」画面からいつでも削除でき、即時に利用できなくなります。",
+              "各アプリの設定画面からアンインストールを実行すると、確認のうえで管理対象リソースの削除が行われます。接続先認証情報は「接続」画面からいつでも削除でき、即時に利用できなくなります。",
               "アカウント自体の完全削除はサポートページ記載の窓口までご依頼ください。有料機能を提供する運用者の環境では、運用者の管理画面と規約に従って更新停止・解約を行ってください。",
             ],
           },
@@ -179,7 +184,7 @@ function buildCopy(
         {
           heading: "3. External Providers and Disclaimer",
           paragraphs: [
-            "External infrastructure, apps, and provider charges created through your connections remain between you and the external provider. Free-tier access is provided as-is without warranties of uninterrupted availability or fitness for a particular purpose.",
+            "External infrastructure, apps, and provider charges created through your connections remain between you and the external provider. Check your operator’s terms for service availability and any applicable warranties.",
           ],
         },
       ],
@@ -212,13 +217,13 @@ function buildCopy(
     },
     "refund-policy": {
       title: "Refund Policy",
-      lead: "Free-tier usage has no platform fee. OSS Takosumi does not process payments.",
+      lead: "Check your operator’s terms for service fees and refund conditions. OSS Takosumi does not process payments.",
       sections: [
         {
-          heading: "1. Free Tier and External Provider Charges",
+          heading: "1. Service and external provider charges",
           paragraphs: [
-            "No platform charges or refunds apply to free-tier usage. Any fees, credits, or refunds for external hosting or cloud providers you connect are governed by that external provider's terms.",
-            "Where an operator offers paid functionality on a separate deployment, refund and credit conditions are defined by that operator's published terms and applicable law.",
+            "Each external provider you connect sets its own terms for fees, credits and refunds.",
+            "For this service, refunds and credits are governed by the operator’s published terms and applicable law.",
           ],
         },
       ],
@@ -252,6 +257,26 @@ function buildCopy(
   };
 }
 
+/** Allow only credential-free `https:` or `mailto:` support links. */
+export function safeSupportUrl(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol === "https:") {
+      if (!url.hostname || url.username || url.password) return undefined;
+      return url.href;
+    }
+    if (url.protocol === "mailto:") {
+      if (!url.pathname.trim() || url.username || url.password) return undefined;
+      return url.href;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export default function LegalView(props: Props) {
   const params = useParams();
   // An unknown /legal/<slug> used to silently render the Terms page under the
@@ -263,6 +288,7 @@ export default function LegalView(props: Props) {
   };
   const language = () => (locale().startsWith("ja") ? "ja" : "en");
   const legal = () => runtimeOperatorLegal();
+  const supportHref = () => safeSupportUrl(legal()?.supportUrl);
   const docs = () => buildCopy(language(), legal());
   const copy = () => docs()[page() ?? "terms-of-service"];
   createEffect(() => {
@@ -271,11 +297,21 @@ export default function LegalView(props: Props) {
   });
 
   return (
-    <Show when={page()} fallback={<NotFoundView />}>
+    <Show
+      when={page()}
+      fallback={
+        <Suspense>
+          <NotFoundView />
+        </Suspense>
+      }
+    >
       <main class="legal-page">
         <section class="legal-card" aria-labelledby="legal-title">
           <header class="legal-header">
             <A class="legal-brand" href="/">
+              <span aria-hidden="true">
+                <LogoMark size={24} />
+              </span>
               {dashboardProductName()}
             </A>
             <A class="legal-sign-in" href="/sign-in">
@@ -298,37 +334,43 @@ export default function LegalView(props: Props) {
           </nav>
           <article class="legal-content">
             <h1 id="legal-title">{copy().title}</h1>
-            <p class="legal-lead">{copy().lead}</p>
-            <For each={copy().sections}>
-              {(section) => (
-                <section class="legal-section">
-                  <h2>{section.heading}</h2>
-                  <For each={section.paragraphs}>
-                    {(paragraph) => <p>{paragraph}</p>}
-                  </For>
+            <RuntimeDiscovery>
+              <p class="legal-lead">{copy().lead}</p>
+              <For each={copy().sections}>
+                {(section) => (
+                  <section class="legal-section">
+                    <h2>{section.heading}</h2>
+                    <For each={section.paragraphs}>
+                      {(paragraph) => <p>{paragraph}</p>}
+                    </For>
+                  </section>
+                )}
+              </For>
+              <Show when={page() === "support" && (legal()?.supportEmail || supportHref())}>
+                <section class="legal-section" data-testid="legal-operator-contact">
+                  <Show when={legal()?.supportEmail}>
+                    {(email) => (
+                      <p>
+                        <a href={`mailto:${email()}`}>{email()}</a>
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={supportHref()}>
+                    {(url) => (
+                      <p>
+                        <a
+                          href={url()}
+                          target={url().startsWith("mailto:") ? undefined : "_blank"}
+                          rel={url().startsWith("mailto:") ? undefined : "noopener noreferrer"}
+                        >
+                          {url()}
+                        </a>
+                      </p>
+                    )}
+                  </Show>
                 </section>
-              )}
-            </For>
-            <Show when={page() === "support" && (legal()?.supportEmail || legal()?.supportUrl)}>
-              <section class="legal-section" data-testid="legal-operator-contact">
-                <Show when={legal()?.supportEmail}>
-                  {(email) => (
-                    <p>
-                      <a href={`mailto:${email()}`}>{email()}</a>
-                    </p>
-                  )}
-                </Show>
-                <Show when={legal()?.supportUrl}>
-                  {(url) => (
-                    <p>
-                      <a href={url()} target="_blank" rel="noopener noreferrer">
-                        {url()}
-                      </a>
-                    </p>
-                  )}
-                </Show>
-              </section>
-            </Show>
+              </Show>
+            </RuntimeDiscovery>
           </article>
         </section>
       </main>

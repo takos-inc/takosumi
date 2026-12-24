@@ -5,6 +5,7 @@
  */
 import { A, useLocation } from "@solidjs/router";
 import { For } from "solid-js";
+import { browseTabState } from "../../../../lib/tab-browse.ts";
 import { isNavActive, PRIMARY_NAV } from "./nav.ts";
 import { t } from "../../../../i18n/index.ts";
 
@@ -16,6 +17,7 @@ export default function MobileTabs() {
         {(tab) => (
           <A
             href={tab.href}
+            state={browseTabState(tab.href, loc)}
             class="mobile-tab"
             classList={{ active: isNavActive(loc.pathname, tab) }}
             aria-current={isNavActive(loc.pathname, tab) ? "page" : undefined}

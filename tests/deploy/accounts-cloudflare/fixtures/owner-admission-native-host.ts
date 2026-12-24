@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createD1TestDirectory, disposeD1TestDirectory } from "../../../helpers/closed_d1_template.ts";
 import { D1AccountsStore } from "../../../../accounts/service/src/d1-store.ts";
 import { applyD1AccountsMigrationBatch, loadD1AccountsMigrationCatalog } from "../../../../accounts/service/src/d1-migrations.ts";
 import { ensureD1OpenTofuLedgerSchema } from "../../../../worker/src/d1_opentofu_store.ts";
@@ -17,13 +19,20 @@ const { Miniflare } = await import(input.miniflareModuleUrl) as typeof import("m
 const { bindings, fixture, issuerSource, ownerSource, salt, serviceId, targetDigest } = input;
 let assertions = 0;
 function equal(actual: unknown, expected: unknown) { assertions++; assert.deepStrictEqual(actual, expected); }
-const runtime = new Miniflare({ workers: [
-  { name: "issuer", modules: true, script: issuerSource, compatibilityDate: AUTH_STAGING_COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat"], bindings,
-    d1Databases: { TAKOSUMI_ACCOUNTS_DB: "owner-admission-accounts", TAKOSUMI_CONTROL_DB: "owner-admission-control" } },
-  { name: "owner", modules: true, script: ownerSource, compatibilityDate: AUTH_STAGING_COMPATIBILITY_DATE,
-    serviceBindings: { PRIVATE_ACCOUNTS: { name: "issuer", entrypoint: "AccountsOwnerAdmission" } } },
-] });
+// Keep the installed Miniflare module and both bundles in the Node host.
+const state = process.env.TAKOSUMI_TEST_D1_TMPDIR === undefined ? undefined : await createD1TestDirectory("owner-admission");
+let active: InstanceType<typeof Miniflare> | undefined;
 try {
+  const runtime = new Miniflare({
+    ...(state ? { cachePersist: join(state, "cache"), d1Persist: join(state, "d1") } : {}),
+    workers: [
+      { name: "issuer", modules: true, script: issuerSource, compatibilityDate: AUTH_STAGING_COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat"], bindings,
+        d1Databases: { TAKOSUMI_ACCOUNTS_DB: "owner-admission-accounts", TAKOSUMI_CONTROL_DB: "owner-admission-control" } },
+      { name: "owner", modules: true, script: ownerSource, compatibilityDate: AUTH_STAGING_COMPATIBILITY_DATE,
+        serviceBindings: { PRIVATE_ACCOUNTS: { name: "issuer", entrypoint: "AccountsOwnerAdmission" } } },
+    ],
+  });
+  active = runtime;
   const operation = fixture.operation;
   const request = { operationId: operation.operationId, kind: "merge", planDigest: operation.contextPlan.planDigest, purpose: "readiness" };
   const owner = await runtime.getWorker("owner") as unknown as { readOwnerOperation(input: unknown): Promise<OwnerOperationAdmission | undefined>; fetch: (url: string, init?: RequestInit) => Promise<Response> };
@@ -85,5 +94,5 @@ try {
   await acquireControlD1MaintenanceFence(control as unknown as D1Database, { sourceCommit: "f".repeat(40), manifestDigest: "sha256:" + "f".repeat(64), environment: "staging", databaseRole: "in_place", releasePolicy: "in_place" }, new Date().toISOString());
   equal(await owner.readOwnerOperation(request), undefined);
   equal(await snapshot(), before);
-} finally { await runtime.dispose(); }
+} finally { await disposeD1TestDirectory(state, active); }
 console.log(JSON.stringify({ host: "node", assertions, disposed: true }));

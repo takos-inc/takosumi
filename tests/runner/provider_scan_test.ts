@@ -876,3 +876,31 @@ exit 2
     }
   });
 });
+
+test("the generated root and reachable JSON ranges constrain post-init provider selection", async () => {
+  await withRoot(async (root) => {
+    const source = "registry.example/team/cloud";
+    const requirement = { source, moduleLocalName: "cloud", version: "5.3.2" };
+    const generated = generateOpenTofuChildModuleRoot({
+      rootProviderRequirements: [requirement], inputs: {}, outputAllowlist: {},
+    });
+    for (const [name, content] of Object.entries(generated.files)) {
+      await writeFile(join(root, name), content);
+    }
+    await mkdir(join(root, "module"), { recursive: true });
+    const writeRange = (version: string) => writeFile(join(root, "module/main.tf.json"), JSON.stringify({
+      terraform: { required_providers: { cloud: { source, version } } },
+    }));
+    await writeRange("~> 5.3");
+    const before = await requiredProvidersForGeneratedRoot({
+      planRun: { requiredProviders: [source], requiredProviderRequirements: [requirement] },
+    }, root);
+    const lock = (version: string) => `provider "${source}" { version = "${version}" }`;
+    expect(before.versionConstraints).toHaveLength(2);
+    expect(() => assertProviderSetStableAfterInit(before, before, lock("5.3.2"))).not.toThrow();
+    expect(() => assertProviderSetStableAfterInit(before, before, lock("5.3.3"))).toThrow(/version constraints/);
+    await writeRange(">= 5.0");
+    const changed = await requiredProviderSourcesFromTerraformTree(root);
+    expect(() => assertProviderSetStableAfterInit(before, changed, lock("5.3.2"))).toThrow(/constraints changed/);
+  });
+});

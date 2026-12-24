@@ -1,5 +1,5 @@
 import { chmod, lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import {
@@ -208,20 +208,24 @@ async function runSupervisorFixture(
 
 async function runExistingChildFixture(root: string): Promise<void> {
   const owner = await acquireRunRootOwnership(root);
-  const child = Bun.spawn([process.execPath, "-e", "await Bun.sleep(100)"], {
-    stdin: "ignore",
+  const child = Bun.spawn(["/bin/sh", "-c", "read _"], {
+    stdin: "pipe",
     stdout: "ignore",
     stderr: "ignore",
     env: { HOME: root, PATH: "/usr/bin:/bin" },
   });
   try {
-    await Bun.sleep(20);
     expect(() => new PreparationV2ChildSupervisor(root, owner)).toThrow(
       PreparationV2ChildSupervisorUnavailableError,
     );
     process.stdout.write("supervisor-refused-existing-child\n");
   } finally {
-    child.kill("SIGKILL");
+    try {
+      child.stdin.end();
+    } catch {
+      // Stdin may already be closed.
+    }
+    if (child.exitCode === null) child.kill("SIGKILL");
     await child.exited;
     await owner.close();
   }
@@ -274,7 +278,7 @@ async function waitForFixtureFile(root: string, name: string): Promise<void> {
 }
 
 async function createPrivateRoot(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "tko-child-supervisor-"));
+  const root = await mkdtemp(join(runnerTestDirectory(), "tko-child-supervisor-"));
   await chmod(root, 0o700);
   roots.push({ path: root, fixtureExitedSuccessfully: false });
   return root;

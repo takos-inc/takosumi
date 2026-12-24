@@ -122,11 +122,31 @@ rename cryptographic scope. See [app storage roots](../operations/app-storage-ro
 StateVersion storage and locking are part of the canonical Run lifecycle; they
 are not a separate Resource/Form ledger.
 
-New Git install attempts assign an `app-<UUID>` technical name when no name is
-provided. The name is allocated once per attempt and retained on replay.
+When a Git installation omits its technical name, the server prefixes the 32
+lowercase hexadecimal digits of a UUID with `app-`. This keeps the name at
+36 characters for modules with a 38-character limit. Replays retain the
+original name, including the separators in previously assigned UUIDs.
 Store display names and Git repository labels are presentation only, and do not
 supply a technical name. An explicit technical name still uses the regular
 uniqueness check before creation.
+
+A first install can carry one private continuation from the creator's explicit
+browser confirmation. The coordinator rechecks the session and new app's owner
+before submitting the deterministic initial Plan. The Run service binds that
+attempt, Capsule, SourceSnapshot and generation zero to the owner and management
+epochs. It can reserve one Apply identity in the ordinary Plan transition.
+Re-delivery reuses that identity. Apply admission checks the same reservation
+and the current authority under the store's normal concurrency controls.
+A pending reservation excludes competing manual Apply requests.
+
+This requires an unblocked zero estimate, passed policy, no required approval
+and three explicit zero counts for adds, changes and deletions. Every change
+entry must be a no-op without imports, or the change list must be empty. The
+digest-verified inputs must lack builds, lifecycle commands, runtime grants,
+private files, prior state, state adoption and Interface binding grants.
+Publishing the app's screen without bindings is allowed. Unproven eligibility
+leaves the ordinary review path available. Updates, restore and destruction
+have their own controls and cannot inherit this one-install decision.
 
 New Git installs allocate a dedicated Source with a deterministic install-plan-derived id,
 an immutable `ownerCapsuleId`, and private `createdByInstallPlanId` provenance in existing JSON.
@@ -838,7 +858,13 @@ The declaration also carries the lowest exact version in the provider major that
 accepts the declared arguments. A different major may remove the protocol entirely.
 The wiring is attached only when the Capsule's resolved requirement for that
 provider instance pins an exact version in the declared major, at or above the
-floor. An older version, a different major, a range, or no declared version leaves
+floor. When credential-free init resolves a range, the compatibility report
+uses the selected release only after the lock agrees with the provider source
+set and every reachable module's constraints. The generated root pins that
+release. The Runner compares constraints across init and checks the resulting
+lock before Plan and Apply. This check is separate from artifact digest and
+checksum verification. An older version, a different major, an unresolved
+range, or no declared version leaves
 the path inert and records a value-free plan warning naming the release line. It never
 fails a Capsule, because a Capsule that needs no run-scoped sensitive inputs must
 still plan.

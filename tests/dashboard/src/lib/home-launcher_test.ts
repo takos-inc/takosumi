@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AppState } from "../../../../dashboard/src/lib/app-page.ts";
 import {
+  homeAttention,
   homeAppOpens,
   homeAppWaiting,
   sortHomeApps,
@@ -23,7 +24,7 @@ describe("Home launcher tiles", () => {
   test("a tile opens the app only with an authorized screen and a healthy usable state", () => {
     expect(homeAppOpens(row("Office", "ready", true))).toBe(true);
     expect(homeAppOpens(row("Blog", "update_available", true))).toBe(true);
-    // Apps needing attention route to /apps/:id#attention instead of opening the external URL directly.
+    // An attention summary alone is insufficient, even with a screen.
     expect(homeAppOpens(row("Mail", "needs_attention", true))).toBe(false);
     for (const state of ["installing", "uninstalling", "stopped"] as const) {
       expect(homeAppOpens(row("App", state, true)), state).toBe(false);
@@ -68,4 +69,30 @@ describe("Home launcher tiles", () => {
     expect(sorted).toHaveLength(apps.length);
     expect(apps[0]!.name).toBe("Old Wiki");
   });
+});
+
+test("only a confirmed failed update can launch the active app with its authorized screen", () => {
+  const view = {
+    state: "needs_attention", status: "active", applied: true, viewerRole: "member", primaryAction: "retry",
+    uninstall: { mode: "scheduled", impact: { usedBy: [] } },
+    latestRun: { id: "run1", type: "apply", status: "failed", createdAt: "2026-12-21T00:00:00Z" },
+    problems: [{ code: "run_failed", runType: "apply", runId: "run1", severity: "error", errorCode: "provider_apply_failed" }],
+  } as const;
+  const attention = homeAttention(view);
+  expect(attention).toBe("update");
+  expect(homeAppOpens({ ...row("Mail", "needs_attention", true), attention })).toBe(true);
+  expect(homeAppOpens({ ...row("Mail", "needs_attention"), attention })).toBe(false);
+  expect(homeAttention({ ...view, applied: false })).toBeUndefined();
+  expect(homeAttention({ ...view, viewerRole: null })).toBeUndefined();
+  expect(homeAttention({ ...view, status: "error" })).toBeUndefined();
+  expect(homeAttention({ ...view, incomplete: ["screens"] })).toBeUndefined();
+  expect(homeAttention({ ...view, latestRun: { ...view.latestRun, id: "other" } })).toBeUndefined();
+  for (const errorCode of ["runner_mutation_indeterminate", "apply_output_projection_failed", "capsule_lifecycle_action_failed"]) {
+    expect(homeAttention({ ...view, latestRun: { ...view.latestRun, errorCode } })).toBeUndefined();
+  }
+  const broken = { ...view, primaryAction: "fix_connection" } as const;
+  expect(homeAttention(broken)).toBe("connection");
+  const removal = homeAttention({ ...broken, problems: [{ code: "uninstall_blocked", severity: "error" }] });
+  expect(removal).toBe("removal");
+  expect(homeAppOpens({ ...row("Mail", "needs_attention", true), attention: removal })).toBe(false);
 });

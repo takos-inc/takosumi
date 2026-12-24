@@ -3,253 +3,6 @@
  * Successor of the wave-* per-cluster files, which disappear with the legacy
  * views they styled. */
 
-/* ===== billing plans ===== */
-.platform-contribution-inline {
-  display: grid;
-  gap: var(--tg-s-3);
-}
-.platform-contribution-heading {
-  display: grid;
-  gap: var(--tg-s-1);
-}
-.platform-contribution-heading h2,
-.platform-contribution-heading p {
-  margin: 0;
-}
-.platform-contribution-heading h2 {
-  font-size: var(--tg-fs-lg);
-}
-.platform-contribution-heading p {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
-.platform-contribution-frame {
-  display: block;
-  width: 100%;
-  min-height: 320px;
-  border: 0;
-  background: transparent;
-}
-.av-plan-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: var(--tg-s-4);
-}
-.av-plan-card {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: var(--tg-s-3);
-  padding: var(--tg-s-4);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-lg);
-  background: var(--tg-bg-elev);
-}
-.av-plan-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.av-plan-name {
-  font-weight: 700;
-}
-.av-plan-price {
-  font-size: var(--tg-fs-lg);
-  font-weight: 700;
-  color: var(--tg-accent-text);
-}
-.av-plan-section {
-  margin-top: var(--tg-s-4);
-}
-.av-plan-policy {
-  margin: 0 0 var(--tg-s-3);
-  font-size: var(--tg-fs-sm);
-}
-.av-billing-policy-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  margin: calc(var(--tg-s-2) * -1) 0 var(--tg-s-4);
-  font-size: var(--tg-fs-sm);
-}
-.av-billing-policy-links a {
-  color: var(--tg-accent-text);
-  font-weight: 700;
-  text-decoration: none;
-}
-.av-billing-policy-links a:hover {
-  text-decoration: underline;
-}
-.av-plan-policy-disabled {
-  padding: var(--tg-s-3);
-  border: 1px solid color-mix(in srgb, var(--tg-warn) 36%, var(--tg-line));
-  border-radius: var(--tg-r-md);
-  background: color-mix(in srgb, var(--tg-warn) 8%, var(--tg-bg-elev));
-  color: var(--tg-fg);
-}
-.av-billing-ledger {
-  display: grid;
-  gap: var(--tg-s-4);
-}
-
-/* ===== public operator policy pages ===== */
-.legal-page {
-  min-height: 100vh; /* fallback for browsers without dvh */
-  min-height: 100dvh;
-  padding: clamp(var(--tg-s-4), 4vw, var(--tg-s-8));
-  background: var(--tg-bg);
-  color: var(--tg-fg);
-}
-.legal-card {
-  width: min(960px, 100%);
-  margin: 0 auto;
-  padding: clamp(var(--tg-s-4), 4vw, var(--tg-s-7));
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-lg);
-  background: var(--tg-bg-elev);
-  box-shadow: var(--tg-card-inset);
-}
-.legal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--tg-s-4);
-}
-.legal-brand {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: var(--tg-s-3);
-  color: var(--tg-fg);
-  font-weight: 800;
-  text-decoration: none;
-}
-.legal-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--tg-s-2);
-}
-.legal-lang {
-  display: inline-flex;
-  overflow: hidden;
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-}
-.legal-lang button,
-.legal-sign-in {
-  min-height: 34px;
-  border: 0;
-  padding: 0 var(--tg-s-3);
-  background: transparent;
-  color: var(--tg-fg-muted);
-  font: inherit;
-  font-size: var(--tg-fs-sm);
-  font-weight: 800;
-  text-decoration: none;
-}
-.legal-lang button {
-  cursor: pointer;
-}
-.legal-lang button.active {
-  background: var(--tg-accent-emphasis);
-  color: var(--tg-on-accent);
-}
-.legal-sign-in {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-}
-.legal-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  margin: var(--tg-s-5) 0;
-}
-.legal-nav-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 34px;
-  padding: 0 var(--tg-s-3);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  font-weight: 800;
-  text-decoration: none;
-}
-.legal-nav-link.active {
-  border-color: color-mix(in srgb, var(--tg-accent) 48%, var(--tg-line));
-  background: color-mix(in srgb, var(--tg-accent) 10%, var(--tg-bg-elev));
-  color: var(--tg-fg);
-}
-.legal-content {
-  max-width: 760px;
-}
-.legal-kicker,
-.legal-updated {
-  margin: 0;
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  font-weight: 800;
-}
-.legal-content h1 {
-  margin: var(--tg-s-2) 0 var(--tg-s-3);
-  font-size: clamp(2rem, 5vw, 3.5rem);
-  line-height: 0.96;
-}
-.legal-lead {
-  margin: 0 0 var(--tg-s-4);
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-lg);
-  line-height: 1.7;
-}
-.legal-section {
-  margin-top: var(--tg-s-6);
-}
-.legal-section h2 {
-  margin: 0 0 var(--tg-s-3);
-  font-size: var(--tg-fs-xl);
-}
-.legal-section p {
-  margin: 0 0 var(--tg-s-3);
-  color: var(--tg-fg-muted);
-  line-height: 1.8;
-}
-.legal-section a {
-  color: var(--tg-accent-text);
-  font-weight: 800;
-}
-
-@media (max-width: 640px) {
-  .legal-card {
-    padding: var(--tg-s-4);
-  }
-  .legal-header {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-  .legal-actions {
-    justify-content: flex-start;
-  }
-  .legal-content h1 {
-    font-size: 2.25rem;
-  }
-}
-
-/* ===== shared ===== */
-.av-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  flex-wrap: wrap;
-}
-
 /* ===== Workspace empty state (home) ===== */
 .av-start {
   display: flex;
@@ -262,15 +15,6 @@
 }
 .av-start-copy {
   min-width: 0;
-}
-.av-start-kicker {
-  display: inline-flex;
-  margin-bottom: var(--tg-s-2);
-  color: var(--tg-fg-subtle);
-  font-size: var(--tg-fs-xs);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 .av-start-title {
   margin: 0;
@@ -343,14 +87,6 @@
   background: color-mix(in srgb, var(--tg-fg) 4%, var(--tg-bg-elev));
   color: var(--tg-fg);
 }
-.av-incoming-transfers {
-  margin-block-start: var(--tg-s-5);
-  scroll-margin-top: calc(var(--tg-topbar-h) + var(--tg-s-4));
-}
-.av-incoming-transfers > h2 {
-  font-size: var(--tg-fs-base);
-  margin: 0 0 var(--tg-s-2);
-}
 /* ===== app launcher (home) =====
  * A phone-home-screen grid: each app is one tappable icon tile (icon + name),
  * with compact sharing and state captions. */
@@ -378,6 +114,37 @@
 .av-home-toast {
   margin-bottom: var(--tg-s-4);
 }
+.av-home-toast-floating {
+  position: fixed;
+  inset-block-end: calc(var(--tg-s-4) + env(safe-area-inset-bottom, 0px));
+  inset-inline-end: var(--tg-s-4);
+  z-index: var(--tg-z-toast, 400);
+  max-width: min(calc(100vw - 2 * var(--tg-s-4)), 420px);
+  pointer-events: auto;
+}
+.av-home-toast-floating .tg-toast {
+  align-items: flex-start;
+  margin-top: 0;
+  box-shadow: var(--tg-shadow-md);
+}
+.av-home-toast-floating .tg-toast > span[aria-hidden="true"] > svg,
+.av-home-toast-floating .tg-toast > svg {
+  margin-top: 2px;
+}
+@media (max-width: 767px) {
+  .av-home-toast-floating {
+    inset-block-end: calc(var(--tg-mobile-tab-h, var(--tg-mobile-tabs-height, 64px)) + var(--tg-s-3) + env(safe-area-inset-bottom, 0px));
+    inset-inline: var(--tg-s-4);
+    max-width: none;
+  }
+}
+@container dashboard-shell (width <= max(880px, 55rem)) {
+  .av-home-toast-floating {
+    inset-block-end: calc(var(--tg-mobile-tab-h, var(--tg-mobile-tabs-height, 64px)) + var(--tg-s-3) + env(safe-area-inset-bottom, 0px));
+    inset-inline: var(--tg-s-4);
+    max-width: none;
+  }
+}
 .av-home-browse {
   display: inline-flex;
   align-items: center;
@@ -396,6 +163,12 @@
   transition:
     background var(--tg-dur) var(--tg-ease),
     border-color var(--tg-dur) var(--tg-ease);
+}
+/* The shell sets an inherited link color. SVG follows currentColor, not
+   the text fill, so also give the add icon the on-accent foreground. */
+.av-home-browse > svg { color: var(--tg-accent-fg); }
+@media (forced-colors: active) {
+  .av-home-browse > svg { color: LinkText; }
 }
 .av-home-browse:visited,
 .av-home-browse:focus-visible {
@@ -424,12 +197,51 @@
   .av-section-head h1 { font-size: var(--tg-fs-xl); }
   .av-home-browse { padding-inline: var(--tg-s-3); }
 }
+/* A late transfer notice must not move the grid or replace the add
+   action under the pointer. Share the existing search row when both fit,
+   wrapping cleanly on very narrow or zoomed viewports so search stays usable. */
+.av-home-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-3);
+}
+/* Reuse the gap below Search without moving a launcher under a fingertip. */
+.av-home-check {
+  display: grid;
+  align-items: center;
+  min-height: max(var(--tg-s-5), 1.35em);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+  line-height: 1.35;
+}
+.av-home-check > span {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-1);
+  overflow-wrap: anywhere;
+}
+.av-home-transfer {
+  flex: none;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--tg-s-1);
+  min-height: 44px;
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+  color: var(--tg-fg);
+  text-decoration: none;
+}
+.av-home-transfer:hover { text-decoration: underline; }
 .av-home-search {
   position: relative;
   display: flex;
   align-items: center;
+  flex: 1 1 min(11rem, 100%);
+  min-width: 0;
   max-width: 28rem;
-  margin-bottom: var(--tg-s-5);
   color: var(--tg-fg-muted);
 }
 .av-home-search > svg {
@@ -438,8 +250,12 @@
   pointer-events: none;
 }
 .av-home-search input {
+  min-width: 0;
   min-height: 44px;
-  padding-inline: var(--tg-s-7);
+  padding-inline: calc(var(--tg-s-3) + 18px + var(--tg-s-2)) var(--tg-s-3);
+}
+.av-home-search:has(button) input {
+  padding-inline-end: var(--tg-s-7);
 }
 .av-home-search input::-webkit-search-cancel-button { display: none; }
 .av-home-search button {
@@ -479,16 +295,17 @@
   margin-block: 0;
 }
 /* A calm app-launcher grid: each app is one crisp icon tile (icon + name) with
-   a quiet semantic state dot/caption underneath. Keep --home-column-min in px
-   or % because HomeAppGrid measures it to sync virtual rows and CSS columns. */
+   a quiet semantic state dot/caption underneath. Keep --home-column-min in px,
+   rem, or % because HomeAppGrid measures it to sync virtual rows and CSS columns. */
 .av-launcher {
-  --home-column-min: 160px;
+  --home-column-min: 10rem;
+  --home-row-gap: var(--tg-s-4);
   list-style: none;
   margin: 0;
   padding: var(--tg-s-1) 0 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
-  gap: var(--tg-s-4);
+  gap: var(--home-row-gap);
   justify-items: center;
 }
 .av-launcher > li {
@@ -503,7 +320,7 @@
   flex-direction: column;
   align-items: center;
   width: 100%;
-  max-width: 180px;
+  max-width: 12.5rem;
   min-width: 0;
   gap: var(--tg-s-1);
   height: 100%;
@@ -516,7 +333,7 @@
   justify-content: flex-start;
   gap: var(--tg-s-2);
   width: 100%;
-  max-width: 180px;
+  max-width: 12.5rem;
   min-width: 0;
   min-height: 44px;
   padding: var(--tg-s-3) var(--tg-s-2) var(--tg-s-2);
@@ -541,45 +358,6 @@
   outline: 2px solid var(--tg-accent);
   outline-offset: 3px;
 }
-.av-tile-context-menu {
-  position: fixed;
-  z-index: 20;
-  min-width: 10.5rem;
-  max-width: calc(100vw - 16px);
-  padding: var(--tg-s-1);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-elev);
-  box-shadow: var(--tg-shadow-md);
-}
-.av-tile-context-action {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  min-width: 8rem;
-  min-height: 44px;
-  padding-inline: var(--tg-s-3);
-  border-radius: var(--tg-r-sm);
-  color: var(--tg-fg);
-  font: inherit;
-  font-size: var(--tg-fs-sm);
-  text-decoration: none;
-  white-space: nowrap;
-  transition: background var(--tg-dur) var(--tg-ease);
-}
-.av-tile-context-action:hover,
-.av-tile-context-action:focus-visible {
-  outline: none;
-  background: var(--tg-bg-subtle);
-}
-.av-tile-context-action-danger {
-  color: var(--tg-danger-text);
-}
-.av-tile-context-action-danger:hover,
-.av-tile-context-action-danger:focus-visible {
-  color: var(--tg-danger-text);
-  background: var(--tg-danger-soft);
-}
 /* Visible ⋮ menu button on every Home tile (44x44 hit target, visual dot in top-right). */
 .av-tile-menu-btn {
   position: absolute;
@@ -597,7 +375,7 @@
   background: transparent;
   color: var(--tg-fg-muted);
   cursor: pointer;
-  opacity: 0.42;
+  opacity: 0.78;
   transition:
     opacity var(--tg-dur) var(--tg-ease),
     color var(--tg-dur) var(--tg-ease);
@@ -629,15 +407,14 @@
   outline-offset: 1px;
 }
 @media (hover: none), (pointer: coarse) {
-  .av-tile-menu-btn {
-    opacity: 0.72;
+  /* A 44px overlay steals taps on the icon itself. Long press and Manage
+     cover touch. Retain a named, visible button when navigating by keyboard. */
+  .av-tile-wrap .av-tile-menu-btn:not(:focus-visible) {
+    pointer-events: none;
+    opacity: 0;
   }
 }
-/* Manage mode visual affordance on tiles: clear card border + settings icon badge. */
-[data-home-mode="manage"] .av-tile {
-  border: 1px dashed color-mix(in srgb, var(--tg-accent) 45%, var(--tg-line));
-  background: color-mix(in srgb, var(--tg-accent) 4%, var(--tg-bg-elev));
-}
+/* Keep the icon and label fixed when switching modes. */
 .av-tile-manage-badge {
   position: absolute;
   top: -4px;
@@ -652,6 +429,14 @@
   color: var(--tg-fg);
   box-shadow: var(--tg-shadow-sm);
 }
+/* The delayed indicator occupies the existing badge, without moving the
+   icon or shrinking its hit area. It replaces the shell's generic line. */
+.av-tile[aria-busy="true"] .av-tile-manage-badge {
+  border-color: var(--tg-fg);
+  background: var(--tg-fg);
+}
+.av-tile[aria-busy="true"] .tg-spinner { color: var(--tg-bg); }
+.route-progress.active:has(+ .app-shell-content .av-tile[aria-busy="true"]) { display: none; }
 /* App icon face: a crisp rounded square with tactile hairline + specular top edge. */
 .av-tile-face,
 .av-tile-skel {
@@ -681,6 +466,8 @@
   stroke-width: 1.85;
 }
 .av-tile-mono {
+  white-space: nowrap;
+  line-height: 1;
   font-family: var(--tg-font-display);
   font-weight: 700;
   font-size: 1.5rem;
@@ -706,9 +493,10 @@
   color: var(--tg-k-default-fg);
   box-shadow: var(--tg-tile-shadow);
 }
+
 /* An app that cannot be opened yet keeps its tile, quieter; its tap opens the app page. */
 .av-tile-waiting .av-tile-icon {
-  opacity: 0.5;
+  opacity: 0.78;
 }
 .av-tile-waiting .av-tile-name {
   color: var(--tg-fg-muted);
@@ -761,246 +549,7 @@
   line-height: 1;
 }
 
-/* ===== service list (/workloads) ===== */
-.av-list-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--tg-s-3);
-  margin-bottom: var(--tg-s-4);
-  flex-wrap: wrap;
-}
-.av-list-toolbar-sub {
-  min-width: 0;
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  overflow-wrap: anywhere;
-}
-.av-service-rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-lg);
-  background: var(--tg-bg-elev);
-  overflow: hidden;
-}
-.av-service-rows > li + li {
-  border-top: 1px solid var(--tg-line);
-}
-.av-service-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--tg-s-3);
-  width: 100%;
-  padding: var(--tg-s-3) var(--tg-s-4);
-  background: transparent;
-  border: 0;
-  color: var(--tg-fg);
-  font: inherit;
-  text-align: left;
-  transition: background var(--tg-dur) var(--tg-ease);
-}
-.av-service-row:hover {
-  background: var(--tg-bg-subtle);
-}
-.av-service-row-main {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
-  align-items: center;
-  gap: var(--tg-s-3);
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.av-service-row-main:focus-visible,
-.av-service-row-delete:focus-visible {
-  outline: 2px solid var(--tg-accent);
-  outline-offset: 3px;
-}
-.av-service-row-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg);
-  border: 1px solid var(--tg-line);
-  color: var(--tg-fg-muted);
-}
-.av-service-row-icon svg {
-  width: var(--tg-icon-sm);
-  height: var(--tg-icon-sm);
-}
-.av-service-row-name {
-  min-width: 0;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.av-service-row-time {
-  color: var(--tg-fg-subtle);
-  font-size: var(--tg-fs-xs);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.av-service-row-chevron {
-  flex: none;
-  color: var(--tg-fg-subtle);
-}
-.av-service-row-delete {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-height: 32px;
-  padding: 0 var(--tg-s-2);
-  border-radius: var(--tg-r-full);
-  /* -text leaf so the label clears AA on the danger-10% hover tint (raw
-     --tg-danger measured 3.89:1 there in light). */
-  color: var(--tg-danger-text);
-  font-size: var(--tg-fs-xs);
-  white-space: nowrap;
-}
-.av-service-row-delete:hover {
-  background: color-mix(in srgb, var(--tg-danger) 10%, transparent);
-  color: var(--tg-danger-text);
-}
-
-/* ===== recent runs strip (Capsule detail / deploys) ===== */
-.av-run-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-2);
-}
-.av-run-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-3);
-  font-size: var(--tg-fs-sm);
-  padding: var(--tg-s-2) 0;
-  border-bottom: 1px dashed var(--tg-line);
-}
-.av-run-row:last-child {
-  border-bottom: 0;
-}
-.av-run-action {
-  font-weight: 600;
-}
-
-/* ===== run history (/runs) ===== */
-.av-run-history {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-.av-run-history-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
-  gap: var(--tg-s-3);
-  align-items: center;
-  padding: var(--tg-s-3) 0;
-  border-bottom: 1px solid var(--tg-line);
-}
-.av-run-history-row:last-child {
-  border-bottom: 0;
-}
-.av-run-history-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.av-run-history-title {
-  font-weight: 700;
-  overflow-wrap: anywhere;
-}
-.av-run-history-time {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-/* ===== run summary layer ===== */
-.av-run-summary {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--tg-s-3);
-  padding: var(--tg-s-4);
-  border-radius: var(--tg-r-md);
-  border: 1px solid var(--tg-line);
-  margin-bottom: var(--tg-s-4);
-}
-.av-run-summary-action {
-  border-color: color-mix(in srgb, var(--tg-accent) 55%, transparent);
-  background: color-mix(in srgb, var(--tg-accent) 10%, transparent);
-}
-.av-run-summary-ok {
-  border-color: color-mix(in srgb, var(--tg-success) 55%, transparent);
-  background: color-mix(in srgb, var(--tg-success) 10%, transparent);
-}
-.av-run-summary-danger {
-  border-color: color-mix(in srgb, var(--tg-danger) 55%, transparent);
-  background: color-mix(in srgb, var(--tg-danger) 10%, transparent);
-}
-.av-run-summary-error {
-  border-color: color-mix(in srgb, var(--tg-danger) 70%, transparent);
-  background: color-mix(in srgb, var(--tg-danger) 14%, transparent);
-}
-.av-run-summary-line {
-  margin: 0;
-  font-size: var(--tg-fs-lg);
-  font-weight: 700;
-  line-height: 1.4;
-}
-.av-run-summary-sub {
-  margin: var(--tg-s-1) 0 0;
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
-.av-run-spinner {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin-top: 6px;
-  border-radius: var(--tg-r-full);
-  border: 2px solid var(--tg-line);
-  border-top-color: var(--tg-accent);
-  animation: av-spin 0.9s linear infinite;
-}
-@keyframes av-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .av-run-spinner {
-    animation: none;
-  }
-}
-
 @media (max-width: 720px) {
-  .av-actions {
-    width: 100%;
-  }
-  .av-actions .tg-btn {
-    flex: 1 1 auto;
-  }
   .av-start {
     max-width: none;
     padding: var(--tg-s-1) 0 var(--tg-s-4);
@@ -1012,105 +561,11 @@
   }
   .av-launcher {
     --home-column-min: 112px;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
-    gap: var(--tg-s-4) var(--tg-s-3);
-  }
-  .av-run-history-row {
-    grid-template-columns: 1fr;
-    align-items: stretch;
-  }
-  .av-run-history-row .tg-btn {
-    width: 100%;
-  }
-  .av-service-row-main {
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-  }
-  .av-service-row-time {
-    display: block;
-    grid-column: 2;
-    font-size: var(--tg-fs-xs);
+    column-gap: var(--tg-s-3);
   }
 }
 
-/* ===== 404 ===== */
-.notfound-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: var(--tg-s-3);
-}
-.hosted-resource-card {
-  display: grid;
-  gap: var(--tg-s-4);
-  padding: var(--tg-s-4);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-elev);
-}
-.hosted-resource-card + .hosted-resource-card {
-  margin-top: var(--tg-s-3);
-}
-.hosted-resource-card-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--tg-s-3);
-}
-.hosted-resource-card-heading h2 {
-  margin: var(--tg-s-1) 0 0;
-  font-size: var(--tg-fs-base);
-}
-.hosted-resource-card-details {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--tg-s-3);
-  margin: 0;
-}
-.hosted-resource-card-details > div {
-  min-width: 0;
-}
-.hosted-resource-card-details dt {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-xs);
-}
-.hosted-resource-card-details dd {
-  margin: var(--tg-s-1) 0 0;
-  overflow-wrap: anywhere;
-}
-
-/* ===== per-app showback amount (service overview) ===== */
-.wa-usage-amount {
-  font-size: var(--tg-fs-lg);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--tg-fg);
-}
-
-/* Public-link row: the URL renders inline as muted mono text (the old
-   disclosure's ▶アドレス summary duplicated the row label). */
-.av-output-url-text {
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-muted);
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-
-/* Config-save success note (app settings tab). */
-.wa-saved-note {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-3);
-  flex-wrap: wrap;
-  margin-top: var(--tg-s-3);
-  padding: var(--tg-s-3);
-  border-radius: var(--tg-r-md);
-  border: 1px solid color-mix(in srgb, var(--tg-success) 42%, var(--tg-line));
-  background: color-mix(in srgb, var(--tg-success) 10%, transparent);
-  font-size: var(--tg-fs-sm);
-}
-
-/* Launcher tile captions under the name: a quiet semantic dot + single-line state. */
+/* Launcher tile captions under the name: a quiet semantic dot + clamped state. */
 .av-tile-captions {
   display: flex;
   flex-direction: column;
@@ -1122,7 +577,9 @@
   margin-top: 0;
 }
 .av-tile-state {
-  display: block;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -1130,10 +587,27 @@
   font-weight: 500;
   line-height: 1.3;
   color: var(--tg-fg-subtle);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  text-align: center;
+  white-space: normal;
+  text-wrap: balance;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.av-tile-owner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.av-tile-owner > svg {
+  flex-shrink: 0;
+}
+.av-tile-owner > span[aria-hidden] {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .av-tile-state-info::before,
 .av-tile-state-warn::before,
@@ -1151,71 +625,11 @@
   color: var(--tg-info);
 }
 .av-tile-state-warn {
-  color: var(--tg-warn);
+  color: var(--tg-warn-text);
 }
 .av-tile-state-alert {
   color: var(--tg-danger-text);
   font-weight: 600;
-}
-
-/* Detail header: instance name as a muted secondary next to the store display
- * name (only rendered when the two differ). */
-.av-title-instance {
-  font-family: var(--tg-font-mono);
-  font-size: var(--tg-fs-sm);
-  font-weight: 400;
-  letter-spacing: 0;
-  color: var(--tg-fg-subtle);
-}
-
-/* Settings 設定値 editor: a listing-declared variable's key is read-only —
- * muted mono text standing in for the editable name textbox. */
-.av-config-key {
-  display: inline-flex;
-  align-items: center;
-  min-height: 38px;
-  font-family: var(--tg-font-mono);
-  font-size: var(--tg-fs-sm);
-  color: var(--tg-fg-muted);
-  overflow-wrap: anywhere;
-}
-
-/* Never-successfully-applied guidance strip on the service detail. */
-.av-setup-incomplete {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--tg-s-3);
-  flex-wrap: wrap;
-  padding: var(--tg-s-3) var(--tg-s-4);
-  border-radius: var(--tg-r-md);
-  border: 1px solid color-mix(in srgb, var(--tg-warn) 42%, var(--tg-line));
-  background: color-mix(in srgb, var(--tg-warn) 8%, transparent);
-}
-.av-setup-incomplete-text {
-  margin: 0;
-  font-size: var(--tg-fs-sm);
-  color: var(--tg-fg);
-}
-/* Outline buttons inside the warn-8% strip keep their outline treatment but
-   get a solid elevated fill: the danger outline's red text measured 4.33:1 on
-   the tint (light, over --tg-bg); on the solid fill it measures 5.09:1 light /
-   5.44:1 dark. */
-.av-setup-incomplete .tg-btn {
-  background: var(--tg-bg-elev);
-}
-
-/* ===== Touch targets (WCAG 2.5.8 / M37) =====
- * Coarse-pointer only: raise the sub-40px view-local controls to a comfortable
- * tap size. Desktop (fine pointer) keeps the compact sizing. */
-@media (pointer: coarse) {
-  .av-service-row-delete,
-  .legal-brand,
-  .legal-lang button,
-  .legal-sign-in,
-  .legal-nav-link {
-    min-height: var(--tg-control-height);
-  }
 }
 
 /* Virtualized home grid container + manage toolbar (merged with primary launcher rules above). */
@@ -1225,7 +639,11 @@
   border-radius: var(--tg-r-sm);
 }
 .av-home-grid {
-  grid-auto-rows: 10rem;
+  --home-row-height: 11.5rem;
+  grid-auto-rows: var(--home-row-height);
+  /* Natural height on first paint. Virtual rows keep the same dimensions
+     as the visible ones, even when text is enlarged without a resize. */
+  height: calc(var(--home-row-count) * (var(--home-row-height) + var(--home-row-gap)) - var(--home-row-gap));
   padding-block: 0;
   align-content: start;
   overflow-anchor: none;
@@ -1259,6 +677,10 @@
     border-color var(--tg-dur) var(--tg-ease),
     color var(--tg-dur) var(--tg-ease);
 }
+/* Reserve the width of the localized action without exposing a control
+   before the first list has supplied any apps. */
+.av-home-manage-toggle:disabled { visibility: hidden; }
+.av-home-grid[aria-hidden="true"] { height: auto; pointer-events: none; }
 .av-home-manage-toggle[aria-pressed="true"] {
   border-color: var(--tg-accent);
   background: color-mix(in srgb, var(--tg-accent) 10%, var(--tg-bg-elev));
@@ -1275,17 +697,72 @@
 }
 @media (max-width: 640px) {
   .av-home-search { max-width: none; }
-  .av-launcher { --home-column-min: 108px; gap: var(--tg-s-2); }
+  .av-home-toolbar { gap: var(--tg-s-1); margin-inline-start: auto; }
+  .av-home-manage-toggle {
+    padding-inline: var(--tg-s-2);
+    border-color: transparent;
+    color: var(--tg-fg);
+  }
+  .av-home-add {
+    justify-content: center;
+    width: 44px;
+    padding: 0;
+    border-radius: var(--tg-r-full);
+  }
+  .av-home-add > span { display: none; }
+  .av-launcher { --home-column-min: 108px; --home-row-gap: var(--tg-s-2); column-gap: var(--tg-s-2); }
   .av-tile-wrap { max-width: none; gap: var(--tg-s-1); }
   .av-tile-face, .av-tile-skel { width: 3.5rem; height: 3.5rem; }
   .av-tile-icon { width: 3.5rem; height: 3.5rem; }
+  .av-tile-menu-btn { padding: 2px 0 0; }
+  .av-tile-menu-dot { width: 20px; height: 20px; }
   .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) var(--tg-s-1) var(--tg-s-1); }
   .av-tile-name { font-size: 0.8125rem; }
-  .av-home-grid { grid-auto-rows: 9.5rem; }
+  .av-home-grid { --home-row-height: 10.75rem; }
 }
 @media (max-width: 480px) {
   .av-launcher { --home-column-min: 100px; }
 }
 @media (max-width: 360px) {
   .av-launcher { --home-column-min: 88px; }
+}
+@container dashboard-shell (width < 18rem) {
+  .av-section-head h1 { font-size: var(--tg-fs-lg); }
+  .av-launcher { --home-column-min: 46%; }
+  /* The face stops growing at 80px. Keep space for two lines of name,
+     two lines of status, and owner without scaling the empty space like a second icon. */
+  .av-home-grid { --home-row-height: min(11rem, calc(80px + 5.5rem + 32px)); }
+  /* Two full-width initials must fit even after the icon reaches 80px. */
+  .av-tile-mono { font-size: min(1.5rem, 32px); }
+  .av-tile-face, .av-tile-skel, .av-tile-icon {
+    width: min(3.5rem, 80px);
+    height: min(3.5rem, 80px);
+  }
+}
+
+/* Synchronous fallback popover when lazy HomeTileContextMenu fails to load. */
+.av-tile-context-fallback {
+  z-index: var(--tg-z-popover);
+  min-width: min(14rem, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: var(--tg-s-3);
+  background: var(--tg-bg-elev);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  box-shadow: var(--tg-shadow-md);
+  display: grid;
+  gap: var(--tg-s-2);
+  text-align: left;
+}
+.av-tile-context-fallback-message {
+  margin: 0;
+  font-size: var(--tg-fs-xs);
+  color: var(--tg-fg-muted);
+}
+.av-tile-context-fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
 }

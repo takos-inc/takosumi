@@ -1,10 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
-import { clearSession, refreshSession } from "../../../../dashboard/src/views/account/lib/session.ts";
+import { clearSession, readSessionState, refreshSession } from "../../../../dashboard/src/views/account/lib/session.ts";
 import { listCapsulesCached } from "../../../../dashboard/src/lib/capsule-list.ts";
 import { listInstallConfigsCached } from "../../../../dashboard/src/lib/install-config-list.ts";
+import {
+  cancelConfirmDialog,
+  useConfirmDialog,
+  useConfirmDialogState,
+} from "../../../../dashboard/src/lib/confirm-dialog.ts";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
+  cancelConfirmDialog();
   clearSession();
   globalThis.fetch = realFetch;
 });
@@ -48,4 +54,44 @@ test("an identity switch fences old app and install-config reads without discard
   expect((await listInstallConfigsCached("ws_shared"))[0]?.id).toBe("config_b");
   expect(appReads).toBe(2);
   expect(configReads).toBe(2);
+});
+
+test("session switch, expiry, and sign-out cancel an open confirm dialog while same-account refresh keeps it", async () => {
+  const { confirm } = useConfirmDialog();
+  const dialogState = useConfirmDialogState();
+  let subject = "user_a";
+  let expiresAt = Date.now() + 60_000;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (init?.method === "DELETE") return new Response(null, { status: 204 });
+    if (path === "/api/v1/dashboard/bootstrap?includeWorkspaces=false") {
+      return Response.json({ session: { subject, expiresAt } });
+    }
+    throw new Error(`unexpected read: ${path}`);
+  }) as typeof fetch;
+
+  await refreshSession();
+  const sameUserDialog = confirm({ title: "Delete app", message: "Confirm" });
+  await refreshSession();
+  expect(dialogState().isOpen).toBe(true);
+
+  // Account switch clears session projections and cancels the previous user's dialog.
+  subject = "user_b";
+  await refreshSession();
+  expect(await sameUserDialog).toBe(false);
+  expect(dialogState().isOpen).toBe(false);
+
+  // Explicit sign-out / clearSession also cancels an open dialog.
+  const signOutDialog = confirm({ title: "Revoke key", message: "Confirm" });
+  clearSession();
+  expect(await signOutDialog).toBe(false);
+  expect(dialogState().isOpen).toBe(false);
+
+  // Session expiry cancels an open dialog during readSessionState.
+  expiresAt = Date.now() - 1_000;
+  await refreshSession();
+  const expiredDialog = confirm({ title: "Expired session", message: "Confirm" });
+  expect(readSessionState().kind).toBe("unauthenticated");
+  expect(await expiredDialog).toBe(false);
+  expect(dialogState().isOpen).toBe(false);
 });

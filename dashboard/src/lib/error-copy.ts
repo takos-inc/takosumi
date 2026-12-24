@@ -1,128 +1,42 @@
 /**
- * Shared friendly-error mapper for the dashboard.
+ * Full friendly-error mapper for the dashboard.
  *
- * Turns a raw thrown value — including a `ControlApiError` / `ApiError` whose
- * `.message` may be nothing more than the bare `${status} ${statusText}` HTTP
- * fallback (e.g. `"500 Internal Server Error"`) or an untranslated internal
- * server sentence — into a SAFE, localized `message` plus an optional `detail`
- * that carries the raw text for a folded disclosure (never shown by default).
+ * Delegates generic HTTP/network/session/offline/dynamic-import classification
+ * to `error-copy-core.ts`, and adds control-plane quota, 402 allowance,
+ * auto-sync/source-build, uninstall connection-recovery, plan-timeout, and
+ * run-error mappings backed by the lazy `errors` i18n slice.
  *
- * The classification spirit is ported from the `/new` install flow's
- * `safeControlApiErrorMessage` (recognize opaque server/HTTP failures vs.
- * already user-facing messages; strip the bare status line and generic API
- * bucket phrases). This module is intentionally self-contained so any view can
- * import `friendlyError` without pulling in the install-flow helpers.
- *
- * Stable signature (other views depend on it):
- *
- *   friendlyError(err, t) -> { message, detail? }
- *
- * where `t` is the dashboard translator (`i18n/index.ts`). `message` is always
- * safe to render; `detail`, when present, is the raw error text a caller MAY
- * fold behind a `common.details` disclosure. It is never required.
+ * If called before the `errors` i18n slice has loaded, translated keys fall
+ * back cleanly to `error.generic` (in `home`) so raw i18n keys never leak.
  */
 import { ControlApiError } from "./control-api-error.ts";
-import { ApiError } from "./account-api-error.ts";
+import {
+  friendlyError as coreFriendlyError,
+  type FriendlyError,
+  type FriendlyErrorTranslate,
+} from "./error-copy-core.ts";
 import type { MessageKey } from "../i18n/index.ts";
 
-/** The dashboard translator — the `t` exported by `i18n/index.ts`. */
-export type FriendlyErrorTranslate = (
+export type { FriendlyError, FriendlyErrorTranslate };
+
+/** Translate a key only if it is present in the active dictionary slice. */
+function translateLoaded(
+  t: FriendlyErrorTranslate,
   key: MessageKey,
   params?: Record<string, string | number>,
-) => string;
-
-export interface FriendlyError {
-  /** Localized, always-safe-to-render headline. */
-  readonly message: string;
-  /**
-   * Raw error text for an optional folded disclosure. Omitted when the raw
-   * text is empty or adds nothing to a user (a bare status line / generic API
-   * bucket phrase).
-   */
-  readonly detail?: string;
-}
-
-const MAX_DETAIL_LENGTH = 240;
-
-interface RawError {
-  readonly status?: number;
-  readonly message: string;
-  readonly httpStatusFallback: boolean;
-}
-
-function normalize(message: string): string {
-  return message.replace(/\s+/gu, " ").trim();
-}
-
-function extract(err: unknown): RawError {
-  if (err instanceof ControlApiError || err instanceof ApiError) {
-    return {
-      status: err.status,
-      message: normalize(err.message),
-      httpStatusFallback: err.isHttpStatusFallback === true,
-    };
-  }
-  if (err instanceof Error) {
-    return { message: normalize(err.message), httpStatusFallback: false };
-  }
-  if (typeof err === "string") {
-    return { message: normalize(err), httpStatusFallback: false };
-  }
-  return { message: "", httpStatusFallback: false };
-}
-
-/** `"500 Internal Server Error"`, `"404 Not Found"`, `"502 Bad Gateway"`, … */
-function isBareHttpStatusLine(message: string): boolean {
-  return /^[1-5]\d{2}\s+[A-Za-z][A-Za-z ]*$/u.test(message);
-}
-
-/** Generic API bucket phrases that explain nothing to a user on their own. */
-function isGenericBucketPhrase(message: string): boolean {
-  return /^(?:internal(?: server)? error|invalid request|bad request|bad gateway|service unavailable|gateway timeout|request timed out|request failed|failed to fetch|network error|unknown error|not found|session expired|unauthorized|forbidden)\.?$/iu.test(
-    message,
-  );
-}
-
-function isOpaque(raw: RawError): boolean {
-  if (raw.httpStatusFallback) return true;
-  if (raw.message === "") return true;
-  // Server-side (5xx) and transport (status 0: network/timeout/abort) failures
-  // are never actionable for a user; keep the message generic.
-  if (
-    typeof raw.status === "number" &&
-    (raw.status === 0 || raw.status >= 500)
-  ) {
-    return true;
-  }
-  if (isBareHttpStatusLine(raw.message)) return true;
-  if (isGenericBucketPhrase(raw.message)) return true;
-  return false;
-}
-
-function truncate(message: string): string {
-  return message.length > MAX_DETAIL_LENGTH
-    ? `${message.slice(0, MAX_DETAIL_LENGTH - 3)}...`
-    : message;
+): string | undefined {
+  const rendered = t(key, params);
+  return rendered === key ? undefined : rendered;
 }
 
 /**
- * Map any thrown value to safe, localized display copy.
- *
- * - Opaque server/HTTP failures → `t("error.generic")`, with the raw text (when
- *   it carries more than a bare status line / generic phrase) returned as
- *   `detail` for a folded disclosure.
- * - Otherwise the message is a real, user-facing sentence (e.g. a 4xx
- *   validation reason) and is returned as-is.
- */
-/**
- * Stable deploy-control `details.reason` tokens → localized sentences.
+ * Stable deploy-control `details.reason` tokens -> localized sentences.
  *
  * The control plane throws these as 4xx with an engineer-facing English
- * message (`state_generation_mismatch: plan run pr_x was created against …`).
- * `friendlyError` passes 4xx text through by design — a real validation
- * sentence IS the best copy — but these particular ones are internal prose, so
- * they are translated here instead. Unmapped reasons keep the existing
- * behaviour.
+ * message (`state_generation_mismatch: plan run pr_x was created against ...`).
+ * `friendlyError` passes 4xx text through by design, but these particular ones
+ * are internal prose, so they are translated here instead. Unmapped reasons
+ * keep the existing behavior.
  */
 const REASON_MESSAGES: Readonly<Record<string, MessageKey>> = {
   // 409 failed_precondition while the operator pauses member/transfer writes.
@@ -159,6 +73,7 @@ const REASON_MESSAGES: Readonly<Record<string, MessageKey>> = {
   free_quota_connections_exceeded: "controlError.freeQuotaConnections",
   auto_sync_disabled: "controlError.autoSyncDisabled",
   source_build_disabled: "controlError.sourceBuildDisabled",
+  repository_source_build_disabled: "controlError.sourceBuildDisabled",
   payment_required: "runError.allowanceExhausted",
   allowance_exhausted: "runError.allowanceExhausted",
   host_allowance_exhausted: "runError.allowanceExhausted",
@@ -195,6 +110,7 @@ const CODE_MESSAGES: Readonly<Record<string, MessageKey>> = {
   free_quota_sources_exceeded: "controlError.freeQuotaSources",
   free_quota_connections_exceeded: "controlError.freeQuotaConnections",
   source_build_disabled: "controlError.sourceBuildDisabled",
+  repository_source_build_disabled: "controlError.sourceBuildDisabled",
   payment_required: "runError.allowanceExhausted",
   allowance_exhausted: "runError.allowanceExhausted",
   host_allowance_exhausted: "runError.allowanceExhausted",
@@ -214,17 +130,17 @@ const QUOTA_ERROR_CODES = new Set([
 function formatRetryAfterHint(
   retryAfterSeconds: number,
   t: FriendlyErrorTranslate,
-): string {
+): string | undefined {
   const seconds = Math.max(1, Math.ceil(retryAfterSeconds));
   if (seconds < 120) {
-    return t("controlError.quotaRetryAfterSeconds", { seconds });
+    return translateLoaded(t, "controlError.quotaRetryAfterSeconds", { seconds });
   }
   if (seconds < 7200) {
-    return t("controlError.quotaRetryAfterMinutes", {
+    return translateLoaded(t, "controlError.quotaRetryAfterMinutes", {
       minutes: Math.ceil(seconds / 60),
     });
   }
-  return t("controlError.quotaRetryAfterHours", {
+  return translateLoaded(t, "controlError.quotaRetryAfterHours", {
     hours: Math.ceil(seconds / 3600),
   });
 }
@@ -242,7 +158,8 @@ function formatQuotaErrorMessage(
     baseKey === "controlError.freeQuotaCapsules" && details?.scope === "drafts"
       ? "controlError.freeQuotaDraftCapsules"
       : baseKey;
-  let message = t(resolvedKey);
+  let message = translateLoaded(t, resolvedKey);
+  if (message === undefined) return t("error.generic");
   const current =
     typeof details?.current === "number" && Number.isFinite(details.current)
       ? details.current
@@ -252,7 +169,11 @@ function formatQuotaErrorMessage(
       ? details.limit
       : undefined;
   if (current !== undefined && limit !== undefined) {
-    message += t("controlError.quotaUsageSuffix", { current, limit });
+    const suffix = translateLoaded(t, "controlError.quotaUsageSuffix", {
+      current,
+      limit,
+    });
+    if (suffix !== undefined) message += suffix;
   }
   const rawRetryAfter =
     typeof details?.retryAfterSeconds === "number" &&
@@ -271,9 +192,17 @@ function formatQuotaErrorMessage(
       : undefined;
   const retryAfter = rawRetryAfter ?? resetSeconds;
   if (retryAfter !== undefined) {
-    message += ` ${formatRetryAfterHint(retryAfter, t)}`;
+    const hint = formatRetryAfterHint(retryAfter, t);
+    if (hint !== undefined) message += ` ${hint}`;
   }
   return message;
+}
+
+function translateControlKey(
+  t: FriendlyErrorTranslate,
+  key: MessageKey,
+): string {
+  return translateLoaded(t, key) ?? t("error.generic");
 }
 
 function mappedControlApiMessage(
@@ -281,32 +210,50 @@ function mappedControlApiMessage(
   t: FriendlyErrorTranslate,
 ): string | undefined {
   if (!(err instanceof ControlApiError)) return undefined;
-  if (err.status === 402) return t("runError.allowanceExhausted");
+  if (err.status === 402) {
+    return translateControlKey(t, "runError.allowanceExhausted");
+  }
   const codeKey = err.code ? CODE_MESSAGES[err.code] : undefined;
   if (codeKey) {
     if (err.code && QUOTA_ERROR_CODES.has(err.code)) {
       return formatQuotaErrorMessage(err, codeKey, t);
     }
-    return t(codeKey);
+    return translateControlKey(t, codeKey);
   }
-  if (err.status === 409 && err.code === "failed_precondition" &&
-    err.reason === "destroy_connection_recovery_unproven") {
+  if (
+    err.status === 409 &&
+    err.code === "failed_precondition" &&
+    err.reason === "destroy_connection_recovery_unproven"
+  ) {
     const details = err.details;
-    if (details && typeof details === "object" && "connectionRecoveryFailure" in details) {
+    if (
+      details &&
+      typeof details === "object" &&
+      "connectionRecoveryFailure" in details
+    ) {
       switch (details.connectionRecoveryFailure) {
         case "replacement_unverified":
-          return t("app.uninstall.replacementVerifyFirst");
+          return translateControlKey(t, "app.uninstall.replacementVerifyFirst");
         case "replacement_auth_mode_mismatch":
-          return t("app.uninstall.replacementAuthModeMismatch");
+          return translateControlKey(
+            t,
+            "app.uninstall.replacementAuthModeMismatch",
+          );
         case "bindings_mismatch":
-          return t("app.uninstall.replacementSettingsMismatch");
+          return translateControlKey(
+            t,
+            "app.uninstall.replacementSettingsMismatch",
+          );
         case "applied_evidence_unavailable":
-          return t("app.uninstall.replacementAppliedEvidenceUnavailable");
+          return translateControlKey(
+            t,
+            "app.uninstall.replacementAppliedEvidenceUnavailable",
+          );
       }
     }
   }
   // A plan diagnostic arrives as the error CODE (no `reason`), and it uses
-  // the same snake_case vocabulary — look it up there too.
+  // the same snake_case vocabulary; look it up there too.
   const key =
     (err.reason ? REASON_MESSAGES[err.reason] : undefined) ??
     (err.code ? REASON_MESSAGES[err.code] : undefined);
@@ -314,7 +261,9 @@ function mappedControlApiMessage(
   const quotaCode =
     (err.reason && QUOTA_ERROR_CODES.has(err.reason) ? err.reason : undefined) ??
     (err.code && QUOTA_ERROR_CODES.has(err.code) ? err.code : undefined);
-  return quotaCode ? formatQuotaErrorMessage(err, key, t) : t(key);
+  return quotaCode
+    ? formatQuotaErrorMessage(err, key, t)
+    : translateControlKey(t, key);
 }
 
 export function friendlyError(
@@ -323,30 +272,11 @@ export function friendlyError(
 ): FriendlyError {
   const mapped = mappedControlApiMessage(err, t);
   if (mapped !== undefined) return { message: mapped };
-  const raw = extract(err);
-  if (isOpaque(raw)) {
-    const detail =
-      raw.message &&
-      !isBareHttpStatusLine(raw.message) &&
-      !isGenericBucketPhrase(raw.message)
-        ? truncate(raw.message)
-        : undefined;
-    return {
-      message: t("error.generic"),
-      ...(detail !== undefined ? { detail } : {}),
-    };
-  }
-  return { message: raw.message };
+  return coreFriendlyError(err, t);
 }
 
 /**
  * One-line copy for a failed READ (list/detail fetch).
- *
- * Views used to interpolate `ControlApiError.message` straight into
- * `common.fetchFailed`, which put `500 Internal Server Error` on a Japanese
- * screen. Opaque failures now collapse to one localized sentence; a genuine
- * 4xx explanation is still shown, and anything longer is left to `friendlyError`
- * callers that render a folded detail.
  */
 export function fetchFailedMessage(
   err: unknown,

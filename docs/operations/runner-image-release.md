@@ -113,6 +113,9 @@ builds the sealed source for `linux/amd64`. Both build paths explicitly select
 `--provenance=false` so BuildKit does not wrap the image in an attestation-bearing
 index. The publication identity remains one image manifest; source custody,
 native proofs, and the CI handoff's GitHub attestation are verified separately.
+The publisher omits the Cloudflare API token and account ID from source
+extraction, OpenTofu verification and native proof commands for both profiles.
+The registry push retains the publisher's configured credentials.
 Before Docker runs it downloads the OpenTofu checksum, certificate, and signature
 named by the sealed Dockerfile,
 verifies the checksum file with Cosign against OpenTofu's release workflow OIDC

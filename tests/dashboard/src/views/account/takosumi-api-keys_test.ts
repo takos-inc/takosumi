@@ -7,10 +7,13 @@ import {
   TAKOSUMI_ACCOUNTS_PAT_SCOPES,
   TAKOSUMI_ACCOUNTS_SELF_SERVICE_PAT_SCOPES,
 } from "@takosjp/takosumi-accounts-contract";
+import type { Resource } from "solid-js";
 import {
   buildSelfServiceTakosumiApiKeyRequest,
+  listTakosumiApiKeyScopeCatalog,
   normalizeTakosumiApiKeyScopeCatalog,
 } from "../../../../../dashboard/src/views/account/lib/tokens.ts";
+import { settledOrUndefined } from "../../../../../dashboard/src/lib/resource-read.ts";
 import { en } from "../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
 
@@ -310,6 +313,77 @@ describe("Takosumi API key management", () => {
     );
     expect(ja["account.apiKeys.scopesHint"]).toContain(
       "この画面からは作成できません",
+    );
+  });
+
+  test("Wave 9A: uses non-suspending settledOrUndefined reads, aborts catalog fetches, guards rAF focus, and locks inputs while busy", async () => {
+    // Behavioral test of settledOrUndefined: never reads .latest while pending/errored.
+    let latestReads = 0;
+    const makeResource = <T,>(state: {
+      readonly state: Resource<T>["state"];
+      readonly value?: T;
+      readonly error?: unknown;
+    }): Resource<T> =>
+      Object.defineProperties(() => state.value as T, {
+        state: { get: () => state.state },
+        error: { get: () => state.error },
+        loading: {
+          get: () => state.state === "pending" || state.state === "refreshing",
+        },
+        latest: {
+          get: () => {
+            latestReads += 1;
+            if (state.error !== undefined) throw state.error;
+            return state.value as T;
+          },
+        },
+      }) as unknown as Resource<T>;
+
+    expect(settledOrUndefined(makeResource({ state: "pending" }))).toBeUndefined();
+    expect(settledOrUndefined(makeResource({ state: "unresolved" }))).toBeUndefined();
+    expect(
+      settledOrUndefined(makeResource({ state: "errored", error: new Error("503") })),
+    ).toBeUndefined();
+    expect(
+      settledOrUndefined(
+        makeResource({ state: "refreshing", value: [1], error: new Error("503") }),
+      ),
+    ).toBeUndefined();
+    expect(latestReads).toBe(0);
+    expect(settledOrUndefined(makeResource({ state: "ready", value: [1, 2] }))).toEqual([1, 2]);
+    expect(
+      settledOrUndefined(makeResource({ state: "refreshing", value: [1, 2] })),
+    ).toEqual([1, 2]);
+
+    // listTakosumiApiKeyScopeCatalog forwards AbortSignal to fetch.
+    const originalFetch = globalThis.fetch;
+    let capturedSignal: AbortSignal | null | undefined;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedSignal = init?.signal;
+      return Response.json(CATALOG);
+    }) as typeof fetch;
+    try {
+      const controller = new AbortController();
+      const loaded = await listTakosumiApiKeyScopeCatalog(controller.signal);
+      expect(capturedSignal).toBe(controller.signal);
+      expect(loaded.scopes.length).toBe(CATALOG.scopes.length);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    expect(component).toContain("settledOrUndefined(scopeCatalog)");
+    expect(component).toContain("settledOrUndefined(keys)");
+    expect(component).not.toContain("keys.latest");
+    expect(component).not.toContain("scopeCatalog.latest");
+    expect(component).toContain("listTakosumiApiKeyScopeCatalog(requests.signal)");
+    expect(component).toContain("if (requests.signal.aborted || !sessionIsCurrent() || !sectionRef?.isConnected) return;");
+    expect(component).toMatch(/class="wc-api-key-scope-field"\s+required/u);
+    expect(component).toContain("setError(undefined);\n    setFormOpen(true);");
+    expect(component).toContain("setError(undefined);\n    setFormOpen(false);");
+    expect(component).toContain("ref={formRef}");
+    expect(component).toContain("queueMicrotask(");
+    expect(component).toContain(
+      "if (requests.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;",
     );
   });
 });

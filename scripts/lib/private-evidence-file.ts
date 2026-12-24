@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import {
-  chmod,
   link,
   lstat,
   open,
@@ -216,6 +215,14 @@ export async function writeNewPrivateEvidenceJson(
   file: string,
   value: unknown,
 ): Promise<void> {
+  await writeNewPrivateEvidenceBytes(file, new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`));
+}
+
+export async function writeNewPrivateEvidenceBytes(
+  file: string,
+  bytes: Uint8Array,
+  beforePublish?: () => Promise<void>,
+): Promise<void> {
   const target = resolve(file);
   const parent = dirname(target);
   const temporary = join(
@@ -225,13 +232,14 @@ export async function writeNewPrivateEvidenceJson(
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
     handle = await open(temporary, "wx", PRIVATE_FILE_MODE);
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`);
+    await handle.writeFile(bytes);
+    await handle.chmod(PRIVATE_FILE_MODE);
     await handle.sync();
     await handle.close();
     handle = undefined;
     await rejectSymlinkComponents(parent);
+    await beforePublish?.();
     await link(temporary, target);
-    await chmod(target, PRIVATE_FILE_MODE);
   } catch (error) {
     await handle?.close().catch(() => undefined);
     if (isNodeError(error) && error.code === "EEXIST") {

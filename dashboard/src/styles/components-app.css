@@ -1,0 +1,624 @@
+/*
+ * components-app.css — signed-in shared component classes for the Takosumi
+ * dashboard. Imported once by AppShell.tsx alongside shell.css so signed-out
+ * public routes (/sign-in, /legal/*) never download these rules.
+ * Route-specific settings-surface, DataTable, KVList, and ConfirmDialog rules
+ * live in styles/settings-surface.css, components/ui/DataTable.css, KVList.css,
+ * and components/ConfirmDialogRenderer.css.
+ *
+ * All values reference the canonical dashboard `--tg-*` tokens (styles/tokens.css).
+ */
+
+/* ----- Eyebrow ----- */
+.tg-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+  font-size: var(--tg-fs-xs);
+  letter-spacing: 0;
+  color: var(--tg-accent-text);
+  padding: 4px 10px;
+  background: var(--tg-accent-soft);
+  border-radius: var(--tg-r-md);
+  font-weight: 700;
+  font-family: var(--tg-font-body);
+}
+
+/* ----- Button variants & sizes used only in signed-in views ----- */
+.tg-btn-ghost {
+  background: transparent;
+  color: var(--tg-fg-muted);
+  padding-inline: var(--tg-s-3);
+}
+.tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+  color: var(--tg-fg);
+  background: color-mix(in srgb, var(--tg-fg) 6%, transparent);
+}
+/* Keep disabled/busy ghost buttons at full opaque WCAG AA contrast
+   (>= 4.69:1 light / 5.87:1 dark across every surface) instead of inheriting
+   the base 0.55 disabled opacity. */
+.tg-btn-ghost:disabled,
+.tg-btn-ghost[aria-disabled="true"] {
+  opacity: 1;
+  background: transparent;
+  color: var(--tg-fg-muted);
+}
+.tg-btn-danger {
+  /* Outline, not filled: destructive actions must not share the filled-red
+     look of the primary CTA (保存 / 追加 vs 削除 were indistinguishable). Label
+     uses --tg-danger-text (AA-safe on the transparent + hover-tint grounds),
+     while the border keeps the vivid --tg-danger. */
+  background: transparent;
+  color: var(--tg-danger-text);
+  border-color: color-mix(in srgb, var(--tg-danger) 55%, var(--tg-line-strong));
+  box-shadow: var(--tg-shadow-xs);
+}
+.tg-btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--tg-danger) 12%, transparent);
+  color: var(--tg-danger-text);
+  border-color: var(--tg-danger);
+  box-shadow: none;
+}
+/* Solid neutral disabled state so disabled danger buttons clear WCAG AA text
+   contrast (>= 5.04:1 light / 6.62:1 dark) instead of washed-out opacity. */
+.tg-btn-danger:disabled,
+.tg-btn-danger[aria-disabled="true"] {
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-muted);
+  border-color: var(--tg-line);
+  box-shadow: none;
+  opacity: 1;
+}
+.tg-btn-lg {
+  min-height: 44px;
+  padding: clamp(5px, 0.3em, 8px) var(--tg-s-6);
+  font-size: var(--tg-fs-base);
+}
+.tg-btn-block {
+  width: 100%;
+}
+
+/* ----- Card ----- */
+.tg-card {
+  background: var(--tg-bg-elev);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  padding: var(--tg-s-5);
+  position: relative;
+  overflow: hidden;
+  box-shadow: var(--tg-card-inset);
+  transition:
+    border-color var(--tg-dur) var(--tg-ease),
+    background var(--tg-dur) var(--tg-ease);
+}
+.tg-card-hover:hover {
+  border-color: var(--tg-line-strong);
+  background: var(--tg-bg-subtle);
+}
+.tg-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--tg-s-3);
+  margin-bottom: var(--tg-s-3);
+  /* On narrow screens a too-wide action drops to its own row instead of being
+     crushed by the min-width:0 title block (which would break a spaceless CJK
+     button label between every character). */
+  flex-wrap: wrap;
+}
+.tg-card-header-text {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.tg-card-header-actions {
+  /* Never shrink below the button's intrinsic width — wrap the whole slot down
+     a row first. */
+  flex: none;
+  margin-left: auto;
+}
+.tg-card-title {
+  font-family: var(--tg-font-display);
+  font-size: var(--tg-fs-lg);
+  font-weight: 700;
+  letter-spacing: 0;
+  margin: 0;
+}
+.tg-card-subtitle {
+  margin: 4px 0 0;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+}
+.tg-card-section + .tg-card-section {
+  margin-top: var(--tg-s-4);
+  padding-top: var(--tg-s-4);
+  border-top: 1px solid var(--tg-line);
+}
+
+/* ----- Badge / StatusBadge ----- */
+.tg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--tg-r-full);
+  font-size: var(--tg-fs-xs);
+  font-weight: 600;
+  font-family: var(--tg-font-body);
+  letter-spacing: 0.02em;
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-muted);
+  border: 1px solid var(--tg-line);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+/* Status tones render as a refined dot + label (transparent pill), not a loud
+   colored chip — calmer, less admin-dashboard. The leading dot carries the
+   colour; the label stays high-contrast and readable. */
+.tg-badge-ok,
+.tg-badge-warn,
+.tg-badge-danger,
+.tg-badge-info {
+  background: transparent;
+  border-color: transparent;
+  color: var(--tg-fg);
+  padding-left: 2px;
+  gap: 6px;
+}
+.tg-badge-ok::before,
+.tg-badge-warn::before,
+.tg-badge-danger::before,
+.tg-badge-info::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: var(--tg-r-full);
+  flex: none;
+  background: currentColor;
+}
+.tg-badge-ok::before {
+  color: var(--tg-success);
+}
+.tg-badge-warn::before {
+  color: var(--tg-warn);
+}
+.tg-badge-danger::before {
+  color: var(--tg-danger);
+}
+.tg-badge-info::before {
+  color: var(--tg-info);
+}
+.tg-badge-muted {
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-subtle);
+  border-color: var(--tg-line);
+}
+
+/* ----- Form fields ----- */
+.tg-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+}
+.tg-field-label {
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+  color: var(--tg-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tg-field-required,
+.tg-field-req {
+  color: var(--tg-danger-text);
+}
+.tg-field-hint {
+  font-size: var(--tg-fs-xs);
+  color: var(--tg-fg-subtle);
+}
+.tg-field-error {
+  font-size: var(--tg-fs-xs);
+  color: var(--tg-danger-text);
+}
+.tg-input,
+.tg-select,
+.tg-textarea {
+  padding: var(--tg-s-2) var(--tg-s-3);
+  min-height: var(--tg-control-height);
+  background-color: var(--tg-bg-elev);
+  border: 1px solid var(--tg-line-control);
+  border-radius: var(--tg-r-md);
+  color: var(--tg-fg);
+  font-family: var(--tg-font-body);
+  font-size: var(--tg-fs-base);
+  width: 100%;
+  transition:
+    border-color var(--tg-dur) var(--tg-ease),
+    box-shadow var(--tg-dur) var(--tg-ease),
+    background-color var(--tg-dur) var(--tg-ease);
+}
+.tg-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a1a1a8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px 16px;
+  cursor: pointer;
+}
+:root[data-theme="light"] .tg-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2366666f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+@media (forced-colors: active) {
+  .tg-select,
+  :root[data-theme="light"] .tg-select {
+    appearance: auto;
+    -webkit-appearance: auto;
+    background-image: none;
+    padding-right: var(--tg-s-3);
+  }
+  .tg-badge:not(.tg-badge-muted) {
+    padding-inline: 8px;
+  }
+  .tg-badge:not(.tg-badge-muted)::before {
+    border: 3.5px solid CanvasText;
+  }
+}
+.tg-input::placeholder,
+.tg-textarea::placeholder {
+  color: var(--tg-fg-subtle);
+  opacity: 1;
+}
+.tg-input:hover:not(:focus):not(.tg-input-invalid),
+.tg-select:hover:not(:focus):not(.tg-select-invalid),
+.tg-textarea:hover:not(:focus):not(.tg-textarea-invalid) {
+  border-color: var(--tg-fg-subtle);
+}
+.tg-input:focus,
+.tg-select:focus,
+.tg-textarea:focus {
+  outline: none;
+  border-color: var(--tg-accent);
+  box-shadow: var(--tg-ring);
+}
+.tg-input-invalid,
+.tg-select-invalid,
+.tg-textarea-invalid {
+  border-color: var(--tg-danger);
+  background-color: color-mix(in srgb, var(--tg-danger) 5%, var(--tg-bg-elev));
+}
+.tg-input-invalid:focus,
+.tg-select-invalid:focus,
+.tg-textarea-invalid:focus {
+  border-color: var(--tg-danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tg-danger) 24%, transparent);
+}
+@media (forced-colors: active) {
+  .tg-input:focus,
+  .tg-input:focus-visible,
+  .tg-select:focus,
+  .tg-select:focus-visible,
+  .tg-textarea:focus,
+  .tg-textarea:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+.tg-textarea {
+  resize: vertical;
+  min-height: 96px;
+  line-height: var(--tg-lh-snug);
+}
+.tg-checkbox {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--tg-s-2);
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg);
+  cursor: pointer;
+}
+.tg-checkbox input {
+  flex: none;
+  font-size: inherit;
+  width: 1.1em;
+  height: 1.1em;
+  min-width: 16px;
+  min-height: 16px;
+  margin-top: 0.15em;
+  accent-color: var(--tg-accent);
+}
+
+/* ----- PageHeader ----- */
+.tg-page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--tg-s-4);
+  margin-bottom: var(--tg-s-6);
+  flex-wrap: wrap;
+}
+.tg-page-header-text {
+  min-width: 0;
+}
+.tg-page-title {
+  font-family: var(--tg-font-display);
+  font-size: var(--tg-fs-2xl);
+  letter-spacing: -0.025em;
+  line-height: 1.18;
+  font-weight: 680;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.tg-page-subtitle {
+  color: var(--tg-fg-muted);
+  margin: var(--tg-s-2) 0 0;
+  max-width: 64ch;
+  overflow-wrap: anywhere;
+}
+.tg-page-actions {
+  display: flex;
+  gap: var(--tg-s-3);
+  flex-wrap: wrap;
+}
+
+/* ----- EmptyState ----- */
+.tg-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--tg-s-3);
+  padding: clamp(2rem, 6vw, 4rem) var(--tg-s-4);
+  text-align: center;
+}
+.tg-empty-icon {
+  display: grid;
+  place-items: center;
+  color: var(--tg-fg-muted);
+  margin-bottom: var(--tg-s-1);
+}
+.tg-empty-title {
+  margin: 0;
+  font: 650 var(--tg-fs-lg)/var(--tg-lh-snug) var(--tg-font-display);
+  text-wrap: balance;
+}
+.tg-empty-message {
+  max-width: 42ch;
+  margin: 0;
+  color: var(--tg-fg-muted);
+  overflow-wrap: anywhere;
+}
+.tg-empty-action {
+  margin-top: var(--tg-s-2);
+}
+
+/* ----- Skeleton ----- */
+@keyframes tg-skel {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+.tg-skel {
+  background: linear-gradient(
+    90deg,
+    var(--tg-bg-subtle),
+    var(--tg-bg-elev),
+    var(--tg-bg-subtle)
+  );
+  background-size: 200% 100%;
+  border-radius: var(--tg-r-md);
+  animation: tg-skel 1.4s ease-in-out infinite;
+}
+.tg-skel-block {
+  height: 280px;
+}
+.tg-skel-card {
+  height: 110px;
+}
+.tg-skel-row {
+  height: 20px;
+}
+
+@media (max-width: 640px) {
+  .tg-page-header {
+    gap: var(--tg-s-2);
+    margin-bottom: var(--tg-s-3);
+  }
+
+  .tg-page-title {
+    font-size: var(--tg-fs-xl);
+    line-height: 1.2;
+  }
+
+  .tg-page-subtitle {
+    font-size: var(--tg-fs-sm);
+    line-height: 1.55;
+  }
+
+  .tg-page-actions {
+    width: 100%;
+  }
+
+  .tg-page-actions .tg-btn {
+    /* Preserve the shared 44px target while reducing horizontal padding. */
+    padding: 0.42em 0.9em;
+  }
+}
+
+/* ----- Toast / inline feedback ----- */
+.tg-toast {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+  max-width: 100%;
+  margin-top: var(--tg-s-3);
+  padding: var(--tg-s-3) var(--tg-s-4);
+  border-radius: var(--tg-r-md);
+  font-size: var(--tg-fs-sm);
+  border: 1px solid var(--tg-line);
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg);
+}
+/* Preserve full box height on frame 0 (0 CLS) while keeping children hidden
+   from the accessibility tree until the post-mount live-region mutation. */
+.tg-toast-pending > * {
+  visibility: hidden;
+}
+@media (max-width: 640px) {
+  .tg-toast {
+    display: flex;
+    width: 100%;
+    align-items: flex-start;
+  }
+  .tg-toast .tg-btn {
+    white-space: nowrap;
+  }
+}
+.tg-toast-success {
+  background: var(--tg-success-soft);
+  border-color: var(--tg-success-border);
+}
+.tg-toast-error {
+  background: var(--tg-danger-soft);
+  border-color: var(--tg-danger-border);
+}
+/* Toast is an inline banner, not a timed popup: a dismiss control is how a
+   success note stops being permanent. */
+.tg-toast-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-3);
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tg-toast-body > p {
+  margin: 0;
+}
+.tg-toast-dismiss {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--tg-r-sm);
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+.tg-toast-dismiss:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentcolor 12%, transparent);
+}
+
+/* ----- Wordmark (AppShell sidebar) ----- */
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+  font-weight: 800;
+  color: inherit;
+  font-family: var(--tg-font-display);
+}
+a.wordmark {
+  min-height: var(--tg-control-height);
+}
+.wordmark-text {
+  font-size: var(--tg-fs-lg);
+  letter-spacing: 0;
+}
+
+/* Keep the shared target size for checkboxes on touch, tablet, and mobile viewports. */
+@media (pointer: coarse), (any-pointer: coarse), (max-width: 768px) {
+  label.tg-checkbox,
+  .tg-checkbox {
+    min-height: var(--tg-control-height);
+  }
+}
+
+/* Keep the shared target size in compact action rows on touch/mobile viewports too. */
+@media (pointer: coarse), (max-width: 640px) {
+  .tg-toast-dismiss {
+    min-width: var(--tg-control-height);
+    min-height: var(--tg-control-height);
+  }
+  .tg-page-actions .tg-btn {
+    min-height: 44px;
+  }
+}
+
+/* ===== Install activity unavailable notice (shared across Home / Install) ===== */
+.install-status-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-3);
+  max-width: 32rem;
+  margin-block: var(--tg-s-2) var(--tg-s-4);
+}
+.install-status-notice p {
+  flex: 1 1 12rem;
+  margin: 0;
+  font-size: var(--tg-fs-sm);
+  line-height: 1.5;
+  color: var(--tg-fg-muted);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.install-status-notice .tg-btn { min-height: 44px; }
+
+/* ===== Synchronous confirmation modal fallback (AppShell) ===== */
+.tg-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--tg-z-overlay, 1000);
+  display: flex;
+  align-items: safe center;
+  justify-content: center;
+  overflow-y: auto;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.6);
+}
+.tg-modal {
+  width: 100%;
+  max-width: 26rem;
+  display: grid;
+  gap: 1rem;
+  padding: 1.5rem;
+  background: var(--tg-bg-elev);
+  color: var(--tg-fg);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  box-shadow: var(--tg-shadow-lg);
+}
+.tg-modal-title {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: break-word;
+}
+.tg-modal-message {
+  margin: 0;
+  max-height: 16rem;
+  overflow-y: auto;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: var(--tg-fg-muted);
+}
+.tg-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}

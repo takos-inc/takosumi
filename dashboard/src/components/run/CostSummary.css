@@ -1,0 +1,23 @@
+/* CostSummary.css — pre-apply cost / shortfall panel styling. */
+
+.wa-cost {
+  padding: var(--tg-s-3) var(--tg-s-4);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  background: var(--tg-bg-elev);
+  margin-bottom: var(--tg-s-4);
+}
+.wa-cost-blocked {
+  border-color: var(--tg-danger-border);
+  background: var(--tg-danger-soft);
+}
+.wa-cost-line {
+  margin: 0 0 var(--tg-s-1);
+  font-size: var(--tg-fs-sm);
+}
+.wa-cost-reasons {
+  margin: var(--tg-s-2) 0 0;
+  padding-left: var(--tg-s-5);
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+}

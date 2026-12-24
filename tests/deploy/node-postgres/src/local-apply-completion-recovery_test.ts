@@ -1,33 +1,112 @@
-import { expect, test, afterAll } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { deflateRawSync } from "node:zlib";
 import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import type { OpenTofuApplyJob } from "../../../../core/domains/deploy-control/mod.ts";
 import type { PlanRun } from "@takosumi/internal/deploy-control-api";
 
 if (Bun.env.TAKOSUMI_COMPLETION_CUSTODY_TEST_CHILD !== "1") {
+  const activeChildGroups = new Set<number>();
+  const activeRoots = new Set<string>();
+
+  const signalGroup = (pid: number, signal: NodeJS.Signals | 0): boolean => {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(-pid, signal);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+      throw error;
+    }
+  };
+
+  const terminateGroupBounded = async (pid: number): Promise<void> => {
+    activeChildGroups.delete(pid);
+    if (!signalGroup(pid, "SIGTERM")) return;
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+      if (!signalGroup(pid, 0)) return;
+      await Bun.sleep(25);
+    }
+    signalGroup(pid, "SIGKILL");
+  };
+
+  afterEach(async () => {
+    const pids = [...activeChildGroups];
+    activeChildGroups.clear();
+    await Promise.all(pids.map((pid) => terminateGroupBounded(pid).catch(() => {})));
+    const roots = [...activeRoots];
+    activeRoots.clear();
+    await Promise.all(roots.map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {})));
+  }, 15_000);
+
   test("local completion custody recovery in an owned private Runner root", async () => {
     const root = await mkdtemp(join(tmpdir(), "takosumi-completion-custody-"));
-    await chmod(root, 0o700);
-    await mkdir(join(root, "runs"), { mode: 0o700 });
-    const child = Bun.spawn([process.execPath, "--no-env-file", "test", import.meta.path], {
-      env: { ...process.env, TAKOSUMI_COMPLETION_CUSTODY_TEST_CHILD: "1", TAKOSUMI_OPENTOFU_RUN_ROOT: join(root, "runs") },
-      stdout: "pipe", stderr: "pipe",
-    });
-    let killed = false;
-    const timeout = setTimeout(() => { killed = true; child.kill("SIGKILL"); }, 30_000);
+    activeRoots.add(root);
+    // The executable, source and actual Runner workspaces stay on SSD.
+    // Put only small fixture receipts and handoff files in the optional root.
+    const files = await mkdtemp(join(runnerTestDirectory(), "takosumi-completion-files-"));
+    activeRoots.add(files);
+    let child: ReturnType<typeof spawn> | undefined;
+    let closed: Promise<number | null> | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let escalation: ReturnType<typeof setTimeout> | undefined;
     try {
-      const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      await chmod(root, 0o700);
+      await mkdir(join(root, "runs"), { mode: 0o700 });
+      child = spawn(process.execPath, ["--no-env-file", "test", import.meta.path], {
+        detached: true,
+        env: {
+          ...process.env,
+          TAKOSUMI_COMPLETION_CUSTODY_TEST_CHILD: "1",
+          TAKOSUMI_COMPLETION_CUSTODY_TEST_FILES: files,
+          TAKOSUMI_OPENTOFU_RUN_ROOT: join(root, "runs"),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      if (child.pid) activeChildGroups.add(child.pid);
+      let stdout = "";
+      let stderr = "";
+      child.stdout!.setEncoding("utf8");
+      child.stderr!.setEncoding("utf8");
+      child.stdout!.on("data", (chunk) => { stdout += chunk; });
+      child.stderr!.on("data", (chunk) => { stderr += chunk; });
+      closed = new Promise<number | null>((resolve, reject) => {
+        child!.once("error", reject);
+        child!.once("close", resolve);
+      });
+      let killed = false;
+      timeout = setTimeout(() => {
+        killed = true;
+        if (child?.pid) signalGroup(child.pid, "SIGTERM");
+        escalation = setTimeout(() => {
+          if (child?.pid) signalGroup(child.pid, "SIGKILL");
+        }, 2_000);
+      }, 30_000);
+      const exit = await closed;
       if (exit !== 0 || killed || !/3 pass\s+0 fail/u.test(stdout + stderr)) throw new Error(`completion custody child failed (exit ${exit}, timeout ${killed})\n${stdout}\n${stderr}`);
       console.log(stdout + stderr);
       console.log("completion custody child: 3 pass, 0 fail");
     } finally {
-      clearTimeout(timeout);
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      await child.exited;
-      if (!killed) await rm(root, { recursive: true, force: true });
+      if (timeout) clearTimeout(timeout);
+      if (escalation) clearTimeout(escalation);
+      if (child?.pid) {
+        if (child.exitCode === null && child.signalCode === null) {
+          signalGroup(child.pid, "SIGKILL");
+          await closed?.catch(() => null);
+        } else {
+          // Reap any lingering grandchildren in the detached process group before removing root.
+          signalGroup(child.pid, "SIGKILL");
+        }
+        activeChildGroups.delete(child.pid);
+      }
+      await Promise.all([root, files].map(async (directory) => {
+        await rm(directory, { recursive: true, force: true });
+        activeRoots.delete(directory);
+      }));
     }
   }, 35_000);
 } else {
@@ -41,10 +120,11 @@ const { acquireRunRootOwnership } = await import("../../../../runner/lib/run_roo
 const { ensureCustodyDirectory } = await import("../../../../runner/lib/run_completion.ts");
 const { RUN_ROOT } = await import("../../../../runner/lib/constants.ts");
 const ROOT = join(RUN_ROOT, "..", "fixture");
-const ARTIFACTS = join(ROOT, "artifacts");
-const ENTERED = join(ROOT, "entered");
-const RELEASE = join(ROOT, "release");
-const EFFECTS = join(ROOT, "effects");
+const FILES = Bun.env.TAKOSUMI_COMPLETION_CUSTODY_TEST_FILES ?? ROOT;
+const ARTIFACTS = join(FILES, "artifacts");
+const ENTERED = join(FILES, "entered");
+const RELEASE = join(FILES, "release");
+const EFFECTS = join(FILES, "effects");
 const stateCrypto = () => new PartitionedSecretBoundaryCrypto({ globalPassphrase: "completion-custody-synthetic-passphrase-32-bytes" });
 let runner: ReturnType<typeof Bun.serve>;
 let proxy: ReturnType<typeof Bun.serve>;
@@ -72,7 +152,10 @@ case "$1" in
   apply)
     printf '%s\\n' "$PWD" >> ${quote(EFFECTS)}
     touch ${quote(ENTERED)}
-    while [[ ! -f ${quote(RELEASE)} ]]; do sleep 0.01; done
+    while [[ ! -f ${quote(RELEASE)} ]]; do
+      kill -0 "$PPID" 2>/dev/null || exit 1
+      sleep 0.01
+    done
     printf '%s' '{"version":4,"terraform_version":"1.10.0","serial":1,"lineage":"completion-custody","outputs":{"fixture":{"value":"ok","type":"string","sensitive":false}},"resources":[]}' > terraform.tfstate
     ;;
   output) printf '%s' '{"fixture":{"value":"ok","type":"string","sensitive":false}}' ;;
@@ -160,55 +243,66 @@ async function inventory(path: string): Promise<Record<string, string>> {
 test("completed independent Runner work is adopted from original encrypted dispatch custody", async () => {
   const request = await job("recovery");
   const original = makeNode();
-  let firstError: unknown;
-  try { await original.adapter.apply(request); } catch (error) { firstError = error; }
-  expect(firstError).toBeDefined();
-  const before = await inventory(ARTIFACTS);
-  expect(await original.store.read(request.stateScope!.stateRef)).toBeUndefined();
-  await writeFile(RELEASE, "release");
-  expect((await upstream!).status).toBe(200);
-  expect(await inventory(ARTIFACTS)).toEqual(before); // Runner completion does not pretend Node stored state
-  const fresh = makeNode();
-  const pendingBinding = `sha256:${require("node:crypto").createHash("sha256").update(JSON.stringify({ kind: "local-http-v2", endpoint: proxy.url.href })).digest("hex")}`;
-  const pending = await fresh.store.readApplyDispatchCustody?.({ runId: request.applyRun.id, stateScope: request.stateScope!, runnerBindingDigest: pendingBinding });
-  if (pending) {
-    for (const failure of ["miss", "corrupt", "redirect", "state"] as const) {
-      mode = failure;
-      await expect(withCommittedLocalApplyRecovery(fresh.adapter, { runId: request.applyRun.id, stateScope: request.stateScope! }, async () => { throw new Error("must remain unconfirmed"); })).rejects.toThrow();
-      expect(await fresh.store.read(request.stateScope!.stateRef)).toBeUndefined();
+  try {
+    let firstError: unknown;
+    try { await original.adapter.apply(request); } catch (error) { firstError = error; }
+    expect(firstError).toBeDefined();
+    const before = await inventory(ARTIFACTS);
+    expect(await original.store.read(request.stateScope!.stateRef)).toBeUndefined();
+    await writeFile(RELEASE, "release");
+    expect((await upstream!).status).toBe(200);
+    expect(await inventory(ARTIFACTS)).toEqual(before); // Runner completion does not pretend Node stored state
+    const fresh = makeNode();
+    const pendingBinding = `sha256:${require("node:crypto").createHash("sha256").update(JSON.stringify({ kind: "local-http-v2", endpoint: proxy.url.href })).digest("hex")}`;
+    const pending = await fresh.store.readApplyDispatchCustody?.({ runId: request.applyRun.id, stateScope: request.stateScope!, runnerBindingDigest: pendingBinding });
+    if (pending) {
+      for (const failure of ["miss", "corrupt", "redirect", "state"] as const) {
+        mode = failure;
+        await expect(withCommittedLocalApplyRecovery(fresh.adapter, { runId: request.applyRun.id, stateScope: request.stateScope! }, async () => { throw new Error("must remain unconfirmed"); })).rejects.toThrow();
+        expect(await fresh.store.read(request.stateScope!.stateRef)).toBeUndefined();
+      }
+      mode = "normal";
+      expect(foreignReads).toBe(0);
+      expect(await withCommittedLocalApplyRecovery(fresh.adapter, { runId: request.applyRun.id, stateScope: { ...request.stateScope!, generation: 2 } }, async () => {})).toBe(false);
+      const changedBinding = makeNode(fresh.store, runner.url.href);
+      expect(await withCommittedLocalApplyRecovery(changedBinding.adapter, { runId: request.applyRun.id, stateScope: request.stateScope! }, async () => {})).toBe(false);
+      const readerScript = `import { inspectLocalMutationPreparationCompletion } from ${JSON.stringify(new URL("../../../../runner/lib/run_completion.ts", import.meta.url).pathname)}; const input=JSON.parse(await Bun.stdin.text()); console.log(await inspectLocalMutationPreparationCompletion(input.runId,"apply",input.requestDigest,input.restoredProviderLockDigest));`;
+      const reader = Bun.spawn([process.execPath, "--no-env-file", "--no-install", "-e", readerScript], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env } });
+      try {
+        reader.stdin.write(JSON.stringify({ runId: pending.runId, requestDigest: pending.requestDigest, restoredProviderLockDigest: pending.restoredProviderLockDigest })); reader.stdin.end();
+        const [status, exit] = await Promise.all([new Response(reader.stdout).text(), reader.exited]);
+        expect(exit).toBe(0); expect(status.trim()).toBe("indeterminate");
+      } finally {
+        if (reader.exitCode === null && reader.signalCode === null) {
+          reader.kill("SIGKILL");
+          await reader.exited.catch(() => null);
+        }
+      }
     }
-    mode = "normal";
-    expect(foreignReads).toBe(0);
-    expect(await withCommittedLocalApplyRecovery(fresh.adapter, { runId: request.applyRun.id, stateScope: { ...request.stateScope!, generation: 2 } }, async () => {})).toBe(false);
-    const changedBinding = makeNode(fresh.store, runner.url.href);
-    expect(await withCommittedLocalApplyRecovery(changedBinding.adapter, { runId: request.applyRun.id, stateScope: request.stateScope! }, async () => {})).toBe(false);
-    const readerScript = `import { inspectLocalMutationPreparationCompletion } from ${JSON.stringify(new URL("../../../../runner/lib/run_completion.ts", import.meta.url).pathname)}; const input=JSON.parse(await Bun.stdin.text()); console.log(await inspectLocalMutationPreparationCompletion(input.runId,"apply",input.requestDigest,input.restoredProviderLockDigest));`;
-    const child = Bun.spawn([process.execPath, "--no-env-file", "--no-install", "-e", readerScript], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env } });
-    child.stdin.write(JSON.stringify({ runId: pending.runId, requestDigest: pending.requestDigest, restoredProviderLockDigest: pending.restoredProviderLockDigest })); child.stdin.end();
-    const [status, exit] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    expect(exit).toBe(0); expect(status.trim()).toBe("indeterminate");
+    const start = requests.length;
+    let consumed = 0;
+    const recovered = await withCommittedLocalApplyRecovery(fresh.adapter, { runId: request.applyRun.id, stateScope: request.stateScope! }, async () => {
+      consumed++;
+      const result = await fresh.adapter.apply({ ...request, applyRun: { ...request.applyRun, heartbeatAt: 99 } });
+      expect(result.executionEvidence?.authority.controllerArtifact).toEqual(request.executionEvidenceAuthority!.controllerArtifact);
+      expect(result.executionEvidence?.planRunId).toBe(request.planRun.id);
+      expect(result.executionEvidence?.commit).toEqual(request.executionEvidenceCommit!);
+    });
+    expect(recovered).toBe(true);
+    expect(consumed).toBe(1);
+    expect(requests.slice(start).map(r => r.method)).toEqual(["GET", "GET"]);
+    expect(requests.filter(r => r.method === "POST" && r.path === `/runs/${request.applyRun.id}`).length).toBe(1);
+    expect((await fresh.store.read(request.stateScope!.stateRef))?.generation).toBe(1);
+    expect((await readFile(EFFECTS, "utf8")).trim().split("\n").length).toBe(1);
+    for (const path of Object.keys(before)) expect(await readFile(path, "utf8")).not.toContain("raw-job-canary");
+  } finally {
+    await writeFile(RELEASE, "release").catch(() => {});
   }
-  const start = requests.length;
-  let consumed = 0;
-  const recovered = await withCommittedLocalApplyRecovery(fresh.adapter, { runId: request.applyRun.id, stateScope: request.stateScope! }, async () => {
-    consumed++;
-    const result = await fresh.adapter.apply({ ...request, applyRun: { ...request.applyRun, heartbeatAt: 99 } });
-    expect(result.executionEvidence?.authority.controllerArtifact).toEqual(request.executionEvidenceAuthority!.controllerArtifact);
-    expect(result.executionEvidence?.planRunId).toBe(request.planRun.id);
-    expect(result.executionEvidence?.commit).toEqual(request.executionEvidenceCommit!);
-  });
-  expect(recovered).toBe(true);
-  expect(consumed).toBe(1);
-  expect(requests.slice(start).map(r => r.method)).toEqual(["GET", "GET"]);
-  expect(requests.filter(r => r.method === "POST" && r.path === `/runs/${request.applyRun.id}`).length).toBe(1);
-  expect((await fresh.store.read(request.stateScope!.stateRef))?.generation).toBe(1);
-  expect((await readFile(EFFECTS, "utf8")).trim().split("\n").length).toBe(1);
-  for (const path of Object.keys(before)) expect(await readFile(path, "utf8")).not.toContain("raw-job-canary");
 });
 
 test("legitimate pre-POST epoch takeover survives immutable custody and old epochs cannot adopt", async () => {
   const request = await job("epoch");
-  const backing = createFileOpenTofuStateArtifactStore(join(ROOT, "epoch-artifacts"), stateCrypto());
+  const backing = createFileOpenTofuStateArtifactStore(join(FILES, "epoch-artifacts"), stateCrypto());
   let preparationInterruption = true;
   const node = makeNode({ ...backing,
     commitApplyDispatchCustody: async record => { await backing.commitApplyDispatchCustody!(record); if (preparationInterruption) { preparationInterruption = false; throw new Error("fixture stops before POST"); } },
@@ -236,7 +330,7 @@ test("legitimate pre-POST epoch takeover survives immutable custody and old epoc
 test("normal same-process completed-response loss keeps one provider dispatch", async () => {
   const request = await job("same_process");
   loseCompletedAck = true;
-  const node = makeNode(createFileOpenTofuStateArtifactStore(join(ROOT, "normal-artifacts"), stateCrypto()));
+  const node = makeNode(createFileOpenTofuStateArtifactStore(join(FILES, "normal-artifacts"), stateCrypto()));
   const result = await node.adapter.apply(request);
   expect(result.executionEvidence?.runId).toBe(request.applyRun.id);
   expect((await node.store.read(request.stateScope!.stateRef))?.generation).toBe(1);
@@ -244,10 +338,10 @@ test("normal same-process completed-response loss keeps one provider dispatch", 
 });
 
 afterAll(async () => {
-  await writeFile(RELEASE, "release");
+  await writeFile(RELEASE, "release").catch(() => {});
   await upstream?.then(response => response.arrayBuffer()).catch(() => {});
-  proxy.stop(true); runner.stop(true); foreign.stop(true);
-  await ownership.close();
+  proxy?.stop(true); runner?.stop(true); foreign?.stop(true);
+  await ownership?.close();
 });
 }
 

@@ -1,5 +1,6 @@
 import type {
   ProviderResolution,
+  Run as ContractRun,
   RunPlanOrigin,
   RunPolicyReason,
   SourceSnapshot as ContractSourceSnapshot,
@@ -98,6 +99,7 @@ export interface Run {
   readonly providerResolutions?: readonly ProviderResolution[];
   readonly runEnvironmentEvidenceDigest?: string;
   readonly redactionProfileId?: string;
+  readonly executionEvidence?: ContractRun["executionEvidence"];
   readonly requiresApproval?: boolean;
   readonly backupId?: string;
   readonly restoreStateGeneration?: number;

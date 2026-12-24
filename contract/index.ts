@@ -6,6 +6,13 @@ export {
 } from "./api-surface.ts";
 export * from "./capabilities.ts";
 export * from "./app-handoff.ts";
+export {
+  TAKOSUMI_APP_HANDOFF_PUBLIC_PATH,
+  TAKOSUMI_APP_INSTALL_HANDLER_TEMPLATE,
+  TAKOSUMI_APP_INSTALL_SCHEME,
+} from "./app-handoff-constants.ts";
+export { hasCredentialQueryParams } from "./credential-query.ts";
+export { isSafeLinkHref } from "./safe-link.ts";
 export * from "./mobile.ts";
 export * from "./public-session-control.ts";
 export * from "./notification-pushers.ts";
@@ -15,8 +22,23 @@ export * from "./install-experience.ts";
 export * from "./plan-scope.ts";
 export * from "./interfaces.ts";
 export * from "./interface-types.ts";
-export * from "./interface-display.ts";
+export {
+  INTERFACE_DISPLAY_CATEGORY_MAX_LENGTH,
+  INTERFACE_DISPLAY_DESCRIPTION_MAX_LENGTH,
+  INTERFACE_DISPLAY_GLYPH_MAX_LENGTH,
+  INTERFACE_DISPLAY_ICON_MAX_LENGTH,
+  INTERFACE_DISPLAY_TITLE_MAX_LENGTH,
+  parseInterfaceDisplay,
+  resolveDisplayIcon,
+  type InterfaceDisplay,
+  type InterfaceDisplayIcon,
+} from "./interface-display.ts";
 export * from "./interface-clients.ts";
+export {
+  INTERFACE_CLIENT_BLOCKED_SCHEMES,
+  INTERFACE_CLIENT_LINK_MAX_LENGTH,
+  INTERFACE_CLIENT_NAME_MAX_LENGTH,
+} from "./interface-client-constants.ts";
 export * from "./native-client-identity.ts";
 export * from "./sources.ts";
 export * from "./install-plans.ts";

@@ -756,6 +756,23 @@ export class D1AccountsStore implements AccountsStore {
   findAccountEmailProof(subject: TakosumiSubject): Promise<AccountEmailProofRecord | undefined> { return this.#hosted.findAccountEmailProof(subject); }
   findAccountsByEmailCandidate(address: string): Promise<readonly TakosumiAccountRecord[]> { return this.#hosted.findAccountsByEmailCandidate(address); }
   findCanonicalAccount(subject: TakosumiSubject): Promise<TakosumiAccountRecord | undefined> { return this.#hosted.findCanonicalAccount(subject); }
+  /** One live read for a caller that must already be the canonical subject.
+   * In particular do not follow an alias to a different payer. */
+  async isCurrentCanonicalAccount(subject: TakosumiSubject): Promise<boolean> {
+    await this.initialize();
+    const row = await this.#db.prepare(`
+      SELECT 1 AS current_account
+      FROM ${d1AccountsTableNames.documents} a
+      WHERE a.bucket = 'accounts' AND a.key = ?1
+        AND json_extract(a.document, '$.subject') = ?1
+        AND NOT EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents} alias
+          WHERE alias.bucket = 'canonical_accounts' AND alias.key = ?1
+            AND json_type(alias.document) <> 'null')
+        AND (${IS_ACCOUNT_AUTHENTICATION_FENCED_SQL}) = 0`)
+      .bind(subject).first<{ readonly current_account: number }>();
+    return row?.current_account === 1;
+  }
+
   async isAccountAuthenticationFenced(subject: TakosumiSubject): Promise<boolean> {
     await this.initialize();
     const row = await this.#db

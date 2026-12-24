@@ -149,6 +149,99 @@ describe("loadConnectionUsage", () => {
     expect(usage.appsByConnection.get("pc_unused")).toBeUndefined();
   });
 
+  test("reads a requested owner app first, emits its matching binding before the full fan-out, and reuses that read", async () => {
+    const apps = Array.from({ length: 20 }, (_, index) =>
+      accessibleApp(`cap_${index}`, `App ${index}`, "owner"));
+    const targetId = "cap_19";
+    const reads: string[] = [];
+    const releaseOtherReads = Promise.withResolvers<void>();
+    const priorityRead = Promise.withResolvers<void>();
+    let resolved = false;
+    const resultPromise = loadConnectionUsage("ws_1", {
+      listAccessibleApps: async () => apps,
+      listCapsules: async () => [],
+      getBindingSet: async (capsuleId) => {
+        reads.push(capsuleId);
+        if (capsuleId !== targetId) await releaseOtherReads.promise;
+        return bindings(capsuleId, capsuleId === targetId ? ["pc_return"] : []);
+      },
+    }, {
+      priority: {
+        capsuleId: targetId,
+        connectionId: "pc_return",
+        onVerified: (app) => {
+          expect(app).toEqual({ capsuleId: targetId, name: "App 19" });
+          priorityRead.resolve();
+        },
+      },
+    }).then((result) => {
+      resolved = true;
+      return result;
+    });
+
+    await priorityRead.promise;
+    expect(reads[0]).toBe(targetId);
+    expect(reads.filter((id) => id === targetId)).toHaveLength(1);
+    expect(resolved).toBe(false);
+    releaseOtherReads.resolve();
+    const result = await resultPromise;
+    expect(reads).toHaveLength(apps.length);
+    expect(new Set(reads).size).toBe(apps.length);
+    expect(result.incomplete).toBe(false);
+    expect(result.appsByConnection.get("pc_return")).toEqual([
+      { capsuleId: targetId, name: "App 19" },
+    ]);
+  });
+
+  test("does not emit a priority match for non-owner, mismatched, denied, or stale bindings", async () => {
+    let callbacks = 0;
+    const priority = {
+      capsuleId: "cap_target",
+      connectionId: "pc_return",
+      onVerified: () => { callbacks++; },
+    };
+    const noTarget = await loadConnectionUsage("ws_1", {
+      listAccessibleApps: async () => [
+        accessibleApp("cap_target", "Member app", "member"),
+        accessibleApp("cap_owner", "Owner app", "owner"),
+      ],
+      listCapsules: async () => [],
+      getBindingSet: async () => bindings("cap_owner", ["pc_return"]),
+    }, { priority });
+    expect(callbacks).toBe(0);
+    expect(noTarget.appsByConnection.get("pc_return")).toEqual([
+      { capsuleId: "cap_owner", name: "Owner app" },
+    ]);
+
+    const mismatch = await loadConnectionUsage("ws_1", {
+      listAccessibleApps: async () => [accessibleApp("cap_target", "Target", "owner")],
+      listCapsules: async () => [],
+      getBindingSet: async () => bindings("cap_target", ["pc_other"]),
+    }, { priority });
+    expect(callbacks).toBe(0);
+    expect(mismatch.appsByConnection.has("pc_return")).toBe(false);
+
+    const denied = await loadConnectionUsage("ws_1", {
+      listAccessibleApps: async () => [accessibleApp("cap_target", "Target", "owner")],
+      listCapsules: async () => [],
+      getBindingSet: async () => { throw new Error("403"); },
+    }, { priority });
+    expect(callbacks).toBe(0);
+    expect(denied.incomplete).toBe(true);
+
+    let current = true;
+    const staleRead = loadConnectionUsage("ws_1", {
+      listAccessibleApps: async () => [accessibleApp("cap_target", "Target", "owner")],
+      listCapsules: async () => [],
+      getBindingSet: async () => {
+        current = false;
+        return bindings("cap_target", ["pc_return"]);
+      },
+    }, { isCurrent: () => current, priority });
+    await staleRead;
+    expect(callbacks).toBe(0);
+  });
+
   test("an unreadable app makes the result incomplete instead of 'unused'", async () => {
     const usage = await loadConnectionUsage("ws_1", {
       listCapsules: async () => [capsule("cap_a", "A"), capsule("cap_b", "B")],

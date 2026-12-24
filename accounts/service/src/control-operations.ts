@@ -11,6 +11,7 @@ import type {
 } from "../../../core/domains/capsules/mod.ts";
 import type {
   ApplyExpectedGuard,
+  InitialInstallContinuation,
   ApplyRunResponse,
   ConnectionOAuthStartResponse,
   ConnectionResponse,
@@ -136,7 +137,7 @@ import type {
   RetryCapsuleInterfaceMaterializationFailureInput,
 } from "../../../core/domains/interfaces/materialization_intent_failures.ts";
 import type { TakoformV1DirectLoginService } from "../../../core/api/takoform_v1_direct_login.ts";
-import type { RunQuotaUsageSummary } from "../../../core/domains/deploy-control/run_quota.ts";
+import type { RunQuotaStatusScope, RunQuotaUsageSummary } from "../../../core/domains/deploy-control/run_quota.ts";
 
 interface CapsuleListPageParams extends PageParams {
   readonly includeDestroyed?: boolean;
@@ -525,6 +526,13 @@ export interface ControlPlaneOperations {
       workspaceIds: readonly string[],
       limit?: number,
     ): Promise<readonly ActivityEvent[]>;
+    /** Indexed audit history for a single resource, when supported. */
+    listTargetPage?(
+      workspaceId: string,
+      targetType: string,
+      targetId: string,
+      params: PageParams,
+    ): Promise<Page<ActivityEvent>>;
     /** Keyset page across internal partitions; absent on older hosts. */
     listAcrossWorkspacesPage?(
       workspaceIds: readonly string[],
@@ -581,10 +589,7 @@ export interface ControlPlaneOperations {
     readonly usageEvents: readonly UsageEvent[];
     readonly nextCursor?: string;
   }>;
-  getRunQuotaStatus?(scope: {
-    readonly workspaceId?: string;
-    readonly accountId?: string;
-  }): Promise<RunQuotaUsageSummary | undefined>;
+  getRunQuotaStatus?(scope: RunQuotaStatusScope): Promise<RunQuotaUsageSummary | undefined>;
   /** True when operator policy disables automatic source polling (`TAKOSUMI_FREE_DISABLE_AUTO_SYNC`). */
   readonly autoSyncDisabled?: boolean;
   /** True when operator policy disables `sourceBuild` execution (`TAKOSUMI_DISABLE_SOURCE_BUILD`). */
@@ -745,6 +750,9 @@ export interface ControlPlaneOperations {
     options?: {
       readonly compatibilityReportId?: string;
       readonly requireInitialState?: true;
+      /** Validated only on an explicitly requested, owner-bound initial install. */
+      readonly initialInstall?: InitialInstallContinuation;
+      readonly actorOwnershipEpoch?: number;
       readonly runnerProfileId?: string;
       /** Server-only exact SourceSnapshot pin used by the install coordinator. */
       readonly sourceSnapshotId?: string;
@@ -816,6 +824,8 @@ export interface ControlPlaneOperations {
    * the reviewed plan fields the apply guard is built from.
    */
   getPlanRun(id: string): Promise<PlanRunResponse>;
+  /** Exact committed StateVersion of a first Apply, even after later updates. */
+  getApplyRun?(id: string): Promise<ApplyRunResponse>;
   /**
    * Applies a reviewed PlanRun (§31 GUI deploy). The controller revalidates
    * every apply precondition (plan succeeded / policy passed / immutable plan
@@ -934,7 +944,9 @@ export interface ControlPlaneOperations {
   // --- Providers (§7 / §8) ---
   listCredentialRecipes(): Promise<ListCredentialRecipesResponse>;
   // --- Runner profiles (read; used by Provider Connection views) ---
-  listRunnerProfiles(): Promise<ListRunnerProfilesResponse>;
+  defaultInstallRunnerAvailable?(accountId: string): boolean;
+  defaultInstallComputeProvider?(accountId: string, workspaceId: string): "operator" | "customer" | undefined;
+  listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
 }
 
 /** Loose RunGroup-with-runs projection (avoids importing the service type). */

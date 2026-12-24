@@ -4,6 +4,7 @@ import {
   listInstallConfigsCached,
   STORE_VIEW,
 } from "../../../../dashboard/src/lib/install-config-list.ts";
+import { clearLoadedInstallConfigListCache } from "../../../../dashboard/src/lib/install-config-list-reset.ts";
 
 const realFetch = globalThis.fetch;
 
@@ -60,5 +61,22 @@ describe("listInstallConfigsCached", () => {
       "/api/v1/capsule-configs?workspaceId=space_1",
       `/api/v1/capsule-configs?workspaceId=space_1&view=${STORE_VIEW}`,
     ]);
+  });
+
+  test("clearLoadedInstallConfigListCache clears the loaded workspace entry via the reset bridge", async () => {
+    const calls = stubInstallConfigFetch();
+
+    await listInstallConfigsCached("space_1");
+    await listInstallConfigsCached("space_2");
+    expect(calls()).toEqual([
+      "/api/v1/capsule-configs?workspaceId=space_1",
+      "/api/v1/capsule-configs?workspaceId=space_2",
+    ]);
+
+    clearLoadedInstallConfigListCache("space_1");
+    await listInstallConfigsCached("space_2");
+    expect(calls()).toHaveLength(2);
+    await listInstallConfigsCached("space_1");
+    expect(calls()).toHaveLength(3);
   });
 });

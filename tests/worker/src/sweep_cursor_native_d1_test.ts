@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import type { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
 import { join } from "node:path";
+import { createD1TestDirectory, disposeD1TestDirectory } from "../../helpers/closed_d1_template.ts";
 import type { D1Database, D1PreparedStatement, D1Result } from "../../../worker/src/bindings.ts";
 import {
   CloudflareD1OpenTofuControlStore,
@@ -50,8 +50,8 @@ function databaseBridge(
   };
 }
 
-function runtime(root: string): Miniflare {
-  return new Miniflare({
+function runtime(root: string): Promise<Miniflare> {
+  return isolatedD1Runtime({
     host: "127.0.0.1",
     port: 0,
     compatibilityDate: "2026-07-17",
@@ -66,10 +66,10 @@ function runtime(root: string): Miniflare {
 }
 
 test("native D1 competing cursor snapshots retry CAS, preserve bounded pages and survive workerd restart", async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-sweep-d1-"));
+  const root = await createD1TestDirectory("sweep-d1");
   let worker: Miniflare | undefined;
   try {
-    worker = runtime(root);
+    worker = await runtime(root);
     const native = await worker.getD1Database("CONTROL");
     let snapshots = 0;
     let lostCas = 0;
@@ -115,13 +115,12 @@ test("native D1 competing cursor snapshots retry CAS, preserve bounded pages and
     // Drop allocated pages without executing their effects, then terminate the
     // actual workerd process. The next worker continues the same durable lap.
     await worker.dispose();
-    worker = runtime(root);
+    worker = await runtime(root);
     const restarted = new CloudflareD1OpenTofuControlStore(databaseBridge(await worker.getD1Database("CONTROL")));
     expect((await restarted.listCapsulesForScheduledSweep(2)).map((row) => row.id)).toEqual(["cap_4", "cap_5"]);
     expect((await restarted.listCapsulesForScheduledSweep(2)).map((row) => row.id)).toEqual(["cap_6"]);
     expect((await restarted.listCapsulesForScheduledSweep(2)).map((row) => row.id)).toEqual(["cap_0", "cap_1"]);
   } finally {
-    if (worker) await worker.dispose();
-    await rm(root, { recursive: true, force: true });
+    await disposeD1TestDirectory(root, worker);
   }
 }, 30_000);

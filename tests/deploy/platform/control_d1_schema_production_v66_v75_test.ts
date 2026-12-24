@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
 import { workerdD1Database, workerdD1Module } from "../../helpers/deploy-control/workerd_d1.ts";
 import {
   applyControlD1Schema, buildControlD1SchemaPlan,
@@ -261,7 +261,7 @@ test("production66to75 CLI rejects unrelated candidate/predecessor flags before 
 });
 
 test("native D1 quiescent fence atomically rejects a racing Run on insert and inactive UPSERT", async () => {
-  const runtime = new Miniflare({
+  const runtime = await isolatedD1Runtime({
     modules: [workerdD1Module("production-schema-quiescence-fixture.mjs")],
     compatibilityDate: "2026-07-01", d1Databases: { CONTROL: "synthetic-production-schema-quiescence" },
   });

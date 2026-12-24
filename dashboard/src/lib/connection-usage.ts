@@ -9,16 +9,22 @@
  * Legacy workspace app listing is used only when `/api/v1/apps` is absent.
  */
 import {
+  type AccessibleApp,
   type Capsule,
   listAccessibleApps,
-  getCapsuleProviderBindingSet,
   listCapsules,
-} from "./control-api.ts";
-import type { AccessibleApp } from "./control-api.ts";
+} from "./control-api-core.ts";
+import { getCapsuleProviderBindingSet } from "./control-api-apps-read.ts";
 
 export interface ConnectionUsageReadOptions {
   readonly signal?: AbortSignal;
   readonly isCurrent?: () => boolean;
+  /** A return-link target is read first within the same bounded fan-out. */
+  readonly priority?: {
+    readonly capsuleId: string;
+    readonly connectionId: string;
+    readonly onVerified: (app: ConnectionAppRef) => void;
+  };
 }
 
 export interface ConnectionAppRef {
@@ -99,7 +105,16 @@ export async function loadConnectionUsage(
       .filter((app) => app.role === "owner")
       .map(accessibleAppRef);
   }
-  const inspected = ownerApps.slice(0, CONNECTION_USAGE_APP_LIMIT);
+  const firstPage = ownerApps.slice(0, CONNECTION_USAGE_APP_LIMIT);
+  const priorityApp = options.priority && ownerApps.find(
+    (app) => app.capsuleId === options.priority!.capsuleId,
+  );
+  const inspected = priorityApp
+    ? [priorityApp, ...firstPage.filter((app) => app.capsuleId !== priorityApp.capsuleId)].slice(
+      0,
+      CONNECTION_USAGE_APP_LIMIT,
+    )
+    : firstPage;
   let incomplete = inspected.length < ownerApps.length;
   const apps = new Map<string, ConnectionAppRef[]>();
   let next = 0;
@@ -110,12 +125,17 @@ export async function loadConnectionUsage(
         const set = await deps.getBindingSet(app.capsuleId, { cache: "no-store", ...requestOptions });
         if (options.isCurrent && !options.isCurrent()) return;
         const seen = new Set<string>();
-        for (const binding of set?.bindings ?? []) {
+        const bindings = set?.bindings ?? [];
+        for (const binding of bindings) {
           if (!binding.connectionId || seen.has(binding.connectionId)) continue;
           seen.add(binding.connectionId);
           const list = apps.get(binding.connectionId) ?? [];
           list.push(app);
           apps.set(binding.connectionId, list);
+        }
+        if (options.priority && priorityApp?.capsuleId === app.capsuleId &&
+          bindings.some((binding) => binding.connectionId === options.priority!.connectionId)) {
+          options.priority.onVerified(app);
         }
       } catch {
         incomplete = true;

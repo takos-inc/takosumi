@@ -6,6 +6,7 @@ import {
 } from "../../../../deploy/platform/worker.ts";
 import { handleSharedAuthRouteRequest } from "../../../../worker/src/shared_auth_rpc.ts";
 import { CloudflareD1OpenTofuControlStore } from "../../../../worker/src/d1_opentofu_store.ts";
+import { D1GitInstallPlanStore } from "../../../../core/domains/install-plans/d1_store.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import type { D1Database } from "../../../../worker/src/bindings.ts";
@@ -40,6 +41,21 @@ export default {
     }
     const store = new CloudflareD1OpenTofuControlStore(env.CONTROL);
     const operations = {
+      gitInstallPlans: new D1GitInstallPlanStore(env.CONTROL),
+      listRunnerProfiles: async () => {
+        if (request.headers.has("x-fixture-suspend-during-catalog")) {
+          const member = await store.getWorkspaceMember("ws_native", "tsub_native");
+          if (!member) throw new Error("Missing fixture member");
+          await store.putWorkspaceMember({ ...member, status: "suspended" });
+        }
+        return {
+          runnerProfiles: ["home", "cloud"].map(id => ({
+            id, lifecycle: { state: "active" }, availability: { state: "available" },
+          })),
+          runnerConnectionNames: { home: "Home", cloud: "Cloud" },
+          operatorRunnerProfileIds: ["cloud"],
+        };
+      },
       workspaces: { getWorkspace: (id: string) => store.getWorkspace(id) },
       members: { getMember: (workspaceId: string, accountId: string) => store.getWorkspaceMember(workspaceId, accountId) },
     } as unknown as ControlPlaneOperations;

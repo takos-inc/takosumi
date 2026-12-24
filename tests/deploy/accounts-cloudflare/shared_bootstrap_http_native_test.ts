@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -6,12 +6,50 @@ import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../../../deploy/accounts-cloudflare/src/staging-target.ts";
+import { createD1TestDirectory } from "../../helpers/closed_d1_template.ts";
+
+process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
 
 const require = createRequire(import.meta.url);
+const activeChildGroups = new Set<number>();
+
+function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function terminateGroupBounded(pid: number): Promise<void> {
+  activeChildGroups.delete(pid);
+  if (!signalGroup(pid, "SIGTERM")) return;
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    if (!signalGroup(pid, 0)) return;
+    await Bun.sleep(25);
+  }
+  signalGroup(pid, "SIGKILL");
+}
+
+afterEach(async () => {
+  const pids = [...activeChildGroups];
+  activeChildGroups.clear();
+  await Promise.all(pids.map((pid) => terminateGroupBounded(pid).catch(() => {})));
+}, 15_000);
+
 /** Bound only this test's newly spawned group. Successful native hosts exit
  * through dispose; a broken fixture cannot outlive Bun's own test timeout. */
 async function runOwnedChild(command: string, args: string[], timeoutMs: number, env = process.env) {
-  const child = spawn(command, args, { detached: true, env, stdio: ["ignore", "pipe", "pipe"] });
+  const childEnv = {
+    ...env,
+    CLOUDFLARE_CF_FETCH_ENABLED: env.CLOUDFLARE_CF_FETCH_ENABLED ?? "false",
+  };
+  const child = spawn(command, args, { detached: true, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+  if (child.pid) activeChildGroups.add(child.pid);
   let stdout = "", stderr = "", timedOut = false;
   child.stdout!.setEncoding("utf8"); child.stderr!.setEncoding("utf8");
   child.stdout!.on("data", (chunk) => { stdout += chunk; });
@@ -19,9 +57,7 @@ async function runOwnedChild(command: string, args: string[], timeoutMs: number,
   const closed = new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
   const signalOwnedGroup = (signal: NodeJS.Signals) => {
     if (!child.pid) return;
-    try { process.kill(-child.pid, signal); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    }
+    signalGroup(child.pid, signal);
   };
   let escalation: ReturnType<typeof setTimeout> | undefined;
   const deadline = setTimeout(() => {
@@ -33,12 +69,66 @@ async function runOwnedChild(command: string, args: string[], timeoutMs: number,
   finally {
     clearTimeout(deadline);
     if (escalation) clearTimeout(escalation);
-    if (child.exitCode === null && child.signalCode === null) {
-      signalOwnedGroup("SIGKILL");
-      await closed;
+    if (child.pid) {
+      if (child.exitCode === null && child.signalCode === null) {
+        signalOwnedGroup("SIGKILL");
+        await closed.catch(() => null);
+      } else {
+        // Reap any lingering grandchildren (e.g. workerd) in the detached group.
+        signalOwnedGroup("SIGKILL");
+      }
+      activeChildGroups.delete(child.pid);
     }
   }
 }
+
+interface BuiltBootstrapFixtures {
+  readonly directory: string;
+  readonly workerSource: string;
+  readonly hostBundle: string;
+}
+
+let cachedFixtures: BuiltBootstrapFixtures | undefined;
+
+async function ensureBuiltBootstrapFixtures(): Promise<BuiltBootstrapFixtures> {
+  if (cachedFixtures) return cachedFixtures;
+  const directory = await mkdtemp(join(tmpdir(), "takosumi-bootstrap-http-build-"));
+  try {
+    const buildRunner = join(directory, "build.mjs");
+    await writeFile(buildRunner, `import { readFile, writeFile } from "node:fs/promises";\nconst input = JSON.parse(await readFile(process.argv[2], "utf8"));\nconst result = await Bun.build({ entrypoints: [input.entrypoint], root: input.root, target: input.target, format: "esm", external: input.external ?? [] });\nif (!result.success) { console.error(JSON.stringify({ stage: input.stage, success: false, logs: result.logs.map(String) })); process.exitCode = 1; } else if (!result.outputs[0]) { console.error(JSON.stringify({ stage: input.stage, success: false, failure: "build_output_missing" })); process.exitCode = 1; } else { await writeFile(input.outfile, new Uint8Array(await result.outputs[0].arrayBuffer())); console.log(JSON.stringify({ stage: input.stage, success: true, outputWritten: true })); }\n`, { mode: 0o600 });
+    const build = async (stage: string, entrypoint: string, target: "browser" | "node", outfile: string, external: string[] = []) => {
+      const input = join(directory, `${stage}.json`);
+      await writeFile(input, JSON.stringify({ stage, entrypoint, root: resolve(import.meta.dir, "../../.."), target, outfile, external }), { mode: 0o600 });
+      const buildEnv = { ...process.env };
+      delete buildEnv.TMPDIR;
+      const result = await runOwnedChild(process.execPath, [buildRunner, input], 20_000, buildEnv);
+      expect(result.timedOut, `${stage} build deadline`).toBe(false);
+      expect(result.code, `${stage} build failed\n${result.stderr}${result.stdout}`).toBe(0);
+    };
+    const workerPath = resolve(import.meta.dir, "fixtures/shared-bootstrap-http-native-worker.ts");
+    const hostPath = resolve(import.meta.dir, "fixtures/shared-bootstrap-http-native-host.ts");
+    const workerBundle = join(directory, "worker.mjs"), hostBundle = join(directory, "host.mjs");
+    await build("worker", workerPath, "browser", workerBundle, ["cloudflare:workers"]);
+    await build("host", hostPath, "node", hostBundle);
+    const built: BuiltBootstrapFixtures = {
+      directory,
+      workerSource: await readFile(workerBundle, "utf8"),
+      hostBundle,
+    };
+    if (!cachedFixtures) cachedFixtures = built;
+    else await rm(directory, { recursive: true, force: true });
+    return cachedFixtures;
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+afterAll(async () => {
+  const built = cachedFixtures;
+  cachedFixtures = undefined;
+  if (built) await rm(built.directory, { recursive: true, force: true });
+});
 
 const clients = AUTH_STAGING_CLIENTS.map((client) => ({ ...client, allowedScopes: ["openid", "email", "offline_access"], tokenEndpointAuthMethod: "client_secret_basic", enabled: true, profile: "shared-account" }));
 const bindings = {
@@ -62,29 +152,22 @@ const bindings = {
 };
 
 for (const mode of ["baseline","disconnect","organization"]) test(`native default Accounts HTTP bootstrap ${mode} preserves its original lifetime`, async () => {
+  const { workerSource, hostBundle } = await ensureBuiltBootstrapFixtures();
   const signingKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const privateJwk = await crypto.subtle.exportKey("jwk", signingKey.privateKey);
   const fixtureBindings = { ...bindings, TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(privateJwk) };
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-bootstrap-http-native-"));
+  let directory: string | undefined;
+  let d1Directory: string | undefined;
   try {
-    const buildRunner = join(directory, "build.mjs");
-    await writeFile(buildRunner, `import { readFile, writeFile } from "node:fs/promises";\nconst input = JSON.parse(await readFile(process.argv[2], "utf8"));\nconst result = await Bun.build({ entrypoints: [input.entrypoint], root: input.root, target: input.target, format: "esm", external: input.external ?? [] });\nif (!result.success) { console.error(JSON.stringify({ stage: input.stage, success: false, logs: result.logs.map(String) })); process.exitCode = 1; } else if (!result.outputs[0]) { console.error(JSON.stringify({ stage: input.stage, success: false, failure: "build_output_missing" })); process.exitCode = 1; } else { await writeFile(input.outfile, new Uint8Array(await result.outputs[0].arrayBuffer())); console.log(JSON.stringify({ stage: input.stage, success: true, outputWritten: true })); }\n`, { mode: 0o600 });
-    const build = async (stage: string, entrypoint: string, target: "browser" | "node", outfile: string, external: string[] = []) => {
-      const input = join(directory, `${stage}.json`);
-      await writeFile(input, JSON.stringify({ stage, entrypoint, root: resolve(import.meta.dir, "../../.."), target, outfile, external }), { mode: 0o600 });
-      const buildEnv = { ...process.env };
-      delete buildEnv.TMPDIR;
-      const result = await runOwnedChild(process.execPath, [buildRunner, input], 20_000, buildEnv);
-      expect(result.timedOut, `${stage} build deadline`).toBe(false);
-      expect(result.code, `${stage} build failed\n${result.stderr}${result.stdout}`).toBe(0);
-    };
-    const workerPath = resolve(import.meta.dir, "fixtures/shared-bootstrap-http-native-worker.ts");
-    const hostPath = resolve(import.meta.dir, "fixtures/shared-bootstrap-http-native-host.ts");
-    const workerBundle = join(directory, "worker.mjs"), hostBundle = join(directory, "host.mjs"), input = join(directory, "fixture.json");
-    await build("worker", workerPath, "browser", workerBundle, ["cloudflare:workers"]);
-    await build("host", hostPath, "node", hostBundle);
-    await writeFile(input, JSON.stringify({ mode, workerSource: await readFile(workerBundle, "utf8"), bindings: fixtureBindings, issuer: AUTH_STAGING_ISSUER, compatibilityDate: "2026-04-01", miniflareModuleUrl: pathToFileURL(require.resolve("miniflare")).href }), { mode: 0o600 });
-    const { code, stdout, stderr, timedOut } = await runOwnedChild("node", [hostBundle, input], 60_000);
+    directory = await mkdtemp(join(tmpdir(), "takosumi-bootstrap-http-native-"));
+    if (process.env.TAKOSUMI_TEST_D1_TMPDIR !== undefined) {
+      d1Directory = await createD1TestDirectory("accounts-bootstrap-http-native");
+    }
+    const input = join(directory, "fixture.json");
+    await writeFile(input, JSON.stringify({ mode, workerSource, bindings: fixtureBindings, issuer: AUTH_STAGING_ISSUER, compatibilityDate: "2026-04-01", miniflareModuleUrl: pathToFileURL(require.resolve("miniflare")).href }), { mode: 0o600 });
+    const childEnv = { ...process.env };
+    if (d1Directory) childEnv.TAKOSUMI_TEST_D1_TMPDIR = d1Directory;
+    const { code, stdout, stderr, timedOut } = await runOwnedChild("node", [hostBundle, input], 60_000, childEnv);
     expect(timedOut, "owned native host deadline").toBe(false);
     expect(code, stderr + stdout).toBe(0);
     const phaseRows = (stderr + stdout).split("\n").flatMap((line) => {
@@ -113,5 +196,11 @@ for (const mode of ["baseline","disconnect","organization"]) test(`native defaul
     expect(report).toMatchObject({ schema: "accounts.bootstrap.native.fixture.v1", localSyntheticD1: true, authorityOrStagingQualification: false, ...(mode === "disconnect" ? {readOnlyFollowupStatus:200,gateFinished:true} : {responseStatus: 200, terminalOracleQualified: true}) });
     if (mode === "organization") expect(report).toMatchObject({ organization: { status: 200, exactShape: true, durableOriginalMatches: true, bindingRows: 1, intentRows: 1, method: "GET" } });
     console.info(JSON.stringify({ event: "accounts_bootstrap_native_baseline", ...report }));
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  } finally {
+    try {
+      if (directory) await rm(directory, { recursive: true, force: true });
+    } finally {
+      if (d1Directory) await rm(d1Directory, { recursive: true, force: true });
+    }
+  }
 }, 120_000);

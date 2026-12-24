@@ -199,6 +199,25 @@ existing passwords. A client that consumes an issuer uses that issuer's
 existing sign-in redirect; for the dedicated staging issuer its management
 page is `/account` on the issuer origin.
 
+When returning to an app on staging, the login page lists enabled Google
+and GitHub providers first. Existing password users can expand the password
+form. The sign-in settings link opens a separate tab so the app's pending
+authorization stays in the original tab. Password-only and forced reauthentication
+flows retain visible password fields. First consent and payment approval
+remain separate from the choice of sign-in method.
+
+Offer refusal only for an explicitly selected client and registered redirect
+that handles `access_denied`. The staging issuer selects the Hosted dashboard
+callback in its Worker composition. A different redirect on the same client,
+another client or a browser parameter cannot opt in. Other registrations
+retain the approval-only form and reject a refusal POST. A refusal uses
+the same one-time form and current-session checks as an approval. It returns
+only `error=access_denied` and the original state to the registered callback.
+It does not sign the user out, create a grant, or revoke earlier grants.
+Update the receiving client before enabling the issuer UI. The public login
+and callback gateway forwards only the normalized Japanese language choice
+for presentation, never the browser's complete language preferences.
+
 Password attempts are limited by the issuer, normalized username and
 trusted peer address when the runtime supplies one. A self-hosted reverse
 proxy shares its peer bucket; it should also enforce its own per-client

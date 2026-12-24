@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { TakosumiSubject } from "@takosjp/takosumi-accounts-contract";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import type { Workspace, WorkspaceMember } from "takosumi-contract/workspaces";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import {
@@ -236,11 +236,11 @@ test("billing membership revocation during resolver wait prevents returning auth
 });
 
 test("billing entry reads Workspace and member together before and after resolution on predeployed D1", async () => {
-  const runtime = new Miniflare({
+  const runtime = await isolatedWorkerRuntime({
     compatibilityDate: "2026-07-17",
     modules: [workerdD1Module("billing-workspace-membership.mjs")],
     d1Databases: { CONTROL: "billing-workspace-membership" },
-  });
+  }, "database");
   try {
     const native = workerdD1Database(runtime);
     await ensureD1OpenTofuLedgerSchema(native);

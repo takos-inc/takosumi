@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { chunkLoadErrorMessage, isChunkLoadError } from "../../../../../dashboard/src/lib/chunk-error.ts";
 import { ControlApiError, getCapsuleApp, getCapsuleInstallConfigReAdoptionContext, isRevisionAlreadyCurrent } from "../../../../../dashboard/src/lib/control-api.ts";
 import { buildReAdoptionInputs, initialReAdoptionDrafts, reAdoptionRevisionFromError } from "../../../../../dashboard/src/lib/re-adoption-inputs.ts";
 import { createReAdoptionPlanSubmission } from "../../../../../dashboard/src/lib/re-adoption-plan.ts";
@@ -8,8 +9,8 @@ import { reAdoptionContext } from "../../../fixtures/re-adoption-context.ts";
 
 const root = new URL("../../../../../", import.meta.url);
 // Resolve the UI's declared dependency from its own package, not root deps.
-const { createRoot, createSignal, onCleanup } = createRequire(new URL("dashboard/package.json", root))("solid-js");
-const page = readFileSync(new URL("dashboard/src/views/app/AppManagePage.tsx", root), "utf8");
+const { createEffect, createRoot, createSignal, on, onCleanup } = createRequire(new URL("dashboard/package.json", root))("solid-js");
+const page = readFileSync(new URL("dashboard/src/views/app/AppManageWorkspace.tsx", root), "utf8");
 const form = readFileSync(new URL("dashboard/src/views/app/AppReAdoptionInputs.tsx", root), "utf8");
 function between(source: string, start: string, end: string) {
   const from = source.indexOf(start), to = source.indexOf(end, from);
@@ -28,13 +29,13 @@ function controllers() {
   let target: string | undefined, review: { planRunId: string } | undefined;
   let starting: unknown;
   const scope = { capsuleId: "capsule_a", revisionPlanId: "revision_failed", principalId: "person_a", busy: false };
-  const startReview = new Function("capsuleId", "capsule", "props", "reviewBusy", "appRole", "isOwner", "setStarting", "setSectionError", "setNotice", "setReview", "setReAdoptionRevisionId", "reAdoptionRevisionFromError", "isRevisionAlreadyCurrent", "friendlyError", "t", "queueMicrotask", "disposed", "ControlApiError", "refetchApp", "reviewScopeEpoch", "starting", "review", "setReservedReviewCheck", `${transpile(pageOwnership + startSource)}; return startReview;`)(
+  const startReview = new Function("capsuleId", "capsule", "props", "reviewBusy", "appRole", "isOwner", "setStarting", "setSectionError", "setNotice", "setReview", "setReAdoptionRevisionId", "reAdoptionRevisionFromError", "isRevisionAlreadyCurrent", "isChunkLoadError", "chunkLoadErrorMessage", "friendlyError", "t", "queueMicrotask", "disposed", "ControlApiError", "refetchApp", "reviewScopeEpoch", "starting", "review", "setReservedReviewCheck", "setPendingRevision", `${transpile(pageOwnership + startSource)}; return startReview;`)(
     () => scope.capsuleId, () => ({ sourceId: "source_a" }), scope, () => scope.busy, () => "owner", () => true,
     (value: unknown) => { starting = value; scope.busy = value !== undefined; }, () => {}, () => {},
     (value: { planRunId: string }) => { review = value; }, (value: string) => { target = value; },
-    reAdoptionRevisionFromError, isRevisionAlreadyCurrent, () => ({ message: "fixture error" }), (key: string) => key, () => {},
+    reAdoptionRevisionFromError, isRevisionAlreadyCurrent, isChunkLoadError, chunkLoadErrorMessage, () => ({ message: "fixture error" }), (key: string) => key, () => {},
     false, ControlApiError, () => getCapsuleApp(scope.capsuleId), 0, () => starting, () => review,
-    () => {},
+    () => {}, () => {},
   ) as (section: string, purpose: string, create: () => Promise<string>) => Promise<void>;
   let dispose!: () => void;
   const formProps = {
@@ -44,8 +45,8 @@ function controllers() {
   };
   const controller = createRoot((cleanup: () => void) => {
     dispose = cleanup;
-    return new Function("props", "createSignal", "onCleanup", "getCapsuleInstallConfigReAdoptionContext", "friendlyError", "t", "buildReAdoptionInputs", "initialReAdoptionDrafts", "createReAdoptionPlanSubmission", "ControlApiError", "reAdoptionRevisionFromError", `${transpile(formSource)}; return { read, submit, edit, context, currentContext, drafts, operation, canRead };`)(
-      formProps, createSignal, onCleanup, getCapsuleInstallConfigReAdoptionContext, () => ({ message: "fixture error" }), (key: string) => key,
+    return new Function("props", "createEffect", "createSignal", "on", "onCleanup", "getCapsuleInstallConfigReAdoptionContext", "friendlyError", "t", "buildReAdoptionInputs", "initialReAdoptionDrafts", "createReAdoptionPlanSubmission", "ControlApiError", "reAdoptionRevisionFromError", `${transpile(formSource)}; return { read, submit, edit, context, currentContext, drafts, operation, canRead };`)(
+      formProps, createEffect, createSignal, on, onCleanup, getCapsuleInstallConfigReAdoptionContext, () => ({ message: "fixture error" }), (key: string) => key,
       buildReAdoptionInputs, initialReAdoptionDrafts, createReAdoptionPlanSubmission, ControlApiError, reAdoptionRevisionFromError,
     );
   });
@@ -83,7 +84,7 @@ test("actual page failure opens target inputs and explicit form submission reach
     expect(state.review()).toBeUndefined();
     expect(page).toContain("const target = reAdoptionRevisionFromError(cause, forCapsule, capsule()?.sourceId)");
     expect(page).toContain("<AppReAdoptionInputs");
-    expect(page).toContain('onReview={create => startReview("version", "update", create, { restartable: false })}');
+    expect(page).toContain('onReview={create => startReview("version", "update", create, { restartable: false, target: "re_adoption" })}');
     await state.controller.read();
     expect(calls).toHaveLength(1);
     expect(calls[0]!.path).toBe("/api/v1/capsules/capsule_a/install-config-re-adoption-context?revisionPlanId=revision_failed");
@@ -220,4 +221,399 @@ test("a read context cannot supply another person's explicit answer", async () =
     await state.controller.submit();
     expect(calls).toBe(1);
   } finally { state.dispose(); }
+});
+
+type SolidModule = typeof import("solid-js");
+
+async function reactiveControllers(
+  overrides: {
+    readonly createSubmission?: typeof createReAdoptionPlanSubmission;
+  } = {},
+) {
+  const solid = (await import(
+    new URL("dashboard/node_modules/solid-js/dist/solid.js", root).href
+  )) as unknown as SolidModule;
+  let dispose!: () => void;
+  let changedCount = 0;
+  let reviewError: string | undefined;
+  const harness = solid.createRoot((cleanup) => {
+    dispose = cleanup;
+    const [capsuleId, setCapsuleId] = solid.createSignal("capsule_a");
+    const [revisionPlanId, setRevisionPlanId] = solid.createSignal("revision_failed");
+    const [principalId, setPrincipalId] = solid.createSignal<string | undefined>("person_a");
+    const [busy, setBusy] = solid.createSignal(false);
+    let reviewEpoch = 0;
+    const formProps = {
+      get capsuleId() { return capsuleId(); },
+      get revisionPlanId() { return revisionPlanId(); },
+      get principalId() { return principalId(); },
+      get busy() { return busy(); },
+      onReview: async (create: (isCurrent: () => boolean) => Promise<string>) => {
+        const epoch = ++reviewEpoch;
+        const forCapsule = capsuleId();
+        const forRevision = revisionPlanId();
+        const forPrincipal = principalId();
+        const isCurrent = () =>
+          reviewEpoch === epoch &&
+          capsuleId() === forCapsule &&
+          revisionPlanId() === forRevision &&
+          principalId() === forPrincipal;
+        reviewError = undefined;
+        try {
+          await create(isCurrent);
+        } catch (cause) {
+          if (isCurrent()) reviewError = cause instanceof Error ? cause.message : "fixture error";
+        }
+      },
+      onChanged() { changedCount += 1; },
+    };
+    const controller = new Function(
+      "props", "createEffect", "createSignal", "on", "onCleanup",
+      "getCapsuleInstallConfigReAdoptionContext", "friendlyError", "t",
+      "buildReAdoptionInputs", "initialReAdoptionDrafts", "createReAdoptionPlanSubmission",
+      "ControlApiError", "reAdoptionRevisionFromError",
+      `${transpile(formSource)}; return { read, submit, edit, context, currentContext, drafts, operation, canRead, canReplace, completedPlanId, error, reading };`,
+    )(
+      formProps, solid.createEffect, solid.createSignal, solid.on, solid.onCleanup,
+      getCapsuleInstallConfigReAdoptionContext,
+      (cause: unknown) => ({ message: cause instanceof Error ? cause.message : "fixture error" }),
+      (key: string) => key,
+      buildReAdoptionInputs, initialReAdoptionDrafts,
+      overrides.createSubmission ?? createReAdoptionPlanSubmission,
+      ControlApiError, reAdoptionRevisionFromError,
+    );
+    return { controller, setCapsuleId, setRevisionPlanId, setPrincipalId, setBusy, changedCount: () => changedCount, reviewError: () => reviewError };
+  });
+  return { ...harness, dispose };
+}
+
+test("scope round-trip A -> B -> A clears stale context/drafts and fences slow reads from before the switch", async () => {
+  const state = await reactiveControllers();
+  const posts: string[] = [];
+  let getCount = 0;
+  let releaseSlowSuccess!: () => void;
+  const slowSuccessReady = new Promise<void>((resolve) => { releaseSlowSuccess = resolve; });
+  let releaseSlowWhilePending!: () => void;
+  const slowWhilePendingReady = new Promise<void>((resolve) => { releaseSlowWhilePending = resolve; });
+  let releasePendingRead2!: () => void;
+  const pendingRead2Ready = new Promise<void>((resolve) => { releasePendingRead2 = resolve; });
+  let releaseSlowFailure!: () => void;
+  const slowFailureReady = new Promise<void>((resolve) => { releaseSlowFailure = resolve; });
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    if (method !== "GET") {
+      posts.push(String(input));
+      return json({ error: { code: "internal", message: "uncertain write failure" } }, 500);
+    }
+    getCount += 1;
+    if (getCount === 1) {
+      return json({ installConfigReAdoptionContext: { ...reAdoptionContext(), authorityGuard: "guard_stale_a" } });
+    }
+    if (getCount === 2) {
+      await slowSuccessReady;
+      return json({ installConfigReAdoptionContext: { ...reAdoptionContext(), authorityGuard: "guard_late_read1", resolvedCommit: "commit_stale" } });
+    }
+    if (getCount === 3) {
+      return json({ installConfigReAdoptionContext: { ...reAdoptionContext(), authorityGuard: "guard_fresh_read2", resolvedCommit: "commit_fresh" } });
+    }
+    if (getCount === 4) {
+      await slowWhilePendingReady;
+      return json({ installConfigReAdoptionContext: { ...reAdoptionContext(), authorityGuard: "guard_late_overlap" } });
+    }
+    if (getCount === 5) {
+      await pendingRead2Ready;
+      return json({ installConfigReAdoptionContext: { ...reAdoptionContext(), authorityGuard: "guard_overlap_winner" } });
+    }
+    if (getCount === 6) {
+      await slowFailureReady;
+      return json({ error: { code: "internal", message: "stale read1 failure" } }, 500);
+    }
+    return json({ installConfigReAdoptionContext: { ...reAdoptionContext(), authorityGuard: "guard_after_failure" } });
+  }) as typeof fetch;
+
+  try {
+    // 1. Read & edit in scope A, lock operation via an uncertain 500 failure, then round-trip A -> B -> A.
+    await state.controller.read();
+    state.controller.edit("release_note", { mode: "set", text: "stale-note" });
+    await state.controller.submit();
+    expect(posts).toHaveLength(1);
+    expect(state.controller.operation()).toBeDefined();
+    expect(state.controller.currentContext()?.authorityGuard).toBe("guard_stale_a");
+
+    state.setRevisionPlanId("revision_b");
+    state.setRevisionPlanId("revision_failed");
+    expect(state.controller.context()).toBeUndefined();
+    expect(state.controller.currentContext()).toBeUndefined();
+    expect(state.controller.drafts()).toEqual({});
+    expect(state.controller.operation()).toBeUndefined();
+    expect(state.controller.error()).toBeUndefined();
+    expect(state.controller.canRead()).toBe(true);
+
+    // Returning to A must not resurrect stale context/authorityGuard for a fresh unlocked submit.
+    await state.controller.submit();
+    expect(posts).toHaveLength(1);
+
+    // 2. Slow Read #1 started before A -> B -> A settling AFTER Read #2 completes cannot overwrite Read #2's state or drafts.
+    const slowRead1 = state.controller.read();
+    state.setRevisionPlanId("revision_b");
+    state.setRevisionPlanId("revision_failed");
+    expect(state.controller.reading()).toBe(false);
+    expect(state.controller.canRead()).toBe(true);
+
+    await state.controller.read();
+    expect(state.controller.currentContext()?.authorityGuard).toBe("guard_fresh_read2");
+    expect(state.controller.currentContext()?.resolvedCommit).toBe("commit_fresh");
+    state.controller.edit("release_note", { mode: "set", text: "fresh-note" });
+
+    releaseSlowSuccess();
+    await slowRead1;
+    expect(state.controller.currentContext()?.authorityGuard).toBe("guard_fresh_read2");
+    expect(state.controller.currentContext()?.resolvedCommit).toBe("commit_fresh");
+    expect(state.controller.drafts().release_note?.text).toBe("fresh-note");
+    expect(state.controller.error()).toBeUndefined();
+    expect(state.controller.reading()).toBe(false);
+
+    // 3. Slow Read #1 settling while Read #2 is still in flight must not clear reading() or inject stale context.
+    const overlappingRead1 = state.controller.read();
+    state.setRevisionPlanId("revision_b");
+    state.setRevisionPlanId("revision_failed");
+    const pendingRead2 = state.controller.read();
+    expect(state.controller.reading()).toBe(true);
+    releaseSlowWhilePending();
+    await overlappingRead1;
+    expect(state.controller.reading()).toBe(true);
+    expect(state.controller.context()).toBeUndefined();
+    releasePendingRead2();
+    await pendingRead2;
+    expect(state.controller.reading()).toBe(false);
+    expect(state.controller.currentContext()?.authorityGuard).toBe("guard_overlap_winner");
+
+    // 4. Slow failing Read #1 from before A -> B -> A cannot overwrite Read #2's healthy state with an error.
+    const failingRead1 = state.controller.read();
+    state.setRevisionPlanId("revision_b");
+    state.setRevisionPlanId("revision_failed");
+    await state.controller.read();
+    expect(state.controller.currentContext()?.authorityGuard).toBe("guard_after_failure");
+    expect(state.controller.error()).toBeUndefined();
+
+    releaseSlowFailure();
+    await failingRead1;
+    expect(state.controller.error()).toBeUndefined();
+    expect(state.controller.currentContext()?.authorityGuard).toBe("guard_after_failure");
+    expect(state.controller.reading()).toBe(false);
+  } finally {
+    state.dispose();
+  }
+});
+
+test("scope round-trip A -> B -> A fences in-flight submit rejections and resolutions from before the switch", async () => {
+  const defer = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    return { promise, resolve };
+  };
+
+  const state = await reactiveControllers();
+  let adoptionPostCount = 0;
+  let planPostCount = 0;
+  const staleConflictStarted = defer();
+  const staleConflictRelease = defer();
+  const staleAbortStarted = defer();
+  const staleAbortRelease = defer();
+  const staleAdoptionStarted = defer();
+  const staleAdoptionRelease = defer();
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const method = init?.method ?? "GET";
+    if (method === "GET") {
+      return json({ installConfigReAdoptionContext: reAdoptionContext() });
+    }
+    if (path.endsWith("/install-config-re-adoptions")) {
+      adoptionPostCount += 1;
+      if (adoptionPostCount === 1) {
+        staleConflictStarted.resolve();
+        await staleConflictRelease.promise;
+        return json({
+          error: {
+            code: "failed_precondition",
+            message: "stale conflict error",
+            details: { reason: "capsule_install_config_rebind_conflict" },
+          },
+        }, 409);
+      }
+      if (adoptionPostCount === 2) {
+        return json({ error: { code: "internal", message: "fresh uncertain failure" } }, 500);
+      }
+      if (adoptionPostCount === 3) {
+        staleAbortStarted.resolve();
+        await staleAbortRelease.promise;
+        throw Object.assign(new Error("stale abort"), { name: "AbortError" });
+      }
+      if (adoptionPostCount === 4) {
+        return json(adoption());
+      }
+      if (adoptionPostCount === 5) {
+        staleAdoptionStarted.resolve();
+        await staleAdoptionRelease.promise;
+        return json(adoption());
+      }
+      throw new Error(`unexpected adoption post #${adoptionPostCount}`);
+    }
+    if (path.endsWith("/revision-plans")) {
+      planPostCount += 1;
+      const result = planned();
+      result.revisionPlan.planRunId = "plan_fresh";
+      return json(result, 201);
+    }
+    throw new Error(`unexpected request: ${method} ${path}`);
+  }) as typeof fetch;
+
+  try {
+    // 1. Stale submit rejecting with 409 capsule_install_config_rebind_conflict after A -> B -> A
+    // must not unlock canReplace/canRead or overwrite the fresh Scope A error/state.
+    await state.controller.read();
+    state.controller.edit("release_note", { mode: "set", text: "stale-conflict-note" });
+    const staleConflictSubmit = state.controller.submit();
+    await staleConflictStarted.promise;
+
+    state.setRevisionPlanId("revision_b");
+    state.setRevisionPlanId("revision_failed");
+    await state.controller.read();
+    state.controller.edit("release_note", { mode: "set", text: "fresh-locked-note" });
+    await state.controller.submit();
+    const freshLockedOperation = state.controller.operation();
+    expect(freshLockedOperation).toBeDefined();
+    expect(state.controller.canReplace()).toBe(false);
+    expect(state.controller.canRead()).toBe(false);
+    expect(state.controller.error()).toBeUndefined();
+    expect(state.reviewError()).toBe("fresh uncertain failure");
+    expect(state.controller.completedPlanId()).toBeUndefined();
+    expect(state.changedCount()).toBe(0);
+
+    staleConflictRelease.resolve();
+    await staleConflictSubmit;
+    expect(state.controller.operation()).toBe(freshLockedOperation);
+    expect(state.controller.canReplace()).toBe(false);
+    expect(state.controller.canRead()).toBe(false);
+    expect(state.controller.error()).toBeUndefined();
+    expect(state.reviewError()).toBe("fresh uncertain failure");
+    expect(state.controller.completedPlanId()).toBeUndefined();
+    expect(state.changedCount()).toBe(0);
+
+    // 2. Stale submit rejecting with AbortError after A -> B -> A must not clobber fresh completedPlanId,
+    // unlock canReplace, stamp a stale error, or invoke onChanged.
+    state.setRevisionPlanId("revision_b");
+    state.setRevisionPlanId("revision_failed");
+    await state.controller.read();
+    state.controller.edit("release_note", { mode: "set", text: "stale-abort-note" });
+    const staleAbortSubmit = state.controller.submit();
+    await staleAbortStarted.promise;
+
+    state.setRevisionPlanId("revision_b");
+    state.setRevisionPlanId("revision_failed");
+    await state.controller.read();
+    state.controller.edit("release_note", { mode: "set", text: "fresh-completed-note" });
+    await state.controller.submit();
+    expect(state.controller.completedPlanId()).toBe("plan_fresh");
+    expect(state.controller.canReplace()).toBe(false);
+    expect(state.controller.error()).toBeUndefined();
+    expect(state.changedCount()).toBe(1);
+
+    staleAbortRelease.resolve();
+    await staleAbortSubmit;
+    expect(state.controller.completedPlanId()).toBe("plan_fresh");
+    expect(state.controller.canReplace()).toBe(false);
+    expect(state.controller.error()).toBeUndefined();
+    expect(state.changedCount()).toBe(1);
+
+    // 3. Stale submit whose adoption response arrives after A -> B -> A must stop before creating a
+    // revision plan (via isCurrentSubmit in createReAdoptionPlanSubmission) and leave fresh Scope A untouched.
+    state.setRevisionPlanId("revision_b");
+    state.setRevisionPlanId("revision_failed");
+    await state.controller.read();
+    state.controller.edit("release_note", { mode: "set", text: "stale-adoption-note" });
+    const staleAdoptionSubmit = state.controller.submit();
+    await staleAdoptionStarted.promise;
+
+    state.setRevisionPlanId("revision_b");
+    state.setRevisionPlanId("revision_failed");
+    await state.controller.read();
+    expect(state.controller.completedPlanId()).toBeUndefined();
+    expect(state.controller.canReplace()).toBe(false);
+    expect(state.controller.error()).toBeUndefined();
+
+    staleAdoptionRelease.resolve();
+    await staleAdoptionSubmit;
+    expect(planPostCount).toBe(1);
+    expect(state.controller.completedPlanId()).toBeUndefined();
+    expect(state.controller.canReplace()).toBe(false);
+    expect(state.controller.error()).toBeUndefined();
+    expect(state.changedCount()).toBe(1);
+  } finally {
+    state.dispose();
+  }
+
+  // 4. Stale submit whose pending.submit() resolves after A -> B -> A must not clobber fresh
+  // completedPlanId, clear fresh error, or invoke onChanged.
+  let submissionIndex = 0;
+  let capturedStaleIsCurrent: (() => boolean) | undefined;
+  const staleResolveStarted = defer();
+  const staleResolveRelease = defer();
+  const resolveState = await reactiveControllers({
+    createSubmission: (_selection, isCurrent) => {
+      submissionIndex += 1;
+      if (submissionIndex === 1) {
+        capturedStaleIsCurrent = isCurrent;
+        return {
+          adoptionAcknowledged: () => true,
+          completedPlanId: () => "plan_stale",
+          async submit() {
+            staleResolveStarted.resolve();
+            await staleResolveRelease.promise;
+            return "plan_stale";
+          },
+        };
+      }
+      return {
+        adoptionAcknowledged: () => true,
+        completedPlanId: () => "plan_fresh_two",
+        async submit() {
+          return "plan_fresh_two";
+        },
+      };
+    },
+  });
+
+  globalThis.fetch = (async () => json({ installConfigReAdoptionContext: reAdoptionContext() })) as typeof fetch;
+
+  try {
+    await resolveState.controller.read();
+    resolveState.controller.edit("release_note", { mode: "set", text: "stale-resolve-note" });
+    const staleResolveSubmit = resolveState.controller.submit();
+    await staleResolveStarted.promise;
+    expect(capturedStaleIsCurrent?.()).toBe(true);
+
+    resolveState.setRevisionPlanId("revision_b");
+    resolveState.setRevisionPlanId("revision_failed");
+    expect(capturedStaleIsCurrent?.()).toBe(false);
+
+    await resolveState.controller.read();
+    expect(capturedStaleIsCurrent?.()).toBe(false);
+    resolveState.controller.edit("release_note", { mode: "set", text: "fresh-resolve-note" });
+    await resolveState.controller.submit();
+    expect(resolveState.controller.completedPlanId()).toBe("plan_fresh_two");
+    expect(resolveState.controller.error()).toBeUndefined();
+    expect(resolveState.changedCount()).toBe(1);
+
+    staleResolveRelease.resolve();
+    await staleResolveSubmit;
+    expect(resolveState.controller.completedPlanId()).toBe("plan_fresh_two");
+    expect(resolveState.controller.canReplace()).toBe(false);
+    expect(resolveState.controller.error()).toBeUndefined();
+    expect(resolveState.changedCount()).toBe(1);
+  } finally {
+    resolveState.dispose();
+  }
 });

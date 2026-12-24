@@ -989,3 +989,22 @@ describe("clients inside a repository manifest", () => {
     }
   });
 });
+
+describe("interface-client-constants zero-dep module", () => {
+  test("stays dependency-free and shares identical exports with interface-clients and contract root", async () => {
+    const constants = await import("../../contract/interface-client-constants.ts");
+    const root = await import("../../contract/index.ts");
+    const { TAKOSUMI_MOBILE_SCHEME } = await import("../../contract/native-client-identity.ts");
+    const source = await Bun.file(
+      new URL("../../contract/interface-client-constants.ts", import.meta.url),
+    ).text();
+
+    expect(source).not.toMatch(/^\s*import\s/mu);
+    expect(constants.INTERFACE_CLIENT_BLOCKED_SCHEMES).toBe(INTERFACE_CLIENT_BLOCKED_SCHEMES);
+    expect(constants.INTERFACE_CLIENT_LINK_MAX_LENGTH).toBe(INTERFACE_CLIENT_LINK_MAX_LENGTH);
+    expect(constants.INTERFACE_CLIENT_NAME_MAX_LENGTH).toBe(root.INTERFACE_CLIENT_NAME_MAX_LENGTH);
+    expect(root.INTERFACE_CLIENT_BLOCKED_SCHEMES).toBe(constants.INTERFACE_CLIENT_BLOCKED_SCHEMES);
+    expect(root.INTERFACE_CLIENT_LINK_MAX_LENGTH).toBe(constants.INTERFACE_CLIENT_LINK_MAX_LENGTH);
+    expect(constants.INTERFACE_CLIENT_BLOCKED_SCHEMES.has(TAKOSUMI_MOBILE_SCHEME)).toBe(true);
+  });
+});

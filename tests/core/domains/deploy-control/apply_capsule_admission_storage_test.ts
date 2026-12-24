@@ -1,5 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 import type { ApplyRun } from "@takosumi/internal/deploy-control-api";
 import type { Capsule } from "takosumi-contract/capsules";
 import {
@@ -22,10 +23,45 @@ import { workerdD1Database, workerdD1Module } from "../../../helpers/deploy-cont
 import { CapsulesService } from "../../../../core/domains/capsules/mod.ts";
 
 setDefaultTimeout(30_000);
+process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
+
+interface ActiveRuntime {
+  readonly runtime: Miniflare;
+  aborted: boolean;
+  disposed?: Promise<void>;
+}
+
 const clients: PGliteSqlClient[] = [];
+const activeRuntimes = new Set<ActiveRuntime>();
+
+function disposeTrackedRuntime(handle: ActiveRuntime): Promise<void> {
+  return handle.disposed ??= Promise.resolve().then(() => handle.runtime.dispose());
+}
+
+async function waitBounded(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 afterEach(async () => {
-  await Promise.all(clients.splice(0).map((client) => client.close()));
-});
+  const handles = [...activeRuntimes];
+  activeRuntimes.clear();
+  for (const handle of handles) handle.aborted = true;
+  await Promise.all([
+    ...clients.splice(0).map((client) => client.close().catch(() => {})),
+    ...handles.map((handle) => waitBounded(disposeTrackedRuntime(handle).catch(() => {}), 10_000)),
+  ]);
+}, 15_000);
 
 async function stores(): Promise<readonly [string, OpenTofuControlStore][]> {
   const client = await PGliteSqlClient.create();
@@ -145,41 +181,76 @@ test("Apply Capsule admission stores reject every stale Capsule field and missin
 });
 
 test("automatic Apply requires the opt-in at atomic storage admission", async () => {
-  const runtime = new Miniflare({
-    compatibilityDate: "2026-07-17",
-    modules: [workerdD1Module("automatic-apply-admission.mjs")],
-    d1Databases: { CONTROL: "automatic-apply-admission" },
-  });
+  const handle: ActiveRuntime = {
+    runtime: await isolatedD1Runtime({
+      compatibilityDate: "2026-07-17",
+      cf: false,
+      modules: [workerdD1Module("automatic-apply-admission.mjs")],
+      d1Databases: { CONTROL: "automatic-apply-admission" },
+    }),
+    aborted: false,
+  };
+  activeRuntimes.add(handle);
+  let primaryError: unknown;
+  let hasPrimaryError = false;
   try {
-    const nativeStore = new CloudflareD1OpenTofuControlStore(workerdD1Database(runtime));
-    const adapters = [...await stores(), ["workerd D1", nativeStore] as const];
-    for (const [label, store] of adapters) {
-      const { capsule } = await seedCapsuleModel(store);
-      const enabled: Capsule = { ...capsule, status: "stale", autoUpdate: true };
-      await store.putCapsule(enabled);
-      const authority = workspaceAuthority(enabled);
-      const fence = capsuleApplyRunAdmissionFence(enabled, 1);
-      const automaticFence = { ...fence, requireAutoUpdate: true } as const;
-      const admitted = applyRun("automatic-before-disable", enabled, automaticFence);
-      expect((await store.beginApplyRun(admitted, authority, automaticFence)).status, label)
-        .toBe("created");
+    try {
+      const nativeStore = new CloudflareD1OpenTofuControlStore(workerdD1Database(handle.runtime));
+      const adapters = [...await stores(), ["workerd D1", nativeStore] as const];
+      for (const [label, store] of adapters) {
+        const { capsule } = await seedCapsuleModel(store);
+        const enabled: Capsule = { ...capsule, status: "stale", autoUpdate: true };
+        await store.putCapsule(enabled);
+        const authority = workspaceAuthority(enabled);
+        const fence = capsuleApplyRunAdmissionFence(enabled, 1);
+        const automaticFence = { ...fence, requireAutoUpdate: true } as const;
+        const admitted = applyRun("automatic-before-disable", enabled, automaticFence);
+        expect((await store.beginApplyRun(admitted, authority, automaticFence)).status, label)
+          .toBe("created");
 
-      const capsules = new CapsulesService({ store });
-      const disabled = await capsules.setCapsuleAutoUpdate(enabled.id, false);
-      expect(disabled.autoUpdate, label).toBe(false);
-      const prepared = applyRun("automatic-after-disable", enabled, automaticFence);
-      await expect(store.beginApplyRun(prepared, authority, automaticFence), label)
-        .rejects.toBeInstanceOf(CapsuleApplyRunAdmissionConflictError);
-      expect(await store.getApplyRun(prepared.id), label).toBeUndefined();
-      expect((await store.beginApplyRun(admitted, authority, automaticFence)).status, label)
-        .toBe("existing");
+        const capsules = new CapsulesService({ store });
+        const disabled = await capsules.setCapsuleAutoUpdate(enabled.id, false);
+        expect(disabled.autoUpdate, label).toBe(false);
+        const prepared = applyRun("automatic-after-disable", enabled, automaticFence);
+        await expect(store.beginApplyRun(prepared, authority, automaticFence), label)
+          .rejects.toBeInstanceOf(CapsuleApplyRunAdmissionConflictError);
+        expect(await store.getApplyRun(prepared.id), label).toBeUndefined();
+        expect((await store.beginApplyRun(admitted, authority, automaticFence)).status, label)
+          .toBe("existing");
 
-      const manual = applyRun("manual-after-disable", disabled, fence);
-      expect((await store.beginApplyRun(manual, authority, fence)).status, label)
-        .toBe("created");
+        const manual = applyRun("manual-after-disable", disabled, fence);
+        expect((await store.beginApplyRun(manual, authority, fence)).status, label)
+          .toBe("created");
+      }
+    } catch (error) {
+      if (handle.aborted) {
+        await disposeTrackedRuntime(handle).catch(() => {});
+        return;
+      }
+      hasPrimaryError = true;
+      primaryError = error;
     }
+    if (handle.aborted) {
+      await disposeTrackedRuntime(handle).catch(() => {});
+      return;
+    }
+    try {
+      await disposeTrackedRuntime(handle);
+    } catch (cleanup) {
+      if (handle.aborted) return;
+      if (hasPrimaryError) {
+        throw new AggregateError(
+          [primaryError, cleanup],
+          "workerd D1 admission fixture operation and cleanup both failed",
+          { cause: primaryError },
+        );
+      }
+      throw cleanup;
+    }
+    if (handle.aborted) return;
+    if (hasPrimaryError) throw primaryError;
   } finally {
-    await runtime.dispose();
+    activeRuntimes.delete(handle);
   }
 });
 
@@ -249,50 +320,56 @@ test("Apply Capsule admission Postgres rereads a same-ID winner after acquiring 
   for (const omitFence of [false, true]) {
     const pg = await PGliteSqlClient.create();
     clients.push(pg);
-    const store = new SqlOpenTofuControlStore({ client: pg });
-    const { capsule } = await seedCapsuleModel(store);
-    const authority = workspaceAuthority(capsule);
-    const fence = capsuleApplyRunAdmissionFence(capsule, 1);
-    const run = applyRun("winner", capsule, fence);
-    const advanced: Capsule = { ...capsule, status: "active", currentStateGeneration: 1, currentStateVersionId: "winner-state" };
-    let interleaved = false;
-    const client: SqlClient = {
-      query: (statement, parameters) => pg.query(statement, parameters),
-      transaction: (callback) => pg.transaction((transaction) => {
-        const wrapped: SqlTransaction = {
-          transaction: (nested) => transaction.transaction(nested),
-          async query<Row extends Record<string, unknown>>(statement: string, parameters?: SqlParameters) {
-            if (!interleaved && /from takosumi_workspaces[\s\S]*for update/u.test(statement)) {
-              // Model a committed winner becoming visible after the first
-              // absent-ID read, before the waiting Workspace lock is acquired.
-              // Real SQL rows drive both the lock read and the second ID read.
-              interleaved = true;
-              await transaction.query(
-                `insert into takosumi_runs
-                   (id, kind, space_id, source_id, installation_id, status, lease_token, heartbeat_at, created_at, run_json)
-                 values ($1, 'apply', $2, null, $3, 'queued', null, null, '1', $4)`,
-                [run.id, run.workspaceId, run.capsuleId!, JSON.stringify(storeRunManagementAuthority(run, authority))],
-              );
-              await transaction.query(
-                "update takosumi_capsules set status = 'active', current_state_version_id = 'winner-state', installation_json = $1 where id = $2",
-                [JSON.stringify(advanced), capsule.id],
-              );
-              await transaction.query(
-                "update takosumi_workspaces set management_state = 'draining', management_epoch = 2 where id = $1",
-                [capsule.workspaceId],
-              );
-            }
-            return await transaction.query<Row>(statement, parameters);
-          },
-        };
-        return callback(wrapped);
-      }),
-    };
-    const contender = new SqlOpenTofuControlStore({ client });
-    expect(await contender.beginApplyRun(run, authority, omitFence ? undefined : fence))
-      .toEqual({ status: "existing", run });
-    expect(interleaved).toBe(true);
-    expect(await store.getCapsule(capsule.id)).toEqual(advanced);
-    expect((await store.getWorkspaceManagement(capsule.workspaceId))?.managementState).toBe("draining");
+    try {
+      const store = new SqlOpenTofuControlStore({ client: pg });
+      const { capsule } = await seedCapsuleModel(store);
+      const authority = workspaceAuthority(capsule);
+      const fence = capsuleApplyRunAdmissionFence(capsule, 1);
+      const run = applyRun("winner", capsule, fence);
+      const advanced: Capsule = { ...capsule, status: "active", currentStateGeneration: 1, currentStateVersionId: "winner-state" };
+      let interleaved = false;
+      const client: SqlClient = {
+        query: (statement, parameters) => pg.query(statement, parameters),
+        transaction: (callback) => pg.transaction((transaction) => {
+          const wrapped: SqlTransaction = {
+            transaction: (nested) => transaction.transaction(nested),
+            async query<Row extends Record<string, unknown>>(statement: string, parameters?: SqlParameters) {
+              if (!interleaved && /from takosumi_workspaces[\s\S]*for update/u.test(statement)) {
+                // Model a committed winner becoming visible after the first
+                // absent-ID read, before the waiting Workspace lock is acquired.
+                // Real SQL rows drive both the lock read and the second ID read.
+                interleaved = true;
+                await transaction.query(
+                  `insert into takosumi_runs
+                     (id, kind, space_id, source_id, installation_id, status, lease_token, heartbeat_at, created_at, run_json)
+                   values ($1, 'apply', $2, null, $3, 'queued', null, null, '1', $4)`,
+                  [run.id, run.workspaceId, run.capsuleId!, JSON.stringify(storeRunManagementAuthority(run, authority))],
+                );
+                await transaction.query(
+                  "update takosumi_capsules set status = 'active', current_state_version_id = 'winner-state', installation_json = $1 where id = $2",
+                  [JSON.stringify(advanced), capsule.id],
+                );
+                await transaction.query(
+                  "update takosumi_workspaces set management_state = 'draining', management_epoch = 2 where id = $1",
+                  [capsule.workspaceId],
+                );
+              }
+              return await transaction.query<Row>(statement, parameters);
+            },
+          };
+          return callback(wrapped);
+        }),
+      };
+      const contender = new SqlOpenTofuControlStore({ client });
+      expect(await contender.beginApplyRun(run, authority, omitFence ? undefined : fence))
+        .toEqual({ status: "existing", run });
+      expect(interleaved).toBe(true);
+      expect(await store.getCapsule(capsule.id)).toEqual(advanced);
+      expect((await store.getWorkspaceManagement(capsule.workspaceId))?.managementState).toBe("draining");
+    } finally {
+      const idx = clients.indexOf(pg);
+      if (idx >= 0) clients.splice(idx, 1);
+      await pg.close();
+    }
   }
 });

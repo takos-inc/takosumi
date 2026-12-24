@@ -1,4 +1,10 @@
 import { createSignal } from "solid-js";
+import {
+  DISCOVERY_OPTIONS,
+  DISCOVERY_TIMEOUT_MS,
+  PUBLIC_DISCOVERY_PATH,
+  takeDiscoveryHint,
+} from "./public-discovery.ts";
 import { normalizePublicStoreEndpoint } from "takosumi-contract";
 import type {
   TakosumiOperatorLegalInfo,
@@ -9,6 +15,9 @@ import type {
 const [runtimeCapabilities, setRuntimeCapabilities] =
   createSignal<TakosumiProductCapabilities>();
 const [runtimeStoreUrlSignal, setRuntimeStoreUrl] = createSignal<string>();
+const [runtimeDiscoveryState, setRuntimeDiscoveryState] =
+  createSignal<"loading" | "ready" | "unavailable">("loading");
+export { runtimeDiscoveryState };
 
 export function runtimeStoreUrl(): string | undefined {
   return runtimeStoreUrlSignal();
@@ -31,13 +40,16 @@ export function initializeTakosumiRuntimeCapabilities(
 ): Promise<TakosumiProductCapabilities | undefined> {
   if (capabilityLoad) return capabilityLoad;
   if (!origin) return Promise.resolve(undefined);
+  setRuntimeDiscoveryState("loading");
   capabilityLoad = loadTakosumiRuntimeCapabilities(fetchImpl, origin)
     .then((capabilities) => {
       setRuntimeCapabilities(capabilities);
+      setRuntimeDiscoveryState("ready");
       return capabilities;
     })
     .catch(() => {
-      setRuntimeCapabilities(undefined);
+      capabilityLoad = undefined;
+      setRuntimeDiscoveryState("unavailable");
       return undefined;
     });
   return capabilityLoad;
@@ -47,11 +59,10 @@ export async function loadTakosumiRuntimeCapabilities(
   fetchImpl: typeof fetch,
   origin: string,
 ): Promise<TakosumiProductCapabilities> {
-  const wellKnownUrl = new URL("/.well-known/takosumi", origin);
-  const wellKnownResponse = await fetchImpl(wellKnownUrl, {
-    headers: { accept: "application/json" },
-    credentials: "same-origin",
-  });
+  const early = takeDiscoveryHint(fetchImpl, origin);
+  const signal = early?.signal ?? AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
+  const wellKnownUrl = new URL(PUBLIC_DISCOVERY_PATH, origin);
+  const wellKnownResponse = await (early?.response ?? fetchImpl(wellKnownUrl, { ...DISCOVERY_OPTIONS, signal }));
   if (!wellKnownResponse.ok) {
     throw new Error(`Takosumi discovery failed (${wellKnownResponse.status})`);
   }
@@ -64,14 +75,14 @@ export async function loadTakosumiRuntimeCapabilities(
   if (capabilitiesUrl.origin !== wellKnownUrl.origin) {
     throw new Error("Takosumi capabilities endpoint must be same-origin");
   }
-  const response = await fetchImpl(capabilitiesUrl, {
-    headers: { accept: "application/json" },
-    credentials: "same-origin",
-  });
-  if (!response.ok) {
-    throw new Error(`Takosumi capabilities failed (${response.status})`);
+  let capabilities: unknown = wellKnown.capabilities;
+  if (!isTakosumiProductCapabilities(capabilities)) {
+    const response = await fetchImpl(capabilitiesUrl, { ...DISCOVERY_OPTIONS, signal });
+    if (!response.ok) {
+      throw new Error(`Takosumi capabilities failed (${response.status})`);
+    }
+    capabilities = await response.json();
   }
-  const capabilities = (await response.json()) as unknown;
   if (!isTakosumiProductCapabilities(capabilities)) {
     throw new Error("Takosumi capabilities response is invalid");
   }
@@ -105,17 +116,14 @@ export function dashboardDocsHref(): string {
 function isTakosumiProductCapabilities(
   value: unknown,
 ): value is TakosumiProductCapabilities {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
+  if (!isRecord(value)) return false;
   return (
-    typeof record.apiVersion === "string" &&
-    isRecord(record.resources) &&
-    isRecord(record.adapters) &&
-    isRecord(record.identity) &&
-    isRecord(record.operator) &&
-    Array.isArray(record.extensions)
+    typeof value.apiVersion === "string" &&
+    isRecord(value.resources) &&
+    isRecord(value.adapters) &&
+    isRecord(value.identity) &&
+    isRecord(value.operator) &&
+    Array.isArray(value.extensions)
   );
 }
 

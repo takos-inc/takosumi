@@ -88,9 +88,33 @@ async function installAttemptResponse(request: Request, url: URL): Promise<Respo
 }
 
 async function apiResponse(request: Request, url: URL): Promise<Response> {
-  if (!authenticated(request)) return unauthorized();
-
   const path = url.pathname;
+  // Public discovery must also work before login. Keep the split response
+  // here so portable flows exercise servers without inline capabilities.
+  if (request.method === "GET" && path === "/.well-known/takosumi") {
+    return json({
+      apiVersion: "takosumi.dev/v1alpha1",
+      apiBaseUrl: `${url.origin}/api/v1`,
+      endpoints: {
+        api: `${url.origin}/api/v1`,
+        capabilities: `${url.origin}/api/v1/capabilities`,
+        openapi: `${url.origin}/openapi.json`,
+        oidc_issuer: url.origin,
+      },
+    });
+  }
+  if (request.method === "GET" && path === "/api/v1/capabilities") {
+    return json({
+      apiVersion: "takosumi.dev/v1alpha1",
+      resources: {},
+      adapters: {},
+      identity: {},
+      operator: {},
+      extensions: [],
+    });
+  }
+
+  if (!authenticated(request)) return unauthorized();
   if (path === "/api/v1/account/session/me") {
     return json({
       subject: "sub_portable_e2e",
@@ -227,29 +251,6 @@ async function apiResponse(request: Request, url: URL): Promise<Response> {
     return json({
       capsule,
       installConfigReAdoption: { authorityGuard: PORTABLE_AUTHORITY_GUARD },
-    });
-  }
-
-  if (path === "/.well-known/takosumi") {
-    return json({
-      apiVersion: "takosumi.dev/v1alpha1",
-      apiBaseUrl: `${url.origin}/api/v1`,
-      endpoints: {
-        api: `${url.origin}/api/v1`,
-        capabilities: `${url.origin}/api/v1/capabilities`,
-        openapi: `${url.origin}/openapi.json`,
-        oidc_issuer: url.origin,
-      },
-    });
-  }
-  if (path === "/api/v1/capabilities") {
-    return json({
-      apiVersion: "takosumi.dev/v1alpha1",
-      resources: {},
-      adapters: {},
-      identity: {},
-      operator: {},
-      extensions: [],
     });
   }
 

@@ -1,3 +1,4 @@
+import { resolvedRunnerProfiles } from "../../../worker/src/connection_runner_profiles.ts";
 import { expect, test } from "bun:test";
 import {
   cachedServiceAttempt,
@@ -556,4 +557,48 @@ test("private-file options are pinned before deferred service and RunOwner initi
   const { cachedRunOwnerDeployControlService } = await import("../../../worker/src/deploy_control_seam.ts");
   expect(() => cachedRunOwnerDeployControlService(env)).toThrow("cannot change");
   expect(db.uses).toBe(0);
+});
+
+test("only an enabled nondefault customer registration may specialize the executor pin", () => {
+  const pin = (byte: string) => ({ digest: `sha256:${byte.repeat(64)}`, immutable: true } as const);
+  const release = { controllerArtifact: pin("1"), runnerArtifact: pin("2"), executorArtifact: pin("3") };
+  const custom = { ...release, executorArtifact: pin("4") };
+  const profile = { ...createDefaultRunnerProfiles(1)[0]!, id: "oci-" + "a".repeat(64),
+    executorId: "customer.oci", executionEvidenceAuthority: custom };
+  const target = { executorId: profile.executorId, imageDigest: custom.executorArtifact.digest,
+    workspaceId: "ws", connectionId: "conn", ownerAccountId: "owner" };
+  const verify = async () => true;
+  const launchVerifier = { profileId: profile.id, imageDigest: target.imageDigest, verify };
+  const host = { canRunInWorkspace: verify, authorize: verify, withIsolatedRunner: verify,
+    imagePolicy: { verify }, launchVerifier };
+  const options = (changes: Record<string, unknown> = {}, registration = {} as Record<string, unknown>,
+    authority = custom) => deployControlServiceOptions({
+    TAKOSUMI_ENABLED_RUNNER_PROFILES: "opentofu-default," + profile.id,
+    TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST: release.controllerArtifact.digest,
+    TAKOSUMI_RUNNER_ARTIFACT_DIGEST: release.runnerArtifact.digest,
+    TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST: release.executorArtifact.digest,
+    TAKOSUMI_RUNNER_HOST_COMPOSITION: {
+      profiles: [{ ...profile, executionEvidenceAuthority: authority }],
+      connectionRunners: [{ target, host, ...registration }],
+    },
+    ...changes,
+  } as unknown as CloudflareWorkerEnv);
+  expect(resolvedRunnerProfiles(options(), new Map())?.map(item => item.id)).toEqual(["opentofu-default"]);
+  expect(options().executionEvidenceAuthority).toEqual(release);
+  expect(options().runnerProfiles[1]?.executionEvidenceAuthority).toEqual(custom);
+  for (const changes of [{ TAKOSUMI_ENABLED_RUNNER_PROFILES: "opentofu-default" },
+    { TAKOSUMI_DEFAULT_RUNNER_PROFILE_ID: profile.id }]) {
+    expect(() => options(changes)).toThrow("conflicts with release pins");
+  }
+  for (const registration of [
+    { target: { ...target, computeProvider: "operator" } },
+    { target: { ...target, imageDigest: pin("5").digest } },
+    { host: { ...host, imagePolicy: undefined } },
+    { host: { ...host, launchVerifier: undefined } },
+    { host: { ...host, launchVerifier: { ...launchVerifier, profileId: "other" } } },
+    { host: { ...host, launchVerifier: { ...launchVerifier, imageDigest: pin("5").digest } } },
+  ]) expect(() => options({}, registration)).toThrow("conflicts with release pins");
+  for (const field of ["controllerArtifact", "runnerArtifact"]) {
+    expect(() => options({}, {}, { ...custom, [field]: pin("5") })).toThrow("conflicts with release pins");
+  }
 });

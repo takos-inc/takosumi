@@ -1,6 +1,21 @@
-import { acceptIsolatedIdentityContexts, isolatedContextReconciler } from "../fixtures/identity-context-fixture.ts";
+import {
+  acceptIsolatedIdentityContexts,
+  closeActiveIdentityContextFixtures,
+  isolatedContextReconciler,
+} from "../fixtures/identity-context-fixture.ts";
 import { readIdentityMergeContextEvidence } from "../../../../accounts/service/src/identity-context.ts";
-import { expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { join } from "node:path";
+import {
+  closedD1Template,
+  rethrowAfterCleanup,
+  withD1Cleanup,
+  type D1FixtureCopy,
+} from "../../../helpers/closed_d1_template.ts";
+import {
+  workerdD1Database,
+  workerdD1Module,
+} from "../../../helpers/deploy-control/workerd_d1.ts";
 import { PGlite } from "@electric-sql/pglite";
 import {
   InMemoryAccountsStore,
@@ -36,6 +51,65 @@ import {
   readD1AccountsMigrationState,
 } from "../../../../accounts/service/src/d1-migrations.ts";
 
+process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
+
+interface ActiveNativeHandle {
+  runtime?: import("miniflare").Miniflare;
+  copy?: D1FixtureCopy<void>;
+  aborted: boolean;
+  runtimeDisposed?: Promise<void>;
+  copyClosed?: Promise<void>;
+}
+
+const activeNativeHandles = new Set<ActiveNativeHandle>();
+
+function disposeTrackedRuntime(handle: ActiveNativeHandle): Promise<void> {
+  const runtime = handle.runtime;
+  if (!runtime) return Promise.resolve();
+  return handle.runtimeDisposed ??= Promise.resolve().then(() => runtime.dispose());
+}
+
+function closeTrackedCopy(handle: ActiveNativeHandle): Promise<void> {
+  const copy = handle.copy;
+  if (!copy) return Promise.resolve();
+  return handle.copyClosed ??= Promise.resolve().then(() => copy.close());
+}
+
+async function waitBounded(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function abortNativeHandle(handle: ActiveNativeHandle): Promise<void> {
+  handle.aborted = true;
+  activeNativeHandles.delete(handle);
+  try {
+    await waitBounded(disposeTrackedRuntime(handle).catch(() => {}), 10_000);
+  } finally {
+    await closeTrackedCopy(handle).catch(() => {});
+  }
+}
+
+afterEach(async () => {
+  const handles = [...activeNativeHandles];
+  activeNativeHandles.clear();
+  for (const handle of handles) handle.aborted = true;
+  await Promise.all([
+    ...handles.map((handle) => abortNativeHandle(handle)),
+    closeActiveIdentityContextFixtures(),
+  ]);
+}, 15_000);
+
 const now = 1_000_000;
 const accountA = "tsub_identity_A";
 const accountB = "tsub_identity_B";
@@ -65,101 +139,149 @@ CREATE TABLE accounts_v1.oauth_access_tokens(token_hash text PRIMARY KEY,client_
 CREATE TABLE accounts_v1.oauth_refresh_tokens(LIKE accounts_v1.oauth_access_tokens INCLUDING ALL);
 CREATE TABLE accounts_v1.protected_references(id text PRIMARY KEY,subject text REFERENCES accounts_v1.accounts(subject),workspace_id text,org_id text,micro_usd bigint);`;
 
+async function nativeMergeRuntime(directory: string, handle: ActiveNativeHandle) {
+  const { isolatedWorkerRuntime } = await import("../../../helpers/isolated_workerd.ts");
+  if (handle.aborted) throw new Error("Accounts merge fixture aborted");
+  const runtime = await isolatedWorkerRuntime({
+    d1Persist: join(directory, "d1"),
+    cf: false,
+    modules: [workerdD1Module("merge-critical-native.mjs", ["ACCOUNTS"])],
+    compatibilityDate: "2026-07-01",
+    d1Databases: { ACCOUNTS: "merge-critical-native" },
+  }, "database");
+  handle.runtime = runtime;
+  if (handle.aborted) {
+    await disposeTrackedRuntime(handle);
+    throw new Error("Accounts merge fixture aborted");
+  }
+  return runtime;
+}
+
+const mergeSchema = closedD1Template("accounts-merge", async (directory) => {
+  const handle: ActiveNativeHandle = { aborted: false };
+  activeNativeHandles.add(handle);
+  try {
+    try {
+      const runtime = await nativeMergeRuntime(directory, handle);
+      const db = workerdD1Database(runtime, "ACCOUNTS");
+      const catalog = await loadD1AccountsMigrationCatalog();
+      for (const migration of catalog.migrations)
+        await applyD1AccountsMigrationBatch(
+          db,
+          migration,
+          100 + migration.version,
+        );
+    } catch (error) {
+      if (handle.aborted) {
+        await abortNativeHandle(handle);
+        throw error;
+      }
+      return rethrowAfterCleanup(error, () => disposeTrackedRuntime(handle));
+    }
+    if (handle.aborted) {
+      await abortNativeHandle(handle);
+      throw new Error("Accounts merge baseline fixture aborted");
+    }
+    await disposeTrackedRuntime(handle);
+  } finally {
+    activeNativeHandles.delete(handle);
+  }
+});
+afterAll(() => mergeSchema.close());
+
 async function fixture(kind: "memory" | "d1" | "postgres" | "native-d1") {
   let store: AccountsStore;
   let d1: SqliteFakeD1 | undefined;
   let pg: PGlite | undefined;
-  let native: import("miniflare").Miniflare | undefined;
-  if (kind === "memory") store = new InMemoryAccountsStore();
-  else if (kind === "native-d1") {
-    const { Miniflare } = await import("miniflare");
-    native = new Miniflare({
-      modules: true,
-      script: "export default {fetch(){return new Response('test');}}",
-      compatibilityDate: "2026-07-01",
-      d1Databases: { ACCOUNTS: "merge-critical-native" },
-    });
-    const db = await native.getD1Database("ACCOUNTS");
-    const catalog = await loadD1AccountsMigrationCatalog();
-    for (const migration of catalog.migrations)
-      await applyD1AccountsMigrationBatch(
-        db,
-        migration,
-        100 + migration.version,
+  let handle: ActiveNativeHandle | undefined;
+  async function close() {
+    if (pg) await pg.close();
+    if (handle) {
+      activeNativeHandles.delete(handle);
+      if (handle.aborted) {
+        await abortNativeHandle(handle);
+        return;
+      }
+      await withD1Cleanup(() => disposeTrackedRuntime(handle!), () => closeTrackedCopy(handle!));
+    }
+  }
+  try {
+    if (kind === "memory") store = new InMemoryAccountsStore();
+    else if (kind === "native-d1") {
+      handle = { aborted: false };
+      activeNativeHandles.add(handle);
+      handle.copy = await mergeSchema.open();
+      if (handle.aborted) throw new Error("Accounts merge fixture aborted");
+      const runtime = await nativeMergeRuntime(handle.copy.directory, handle);
+      const db = workerdD1Database(runtime, "ACCOUNTS");
+      store = new D1AccountsStore(db as unknown as D1Database, {
+        schemaMode: "predeployed",
+      });
+    } else if (kind === "d1") {
+      d1 = new SqliteFakeD1();
+      store = new D1AccountsStore(d1 as unknown as D1Database);
+    } else {
+      pg = new PGlite();
+      await pg.exec(baselineSql);
+      await pg.exec(
+        await Bun.file(
+          new URL(
+            "../../../../accounts/service/migrations/045_hosted_canonical_identity.sql",
+            import.meta.url,
+          ),
+        ).text(),
       );
-    store = new D1AccountsStore(db as unknown as D1Database, {
-      schemaMode: "predeployed",
-    });
-  } else if (kind === "d1") {
-    d1 = new SqliteFakeD1();
-    store = new D1AccountsStore(d1 as unknown as D1Database);
-  } else {
-    pg = new PGlite();
-    await pg.exec(baselineSql);
-    await pg.exec(
-      await Bun.file(
-        new URL(
-          "../../../../accounts/service/migrations/045_hosted_canonical_identity.sql",
-          import.meta.url,
-        ),
-      ).text(),
-    );
-    store = new PostgresAccountsStore({
-      queryObject: async <T>(sql: string, args: readonly unknown[] = []) => ({
-        rows: (await pg!.query(sql, [...args])).rows as T[],
-      }),
-    });
+      store = new PostgresAccountsStore({
+        queryObject: async <T>(sql: string, args: readonly unknown[] = []) => ({
+          rows: (await pg!.query(sql, [...args])).rows as T[],
+        }),
+      });
+    }
+    for (const subject of [accountA, accountB])
+      await store.saveAccount({
+        subject,
+        email: address,
+        emailVerified: true,
+        termsVersion: "protected-terms",
+        termsAcceptedAt: 1,
+        termsAcceptedSource: "original",
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    for (const [subject, providerId] of [
+      [accountA, "google"],
+      [accountB, "github"],
+    ] as const) {
+      const binding = {
+        subject,
+        providerId,
+        upstreamIssuer: `https://${providerId}.example.test`,
+        upstreamSubject: subject,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      await store.linkUpstreamIdentity(binding);
+      await store.saveAccountEmailProof!({
+        ...binding,
+        address,
+        normalizedAddress: address,
+        verification: "provider",
+        authoritative: true,
+        observedAt: 990_000,
+        validUntil: 1_290_000,
+      });
+    }
+    await store.saveAccountSession(sessionA);
+    await store.saveAccountSession(sessionB);
+    if (pg)
+      await pg.query(
+        "INSERT INTO accounts_v1.protected_references VALUES('resource_B',$1,'workspace_B','org_B',123456)",
+        [accountB],
+      );
+    return { store, d1, pg, close };
+  } catch (error) {
+    return rethrowAfterCleanup(error, close);
   }
-  for (const subject of [accountA, accountB])
-    await store.saveAccount({
-      subject,
-      email: address,
-      emailVerified: true,
-      termsVersion: "protected-terms",
-      termsAcceptedAt: 1,
-      termsAcceptedSource: "original",
-      createdAt: 1,
-      updatedAt: 1,
-    });
-  for (const [subject, providerId] of [
-    [accountA, "google"],
-    [accountB, "github"],
-  ] as const) {
-    const binding = {
-      subject,
-      providerId,
-      upstreamIssuer: `https://${providerId}.example.test`,
-      upstreamSubject: subject,
-      createdAt: 1,
-      updatedAt: 1,
-    };
-    await store.linkUpstreamIdentity(binding);
-    await store.saveAccountEmailProof!({
-      ...binding,
-      address,
-      normalizedAddress: address,
-      verification: "provider",
-      authoritative: true,
-      observedAt: 990_000,
-      validUntil: 1_290_000,
-    });
-  }
-  await store.saveAccountSession(sessionA);
-  await store.saveAccountSession(sessionB);
-  if (pg)
-    await pg.query(
-      "INSERT INTO accounts_v1.protected_references VALUES('resource_B',$1,'workspace_B','org_B',123456)",
-      [accountB],
-    );
-  return {
-    store,
-    d1,
-    pg,
-    close: async () => {
-      if (pg) await pg.close();
-      if (native) await native.dispose();
-    },
-  };
 }
 function ack(op: IdentityMergeOperation): IdentityMergeAcknowledgements {
   return {
@@ -978,15 +1100,19 @@ for (const kind of ["memory", "d1", "postgres"] as const) {
 }
 
 test("native workerd D1 atomic merge and preserved FK references on exact additive v5 schema", async () => {
-  const { Miniflare } = await import("miniflare");
-  const mf = new Miniflare({
-    modules: true,
-    script: "export default {fetch(){return new Response('test');}}",
-    compatibilityDate: "2026-07-01",
-    d1Databases: { ACCOUNTS: "identity-merge-native" },
-  });
+  const { isolatedWorkerRuntime } = await import("../../../helpers/isolated_workerd.ts");
+  const handle: ActiveNativeHandle = {
+    runtime: await isolatedWorkerRuntime({
+      cf: false,
+      modules: [workerdD1Module("identity-merge-native.mjs", ["ACCOUNTS"])],
+      compatibilityDate: "2026-07-01",
+      d1Databases: { ACCOUNTS: "identity-merge-native" },
+    }, "database"),
+    aborted: false,
+  };
+  activeNativeHandles.add(handle);
   try {
-    const db = await mf.getD1Database("ACCOUNTS");
+    const db = workerdD1Database(handle.runtime!, "ACCOUNTS");
     const catalog = await loadD1AccountsMigrationCatalog();
     for (const migration of catalog.migrations)
       await applyD1AccountsMigrationBatch(
@@ -1049,7 +1175,8 @@ test("native workerd D1 atomic merge and preserved FK references on exact additi
       issues: [],
     });
   } finally {
-    await mf.dispose();
+    activeNativeHandles.delete(handle);
+    await disposeTrackedRuntime(handle);
   }
 }, 30_000);
 

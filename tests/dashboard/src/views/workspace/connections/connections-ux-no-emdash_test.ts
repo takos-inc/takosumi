@@ -198,8 +198,32 @@ describe("Provider-first connection setup and OAuth / Direct Login prioritizatio
       resolve(dashboardSrcDir, "views/workspace/tabs/ConnectionsTab.tsx"),
       "utf8",
     );
+    const rowDetails = readFileSync(
+      resolve(dashboardSrcDir, "views/workspace/connections/ConnectionRowDetails.tsx"),
+      "utf8",
+    );
+    const rowActions = readFileSync(
+      resolve(dashboardSrcDir, "views/workspace/connections/connection-row-actions.ts"),
+      "utf8",
+    );
     expect(tab).toContain("function providerConnectionLabels(");
-    expect(tab).toContain('data-testid="conn-method-meta"');
+    expect(rowDetails).toContain('data-testid="conn-method-meta"');
     expect(stripComments(tab)).not.toContain("\u2014");
+    expect(stripComments(rowDetails)).not.toContain("\u2014");
+    expect(stripComments(rowActions)).not.toContain("\u2014");
+  });
+
+  test("ConnectionsTab preloads ConnectionCreateForm on online trigger intent and memoizes visibleConnectionRows", () => {
+    const tab = readFileSync(
+      resolve(dashboardSrcDir, "views/workspace/tabs/ConnectionsTab.tsx"),
+      "utf8",
+    );
+    expect(tab).toContain('const preloadCreateForm = () => {');
+    expect(tab).toContain('if (typeof navigator !== "undefined" && navigator.onLine === false) return;');
+    expect(tab).toContain("void ConnectionCreateForm.preload().catch(() => {});");
+    expect(tab).toContain("onPointerEnter={preloadCreateForm}");
+    expect(tab).toContain("onFocus={preloadCreateForm}");
+    expect(tab).toContain("onTouchStart={preloadCreateForm}");
+    expect(tab).toContain("const visibleConnectionRows = createMemo(() =>");
   });
 });

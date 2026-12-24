@@ -1,6 +1,7 @@
 /** TASK-0118: app links, using only value-free public projections. */
 import { expect, test, type Page } from "@playwright/test";
 import type { CapsuleAppLink } from "../../../contract/capsules.ts";
+import { INSTALLED_APP_PROJECTION } from "../../../contract/installed-apps.ts";
 import type { InterfaceLink } from "../../../contract/interfaces.ts";
 import {
   createInstallAttemptFixture,
@@ -162,6 +163,12 @@ async function installFixture(page: Page, interfaces: InstallAttemptFixtureOptio
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
+    // The management fixture represents the future consumer. On a
+    // fresh install it isn't in the installed-app inventory yet.
+    if (request.method() === "GET" && url.pathname === "/api/v1/apps" &&
+        url.searchParams.get("projection") === INSTALLED_APP_PROJECTION) {
+      return route.fulfill({ json: { projection: INSTALLED_APP_PROJECTION, installedApps: [], complete: true } });
+    }
     const reply = attempts.handle({ method: request.method(), path: url.pathname, search: url.search, body: request.postData() ? request.postDataJSON() : undefined, idempotencyKey: request.headers()["idempotency-key"] });
     if (reply) return route.fulfill({ status: reply.status, json: reply.json });
     if (url.pathname === `/api/v1/runs/${PLAN}`) return route.fulfill({ json: { run: {

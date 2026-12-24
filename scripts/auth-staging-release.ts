@@ -303,6 +303,7 @@ export const AUTH_STAGING_DEFAULT_HANDLERS = ["fetch", "scheduled"] as const;
 export const AUTH_STAGING_NAMED_HANDLERS: Readonly<Record<string, readonly string[]>> = {
   AccountsFinancialProof: ["fetch", "loadFinancialIdentityProof", "prove", "verifyCurrentFinancialIdentityProof"],
   [OWNER_OPERATION_ENTRYPOINT]: ["readOwnerOperation"],
+  CapsuleOwnerSubject: ["ownerSubject"],
 };
 
 function sameNames(value: unknown, expected: readonly string[]): boolean {
@@ -1030,7 +1031,7 @@ async function authToken(accountId: string): Promise<string> {
   } catch { throw new Error("auth_staging_provider_credential_unavailable"); }
 }
 
-function nativeProvider(target: AuthStagingTarget, token: string): AuthStagingProvider {
+function nativeProvider(target: Pick<AuthStagingTarget, "accountId" | "zoneId">, token: string): AuthStagingProvider {
   return {
     async request(method, path, body) {
       const zonePath = `/zones/${target.zoneId}/workers/routes`;
@@ -1114,4 +1115,38 @@ async function boundedJson(response: Response): Promise<unknown> {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
   catch { throw new Error("auth_staging_response_invalid"); }
+}
+
+/** The shared issuer checks the Control ledger on every cold start. A green
+ * readyz on the old schema says nothing about accepting the new head. */
+export function assertStagingIssuerReader(
+  version: unknown, databaseId: string, expectedArtifact: string,
+): void {
+  const bindings = predecessorBindings(version);
+  const db = exactNamed(bindings, "name", "TAKOSUMI_CONTROL_DB");
+  if (!UUID.test(databaseId) || db.type !== "d1" || db.id !== databaseId ||
+      !SHA.test(expectedArtifact) || plainText(bindings, "TAKOSUMI_AUTH_ARTIFACT_DIGEST") !== expectedArtifact ||
+      plainText(bindings, "TAKOSUMI_ACCOUNTS_ISSUER") !== AUTH_STAGING_ISSUER ||
+      plainText(bindings, "TAKOSUMI_CONTROL_D1_SCHEMA_MODE") !== "predeployed") {
+    throw new Error("auth_staging_control_reader_mismatch");
+  }
+}
+
+export async function verifySharedStagingIssuerReader(
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<void> {
+  const accountId = env.TAKOSUMI_CONTROL_D1_STAGING_CLOUDFLARE_ACCOUNT_ID;
+  const databaseId = env.TAKOSUMI_CONTROL_D1_STAGING_DATABASE_ID;
+  const token = env.TAKOSUMI_CONTROL_D1_STAGING_CLOUDFLARE_API_TOKEN;
+  if (!accountId || !ID.test(accountId) || !databaseId || !UUID.test(databaseId) || !token)
+    throw new Error("auth_staging_control_reader_inputs_missing");
+  const build = await buildAuthStagingWorker(ROOT, AUTH_STAGING_WORKER_ENTRY);
+  assertAuthStagingWorkerOutput(build, "auth_staging_build_failed");
+  const artifact = digest(new Uint8Array(await build.outputs[0]!.arrayBuffer()));
+  const api = nativeProvider({accountId, zoneId: ""}, token);
+  const script = "/workers/scripts/" + AUTH_STAGING_WORKER;
+  const current = async () => servingVersion(await api.request("GET", script + "/deployments"));
+  const id = await current();
+  assertStagingIssuerReader(await api.request("GET", script + "/versions/" + id), databaseId, artifact);
+  if (await current() !== id) throw new Error("auth_staging_concurrent_deployment");
 }

@@ -42,6 +42,13 @@ type PlanBillingResourceProjection = {
   readonly planResourceChanges?: readonly PlanResourceChange[];
 };
 
+/** Internal signal only for an unclaimed Plan. No execution or purchase authority. */
+export class PlanSpendApprovalPending extends Error {
+  constructor(readonly expiresAt?: number) {
+    super("Plan spending approval pending");
+  }
+}
+
 export const DISABLED_BILLING_SETTINGS: BillingSettings = {
   mode: "disabled",
 };
@@ -57,6 +64,29 @@ export interface BillingServiceDependencies {
   readonly quota?: QuotaPolicy;
   /** Host composition only; never supplied by a Workspace setting or request. */
   readonly enforcementRequired?: boolean;
+  readonly runnerWorkspaceId?: string;
+}
+
+const localBilling = {
+  required: false, rater: NOOP_SHOWBACK_RATER,
+  enforcement: NOOP_BILLING_ENFORCEMENT, quota: NOOP_QUOTA_POLICY,
+};
+
+// Expose only a single, recognized admission reason. Host-specific details
+// and ambiguous combinations must never become public Run diagnostics.
+function planAdmissionDenial(reasons: unknown): string {
+  const reason = Array.isArray(reasons) && reasons.length === 1 ? reasons[0] : undefined;
+  switch (reason) {
+    case "subscription_required":
+    case "monthly_spending_limit":
+    case "payment_method_required":
+    case "sales_paused":
+    case "billing_permission_required":
+    case "payment_required":
+      return `plan_billing_${reason}`;
+    default:
+      return "plan_billing_denied";
+  }
 }
 
 export class BillingService {
@@ -65,14 +95,20 @@ export class BillingService {
   readonly #now: () => number;
   readonly #defaultBillingSettings: BillingSettings;
   readonly #requireWorkspace: (workspaceId: string) => Promise<Workspace>;
-  readonly #rater: ShowbackRater;
-  readonly #enforcement: BillingEnforcement;
-  readonly #quota: QuotaPolicy;
-  readonly #enforcementRequired: boolean;
+  readonly #ports: {
+    required: boolean; rater: ShowbackRater; enforcement: BillingEnforcement; quota: QuotaPolicy;
+  };
+  readonly #runnerWorkspaceId: string | undefined;
 
   constructor(dependencies: BillingServiceDependencies) {
-    this.#enforcementRequired = dependencies.enforcementRequired === true;
-    if (this.#enforcementRequired && (
+    const required = dependencies.enforcementRequired === true;
+    this.#runnerWorkspaceId = dependencies.runnerWorkspaceId;
+    if (this.#runnerWorkspaceId !== undefined &&
+        (!required || typeof this.#runnerWorkspaceId !== "string" ||
+          !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u.test(this.#runnerWorkspaceId))) {
+      throw new TypeError("Invalid required Runner billing Workspace");
+    }
+    if (required && (
       typeof dependencies.rater?.ratePlan !== "function" ||
       typeof dependencies.rater?.rateUsage !== "function" ||
       typeof dependencies.enforcement?.reservePlanBilling !== "function" ||
@@ -90,9 +126,25 @@ export class BillingService {
       dependencies.defaultBillingSettings,
     );
     this.#requireWorkspace = dependencies.requireWorkspace;
-    this.#rater = dependencies.rater ?? NOOP_SHOWBACK_RATER;
-    this.#enforcement = dependencies.enforcement ?? NOOP_BILLING_ENFORCEMENT;
-    this.#quota = dependencies.quota ?? NOOP_QUOTA_POLICY;
+    this.#ports = {
+      required,
+      rater: dependencies.rater ?? NOOP_SHOWBACK_RATER,
+      enforcement: dependencies.enforcement ?? NOOP_BILLING_ENFORCEMENT,
+      quota: dependencies.quota ?? NOOP_QUOTA_POLICY,
+    };
+  }
+
+  // Reuse the immutable assignment, including after an executor configuration
+  // change. A missing assignment on the selected lane must never grant free work.
+  #planPorts(plan: PlanRun) {
+    if (this.#runnerWorkspaceId === undefined) return this.#ports;
+    if (plan.workspaceId !== this.#runnerWorkspaceId || planSkipsBillingReservation(plan)) return localBilling;
+    const assignment = plan.runnerAssignment;
+    if (!assignment?.executorId || assignment.runnerProfileId !== plan.runnerProfileId ||
+        typeof assignment.selfManaged !== "boolean") {
+      throw new OpenTofuControllerError("failed_precondition", "Runner funding is unavailable.");
+    }
+    return assignment.selfManaged ? localBilling : this.#ports;
   }
 
   async updateWorkspaceBillingSettings(
@@ -150,6 +202,56 @@ export class BillingService {
       : this.#defaultBillingSettings;
   }
 
+  /**
+   * Check a mandatory host's current admission before minting the execution
+   * environment and again at dispatch. There is no priced plan yet. Neither
+   * check may reserve funds or replace the post-plan policy decision.
+   */
+  async preparePlanAdmission(plan: PlanRun): Promise<(() => Promise<void>) | undefined> {
+    const ports = this.#planPorts(plan);
+    if (!ports.required || planSkipsBillingReservation(plan)) return undefined;
+    const { capsuleId, workspaceId } = plan;
+    const { identity, ownershipEpoch } = await this.resolveAppBillingOwnership(capsuleId);
+    const check = async (initial = false) => {
+      const decision = await ports.quota.evaluatePlanQuota({
+        ...identity,
+        workspaceId,
+        billingSubjectId: identity.payerAccountId,
+        runId: plan.id,
+        runnerProfileId: plan.runnerProfileId,
+        phase: "before-plan",
+        ratingStatus: "unrated",
+        estimatedUsdMicros: 0,
+        planResourceChanges: [],
+      });
+      if (initial && plan.status === "queued" && plan.startedAt === undefined &&
+        plan.runnerAssignment?.selfManaged === false && Array.isArray(decision?.reasons) &&
+        decision.reasons.length === 1 && decision.reasons[0] === "runner_approval_pending") {
+        const expiry = decision.audit?.approvalExpiresAt;
+        throw new PlanSpendApprovalPending(typeof expiry === "number" && Number.isSafeInteger(expiry) ? expiry : undefined);
+      }
+      if (!Array.isArray(decision?.reasons) || decision.reasons.length !== 0) {
+        throw new OpenTofuControllerError(
+          "failed_precondition", "The host did not authorize this Plan.",
+          { reason: planAdmissionDenial(decision?.reasons) },
+        );
+      }
+      // An owner transfer across either asynchronous decision invalidates
+      // the prepared environment even if ownership later returns to the payer.
+      const current = await this.resolveAppBillingOwnership(capsuleId);
+      if (current.ownershipEpoch !== ownershipEpoch ||
+        current.identity.capsuleId !== identity.capsuleId ||
+        current.identity.payerAccountId !== identity.payerAccountId) {
+        throw new OpenTofuControllerError(
+          "failed_precondition", "App ownership changed during Plan authorization.",
+          { reason: "plan_billing_owner_changed" },
+        );
+      }
+    };
+    await check(true);
+    return () => check();
+  }
+
   async evaluatePlanBilling(input: {
     readonly planRun: PlanRun;
     readonly result: PlanBillingResourceProjection;
@@ -159,10 +261,11 @@ export class BillingService {
     readonly reasons: readonly string[];
     readonly audit?: Readonly<Record<string, JsonValue>>;
   }> {
+    const ports = this.#planPorts(input.planRun);
     const workspaceId = input.planRun.workspaceId;
     const workspace = await this.#requireWorkspace(workspaceId);
     const settings = this.billingSettingsForWorkspaceRecord(workspace);
-    if (settings.mode === "disabled" && !this.#enforcementRequired) {
+    if (settings.mode === "disabled" && !ports.required) {
       return {
         reasons: [],
         audit: {
@@ -204,16 +307,17 @@ export class BillingService {
     const identity = input.planRun.capsuleId
       ? await this.resolveAppBillingIdentity(input.planRun.capsuleId)
       : undefined;
-    if (!identity && this.#enforcementRequired) {
+    if (!identity && ports.required) {
       throw new OpenTofuControllerError("failed_precondition", "Billing requires an app.");
     }
     const billingSubjectId = identity?.payerAccountId ?? workspace.ownerUserId;
     const planResourceChanges = input.result.planResourceChanges ?? [];
     const rating = normalizeShowbackRating(
-      await this.#rater.ratePlan({
+      await ports.rater.ratePlan({
         workspaceId,
         billingSubjectId,
         runId: input.planRun.id,
+        runnerProfileId: input.planRun.runnerProfileId,
         ...(input.planRun.capsuleId
           ? { capsuleId: input.planRun.capsuleId }
           : {}),
@@ -223,19 +327,24 @@ export class BillingService {
       "plan",
     );
     const estimatedUsdMicros = rating.usdMicros;
-    const quota = identity ? await this.#quota.evaluatePlanQuota({
+    const quota = identity ? await ports.quota.evaluatePlanQuota({
       ...identity,
+      runId: input.planRun.id,
+      runnerProfileId: input.planRun.runnerProfileId,
       workspaceId,
       billingSubjectId: identity.payerAccountId,
       estimatedUsdMicros,
       ratingStatus: rating.ratingStatus,
       planResourceChanges,
     }) : { reasons: [] };
-    const enforcement = identity ? await this.#enforcement.reservePlanBilling({
+    // A quota refusal already blocks this plan. Reserving here could
+    // leave funds held for a plan that can never proceed to apply.
+    const enforcement = identity && quota.reasons.length === 0 ? await ports.enforcement.reservePlanBilling({
       ...identity,
       workspaceId,
       billingSubjectId: identity.payerAccountId,
       runId: input.planRun.id,
+      runnerProfileId: input.planRun.runnerProfileId,
       mode: settings.mode,
       estimatedUsdMicros,
       ratingStatus: rating.ratingStatus,
@@ -266,26 +375,28 @@ export class BillingService {
   }
 
   async assertApplyBillingAllowed(planRun: PlanRun): Promise<void> {
+    const ports = this.#planPorts(planRun);
     const workspaceId = planRun.workspaceId;
     const workspace = await this.#requireWorkspace(workspaceId);
     const settings = this.billingSettingsForWorkspaceRecord(workspace);
-    if ((settings.mode === "disabled" && !this.#enforcementRequired) || planSkipsBillingReservation(planRun)) {
+    if ((settings.mode === "disabled" && !ports.required) || planSkipsBillingReservation(planRun)) {
       return;
     }
     const identity = await this.#billingIdentityForPlan(planRun);
     if (!identity) {
-      if (this.#enforcementRequired) throw new OpenTofuControllerError("failed_precondition", "Plan billing payer is unavailable.");
+      if (ports.required) throw new OpenTofuControllerError("failed_precondition", "Plan billing payer is unavailable.");
       return;
     }
     const current = await this.resolveAppBillingIdentity(planRun.capsuleId);
     if (identity.payerAccountId !== current.payerAccountId) {
       throw new OpenTofuControllerError("failed_precondition", "App owner changed after billing reservation.");
     }
-    await this.#enforcement.assertReservationSatisfied({
+    await ports.enforcement.assertReservationSatisfied({
       ...identity,
       workspaceId,
       billingSubjectId: identity.payerAccountId,
       runId: planRun.id,
+      runnerProfileId: planRun.runnerProfileId,
       now: this.#now(),
     });
   }
@@ -295,10 +406,15 @@ export class BillingService {
     readonly applyRun: ApplyRun;
     readonly now: number;
   }): Promise<void> {
+    if (this.#runnerWorkspaceId !== undefined &&
+        (input.applyRun.workspaceId !== input.planRun.workspaceId || input.applyRun.planRunId !== input.planRun.id)) {
+      throw new OpenTofuControllerError("failed_precondition", "Apply billing does not match the Plan.");
+    }
+    const ports = this.#planPorts(input.planRun);
     const workspaceId = input.planRun.workspaceId;
     const workspace = await this.#requireWorkspace(workspaceId);
     const settings = this.billingSettingsForWorkspaceRecord(workspace);
-    if (settings.mode === "disabled" && !this.#enforcementRequired) return;
+    if (settings.mode === "disabled" && !ports.required) return;
     const identity = input.planRun.capsuleId
       ? await this.#billingIdentityForPlan(input.planRun)
       : undefined;
@@ -319,11 +435,12 @@ export class BillingService {
       createdAt: new Date(input.now).toISOString(),
     });
     if (planSkipsBillingReservation(input.planRun) || !identity) return;
-    await this.#enforcement.captureRunBilling({
+    await ports.enforcement.captureRunBilling({
       ...identity,
       workspaceId,
       billingSubjectId: identity.payerAccountId,
       runId: input.planRun.id,
+      runnerProfileId: input.planRun.runnerProfileId,
       applyRunId: input.applyRun.id,
       capturedUsdMicros: estimatedUsdMicros,
       ratingStatus: rating.ratingStatus,
@@ -332,20 +449,22 @@ export class BillingService {
   }
 
   async releaseApplyBilling(planRun: PlanRun): Promise<void> {
+    const ports = this.#planPorts(planRun);
     const workspaceId = planRun.workspaceId;
     const workspace = await this.#requireWorkspace(workspaceId);
     const settings = this.billingSettingsForWorkspaceRecord(workspace);
-    if ((settings.mode === "disabled" && !this.#enforcementRequired) || planSkipsBillingReservation(planRun)) {
+    if ((settings.mode === "disabled" && !ports.required) || planSkipsBillingReservation(planRun)) {
       return;
     }
     const identity = await this.#withOptionalPayer(() => this.#billingIdentityForPlan(planRun));
-    await this.#enforcement.releaseReservation({
+    await ports.enforcement.releaseReservation({
       ...identity,
       workspaceId,
       // The host releases by stable Run identity. This legacy validation alias
       // is never persisted or used to attribute usage when the payer is unknown.
       billingSubjectId: identity?.payerAccountId ?? workspace.ownerUserId,
       runId: planRun.id,
+      runnerProfileId: planRun.runnerProfileId,
       now: this.#now(),
     });
   }
@@ -384,24 +503,22 @@ export class BillingService {
     }
   }
 
-  async #runBillingIdentity(input: Pick<UsageShowbackRatingContext, "capsuleId" | "runId">): Promise<AppBillingIdentity | null | undefined> {
+  async #usagePlan(input: Pick<UsageShowbackRatingContext, "capsuleId" | "runId" | "workspaceId">) {
     if (!input.capsuleId || !input.runId) return undefined;
     let plan = await this.#store.getPlanRun(input.runId);
     if (!plan) {
       const apply = await this.#store.getApplyRun(input.runId);
+      if (apply && this.#runnerWorkspaceId !== undefined && apply.workspaceId !== input.workspaceId) {
+        throw new OpenTofuControllerError("failed_precondition", "Usage Workspace does not match its Apply.");
+      }
       if (apply) plan = await this.#store.getPlanRun(apply.planRunId);
     }
-    if (!plan) return null; // a named Run without durable authority is unattributed
-    if (plan.capsuleId !== input.capsuleId) {
+    if (!plan) return undefined;
+    if (plan.capsuleId !== input.capsuleId ||
+        (this.#runnerWorkspaceId !== undefined && plan.workspaceId !== input.workspaceId)) {
       throw new OpenTofuControllerError("failed_precondition", "Usage app does not match its run.");
     }
-    return await this.#billingIdentityForPlan(plan) ?? null;
-  }
-
-  async #usageBillingIdentity(input: Pick<UsageShowbackRatingContext, "capsuleId" | "runId">): Promise<AppBillingIdentity | undefined> {
-    if (!input.capsuleId) return undefined;
-    const recorded = await this.#runBillingIdentity(input);
-    return recorded === null ? undefined : recorded ?? this.resolveAppBillingIdentity(input.capsuleId);
+    return plan;
   }
 
   resolveAppBillingOwnership(capsuleId: string | undefined): Promise<AppBillingOwnership> {
@@ -421,17 +538,23 @@ export class BillingService {
   ): Promise<(ShowbackRating & { readonly payerAccountId?: string }) | undefined> {
     const workspace = await this.#requireWorkspace(input.workspaceId);
     const settings = this.billingSettingsForWorkspaceRecord(workspace);
-    if (settings.mode === "disabled" && !this.#enforcementRequired) return undefined;
-    // Non-app legacy measurements remain unattributed. They must never enter
-    // the payer history by guessing from a Workspace or the current actor.
-    const identity = await this.#usageBillingIdentity(input);
+    const scoped = this.#runnerWorkspaceId !== undefined;
+    if (settings.mode === "disabled" &&
+        (!this.#ports.required || (scoped && input.workspaceId !== this.#runnerWorkspaceId))) return undefined;
+    // Resolve funding and payer from the same durable Plan. An unknown Run
+    // must not acquire the current app owner as a substitute payer.
+    const plan = await this.#usagePlan(input);
+    const ports = !scoped ? this.#ports : plan ? this.#planPorts(plan) : localBilling;
+    if (settings.mode === "disabled" && !ports.required) return undefined;
+    const identity = plan ? await this.#billingIdentityForPlan(plan)
+      : input.capsuleId && !input.runId ? await this.resolveAppBillingIdentity(input.capsuleId) : undefined;
     if (!identity) {
       // Unknown legacy payer must not strand terminal Run finalization or
       // send an invented subject to a required host. Admission stays strict.
       return settings.mode === "disabled" ? undefined : { ratingStatus: "unrated", usdMicros: 0 };
     }
     const rating = normalizeShowbackRating(
-      await this.#rater.rateUsage({
+      await ports.rater.rateUsage({
         ...input,
         billingSubjectId: identity?.payerAccountId ?? workspace.ownerUserId,
       }),

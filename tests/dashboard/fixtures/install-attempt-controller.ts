@@ -161,7 +161,7 @@ async function until(condition: () => boolean, label: string): Promise<void> {
  * A page with a virtual clock: each pause between reconcile commands is
  * recorded and advances the clock at once (yielding to the event loop).
  */
-function mount(initialAttemptId?: string, mountOptions: { readonly settleMs?: number; readonly fromStore?: boolean; readonly principalId?: () => string } = {}) {
+function mount(initialAttemptId?: string, mountOptions: { readonly settleMs?: number; readonly fromStore?: boolean; readonly storeModule?: string; readonly principalId?: () => string } = {}) {
   let dispose!: () => void;
   const [attemptId, setAttemptId] = solid.createSignal<string | undefined>(initialAttemptId);
   const left: string[] = [];
@@ -188,6 +188,7 @@ function mount(initialAttemptId?: string, mountOptions: { readonly settleMs?: nu
       // Tests that confirm by hand never race the page's own confirmation.
       settleMs: mountOptions.settleMs ?? 60_000,
       fromStore: () => mountOptions.fromStore ?? false,
+      storeRecoveryModule: () => mountOptions.storeModule,
     });
   });
   return { attempt, dispose, attemptId, setAttemptId, left, pauses, clock };
@@ -230,6 +231,32 @@ describe("install attempt controller", () => {
     await new Promise((done) => setTimeout(done, 20));
     expect(calls.map(({ name }) => name)).toEqual(["getGitInstallPlan"]);
     page.dispose();
+  });
+
+  test("manual reconnection refresh keeps drafts on the original workspace and never confirms or retries", async () => {
+    const before = respond(inputs({ connections: [{ ...requirement, candidates: [] }] }), 1);
+    const after = respond(inputs({ connections: [{ ...requirement, selectedConnectionId: "conn_a" }], missing: [] }), 2);
+    let next = before;
+    reset({ getGitInstallPlan: async () => next });
+    const page = mount(ID, { settleMs: 0 });
+    try {
+      await until(() => page.attempt.view().stage === "provide_inputs", "missing connection");
+      page.attempt.setDraft("api_token", SECRET);
+      next = { ...after, installPlan: { ...after.installPlan, workspaceId: "ws_other" } };
+      await page.attempt.refreshConnections();
+      expect(page.attempt.response()?.installPlan.workspaceId).toBe("ws_alpha");
+      expect(page.attempt.view().missingConnections).toHaveLength(1);
+      next = after;
+      await page.attempt.refreshConnections();
+      await settle();
+      expect(page.attempt.view().missingConnections).toHaveLength(0);
+      expect(page.attempt.drafts().api_token?.value).toBe(SECRET);
+      expect(page.attempt.autoApplyArmed()).toBe(false);
+      expect(calls.map(({ name }) => name)).toEqual(["getGitInstallPlan", "getGitInstallPlan", "getGitInstallPlan"]);
+      expect(JSON.stringify(calls)).not.toContain(SECRET);
+    } finally {
+      page.dispose();
+    }
   });
 
   const retainedReview: NonNullable<GitInstallPlanResponse["reviewSummary"]> = {
@@ -341,6 +368,62 @@ describe("install attempt controller", () => {
       expect(calls.filter(({ name }) => name === "discardGitInstallAttempt")).toHaveLength(1);
     } finally {
       page.dispose();
+    }
+  });
+
+  test("a rejected Store root can explicitly fetch only the pinned module without installing", async () => {
+    const path = "deploy/takoform-edge-v1";
+    const ref = "a".repeat(40);
+    const rejected = inIntegration(withSourceRef(respond({ kind: "retry", code: "source_sync_runner_rejected", restart: true }, 4, "failed"), ref));
+    const plan = { ...rejected.installPlan, options: { modulePath: path } };
+    const review = respond(inputs({ connections: [], variables: [], missing: [] }), 0, undefined, "gip_00000000000000b2");
+    reset({
+      getGitInstallPlan: async () => ({ ...rejected, installPlan: plan }),
+      discardGitInstallAttempt: async () => ({ ...rejected, installPlan: { ...plan, phase: "discarded", generation: 5 }, userAction: { kind: "none" } }),
+      createGitInstallAttempt: async () => ({ ...review, canInstallInBackground: true, installPlan: {
+        ...review.installPlan, source: { ...plan.source, path }, options: { modulePath: "." },
+      } }),
+    });
+    const page = mount(ID, { fromStore: true, storeModule: path, settleMs: 0 });
+    try {
+      await until(() => page.attempt.view().stage === "failed", "failed sync");
+      expect(page.attempt.recoveryModule()).toBe(path);
+      expect(calls.map(({ name }) => name)).toEqual(["getGitInstallPlan"]);
+      expect(await page.attempt.restart("module")).toBe(true);
+      await settle();
+      expect(page.attempt.autoApplyArmed()).toBe(false);
+      expect(page.attempt.recoveryModule()).toBeUndefined();
+      expect(calls.map(({ name }) => name)).toEqual(["getGitInstallPlan", "discardGitInstallAttempt", "createGitInstallAttempt"]);
+      expect(calls[2]!.args[1]).toEqual({
+        mode: "attempt", source: { url: URL_, ref, path }, options: { modulePath: "." },
+        capsule: { name: "office", environment: "integration" },
+      });
+    } finally {
+      page.dispose();
+    }
+  });
+
+  test("module-only recovery rejects drift, mutable refs, unrelated failures and non-Store attempts", async () => {
+    const path = "deploy/app";
+    for (const change of [
+      { fromStore: false }, { module: "." }, { module: "../app" }, { listing: "other" },
+      { ref: "HEAD" }, { source: path }, { code: "plan_run_failed" },
+    ]) {
+      const failed = respond({ kind: "retry", code: change.code ?? "source_sync_failed", restart: true }, 4, "failed");
+      const modulePath = change.module ?? path;
+      reset({ getGitInstallPlan: async () => ({ ...failed, installPlan: {
+        ...failed.installPlan, options: { modulePath },
+        source: { ...failed.installPlan.source, ref: change.ref ?? "a".repeat(40), path: change.source ?? "." },
+      } }) });
+      const page = mount(ID, { fromStore: change.fromStore ?? true, storeModule: change.listing ?? modulePath });
+      try {
+        await until(() => page.attempt.view().stage === "failed", "failed attempt");
+        expect(page.attempt.recoveryModule()).toBeUndefined();
+        expect(await page.attempt.restart("module")).toBe(false);
+        expect(calls.map(({ name }) => name)).toEqual(["getGitInstallPlan"]);
+      } finally {
+        page.dispose();
+      }
     }
   });
 
@@ -1143,17 +1226,22 @@ describe("install attempt controller", () => {
     }
   });
 
-  test("a coordinator that keeps moving is followed at the shortest pause", async () => {
+  test("ready checkpoints advance immediately while a queued Source sync keeps its pause", async () => {
     const random = Math.random;
     Math.random = () => 1;
     try {
-      const phases = ["compiling_install", "analyzing_compatibility", "creating_capsule", "planning"] as const;
+      const phases = ["syncing_source", "syncing_source", "compiling_install", "analyzing_compatibility", "creating_capsule", "planning"] as const;
       let round = 0;
       reset({
         createGitInstallAttempt: async () => respond({ kind: "wait", phase: "syncing_source" }, 0),
         reconcileGitInstallPlan: async () => {
           round += 1;
           const phase = phases[round - 1];
+          if (phase === "syncing_source") {
+            const step = respond({ kind: "wait", phase }, round, phase);
+            return { ...step, installPlan: { ...step.installPlan, sourceId: "src_test",
+              ...(round === 2 ? { sourceSyncRunId: "ssr_test" } : {}) } };
+          }
           return phase
             ? respond({ kind: "wait", phase }, round, phase)
             : respond({ kind: "review_run", planRunId: "run_plan", capsuleId: "cap_office" }, round);
@@ -1162,7 +1250,8 @@ describe("install attempt controller", () => {
       const page = mount();
       await page.attempt.start(candidate, { fromStore: false });
       await until(() => page.attempt.view().stage === "review", "the review");
-      expect(page.pauses).toEqual([250, 250, 250, 250]);
+      expect(round).toBe(7);
+      expect(page.pauses).toEqual([250]);
       page.dispose();
     } finally {
       Math.random = random;
@@ -2599,4 +2688,78 @@ test("public URL resubmission retains the exact in-memory value and reopened inp
     reopened.attempt.setDraft("public_address", "https://office-compiled.alpha.workers.dev");
     expect(reopened.attempt.view().readyToConfirm).toBe(true);
   } finally { reopened.dispose(); }
+});
+
+test("only a known operator Plan offers a read-only retry after 401 or 403", async () => {
+  const { useInstallRunnerReview, runnerReviewMessage } = await import(resolve(dashboard, "src/views/new/install-runner-review.ts"));
+  const saved = new Map(["window", "document", "fetch"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const requests: string[] = [];
+  const win = new EventTarget();
+  let status = 401;
+  let state = "review";
+  const fetchReview = async (url: string, init?: RequestInit) => {
+    if (url === "/__takosumi/platform/contributions") return Response.json({
+      kind: "takosumi.platform-extension-contributions@v1",
+      contributions: [{ id: "hosted-workspace-billing", slot: "workspace.billing", presentation: "link",
+        href: "/api/v1/billing/account", label: "Account" }],
+    });
+    requests.push((init?.method ?? "GET") + " " + url);
+    return status === 200 ? Response.json({ state }) : new Response(SECRET, { status });
+  };
+  const [provider, setProvider] = solid.createSignal<"operator" | "customer" | undefined>();
+  const pending = respond({ kind: "wait", phase: "planning" }, 2);
+  let dispose = () => {};
+  try {
+    Object.defineProperties(globalThis, {
+      window: { configurable: true, value: win },
+      document: { configurable: true, value: new EventTarget() },
+      fetch: { configurable: true, value: fetchReview },
+    });
+    const review = solid.createRoot((cleanup: () => void) => {
+      dispose = cleanup;
+      return useInstallRunnerReview({ response: () => ({
+        ...pending, installPlan: { ...pending.installPlan, capsuleId: "cap_a", planRunId: "plan_a",
+          runnerComputeProvider: provider() },
+      }) });
+    });
+    await settle();
+    setProvider("customer");
+    await settle();
+    expect(requests).toEqual([]);
+    setProvider("operator");
+    await until(() => review()?.state === "unauthorized", "sign-in hint");
+    expect(review()?.href).toBeUndefined();
+    expect(JSON.stringify(review())).not.toContain(SECRET);
+    win.dispatchEvent(new Event("focus"));
+    status = 403;
+    const retry = review()!.retry!;
+    retry();
+    retry();
+    await until(() => review()?.state === "forbidden", "permission hint");
+    expect(review()?.href).toBeUndefined();
+    status = 200;
+    review()!.retry!();
+    await until(() => review()?.state === "review", "restored approval");
+    const href = "/api/v1/billing/account?workspaceId=ws_alpha&runnerPlanId=plan_a";
+    expect(review()?.href).toBe(href);
+    for (const [next, key] of [["limit", "runnerLimit"], ["paused", "runnerPaused"]]) {
+      state = next!;
+      win.dispatchEvent(new Event("focus"));
+      await until(() => review()?.state === next, next!);
+      expect(review()?.href).toBe(href);
+      expect(runnerReviewMessage(next, false)).toBe("installStore." + key);
+      expect(runnerReviewMessage(next, true)).toBe("installStore.runnerReadOnly");
+    }
+    setProvider(undefined);
+    retry();
+    await settle();
+    expect(review()).toBeUndefined();
+    expect(requests).toEqual(Array(5).fill("GET " + href));
+  } finally {
+    dispose();
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });

@@ -1,8 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { en } from "../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../dashboard/src/i18n/ja.ts";
-import { ControlApiError } from "../../../../dashboard/src/lib/control-api.ts";
-import { friendlyError } from "../../../../dashboard/src/lib/error-copy.ts";
+import {
+  ControlApiError,
+  ControlReadTransportError,
+} from "../../../../dashboard/src/lib/control-api.ts";
+import {
+  CommercialBillingLoadError,
+  CommercialBillingRequestError,
+} from "../../../../dashboard/src/lib/commercial-billing.ts";
+import { SharedAuthSessionPreflightError } from "../../../../dashboard/src/lib/shared-auth-session-preflight.ts";
+import {
+  fetchFailedMessage,
+  friendlyError,
+} from "../../../../dashboard/src/lib/error-copy.ts";
 import { runFailureHint } from "../../../../dashboard/src/lib/run-errors.ts";
 
 test("both stale state guards explain that another change was applied first", () => {
@@ -171,4 +182,230 @@ test("an operator pause of member and transfer writes is explained, not shown ra
   });
   expect(friendlyError(error, (name) => ja[name]).message).toBe(ja["controlError.appOwnershipMutationsFrozen"]);
   expect(friendlyError(error, (name) => en[name]).message).toBe(en["controlError.appOwnershipMutationsFrozen"]);
+});
+
+describe("friendlyError for commercial billing and shared-auth preflight errors", () => {
+  const jaT = (key: keyof typeof ja) => ja[key];
+  const enT = (key: keyof typeof en) => en[key];
+
+  test("CommercialBillingLoadError with 5xx cause never leaks raw English in JA or EN", () => {
+    const withServerDetail = new CommercialBillingLoadError(
+      "summary",
+      new CommercialBillingRequestError(
+        "/api/v1/billing/summary?workspaceId=ws_1",
+        503,
+        "billing ledger unavailable",
+      ),
+    );
+    expect(friendlyError(withServerDetail, jaT)).toEqual({
+      message: ja["error.generic"],
+      detail: "billing ledger unavailable",
+    });
+    expect(friendlyError(withServerDetail, enT)).toEqual({
+      message: en["error.generic"],
+      detail: "billing ledger unavailable",
+    });
+
+    const withStatusFallback = new CommercialBillingLoadError(
+      "configuration",
+      new CommercialBillingRequestError(
+        "/api/v1/billing/config",
+        503,
+        "billing request failed (503)",
+        true,
+      ),
+    );
+    expect(friendlyError(withStatusFallback, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+    expect(friendlyError(withStatusFallback, enT)).toEqual({
+      message: en["error.generic"],
+    });
+  });
+
+  test("CommercialBillingLoadError with parse, network, or preflight cause collapses to localized generic copy", () => {
+    const causes = [
+      new Error("billing credit balance is unavailable"),
+      new Error("Unexpected token < in JSON"),
+      new TypeError("Failed to fetch"),
+      new SharedAuthSessionPreflightError(
+        503,
+        "Service Unavailable",
+        new Headers(),
+        undefined,
+        "Hosted session probe failed (503).",
+      ),
+      undefined,
+    ];
+    for (const cause of causes) {
+      const loadError = new CommercialBillingLoadError("summary", cause);
+      expect(friendlyError(loadError, jaT).message).toBe(ja["error.generic"]);
+      expect(friendlyError(loadError, enT).message).toBe(en["error.generic"]);
+      expect(friendlyError(loadError, jaT).message).not.toContain(
+        "billing summary is unavailable",
+      );
+    }
+  });
+
+  test("CommercialBillingRequestError localizes 5xx and HTTP fallbacks while keeping actionable 4xx text", () => {
+    const status503 = new CommercialBillingRequestError(
+      "/api/v1/billing/transactions?workspaceId=ws_1",
+      503,
+      "billing request failed (503)",
+    );
+    expect(friendlyError(status503, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+
+    const status404Fallback = new CommercialBillingRequestError(
+      "/api/v1/billing/transactions?workspaceId=ws_1",
+      404,
+      "billing request failed (404)",
+      true,
+    );
+    expect(friendlyError(status404Fallback, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+
+    const status403Generic = new CommercialBillingRequestError(
+      "/api/v1/billing/checkout?workspaceId=ws_1",
+      403,
+      "Forbidden",
+    );
+    expect(friendlyError(status403Generic, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+
+    const actionable400 = new CommercialBillingRequestError(
+      "/api/v1/billing/checkout?workspaceId=ws_1",
+      400,
+      "Billing country is not supported.",
+    );
+    expect(friendlyError(actionable400, jaT)).toEqual({
+      message: "Billing country is not supported.",
+    });
+    expect(
+      friendlyError(
+        new CommercialBillingLoadError("summary", actionable400),
+        jaT,
+      ),
+    ).toEqual({
+      message: "Billing country is not supported.",
+    });
+  });
+
+  test("internal billing client parse errors and SharedAuthSessionPreflightError localize cleanly", () => {
+    const parseErr = new Error(
+      "billing service returned invalid usage transactions",
+    );
+    expect(friendlyError(parseErr, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+
+    const preflightErr = new SharedAuthSessionPreflightError(
+      503,
+      "Service Unavailable",
+      new Headers(),
+      undefined,
+      "Hosted session probe failed (503).",
+    );
+    expect(friendlyError(preflightErr, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+    expect(friendlyError(preflightErr, enT)).toEqual({
+      message: en["error.generic"],
+    });
+  });
+});
+
+describe("friendlyError for cross-browser network errors and ControlReadTransportError", () => {
+  const jaT = (key: keyof typeof ja) => ja[key];
+  const enT = (key: keyof typeof en) => en[key];
+
+  test("Safari, Firefox, Chrome, WebKit, and Node/Bun fetch TypeErrors localize cleanly without leaking raw English", () => {
+    const errors = [
+      new TypeError("Load failed"),
+      new TypeError("Load failed."),
+      new TypeError("NetworkError when attempting to fetch resource."),
+      new TypeError("Failed to fetch"),
+      new TypeError("The Internet connection appears to be offline."),
+      new TypeError("fetch failed"),
+      new TypeError("Network request failed"),
+    ];
+    for (const err of errors) {
+      expect(friendlyError(err, jaT)).toEqual({ message: ja["error.generic"] });
+      expect(friendlyError(err, enT)).toEqual({ message: en["error.generic"] });
+      expect(fetchFailedMessage(err, jaT)).toBe(ja["common.fetchFailedGeneric"]);
+      expect(fetchFailedMessage(err, enT)).toBe(en["common.fetchFailedGeneric"]);
+    }
+  });
+
+  test("DOMException TimeoutError and AbortError localize to generic copy", () => {
+    for (const err of [
+      new DOMException("The operation timed out.", "TimeoutError"),
+      new DOMException("The operation was aborted.", "AbortError"),
+    ]) {
+      expect(friendlyError(err, jaT)).toEqual({ message: ja["error.generic"] });
+      expect(friendlyError(err, enT)).toEqual({ message: en["error.generic"] });
+    }
+  });
+
+  test("ControlReadTransportError localizes via name detection and actual class without leaking English", () => {
+    const namedTransportError = Object.assign(
+      new Error("Control read could not reach the server."),
+      { name: "ControlReadTransportError" },
+    );
+    expect(friendlyError(namedTransportError, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+    expect(friendlyError(namedTransportError, enT)).toEqual({
+      message: en["error.generic"],
+    });
+
+    const classTransportError = new ControlReadTransportError(
+      "Control read could not reach the server.",
+    );
+    expect(friendlyError(classTransportError, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+    expect(friendlyError(classTransportError, enT)).toEqual({
+      message: en["error.generic"],
+    });
+  });
+
+  test("structured 4xx validation messages continue to pass through alongside mapped errors", () => {
+    const actionable = new ControlApiError(
+      400,
+      "invalid_input",
+      "Subdomain is already taken.",
+    );
+    expect(friendlyError(actionable, jaT)).toEqual({
+      message: "Subdomain is already taken.",
+    });
+    expect(friendlyError(actionable, enT)).toEqual({
+      message: "Subdomain is already taken.",
+    });
+  });
+
+  test("dynamic chunk import errors and OfflineRouteError never leak asset URLs", () => {
+    const offlineError = Object.assign(new Error(), { name: "OfflineRouteError" });
+    expect(friendlyError(offlineError, jaT)).toEqual({
+      message: ja["errorBoundary.routeOffline"],
+    });
+    expect(friendlyError(offlineError, enT)).toEqual({
+      message: en["errorBoundary.routeOffline"],
+    });
+
+    const staleChunk = new TypeError(
+      "Failed to fetch dynamically imported module: https://app.example.test/assets/app-secondary-actions-BF5bUOVG.js",
+    );
+    expect(friendlyError(staleChunk, jaT)).toEqual({
+      message: ja["errorBoundary.routeInterrupted"],
+    });
+    expect(friendlyError(staleChunk, enT)).toEqual({
+      message: en["errorBoundary.routeInterrupted"],
+    });
+    expect(friendlyError(staleChunk, enT).message).not.toContain("/assets/");
+    expect(friendlyError(staleChunk, enT).detail).toBeUndefined();
+  });
 });

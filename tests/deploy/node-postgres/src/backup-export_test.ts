@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdir, readFile, rm, stat } from "node:fs/promises";
 import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import {
   PostgresAccountsStore,
@@ -67,7 +67,7 @@ function testConfig() {
 }
 
 test("self-host composed backup exports during uninstall grace and the due finalizer exports before teardown", async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-backup-export-"));
+  const root = await mkdtemp(join(runnerTestDirectory(), "takosumi-backup-export-"));
   const backupRoot = join(root, "backup-artifacts");
   const client = await PGliteSqlClient.create();
   try {

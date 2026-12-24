@@ -1,0 +1,178 @@
+/* Grouped settings surfaces shared across Account, Connections, Billing, and
+   DeferredSettings. Extracted from components-app.css so Home, Store, App,
+   Runs, and Notifications never download settings-page layout rules. */
+
+.acct-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-4);
+  max-width: 880px;
+  width: 100%;
+  margin-inline: auto;
+}
+.tg-settings-page {
+  width: min(100%, 42rem);
+  margin-inline: auto;
+}
+.tg-settings-page .tg-page-header {
+  margin-bottom: 0;
+}
+.tg-settings-page .tg-page-title {
+  font-size: var(--tg-page-heading);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.tg-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  background: var(--tg-bg-elev);
+}
+.tg-settings-group > :not(:first-child) {
+  border-top: 1px solid var(--tg-line);
+}
+.tg-settings-group > :first-child,
+.tg-settings-list-item:first-child .tg-settings-row {
+  border-start-start-radius: var(--tg-r-lg);
+  border-start-end-radius: var(--tg-r-lg);
+}
+.tg-settings-group > :last-child,
+.tg-settings-list-item:last-child:not(:has(details[open])) .tg-settings-row {
+  border-end-start-radius: var(--tg-r-lg);
+  border-end-end-radius: var(--tg-r-lg);
+}
+.tg-settings-page :is(.tg-btn, .tg-input, .tg-select) {
+  min-height: 44px;
+}
+.tg-settings-row {
+  min-height: 52px;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  gap: var(--tg-s-3);
+  align-items: center;
+  padding: var(--tg-s-2) var(--tg-s-4);
+  color: var(--tg-fg);
+}
+.tg-settings-row-wrap {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.tg-settings-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+.tg-settings-value {
+  min-width: 0;
+  flex: 0 1 auto;
+  margin: 0;
+  color: var(--tg-fg-muted);
+  text-align: end;
+  font-size: var(--tg-fs-sm);
+  overflow-wrap: anywhere;
+}
+.tg-settings-row-text {
+  display: grid;
+  flex: 1 1 auto;
+  gap: var(--tg-s-1);
+  min-width: 0;
+}
+.tg-settings-note {
+  margin: 0;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.tg-settings-section > .tg-settings-note {
+  padding-inline: var(--tg-s-4);
+}
+.tg-settings-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background var(--tg-dur) var(--tg-ease),
+    color var(--tg-dur) var(--tg-ease);
+}
+.tg-settings-link:hover,
+.tg-settings-link:focus-visible {
+  color: var(--tg-fg);
+  background: var(--tg-bg-subtle);
+}
+.tg-settings-link:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: -2px;
+}
+.tg-settings-link > svg {
+  flex: none;
+  color: var(--tg-fg-muted);
+}
+.tg-settings-symbol {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-hi);
+  color: var(--tg-fg);
+}
+.tg-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+  align-items: center;
+}
+.tg-settings-back {
+  display: flex;
+  width: fit-content;
+  gap: var(--tg-s-2);
+  align-items: center;
+  min-height: 44px;
+  color: var(--tg-fg-muted);
+  text-decoration: none;
+}
+.tg-settings-back:hover {
+  color: var(--tg-fg);
+}
+.tg-settings-back:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: -2px;
+}
+.tg-settings-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+  align-items: center;
+  justify-content: space-between;
+}
+.tg-settings-section-head > p {
+  flex: 1 1 16rem;
+}
+@media (max-width: 640px) {
+  .tg-settings-row {
+    gap: var(--tg-s-2);
+    padding-inline: var(--tg-s-3);
+  }
+  .tg-settings-page .tg-page-header {
+    align-items: center;
+  }
+  .tg-settings-page .tg-page-actions {
+    width: auto;
+    margin-inline-start: auto;
+  }
+}

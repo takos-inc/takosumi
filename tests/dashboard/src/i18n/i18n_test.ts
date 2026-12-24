@@ -10,6 +10,8 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ja } from "../../../../dashboard/src/i18n/ja.ts";
+import { jaHome } from "../../../../dashboard/src/i18n/home/ja.ts";
+import { enHome } from "../../../../dashboard/src/i18n/home/en.ts";
 import { en } from "../../../../dashboard/src/i18n/en.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -21,6 +23,31 @@ function placeholders(message: string): readonly string[] {
 describe("i18n dictionaries", () => {
   test("ja and en share the same key set", () => {
     expect(Object.keys(en).sort()).toEqual(Object.keys(ja).sort());
+  });
+
+  test("Home and Store can render in either language before any full page dictionary arrives", () => {
+    expect(Object.keys(jaHome).sort()).toEqual(Object.keys(enHome).sort());
+    // Include literal values in status maps, route fallbacks and aria labels,
+    // not just direct calls to t(). Nested app details load their own copy.
+    const src = resolve(here, "../../../../dashboard/src");
+    const entrySources = [
+      "index.tsx", "views/apps/*.tsx", "views/new/InstallView.tsx", "views/new/GitInstallPage.tsx", "views/app/AppLaunch.tsx", "views/app/AppPage.tsx",
+      "views/account/components/{shell,auth}/*.{ts,tsx}",
+      "components/{RouteErrorBoundary,ConfirmDialogRenderer,ErrorBoundary,RuntimeDiscovery,StartupStatus}.tsx",
+      "lib/{app-launch-link,home-apps,error-copy-core}.ts",
+    ];
+    const missing = new Set<string>();
+    for (const pattern of entrySources) {
+      const files = [...new Bun.Glob(pattern).scanSync({ cwd: src, absolute: true })];
+      expect(files.length).toBeGreaterThan(0);
+      for (const file of files) {
+        const text = readFileSync(file, "utf8");
+        for (const [, key] of text.matchAll(/["']([A-Za-z][A-Za-z0-9_.-]+)["']/gu)) {
+          if (key && Object.hasOwn(ja, key) && !Object.hasOwn(jaHome, key)) missing.add(key);
+        }
+      }
+    }
+    expect([...missing]).toEqual([]);
   });
 
   test("every key uses the same placeholders in both locales", () => {
@@ -126,7 +153,8 @@ describe("i18n dictionaries", () => {
     expect(en["installStore.completeTitle"]).toBe("Installed!");
     expect(Object.hasOwn(ja, "installStore.reviewChanges")).toBe(false);
     expect(Object.hasOwn(en, "installStore.reviewChanges")).toBe(false);
-    expect(ja["installStore.applyWait.connections"]).toBe("接続を選ぶと確認できます");
+    expect(ja["installStore.applyWait.connections"]).toBe("使う接続先を選んでください。");
+    expect(ja["installStore.applyWait.addConnection"]).toBe("クラウドに接続してください。");
     expect(ja["installStore.applyWait.settings"]).toBe("必須の設定を入力してください");
     expect(ja["installStore.applyWait.checking"]).toBe("確認しています…");
     expect(ja["installStore.progress.preparingHuman"]).toBe("アプリを準備しています…");
@@ -244,7 +272,10 @@ describe("i18n dictionaries", () => {
             absolute: true,
           }),
         ].filter(
-          (file) => !file.endsWith("/ja.ts") && !file.endsWith("/en.ts"),
+          (file) =>
+            !file.endsWith("/ja.ts") &&
+            !file.endsWith("/en.ts") &&
+            !file.endsWith("/boot.ts"),
         ),
       )
       .map((file) => readFileSync(file, "utf8"))

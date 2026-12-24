@@ -79,6 +79,22 @@ function edit(
 }
 
 describe("configRowsFromInstallConfig", () => {
+  test("generated names stay out of settings even when already mapped", () => {
+    const rows = configRowsFromInstallConfig(
+      makeConfig({
+        variableMapping: { project_name: "generated", scoped: "generated-2" },
+        inputs: [
+          { name: "project_name", defaultValue: { source: "capsule_name" } },
+          { name: "scoped", defaultValue: { source: "workspace_scoped_capsule_name" } },
+          { name: "unmapped", defaultValue: { source: "capsule_name" } },
+          { name: "display_name" },
+        ],
+      }),
+      "ja",
+    );
+    expect(rows.map((row) => row.name)).toEqual(["display_name"]);
+  });
+
   test("seeds store rows with the presented default and tracks mapping presence", () => {
     const rows = configRowsFromInstallConfig(
       makeConfig({
@@ -315,5 +331,21 @@ describe("buildConfigVariablePatch — dirty-only writes", () => {
     rows = edit(rows, json.id, { value: "{not json" });
     const patch = buildConfigVariablePatch(rows);
     expect("error" in patch).toBe(true);
+  });
+
+  test("clearing a numeric row to empty or whitespace errors instead of silently saving 0", () => {
+    for (const value of ["", "   "]) {
+      let rows = seed();
+      const num = rows.find((row) => row.name === "replica_count")!;
+      rows = edit(rows, num.id, { value });
+      const patch = buildConfigVariablePatch(rows);
+      expect("error" in patch).toBe(true);
+    }
+
+    let rows = seed();
+    const num = rows.find((row) => row.name === "replica_count")!;
+    rows = edit(rows, num.id, { value: "0" });
+    const patch = patchOf(rows);
+    expect(patch.variableMapping).toEqual({ replica_count: 0 });
   });
 });

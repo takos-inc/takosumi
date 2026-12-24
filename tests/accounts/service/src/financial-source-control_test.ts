@@ -1,8 +1,15 @@
 /** Actual Core facade -> Accounts adapter integration. Owner enrollment and
  * foreign Financial receiver custody are explicitly synthetic test ports;
  * these tests do not qualify a deployed graph, payer or production service. */
-import { expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { join } from "node:path";
 import { Miniflare } from "miniflare";
+import {
+  closedD1Template,
+  rethrowAfterCleanup,
+  withD1Cleanup,
+  type D1FixtureCopy,
+} from "../../../helpers/closed_d1_template.ts";
 import * as AccountsFinancialSource from "../../../../accounts/service/src/financial-source.ts";
 import type { AccountsFinancialReceiver } from "../../../../accounts/service/src/financial-source.ts";
 import type {
@@ -27,12 +34,145 @@ import {
   type OpenTofuControlStore,
 } from "../../../../core/domains/deploy-control/store.ts";
 import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control/store_sql.ts";
-import { CloudflareD1OpenTofuControlStore } from "../../../../worker/src/d1_opentofu_store.ts";
+import {
+  CloudflareD1OpenTofuControlStore,
+  ensureD1OpenTofuLedgerSchema,
+  verifyD1OpenTofuLedgerSchemaPredeployed,
+} from "../../../../worker/src/d1_opentofu_store.ts";
+import {
+  acquireControlD1MaintenanceFence,
+  releaseControlD1MaintenanceFence,
+} from "../../../../worker/src/d1_schema_maintenance.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
 import {
   workerdD1Database,
   workerdD1Module,
 } from "../../../helpers/deploy-control/workerd_d1.ts";
+
+process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
+
+interface ActiveControlHandle {
+  runtime?: Miniflare;
+  copy?: D1FixtureCopy<void>;
+  pg?: PGliteSqlClient;
+  aborted: boolean;
+  runtimeDisposed?: Promise<void>;
+  copyClosed?: Promise<void>;
+  pgClosed?: Promise<void>;
+}
+
+const activeControlHandles = new Set<ActiveControlHandle>();
+
+function disposeTrackedRuntime(handle: ActiveControlHandle): Promise<void> {
+  const runtime = handle.runtime;
+  if (!runtime) return Promise.resolve();
+  return handle.runtimeDisposed ??= Promise.resolve().then(() => runtime.dispose());
+}
+
+function closeTrackedCopy(handle: ActiveControlHandle): Promise<void> {
+  const copy = handle.copy;
+  if (!copy) return Promise.resolve();
+  return handle.copyClosed ??= Promise.resolve().then(() => copy.close());
+}
+
+function closeTrackedPg(handle: ActiveControlHandle): Promise<void> {
+  const pg = handle.pg;
+  if (!pg) return Promise.resolve();
+  return handle.pgClosed ??= Promise.resolve().then(() => pg.close());
+}
+
+async function waitBounded(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function abortControlHandle(handle: ActiveControlHandle): Promise<void> {
+  handle.aborted = true;
+  activeControlHandles.delete(handle);
+  try {
+    await Promise.all([
+      waitBounded(disposeTrackedRuntime(handle).catch(() => {}), 10_000),
+      closeTrackedPg(handle).catch(() => {}),
+    ]);
+  } finally {
+    await closeTrackedCopy(handle).catch(() => {});
+  }
+}
+
+afterEach(async () => {
+  const handles = [...activeControlHandles];
+  activeControlHandles.clear();
+  for (const handle of handles) handle.aborted = true;
+  await Promise.all(handles.map((handle) => abortControlHandle(handle)));
+}, 15_000);
+
+function nativeControlRuntime(directory: string) {
+  return new Miniflare({
+    compatibilityDate: "2026-07-17",
+    cf: false,
+    modules: [workerdD1Module("accounts-financial-control.mjs")],
+    d1Databases: { CONTROL: "accounts-financial-control" },
+    d1Persist: join(directory, "d1"),
+    // Cache state belongs to this one workerd. closedD1Template copies
+    // only "d1" and disposes the seed and each case independently.
+    cachePersist: join(directory, "cache"),
+  });
+}
+
+// Share only a closed, empty migrated D1 schema. Never share live runtimes,
+// failed/timed-out builds, or per-test rows.
+const controlSchema = closedD1Template("accounts-financial-control", async (directory) => {
+  const handle: ActiveControlHandle = { aborted: false };
+  activeControlHandles.add(handle);
+  try {
+    try {
+      handle.runtime = nativeControlRuntime(directory);
+      const database = workerdD1Database(handle.runtime);
+      await ensureD1OpenTofuLedgerSchema(database);
+      const fence = await acquireControlD1MaintenanceFence(
+        database,
+        {
+          sourceCommit: "a".repeat(40),
+          manifestDigest: `sha256:${"b".repeat(64)}`,
+          environment: "financial-control-native-test",
+          databaseRole: "in_place",
+          releasePolicy: "in_place",
+        },
+        "2026-10-15T00:00:00.000Z",
+      );
+      await releaseControlD1MaintenanceFence(
+        database,
+        fence,
+        "2026-10-15T00:00:01.000Z",
+      );
+      await verifyD1OpenTofuLedgerSchemaPredeployed(database);
+    } catch (error) {
+      if (handle.aborted) {
+        await abortControlHandle(handle);
+        throw error;
+      }
+      return rethrowAfterCleanup(error, () => disposeTrackedRuntime(handle));
+    }
+    if (handle.aborted) {
+      await abortControlHandle(handle);
+      throw new Error("Accounts financial control baseline fixture aborted");
+    }
+    await disposeTrackedRuntime(handle);
+  } finally {
+    activeControlHandles.delete(handle);
+  }
+});
+afterAll(() => controlSchema.close());
 
 const actor: Parameters<AccountsFinancialSource.AccountsFinancialControl["capture"]>[0]["accountId"] = "tsub_control_original_actor";
 const member = "control_other_member";
@@ -77,23 +217,36 @@ async function enrolled(store: OpenTofuControlStore, label: string, now: () => n
 
 async function fixture(backend: Backend, label: string, size: {members?: number; peers?: number} = {}) {
   let time = Date.parse("2026-10-15T00:00:00.000Z");
-  let pg: PGliteSqlClient | undefined;
-  let runtime: Miniflare | undefined;
-  const close = async () => { await runtime?.dispose(); await pg?.close(); };
+  const handle: ActiveControlHandle = { aborted: false };
+  activeControlHandles.add(handle);
+  const close = async () => {
+    activeControlHandles.delete(handle);
+    if (handle.aborted) {
+      await abortControlHandle(handle);
+      return;
+    }
+    await withD1Cleanup(
+      async () => {
+        await disposeTrackedRuntime(handle);
+        await closeTrackedPg(handle);
+      },
+      () => closeTrackedCopy(handle),
+    );
+  };
   try {
     let store: OpenTofuControlStore;
     if (backend === "memory") store = new InMemoryOpenTofuControlStore();
     else if (backend === "postgres") {
-      pg = await PGliteSqlClient.create();
-      store = new SqlOpenTofuControlStore({client: pg});
+      handle.pg = await PGliteSqlClient.create();
+      store = new SqlOpenTofuControlStore({client: handle.pg});
     } else {
-      runtime = new Miniflare({
-        compatibilityDate: "2026-07-17",
-        modules: [workerdD1Module(`accounts-control-${label}.mjs`)],
-        d1Databases: {CONTROL: `accounts-control-${label}`},
+      handle.copy = await controlSchema.open();
+      if (handle.aborted) throw new Error("Accounts financial control fixture aborted");
+      handle.runtime = nativeControlRuntime(handle.copy.directory);
+      await handle.runtime.ready;
+      store = new CloudflareD1OpenTofuControlStore(workerdD1Database(handle.runtime), {
+        schemaMode: "predeployed",
       });
-      await runtime.ready;
-      store = new CloudflareD1OpenTofuControlStore(workerdD1Database(runtime));
     }
     const f = await enrolled(store, label, () => time, size);
     const enrollmentOriginal = await f.owner.financialSource.readEnrollmentOriginal({workspaceId: f.workspace.id,
@@ -182,7 +335,7 @@ async function fixture(backend: Backend, label: string, size: {members?: number;
         AccountsFinancialSource.createAccountsFinancialControlSource({service: f.owner.financialSource, receivers: configured,
           genesisCoverage, now: () => time}),
     };
-  } catch (error) { await close(); throw error; }
+  } catch (error) { return rethrowAfterCleanup(error, close); }
 }
 
 test("memory: ordinary Core genesis is not Financial peer coverage without the explicit G port", async () => {

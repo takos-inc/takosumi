@@ -18,11 +18,15 @@
  */
 import { clearSession, currentSessionCheck } from "./session.ts";
 import { ApiError } from "../../../lib/account-api-error.ts";
-import { appPathForSignIn } from "../../../lib/app-links.ts";
+import { appPathForSignIn } from "../../../lib/app-url.ts";
 import {
   preflightSharedAuthSession,
   throwIfSharedAuthCallerAborted,
 } from "../../../lib/shared-auth-session-preflight.ts";
+import {
+  canStartHostedBrowserLoginDirectly,
+  redirectToSignIn,
+} from "../../../lib/sign-in-redirect.ts";
 
 export { ApiError };
 
@@ -78,10 +82,14 @@ export async function apiFetch<T>(
 
   if (res.status === 401 && sessionIsCurrent) {
     if (sessionIsCurrent()) {
-      // Keep the URL before clearing the session can move the local router.
+      // Keep the URL and Hosted-route knowledge before clearing the session
+      // resets local preflight state and moves the local router.
       const intended = typeof location === "undefined" ? undefined : appPathForSignIn(location);
+      const directHostedLogin = canStartHostedBrowserLoginDirectly();
       clearSession();
-      if (intended !== undefined) location.assign("/sign-in?return=" + encodeURIComponent(intended));
+      if (intended !== undefined) {
+        redirectToSignIn(intended, { directHostedLogin });
+      }
     }
     throw new ApiError(401, "unauthorized", "session expired");
   }

@@ -1,17 +1,24 @@
 /** Account settings and their direct links. */
-import "../../styles/wave-b.css";
-import "../../styles/wave-c.css";
-import "../../styles/account-views.css";
-import { createEffect, For, Match, onCleanup, Show, Switch } from "solid-js";
+import "../../styles/settings-surface.css";
+import "./AccountView.css";
+import { createEffect, createSignal, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import { A, Navigate, useBeforeLeave, useIsRouting, useParams } from "@solidjs/router";
-import { ArrowLeft, Bell, ChevronRight, KeyRound, Receipt } from "lucide-solid";
+import { ArrowLeft } from "lucide-solid";
+import { routeModule } from "../../lib/route-module.ts";
+import { isKnownSharedAuthRoutePresent } from "../../lib/shared-auth-session-preflight.ts";
 import Page from "./components/auth/Page.tsx";
 import type { SessionRecord } from "./lib/session.ts";
-import ProfileSection from "./sections/ProfileSection.tsx";
-import TakosumiApiKeysCard from "./components/TakosumiApiKeysCard.tsx";
-import NotificationDevicesCard from "./components/NotificationDevicesCard.tsx";
-import BillingTab from "../workspace/tabs/BillingTab.tsx";
-import { type MessageKey, setDocumentTitle, t } from "../../i18n/index.ts";
+import { ensurePageMessages, type MessageKey, setDocumentTitle, t } from "../../i18n/index.ts";
+import { forgetAccountProfileReturn } from "./lib/profile-return-cache.ts";
+
+// Keep Profile, keys, devices, and billing decoupled so visiting any
+// /account/:section loads only that section's code and CSS. The shell's
+// existing Suspense boundary keeps the previous view while navigating.
+const ProfileSection = lazy(routeModule(() => import("./sections/ProfileSection.tsx")));
+const preloadSignInMethodsCard = routeModule(() => import("./components/SignInMethodsCard.tsx"));
+const TakosumiApiKeysCard = lazy(routeModule(() => import("./components/TakosumiApiKeysCard.tsx")));
+const NotificationDevicesCard = lazy(routeModule(() => import("./components/NotificationDevicesCard.tsx")));
+const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.tsx"), () => ensurePageMessages("billing")));
 
 export type AccountSection = "me" | "usage" | "cli" | "devices";
 
@@ -26,8 +33,6 @@ export const ACCOUNT_SECTIONS: readonly {
   { id: "devices", href: "/account/devices", labelKey: "account.section.devices" },
 ];
 
-const ACCOUNT_LINK_ICONS = { usage: Receipt, cli: KeyRound, devices: Bell } as const;
-
 function sectionFromParam(raw: string | undefined): AccountSection | undefined {
   if (raw === undefined || raw === "") return "me";
   return ACCOUNT_SECTIONS.find((section) => section.id === raw && raw !== "me")?.id;
@@ -35,7 +40,33 @@ function sectionFromParam(raw: string | undefined): AccountSection | undefined {
 
 function sectionFromPath(pathname: string): AccountSection | undefined {
   const path = pathname.replace(/\/+$/u, "");
+  if (path === "/account/billing") return "usage";
   return ACCOUNT_SECTIONS.find((item) => item.href === path)?.id;
+}
+
+// Fetch only the requested section's code on intent or direct entry.
+// The account guard still owns mounting the section and starting its reads.
+export function preloadAccountSection(sectionOrPath: AccountSection | "profile" | string): void {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  const section =
+    sectionOrPath === "profile" || sectionOrPath === "me"
+      ? "me"
+      : sectionOrPath.startsWith("/")
+        ? sectionFromPath(sectionOrPath)
+        : sectionFromParam(sectionOrPath);
+  if (section === "me") {
+    void ProfileSection.preload().catch(() => {});
+    if (!isKnownSharedAuthRoutePresent()) {
+      void preloadSignInMethodsCard().catch(() => {});
+    }
+  } else if (section === "usage") {
+    void BillingTab.preload()
+      .then(() => import("../workspace/tabs/BillingTab.tsx"))
+      .then((mod) => mod.preloadBillingSubsections())
+      .catch(() => {});
+  }
+  else if (section === "cli") void TakosumiApiKeysCard.preload().catch(() => {});
+  else if (section === "devices") void NotificationDevicesCard.preload().catch(() => {});
 }
 
 // /account and /account/:section are separate route registrations; navigating
@@ -54,6 +85,7 @@ export default function AccountView() {
       : new URL(event.to, window.location.href).pathname;
     const to = sectionFromPath(destination);
     if (from && to && from !== to) focusHandoff = { from, to };
+    else if (from && !to) forgetAccountProfileReturn();
   });
 
   return (
@@ -67,6 +99,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   const params = useParams<{ section?: string }>();
   const section = () => sectionFromParam(params.section);
   const isRouting = useIsRouting();
+  const [billingActions, setBillingActions] = createSignal<HTMLDivElement>();
   let content: HTMLDivElement | undefined;
   let heading: HTMLHeadingElement | undefined;
 
@@ -86,63 +119,60 @@ function Inner(props: { readonly session: SessionRecord }) {
     });
     onCleanup(() => cancelAnimationFrame(frame));
   });
-  const title = () => {
-    const current = section();
+  const titleFor = (current: AccountSection) => {
     const label = ACCOUNT_SECTIONS.find((item) => item.id === current)?.labelKey;
     return current !== "me" && label ? t(label) : t("account.title");
   };
-  createEffect(() => {
-    setDocumentTitle(title());
-  });
 
   return (
     <Show when={section()} fallback={<Navigate href="/account" />}>
-      {(current) => (
-        <div class="acct-page tg-settings-page acct-account" ref={content}>
-          <Show when={current() !== "me"}>
-            <A class="tg-settings-back" href="/account">
-              <ArrowLeft size={16} aria-hidden="true" />
-              {t("account.title")}
-            </A>
-          </Show>
-          <header class="tg-page-header">
-            <div class="tg-page-header-text">
-              <h1 class="tg-page-title" tabindex="-1" ref={heading}>{title()}</h1>
+      {(current) => {
+        createEffect(() => {
+          setDocumentTitle(titleFor(current()));
+        });
+        return (
+          <div class="acct-page tg-settings-page acct-account" ref={content}>
+            <Show when={current() !== "me"}>
+              <div classList={{ "acct-usage-nav": current() === "usage" }}>
+                <A
+                  class="tg-settings-back"
+                  href="/account"
+                  onPointerEnter={() => preloadAccountSection("profile")}
+                  onFocus={() => preloadAccountSection("profile")}
+                  onTouchStart={() => preloadAccountSection("profile")}
+                >
+                  <ArrowLeft size={16} aria-hidden="true" />
+                  {t("account.title")}
+                </A>
+                <Show when={current() === "usage"}>
+                  <div ref={setBillingActions} class="acct-usage-action" />
+                </Show>
+              </div>
+            </Show>
+            <header class="tg-page-header">
+              <div class="tg-page-header-text">
+                <h1 class="tg-page-title" tabindex="-1" ref={heading}>{titleFor(current())}</h1>
+              </div>
+            </header>
+            <div class="acct-section">
+              <Switch>
+                <Match when={current() === "me"}>
+                  <ProfileSection session={props.session} />
+                </Match>
+                <Match when={current() === "usage"}>
+                  <BillingTab actionTarget={billingActions()} />
+                </Match>
+                <Match when={current() === "cli"}>
+                  <TakosumiApiKeysCard subject={props.session.subject} />
+                </Match>
+                <Match when={current() === "devices"}>
+                  <NotificationDevicesCard />
+                </Match>
+              </Switch>
             </div>
-          </header>
-          <div class="acct-section">
-            <Switch>
-              <Match when={current() === "me"}>
-                <ProfileSection session={props.session}>
-                  <nav class="tg-settings-group" aria-label={t("account.sectionsLabel")}>
-                    <For each={ACCOUNT_SECTIONS.filter((item) => item.id !== "me")}>
-                      {(item) => {
-                        const Icon = ACCOUNT_LINK_ICONS[item.id as keyof typeof ACCOUNT_LINK_ICONS];
-                        return (
-                          <A href={item.href} class="tg-settings-row tg-settings-link" data-account-section={item.id}>
-                            <span class="tg-settings-symbol"><Icon size={17} aria-hidden="true" /></span>
-                            <span class="tg-settings-label">{t(item.labelKey)}</span>
-                            <ChevronRight size={16} aria-hidden="true" />
-                          </A>
-                        );
-                      }}
-                    </For>
-                  </nav>
-                </ProfileSection>
-              </Match>
-              <Match when={current() === "usage"}>
-                <BillingTab />
-              </Match>
-              <Match when={current() === "cli"}>
-                <TakosumiApiKeysCard subject={props.session.subject} />
-              </Match>
-              <Match when={current() === "devices"}>
-                <NotificationDevicesCard />
-              </Match>
-            </Switch>
           </div>
-        </div>
-      )}
+        );
+      }}
     </Show>
   );
 }

@@ -1,0 +1,84 @@
+import type { ListOpenGitInstallPlansResponse } from "takosumi-contract";
+import { appOwnershipAvailable, BASE, legacyWorkspaceFor404 } from "./control-api-core.ts";
+import { controlFetch, type RequestOpts } from "./control-transport.ts";
+
+type Preference = NonNullable<ListOpenGitInstallPlansResponse["runnerPreference"]>;
+type Scope = Pick<RequestOpts, "isCurrent" | "signal">;
+const profileId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+
+function checkedPreference(value: Preference | undefined): Preference {
+  if (!value || !Number.isSafeInteger(value.revision) || value.revision < 0 ||
+    (value.runnerProfileId !== null && (typeof value.runnerProfileId !== "string" ||
+      !profileId.test(value.runnerProfileId) || !value.revision))) {
+    throw new Error("Invalid Runner preference");
+  }
+  return value;
+}
+
+export interface InstallRunnerSettings {
+  readonly profiles: readonly {
+    id: string;
+    connectionName?: string;
+    operatorCompute?: true;
+    image?: NonNullable<ListOpenGitInstallPlansResponse["runnerImages"]>[string];
+  }[];
+  readonly defaultRunnerAvailable?: boolean;
+  readonly preference?: Preference;
+  readonly save?: (id: string | null, expectedRevision: number, scope: Scope) => Promise<Preference>;
+}
+
+/** Resolve the settings endpoint once. A save cannot switch to another namespace. */
+export async function readInstallRunnerSettings(
+  workspaceId: string | undefined,
+  scope: Scope = {},
+): Promise<InstallRunnerSettings> {
+  const personal = await appOwnershipAvailable(scope.signal);
+  const legacyId = personal ? undefined : await legacyWorkspaceFor404(workspaceId, scope);
+  if (!personal && !legacyId) return { profiles: [] };
+  const prefix = legacyId ? `${BASE}/workspaces/${encodeURIComponent(legacyId)}` : BASE;
+  const body = await controlFetch<Partial<ListOpenGitInstallPlansResponse>>(
+    `${prefix}/install-plans?open=1&runnerProfiles=1`, { ...scope, cache: "no-store" },
+  );
+  const ids = Array.isArray(body.runnerProfileIds) ? body.runnerProfileIds : [];
+  const operator = new Set(body.operatorRunnerProfileIds);
+  const profiles = [...new Set(ids.filter((id): id is string =>
+    typeof id === "string" && profileId.test(id)
+  ))].map((id) => {
+    const name = body.runnerConnectionNames?.[id];
+    const image = body.runnerImages && Object.hasOwn(body.runnerImages, id) ? body.runnerImages[id] : undefined;
+    if (image !== undefined && (!image || !profileId.test(image.standardProfileId) ||
+        !/^sha256:[a-f0-9]{64}$/.test(image.digest) || !/^[a-zA-Z0-9][a-zA-Z0-9 ._+-]{0,63}$/.test(image.label))) {
+      throw new Error("Invalid Runner image");
+    }
+    return { id, ...(typeof name === "string" && name.trim() ? { connectionName: name.trim().slice(0, 128) } : {}),
+      ...(operator.has(id) ? { operatorCompute: true as const } : {}), ...(image ? { image } : {}) };
+  });
+  const byId = new Map(profiles.map((profile) => [profile.id, profile]));
+  profiles.forEach(({ id, image, connectionName }) => {
+    if (!image) return;
+    const standard = byId.get(image.standardProfileId);
+    if (!connectionName || standard?.connectionName !== connectionName || standard.image?.standardProfileId !== standard.id ||
+        operator.has(id) !== operator.has(standard.id) ||
+        (id === standard.id) !== (image.digest === standard.image.digest)) throw new Error("Invalid Runner image group");
+  });
+  const availability = body.defaultRunnerAvailable;
+  if (availability !== undefined && typeof availability !== "boolean") throw new Error("Invalid Runner availability");
+  const catalog = availability === undefined ? { profiles } : { profiles, defaultRunnerAvailable: availability };
+  if (body.runnerPreference === undefined) return catalog;
+  return {
+    ...catalog,
+    preference: checkedPreference(body.runnerPreference),
+    async save(runnerProfileId, expectedRevision, requestScope) {
+      const result = await controlFetch<{ runnerPreference: Preference }>(
+        `${prefix}/install-plans/runner-preference`, {
+          ...requestScope, method: "PUT", body: { runnerProfileId, expectedRevision },
+        },
+      );
+      const saved = checkedPreference(result.runnerPreference);
+      if (saved.revision !== expectedRevision + 1 || saved.runnerProfileId !== runnerProfileId) {
+        throw new Error("Runner preference was not confirmed");
+      }
+      return saved;
+    },
+  };
+}

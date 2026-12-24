@@ -10,6 +10,17 @@ export type CapsuleOidcAccountsLedger = Pick<
   "findOidcClient" | "findOidcClientForCapsule" | "saveOidcClient"
 >;
 
+/** Private issuer lookup. Never send a signing key or a client registration. */
+export interface CapsuleOwnerSubjectPort {
+  ownerSubject(input: {
+    readonly capsuleId: string;
+    readonly capsuleName: string;
+    readonly clientId: string;
+    readonly installingPrincipalId: string;
+    readonly issuer: string;
+  }): Promise<string>;
+}
+
 export interface RegisterCapsulePublicOidcClientInput {
   readonly accounts: CapsuleOidcAccountsLedger;
   readonly capsule: { readonly id: string; readonly name: string };
@@ -21,6 +32,8 @@ export interface RegisterCapsulePublicOidcClientInput {
   readonly clientId: string;
   readonly activationDigest: string;
   readonly pairwiseSubjectSecret: string;
+  readonly reviewedOwnerSubject?: string;
+  readonly subjectAuthority?: { readonly issuer: string; readonly port: CapsuleOwnerSubjectPort };
   /**
    * Permitted only for post-Apply output-backed OIDC (`originOutput`) where
    * the Capsule's public origin is determined from committed Apply outputs.
@@ -37,7 +50,7 @@ export type ValidateCapsulePublicOidcClientRegistrationInput = Omit<
 
 export type DeriveCapsulePublicOidcOwnerSubjectInput = Pick<
   RegisterCapsulePublicOidcClientInput,
-  "capsule" | "installingPrincipalId" | "clientId" | "pairwiseSubjectSecret"
+  "capsule" | "installingPrincipalId" | "clientId" | "pairwiseSubjectSecret" | "subjectAuthority"
 >;
 
 export type DeriveCapsulePublicOidcClientIdentityInput = Pick<
@@ -48,6 +61,7 @@ export type DeriveCapsulePublicOidcClientIdentityInput = Pick<
   | "callbackPath"
   | "clientId"
   | "pairwiseSubjectSecret"
+  | "subjectAuthority"
 >;
 
 export interface CapsulePublicOidcClientIdentity {
@@ -65,6 +79,20 @@ export interface CapsulePublicOidcClientRegistrationValidation {
 export async function deriveCapsulePublicOidcOwnerSubject(
   input: DeriveCapsulePublicOidcOwnerSubjectInput,
 ): Promise<TakosumiSubject> {
+  if (input.subjectAuthority) {
+    const { issuer, port } = input.subjectAuthority;
+    const subject = await port.ownerSubject({
+      issuer,
+      capsuleId: input.capsule.id,
+      capsuleName: input.capsule.name,
+      clientId: input.clientId,
+      installingPrincipalId: input.installingPrincipalId,
+    });
+    if (typeof subject !== "string" || !/^tsub_[A-Za-z0-9_-]{32}$/u.test(subject)) {
+      throw new TypeError("Accounts issuer did not verify the Capsule owner");
+    }
+    return subject as TakosumiSubject;
+  }
   return await derivePairwiseSubject({
     secret: input.pairwiseSubjectSecret,
     takosumiSubject: input.installingPrincipalId,
@@ -93,7 +121,13 @@ export async function deriveCapsulePublicOidcClientIdentity(
 export async function validateCapsulePublicOidcClientRegistration(
   input: ValidateCapsulePublicOidcClientRegistrationInput,
 ): Promise<CapsulePublicOidcClientRegistrationValidation> {
+  if (input.subjectAuthority && input.subjectAuthority.issuer !== input.issuer) {
+    throw new TypeError("Accounts owner subject issuer changed");
+  }
   const identity = await deriveCapsulePublicOidcClientIdentity(input);
+  if (input.reviewedOwnerSubject !== undefined && input.reviewedOwnerSubject !== identity.ownerSubject) {
+    throw new TypeError("Accounts owner subject changed since review");
+  }
   const [existingForCapsule, existingForClient] = await Promise.all([
     input.accounts.findOidcClientForCapsule(input.capsule.id),
     input.accounts.findOidcClient(input.clientId),

@@ -1,3 +1,4 @@
+import { committedProjectionFailure } from "../run_finalization.ts";
 import { convergeOwnedSourceLane } from "../owned_source_lane.ts";
 import { readCommittedApplyReceiptCommand, readCommittedApplyReceiptProbeCommand } from "../committed_apply_receipt.ts";
 import type { CommittedApplyReceiptCommand, CommittedApplyReceiptProbeCommand } from "../committed_apply_receipt.ts";
@@ -22,6 +23,7 @@ import {
   type ProviderConfigurationsEnvelope,
 } from "takosumi-contract";
 import type {
+  InitialInstallContinuation,
   ApplyRun,
   ApplyExpectedGuard,
   ApplyRunResponse,
@@ -37,6 +39,7 @@ import type {
   OpenTofuModuleSource,
   OpenTofuPlanArtifact,
   PlanRun,
+  PlanResourceChange,
   PlanRunCapsuleContext,
   PlanRunResponse,
   PolicyConfig,
@@ -268,6 +271,7 @@ import {
   type PreparePlanRunInput,
   type PreparePlanRunResult,
   planRunExecutionInputsDigestMaterial,
+  initialInstallPlanIdentityMatches,
 } from "../store.ts";
 import {
   applyExpectedGuardFromPlanRun,
@@ -290,7 +294,7 @@ import {
 } from "./capsule_plan_source_selection.ts";
 import { planCreationStage } from "./plan_creation_stage.ts";
 import type { RunQueryService } from "../run_query.ts";
-import type { BillingService } from "../billing_service.ts";
+import { PlanSpendApprovalPending, type BillingService } from "../billing_service.ts";
 import type { DriftService } from "../drift_service.ts";
 import {
   type ResolvedRunEnvironment,
@@ -372,6 +376,7 @@ import {
   defaultProviderMirrorRequiredForProfile,
   executionEvidenceAuthoritiesEqual,
 } from "../runner_profiles.ts";
+import { releaseAuthorityForRunner } from "../runner_authority.ts";
 import {
   RunExecutionRenewalError,
   withRunExecutionRenewal,
@@ -379,6 +384,7 @@ import {
 import { readFailedFirstApplyCleanupEvidence } from "./failed_first_apply_cleanup_evidence.ts";
 import {
   assertPlanHasNoRetiredDependencies,
+  initialInstallApplyInputsAreSideEffectFree,
   moduleDispatchFromInputs,
   requirePreparedPlanRunInputs,
   verifiedRollbackInstallConfig,
@@ -509,6 +515,8 @@ export interface ApplyRunInternalContext {
   readonly applyRunId?: string;
   /** Only automatic continuations require the app's current opt-in. */
   readonly requireAutoUpdate?: true;
+  /** Only a reserved, owner-bound initial-install continuation may use this. */
+  readonly requireInitialInstall?: true;
   /**
    * Private Workspace-management authority retained by an automatic
    * continuation's original Plan/Source callback. It is never a public
@@ -628,6 +636,8 @@ interface RunEnginePlanRunInternalContext {
    * is CLEAN (`succeeded`). See {@link PlanRun.autoApplyRequested}.
    */
   readonly autoApplyRequested?: true;
+  /** Owner-bound continuation permitted only for a confirmed first install. */
+  readonly initialInstall?: InitialInstallContinuation;
   readonly legacySourcelessDestroyRecovery?: true;
   readonly appliedDestroyProviderScope?: true;
   readonly destroyReceiptBindingProof?: DestroyReceiptBindingProof;
@@ -1605,6 +1615,11 @@ async function outputIdForApplyRun(applyRunId: string): Promise<string> {
   return `out_${digest.slice("sha256:".length)}`;
 }
 
+function selfManagedRunner(runner: OpenTofuRunner | undefined): boolean {
+  return runner?.customerOwnerAccountId !== undefined &&
+    (runner.computeProvider === undefined || runner.computeProvider === "customer");
+}
+
 function sameRunExecutionCommit(
   left: RunExecutionCommit,
   right: RunExecutionCommit,
@@ -1816,6 +1831,8 @@ export interface CreateCapsulePlanInternal {
    * (`succeeded`). See {@link PlanRun.autoApplyRequested}.
    */
   readonly autoApplyRequested?: true;
+  /** Private continuation authorization for a confirmed first install. */
+  readonly initialInstall?: InitialInstallContinuation;
   /**
    * Marks the resulting plan as a §19 `drift_check` (Phase 8). Set only by
    * {@link RunEngine.createCapsuleDriftCheck}; threaded
@@ -1902,7 +1919,7 @@ export interface OpenTofuRunDispatch {
   readonly action: "plan" | "apply" | "source_sync" | "restore";
   readonly runId: string;
   readonly workspaceId: string;
-  readonly cause?: "controller_retry";
+  readonly cause?: "controller_retry" | "approval_received";
 }
 
 export type EnqueueRun = (dispatch: OpenTofuRunDispatch) => Promise<void>;
@@ -1912,6 +1929,8 @@ export type EnqueueRun = (dispatch: OpenTofuRunDispatch) => Promise<void>;
  * Only the host that runs the dispatch knows its own invocation limit.
  */
 export interface RunDispatchControl {
+  /** Host-local scheduler hint. This never grants authority to run. */
+  readonly onPlanApprovalPending?: (expiresAt: number) => void;
   readonly deadlineAt?: number;
   /** Trusted in-process adoption of one exact adapter/Run receipt; no public boolean. */
   readonly committedApplyReceipt?: CommittedApplyReceiptCommand;
@@ -2940,7 +2959,25 @@ export class RunEngine {
     const privateRunFileSlots = genericRootDispatch?.privateRunFileSlots;
     const lifecycleActions =
       internal.lifecycleActions ?? genericRootDispatch?.lifecycleActions;
+    const appOwnership = capsule ? await this.#appOwnership?.getOwnership(capsule.id) : undefined;
+    const customer = this.#runnerExecutors.get(profile.executorId)?.customerOwnerAccountId;
+    if (customer !== undefined && (typeof customer !== "string" || !customer.trim() || customer !== appOwnership?.ownerAccountId ||
+      appOwnership.managementState !== "active" || !this.#runnerProfilesById.has(profile.id))) {
+      throw new OpenTofuControllerError("failed_precondition", "Runner is not available to this app owner.");
+    }
+    const connectionTarget = this.#runnerExecutors.get(profile.executorId)?.connectionTarget;
+    if (connectionTarget) {
+      if (!customer || request.runnerProfileId !== profile.id) {
+        throw new OpenTofuControllerError("failed_precondition", "Select the Runner connection explicitly.");
+      }
+      await connectionTarget(profile, workspaceId);
+    }
+    const runnerAssignment = {
+      runnerProfileId: profile.id, executorId: profile.executorId, selfManaged: selfManagedRunner(this.#runnerExecutors.get(profile.executorId)),
+      ...(connectionTarget ? { connectionBacked: true as const } : {}),
+    };
     const planRunInputs: PlanRunInputs = {
+      runnerAssignment,
       planRunId,
       variables,
       ...(internal.rollbackInstallConfig ? { rollbackInstallConfig: internal.rollbackInstallConfig } : {}),
@@ -2970,7 +3007,6 @@ export class RunEngine {
     // Automatic app policy delegates authorization to its current owner;
     // audit keeps the system trigger distinct from that account principal.
     const eventActor = internal.autoApplyRequested ? "system:auto-update" : context.actor;
-    const appOwnership = capsule ? await this.#appOwnership?.getOwnership(capsule.id) : undefined;
     // `createdBy` and the stamped ownership epoch come from the same owner.
     if (context.actorOwnershipEpoch !== undefined) {
       assertActorIsAppOwner(context, appOwnership);
@@ -2997,6 +3033,7 @@ export class RunEngine {
       sourceDigest,
       operation,
       runnerProfileId: profile.id,
+      runnerAssignment,
       variablesDigest,
       executionInputsDigest,
       requiredProviders: declaredProviders,
@@ -3013,6 +3050,7 @@ export class RunEngine {
       ...(internal.autoApplyRequested
         ? { autoApplyRequested: true as const }
         : {}),
+      ...(internal.initialInstall ? { initialInstall: internal.initialInstall } : {}),
       ...(dispatchDiagnostics.length > 0
         ? { diagnostics: dispatchDiagnostics }
         : {}),
@@ -3480,11 +3518,32 @@ export class RunEngine {
     }
     // Refuse early (before any preparation) when a system flow's owner read
     // is already stale; #preparePlanRun checks again where it stamps the epoch.
+    const capturedOwnership = context.actorOwnershipEpoch !== undefined || internal.initialInstall
+      ? await this.#appOwnership?.getOwnership(capsuleId)
+      : undefined;
     if (context.actorOwnershipEpoch !== undefined) {
-      assertActorIsAppOwner(
-        context,
-        await this.#appOwnership?.getOwnership(capsuleId),
-      );
+      assertActorIsAppOwner(context, capturedOwnership);
+    }
+    if (internal.initialInstall) {
+      const initial = internal.initialInstall;
+      if (
+        destroy || !internal.requireInitialState ||
+        context.actor !== initial.ownerAccountId ||
+        context.actorOwnershipEpoch !== initial.ownershipEpoch ||
+        capturedOwnership?.ownerAccountId !== initial.ownerAccountId ||
+        capturedOwnership.managementState !== "active" ||
+        capturedOwnership.ownershipEpoch !== initial.ownershipEpoch ||
+        capturedOwnership.managementEpoch !== initial.managementEpoch ||
+        !internal.sourceSnapshotId ||
+        internal.planRunId !== `plan_${initial.attemptId.replace(/^gip_/u, "")}` ||
+        !/^gip_[0-9a-f]{16}$/u.test(initial.attemptId)
+      ) {
+        throw new OpenTofuControllerError(
+          "failed_precondition",
+          "Initial-install continuation authority is missing or stale.",
+          { reason: "initial_install_authority_changed" },
+        );
+      }
     }
     // Capture the Workspace fence before any InstallConfig/Source/compatibility
     // preparation. The same immutable authority is passed to the inner Plan
@@ -3604,6 +3663,17 @@ export class RunEngine {
       : capsule.currentStateVersionId
         ? "update"
         : "create";
+    if (internal.initialInstall && (
+      operation !== "create" || capsule.currentStateVersionId !== undefined ||
+      capsule.currentStateGeneration !== 0 || latestState !== undefined ||
+      baseStateGeneration !== 0
+    )) {
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        "Initial-install continuation requires an untouched generation-zero Capsule.",
+        { reason: "initial_install_state_changed" },
+      );
+    }
     const modulePath = rollbackPlan
       ? assertAppliedPlanSource({ operation: "rollback", capsule, source, snapshot, planRun: rollbackPlan })
       : destroy && appliedPlan ? appliedDestroyModulePath : installConfig.modulePath;
@@ -3728,6 +3798,7 @@ export class RunEngine {
         ...(internal.autoApplyRequested
           ? { autoApplyRequested: true as const }
           : {}),
+      ...(internal.initialInstall ? { initialInstall: internal.initialInstall } : {}),
       }, trackRecoverySave ? (id) => { reservedPlanRunId = id; } : undefined),
       trackRecoverySave ? () => reservedPlanRunId : undefined,
     );
@@ -4997,6 +5068,29 @@ export class RunEngine {
         `plan run ${planRun.id} has no immutable plan artifact`,
       );
     }
+    if (internal.requireInitialInstall && (
+      internal.requireAutoUpdate === true ||
+      !(await this.#isEligibleInitialInstallContinuation(planRun)) ||
+      internal.applyRunId === undefined ||
+      planRun.pendingAutoApplyRunId !== internal.applyRunId ||
+      context.actor !== planRun.initialInstall?.ownerAccountId
+    )) {
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        "Initial-install Apply requires its exact owner-bound clean-plan reservation.",
+        { reason: "initial_install_reservation_missing" },
+      );
+    }
+    if (planRun.initialInstall !== undefined &&
+        planRun.pendingAutoApplyRunId !== undefined &&
+        (internal.requireInitialInstall !== true ||
+          internal.applyRunId !== planRun.pendingAutoApplyRunId)) {
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        "Initial-install Apply is already reserved for background continuation.",
+        { reason: "initial_install_reservation_missing" },
+      );
+    }
     const exactApplyRunId = internal.applyRunId;
     if (exactApplyRunId !== undefined) {
       requireNonEmptyString(exactApplyRunId, "applyRunId");
@@ -5185,6 +5279,9 @@ export class RunEngine {
         ...(internal.requireAutoUpdate
           ? { requireAutoUpdate: true as const, requireReservedAutoApply: true as const }
           : {}),
+        ...(internal.requireInitialInstall
+          ? { requireReservedInitialInstall: true as const }
+          : {}),
       }
       : undefined;
     // Source snapshot revalidation (spec invariant 10): an env-driven plan is
@@ -5200,7 +5297,7 @@ export class RunEngine {
       planInputs,
       "apply_check",
     );
-    const profile = await this.#requireRunnerProfile(planRun.runnerProfileId);
+    const profile = await this.#requireAssignedProfile(planRun);
     const now = this.#now();
     const approval = redactRunApproval(request.approval);
     const applyCapsuleId = planRun.capsuleId;
@@ -5868,7 +5965,7 @@ export class RunEngine {
     } catch (error) {
       return (await this.#failUnclaimedPlanRun(planRun, error)).run;
     }
-    const profile = await this.#requireRunnerProfile(planRun.runnerProfileId);
+    const profile = await this.#requireAssignedProfile(planRun);
     // An asynchronous dispatcher is execution authority: a missing explicit executor
     // binding is a hard configuration failure, never a silent fallback.
     this.#runnerForProfile(profile);
@@ -5895,6 +5992,23 @@ export class RunEngine {
     } catch (error) {
       return (await this.#failUnclaimedPlanRun(planRun, error)).run;
     }
+    // A user can still be reviewing the quoted cost when the first message
+    // arrives. Leave the original queue row cancellable, without a lease,
+    // credential mint, retry event or automatic purchase.
+    const beforeClaim = planRun.status === "queued" && !planRun.driftCheck && planRun.startedAt === undefined &&
+      planRun.runnerAssignment?.selfManaged === false;
+    let preparedAdmission: (() => Promise<void>) | undefined;
+    if (beforeClaim) {
+      try {
+        preparedAdmission = await this.#billing.preparePlanAdmission(planRun);
+      } catch (error) {
+        if (error instanceof PlanSpendApprovalPending) {
+          if (error.expiresAt !== undefined) control.onPlanApprovalPending?.(error.expiresAt);
+          return await this.#store.getPlanRun(runId);
+        }
+        return (await this.#failUnclaimedPlanRun(planRun, error)).run;
+      }
+    }
     const claimStartedAt = performance.now();
     const preClaimPreparationMs = finiteElapsedMs(
       preClaimStartedAt,
@@ -5912,6 +6026,10 @@ export class RunEngine {
     const running = claim.run;
     let completed: PlanRun;
     try {
+      // Ownership and spend authority can change while taking the lease.
+      // Retain the same owner epoch across the claim, mint and dispatch.
+      if (preparedAdmission) await preparedAdmission();
+      const admission = beforeClaim ? preparedAdmission : await this.#billing.preparePlanAdmission(running);
       const environmentStartedAt = performance.now();
       const runEnvironment = await this.#runEnv.resolveRunEnvironment({
         planRun,
@@ -5938,6 +6056,7 @@ export class RunEngine {
         variables,
         runEnvironment,
         dispatch,
+        admission,
         {
           preClaimPreparationMs,
           claimMs,
@@ -6070,7 +6189,7 @@ export class RunEngine {
       return await this.getApplyRun(runId);
     }
     const planRun = await this.#requirePlanRun(applyRun.planRunId);
-    const profile = await this.#requireRunnerProfile(applyRun.runnerProfileId);
+    const profile = await this.#requireAssignedProfile(planRun, applyRun.runnerProfileId);
     const runner = this.#runnerForProfile(profile);
     const receipt = receiptCommand === undefined
       ? undefined
@@ -6466,12 +6585,47 @@ export class RunEngine {
     return snapshot;
   }
 
+  /** Validate that the canonical Plan input sidecar contains no extra Apply-time values or authority. */
+  async #isEligibleInitialInstallContinuation(plan: PlanRun): Promise<boolean> {
+    if (!isEligibleInitialInstallPlan(plan)) return false;
+    try {
+      // The persisted, digest-verified preparation is the execution authority
+      // for Apply. No generic initial install may silently rerun extra source
+      // build or lifecycle commands after the user has left the setup flow.
+      const inputs = await requirePreparedPlanRunInputs(this.#store, plan);
+      return initialInstallApplyInputsAreSideEffectFree(inputs);
+    } catch {
+      // Missing, corrupt, unreadable, or otherwise unprovable preparation
+      // leaves this Plan available for manual review and cannot reserve/apply.
+      return false;
+    }
+  }
+
   /** Resume only the Apply identity reserved by the succeeded Plan's writer. */
   async #continuePendingAutoApply(plan: PlanRun): Promise<PlanRun> {
     if (!plan.pendingAutoApplyRunId) return plan;
     const current = await this.#requirePlanRun(plan.id);
     const applyRunId = current.pendingAutoApplyRunId;
-    if (!applyRunId || !isEligibleAutomaticPlan(current)) return current;
+    const autoUpdate = isEligibleAutomaticPlan(current);
+    const initialInstall = !autoUpdate && await this.#isEligibleInitialInstallContinuation(current);
+    if (!applyRunId) return current;
+    if (!autoUpdate && !initialInstall) {
+      if (current.initialInstall === undefined) return current;
+      const settled = withoutPendingAutoApply(current);
+      const result = await this.#store.transitionRun({
+        id: current.id,
+        kind: "plan",
+        expectFrom: ["succeeded"],
+        expectExactRun: current,
+        run: settled,
+      });
+      if (result.won) return await this.#requirePlanRun(current.id);
+      const latest = await this.#requirePlanRun(current.id);
+      if (latest.pendingAutoApplyRunId === applyRunId) {
+        throw new Error("Initial-install Apply review settlement conflicted with a Plan update");
+      }
+      return latest;
+    }
 
     let failure: OpenTofuControllerError | undefined;
     const alreadyApplied = current.appliedApplyRunId !== undefined;
@@ -6487,8 +6641,13 @@ export class RunEngine {
         if (authority === undefined) throw workspaceManagementAdmissionConflictError();
         await this.createApplyRun(
           { planRunId: current.id, expected: applyExpectedGuardFromPlanRun(current) },
-          { actor: current.createdBy },
-          { applyRunId, expectedWorkspaceManagementAuthority: authority, requireAutoUpdate: true },
+          { actor: initialInstall ? current.initialInstall!.ownerAccountId : current.createdBy },
+          {
+            applyRunId,
+            expectedWorkspaceManagementAuthority: authority,
+            ...(autoUpdate ? { requireAutoUpdate: true as const } : {}),
+            ...(initialInstall ? { requireInitialInstall: true as const } : {}),
+          },
         );
       } catch (error) {
         // A lost database or dispatch acknowledgment is indeterminate. Keep
@@ -6521,12 +6680,12 @@ export class RunEngine {
     }
 
     const targetId = observed.capsuleId ?? observed.id;
-    if ((!consumedByAnotherApply && !alreadyApplied && !failure) ||
-        observed.appliedApplyRunId === applyRunId) {
+    if (autoUpdate && ((!consumedByAnotherApply && !alreadyApplied && !failure) ||
+        observed.appliedApplyRunId === applyRunId)) {
       await this.#recordActivity({ workspaceId: observed.workspaceId,
         actorId: "system:auto-update", action: "capsule.auto_update_apply_started",
         targetType: "capsule", targetId, metadata: { planRunId: observed.id } });
-    } else if (failure && observed.appliedApplyRunId === undefined) {
+    } else if (autoUpdate && failure && observed.appliedApplyRunId === undefined) {
       const reason = isRecord(failure.details) ? failure.details.reason : undefined;
       // Only a confirmed opt-out makes a storage admission conflict an
       // expected stop. A manual Apply remains available for this Plan.
@@ -8951,6 +9110,7 @@ export class RunEngine {
     variables: Readonly<Record<string, JsonValue>>,
     runEnvironment: ResolvedRunEnvironment,
     dispatch: RunModuleDispatch,
+    admission: (() => Promise<void>) | undefined,
     preDispatchTimings: {
       readonly preClaimPreparationMs: number;
       readonly claimMs: number;
@@ -8997,6 +9157,7 @@ export class RunEngine {
         environment: ResolvedRunEnvironment,
         signal: AbortSignal,
         privateRunFiles: readonly PrivateRunFileDispatch[] | undefined,
+        assertHeldLease: () => Promise<void>,
       ) => {
         if (dispatch.sourceBuild) assertSourceBuildAllowed(this.#runQuota);
         const job = {
@@ -9042,6 +9203,12 @@ export class RunEngine {
             : {}),
           ...(privateRunFiles ? { privateRunFiles } : {}),
         };
+        if (admission) {
+          signal.throwIfAborted();
+          await admission();
+          await assertHeldLease();
+          signal.throwIfAborted();
+        }
         const runnerPlanStartedAt = performance.now();
         try {
           return await runner.plan(job, runnerExecutionControl(signal, deadlineAt, { runId: effectiveRunning.id, leaseToken }));
@@ -9084,7 +9251,7 @@ export class RunEngine {
                 privateFileSignal,
                 assertHeldLease,
                 (credentialSignal) =>
-                  dispatchPlan(effectiveRunEnvironment, credentialSignal, privateRunFiles),
+                  dispatchPlan(effectiveRunEnvironment, credentialSignal, privateRunFiles, assertHeldLease),
               ),
           ),
       );
@@ -9128,7 +9295,10 @@ export class RunEngine {
       // plan was reviewed against onto the plan (capsule-context runs only),
       // so the apply mint can assert nothing was swapped between plan and apply.
       const verified = await this.#pinResolvedBindingsDigest(completed);
-      const updated = isEligibleAutomaticPlan(verified) && verified.appliedApplyRunId === undefined
+      const eligibleInitialInstall = verified.initialInstall !== undefined &&
+        await this.#isEligibleInitialInstallContinuation(verified);
+      const updated = (isEligibleAutomaticPlan(verified) ||
+        eligibleInitialInstall) && verified.appliedApplyRunId === undefined
         ? { ...verified, pendingAutoApplyRunId: this.#newId("apply") }
         : verified;
       // Terminal write of the running plan (succeeded / waiting_approval /
@@ -10596,7 +10766,12 @@ export class RunEngine {
     RunExecutionAuthority,
     "controllerArtifact" | "runnerArtifact" | "executorArtifact"
   > {
-    const globalAuthority = this.#executionEvidenceAuthority;
+    const globalAuthority = this.#executionEvidenceAuthority && this.#runnerProfilesById.has(profile.id)
+      ? releaseAuthorityForRunner(
+          this.#executionEvidenceAuthority, profile,
+          this.#runnerExecutors.get(profile.executorId), this.#defaultRunnerProfileId,
+        )
+      : this.#executionEvidenceAuthority;
     const profileAuthority = profile.executionEvidenceAuthority;
     if (
       globalAuthority &&
@@ -13011,6 +13186,114 @@ export class RunEngine {
     }
   }
 
+  /** A private host can wake the original queued Plan, never supply a new
+   * assignment or bypass the consumer's current admission and lease checks. */
+  async resumeRunnerPlan(input: {
+    readonly workspaceId: string;
+    readonly planRunId: string;
+    readonly billingSubjectId: string;
+  }): Promise<boolean> {
+    const { workspaceId, planRunId, billingSubjectId } = input;
+    const proof = await this.readRunnerExecution({ workspaceId, planRunId, phase: "admit" });
+    if (!proof || proof.funding !== "official" || proof.billingSubjectId !== billingSubjectId) return false;
+    const plan = await this.#store.getPlanRun(planRunId);
+    if (!plan || plan.workspaceId !== workspaceId || plan.capsuleId !== proof.capsuleId ||
+      plan.runnerProfileId !== proof.runnerProfileId || plan.runnerAssignment?.selfManaged !== false ||
+      plan.operation === "destroy" || plan.refreshOnly || plan.driftCheck) return false;
+    if (plan.status !== "queued" || plan.startedAt !== undefined) {
+      return ["running", "succeeded", "waiting_approval"].includes(plan.status);
+    }
+    if (!proof.awaitingDispatch || !await this.#queuedRunHasCurrentManagementAuthority({
+      id: planRunId, workspaceId, kind: "plan",
+    })) return false;
+    await this.#enqueueRun({ action: "plan", runId: planRunId, workspaceId, cause: "approval_received" });
+    return true;
+  }
+
+  /** Private, read-only proof for the operator's Runner accounting binding.
+   * Never expose this method through public Control routes or Run projections. */
+  async readRunnerExecution(input: {
+    readonly workspaceId: string;
+    readonly planRunId: string;
+    readonly phase: "admit" | "apply" | "settle" | "release";
+    readonly applyRunId?: string;
+  }) {
+    const { workspaceId, planRunId, phase, applyRunId } = input;
+    if (!workspaceId || !planRunId || !["admit", "apply", "settle", "release"].includes(phase) ||
+      (phase === "settle" ? !applyRunId : applyRunId !== undefined)) return null;
+    const plan = await this.#store.getPlanRun(planRunId);
+    const assignment = plan?.runnerAssignment;
+    if (!plan?.capsuleId || plan.id !== planRunId || plan.workspaceId !== workspaceId ||
+      !assignment || !assignment.executorId || assignment.runnerProfileId !== plan.runnerProfileId ||
+      typeof assignment.selfManaged !== "boolean" || !plan.executionInputsDigest) return null;
+    const capsuleId = plan.capsuleId;
+    const historical = phase === "settle" || phase === "release";
+    if (phase === "settle") {
+      const apply = await this.#store.getApplyRun(applyRunId!);
+      if (!apply || apply.id !== applyRunId || apply.planRunId !== planRunId ||
+        apply.workspaceId !== workspaceId || apply.capsuleId !== capsuleId ||
+        apply.runnerProfileId !== assignment.runnerProfileId ||
+        plan.appliedApplyRunId !== applyRunId) return null;
+      // A provider commit with failed Output projection still carries a
+      // capture obligation. A failed mutation without it must not be billed.
+      if (apply.status !== "succeeded" &&
+        !(apply.status === "failed" && committedProjectionFailure(apply.stateVersionId, apply.auditEvents))) return null;
+    }
+    let billingSubjectId: string | undefined;
+    if (!historical) {
+      const profile = await this.#requireAssignedProfile(plan);
+      if (!this.#hasRunnerForProfile(profile) || profile.lifecycle.state !== "active" ||
+        profile.availability.state !== "available") return null;
+      const ownership = await this.#appOwnership?.getOwnership(capsuleId);
+      if (!ownership || ownership.ownershipEpoch !== plan.ownershipEpoch ||
+        ownership.managementEpoch !== plan.appManagementEpoch || ownership.managementState !== "active") return null;
+      billingSubjectId = ownership.ownerAccountId;
+    }
+    if (phase !== "admit") {
+      const audit = plan.auditEvents.findLast((event) => event.type === "plan.policy_evaluated")?.data?.billing;
+      if (!audit || typeof audit !== "object" || Array.isArray(audit) ||
+        audit.identityVersion !== 1 || audit.capsuleId !== capsuleId ||
+        typeof audit.payerAccountId !== "string" || !audit.payerAccountId ||
+        (billingSubjectId !== undefined && billingSubjectId !== audit.payerAccountId)) return null;
+      billingSubjectId = audit.payerAccountId;
+    }
+    if (!billingSubjectId) return null;
+    return {
+      workspaceId, planRunId, capsuleId, billingSubjectId,
+      runnerProfileId: assignment.runnerProfileId,
+      funding: assignment.selfManaged ? "self" as const : "official" as const,
+      ...(phase === "admit" && !assignment.selfManaged ? {
+        awaitingDispatch: plan.status === "queued" && plan.startedAt === undefined &&
+          plan.operation !== "destroy" && !plan.refreshOnly && !plan.driftCheck &&
+          await this.#queuedRunHasCurrentManagementAuthority({id:planRunId, workspaceId, kind:"plan"}),
+      } : {}),
+      authorized: true as const,
+      ...(applyRunId ? { applyRunId } : {}),
+    };
+  }
+
+  async #requireAssignedProfile(plan: PlanRun, id = plan.runnerProfileId): Promise<RunnerProfile> {
+    const profile = await this.#requireRunnerProfile(id);
+    const assignment = plan.runnerAssignment;
+    const customer = this.#runnerExecutors.get(profile.executorId)?.customerOwnerAccountId;
+    const ownership = customer !== undefined && plan.capsuleId
+      ? await this.#appOwnership?.getOwnership(plan.capsuleId) : undefined;
+    const connectionTarget = this.#runnerExecutors.get(profile.executorId)?.connectionTarget;
+    if (id !== plan.runnerProfileId ||
+      (assignment?.connectionBacked === true) !== Boolean(connectionTarget) ||
+      (assignment !== undefined && (assignment.runnerProfileId !== id ||
+        assignment.executorId !== profile.executorId || assignment.selfManaged !== selfManagedRunner(this.#runnerExecutors.get(profile.executorId)) ||
+        !this.#runnerProfilesById.has(id))) ||
+      (customer !== undefined && (!assignment || !ownership || ownership.ownerAccountId !== customer ||
+        ownership.ownershipEpoch !== plan.ownershipEpoch || ownership.managementEpoch !== plan.appManagementEpoch ||
+        ownership.managementState !== "active"))) {
+      throw new OpenTofuControllerError("failed_precondition", "Runner assignment changed. Create a new Plan.",
+        { reason: "runner_assignment_changed" });
+    }
+    if (connectionTarget) await connectionTarget(profile, plan.workspaceId);
+    return profile;
+  }
+
   async #requireRunnerProfile(id: string): Promise<RunnerProfile> {
     requireNonEmptyString(id, "runnerProfileId");
     const configuredProfile = this.#runnerProfilesById.get(id);
@@ -13420,6 +13703,55 @@ function isEligibleAutomaticPlan(plan: PlanRun): boolean {
   return plan.autoApplyRequested === true && plan.status === "succeeded" &&
     plan.policy.status === "passed" && plan.operation === "update" && plan.driftCheck !== true && plan.requiresApproval !== true &&
     Array.isArray(plan.planResourceChanges);
+}
+
+export function initialInstallBillingProvesZero(plan: PlanRun): boolean {
+  for (let index = plan.auditEvents.length - 1; index >= 0; index -= 1) {
+    const event = plan.auditEvents[index];
+    if (event?.type !== "plan.policy_evaluated") continue;
+    const billing = event.data?.billing;
+    if (!isRecord(billing) || billing.blocked !== false) return false;
+    if (billing.mode === "disabled") {
+      const extra = billing.extension;
+      const emptyExtension = extra === undefined ||
+        (isRecord(extra) && Object.keys(extra).length === 0);
+      // Plain OSS disabled billing omits both ratingStatus and extension.
+      // A mandatory-enforcement host under disabled mode attaches ratingStatus
+      // or opaque commercial extension evidence that requires human review.
+      return billing.estimatedUsdMicros === 0 &&
+        billing.ratingStatus === undefined &&
+        emptyExtension;
+    }
+    return billing.mode === "showback" && billing.ratingStatus === "rated" &&
+      billing.estimatedUsdMicros === 0;
+  }
+  return false;
+}
+
+function initialInstallChangesAreKnownSafe(plan: PlanRun): boolean {
+  // The Run review treats missing totals as a decision. An empty detail
+  // list cannot override incomplete or contradictory aggregate evidence.
+  return plan.summary?.add === 0 && plan.summary.change === 0 && plan.summary.destroy === 0 &&
+    Array.isArray(plan.planResourceChanges) &&
+    plan.planResourceChanges.every((change: PlanResourceChange) =>
+      change?.importing !== true && Array.isArray(change?.actions) &&
+      change.actions.length === 1 && change.actions[0] === "no-op"
+    );
+}
+
+function isEligibleInitialInstallPlan(plan: PlanRun): boolean {
+  return plan.initialInstall !== undefined &&
+    initialInstallPlanIdentityMatches(plan) &&
+    plan.autoApplyRequested !== true && plan.status === "succeeded" &&
+    plan.policy.status === "passed" && plan.operation === "create" &&
+    plan.requiresApproval !== true && plan.driftCheck !== true &&
+    plan.createdBy === plan.initialInstall.ownerAccountId &&
+    plan.ownershipEpoch === plan.initialInstall.ownershipEpoch &&
+    plan.appManagementEpoch === plan.initialInstall.managementEpoch &&
+    plan.capsuleCurrentStateVersionId === null &&
+    plan.baseStateGeneration === 0 &&
+    initialInstallChangesAreKnownSafe(plan) &&
+    initialInstallBillingProvesZero(plan);
 }
 
 async function assertApplyRunCreationAuthority(

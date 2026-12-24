@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import { setImmediate as realSetImmediate } from "node:timers";
 import { INSTALLED_APP_PROJECTION, matchingInstalledApps } from "takosumi-contract";
 import {
   listInstalledApps,
@@ -51,6 +52,142 @@ function stub(reply: (path: string) => Response | Promise<Response>, supportsPro
   }) as typeof fetch;
   return calls;
 }
+
+function flushContinuations(): Promise<void> {
+  return new Promise((resolve) => { realSetImmediate(resolve); });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => { resolve = yes; });
+  return { promise, resolve };
+}
+
+function observe<T>(promise: Promise<T>) {
+  let outcome: { value: T } | { error: unknown } | undefined;
+  void promise.then(
+    (value) => { outcome = { value }; },
+    (error) => { outcome = { error }; },
+  );
+  return () => outcome;
+}
+
+test("installed-app pagination shares one 30-second deadline and ignores late pages", async () => {
+  jest.useFakeTimers();
+  const first = deferred<Response>();
+  const second = deferred<Response>();
+  const calls: Array<{ path: string; signal?: AbortSignal | null }> = [];
+  resetAppOwnershipCache();
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    calls.push({ path, signal: init?.signal });
+    return path === projectionPath ? first.promise : second.promise;
+  }) as typeof fetch;
+
+  try {
+    const outcome = observe(listInstalledApps("ws_a"));
+    await flushContinuations();
+    expect(calls.map(({ path }) => path)).toEqual([projectionPath]);
+
+    jest.advanceTimersByTime(20_000);
+    first.resolve(Response.json({
+      projection: INSTALLED_APP_PROJECTION, complete: true, installedApps: [], nextCursor: "next",
+    }));
+    await flushContinuations();
+    await flushContinuations();
+    expect(calls.map(({ path }) => path)).toEqual([projectionPath, `${projectionPath}&cursor=next`]);
+    expect(outcome()).toBeUndefined();
+
+    jest.advanceTimersByTime(9_999);
+    await flushContinuations();
+    expect(outcome()).toBeUndefined();
+    jest.advanceTimersByTime(1);
+    await flushContinuations();
+    expect(outcome()).toMatchObject({ error: { status: 0, code: "request_timeout" } });
+    expect(calls[1]?.signal?.aborted).toBe(true);
+
+    second.resolve(Response.json({
+      projection: INSTALLED_APP_PROJECTION, complete: true, installedApps: [],
+    }));
+    await flushContinuations();
+    expect(calls).toHaveLength(2);
+    expect(outcome()).toMatchObject({ error: { status: 0, code: "request_timeout" } });
+  } finally {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  }
+});
+
+test("caller abort retires installed-app discovery without fallback or late continuation", async () => {
+  const held = deferred<Response>();
+  const calls: Array<{ path: string; signal?: AbortSignal | null }> = [];
+  const controller = new AbortController();
+  resetAppOwnershipCache();
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ path: String(input), signal: init?.signal });
+    return held.promise;
+  }) as typeof fetch;
+
+  const outcome = observe(listInstalledApps("ws_a", { signal: controller.signal }));
+  await flushContinuations();
+  expect(calls.map(({ path }) => path)).toEqual([projectionPath]);
+  controller.abort();
+  await flushContinuations();
+  expect(outcome()).toMatchObject({ error: { name: "AbortError" } });
+  expect(calls[0]?.signal?.aborted).toBe(true);
+
+  held.resolve(Response.json({ apps: [] }));
+  await flushContinuations();
+  expect(calls.map(({ path }) => path)).toEqual([projectionPath]);
+  expect(outcome()).toMatchObject({ error: { name: "AbortError" } });
+});
+
+test("legacy detail workers stop claiming apps after the whole-read deadline", async () => {
+  jest.useFakeTimers();
+  const heldConfigs = new Map<string, ReturnType<typeof deferred<Response>>>();
+  const calls: string[] = [];
+  resetAppOwnershipCache();
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const requested = String(input);
+    const path = requested === projectionPath ? "/api/v1/apps" : requested;
+    calls.push(path);
+    if (path === "/api/v1/apps") return Response.json({ apps: Array.from({ length: 5 }, (_, i) => app(`legacy_${i}`)) });
+    if (path.startsWith("/api/v1/capsules/")) {
+      const id = path.split("/").at(-1)!;
+      return Response.json({ capsule: capsule(id) });
+    }
+    if (path.startsWith("/api/v1/capsule-configs/")) {
+      const id = path.split("/capsule-configs/").at(-1)!;
+      const held = deferred<Response>();
+      heldConfigs.set(id, held);
+      return await held.promise;
+    }
+    throw new Error(`unexpected ${path}`);
+  }) as typeof fetch;
+
+  try {
+    const outcome = observe(listInstalledApps());
+    const deadline = performance.now() + 1_000;
+    while (heldConfigs.size < 4 && performance.now() < deadline) {
+      await flushContinuations();
+    }
+    expect(heldConfigs.size).toBe(4);
+    expect(calls.filter((path) => path.startsWith("/api/v1/capsules/"))).toHaveLength(4);
+
+    jest.advanceTimersByTime(30_000);
+    await flushContinuations();
+    expect(outcome()).toMatchObject({ error: { status: 0, code: "request_timeout" } });
+    for (const [id, held] of heldConfigs) held.resolve(Response.json({ installConfig: config(id.replace("cfg_", "")) }));
+    await flushContinuations();
+    await flushContinuations();
+    expect(calls.filter((path) => path.startsWith("/api/v1/capsules/"))).toHaveLength(4);
+    expect(calls).not.toContain("/api/v1/capsules/legacy_4");
+    expect(outcome()).toMatchObject({ error: { status: 0, code: "request_timeout" } });
+  } finally {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  }
+});
 
 test("the Store uses only one canonical request per projected page", async () => {
   const projected = (id: string, path: string) => ({

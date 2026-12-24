@@ -1,9 +1,8 @@
-import type { Capsule, CapsuleAppView, ProviderConnection } from "./control-api.ts";
-import { sameProviderSource } from "takosumi-contract/provider-env-rules";
-import { verifiedCloudflareAccountId } from "../../../providers/cloudflare/connection-verification.ts";
+import type { Capsule, CapsuleAppView } from "./control-api.ts";
 import { isAppRemovalRun } from "./app-access.ts";
 import { runMutationOutcomeUnknown } from "./run-errors.ts";
 import { formatDateTime, t, type Locale, type MessageKey } from "../i18n/index.ts";
+export { isUninstallReplacementReady } from "./uninstall-replacement-ready.ts";
 
 /**
  * Formats the linked-app impact warning only when at least one linked app has
@@ -58,14 +57,6 @@ export async function readUninstallPreflight<T>(
     owner.signal?.removeEventListener("abort", stop);
     controller.abort();
   }
-}
-
-/** An offer is advisory. The server compares the selection to the applied Plan. */
-export function isUninstallReplacementReady(connection: ProviderConnection, now = Date.now()): boolean {
-  return connection.scope !== "operator" && connection.status === "verified" &&
-    (connection.expiresAt === undefined || Date.parse(connection.expiresAt) > now) &&
-    (!sameProviderSource(connection.providerSource, "cloudflare/cloudflare") ||
-      verifiedCloudflareAccountId(connection) !== undefined);
 }
 
 export function appUninstallConnectionNotice(

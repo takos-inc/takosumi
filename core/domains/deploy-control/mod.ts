@@ -126,6 +126,7 @@ import {
   DEFAULT_OPENTOFU_RUNNER_PROFILE_ID,
   executionEvidenceAuthoritiesEqual,
 } from "./runner_profiles.ts";
+import { releaseAuthorityForRunner } from "./runner_authority.ts";
 import { evaluatePolicy } from "./policy.ts";
 import {
   normalizeProviders,
@@ -242,6 +243,7 @@ import {
   ROLLING_DAY_MS,
   ROLLING_MONTH_MS,
   type OperatorRunQuotaConfig,
+  type RunQuotaStatusScope,
   type RunQuotaUsageSummary,
 } from "./run_quota.ts";
 import { DriftService } from "./drift_service.ts";
@@ -379,6 +381,8 @@ export function providersRequiringProviderBindings(
   }
   return normalizeProviders(providers);
 }
+
+export { createConnectionRunner, type ConnectionRunnerHost, type ConnectionRunnerTarget } from "./connection_runner.ts";
 
 export interface OpenTofuControllerDependencies {
   readonly validateUninstallRequester?: import("../capsules/uninstall_authorization.ts").UninstallRequesterValidator;
@@ -519,6 +523,8 @@ export interface OpenTofuControllerDependencies {
   readonly quotaPolicy?: QuotaPolicy;
   /** Explicit host invariant independent of the Workspace's showback setting. */
   readonly billingEnforcementRequired?: boolean;
+  /** Trusted host restriction to externally funded Runs in one Workspace. */
+  readonly billingRunnerWorkspaceId?: string;
 }
 
 /**
@@ -540,6 +546,8 @@ export class OpenTofuController {
   readonly #sourcesService?: SourcesService;
   readonly #artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly #defaultRunnerProfileId: string;
+  readonly #defaultInstallRunner?: OpenTofuRunner;
+  readonly #billingRunnerWorkspaceId?: string;
   readonly #newId: (prefix: string) => string;
   readonly #now: () => number;
   readonly #enqueueRun: EnqueueRun;
@@ -605,6 +613,12 @@ export class OpenTofuController {
         DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID,
         dependencies.runner,
       );
+    }
+    for (const runner of runnerExecutors.values()) {
+      if (runner.computeProvider !== undefined && (runner.computeProvider !== "operator" &&
+          (runner.computeProvider !== "customer" || !runner.customerOwnerAccountId?.trim()))) {
+        throw new TypeError("Invalid Runner compute provider");
+      }
     }
     this.#runnerExecutors = runnerExecutors;
     this.#vault = dependencies.vault;
@@ -681,6 +695,8 @@ export class OpenTofuController {
         ? { enforcement: dependencies.billingEnforcement }
         : {}),
       ...(dependencies.quotaPolicy ? { quota: dependencies.quotaPolicy } : {}),
+      ...(dependencies.billingRunnerWorkspaceId !== undefined
+        ? { runnerWorkspaceId: dependencies.billingRunnerWorkspaceId } : {}),
       ...(dependencies.billingEnforcementRequired === true
         ? { enforcementRequired: true }
         : {}),
@@ -789,7 +805,10 @@ export class OpenTofuController {
           profileAuthority &&
           !executionEvidenceAuthoritiesEqual(
             profileAuthority,
-            dependencies.executionEvidenceAuthority,
+            releaseAuthorityForRunner(
+              dependencies.executionEvidenceAuthority, profile,
+              this.#runnerExecutors.get(profile.executorId), this.#defaultRunnerProfileId,
+            ),
           )
         ) {
           throw new Error(
@@ -807,6 +826,15 @@ export class OpenTofuController {
       throw new Error(
         `unknown default runner profile id ${dependencies.defaultRunnerProfileId}`,
       );
+    }
+    if (runnerProfiles.some((profile) => profile.id === this.#defaultRunnerProfileId &&
+      this.#runnerExecutors.get(profile.executorId)?.connectionTarget)) {
+      throw new Error("A connection-backed Runner must be selected explicitly");
+    }
+    this.#billingRunnerWorkspaceId = dependencies.billingRunnerWorkspaceId;
+    const defaultProfile = runnerProfiles.find((profile) => profile.id === this.#defaultRunnerProfileId);
+    if (defaultProfile?.lifecycle.state === "active" && defaultProfile.availability.state === "available") {
+      this.#defaultInstallRunner = this.#runnerExecutors.get(defaultProfile.executorId);
     }
     this.#configuredRunnerProfileIds = new Set(
       runnerProfiles.map((profile) => profile.id),
@@ -941,18 +969,60 @@ export class OpenTofuController {
     return this.#usesExternalRunDispatcher;
   }
 
-  async listRunnerProfiles(): Promise<ListRunnerProfilesResponse> {
+  /** Private service composition only. Not registered on the Control API. */
+  resumeRunnerPlan(input: Parameters<RunEngine["resumeRunnerPlan"]>[0]) {
+    return this.#runEngine.resumeRunnerPlan(input);
+  }
+
+  readRunnerExecution(input: Parameters<RunEngine["readRunnerExecution"]>[0]) {
+    return this.#runEngine.readRunnerExecution(input);
+  }
+
+  defaultInstallRunnerAvailable(accountId: string): boolean {
+    const runner = this.#defaultInstallRunner;
+    return Boolean(runner && (runner.customerOwnerAccountId === undefined ||
+      (accountId && runner.customerOwnerAccountId === accountId)));
+  }
+
+  // Presentation only. An unlabelled OSS default has no implied commercial
+  // provider. A restricted account may also run on operator-owned compute.
+  defaultInstallComputeProvider(accountId: string, workspaceId: string) {
+    const runner = this.#defaultInstallRunner;
+    if (!runner || !this.defaultInstallRunnerAvailable(accountId)) return undefined;
+    if (runner.computeProvider === "customer" ||
+      (runner.computeProvider === undefined && runner.customerOwnerAccountId !== undefined)) return "customer" as const;
+    if (this.#billingRunnerWorkspaceId !== undefined) {
+      return workspaceId === this.#billingRunnerWorkspaceId ? "operator" as const : undefined;
+    }
+    return runner.computeProvider;
+  }
+
+  async listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse> {
     await this.#seededProfiles;
-    return {
-      runnerProfiles: (await this.#store.listRunnerProfiles())
-        .filter((profile) => this.#configuredRunnerProfileIds.has(profile.id))
-        .map((profile) =>
-          applyOperatorAllowedProvidersToProfile(
-            profile,
-            this.#operatorProviderPolicy,
-          ),
-        ),
-    };
+    const runnerProfiles: RunnerProfile[] = [];
+    const names: [string, string][] = [];
+    const operatorConnections: string[] = [];
+    const images: [string, NonNullable<OpenTofuRunner["connectionImage"]>][] = [];
+    for (const profile of await this.#store.listRunnerProfiles()) {
+      if (!this.#configuredRunnerProfileIds.has(profile.id)) continue;
+      const runner = this.#runnerExecutors.get(profile.executorId);
+      if (accountId !== undefined && !runner) continue;
+      if (runner?.customerOwnerAccountId !== undefined && runner.customerOwnerAccountId !== accountId) continue;
+      if (runner?.connectionTarget) {
+        if (!accountId || runner.customerOwnerAccountId !== accountId) continue;
+        try {
+          names.push([profile.id, await runner.connectionTarget(profile, workspaceId)]);
+          if (runner.computeProvider === "operator") operatorConnections.push(profile.id);
+          if (runner.connectionImage) images.push([profile.id, runner.connectionImage]);
+        } catch {
+          continue;
+        }
+      }
+      runnerProfiles.push(applyOperatorAllowedProvidersToProfile(profile, this.#operatorProviderPolicy));
+    }
+    return { runnerProfiles, ...(names.length ? { runnerConnectionNames: Object.fromEntries(names) } : {}),
+      ...(operatorConnections.length ? { operatorRunnerProfileIds: operatorConnections } : {}),
+      ...(images.length ? { runnerImages: Object.fromEntries(images) } : {}) };
   }
 
   listCredentialRecipes(): Promise<ListCredentialRecipesResponse> {
@@ -1885,10 +1955,7 @@ export class OpenTofuController {
     });
   }
 
-  async getRunQuotaStatus(scope: {
-    readonly workspaceId?: string;
-    readonly accountId?: string;
-  }): Promise<RunQuotaUsageSummary | undefined> {
+  async getRunQuotaStatus(scope: RunQuotaStatusScope): Promise<RunQuotaUsageSummary | undefined> {
     return await readRunQuotaUsageSummary(
       this.#store,
       scope,

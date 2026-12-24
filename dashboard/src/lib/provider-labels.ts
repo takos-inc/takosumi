@@ -7,3 +7,23 @@ export function readableProviderSourceLabel(source: string): string {
   if (/^[a-z0-9]{2,3}$/u.test(readable)) return readable.toUpperCase();
   return readable.replace(/\b\p{Ll}/gu, (letter) => letter.toUpperCase());
 }
+
+/** Preserve the selected identity even when the API falls back to an opaque ID. */
+export function installConnectionLabel(provider: string, id: string, displayName: string): string {
+  const name = displayName.trim();
+  if (name && name !== id) return name;
+  const suffix = id.length > 10 ? `…${id.slice(-8)}` : id;
+  return `${readableProviderSourceLabel(provider)} · ${suffix}`;
+}
+
+export function installDestinations(rows: readonly {
+  provider: string;
+  connectionId: string;
+  displayName: string;
+}[]): string[] {
+  const unique = [...new Map(rows.map((row) => [row.connectionId, row])).values()];
+  const labels = unique.map((row) => installConnectionLabel(row.provider, row.connectionId, row.displayName));
+  return labels.map((label, i) => labels.indexOf(label) === labels.lastIndexOf(label)
+    ? label
+    : `${label} (${unique[i]!.connectionId})`);
+}

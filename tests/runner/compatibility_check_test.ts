@@ -326,7 +326,7 @@ test("compatibility_check runs tofu init without provider credentials and return
     await mkdir(sourceRoot, { recursive: true });
     await writeFile(
       join(sourceRoot, "main.tf"),
-      'terraform { required_providers { aws = { source = "hashicorp/aws" } } }\n',
+      'terraform { required_providers { aws = { source = "hashicorp/aws" version = "~> 5.0" } } }\n',
     );
     const tofuPath = join(fakeBin, "tofu");
     await writeFile(
@@ -339,7 +339,7 @@ case "$1" in
       echo "credential leaked into compatibility_check" >&2
       exit 9
     fi
-    printf 'provider "registry.opentofu.org/hashicorp/aws" {}\\n' > .terraform.lock.hcl
+    printf 'provider "registry.opentofu.org/hashicorp/aws" { version = "5.3.2" }\\n' > .terraform.lock.hcl
     echo "init ok"
     ;;
   *)
@@ -375,15 +375,17 @@ esac
       exitCode: 0,
       stdout: "init ok\n",
     });
-    expect(body.providerLockDigest).toStartWith("sha256:");
+    expect(body.providerLockDigest).toBe(
+      "sha256:" + new Bun.CryptoHasher("sha256").update(body.files[0].text).digest("hex"),
+    );
     expect(body.files).toEqual([
       {
         path: ".terraform.lock.hcl",
-        text: 'provider "registry.opentofu.org/hashicorp/aws" {}\n',
+        text: 'provider "registry.opentofu.org/hashicorp/aws" { version = "5.3.2" }\n',
       },
       {
         path: "main.tf",
-        text: 'terraform { required_providers { aws = { source = "hashicorp/aws" } } }\n',
+        text: 'terraform { required_providers { aws = { source = "hashicorp/aws" version = "~> 5.0" } } }\n',
       },
     ]);
   } finally {

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runnerTestDirectory } from "../helpers/runner_test_directory.ts";
 import { createPhaseHome } from "../../runner/lib/phase_home.ts";
 import { baseCommandEnv, prepareProviderCredentialFiles } from "../../runner/lib/credentials.ts";
 import { enterSourceBuildPhase, readSourceBuildPhaseForTest } from "../../runner/lib/source_build_phase_gate.ts";
@@ -98,7 +99,7 @@ test("provider-free command phases get distinct HOME paths and hold the build ga
 });
 
 test("runtime secret preparation borrows its parent's phase while a build is queued", async () => {
-  const root = await mkdtemp(join(tmpdir(), "phase-home-runtime-borrow-"));
+  const root = await mkdtemp(join(runnerTestDirectory(), "phase-home-runtime-borrow-"));
   const workspace = { root: join(root, "run") } as RunWorkspace;
   const parent = await prepareProviderCredentialFiles({ env: {} }, workspace);
   let buildAcquired = false;

@@ -2,7 +2,7 @@ import {
   InMemoryInterfaceBindingStore,
   InMemoryInterfaceStore,
 } from "../../../../core/domains/interfaces/stores.ts";
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { sha256Text } from "../../../../accounts/service/src/encoding.ts";
 import { canonicalOwnerJson } from "../../../../accounts/service/src/owner-operation-evidence.ts";
 import type { OwnerOperationRecoveryEvidence } from "../../../../accounts/service/src/owner-operation-contract.ts";
@@ -10,6 +10,7 @@ import { createAccountsOwnerOperationReader } from "../../../../accounts/service
 import { reviewIssuerAvailabilityFixture } from "../fixtures/review-issuer-availability-fixture.ts";
 import type { ReviewedRecoveryIssuerAvailabilityReader } from "../../../../accounts/service/src/reviewed-recovery-issuer-availability.ts";
 import {
+  closeActiveIdentityContextFixtures,
   identityContextFixture,
   contextA,
   contextB,
@@ -42,6 +43,8 @@ import {
   createIdentityContextContinuation,
   validateIdentityContextContinuation,
 } from "../../../../accounts/service/src/identity-context-continuation.ts";
+
+afterEach(() => closeActiveIdentityContextFixtures(), 15_000);
 
 /** All external confirmations below are labeled synthetic fixtures. They prove
  * exact binding/failure behavior, not real Financial/Hosted/RP qualification. */

@@ -75,7 +75,7 @@ if (Bun.env.TAKOSUMI_RUN_STREAM_TEST_CLIENT !== "1") {
       let disposed = false;
       let sessionEpoch = 0;
       onCleanup(() => { disposed = true; });
-      const pageVisible = observeRun({
+      const { pageVisible } = observeRun({
         readScope: scope,
         readOptions: (owner) => {
           const epoch = sessionEpoch;
@@ -195,18 +195,30 @@ if (Bun.env.TAKOSUMI_RUN_STREAM_TEST_CLIENT !== "1") {
       withRunDetail(({ pageVisible, dispose, publish, setError, setLoading, requests }) => {
         const takeRequests = () => requests.splice(0);
         publish(run("historical", "running"));
-        const stream = connections[0]!;
+        // SSE pauses while hidden so background tabs do not hold open idle streams.
         expect(pageVisible()).toBe(false);
-        expect(stream.closes).toBe(0);
+        expect(connections).toHaveLength(0);
         advance(3_000);
         expect(takeRequests()).toEqual([]);
 
         visibility("visible");
         visibility("visible");
         expect(pageVisible()).toBe(true);
+        expect(connections).toHaveLength(1);
+        const stream = connections[0]!;
+        expect(stream.closes).toBe(0);
         expect(takeRequests()).toEqual(["run", "logs"]);
 
+        // Hiding the tab closes the active SSE stream and returning reopens it;
+        // if a Run read is already in flight on return, skip duplicate refetch.
         setLoading(true);
+        visibility("hidden");
+        expect(stream.closes).toBe(1);
+        visibility("visible");
+        expect(connections).toHaveLength(2);
+        const reopened = connections[1]!;
+        expect(takeRequests()).toEqual([]);
+
         advance(6_000);
         expect(takeRequests()).toEqual([]);
         setLoading(false);
@@ -218,18 +230,18 @@ if (Bun.env.TAKOSUMI_RUN_STREAM_TEST_CLIENT !== "1") {
         setLoading(true);
         setError(new Error("fixture read failed"));
         setLoading(false);
-        stream.onopen?.();
+        reopened.onopen?.();
         advance(3_000);
         expect(takeRequests()).toEqual([]);
-        stream.onerror?.();
+        reopened.onerror?.();
         advance(3_000);
         expect(takeRequests()).toEqual(["run", "logs"]);
 
-        stream.run(run("other", "succeeded"));
+        reopened.run(run("other", "succeeded"));
         expect(takeRequests()).toEqual([]);
-        stream.run(run("historical", "succeeded"));
+        reopened.run(run("historical", "succeeded"));
         expect(takeRequests()).toEqual(["run", "logs"]);
-        expect(stream.closes).toBe(1);
+        expect(reopened.closes).toBe(1);
 
         visibility("hidden");
         visibility("visible");

@@ -1,17 +1,15 @@
 import { expect, test } from "bun:test";
-import { Miniflare, Response as WorkerResponse } from "miniflare";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { type Miniflare, Response as WorkerResponse } from "miniflare";
 import { join, resolve } from "node:path";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 
 test("local Runner proxy relays HTTP and receipt RPC without enabling Cloudflare Containers", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-local-runner-native-"));
   let runtime: Miniflare | undefined;
   const outbound: string[] = [];
   try {
     const source = resolve(import.meta.dir, "../../../../worker/src/durable/OpenTofuRunnerObject.ts");
-    const entry = join(directory, "entry.ts");
-    await writeFile(entry, `
+    const entry = join(import.meta.dir, "runner-native-fixture.ts");
+    const sourceText = `
       export { LocalSubstrateOpenTofuRunnerProxyObject } from ${JSON.stringify(source)};
       export default {
         async fetch(request, env) {
@@ -24,14 +22,15 @@ test("local Runner proxy relays HTTP and receipt RPC without enabling Cloudflare
           return await stub.fetch(new Request("http://runner/runs/source_ref_missing", request));
         }
       };
-    `);
+    `;
     const bundle = await Bun.build({
+      files: { [entry]: sourceText }, write: false,
       entrypoints: [entry], target: "browser", format: "esm", external: ["cloudflare:workers"],
     });
     if (!bundle.success || bundle.outputs.length !== 1) {
       throw new Error(bundle.logs.map(String).join("\n") || "native proxy fixture bundle failed");
     }
-    runtime = new Miniflare({
+    runtime = await isolatedWorkerRuntime({
       modules: [{ type: "ESModule", path: "entry.mjs", contents: await bundle.outputs[0]!.text() }],
       compatibilityDate: "2026-04-15", compatibilityFlags: ["nodejs_compat"],
       durableObjects: {
@@ -50,7 +49,7 @@ test("local Runner proxy relays HTTP and receipt RPC without enabling Cloudflare
         expect(url.pathname).toBe("/runs/source_ref_missing");
         return WorkerResponse.json({ status: "failed", errorCode: "source_ref_not_found" }, { status: 500 });
       },
-    });
+    }, "durable-object");
     await runtime.ready;
     const receipt = await runtime.dispatchFetch("http://proxy.test/receipt");
     expect(receipt.status).toBe(200);
@@ -78,17 +77,15 @@ test("local Runner proxy relays HTTP and receipt RPC without enabling Cloudflare
     expect(outbound.filter((value) => value.startsWith("POST "))).toEqual(["POST /runs/source_ref_missing"]);
   } finally {
     await runtime?.dispose();
-    await rm(directory, { recursive: true, force: true });
   }
 }, 30_000);
 
 test("local Runner proxy delivers native alarms to the Restore collector", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-local-restore-alarm-"));
   let runtime: Miniflare | undefined;
   try {
     const source = resolve(import.meta.dir, "../../../../worker/src/durable/OpenTofuRunnerObject.ts");
-    const entry = join(directory, "entry.ts");
-    await writeFile(entry, `
+    const entry = join(import.meta.dir, "restore-alarm-fixture.ts");
+    const sourceText = `
       import { LocalSubstrateOpenTofuRunnerProxyObject } from ${JSON.stringify(source)};
       const CURSOR = "runner-restore-stage-collector-cursor@v1";
       export class RestoreAlarmFixture extends LocalSubstrateOpenTofuRunnerProxyObject {
@@ -106,14 +103,15 @@ test("local Runner proxy delivers native alarms to the Restore collector", async
           return await env.LOCAL.get(env.LOCAL.idFromName("restore-alarm-regression")).fetch(request);
         }
       };
-    `);
+    `;
     const bundle = await Bun.build({
+      files: { [entry]: sourceText }, write: false,
       entrypoints: [entry], target: "browser", format: "esm", external: ["cloudflare:workers"],
     });
     if (!bundle.success || bundle.outputs.length !== 1) {
       throw new Error(bundle.logs.map(String).join("\n") || "native Restore alarm fixture bundle failed");
     }
-    runtime = new Miniflare({
+    runtime = await isolatedWorkerRuntime({
       modules: [{ type: "ESModule", path: "entry.mjs", contents: await bundle.outputs[0]!.text() }],
       compatibilityDate: "2026-04-15", compatibilityFlags: ["nodejs_compat"],
       durableObjects: { LOCAL: { className: "RestoreAlarmFixture", useSQLite: true } },
@@ -122,7 +120,7 @@ test("local Runner proxy delivers native alarms to the Restore collector", async
         TAKOSUMI_LOCAL_OPENTOFU_RUNNER_URL: "http://127.0.0.1:18080/",
       },
       outboundService: () => { throw new Error("native Restore alarm fixture forbids Worker egress"); },
-    });
+    }, "durable-object");
     await runtime.ready;
     const seeded = await runtime.dispatchFetch("http://proxy.test/", { method: "POST" });
     expect(seeded.status).toBe(200);
@@ -138,6 +136,5 @@ test("local Runner proxy delivers native alarms to the Restore collector", async
     expect(cursor).toBeNull();
   } finally {
     await runtime?.dispose();
-    await rm(directory, { recursive: true, force: true });
   }
 }, 30_000);

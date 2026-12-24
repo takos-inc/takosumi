@@ -7,7 +7,7 @@
  * therefore never reaches its own not-found / retry branch: the read throws
  * first and the error escapes to the nearest ErrorBoundary.
  */
-import { type Accessor, createMemo, type Resource, untrack } from "solid-js";
+import { type Accessor, createMemo, type Resource } from "solid-js";
 
 /** `resource.latest`, but `undefined` exactly where `latest` would throw. */
 export function latestOrUndefined<T>(resource: Resource<T>): T | undefined {
@@ -17,13 +17,27 @@ export function latestOrUndefined<T>(resource: Resource<T>): T | undefined {
 
 /**
  * The loaded value of a supporting lookup (names for ids), or `undefined`
- * until it has loaded. Never suspends the page: reading `.latest` before the
- * first load registers with the shell's Suspense, which held whole screens
- * back on a list they only use to label rows.
+ * until it has loaded. Never suspends the page: in Solid 1.9 `.latest` only
+ * registers with `<Suspense>` while unresolved/pending, so guarding with
+ * `.state === "ready"` avoids suspending while keeping `.latest` tracked for
+ * reactive `mutate()` notifications.
  */
 export function readyOrUndefined<T>(resource: Resource<T>): T | undefined {
-  return resource.state === "ready"
-    ? untrack(() => resource.latest)
+  return resource.state === "ready" ? resource.latest : undefined;
+}
+
+/**
+ * The last settled value of a resource (`ready` or `refreshing` with no error),
+ * or `undefined` while pending/unresolved/errored. Checking `.state` and
+ * `.error` before reading `.latest` avoids registering with `<Suspense>` while
+ * unresolved/pending — keeping initial skeletons local and retaining rows on
+ * refetch — while keeping `.latest` tracked so in-place `mutate()`
+ * notifications propagate reactively in Solid 1.9.
+ */
+export function settledOrUndefined<T>(resource: Resource<T>): T | undefined {
+  const state = resource.state;
+  return (state === "ready" || state === "refreshing") && !resource.error
+    ? resource.latest
     : undefined;
 }
 

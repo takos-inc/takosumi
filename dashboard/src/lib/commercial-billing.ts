@@ -5,6 +5,7 @@
  */
 import {
   preflightSharedAuthSession,
+  SharedAuthSessionPreflightError,
   throwIfSharedAuthCallerAborted,
 } from "./shared-auth-session-preflight.ts";
 
@@ -149,7 +150,11 @@ export class CommercialBillingLoadError extends Error {
     this.phase = phase;
     this.cause = cause;
     this.status =
-      cause instanceof CommercialBillingRequestError ? cause.status : undefined;
+      cause instanceof CommercialBillingRequestError
+        ? cause.status
+        : cause instanceof SharedAuthSessionPreflightError
+          ? cause.status
+          : undefined;
   }
 }
 
@@ -157,12 +162,19 @@ export class CommercialBillingLoadError extends Error {
 export class CommercialBillingRequestError extends Error {
   readonly url: string;
   readonly status: number;
+  readonly isHttpStatusFallback: boolean;
 
-  constructor(url: string, status: number, message: string) {
+  constructor(
+    url: string,
+    status: number,
+    message: string,
+    isHttpStatusFallback = false,
+  ) {
     super(message);
     this.name = "CommercialBillingRequestError";
     this.url = url;
     this.status = status;
+    this.isHttpStatusFallback = isHttpStatusFallback;
   }
 }
 
@@ -173,6 +185,7 @@ const MAX_TEXT_LENGTH = 1_024;
 interface CommercialBillingRequest {
   readonly basePath: `/${string}`;
   readonly workspaceId: string;
+  readonly signal?: AbortSignal;
 }
 
 interface CommercialBillingCheckoutRequest extends CommercialBillingRequest {
@@ -192,12 +205,14 @@ export async function loadCommercialBilling(
   input: CommercialBillingRequest,
 ): Promise<CommercialBillingSnapshot> {
   const workspaceQuery = workspaceSearch(input.workspaceId);
+  const init = input.signal ? { signal: input.signal } : undefined;
   const [configurationResult, summaryResult] = await Promise.allSettled([
-    requestJson(endpoint(input.basePath, "config")).then(
+    requestJson(endpoint(input.basePath, "config"), init).then(
       parseCommercialBillingConfiguration,
     ),
     requestJson(
       `${endpoint(input.basePath, "summary")}?${workspaceQuery.toString()}`,
+      init,
     ).then(parseCommercialBillingSummary),
   ]);
   const configurationError =
@@ -239,6 +254,7 @@ export async function loadCommercialBillingTransactions(
   return parseCommercialBillingTransactionPage(
     await requestJson(
       `${endpoint(input.basePath, "transactions")}?${query.toString()}`,
+      input.signal ? { signal: input.signal } : undefined,
     ),
   );
 }
@@ -250,6 +266,7 @@ export async function beginCommercialBillingCheckout(
     `${endpoint(input.basePath, "checkout")}?${workspaceSearch(input.workspaceId).toString()}`,
     {
       method: "POST",
+      ...(input.signal ? { signal: input.signal } : {}),
       body: JSON.stringify({
         amountUsdMicros: input.amountUsdMicros,
         customerType: input.customerType,
@@ -269,6 +286,7 @@ export async function updateCommercialBillingAutoRecharge(
     `${endpoint(input.basePath, "auto-recharge")}?${workspaceSearch(input.workspaceId).toString()}`,
     {
       method: "PUT",
+      ...(input.signal ? { signal: input.signal } : {}),
       body: JSON.stringify({
         enabled: input.enabled,
         thresholdUsdMicros: input.thresholdUsdMicros,
@@ -291,6 +309,7 @@ export async function openCommercialBillingPortal(
     `${endpoint(input.basePath, "portal")}?${workspaceSearch(input.workspaceId).toString()}`,
     {
       method: "POST",
+      ...(input.signal ? { signal: input.signal } : {}),
       body: JSON.stringify({ returnUrl: input.returnUrl }),
     },
   );
@@ -658,11 +677,12 @@ async function requestJson(
   const value = await response.json().catch(() => undefined);
   if (!response.ok) {
     const error = objectValue(objectValue(value)?.error);
+    const serverMessage = stringValue(error?.message);
     throw new CommercialBillingRequestError(
       url,
       response.status,
-      stringValue(error?.message) ??
-        `billing request failed (${response.status})`,
+      serverMessage ?? `billing request failed (${response.status})`,
+      serverMessage === undefined,
     );
   }
   return value;

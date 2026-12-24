@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import { createEphemeralAccountsHandler, type AccountsHandler } from "../../../../accounts/service/src/mod.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
@@ -135,7 +135,7 @@ test("the Worker browser bundle can set and verify a password natively", async (
     target: "browser", format: "esm",
   });
   expect(built.success).toBe(true);
-  const worker = new Miniflare({
+  const worker = await isolatedWorkerRuntime({
     compatibilityDate: "2026-04-01", compatibilityFlags: ["nodejs_compat"],
     modules: [{ type: "ESModule", path: "password-auth-workerd.mjs", contents: await built.outputs[0]!.text() }],
   });

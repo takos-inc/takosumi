@@ -17,9 +17,13 @@ body {
   margin: 0;
   overflow-x: clip;
 }
-html {
-  scroll-behavior: smooth;
+/* On desktop, a document scrollbar must not shift the header and content
+   sideways. Keep the full width available on phones and touch screens. */
+@media (min-width: 641px) and (not (pointer: coarse)) {
+  html { scrollbar-gutter: stable; }
 }
+/* Route changes and Back restore a precise position. A global scroll
+   animation can finish after the destination has returned focus. */
 body {
   font-family: var(--tg-font-body);
   background: var(--tg-bg);
@@ -93,19 +97,6 @@ main {
   display: block;
 }
 
-/* Gradient text accent (brand). */
-.grad-text {
-  background: linear-gradient(
-    120deg,
-    var(--tg-grad-from),
-    var(--tg-grad-mid) 55%,
-    var(--tg-grad-to)
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
 /* Muted-text helper used across views. */
 .muted {
   color: var(--tg-fg-muted);
@@ -124,30 +115,6 @@ main {
   border-radius: var(--tg-r-sm);
 }
 
-/* ===== Skip-to-content (WCAG 2.4.1) — hidden until focused ===== */
-.skip-link {
-  position: absolute;
-  left: var(--tg-s-2);
-  top: -64px;
-  z-index: var(--tg-z-skip);
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--tg-control-height);
-  padding: var(--tg-s-2) var(--tg-s-4);
-  background: var(--tg-accent-emphasis);
-  color: var(--tg-accent-fg);
-  border-radius: var(--tg-r-md);
-  font-size: var(--tg-fs-sm);
-  font-weight: 600;
-  transition: top var(--tg-dur) var(--tg-ease);
-}
-.skip-link:focus,
-.skip-link:focus-visible {
-  top: var(--tg-s-2);
-  text-decoration: none;
-  color: var(--tg-accent-fg);
-}
-
 /* Visually-hidden but accessible to assistive tech. */
 .sr-only {
   position: absolute;
@@ -161,24 +128,11 @@ main {
   border: 0;
 }
 
-/* ===== Skeleton shimmer (shared by Skeleton component + view skeletons) ===== */
-@keyframes tg-skel {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     transition: none !important;
     animation: none !important;
-  }
-  html {
-    scroll-behavior: auto;
   }
 }

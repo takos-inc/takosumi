@@ -2255,3 +2255,45 @@ test("D1 revision Plan lookup does not treat an absent SELECT result array as no
   const store = new D1GitInstallPlanStore({ prepare: () => statement });
   await expect(store.revisionForPlanRun("cap_fixture", "ws_fixture", "plan_fixture")).rejects.toThrow("did not return rows");
 });
+
+test("Runner preference persistence has scoped revision CAS parity", async () => {
+  const postgres = await PGliteSqlClient.create();
+  const d1 = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(d1, { throughMigrationVersion: 79 });
+  expect(await new D1GitInstallPlanStore(d1).supportsRunnerPreferences()).toBe(false);
+  await ensureD1OpenTofuLedgerSchema(d1);
+  try {
+    const stores: readonly GitInstallPlanStore[] = [
+      new InMemoryGitInstallPlanStore(), new SqlGitInstallPlanStore(postgres), new D1GitInstallPlanStore(d1),
+    ];
+    for (const store of stores) {
+      expect(await store.supportsRunnerPreferences()).toBe(true);
+      expect(await store.readRunnerPreference("actor")).toEqual({ revision: 0, runnerProfileId: null });
+      expect(await store.saveRunnerPreference({ actorSubject: "missing", expectedRevision: 2, runnerProfileId: "runner" })).toBeUndefined();
+      expect(await store.readRunnerPreference("missing")).toEqual({ revision: 0, runnerProfileId: null });
+      expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 0, runnerProfileId: "runner_one" }))
+        .toEqual({ revision: 1, runnerProfileId: "runner_one" });
+      expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 0, runnerProfileId: "runner_stale" })).toBeUndefined();
+      expect(await store.readRunnerPreference("actor")).toEqual({ revision: 1, runnerProfileId: "runner_one" });
+      expect(await store.saveRunnerPreference({ actorSubject: "actor", workspaceId: "ws", expectedRevision: 0, runnerProfileId: null }))
+        .toEqual({ revision: 1, runnerProfileId: null });
+      expect(await store.readRunnerPreference("actor", "ws")).toEqual({ revision: 1, runnerProfileId: null });
+      expect(await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 1, runnerProfileId: null }))
+        .toEqual({ revision: 2, runnerProfileId: null });
+      const concurrent = await Promise.all(["a", "b"].map((id) =>
+        store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 2, runnerProfileId: id })));
+      const accepted = concurrent.filter((result) => result !== undefined);
+      expect(accepted).toHaveLength(1);
+      expect(accepted[0]?.revision).toBe(3);
+      expect(await store.readRunnerPreference("actor")).toEqual(accepted[0]!);
+      const restarted = store instanceof D1GitInstallPlanStore ? new D1GitInstallPlanStore(d1)
+        : store instanceof SqlGitInstallPlanStore ? new SqlGitInstallPlanStore(postgres) : store;
+      expect(await restarted.readRunnerPreference("actor")).toEqual(accepted[0]!);
+      expect(await restarted.readRunnerPreference("other")).toEqual({ revision: 0, runnerProfileId: null });
+      await expect(store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 2, runnerProfileId: "bad id" })).rejects.toBeInstanceOf(TypeError);
+      await expect(store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 2, runnerProfileId: "runner:colon" })).rejects.toBeInstanceOf(TypeError);
+    }
+  } finally {
+    await postgres.close();
+  }
+});

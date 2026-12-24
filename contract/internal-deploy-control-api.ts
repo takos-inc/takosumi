@@ -271,6 +271,13 @@ export interface PlanRun {
    * are not safe to redispatch.
    */
   readonly executionInputsDigest?: string;
+  /** Execution routing retained for reconciliation after private input retirement. */
+  readonly runnerAssignment?: {
+    readonly runnerProfileId: string;
+    readonly executorId: string;
+    readonly selfManaged: boolean;
+    readonly connectionBacked?: true;
+  };
   /** Private reference to the verified settings used by a historical rollback. */
   readonly rollbackInstallConfig?: { readonly id: string; readonly digest: string };
   readonly requiredProviders: readonly string[];
@@ -313,6 +320,8 @@ export interface PlanRun {
    * drift-check runs.
    */
   readonly autoApplyRequested?: boolean;
+  /** Private authorization captured for one explicitly confirmed first install. */
+  readonly initialInstall?: InitialInstallContinuation;
   /** Private Apply identity reserved when a clean automatic Plan succeeds. */
   readonly pendingAutoApplyRunId?: string;
   /**
@@ -440,6 +449,14 @@ export interface PlanRun {
   readonly origin?: RunPlanOrigin;
 }
 
+/** Server-only owner and epoch proof for one explicitly confirmed first install. */
+export interface InitialInstallContinuation {
+  readonly attemptId: string;
+  readonly ownerAccountId: string;
+  readonly ownershipEpoch: number;
+  readonly managementEpoch: number;
+}
+
 /**
  * Capsule context recorded on a PlanRun. Locates the run's Capsule +
  * environment within its Workspace so the RunOwner can build the
@@ -455,7 +472,7 @@ export interface PlanRunCapsuleContext {
 
 export type PublicPlanRun = Omit<
   PlanRun,
-  "executionInputsDigest" | "providerLockArtifact" | "pendingAutoApplyRunId" | "rollbackInstallConfig"
+  "runnerAssignment" | "executionInputsDigest" | "providerLockArtifact" | "pendingAutoApplyRunId" | "rollbackInstallConfig" | "initialInstall"
 >;
 
 export interface PlanRunSummary {
@@ -599,6 +616,10 @@ export type OpenTofuOutputEnvelope = Readonly<
 >;
 
 export interface ListRunnerProfilesResponse {
+  readonly runnerImages?: import("./install-plans.ts").ListOpenGitInstallPlansResponse["runnerImages"];
+  readonly runnerConnectionNames?: Readonly<Record<string, string>>;
+  /** Account-scoped connections using operator compute. Display only. */
+  readonly operatorRunnerProfileIds?: readonly string[];
   readonly runnerProfiles: readonly RunnerProfile[];
 }
 

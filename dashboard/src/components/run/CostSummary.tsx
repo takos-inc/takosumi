@@ -2,35 +2,44 @@
  * Pre-apply cost / shortfall panel — backend-computed values only.
  *
  * Renders one {@link RunCostDisplayState} (lib/run-cost.ts): a positive
- * estimate, an explicit "unrated" line for measured-but-unpriced usage, and an
+ * estimate, an explicit "unrated" line for an unavailable USD estimate, and an
  * explicit "unavailable" line when the cost read failed — an unknown cost is
- * never presented as free. A rated zero or a billing-disabled workspace has no
- * line of its own, so the panel then renders only for a blocked decision (and
- * nothing at all otherwise).
+ * never presented as free. A rated zero or plain disabled showback only
+ * renders a blocked decision. Additional host evidence with disabled
+ * showback keeps the estimate unknown.
  */
 import "../../styles/wave-a.css";
-import { For, Match, Show, Switch } from "solid-js";
+import "./CostSummary.css";
+import { createUniqueId, For, Match, Show, Switch } from "solid-js";
 import { t } from "../../i18n/index.ts";
 import { hasPlatformExtensionCapability } from "../../lib/runtime-capabilities.ts";
+import { formatRunCostReason } from "./cost-reason.ts";
 import {
   formatUsdMicros,
   runCostDisplayHasContent,
   type RunCostDisplayState,
 } from "../../lib/run-cost.ts";
+import { billingReadOnly } from "../../views/account/lib/billing-display.ts";
 import { Button } from "../ui/index.ts";
 
 export interface CostSummaryProps {
   readonly state: RunCostDisplayState;
+  /** Keep the app handoff in its original tab, out of billing and its referrer. */
+  readonly preserveReview?: boolean;
 }
 
 export default function CostSummary(props: CostSummaryProps) {
+  const returnHintId = createUniqueId();
   const cost = () =>
     props.state.kind === "unavailable" ? undefined : props.state.cost;
   const estimatedUsdMicros = () =>
     props.state.kind === "estimated" ? props.state.estimatedUsdMicros : 0;
   // The host's structured decision, never inferred from error-code prefixes.
-  const blocked = () => cost()?.blocked === true;
-  const reasons = () => cost()?.reasons ?? [];
+  const blocked = () =>
+    props.state.kind === "unavailable" ? props.state.blocked === true : cost()?.blocked === true;
+  const readOnly = billingReadOnly();
+  const reasons = () => (cost()?.reasons ?? []).filter(reason => !readOnly ||
+    reason === "monthly_spending_limit" || reason === "insufficient_funds");
   const commercialBilling = () =>
     hasPlatformExtensionCapability("billing.commercial.v1");
   return (
@@ -55,22 +64,25 @@ export default function CostSummary(props: CostSummaryProps) {
           <p class="wa-error">{t("run.cost.capacityBlocked")}</p>
           <Show when={reasons().length > 0}>
             <ul class="wa-cost-reasons">
-              <For each={reasons()}>{(reason) => <li>{reason}</li>}</For>
+              <For each={reasons()}>{(reason) => <li>{formatRunCostReason(reason)}</li>}</For>
             </ul>
           </Show>
-          <Show
-            when={commercialBilling()}
-            fallback={
-              <>
-                <p class="muted">{t("run.cost.operatorHelp")}</p>
-                <Button variant="secondary" size="sm" href="/account/billing">
-                  {t("run.cost.quotaCta")}
-                </Button>
-              </>
-            }
-          >
-            <Button variant="secondary" size="sm" href="/account/billing">
-              {t("run.cost.billingCta")}
+          <Show when={!commercialBilling()}>
+            <p class="muted">{t("run.cost.operatorHelp")}</p>
+          </Show>
+          <Show when={!readOnly}>
+            <Show when={props.preserveReview}>
+              <p class="muted" id={returnHintId}>{t("run.cost.returnToReview")}</p>
+            </Show>
+            <Button
+              variant="secondary"
+              size="sm"
+              href="/account/billing"
+              aria-describedby={props.preserveReview ? returnHintId : undefined}
+              target={props.preserveReview ? "_blank" : undefined}
+              rel={props.preserveReview ? "noopener noreferrer" : undefined}
+            >
+              {commercialBilling() ? t("run.cost.billingCta") : t("run.cost.quotaCta")}
             </Button>
           </Show>
         </Show>

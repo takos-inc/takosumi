@@ -4,6 +4,7 @@ import {
   compileOpenTofuConfigurationGraph,
   compileOpenTofuConfigurationGraphFromLoader,
   discoverOpenTofuModules,
+  incompatibleProviderLocks,
   parseOpenTofuProviderLockObservation,
   type OpenTofuSourceFile,
 } from "../../../../lib/opentofu-configuration/src/mod.ts";
@@ -895,4 +896,34 @@ test("module discovery fails closed when a remote module can hide provider requi
   expect(discovered.diagnostics.map((entry) => entry.code)).toContain(
     "remote_module_source_unresolved",
   );
+});
+
+test("provider lock versions must satisfy the declared OpenTofu constraints, never lock comments or hints", () => {
+  const source = "registry.example/team/pkg";
+  const accepts = (constraint: string, version: string) => {
+    const observed = parseOpenTofuProviderLockObservation(`
+      provider "${source}" {
+        # version = "7.7.7"
+        version = "${version}"
+        constraints = "~> 9.0"
+        hashes = ["h1:fixture"]
+      }
+    `);
+    return observed.complete && incompatibleProviderLocks([{ source, constraint }], observed).length === 0;
+  };
+  for (const [constraint, version, expected] of [
+    ["~> 5.0", "5.9.7", true], ["~> 5.0", "6.0.0", false],
+    ["~> 5.1.3", "5.1.10", true], ["~> 5.1.3", "5.2.0", false],
+    [">= 1, < 2, != 1.2.3", "1.2.3", false], [">= 1, < 2, != 1.2.3", "1.2.4", true],
+    ["> 2.10, <= 2.11", "2.11.0", true], ["> 2.10", "2.9.9", false],
+    ["= 2.0.0-rc.1", "2.0.0-rc.1", true], [">= 1.0", "2.0.0-rc.1", false],
+    ["2.0.0", "2.0.0+build", true], ["~> 2.x", "2.0.0", false],
+    ["< 9007199254740993", "9007199254740992.0.0", true],
+  ] as const) expect(accepts(constraint, version)).toBe(expected);
+  for (const body of ['version = "1.2"', 'version = var.foo', 'version = "1.2.3" version = "1.2.3"']) {
+    expect(parseOpenTofuProviderLockObservation(`provider "${source}" { ${body} }`).complete).toBe(false);
+  }
+  expect(parseOpenTofuProviderLockObservation(
+    'provider "team/pkg" {}\nprovider "registry.opentofu.org/team/pkg" {}',
+  ).complete).toBe(false);
 });

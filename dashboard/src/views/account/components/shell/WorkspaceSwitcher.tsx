@@ -5,14 +5,15 @@ import { appOwnershipAvailable } from "../../../../lib/control-api.ts";
 import { listWorkspacesCached } from "../../../../lib/workspace-list.ts";
 import { clearStoredWorkspaceId, currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "../../../../lib/workspace-state.ts";
 import { workspaceName } from "../../../../lib/workspace-labels.ts";
-import { fetchFailedMessage } from "../../../../lib/error-copy.ts";
+import { fetchFailedMessage } from "../../../../lib/error-copy-core.ts";
 import { Select } from "../../../../components/ui/index.ts";
 import { t } from "../../../../i18n/index.ts";
 
 export default function WorkspaceSwitcher() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [legacy] = createResource(async () => !await appOwnershipAvailable());
+  const browsesApps = location.pathname === "/" || /^\/new\/?$/iu.test(location.pathname);
+  const [legacy] = createResource(async () => !await appOwnershipAvailable(undefined, { probeOnly: !browsesApps }));
   const [workspaces, { refetch }] = createResource(
     () => !legacy.error && legacy() === true,
     () => listWorkspacesCached({ selectedWorkspaceId: currentWorkspaceId() || undefined }),

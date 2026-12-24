@@ -8,7 +8,8 @@ import {
   type FeedEntry,
   isNotificationAcknowledged,
   liveAttentionBadgeCount,
-  primeHomeNotificationFeed,
+  notificationFeed,
+  refreshNotificationFeed,
   readAcknowledgedAt,
   refreshWorkspaceNotificationFeed,
   setNotificationSubject,
@@ -372,19 +373,169 @@ describe("Workspace-scoped TopBar notification feed", () => {
     }) as typeof fetch;
 
     const [first, second] = await Promise.all([
-      refreshWorkspaceNotificationFeed("workspace_concurrent", {
-        force: true,
-      }),
-      refreshWorkspaceNotificationFeed("workspace_concurrent", {
-        force: true,
-      }),
+      refreshWorkspaceNotificationFeed("workspace_concurrent"),
+      refreshWorkspaceNotificationFeed("workspace_concurrent"),
     ]);
 
     expect(calls).toBe(1);
     expect(first).toEqual(second);
   });
 
-  test("syncLiveNeedsAttentionAppsCount(0) preserves legacy fallback when server omitted liveAttention, and updates normally once primed", () => {
+  test("force: true bypasses in-flight dedup and prevents slower non-forced reads from overwriting fresher feeds", async () => {
+    // 1. Shared personal notification feed (`refreshNotificationFeed`)
+    clearNotificationFeeds();
+    const slowShared = Promise.withResolvers<Response>();
+    const fastShared = Promise.withResolvers<Response>();
+    let sharedCalls = 0;
+    globalThis.fetch = (async () => {
+      sharedCalls += 1;
+      return sharedCalls === 1 ? slowShared.promise : fastShared.promise;
+    }) as typeof fetch;
+
+    const slowSharedReq = refreshNotificationFeed();
+    const forcedSharedReq = refreshNotificationFeed({ force: true });
+    expect(sharedCalls).toBe(2);
+
+    const freshSharedEntry = entry("ws_fresh", "run.failed");
+    const staleSharedEntry = entry("ws_stale", "run.failed");
+    fastShared.resolve(Response.json({ notifications: [freshSharedEntry] }));
+    expect(await forcedSharedReq).toEqual([freshSharedEntry]);
+
+    slowShared.resolve(Response.json({ notifications: [staleSharedEntry] }));
+    expect(await slowSharedReq).toEqual([staleSharedEntry]);
+
+    // Subsequent cached read returns the fresher forced snapshot.
+    expect(await refreshNotificationFeed()).toEqual([freshSharedEntry]);
+    expect(sharedCalls).toBe(2);
+
+    // 2. Workspace-scoped notification feed (`refreshWorkspaceNotificationFeed`)
+    clearNotificationFeeds();
+    const slowWs = Promise.withResolvers<Response>();
+    const fastWs = Promise.withResolvers<Response>();
+    let wsCalls = 0;
+    globalThis.fetch = (async () => {
+      wsCalls += 1;
+      return wsCalls === 1 ? slowWs.promise : fastWs.promise;
+    }) as typeof fetch;
+
+    const slowWsReq = refreshWorkspaceNotificationFeed("ws_race");
+    const forcedWsReq = refreshWorkspaceNotificationFeed("ws_race", { force: true });
+    expect(wsCalls).toBe(2);
+
+    const freshEvent = entry("ws_race", "run.failed").event;
+    const staleEvent = { ...freshEvent, id: "evt_stale" };
+    fastWs.resolve(Response.json({ events: [freshEvent] }));
+    await forcedWsReq;
+
+    slowWs.resolve(Response.json({ events: [staleEvent] }));
+    await slowWsReq;
+
+    expect(workspaceNotificationFeed("ws_race")?.map((item) => item.event.id)).toEqual([
+      freshEvent.id,
+    ]);
+  });
+
+  test("non-forced A to B to A reuses in-flight A and still publishes A for shared and workspace feeds", async () => {
+    // 1. Shared feed (`refreshNotificationFeed`)
+    clearNotificationFeeds();
+    const sharedA = Promise.withResolvers<Response>();
+    const sharedB = Promise.withResolvers<Response>();
+    const sharedScopes: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const id =
+        new URL(String(input), "https://dashboard.test").searchParams.get(
+          "workspaceId",
+        ) ?? "";
+      sharedScopes.push(id);
+      return id === "ws_a" ? sharedA.promise : sharedB.promise;
+    }) as typeof fetch;
+
+    const firstA = refreshNotificationFeed({ selectedWorkspaceId: "ws_a" });
+    const middleB = refreshNotificationFeed({ selectedWorkspaceId: "ws_b" });
+    const reusedA = refreshNotificationFeed({ selectedWorkspaceId: "ws_a" });
+    expect(sharedScopes).toEqual(["ws_a", "ws_b"]);
+
+    const entryA = entry("ws_a", "run.failed");
+    const entryB = entry("ws_b", "run.failed");
+    sharedB.resolve(Response.json({ notifications: [entryB] }));
+    expect(await middleB).toEqual([entryB]);
+    // B settled while A is the latest requested scope, so B must not publish.
+    expect(notificationFeed()).toBeUndefined();
+
+    sharedA.resolve(Response.json({ notifications: [entryA] }));
+    const [firstAResult, reusedAResult] = await Promise.all([firstA, reusedA]);
+    expect(firstAResult).toEqual([entryA]);
+    expect(reusedAResult).toEqual([entryA]);
+    expect(notificationFeed()).toEqual([entryA]);
+
+    // 2. Workspace-scoped feed (`refreshWorkspaceNotificationFeed`)
+    clearNotificationFeeds();
+    const wsA = Promise.withResolvers<Response>();
+    const wsB = Promise.withResolvers<Response>();
+    const wsCalls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input);
+      wsCalls.push(path);
+      return path.includes("/ws_a/") ? wsA.promise : wsB.promise;
+    }) as typeof fetch;
+
+    const firstWsA = refreshWorkspaceNotificationFeed("ws_a");
+    const middleWsB = refreshWorkspaceNotificationFeed("ws_b");
+    const reusedWsA = refreshWorkspaceNotificationFeed("ws_a");
+    expect(wsCalls).toEqual([
+      "/api/v1/workspaces/ws_a/activity?limit=50",
+      "/api/v1/workspaces/ws_b/activity?limit=50",
+    ]);
+
+    wsB.resolve(Response.json({ events: [entryB.event] }));
+    await middleWsB;
+    expect(workspaceNotificationFeed("ws_b")).toBeUndefined();
+
+    wsA.resolve(Response.json({ events: [entryA.event] }));
+    const [wsAResult, wsAReusedResult] = await Promise.all([firstWsA, reusedWsA]);
+    expect(wsAResult).toEqual([entryA]);
+    expect(wsAReusedResult).toEqual([entryA]);
+    expect(workspaceNotificationFeed("ws_a")).toEqual([entryA]);
+  });
+
+  test("late acknowledgeNotifications server response cannot pollute a switched account", async () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => store.set(key, value),
+        removeItem: (key: string) => store.delete(key),
+      },
+    });
+    const pendingAck = Promise.withResolvers<Response>();
+    globalThis.fetch = (async () => pendingAck.promise) as typeof fetch;
+
+    try {
+      const ev = appEvent("fail_alice", "run.failed", "cap_a", "2026-10-29T04:00:00.000Z", { phase: "apply" });
+      setNotificationSubject("user_alice");
+      acknowledgeNotifications([ev]);
+
+      // Switch to Bob before Alice's server ack completes.
+      setNotificationSubject("user_bob");
+      expect(readAcknowledgedAt()).toBe(0);
+
+      pendingAck.resolve(
+        Response.json({ acknowledgedAt: "2026-10-29T09:00:00.000Z" }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(readAcknowledgedAt()).toBe(0);
+      expect(store.has("takosumi.notifications.acknowledgedAt:user_bob")).toBe(false);
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+
+  test("syncLiveNeedsAttentionAppsCount(0) preserves legacy fallback when server omitted liveAttention, and updates normally once primed", async () => {
     clearNotificationFeeds();
     // Server returned no liveAttention (legacy / minimal mock) -> syncing 0 must NOT clobber fallback.
     expect(liveAttentionBadgeCount()).toBeUndefined();
@@ -399,9 +550,14 @@ describe("Workspace-scoped TopBar notification feed", () => {
 
     // Server-primed liveAttention updates cleanly to 0 while preserving pendingApprovals.
     clearNotificationFeeds();
-    primeHomeNotificationFeed([], {
-      liveAttention: { needsAttentionApps: 1, pendingApprovals: 1 },
-    });
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (!String(input).includes("includeNotifications=true")) return new Response(null, { status: 404 });
+      return Response.json({
+        notifications: [],
+        liveAttention: { needsAttentionApps: 1, pendingApprovals: 1 },
+      });
+    }) as typeof fetch;
+    await refreshNotificationFeed({ force: true });
     expect(liveAttentionBadgeCount()).toBe(2);
     syncLiveNeedsAttentionAppsCount(0);
     expect(liveAttentionBadgeCount()).toBe(1);

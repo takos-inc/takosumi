@@ -1,12 +1,22 @@
 # Takosumi hosted service
 
 The Takosumi hosted service runs OpenTofu modules from Git and connects them to
-the cloud services they need. A Workspace keeps the plan,
-apply, state, outputs, audit, usage, and prepaid credit together.
+the cloud services they need. A Workspace keeps Plans, Applies, state,
+outputs, audit and usage together. Your organization owns the billing account.
 
-> **Availability:** `app.takosumi.com` is live as a **free-tier-only launch**.
-> No credit card is required: use `app.takosumi.com` free Run quotas together with Takoserver's `$1.50/month` personal-organization free credit.
-> Paid plans and commercial billing are planned for a later GA release. The Dashboard and the authenticated Takosumi catalog expose the current `available` state.
+**Takosumi is free. No card is required.** Manage apps, connect your cloud,
+store OpenTofu state and use your own Runner for free. Your cloud provider
+charges separately for its services.
+
+The official Runner and app hosting on Takoserver share one Takoserver
+subscription at $2 per organization each month plus usage.
+The new offer is not yet available for purchase or live billing. You can review
+[prices and terms](./pricing.md) before subscribing. Signing in does not
+start a subscription. If an earlier approved order specifies prepayment in JPY, see
+[Prepaid billing in Japanese yen](./prepaid.md).
+
+The dashboard and the authenticated Takosumi catalog show the current
+`available` state.
 
 ## Your first install
 
@@ -22,7 +32,9 @@ apply, state, outputs, audit, usage, and prepaid credit together.
 5. Once nothing is missing, Takosumi says **Checking what will be created** and shows a cost estimate (or says when the cost can't be estimated).
    This check creates nothing in your cloud. Open **Resource details** to see what will be created; details open automatically for changes to existing resources or deletions.
    While preparing, Takosumi shows the next input or the current progress. When the review is ready, it shows **Install** with the numbers of resources to create, change, or delete and the cost estimate.
-   Nothing is applied until you press **Install** (changes that delete or replace something need an extra confirmation). Nothing applies automatically, and reloading or opening a URL never grants consent.
+   Pressing **Install** can complete a straightforward installation in one step.
+   A positive or unknown estimate pauses for review. Deletions and replacements
+   require extra confirmation. Reloading or opening a URL never grants consent.
 6. When the install finishes, the same screen offers **Open** (when the app has an authorized screen)
    and **Manage app** (the app's own page). Failures show the reason and the next step, and can be
    retried with a new review without discarding partially created state.
@@ -74,7 +86,7 @@ The Takosumi hosted service provides:
 
 - the hosted dashboard, Accounts, runner, state, outputs, and audit;
 - provider connections and runner-only credential materialization;
-- prepaid credit, usage, quota, and spend guards;
+- billing, usage, quotas and spending limits;
 - available hosted services and standard protocol endpoints; and
 - Interface and InterfaceBinding authorization for deployed services.
 
@@ -86,13 +98,14 @@ a hosted service.
 
 [Takoform](https://takoform.com/) owns the portable Form specification, Host API, and OpenTofu providers (`takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`).
 [Takoserver](https://takoserver.com/) is an independent, self-hostable cloud control plane and Takoform Host.
-From `app.takosumi.com`, you can connect Takoserver (`takoform.com/v1`) via Direct Login without a credit card and start with its `$1.50/month` personal-organization free credit.
+You can connect Takoserver (`takoform.com/v1`) via Direct Login. Your
+organization's active contract determines its allowance and currency.
 
 Takoform is still an ordinary provider rather than a hidden runner mode. The hosted-service default uses ProviderConnection and ProviderBinding, and users may replace it with their own compatible Host connection or external cloud providers (Cloudflare, AWS, Google Cloud, GitHub, and more).
 
 ## Data endpoints
 
-During the free-tier launch, `app.takosumi.com` provides the control plane (dashboard, Accounts, OpenTofu runner, state, and audit) and does not mount S3-compatible object gateway or OpenAI-compatible AI gateway endpoints. Data paths, when offered by a hosted service, are never creation APIs: the repository's provider graph always owns lifecycle, and outputs and Interfaces provide the endpoint and authorization.
+`app.takosumi.com` provides the control plane (dashboard, Accounts, OpenTofu runner, state, and audit) and does not mount S3-compatible object gateway or OpenAI-compatible AI gateway endpoints. Data paths, when offered by a hosted service, are never creation APIs: the repository's provider graph always owns lifecycle, and outputs and Interfaces provide the endpoint and authorization.
 
 - [Resources and providers](./resources.md)
 - [Data endpoints](./endpoints.md)

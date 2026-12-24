@@ -1,23 +1,157 @@
-import { createEffect, type JSX, on, Show, Suspense } from "solid-js";
+import { createEffect, createUniqueId, ErrorBoundary, type JSX, lazy, on, onCleanup, onMount, Show, Suspense } from "solid-js";
 import { A, useIsRouting, useLocation } from "@solidjs/router";
+import { createTabBrowse, TabBrowseContext } from "../../../../lib/tab-browse.ts";
+import {
+  cancelConfirmDialog,
+  hasPendingConfirm,
+  useConfirmDialogActions,
+  useConfirmDialogState,
+} from "../../../../lib/confirm-dialog.ts";
+import { routeModule } from "../../../../lib/route-module.ts";
 import TopBar from "./TopBar.tsx";
 import MobileTabs from "./MobileTabs.tsx";
-import { ConfirmDialogRenderer } from "../../../../components/ConfirmDialogRenderer.tsx";
+import { StartupStatus } from "../../../../components/StartupStatus.tsx";
 import RouteErrorBoundary from "../../../../components/RouteErrorBoundary.tsx";
 import { Spinner } from "../../../../components/ui/index.ts";
 import { t, type MessageKey } from "../../../../i18n/index.ts";
-import { GIT_INSTALL_ENTRY } from "../../../../lib/install-link.ts";
-// Dashboard design system (tokens → base → components → shell → views). Imported once
-// here so every screen wrapped in <AppShell> gets the styles even when the
-// dashboard is consumed via the in-process takos-web alias.
+import { GIT_INSTALL_ENTRY } from "../../../../lib/app-url.ts";
+// Dashboard design system (tokens → base → components → components-app → auth-panel → shell → views).
+// Imported once here so every screen wrapped in <AppShell> gets the styles even
+// when the dashboard is consumed via the in-process takos-web alias.
 import "../../../../styles/tokens.css";
 import "../../../../styles/base.css";
 import "../../../../styles/components.css";
+import "../../../../styles/components-app.css";
+import "../../../../styles/auth-panel.css";
 import "../../../../styles/shell.css";
 import "../../../../styles/views.css";
 
 interface Props {
   children: JSX.Element;
+}
+
+// Keep the modal overlay, its stylesheet, and modal-dialog/modal-inert helpers
+// out of cold signed-in route loads until a user opens a confirmation.
+const ConfirmDialogRenderer = lazy(
+  routeModule(() => import("../../../../components/ConfirmDialogRenderer.tsx")),
+);
+
+/**
+ * Zero-extra-import synchronous confirmation modal shown only when lazy
+ * `ConfirmDialogRenderer` fails to load (offline or post-deploy stale chunk).
+ * Ensures dirty-form reload, dirty-navigation leave, and destructive confirms
+ * never deadlock or silently resolve to `false`.
+ */
+function ConfirmDialogFallback() {
+  const state = useConfirmDialogState();
+  const { handleConfirm, handleCancel } = useConfirmDialogActions();
+  const titleId = createUniqueId();
+  const messageId = createUniqueId();
+  let dialogRef: HTMLDivElement | undefined;
+  let cancelRef: HTMLButtonElement | undefined;
+  let confirmRef: HTMLButtonElement | undefined;
+
+  onMount(() => {
+    const previousFocus =
+      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    let closed = false;
+    queueMicrotask(() => {
+      if (!closed) (cancelRef ?? dialogRef)?.focus({ preventScroll: true });
+    });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (event.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        event.stopPropagation();
+        handleCancel();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const first = cancelRef;
+      const last = confirmRef;
+      if (!first || !last) {
+        event.preventDefault();
+        dialogRef?.focus({ preventScroll: true });
+        return;
+      }
+      const active = document.activeElement;
+      if (active !== first && active !== last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus({ preventScroll: true });
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus({ preventScroll: true });
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("keydown", onKeyDown, true);
+    }
+    onCleanup(() => {
+      closed = true;
+      if (typeof document !== "undefined") {
+        document.removeEventListener("keydown", onKeyDown, true);
+      }
+      if (previousFocus?.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    });
+  });
+
+  return (
+    <Show when={state().isOpen}>
+      <div
+        class="tg-modal-backdrop"
+        data-testid="confirm-dialog-fallback"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) handleCancel();
+        }}
+      >
+        <div
+          class="tg-modal"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          aria-describedby={messageId}
+          tabindex="-1"
+          ref={dialogRef}
+        >
+          <h2 id={titleId} class="tg-modal-title">
+            {state().title}
+          </h2>
+          <p id={messageId} class="tg-modal-message">
+            {state().message}
+          </p>
+          <div class="tg-modal-actions">
+            <button
+              type="button"
+              class="tg-btn tg-btn-secondary"
+              ref={cancelRef}
+              onClick={() => handleCancel()}
+            >
+              {state().cancelText || t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              class="tg-btn"
+              classList={{
+                "tg-btn-danger": Boolean(state().danger),
+                "tg-btn-primary": !state().danger,
+              }}
+              ref={confirmRef}
+              onClick={() => handleConfirm()}
+            >
+              {state().confirmText || t("common.ok")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Show>
+  );
 }
 
 const loadingPageTitles = new Map<string, MessageKey>([
@@ -31,11 +165,45 @@ const loadingPageTitles = new Map<string, MessageKey>([
   ["notifications", "nav.notifications"],
 ]);
 
+const INSTALL_ATTEMPT_PARAM = "installPlan";
+const CHOOSE_STORE_CONFIGURATION_PARAM = "chooseConfiguration";
+
+/**
+ * Mirrors `installPageIdentity` in `views/new/install-route.ts` locally
+ * without importing `/new` URL helpers so `ShellLayout` keeps install-attempt
+ * chunks out of startup loads.
+ */
+function installPageIdentity(pathname: string, search: string): string {
+  const params = new URLSearchParams(search);
+  params.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
+  params.delete(INSTALL_ATTEMPT_PARAM);
+  const query = params.toString();
+  return query ? `${pathname}?${query}` : pathname;
+}
+
+// A control can be within the viewport but underneath fixed navigation.
+// Native Tab scrolling does not consistently account for those overlays.
+function revealKeyboardFocus(event: FocusEvent & { currentTarget: HTMLDivElement }) {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || !target.matches(":focus-visible") ||
+    target.matches("main, [tabindex='-1']") || target.closest("dialog, [aria-modal='true']")) return;
+  const shell = event.currentTarget.parentElement;
+  const header = shell?.querySelector(".topbar")?.getBoundingClientRect();
+  const tabs = shell?.querySelector(".mobile-tabs")?.getBoundingClientRect();
+  const top = (header?.bottom ?? 0) + 6;
+  const bottom = (tabs?.height ? tabs.top : window.innerHeight) - 6;
+  const rect = target.getBoundingClientRect();
+  if (!rect.height || rect.height > bottom - top) return;
+  const delta = rect.top < top ? rect.top - top : rect.bottom > bottom ? rect.bottom - bottom : 0;
+  if (delta) window.scrollBy({ top: delta, behavior: "instant" });
+}
+
 /**
  * Desktop destinations and account controls share the header. Phones use bottom tabs.
  */
 export default function AppShell(props: Props) {
   const location = useLocation();
+  const browse = createTabBrowse();
   const loadingPageTitle = () =>
     location.pathname + location.search === GIT_INSTALL_ENTRY
       ? "installStore.fromGit"
@@ -61,6 +229,7 @@ export default function AppShell(props: Props) {
   const pageKey = () => {
     const segments = location.pathname.split("/").filter(Boolean);
     if (segments[0] === "account") return "account";
+    if (segments[0] === "new") return installPageIdentity(location.pathname, location.search);
     return location.pathname;
   };
   let lastSettledPage = pageKey();
@@ -70,11 +239,25 @@ export default function AppShell(props: Props) {
       ([key, routing]) => {
         if (routing || key === lastSettledPage) return;
         lastSettledPage = key;
-        mainRef?.focus();
+        // The router already positions the new page. Focusing a tall main
+        // can otherwise scroll its heading behind the sticky header.
+        mainRef?.focus({ preventScroll: true });
       },
       { defer: true },
     ),
   );
+  createEffect(
+    on(
+      () => `${location.pathname}${location.search}${location.hash}`,
+      () => {
+        if (hasPendingConfirm()) cancelConfirmDialog();
+      },
+      { defer: true },
+    ),
+  );
+  onCleanup(() => {
+    cancelConfirmDialog();
+  });
   return (
     <div class="app-shell">
       {/* The router intercepts same-origin anchors and only scrolls the hash
@@ -93,7 +276,7 @@ export default function AppShell(props: Props) {
         {t("shell.skipToContent")}
       </a>
       <TopBar />
-      <div class="app-shell-main">
+      <div class="app-shell-main" onFocusIn={revealKeyboardFocus}>
         <div
           class="route-progress"
           classList={{ active: isRouting() }}
@@ -121,16 +304,20 @@ export default function AppShell(props: Props) {
               fallback={
                 <div class="route-loading" data-route-pending>
                   <Show when={loadingPageTitle()}>{(key) => <h1 class="tg-page-title">{t(key())}</h1>}</Show>
-                  <p role="status"><Spinner decorative size={18} />{t("common.loading")}</p>
+                  <StartupStatus>
+                    <p role="status"><Spinner decorative size={18} />{t("common.loading")}</p>
+                  </StartupStatus>
                 </div>
               }
             >
-              {props.children}
+              <TabBrowseContext.Provider value={browse}>
+                {props.children}
+              </TabBrowseContext.Provider>
             </Suspense>
           </RouteErrorBoundary>
         </main>
-        <footer class="app-shell-footer" aria-label={t("legal.policiesNav")}>
-          <nav class="app-shell-footer-links">
+        <footer class="app-shell-footer">
+          <nav class="app-shell-footer-links" aria-label={t("legal.policiesNav")}>
             <A href="/legal/terms-of-service">{t("auth.termsOfService")}</A>
             <A href="/legal/privacy-policy">{t("auth.privacyPolicy")}</A>
             <A href="/support">{t("auth.support")}</A>
@@ -138,7 +325,18 @@ export default function AppShell(props: Props) {
         </footer>
       </div>
       <MobileTabs />
-      <ConfirmDialogRenderer />
+      <Show when={hasPendingConfirm()}>
+        <ErrorBoundary
+          fallback={(error) => {
+            console.error("[dashboard] ConfirmDialogRenderer load error", error);
+            return <ConfirmDialogFallback />;
+          }}
+        >
+          <Suspense>
+            <ConfirmDialogRenderer />
+          </Suspense>
+        </ErrorBoundary>
+      </Show>
     </div>
   );
 }

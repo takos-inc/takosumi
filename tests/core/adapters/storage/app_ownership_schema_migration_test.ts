@@ -201,3 +201,38 @@ test("Postgres v125 adds the same list visibility indexes after unchanged v124",
     }
   } finally { await client.close(); }
 });
+
+test("D1 v80 and Postgres v126 add scoped Runner preference storage", async () => {
+  const d1 = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(d1, { throughMigrationVersion: 79 });
+  const priorRows = (await d1.prepare("select version,name,checksum from schema_migrations where version=79").all()).results;
+  await ensureD1OpenTofuLedgerSchema(d1);
+  expect((await d1.prepare("pragma table_info(install_runner_preferences)").all()).results).toMatchObject([
+    { name: "actor_subject", type: "TEXT", notnull: 1, pk: 1 },
+    { name: "scope_key", type: "TEXT", notnull: 1, pk: 2 },
+    { name: "revision", type: "INTEGER", notnull: 1, pk: 0 },
+    { name: "runner_profile_id", type: "TEXT", notnull: 0, pk: 0 },
+  ]);
+  expect((await d1.prepare("select version,name,checksum from schema_migrations where version=79").all()).results).toEqual(priorRows);
+  await d1.prepare("insert into install_runner_preferences(actor_subject,scope_key,revision,runner_profile_id) values('actor','account',1,null)").run();
+  await d1.prepare("insert into install_runner_preferences(actor_subject,scope_key,revision,runner_profile_id) values('actor','workspace:ws1',2,'profile')").run();
+  expect((await d1.prepare("select actor_subject,scope_key,revision,runner_profile_id from install_runner_preferences order by scope_key").all()).results).toEqual([
+    { actor_subject: "actor", scope_key: "account", revision: 1, runner_profile_id: null },
+    { actor_subject: "actor", scope_key: "workspace:ws1", revision: 2, runner_profile_id: "profile" },
+  ]);
+  const postgres = await PGliteSqlClient.createThroughMigrationVersion(125);
+  try {
+    const migration = postgresStorageMigrationStatements.find(entry => entry.version === 126)!;
+    expect(migration.id).toBe("deploy.install_runner_preferences.create");
+    for (const statement of splitSqlStatements(migration.sql)) await postgres.exec(statement);
+    const columns = await postgres.rawQuery<{ column_name: string; is_nullable: string; data_type: string }>(
+      `select column_name, is_nullable, data_type from information_schema.columns where table_name='takosumi_install_runner_preferences' order by ordinal_position`,
+    );
+    expect(columns.rows).toEqual([
+      { column_name: "actor_subject", is_nullable: "NO", data_type: "text" },
+      { column_name: "scope_key", is_nullable: "NO", data_type: "text" },
+      { column_name: "revision", is_nullable: "NO", data_type: "integer" },
+      { column_name: "runner_profile_id", is_nullable: "YES", data_type: "text" },
+    ]);
+  } finally { await postgres.close(); }
+});

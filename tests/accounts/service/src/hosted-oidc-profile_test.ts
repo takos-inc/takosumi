@@ -12,8 +12,8 @@ import { resolveSharedAccountGrantSession, sharedGrantSubjectReader } from "../.
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import { WorkspacesService } from "../../../../core/domains/workspaces/mod.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import { resolve } from "node:path";
-import { Miniflare } from "miniflare";
 import { PGlite } from "@electric-sql/pglite";
 import { PostgresAccountsStore } from "../../../../accounts/service/src/postgres-store.ts";
 
@@ -24,6 +24,7 @@ const registrations = (): OidcClientRegistration[] => ["hosted", "takoserver"].m
   clientId, profile: "shared-account", enabled: true, clientSecret: `secret-${clientId}`,
   tokenEndpointAuthMethod: "client_secret_basic", allowedScopes: ["openid", "email", "profile", "offline_access"],
   redirectUris: [`https://${clientId}.example.test/auth/callback`],
+  ...(clientId === "hosted" ? {accessDeniedRedirectUris: ["https://hosted.example.test/auth/callback"]} : {}),
 }));
 
 async function fixture(store: AccountsStore = new InMemoryAccountsStore(), hostedAppAuthorizationClientId?: string) {
@@ -135,6 +136,79 @@ test("app authorization introspection returns only the configured RP's original 
   generation -= 1;
   await store.revokeHostedOidcGrant(record.sid!, Date.now());
   expect(await (await proofRequest(hosted.access_token).send()).json()).toEqual({ active: false });
+});
+
+test("hosted login reuses consent only for the current session, client and granted scopes", async () => {
+  const f = await fixture();
+  const scope = "openid email offline_access";
+  const authorize = (url: URL) => f.handler(new Request(url, { headers: { cookie: f.cookie } }));
+  await f.grant("hosted", scope);
+  const repeat = f.authorizeUrl("hosted", scope);
+  repeat.searchParams.set("state", "new-state");
+  repeat.searchParams.set("nonce", "new-nonce");
+  const response = await authorize(repeat);
+  expect(response.status).toBe(302);
+  const callback = new URL(response.headers.get("location")!);
+  expect(callback.searchParams.get("state")).toBe("new-state");
+  expect(callback.searchParams.get("code")).toStartWith("hcode_");
+  repeat.searchParams.set("prompt", "consent");
+  for (const url of [repeat, f.authorizeUrl("takoserver", scope), f.authorizeUrl("hosted")]) {
+    const page = await authorize(url);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('name="consent_transaction"');
+  }
+});
+
+test("a shared consent submitted after sign-out never starts a new sign-in", async () => {
+  for (const approve of ["no", "yes"]) {
+    const f = await fixture();
+    const url = f.authorizeUrl();
+    const transaction = await pendingConsent(f, url);
+    await f.store.deleteAccountSession(f.session.sessionId);
+    for (const cookie of ["", f.cookie]) {
+      const response = await f.handler(new Request(url, {
+        method: "POST", headers: { cookie, origin: issuer, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ consent_transaction: transaction, approve }),
+      }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("location")).toBeNull();
+    }
+  }
+});
+
+test("a callback without cancellation support never receives a denial redirect", async () => {
+  const f = await fixture();
+  const url = f.authorizeUrl("takoserver");
+  const page = await f.handler(new Request(url, { headers: { cookie: f.cookie } }));
+  const html = await page.text();
+  expect(html).toContain('name="approve" value="yes"');
+  expect(html).not.toContain('name="approve" value="no"');
+  const transaction = html.match(/name="consent_transaction" value="([^"]+)"/u)![1]!;
+  const result = await f.handler(new Request(url, {
+    method: "POST", headers: { cookie: f.cookie, origin: issuer },
+    body: new URLSearchParams({ consent_transaction: transaction, approve: "no" }),
+  }));
+  expect(result.status).toBe(400);
+  expect(result.headers.get("location")).toBeNull();
+  expect((await f.grant("takoserver")).code).toStartWith("hcode_");
+});
+
+test("declining shared login consumes the exact consent without granting access", async () => {
+  const f = await fixture();
+  const url = f.authorizeUrl();
+  const show = () => f.handler(new Request(url, { headers: { cookie: f.cookie, "accept-language": "ja" } }));
+  const html = await (await show()).text();
+  expect(html).toContain('name="approve" value="no">許可しない');
+  const transaction = html.match(/name="consent_transaction" value="([^"]+)"/u)![1]!;
+  const post = (approve: string) => f.handler(new Request(url, {
+    method: "POST", headers: { cookie: f.cookie, origin: issuer, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ consent_transaction: transaction, approve }),
+  }));
+  const denied = await post("no");
+  expect(denied.status).toBe(302);
+  expect(denied.headers.get("location")).toBe("https://hosted.example.test/auth/callback?error=access_denied&state=csrf-state");
+  expect((await post("yes")).status).toBe(400);
+  expect(await (await show()).text()).toContain('name="consent_transaction"');
 });
 
 test("hosted consent is browser-bound, single-use, exact-Origin and excludes silent first consent",async()=>{
@@ -833,7 +907,7 @@ test("signing-key rotation and verified-email changes preserve canonical identit
 test("workerd + native D1 completes hosted HTTP flow and refresh race with hashed custody",async()=>{
   const build=await Bun.build({entrypoints:[resolve(import.meta.dir,"../fixtures/hosted-oidc-runtime.ts")],target:"browser",format:"esm",minify:true});
   expect(build.success,build.logs.map(String).join("\n")).toBe(true);
-  const runtime=new Miniflare({compatibilityDate:"2026-07-17",modules:[{type:"ESModule",path:"hosted-oidc-runtime.mjs",contents:await build.outputs[0]!.text()}],d1Databases:["ACCOUNTS_TEST_DB"]});
+  const runtime=await isolatedWorkerRuntime({compatibilityDate:"2026-07-17",modules:[{type:"ESModule",path:"hosted-oidc-runtime.mjs",contents:await build.outputs[0]!.text()}],d1Databases:["ACCOUNTS_TEST_DB"]}, "database");
   try {
     const setup=await runtime.dispatchFetch(`${issuer}/__fixture/session`);const {cookie}=await setup.json() as {cookie:string};
     const challenge=base64UrlEncodeBytes(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));

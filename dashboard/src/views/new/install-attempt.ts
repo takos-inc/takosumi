@@ -9,10 +9,9 @@
  * cannot be pressed yet, and the requests the page may send.
  *
  * Invariants the page relies on:
- * - Opening a page sends nothing; the attempt starts only from Install.
- * - Applying is never a state of its own here: the review owns the one
- *   「許可してインストール」 click. A Plan is made on its own once nothing is
- *   missing; it creates nothing in the cloud.
+ * - Opening a page only reads. An Install click starts the attempt.
+ * - The service can continue an explicitly confirmed initial Plan. A
+ *   remaining decision belongs to the review of that exact Run.
  * - Inputs, setting values and secrets never enter the URL or browser storage.
  * - Setting values are sent only in the confirming answer (`continue`).
  */
@@ -36,62 +35,15 @@ import type { ProviderConnection } from "takosumi-contract";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { providerInstallSettings } from "../../../../providers/install-settings.ts";
 
-// --- URL ---------------------------------------------------------------------
-
-const ATTEMPT_PARAM = "installPlan";
-const ATTEMPT_ID = /^gip_[a-f0-9]{16}$/u;
-export const CHOOSE_STORE_CONFIGURATION_PARAM = "chooseConfiguration";
-/** App context and non-secret display preferences outside the Git prefill. */
-const CONTEXT_PARAMS = ["tcsBase", "tcsListing", ATTEMPT_PARAM, CHOOSE_STORE_CONFIGURATION_PARAM] as const;
-
-/** The attempt this URL names, when it names exactly one well-formed id. */
-export function installAttemptId(search: string): string | undefined {
-  const values = new URLSearchParams(search).getAll(ATTEMPT_PARAM);
-  return values.length === 1 && ATTEMPT_ID.test(values[0] ?? "")
-    ? values[0]
-    : undefined;
-}
-
-/**
- * The same query with the attempt locator set (or removed). Every other
- * parameter — the app's Git link, its Store listing, an app handoff — stays,
- * so a reload or a discard lands on the same app.
- */
-export function withInstallAttempt(
-  search: string,
-  attemptId: string | undefined,
-): string {
-  const params = new URLSearchParams(search);
-  params.delete(ATTEMPT_PARAM);
-  if (attemptId !== undefined) {
-    if (!ATTEMPT_ID.test(attemptId)) throw new TypeError("Invalid install attempt id");
-    params.set(ATTEMPT_PARAM, attemptId);
-  }
-  const query = params.toString();
-  return query ? `?${query}` : "";
-}
-
-export function hasGitInstallEntry(params: URLSearchParams): boolean {
-  const entries = params.getAll("entry");
-  return entries.length === 1 && entries[0] === "git";
-}
-
-/** The query without the locators, as the Git-link parser expects it. */
-export function withoutInstallContext(search: string): string {
-  const params = new URLSearchParams(search);
-  for (const key of CONTEXT_PARAMS) params.delete(key);
-  if (hasGitInstallEntry(params)) params.delete("entry");
-  const query = params.toString();
-  return query ? `?${query}` : "";
-}
-
-/** An old `/new?capsule=<id>` locator: that app's page owns it now. */
-export function legacyCapsuleLocator(search: string): string | undefined {
-  const values = new URLSearchParams(search).getAll("capsule");
-  return values.length === 1 && /^cap_[A-Za-z0-9_-]{1,128}$/u.test(values[0] ?? "")
-    ? values[0]
-    : undefined;
-}
+// Route matching imports the URL-only module directly.
+export {
+  CHOOSE_STORE_CONFIGURATION_PARAM,
+  hasGitInstallEntry,
+  installAttemptId,
+  legacyCapsuleLocator,
+  withInstallAttempt,
+  withoutInstallContext,
+} from "./install-attempt-url.ts";
 
 // --- Starting -----------------------------------------------------------------
 
@@ -118,6 +70,7 @@ export interface InstallCandidate {
   /** An existing attempt's environment; omitted on a brand-new install. */
   readonly environment?: string;
   readonly authConnectionId?: string;
+  readonly runnerProfileId?: string;
 }
 
 /** The value-free body that starts one attempt. */
@@ -147,7 +100,12 @@ export function attemptCreateRequest(
           },
         }
       : {}),
-    ...(modulePath ? { options: { modulePath } } : {}),
+    ...(modulePath || candidate.runnerProfileId
+      ? { options: {
+          ...(modulePath ? { modulePath } : {}),
+          ...(candidate.runnerProfileId ? { runnerProfileId: candidate.runnerProfileId } : {}),
+        } }
+      : {}),
   };
 }
 
@@ -166,6 +124,7 @@ export function restartRequest(
     modulePath: plan.options.modulePath ?? "",
     name: plan.capsule.name,
     environment: plan.capsule.environment,
+    ...(plan.options.runnerProfileId ? { runnerProfileId: plan.options.runnerProfileId } : {}),
     ...(plan.source.authConnectionId
       ? { authConnectionId: plan.source.authConnectionId }
       : {}),
@@ -439,6 +398,28 @@ export function selectedCandidate(
   );
 }
 
+/** A reconnect hint only. The coordinator must offer the verified row again. */
+export function expiredInstallProviders(
+  connections: readonly ProviderConnection[], principalId: string, workspaceId: string,
+): readonly string[] {
+  return connections.filter(connection => !connection.kind && connection.status === "expired" &&
+    connection.ownerAccountId === principalId &&
+    ((connection.scope === "personal" && connection.workspaceId === undefined) ||
+      (connection.scope === "workspace" && !!workspaceId && connection.workspaceId === workspaceId)))
+    .map(connection => connection.providerSource);
+}
+
+/** Only the coordinator can say whether a specific runtime version excluded connections. */
+export function connectionRecoveryKey(requirement: GitInstallPlanConnectionRequirement): MessageKey | undefined {
+  if (selectedCandidate(requirement)) return undefined;
+  if (!requirement.candidates.length) {
+    return requirement.incompatibleConnectionsHidden && requirement.runtimeInputProviderVersion
+      ? "installStore.connectionVersionMissing"
+      : "installStore.connectionRequired";
+  }
+  return requirement.selectedConnectionId ? "installStore.connectionNoLongerAvailable" : undefined;
+}
+
 /** Rows that still need a connection before the sheet can continue. */
 export function missingConnections(
   connections: readonly GitInstallPlanConnectionRequirement[],
@@ -618,6 +599,7 @@ export function replanRequest(
     modulePath: answers.modulePath ?? plan.options.modulePath ?? "",
     name: answers.name,
     environment: plan.capsule.environment,
+    ...(plan.options.runnerProfileId ? { runnerProfileId: plan.options.runnerProfileId } : {}),
     ...(plan.source.authConnectionId
       ? { authConnectionId: plan.source.authConnectionId }
       : {}),
@@ -837,6 +819,8 @@ export interface InstallLocalState {
   readonly nameInvalid?: boolean;
   /** The page still holds the person's answers (the sheet they saw). */
   readonly answersKept?: boolean;
+  /** Standard Cloudflare public URL auto-resolution is still in flight. */
+  readonly resolvingPublicUrl?: boolean;
 }
 
 export interface InstallView {
@@ -995,12 +979,15 @@ export function deriveInstallView(
   if (
     local.replanning === true &&
     view.stage !== "review" && view.stage !== "choose_module" && !failedWithAnswers &&
-    !(view.stage === "provide_inputs" && !view.readyToConfirm)
+    !(view.stage === "paused" && local.mutating !== true) &&
+    !(view.stage === "provide_inputs" && (!view.readyToConfirm || local.armed !== true || response?.canInstallInBackground === true))
   ) {
     return { ...view, applyBlock: "replanning", progress: "replanning" };
   }
   if (failedWithAnswers) return { ...view, applyBlock: "failed", progress: "failed" };
-  if (local.editing && (view.stage === "review" || view.stage === "provide_inputs")) {
+  // A draft does not remove an unmet requirement. Only promise to check it
+  // after editing when the user has actually supplied everything.
+  if (local.editing && (view.stage === "review" || (view.stage === "provide_inputs" && view.readyToConfirm))) {
     return { ...view, applyBlock: "editing" };
   }
   const phase = response?.installPlan.phase;
@@ -1018,8 +1005,28 @@ export function deriveInstallView(
     case "provide_inputs": {
       if (view.missingConnections.length > 0) return { ...view, applyBlock: "connections" };
       if (view.missingInterfaces.length > 0 || (response?.userAction.kind === "provide_inputs" && !awaitingResubmission(response.userAction) && response.userAction.missing.includes("interfaces"))) return { ...view, applyBlock: "interfaces" };
-      if (view.missingVariables.length > 0) return { ...view, applyBlock: "settings" };
+      if (view.missingVariables.length > 0) {
+        const autoResolvingOnly =
+          local.resolvingPublicUrl === true &&
+          response?.userAction.kind === "provide_inputs" &&
+          !awaitingResubmission(response.userAction) &&
+          view.missingVariables.every((name) => {
+            const variable = response.userAction.kind === "provide_inputs"
+              ? response.userAction.variables.find((field) => field.name === name)
+              : undefined;
+            const draft = local.drafts?.[name];
+            return Boolean(
+              variable &&
+              isCloudflarePublicUrl(variable) &&
+              (!draft?.touched || draft.publicEndpoint !== undefined),
+            );
+          });
+        return { ...view, applyBlock: autoResolvingOnly ? "checking" : "settings" };
+      }
       if (view.invalidVariables.length > 0 || view.nameProblem) return { ...view, applyBlock: "invalid" };
+      // A supported sheet needs a deliberate Install tap, not an automatic
+      // preview. Keep the usable primary action in place while editing.
+      if (response?.canInstallInBackground && !local.confirming) return view;
       // Complete: a reopened attempt waits for the person; otherwise the
       // Plan is being asked for.
       if (!local.armed && !local.confirming) return { ...view, applyBlock: "paused", progress: "paused" };
@@ -1039,6 +1046,21 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
       return "installStore.problem.expired";
     case "workspace_management_changed":
       return "installStore.problem.workspaceChanged";
+    case "install_module_inspection_failed":
+      return "installStore.problem.inspectionFailed";
+    case "repository_install_ux_compatibility_report_unsupported":
+      return "installStore.problem.compatibility";
+    case "runner_connection_unavailable":
+    case "runner_settings_unavailable":
+    case "runner_profile_unavailable":
+    case "runner_capability_missing":
+      return "installStore.runnerProfileUnavailable";
+    case "source_sync_runner_rejected":
+      return "installStore.problem.syncRejected";
+    case "source_sync_runner_unavailable":
+      return "installStore.problem.syncUnavailable";
+    case "source_sync_revision_unavailable":
+      return "installStore.problem.syncRevision";
     case "source_sync_failed":
       return "installStore.problem.sourceSync";
     case "repository_install_module_index_unavailable":
@@ -1046,6 +1068,10 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
     case "repository_install_module_unavailable":
     case "install_module_unavailable":
       return "installStore.problem.module";
+    case "repository_install_ux_manifest_api_version_required":
+      return "installStore.problem.manifestVersion";
+    case "install_compilation_identity_changed":
+      return "installStore.problem.configurationChanged";
     case "generic_opentofu_compatibility_not_ready":
     case "generic_opentofu_compatibility_analysis_failed":
     case "generic_opentofu_variable_declarations_missing":
@@ -1053,6 +1079,7 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
       return "installStore.problem.compatibility";
     case "repository_install_ux_secret_materialization_required":
       return "installStore.problem.secretSetting";
+    case "interface_candidate_unavailable":
     case "interface_link_unavailable":
       return "installStore.problem.interfaceUnavailable";
     case "interface_choice_conflict":
@@ -1082,24 +1109,18 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
     case "free_quota_connections_exceeded":
       return "controlError.freeQuotaConnections";
     case "source_build_disabled":
+    case "repository_source_build_disabled":
       return "controlError.sourceBuildDisabled";
     default:
       return "installStore.problem.generic";
   }
 }
 
-/** `https://github.com/o/r.git` → `github.com/o/r`, for the provenance line. */
-export function repositoryLabel(url: string): string {
-  return url.trim().replace(/^https:\/\//u, "").replace(/\.git$/u, "")
-    .replace(/\/+$/u, "");
-}
-
-/** A ref as a person reads it: a full commit shortened, `HEAD` hidden. */
-export function versionLabel(ref: string | undefined): string | undefined {
-  const value = ref?.trim();
-  if (!value || value === "HEAD") return undefined;
-  return /^[0-9a-f]{40}$/iu.test(value) ? value.slice(0, 7) : value;
-}
+export {
+  repositoryLabel,
+  versionLabel,
+  versionSummaryLabel,
+} from "./install-labels.ts";
 
 /** Explicitly chosen provider instance, not an authority or a default mapping. */
 export type ConnectionSettingOrigin = {

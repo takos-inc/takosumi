@@ -1,0 +1,76 @@
+import { isAbsolute, join } from "node:path";
+import type { OpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
+import { frozenSource, verifyTransferState } from "../../core/domains/deploy-control/frozen_state_transfer.ts";
+import type { LocalOpenTofuStateArtifactStore } from "../../deploy/node-postgres/src/local-opentofu-runner.ts";
+import type { LocalRecoveryApprovalSelection } from "./local-operator-state-recovery.ts";
+import {
+  assertNewOwnerPrivateEvidenceTarget,
+  readOwnerPrivateApprovalTextFile,
+  writeNewPrivateEvidenceBytes,
+} from "./private-evidence-file.ts";
+
+type Selection = LocalRecoveryApprovalSelection;
+type Source = Selection & {
+  readonly store: OpenTofuControlStore;
+  readonly artifacts: Pick<LocalOpenTofuStateArtifactStore, "read">;
+};
+const fields = ["format", "purpose", "approvedOperatorId", "caseId", "selectedTargetId", "workspaceId",
+  "managementEpoch", "capsuleId", "environment", "generation", "stateVersionId", "createdByRunId",
+  "sourceSnapshotId", "plaintextSha256", "commandTimestamp", "expiresAt"] as const;
+type Approval = { [K in typeof fields[number]]: K extends "generation" | "managementEpoch" ? number : string };
+
+function refuse(): never { throw new Error("local_state_export_refused"); }
+
+async function approval(input: Selection) {
+  const uid = process.getuid?.();
+  const id = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
+  if (uid === undefined || process.geteuid?.() !== uid || !isAbsolute(input.approvalDirectory) ||
+    !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u.test(input.caseId) || !id.test(input.selectedTargetId)) refuse();
+  const path = join(input.approvalDirectory, input.caseId + ".export.json");
+  const raw = await readOwnerPrivateApprovalTextFile(path, { sourceRoots: input.sourceRoots, maxBytes: 16384 });
+  const p: Approval = JSON.parse(raw);
+  const now = Date.now();
+  if (!p || Object.keys(p).length !== fields.length || !fields.every(k => Object.hasOwn(p, k) &&
+    (k === "generation" || k === "managementEpoch" ? Number.isSafeInteger(p[k]) && p[k] > 0 : typeof p[k] === "string")) ||
+    p.format !== "takosumi.local-operator-state-export/v1" || p.purpose !== "export-frozen-opentofu-state" ||
+    p.approvedOperatorId !== "local-unix-account:" + uid || p.caseId !== input.caseId ||
+    p.selectedTargetId !== input.selectedTargetId ||
+    ![p.workspaceId, p.capsuleId, p.environment, p.stateVersionId, p.createdByRunId, p.sourceSnapshotId].every(v => id.test(v)) ||
+    !/^sha256:[0-9a-f]{64}$/u.test(p.plaintextSha256) ||
+    ![p.commandTimestamp, p.expiresAt].every(v => new Date(v).toISOString() === v) ||
+    !(Date.parse(p.commandTimestamp) <= now && now < Date.parse(p.expiresAt))) refuse();
+  return { p, raw };
+}
+
+function destination(input: Selection) {
+  return assertNewOwnerPrivateEvidenceTarget(join(input.approvalDirectory, input.caseId + ".export.tfstate"),
+    { sourceRoots: input.sourceRoots });
+}
+
+export async function checkLocalStateExportApproval(input: Selection) {
+  try { await approval(input); await destination(input); } catch { refuse(); }
+}
+
+/** A local operator may copy a frozen generation. Never switch writers or resume the source. */
+export async function exportFrozenLocalState(input: Source): Promise<void> {
+  try {
+    const { p, raw } = await approval(input);
+    const target = await destination(input);
+    const source = await frozenSource(input.store, p);
+    const { ref } = source;
+    const a = await input.artifacts.read(ref);
+    if (!a || a.stateRef !== ref || a.workspaceId !== p.workspaceId || a.subject.kind !== "capsule" ||
+      a.subject.id !== p.capsuleId || a.environment !== p.environment || a.generation !== p.generation ||
+      a.createdByRunId !== p.createdByRunId || a.action !== source.action ||
+      (a.action === "state_recovery" && a.encryptedDigest !== source.encryptedDigest) || a.stateDigest !== p.plaintextSha256) refuse();
+    const bytes = new Uint8Array(a.stateBytes);
+    await verifyTransferState(bytes, p);
+    const revalidate = async () => {
+      const current = await frozenSource(input.store, p);
+      if (current.ref !== ref || current.action !== source.action || current.encryptedDigest !== source.encryptedDigest ||
+        await destination(input) !== target || (await approval(input)).raw !== raw) refuse();
+    };
+    await revalidate();
+    await writeNewPrivateEvidenceBytes(target, bytes, revalidate);
+  } catch { refuse(); }
+}

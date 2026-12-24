@@ -25,6 +25,8 @@ import {
   type NodeAccountsStableOidcConfig,
   parseEnv,
 } from "./handler.ts";
+import { SqlAppOwnershipStore } from "../../../core/domains/app-ownership/store.ts";
+import { composeConnectionRunners, type ConnectionRunnerRegistration } from "./connection-runners.ts";
 import { buildComposedApp } from "./composed-app.ts";
 import { createPostgresPool, wrapPool, wrapServiceSqlClient, type PgPool } from "./postgres-runtime.ts";
 import { startCapsuleUninstallFinalizer } from "./capsule-uninstall-finalizer.ts";
@@ -107,6 +109,7 @@ export interface ComposedServerOverrides {
   readonly opentofuRunner?: Parameters<
     typeof buildComposedApp
   >[0]["opentofuRunner"];
+  readonly connectionRunners?: readonly ConnectionRunnerRegistration[];
   readonly opentofuRunnerExecutors?: Parameters<
     typeof buildComposedApp
   >[0]["opentofuRunnerExecutors"];
@@ -158,11 +161,23 @@ export async function buildComposedServer(
   overrides: ComposedServerOverrides = {},
 ): Promise<void> {
   const runner = overrides.opentofuRunner;
-  const runnerProfiles = (overrides.runnerProfiles ?? createDefaultRunnerProfiles()).map((profile) => ({ ...profile }));
-  const runnerExecutors = overrides.opentofuRunnerExecutors ? new Map(overrides.opentofuRunnerExecutors) : undefined;
   const env = readEnv();
   const config = parseEnv(env);
   const pool = createPostgresPool(config, env);
+  const sqlClient = overrides.sqlClient ?? wrapServiceSqlClient(pool);
+  const controlStore = overrides.opentofuControlStore ?? new SqlOpenTofuControlStore({ client: sqlClient });
+  const ownership = new SqlAppOwnershipStore(sqlClient, controlStore);
+  const { runnerProfiles, runnerExecutors, unavailable, dockerRecoveries } = await composeConnectionRunners(
+    overrides.connectionRunners ?? [], overrides.runnerProfiles ?? createDefaultRunnerProfiles(),
+    overrides.opentofuRunnerExecutors, {
+      sqlClient,
+      getConnection: (id) => controlStore.getConnection(id),
+      getOwnership: (id) => ownership.getOwnership(id),
+    },
+  );
+  if (unavailable.length) {
+    structuredLog("info", "Connection Runners unavailable at startup", { count: unavailable.length });
+  }
   const queryClient = wrapPool(pool);
   const store = new PostgresAccountsStore(queryClient);
   const staticAssets = await resolveStaticAssetsDir(readEnv());
@@ -204,7 +219,7 @@ export async function buildComposedServer(
     ...(runner
       ? { opentofuRunner: runner }
       : {}),
-    ...(runnerExecutors
+    ...(runnerExecutors.size
       ? { opentofuRunnerExecutors: runnerExecutors }
       : {}),
     runnerProfiles,
@@ -251,23 +266,22 @@ export async function buildComposedServer(
     ...(overrides.runtimeBindingDerivationKey !== undefined
       ? { runtimeBindingDerivationKey: overrides.runtimeBindingDerivationKey }
       : {}),
-    sqlClient: overrides.sqlClient ?? wrapServiceSqlClient(pool),
+    sqlClient,
     ...(overrides.backupStateObjectReader
       ? { backupStateObjectReader: overrides.backupStateObjectReader }
       : {}),
     ...(overrides.privateRunFiles
       ? { privateRunFiles: overrides.privateRunFiles }
       : {}),
-    ...(overrides.opentofuControlStore !== undefined
-      ? { opentofuControlStore: overrides.opentofuControlStore }
-      : {}),
+    opentofuControlStore: controlStore,
   });
 
   startLocalApplyStartupRecovery({
     operations,
-    store: overrides.opentofuControlStore ?? new SqlOpenTofuControlStore({ client: overrides.sqlClient ?? wrapServiceSqlClient(pool) }),
+    store: controlStore,
     runner,
     profiles: runnerProfiles,
+    dockerRecoveries,
     executors: runnerExecutors,
     startedAt: Date.now(),
     log: structuredLog,

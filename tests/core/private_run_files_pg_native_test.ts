@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PartitionedSecretBoundaryCrypto } from "../../core/adapters/secret-store/memory.ts";
@@ -16,13 +17,12 @@ import { PostgresPrivateRunFileRepository } from "../../core/domains/private-run
 import { createLocalPrivateRunFileBlobStore } from "../../deploy/node-postgres/src/local-private-run-file-blob-store.ts";
 
 const enabled = process.env.TAKOSUMI_TEST_NATIVE_POSTGRES_RESTART === "1";
-const dataRoot = "/dev/shm/t";
 const maxBytes = 1024;
 
 test.skipIf(!enabled)(
   "private Run files persist through real PostgreSQL commit races and daemon restart",
   async () => {
-    await mkdir(dataRoot, { recursive: true, mode: 0o700 });
+    const dataRoot = tmpdir();
     const blobRoot = await mkdtemp(
       join(dataRoot, "takosumi-private-run-files-blobs-"),
     );

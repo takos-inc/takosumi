@@ -1,0 +1,109 @@
+/*
+ * auth-panel.css — shared auth, startup recovery, and error panel framing used
+ * on public routes (/sign-in, /sign-in/callback, /legal/*), startup recovery
+ * (StartupStatus, ErrorBoundary, NotFoundView), and AuthGuard.
+ * Sign-in-only layout/button rules (.auth-flow, .sign-in-btn) live in
+ * sign-in.css; signed-in AuthGuard loading (.auth-loading) lives in shell.css.
+ */
+
+/* ===== Auth page (sign-in & recovery) ===== */
+.auth-page {
+  position: relative;
+  min-height: 100svh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(56px, 10svh, 104px) var(--tg-s-5);
+  background: var(--tg-canvas);
+  color: var(--tg-fg);
+  font-family: var(--tg-font-body);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.auth-page::before {
+  display: none;
+}
+.auth-page > * {
+  position: relative;
+  z-index: 1;
+}
+.startup-recovery, #dashboard-boot-loading {
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
+  text-wrap: balance;
+}
+.startup-recovery {
+  gap: var(--tg-s-3);
+  text-align: center;
+}
+.startup-recovery h1 {
+  margin: 0;
+  font-size: var(--tg-fs-lg);
+  line-height: 1.35;
+}
+.startup-recovery p {
+  margin: 0 0 var(--tg-s-2);
+  max-width: 34ch;
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+}
+.sign-in-panel {
+  width: 100%;
+  max-width: 26rem;
+  margin-inline: auto;
+  padding: var(--tg-s-6);
+  background: var(--tg-bg-elev);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  box-shadow: var(--tg-card-inset), var(--tg-shadow-md);
+}
+.sign-in-title {
+  font-family: var(--tg-font-display);
+  font-size: var(--tg-fs-2xl);
+  letter-spacing: 0;
+  font-weight: 750;
+  margin: 0 0 var(--tg-s-2);
+  line-height: var(--tg-lh-snug);
+  /* keep-all keeps Japanese phrases whole, but a long phrase such as
+     「サインインに失敗しました」 has no break point and ran past the card on a
+     phone. auto-phrase (where supported) breaks between phrases and balance
+     avoids a one-character last line; `anywhere` is the overflow safety net. */
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+  word-break: auto-phrase;
+  text-wrap: balance;
+}
+.sign-in-sub {
+  color: var(--tg-fg-muted);
+  margin: 0 0 var(--tg-s-3);
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
+}
+.sign-in-error {
+  margin: var(--tg-s-4) 0 0;
+  padding: var(--tg-s-3) var(--tg-s-4);
+  background: color-mix(in srgb, var(--tg-danger) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tg-danger) 30%, transparent);
+  border-radius: var(--tg-r-md);
+  color: var(--tg-fg);
+  font-size: var(--tg-fs-sm);
+}
+
+@media (max-width: 520px) {
+  .auth-page {
+    align-items: stretch;
+    justify-content: center;
+    padding: max(var(--tg-s-6), env(safe-area-inset-top, 0px)) var(--tg-s-4)
+      max(var(--tg-s-6), env(safe-area-inset-bottom, 0px));
+  }
+
+  .sign-in-panel {
+    padding: var(--tg-s-5) var(--tg-s-4);
+  }
+
+  .sign-in-title {
+    font-size: var(--tg-fs-2xl);
+  }
+}

@@ -265,7 +265,7 @@ function assertSharedAuthBillingRoutes(
   routes: readonly PlatformExtensionRoute[],
 ): void {
   const basePath = "/api/v1/billing";
-  const documents = [basePath, `${basePath}/subscription`, `${basePath}/top-up`];
+  const documents = [basePath, `${basePath}/subscription`, `${basePath}/top-up`, `${basePath}/account`];
   for (const route of routes) {
     if (
       !pathIsUnderBase(route.basePath, basePath) &&

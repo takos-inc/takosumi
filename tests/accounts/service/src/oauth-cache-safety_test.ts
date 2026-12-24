@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import {
   handleAuthorize,
   handleIntrospect,
@@ -272,7 +272,7 @@ test("workerd preserves both authorize redirect branches while adding no-store h
   const output = build.outputs[0];
   if (!output) throw new Error("OAuth cache runtime bundle is missing");
 
-  const runtime = new Miniflare({
+  const runtime = await isolatedWorkerRuntime({
     compatibilityDate: "2026-07-17",
     modules: [
       {

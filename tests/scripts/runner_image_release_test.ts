@@ -6448,3 +6448,27 @@ test("repeat recovery descriptors reject a sidecar replacement after journal bin
   })).rejects.toThrow("runner_image_publication_recovery_locator_invalid");
   expect(externalCalls).toBe(0);
 });
+
+test("standard native checks omit provider credentials and keep publication separate", async () => {
+  const input = fixture();
+  const runtime = buildRuntime(input, successfulPublicationCommand);
+  const checked: string[] = [];
+  let pushed = false;
+  await runRunnerImageRelease(buildOptions(input, "staging", true), {
+    ...runtime,
+    command: async (executable, args, _cwd, options) => {
+      if (executable === "curl" || executable === "cosign" ||
+        (executable === "docker" && ["buildx", "image", "run", "exec", "rm"].includes(args[0]!))) {
+        expect(options?.omitProviderCredentials).toBeTrue();
+        checked.push(executable === "docker" ? args[0]! : executable);
+      }
+      if (args[1] === "containers" && args[2] === "push") {
+        expect(options?.omitProviderCredentials).toBeUndefined();
+        pushed = true;
+      }
+      return runtime.command(executable, args);
+    },
+  });
+  expect(checked).toEqual(["curl", "curl", "curl", "cosign", "buildx", "image", "run", "exec", "rm"]);
+  expect(pushed).toBeTrue();
+});

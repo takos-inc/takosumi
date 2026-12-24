@@ -13,6 +13,7 @@ import type {
   GitInstallPlanInterfaceRequirement,
   GitInstallPlanModuleCandidate,
   GitInstallPlanReviewSummary,
+  GitInstallPlanResponse,
 } from "../../../contract/install-plans.ts";
 
 const CREATED_AT = "2026-08-01T00:00:00.000Z";
@@ -429,6 +430,8 @@ export interface InstallAttemptFixtureConnection {
 }
 
 export interface InstallAttemptFixtureRequirement {
+  readonly runtimeInputProviderVersion?: string;
+  readonly incompatibleConnectionsHidden?: true;
   readonly provider: string;
   readonly moduleLocalName: string;
   readonly childAlias?: string;
@@ -448,6 +451,11 @@ export interface InstallAttemptFixtureVariable {
 }
 
 export interface InstallAttemptFixtureOptions {
+  readonly runnerComputeProvider?: "customer" | "operator";
+  readonly runnerConnectionNames?: Record<string, string>;
+  readonly runnerProfileIds?: () => readonly string[];
+  /** Optional Run-side handoff for the first explicit install. */
+  readonly backgroundInstall?: () => NonNullable<GitInstallPlanResponse["backgroundInstall"]>;
   readonly workspaceId?: string;
   readonly createdBy?: string;
   readonly capsuleId?: string;
@@ -481,8 +489,9 @@ interface StoredAttempt {
   createdBy: string;
   source: { name: string; url: string; ref: string; path: string; authConnectionId?: string };
   capsule: { name: string; environment: string };
-  options: { modulePath?: string; providerBindings?: readonly Record<string, unknown>[]; interfaceLinks?: readonly GitInstallPlanInterfaceLinkRequest[] };
+  options: { modulePath?: string; runnerProfileId?: string; providerBindings?: readonly Record<string, unknown>[]; interfaceLinks?: readonly GitInstallPlanInterfaceLinkRequest[] };
   reviewedConnections?: GitInstallPlanReviewSummary["connections"];
+  background?: boolean;
   /** Test-only public values and value-free presence markers for the committed settings. */
   settings?: readonly { name: string; type: InstallAttemptFixtureVariable["type"]; required: boolean; sensitive: boolean; set: boolean; value?: unknown }[];
   phase: AttemptPhase;
@@ -568,6 +577,8 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
         ? answer.connectionId
         : candidates.length === 1 ? candidates[0]!.id : undefined;
       return {
+        ...(requirement.runtimeInputProviderVersion ? { runtimeInputProviderVersion: requirement.runtimeInputProviderVersion } : {}),
+        ...(requirement.incompatibleConnectionsHidden ? { incompatibleConnectionsHidden: true as const } : {}),
         provider: requirement.provider,
         moduleLocalName: requirement.moduleLocalName,
         ...(requirement.childAlias !== undefined
@@ -692,6 +703,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           source: attempt.source,
           capsule: attempt.capsule,
           options: attempt.options,
+          ...(options.runnerComputeProvider ? {runnerComputeProvider: options.runnerComputeProvider} : {}),
           ...(attempt.awaitingInput ? { awaitingInput: attempt.awaitingInput } : {}),
           ...(attempt.capsuleId ? { capsuleId: attempt.capsuleId } : {}),
           ...(attempt.planRunId ? { planRunId: attempt.planRunId } : {}),
@@ -703,6 +715,8 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
         },
         nextAction: action.kind === "wait" ? "reconcile" : action.kind === "review_run" ? "review_run" : "none",
         userAction: action,
+        ...(options.backgroundInstall && action.kind === "provide_inputs" ? { canInstallInBackground: true } : {}),
+        ...(attempt.background && action.kind === "review_run" ? { backgroundInstall: options.backgroundInstall!() } : {}),
         ...(attempt.invalidated ? { invalidated: attempt.invalidated } : {}),
         links: { self: `/api/v1/install-plans/${attempt.id}`, reconcile: `/api/v1/install-plans/${attempt.id}/reconcile` },
         ...(reviewSummary(attempt) ? { reviewSummary: reviewSummary(attempt) } : {}),
@@ -793,6 +807,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
         environment: typeof capsule?.environment === "string" ? capsule.environment : "production",
       },
       options: {
+        ...(typeof optionsBody?.runnerProfileId === "string" ? { runnerProfileId: optionsBody.runnerProfileId } : {}),
         ...(typeof optionsBody?.modulePath === "string" ? { modulePath: optionsBody.modulePath } : {}),
         ...(bindings ? { providerBindings: bindings } : {}),
         ...(Array.isArray(optionsBody?.interfaceLinks) ? { interfaceLinks: optionsBody.interfaceLinks as unknown as readonly GitInstallPlanInterfaceLinkRequest[] } : {}),
@@ -833,7 +848,8 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
       if (!modules.some((module) => module.path === body.modulePath)) {
         return attemptError(400, "install_module_unavailable", "That module is not in this version.");
       }
-      attempt.options = { modulePath: body.modulePath };
+      attempt.options = { modulePath: body.modulePath,
+        ...(attempt.options.runnerProfileId ? { runnerProfileId: attempt.options.runnerProfileId } : {}) };
       move(attempt, "compiling_install");
       return respond(attempt);
     }
@@ -872,6 +888,10 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
       attempt.reviewedConnections = committedConnections(attempt);
       move(attempt, "creating_capsule");
       move(attempt, "planning");
+      if (options.backgroundInstall && body.installWhenReady === true && (attempt as StoredAttempt).phase === "planning") {
+        attempt.background = true;
+        move(attempt, "reviewable");
+      }
       return respond(attempt);
     }
     attempt.generation += 1;
@@ -912,7 +932,12 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           .sort((left, right) => right.id.localeCompare(left.id))
           .slice(0, 20)
           .map((attempt) => respond(attempt).json);
-        return { status: 200, json: { installPlans } };
+        const includeRunners = new URLSearchParams(request.search ?? "").get("runnerProfiles") === "1";
+        return { status: 200, json: {
+          installPlans,
+          ...(includeRunners && options.runnerConnectionNames ? { runnerConnectionNames: options.runnerConnectionNames } : {}),
+          ...(includeRunners && options.runnerProfileIds ? { runnerProfileIds: options.runnerProfileIds() } : {}),
+        } };
       }
       return attemptError(405, "method_not_allowed", "GET, POST");
     }

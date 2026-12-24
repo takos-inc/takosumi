@@ -134,7 +134,7 @@ import {
   isRetiredWorkspaceBulkOperation,
   runGroupRetiredResponse,
 } from "./run-group-retirement.ts";
-import { handleWorkspaceInstallPlans } from "./install-plans.ts";
+import { handleWorkspaceInstallPlans, saveInstallRunnerPreference } from "./install-plans.ts";
 import { handleWorkspaceInstalledApps } from "./installed-apps.ts";
 import { readWorkspaceCurrentStateVersions } from "./workspace-current-state-versions.ts";
 import {
@@ -301,6 +301,9 @@ export async function handleWorkspaces(
     }
     if (leaf === "projects" && segments.length === 3) {
       return await handleWorkspaceProjects(ctx, workspaceId, method);
+    }
+    if (leaf === "install-plans" && segments.length === 4 && segments[3] === "runner-preference") {
+      return saveInstallRunnerPreference(ctx, method, workspaceId);
     }
     if (leaf === "install-plans" && segments.length === 3) {
       return await handleWorkspaceInstallPlans(ctx, workspaceId, method);

@@ -1,12 +1,12 @@
 /** Personal cloud connections are a primary destination. */
-import "../../styles/wave-c.css";
-import "../../styles/account-views.css";
+import "../../styles/settings-surface.css";
+import "../../styles/connections-views.css";
 import { createSignal, Show } from "solid-js";
 import { Plus } from "lucide-solid";
 import Page from "../account/components/auth/Page.tsx";
 import { Button, PageHeader } from "../../components/ui/index.ts";
 import { t } from "../../i18n/index.ts";
-import ConnectionsTab from "./tabs/ConnectionsTab.tsx";
+import ConnectionsTab, { preloadConnectionCreateForm } from "./tabs/ConnectionsTab.tsx";
 
 export default function ConnectionsView() {
   const [createFormOpen, setCreateFormOpen] = createSignal(false);
@@ -15,7 +15,7 @@ export default function ConnectionsView() {
   return (
     <Page title={t("nav.connections")}>
       {() => (
-        <div class="acct-page tg-settings-page">
+        <div class="acct-page tg-settings-page connections-page">
           <PageHeader
             title={t("nav.connections")}
             actions={
@@ -26,9 +26,14 @@ export default function ConnectionsView() {
                   type="button"
                   icon={<Plus size={16} />}
                   data-add-connection
+                  aria-label={t("conn.add.open")}
+                  title={t("conn.add.open")}
+                  onPointerEnter={preloadConnectionCreateForm}
+                  onFocus={preloadConnectionCreateForm}
+                  onTouchStart={preloadConnectionCreateForm}
                   onClick={() => setCreateFormOpen(true)}
                 >
-                  {t("conn.add.open")}
+                  <span class="conn-add-label">{t("conn.add.open")}</span>
                 </Button>
               </Show>
             }

@@ -136,18 +136,37 @@ export function Select(props: SelectProps): JSX.Element {
     "class",
     "children",
     "id",
+    "value",
     "ref",
   ]);
   const resolvedId = () => local.id ?? (rest.name ? undefined : fallbackId);
+  const resolved = resolveChildren(() => local.children);
+  let selectEl: HTMLSelectElement | undefined;
+  const assignRef = (el: HTMLSelectElement) => {
+    selectEl = el;
+    if (typeof local.ref === "function") {
+      local.ref(el);
+    }
+  };
+  // Solid's spread sets `select.value` before reactive <For>/<Show> <option>
+  // children mount, so the browser falls back to the first option. Keep the
+  // controlled value synchronized whenever `value` or the resolved options update.
+  createEffect(() => {
+    const value = local.value;
+    resolved();
+    if (selectEl && value !== undefined) {
+      selectEl.value = String(value);
+    }
+  });
   return (
     <select
       {...rest}
-      ref={local.ref}
+      ref={assignRef}
       id={resolvedId()}
       class={`tg-select ${local.invalid ? "tg-select-invalid" : ""} ${local.class ?? ""}`}
       aria-invalid={local.invalid ? "true" : undefined}
     >
-      {local.children}
+      {resolved()}
     </select>
   );
 }

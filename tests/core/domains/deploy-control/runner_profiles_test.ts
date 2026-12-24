@@ -1,3 +1,4 @@
+import { NOOP_BILLING_ENFORCEMENT, NOOP_QUOTA_POLICY, NOOP_SHOWBACK_RATER } from "takosumi-contract/billing";
 import { expect, test } from "bun:test";
 import {
   createDefaultRunnerProfiles,
@@ -279,4 +280,33 @@ test("a secret exposure policy the runner boundary cannot enforce fails closed",
       tenantWorkerOperatorSecrets: "forbidden",
     })[0]?.secretExposurePolicy?.providerCredentials,
   ).toBe("forbidden");
+});
+
+test("a seeded profile without an executor cannot be offered as an install default", async () => {
+  const offline = new OpenTofuController();
+  expect(offline.defaultInstallRunnerAvailable("account")).toBe(false);
+  expect((await offline.listRunnerProfiles("account")).runnerProfiles).toEqual([]);
+  const runner = { plan: async () => { throw new Error("unused"); }, apply: async () => ({}) };
+  expect(new OpenTofuController({ runner }).defaultInstallRunnerAvailable("account")).toBe(true);
+  const owned = new OpenTofuController({ runner: { ...runner, customerOwnerAccountId: "owner" } });
+  expect(owned.defaultInstallRunnerAvailable("other")).toBe(false);
+  expect(owned.defaultInstallRunnerAvailable("owner")).toBe(true);
+});
+
+test("the default compute hint follows the execution owner and the exact billing workspace", () => {
+  const runner = { plan: async () => { throw new Error("unused"); }, apply: async () => ({}) };
+  expect(new OpenTofuController({ runner }).defaultInstallComputeProvider("owner", "ws")).toBeUndefined();
+  const owned = new OpenTofuController({ runner: { ...runner, customerOwnerAccountId: "owner" } });
+  expect(owned.defaultInstallComputeProvider("owner", "ws")).toBe("customer");
+  expect(owned.defaultInstallComputeProvider("other", "ws")).toBeUndefined();
+  const scoped = new OpenTofuController({
+    runner, billingRunnerWorkspaceId: "paid", billingEnforcementRequired: true,
+    showbackRater: NOOP_SHOWBACK_RATER, billingEnforcement: NOOP_BILLING_ENFORCEMENT,
+    quotaPolicy: NOOP_QUOTA_POLICY,
+  });
+  expect(scoped.defaultInstallComputeProvider("owner", "paid")).toBe("operator");
+  expect(scoped.defaultInstallComputeProvider("owner", "other")).toBeUndefined();
+  const billed = new OpenTofuController({ runner: { ...runner, customerOwnerAccountId: "owner", computeProvider: "operator" } });
+  expect(billed.defaultInstallComputeProvider("owner", "ws")).toBe("operator");
+  expect(billed.defaultInstallComputeProvider("other", "ws")).toBeUndefined();
 });

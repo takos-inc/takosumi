@@ -93,6 +93,7 @@ import type {
 import type { JsonValue } from "takosumi-contract";
 import { appActionAllowed, type AppAccess, type AppAction } from "takosumi-contract/app-access";
 import type { AccountsStore } from "../store.ts";
+import type { TakoformV1ApprovedAllowance } from "../../../../core/api/takoform_v1_direct_login.ts";
 import {
   installedAppRevisionDelegates,
   installedAppSourceIsDesignated,
@@ -185,6 +186,14 @@ export interface ControlDispatchContext {
   readonly url: URL;
   readonly operations: ControlPlaneOperations;
   readonly store: AccountsStore;
+  /** Trusted official composition admission, never read from an HTTP field. */
+  readonly officialManagementAuthorization?: (session: ControlSession, workspaceId: string) => Promise<boolean>;
+  readonly resolveTakoformV1ApprovedAllowance?: (
+    request: Request,
+    session: ControlSession,
+    workspaceId: string,
+    endpoint: string,
+  ) => Promise<TakoformV1ApprovedAllowance | undefined>;
   readonly issuer?: string;
   readonly session: ControlSession;
   /** True when the legacy Workspace create/member compatibility surfaces are frozen. */

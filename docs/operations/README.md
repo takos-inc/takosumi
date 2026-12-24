@@ -43,6 +43,7 @@ to inspect registered deployment surfaces before invoking a deploy.
 - [Source ownership backfill and split](./source-ownership-migration.md)
 - [Resource state adoption](./resource-state-adoption.md)
 - [Local state recovery](./local-state-recovery.md)
+- [Frozen State export for standard OpenTofu](./local-state-export.md)
 - [Output and Interface migration](./output-interface-migration.md)
 - [Retired Dependency maintenance](./retired-dependency-maintenance.md)
 - [Capsule scopeRef backfill](./capsule-scope-ref-backfill.md)

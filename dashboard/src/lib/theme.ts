@@ -18,9 +18,13 @@ function systemTheme(): ResolvedTheme {
 function readPreference(): ThemePreference {
   // Dark-first product: absent an explicit choice, default to dark rather than
   // following the OS. Users can still pick "light" or "system" in preferences.
-  if (typeof localStorage === "undefined") return "dark";
-  const stored = localStorage.getItem(STORAGE_KEY);
-  return isThemePreference(stored) ? stored : "dark";
+  try {
+    if (typeof localStorage === "undefined") return "dark";
+    const stored = localStorage.getItem(STORAGE_KEY);
+    return isThemePreference(stored) ? stored : "dark";
+  } catch {
+    return "dark";
+  }
 }
 
 function resolveTheme(preference: ThemePreference): ResolvedTheme {
@@ -52,8 +56,12 @@ function applyTheme(
 
 export function setThemePreference(next: ThemePreference): void {
   setThemePreferenceSignal(next);
-  if (typeof localStorage !== "undefined") {
-    localStorage.setItem(STORAGE_KEY, next);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(STORAGE_KEY, next);
+    }
+  } catch {
+    // Storage unavailable (blocked cookies, private browsing, or quota exceeded).
   }
   const resolved = resolveTheme(next);
   setResolvedTheme(resolved);

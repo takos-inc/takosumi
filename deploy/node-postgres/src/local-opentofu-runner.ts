@@ -1,3 +1,4 @@
+import { startRunnerRequest, type RunnerRequestObserver } from "./runner-request-clock.ts";
 import {
   link,
   mkdir,
@@ -104,6 +105,7 @@ const PROVIDER_LOCKFILE_ARTIFACT_MAX_BYTES = 1024 * 1024;
 const PROVIDER_LOCKFILE_CONTENT_TYPE = "application/vnd.opentofu.lock.hcl";
 
 interface RunnerTransport {
+  readonly observeRequest?: RunnerRequestObserver;
   fetch(path: string, init?: RequestInit): Promise<Response>;
   readonly requiresCustodyModeHandshake?: boolean;
   readonly bindingDigest?: Promise<string>;
@@ -590,11 +592,12 @@ export function createHttpOpenTofuRunner(input: {
   readonly archiveStore: SourceArchiveStore;
   readonly stateStore: LocalOpenTofuStateArtifactStore;
   readonly baseUrl: string;
+  readonly observeRequest?: RunnerRequestObserver;
 }): OpenTofuRunner {
   return new LocalOpenTofuRunner(
     input.archiveStore,
     input.stateStore,
-    httpRunnerTransport(input.baseUrl),
+    { ...httpRunnerTransport(input.baseUrl), observeRequest: input.observeRequest },
   );
 }
 
@@ -689,11 +692,11 @@ class LocalOpenTofuRunner implements OpenTofuRunner {
   }
 
   private async recoverCommittedApply(
-    input: { readonly runId: string; readonly stateScope: DispatchStateScope },
+    input: { readonly runId: string; readonly stateScope: DispatchStateScope; readonly localOnly?: true },
     consume: (command: CommittedApplyReceiptCommand) => Promise<void>,
   ): Promise<boolean> {
     const receipt = await this.adoptCommittedStateMutation(input.runId, "apply", input.stateScope)
-      ?? await this.adoptCompletedApplyDispatch(input);
+      ?? (input.localOnly ? undefined : await this.adoptCompletedApplyDispatch(input));
     if (!receipt) return false;
     const result = receipt.result as OpenTofuApplyResult;
     if (result.providerExecutionFailure && result.providerExecutionFailure.statePersistence !== "persisted") return false;
@@ -2407,7 +2410,7 @@ async function runRunner(
       restoredProviderLockDigest,
     );
   }
-  const response = await transport.fetch(`/runs/${encodeURIComponent(runId)}`, {
+  const init: RequestInit = {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -2418,15 +2421,24 @@ async function runRunner(
       request,
     }),
     ...(signal ? { signal } : {}),
-  });
-  if (
-    (!response.ok || response.headers.has("content-type")) &&
-    !isJsonResponse(response)
-  ) {
-    await response.body?.cancel().catch(() => {});
-    throw safeRunnerResponseError(action, runId, response.status, false);
+  };
+  const path = `/runs/${encodeURIComponent(runId)}`;
+  const finish = action === "plan" || action === "apply" || action === "destroy"
+    ? startRunnerRequest(runId, action, transport.observeRequest) : undefined;
+  let response: Response;
+  let text: string;
+  try {
+    response = await transport.fetch(path, init);
+    if ((!response.ok || response.headers.has("content-type")) && !isJsonResponse(response)) {
+      await response.body?.cancel().catch(() => {});
+      throw safeRunnerResponseError(action, runId, response.status, false);
+    }
+    text = await response.text();
+    finish?.("response");
+  } catch (error) {
+    finish?.("unknown");
+    throw error;
   }
-  const text = await response.text();
   let body: Record<string, unknown> = {};
   if (text.trim().length > 0) {
     try {

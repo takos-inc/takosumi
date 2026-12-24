@@ -47,7 +47,10 @@ function commandEnv(): Record<string, string> {
 }
 
 function git(cwd: string, args: readonly string[]): string {
-  const proc = Bun.spawnSync(["git", ...args], {
+  // These repositories supply only the refs and files created below.
+  // Avoid copying hooks or other templates from the machine running the tests.
+  const command = args[0] === "init" ? ["init", "--template=", ...args.slice(1)] : args;
+  const proc = Bun.spawnSync(["git", ...command], {
     cwd,
     stdout: "pipe",
     stderr: "pipe",

@@ -1,9 +1,14 @@
+import { runnerBillingWorkspaceAllowed } from "../../worker/src/billing_rpc.ts";
+import { readCurrentWorkspaceBinding } from "./current-workspace-binding.ts";
+import { readCancelledRunnerPlan, readFailedRunnerApply, readFailedRunnerPlan, readRunnerRequests } from "../../worker/src/runner-request-observations.ts";
 import platformWorker, {
   CoordinationObject,
   LocalSubstrateOpenTofuRunnerProxyObject,
   OpenTofuRunnerObject,
   type CloudflareWorkerEnv,
   type PlatformExecutionContext,
+  readPlatformRunnerExecution,
+  resumePlatformRunnerPlan,
 } from "./worker.ts";
 import {
   type PlatformWorkerVersionMetadata,
@@ -21,6 +26,7 @@ import {
   type RuntimeBindingMaterializerCloudflareEnv,
 } from "./runtime_binding_materializer.ts";
 
+export { StateExportReviewObject } from "./state-export-review.ts";
 export {
   CoordinationObject,
   LocalSubstrateOpenTofuRunnerProxyObject,
@@ -49,6 +55,83 @@ function runtimeBindingMaterializerFor(
   const created = createCloudflareTakosumiRuntimeBindingMaterializer(env);
   materializers.set(env, created);
   return created;
+}
+
+/** Named RPC only. No HTTP access or browser-selectable funding source. */
+export class PrivateRunnerExecutionWorker extends WorkerEntrypoint<VersionedPlatformEnv> {
+  fetch(): Response { return new Response(null, { status: 404 }); }
+
+  async resumeRunnerPlan(input: Parameters<typeof resumePlatformRunnerPlan>[1]) {
+    try {
+      return await resumePlatformRunnerPlan(composeTakoserverHostedWorkerEnv(this.env),input);
+    } catch {
+      throw new Error("Runner dispatch unavailable");
+    }
+  }
+
+  async readClosedRunnerRequests(input: Parameters<typeof closedRunnerRequests>[1]) {
+    return closedRunnerRequests(this.env, input);
+  }
+
+  async readRunnerExecution(input: Parameters<typeof runnerExecution>[1]) {
+    return runnerExecution(this.env, input);
+  }
+}
+
+// The metering service must not receive the dispatcher's resume capability.
+export class PrivateRunnerObservationWorker extends WorkerEntrypoint<VersionedPlatformEnv> {
+  fetch(): Response { return new Response(null, { status: 404 }); }
+
+  async readClosedRunnerRequests(input: Parameters<typeof closedRunnerRequests>[1]) {
+    return closedRunnerRequests(this.env, input);
+  }
+
+  async readRunnerExecution(input: Parameters<typeof runnerExecution>[1]) {
+    return runnerExecution(this.env, input);
+  }
+}
+
+async function closedRunnerRequests(bindings: VersionedPlatformEnv, input: Parameters<typeof readPlatformRunnerExecution>[1]) {
+  try {
+    const env = composeTakoserverHostedWorkerEnv(bindings);
+    if (env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" || input?.phase !== "settle") return null;
+    const execution = await readPlatformRunnerExecution(env, input);
+    if (!execution) return null;
+    const windows = await readRunnerRequests(env.TAKOSUMI_CONTROL_DB, execution);
+    return windows ? { execution, windows } : null;
+  } catch {
+    throw new Error("Runner observations unavailable");
+  }
+}
+
+type RunnerExecutionInput = Parameters<typeof readPlatformRunnerExecution>[1]
+  | Parameters<typeof readCancelledRunnerPlan>[1]
+  | Parameters<typeof readFailedRunnerPlan>[1]
+  | Parameters<typeof readFailedRunnerApply>[1];
+
+async function runnerExecution(bindings: VersionedPlatformEnv, input: RunnerExecutionInput) {
+  try {
+    const env = composeTakoserverHostedWorkerEnv(bindings);
+    if (input?.phase === "cancelled" || input?.phase === "failed-plan" || input?.phase === "failed-apply") {
+      if (!runnerBillingWorkspaceAllowed(env, input.workspaceId) || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1") return null;
+      if (input.phase === "failed-apply") return await readFailedRunnerApply(env.TAKOSUMI_CONTROL_DB,input);
+      if (input.phase === "failed-plan") return await readFailedRunnerPlan(env.TAKOSUMI_CONTROL_DB,input);
+      return await readCancelledRunnerPlan(env.TAKOSUMI_CONTROL_DB,input);
+    }
+    return await readPlatformRunnerExecution(env, input);
+  } catch {
+    throw new Error("Runner execution proof unavailable");
+  }
+}
+
+/** Dedicated service binding. Never expose the directory through default fetch. */
+export class PrivateWorkspaceBindingWorker extends WorkerEntrypoint<VersionedPlatformEnv> {
+  fetch(): Response { return new Response(null, { status: 404 }); }
+
+  async currentWorkspace(input: unknown) {
+    try { return await readCurrentWorkspaceBinding(this.env, input); }
+    catch { throw new Error("Workspace directory unavailable"); }
+  }
 }
 
 /** Private RPC target used only by Takoserver's service binding. */

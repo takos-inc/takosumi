@@ -1,0 +1,88 @@
+/* RunDiagnosticsSection.css — Run diagnostics list and copyable pre toolbar styling. */
+
+.wa-diags {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+}
+.wa-diag {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--tg-s-2) var(--tg-s-3);
+  align-items: start;
+  padding: var(--tg-s-3);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-elev);
+}
+.wa-diag-sev {
+  font-size: var(--tg-fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 600;
+  color: var(--tg-fg-muted);
+}
+.wa-diag-error .wa-diag-sev {
+  color: var(--tg-danger-text);
+}
+.wa-diag-warning .wa-diag-sev {
+  color: var(--tg-warn-text);
+}
+.wa-diag-msg {
+  font-size: var(--tg-fs-sm);
+  /* M24: OpenTofu diagnostic messages carry real newlines — preserve them so a
+     multi-line runner message keeps its structure instead of collapsing into
+     one flowing paragraph, and wrap long tokens instead of overflowing. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wa-pre-block {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--tg-s-1);
+  min-width: 0;
+}
+.wa-pre-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+}
+.wa-pre-copy-error {
+  margin-inline-end: auto;
+  color: var(--tg-danger-text);
+  font-size: var(--tg-fs-xs);
+}
+.wa-pre-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-1);
+  min-height: 32px;
+  padding: 2px var(--tg-s-2);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-sm);
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-muted);
+  font: inherit;
+  font-size: var(--tg-fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+.wa-pre-copy:hover {
+  color: var(--tg-fg);
+  border-color: var(--tg-line-strong);
+}
+.wa-pre-copy:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .wa-pre-copy {
+    min-height: var(--tg-control-height);
+    padding-inline: var(--tg-s-3);
+  }
+}

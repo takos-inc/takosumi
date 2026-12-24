@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
 import { runFailureShowsHealthyStillRunning } from "../../../../../dashboard/src/lib/run-errors.ts";
 import { parseHttpsVerificationUrl } from "../../../../../dashboard/src/lib/connection-oauth-popup.ts";
 import {
@@ -94,14 +95,18 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     }
 
     const tabSrc = read("views/workspace/tabs/ConnectionsTab.tsx");
-    // Validates verificationUrl BEFORE popup.location.replace and uses validated URL on fallback button.
-    expect(tabSrc).toContain("const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);");
-    expect(tabSrc).toContain("popup.location.replace(safeVerificationUrl);");
-    expect(tabSrc).toContain("href={pending().verificationUrl}");
+    const rowDetailsSrc = read("views/workspace/connections/ConnectionRowDetails.tsx");
+    const rowActionsSrc = read("views/workspace/connections/connection-row-actions.ts");
+    const popupSrc = read("lib/connection-oauth-popup.ts");
+    // Validates verificationUrl before popup navigation and uses validated URL on fallback button.
+    expect(popupSrc).toContain("const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);");
+    expect(popupSrc).toContain("navigateDirectLoginPopup(popup, safeVerificationUrl);");
+    expect(rowDetailsSrc).toContain("href={pending().verificationUrl}");
+    expect(rowDetailsSrc).not.toContain("href={pending().started.verificationUrl}");
     expect(tabSrc).not.toContain("href={pending().started.verificationUrl}");
     // Polling timeout fails closed instead of falling through to the green success toast.
-    expect(tabSrc).toContain("let approved = false;");
-    expect(tabSrc).toContain("if (!approved) {");
+    expect(popupSrc).toContain("let approved = false;");
+    expect(popupSrc).toContain("if (!approved) {");
     // Popup is tracked and closed in cancelReconnect and finally.
     expect(tabSrc).toContain("closeReconnectPopup();");
     expect(tabSrc).toContain("if (openedPopup && !openedPopup.closed)");
@@ -116,8 +121,8 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     expect(src).toContain('t("app.problem.connectionOwnerOnly")');
   });
 
-  test("AppManagePage wires dismissCapsulePlan (owner-gated), discard draft, canFixConnection, and return URL on scheduled-uninstall /connections link", () => {
-    const src = read("views/app/AppManagePage.tsx");
+  test("AppManageWorkspace wires dismissCapsulePlan (owner-gated), discard draft, canFixConnection, and return URL on scheduled-uninstall /connections link", () => {
+    const src = read("views/app/AppManageWorkspace.tsx");
     expect(src).toContain("dismissCapsulePlan(");
     expect(src).toContain("canFixConnection={isOwner()}");
     expect(src).toContain("if (!forApp || !isOwner() || dismissBusy()) return;");
@@ -140,11 +145,14 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     expect(src).toContain("readAcknowledgedAt()");
   });
 
-  test("TopBar bell badge reads live attention count while preserving PR #1433 steady shell layout", () => {
-    const src = read("views/account/components/shell/TopBar.tsx");
-    expect(src).toContain("liveAttentionBadgeCount");
-    // Steady shell chrome: bell & profile remain in header without introducing workspace selectors or jitter.
-    expect(src).toContain('href="/notifications"');
+  test("the account menu reads live attention count without adding a bell to the steady shell", () => {
+    const triggerSrc = read("views/account/components/auth/UserMenu.tsx");
+    const popoverSrc = read("views/account/components/auth/UserMenuPopover.tsx");
+    expect(triggerSrc).toContain('import("./UserMenuPopover.tsx")');
+    expect(popoverSrc).toContain("liveAttentionBadgeCount");
+    const topBar = read("views/account/components/shell/TopBar.tsx");
+    expect(topBar).not.toContain('href="/notifications"');
+    expect(popoverSrc).toContain('href="/notifications"');
   });
 
   test("InstallExecution and RunView show healthy reassurance for failed review runs on running apps", () => {
@@ -157,12 +165,13 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
   });
 
   test("Japanese dictionary always uses バージョン and never ヴァージョン", () => {
-    const ja = read("i18n/ja.ts");
-    expect(ja).not.toContain("ヴァージョン");
-    expect(ja).toContain("アプリは稼働中です（このまま開けます）");
-    expect(ja).toContain("この確認を取り下げる");
-    expect(ja).toContain("下書きを破棄");
-    expect(ja).toContain("再接続");
+    const allJa = Object.values(ja).join("\n");
+    expect(allJa).not.toContain("ヴァージョン");
+    expect(allJa).toContain("バージョン");
+    expect(allJa).toContain("アプリは稼働中です（このまま開けます）");
+    expect(allJa).toContain("この確認を取り下げる");
+    expect(allJa).toContain("下書きを破棄");
+    expect(allJa).toContain("再接続");
   });
 
   test("consolidateAttentionProblems never stacks connection_unavailable with generic capsule_error or duplicates connections", () => {

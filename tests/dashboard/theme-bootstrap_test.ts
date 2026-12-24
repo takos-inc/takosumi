@@ -15,3 +15,43 @@ test("dashboard bootstraps the theme from a same-origin CSP-compatible asset", a
   expect(themeBootstrap).toContain('localStorage.getItem("tg_theme")');
   expect(themeBootstrap).toContain("document.documentElement.dataset.theme");
 });
+
+test("a missing hashed entry offers one manual recovery before mount, never on callbacks", async () => {
+  const source = await readFile(resolve(dashboardRoot, "public/assets/theme-init.js"), "utf8");
+  const { runInNewContext } = await import("node:vm");
+  for (const path of ["/new", "/apps/example", "/auth/callback"]) {
+    let clicks = 0;
+    let button: EventTarget | undefined;
+    const status = { textContent: "" };
+    const boot = { querySelector: () => status, append(item: EventTarget) { button = item; } };
+    class Script extends EventTarget {
+      type = "module";
+      constructor(readonly src: string) { super(); }
+      getAttribute() { return this.src; }
+    }
+    let onError: ((event: {target: Script}) => void) | undefined;
+    runInNewContext(source, {
+      window: {
+        addEventListener(name: string, cb: typeof onError) { if (name === "error") onError = cb; },
+        removeEventListener() { onError = undefined; },
+      },
+      document: {
+        documentElement: { dataset: {} },
+        readyState: "interactive",
+        getElementById: (name: string) => name === "root" ? { childElementCount: 0 } : boot,
+        createElement: () => new EventTarget(),
+      },
+      HTMLScriptElement: Script,
+      navigator: { language: "ja" },
+      location: { pathname: path, reload: () => clicks++ },
+    });
+    onError?.({ target: new Script("/assets/preload-session-abcdefgh.js") });
+    expect(status.textContent).toBe("");
+    onError?.({ target: new Script("/assets/startup-1234_ab-.js") });
+    expect(status.textContent).toContain("読み込めません");
+    expect(onError).toBeUndefined();
+    expect(clicks).toBe(0);
+    button?.dispatchEvent(new Event("click"));
+    expect(clicks).toBe(path === "/auth/callback" ? 0 : 1);
+  }
+});

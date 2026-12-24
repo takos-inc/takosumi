@@ -1,201 +1,11 @@
-/* Connection and account settings. Workspace-managed lists keep their existing treatment. */
+/* Account Profile surface (/account, loaded lazily with ProfileSection.tsx).
+ * Shared .tg-settings-* and .acct-account shell primitives live in
+ * styles/settings-surface.css; subpage list/confirm/disclosure rules live in
+ * styles/account-subpages.css; API-key rules live in styles/api-keys.css;
+ * usage readout rules live in views/workspace/connections/ConnectionUsageBlock.css;
+ * Connections rules live in styles/connections-views.css. */
 
-.acct-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-4);
-  max-width: 880px;
-  width: 100%;
-  margin-inline: auto;
-}
-.acct-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-4);
-}
-.acct-stack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-4);
-}
-.acct-help,
-.acct-footnote {
-  margin: 0;
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  line-height: 1.5;
-}
-.acct-footnote {
-  color: var(--tg-fg-subtle);
-}
-
-/* Lists of people, keys, usage, connections. */
-.acct-list-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-2);
-}
-.acct-list-title {
-  margin: 0;
-  font-size: var(--tg-fs-base);
-  font-weight: 700;
-}
-.acct-list,
-.conn-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-2);
-}
-.acct-row {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-3);
-  padding: var(--tg-s-3) var(--tg-s-4);
-}
-.acct-row-main {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-1);
-}
-.acct-row-title {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  min-width: 0;
-}
-.acct-row-title strong {
-  overflow-wrap: anywhere;
-}
-.acct-row-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1) var(--tg-s-3);
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  font-variant-numeric: tabular-nums;
-}
-.acct-person-email {
-  overflow-wrap: anywhere;
-}
-.acct-row-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-}
-.acct-row-actions {
-  flex-wrap: nowrap;
-}
-.acct-row-actions .tg-select {
-  width: auto;
-  min-width: 9rem;
-}
-.acct-row-amount {
-  flex: none;
-  font-variant-numeric: tabular-nums;
-  font-weight: 650;
-}
-.acct-confirm {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  font-size: var(--tg-fs-sm);
-}
-
-/* Roles, one line each. */
-.acct-roles {
-  margin: 0;
-  display: grid;
-  gap: var(--tg-s-2);
-}
-.acct-role {
-  display: grid;
-  grid-template-columns: 7.5rem 1fr;
-  gap: var(--tg-s-3);
-  font-size: var(--tg-fs-sm);
-}
-.acct-role dt {
-  font-weight: 650;
-}
-.acct-role dd {
-  margin: 0;
-  color: var(--tg-fg-muted);
-}
-.acct-invite-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-3);
-  max-width: 28rem;
-}
-
-/* Workspace: archive row and the create-by-purpose choices. */
-.acct-danger-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--tg-s-4);
-}
-.acct-danger-row p {
-  margin: 0;
-}
-.acct-purpose-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-  gap: var(--tg-s-3);
-}
-.acct-purpose {
-  appearance: none;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--tg-s-1);
-  padding: var(--tg-s-4);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-lg);
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color var(--tg-dur) var(--tg-ease);
-}
-.acct-purpose:hover,
-.acct-purpose:focus-visible {
-  border-color: var(--tg-line-strong);
-}
-.acct-purpose svg {
-  color: var(--tg-accent-text);
-}
-.acct-purpose-title {
-  font-weight: 700;
-}
-.acct-purpose-body {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  line-height: 1.45;
-}
-
-/* Grouped settings use one surface for all related rows. */
-.tg-settings-page {
-  width: min(100%, 42rem);
-  margin-inline: auto;
-}
-.tg-settings-page .tg-page-header {
-  margin-bottom: 0;
-}
-.tg-settings-page .tg-page-title {
-  font-size: var(--tg-page-heading);
-  line-height: 1.2;
-  overflow-wrap: anywhere;
-}
+/* Account-only settings sections and selects. */
 .tg-settings-section {
   display: grid;
   gap: var(--tg-s-2);
@@ -208,259 +18,102 @@
   font-size: var(--tg-fs-sm);
   font-weight: 650;
 }
-.tg-settings-group,
-.tg-settings-page .acct-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  min-width: 0;
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-lg);
-  background: var(--tg-bg-elev);
-}
-.tg-settings-group > :not(:first-child),
-.tg-settings-page .acct-list > :not(:first-child) {
-  border-top: 1px solid var(--tg-line);
-}
-.tg-settings-group > :first-child,
-.tg-settings-list-item:first-child .tg-settings-row {
-  border-start-start-radius: var(--tg-r-lg);
-  border-start-end-radius: var(--tg-r-lg);
-}
-.tg-settings-group > :last-child,
-.tg-settings-list-item:last-child:not(:has(details[open])) .tg-settings-row {
-  border-end-start-radius: var(--tg-r-lg);
-  border-end-end-radius: var(--tg-r-lg);
-}
-.tg-settings-page .acct-list > .acct-row {
-  background: transparent;
-  border-right: 0;
-  border-bottom: 0;
-  border-left: 0;
-  border-radius: 0;
-  box-shadow: none;
-  transform: none;
-  min-width: 0;
-}
-.tg-settings-page .acct-list > .acct-row:first-child {
-  border-top: 0;
-  border-start-start-radius: var(--tg-r-lg);
-  border-start-end-radius: var(--tg-r-lg);
-}
-.tg-settings-page .acct-list > .acct-row:last-child {
-  border-end-start-radius: var(--tg-r-lg);
-  border-end-end-radius: var(--tg-r-lg);
-}
-.acct-account .acct-list > .acct-row,
-.acct-account .acct-list > .acct-row:first-child,
-.acct-account .acct-list > .acct-row:last-child {
-  border-radius: 0;
-}
-.tg-settings-page .acct-row-meta,
-.tg-settings-page .acct-confirm {
-  overflow-wrap: anywhere;
-}
-.tg-settings-page .acct-row-actions,
-.tg-settings-page .acct-confirm {
-  flex-wrap: wrap;
-}
-.tg-settings-page :is(.tg-btn, .tg-input, .tg-select) {
-  min-height: 44px;
-}
-.tg-settings-row {
-  min-height: 52px;
-  margin: 0;
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  gap: var(--tg-s-3);
-  align-items: center;
-  padding: var(--tg-s-2) var(--tg-s-4);
-  color: var(--tg-fg);
-}
-.tg-settings-row-wrap {
-  flex-wrap: wrap;
-  justify-content: space-between;
-}
-.tg-settings-label {
-  min-width: 0;
-  flex: 1 1 auto;
-  font-weight: 620;
-  overflow-wrap: anywhere;
-}
-.tg-settings-value {
-  min-width: 0;
-  flex: 0 1 auto;
-  margin: 0;
-  color: var(--tg-fg-muted);
-  text-align: end;
-  font-size: var(--tg-fs-sm);
-  overflow-wrap: anywhere;
-}
-.tg-settings-row-text {
-  display: grid;
-  flex: 1 1 auto;
-  gap: var(--tg-s-1);
-  min-width: 0;
-}
-.tg-settings-note {
-  margin: 0;
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.tg-settings-section > .tg-settings-note {
-  padding-inline: var(--tg-s-4);
-}
-.tg-settings-link {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  text-align: start;
-  text-decoration: none;
-  cursor: pointer;
-  transition:
-    background var(--tg-dur) var(--tg-ease),
-    color var(--tg-dur) var(--tg-ease);
-}
-.tg-settings-link:hover,
-.tg-settings-link:focus-visible {
-  color: var(--tg-fg);
-  background: var(--tg-bg-subtle);
-}
-.tg-settings-link:focus-visible,
-.tg-settings-back:focus-visible {
-  outline: 2px solid var(--tg-accent);
-  outline-offset: -2px;
-}
-.tg-settings-link > svg {
-  flex: none;
-  color: var(--tg-fg-muted);
-}
-.tg-settings-symbol {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-hi);
-  color: var(--tg-fg);
-}
-.tg-settings-back {
-  display: flex;
-  width: fit-content;
-  gap: var(--tg-s-2);
-  align-items: center;
-  min-height: 44px;
-  color: var(--tg-fg-muted);
-  text-decoration: none;
-}
-.tg-settings-back:hover {
-  color: var(--tg-fg);
-}
 .tg-settings-select.tg-select {
   flex: 0 1 auto;
   width: auto;
   max-width: 65%;
   padding-inline-start: var(--tg-s-3);
-  border-color: var(--tg-line);
+  border-color: var(--tg-line-control);
   background-color: var(--tg-bg-elev);
   text-align: end;
   color: var(--tg-fg-muted);
 }
-.tg-settings-actions,
-.tg-settings-section-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  align-items: center;
-}
-.tg-settings-section-head {
-  justify-content: space-between;
-}
-.tg-settings-section-head > p {
-  flex: 1 1 16rem;
-}
-.tg-settings-tip > summary,
-.conn-details > summary {
-  cursor: pointer;
-  list-style: none;
-}
-.tg-settings-tip > summary::-webkit-details-marker,
-.conn-details > summary::-webkit-details-marker {
-  display: none;
-}
-.tg-settings-tip > summary {
-  display: flex;
-  align-items: center;
-  width: fit-content;
-  min-width: var(--tg-control-height);
-  min-height: 44px;
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
-.tg-settings-tip > summary::before {
-  content: "›";
-  margin-inline-end: var(--tg-s-2);
-}
-.tg-settings-tip[open] > summary::before {
-  transform: rotate(90deg);
-}
+
 /* Personal settings use quiet dividers, with the controls carrying the affordance. */
-.acct-account {
-  gap: var(--tg-s-3);
-}
-.acct-account > .acct-section {
-  margin-block-start: var(--tg-s-2);
-}
-.acct-account .acct-stack {
-  gap: var(--tg-s-5);
-}
-.acct-account :is(.tg-settings-group, .acct-list) {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.acct-account .tg-settings-group > * {
-  border-radius: 0;
-}
-.acct-account :is(.tg-settings-heading, .tg-settings-row, .acct-row),
-.acct-account .tg-settings-section > .tg-settings-note {
-  padding-inline: 0;
-}
 .acct-account .tg-settings-heading {
   color: var(--tg-fg);
   font-size: var(--tg-fs-base);
 }
-.acct-account .tg-settings-values > .tg-settings-row {
+.acct-profile-retry {
+  min-height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+}
+/* Use the actual grid, label lengths and text scale before the identity
+   resolves. No guessed name, email or "not set" value is exposed. */
+.acct-profile-pending .tg-settings-value::before {
+  content: "";
+  display: block;
+  width: min(65%, 10rem);
+  height: 1lh;
+  background: linear-gradient(var(--tg-line), var(--tg-line)) left center / 100% 0.6em no-repeat;
+}
+.acct-profile-pending .tg-settings-row:first-child .tg-settings-value::before {
+  width: min(40%, 6rem);
+}
+.acct-account .acct-identity > .tg-settings-row {
   display: grid;
   grid-template-columns: minmax(5rem, 24%) minmax(0, 1fr);
   min-height: 36px;
   padding-block: var(--tg-s-1);
   border: 0;
 }
-.acct-account .tg-settings-values .tg-settings-label {
+@container dashboard-shell (width < 20rem) {
+  .acct-account .acct-preferences label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--tg-s-1);
+  }
+  .acct-account .acct-preferences .tg-settings-select.tg-select { width: 100%; max-width: 100%; }
+  .acct-account .acct-identity > .tg-settings-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding-block: var(--tg-s-2);
+  }
+}
+@container dashboard-shell (width < 10.5rem) {
+  /* A typical email address wraps at this width. */
+  .acct-identity .tg-settings-row:nth-child(2) .tg-settings-value { min-height: 2lh; }
+}
+.acct-account .acct-identity .tg-settings-label {
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
 }
-.acct-account .tg-settings-values .tg-settings-value {
+.acct-account .acct-identity .tg-settings-value {
   color: var(--tg-fg);
   font-size: var(--tg-fs-base);
   text-align: start;
 }
-.acct-account .acct-profile > nav,
-.acct-account .acct-list {
-  border-block: 1px solid var(--tg-line);
-}
+/* Personal destinations follow the same row pattern as app management. */
 .acct-account .tg-settings-link {
   min-height: 48px;
   padding-inline: var(--tg-s-2);
+  margin-inline: calc(var(--tg-s-2) * -1);
+  width: calc(100% + var(--tg-s-4));
+  border-radius: var(--tg-r-md);
+}
+.acct-account .acct-profile > nav {
+  background: var(--tg-bg-elev);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+}
+.acct-account .acct-profile > nav > a {
+  padding-inline: var(--tg-s-4);
+  margin-inline: 0;
+  width: 100%;
+  min-height: 3.25rem;
+  border-radius: 0;
+}
+.acct-account .acct-profile > nav > :first-child {
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+}
+.acct-account .acct-profile > nav > :last-child {
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
 }
 .acct-account .tg-settings-symbol {
   width: 24px;
@@ -469,11 +122,14 @@
   color: var(--tg-fg-muted);
 }
 .acct-account .tg-settings-select.tg-select {
-  width: 8rem;
-  border-color: var(--tg-line-strong);
+  width: 8.5rem;
+  border-color: var(--tg-line-control);
   border-radius: var(--tg-r-md);
   color: var(--tg-fg);
   text-align: start;
+}
+.acct-account .tg-settings-select.tg-select:hover:not(:focus) {
+  border-color: var(--tg-fg-subtle);
 }
 .acct-account .tg-settings-select.tg-select:focus {
   border-color: var(--tg-accent);
@@ -481,266 +137,27 @@
 .acct-account .acct-sign-out {
   border-top: 1px solid var(--tg-line);
 }
-.acct-account .acct-sign-out .tg-settings-link,
-.acct-account .tg-settings-group > p.tg-settings-row {
+.acct-account .acct-sign-out .tg-settings-link {
   color: var(--tg-fg-muted);
 }
 .acct-account .acct-sign-out .tg-settings-link:hover,
 .acct-account .acct-sign-out .tg-settings-link:focus-visible {
   color: var(--tg-fg);
 }
-.acct-sign-in-methods {
-  display: grid;
-  justify-items: start;
-  gap: var(--tg-s-3);
-}
-.acct-sign-in-methods > p {
-  margin: 0;
-}
-.acct-sign-in-methods a:not(.tg-btn) {
-  color: var(--tg-accent-text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.acct-sign-in-methods .password-form {
-  width: min(100%, 28rem);
-}
-.acct-sign-in-methods-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-2);
-}
-.acct-quota-compact {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--tg-s-2) var(--tg-s-4);
-  font-size: var(--tg-fs-sm);
-  font-variant-numeric: tabular-nums;
+.acct-account .acct-quota-compact {
+  min-height: 64px;
+  padding-inline: 0;
+  margin-inline: 0;
+  width: 100%;
+  border-radius: 0;
+  border-top: 1px solid var(--tg-line);
 }
 .acct-quota-compact-metrics {
   display: flex;
   flex-wrap: wrap;
   gap: var(--tg-s-1) var(--tg-s-4);
   color: var(--tg-fg-muted);
-}
-.acct-quota-compact-link {
-  color: var(--tg-accent-text);
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-}
-.acct-quota-compact-link:hover {
-  text-decoration: underline;
-}
-.acct-sign-in-methods .password-form .tg-btn {
-  justify-self: start;
-}
-.acct-account .wc-api-keys {
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--tg-s-3);
-}
-.acct-account .wc-api-key-create {
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--tg-s-4);
-  padding: var(--tg-s-4) 0;
-  border: 0;
-  border-block: 1px solid var(--tg-line);
-  border-radius: 0;
-  background: transparent;
-}
-.acct-account .wc-api-key-create > .tg-field {
-  min-width: 0;
-}
-.acct-account .wc-api-key-scopes {
-  display: grid;
-  gap: 0;
-}
-.acct-account .wc-api-key-scopes .tg-checkbox {
-  min-height: 44px;
-  padding-block: var(--tg-s-1);
-}
-.acct-account .wc-api-key-scopes .tg-checkbox input {
-  flex: none;
-}
-.acct-account .tg-settings-tip > summary:focus-visible {
-  outline: 2px solid var(--tg-accent);
-}
-@media (min-width: 641px) {
-  .acct-account .wc-api-key-create {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  }
-  .acct-account .wc-api-key-create > :is(.acct-help, .wc-api-key-scope-field, .wc-form-actions) {
-    grid-column: 1 / -1;
-  }
-}
-.conn-add-action {
-  display: flex;
-  justify-content: flex-end;
-}
-.conn-details[open] > summary .conn-chevron {
-  transform: rotate(90deg);
-}
-.conn-details[open] > summary {
-  border-bottom: 1px solid var(--tg-line);
-}
-.conn-detail-body,
-.conn-row-feedback {
-  display: grid;
-  gap: var(--tg-s-3);
-  padding: var(--tg-s-3) var(--tg-s-4);
-}
-.conn-row-feedback {
-  padding-top: 0;
-}
-.conn-create-settings {
-  display: grid;
-  gap: var(--tg-s-4);
-}
-.conn-create-settings .wc-guided {
-  min-width: 0;
-}
-.conn-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1) var(--tg-s-3);
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
-.conn-summary-badges {
-  display: flex;
-  flex: none;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1);
-}
-.conn-usage-block {
-  display: grid;
-  gap: var(--tg-s-2);
-  padding: var(--tg-s-2) var(--tg-s-3);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-subtle);
   font-size: var(--tg-fs-sm);
   font-variant-numeric: tabular-nums;
-}
-.conn-usage-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--tg-s-1) var(--tg-s-3);
-}
-.conn-usage-primary {
-  font-weight: 620;
-  color: var(--tg-fg);
-}
-.conn-usage-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-1) var(--tg-s-3);
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-xs);
-}
-.conn-usage-meta a {
-  color: var(--tg-accent-text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.conn-usage-bar {
-  height: 6px;
-  width: 100%;
-  border-radius: var(--tg-r-full);
-  background: var(--tg-bg-hi);
-  overflow: hidden;
-}
-.conn-usage-bar-fill {
-  height: 100%;
-  border-radius: var(--tg-r-full);
-  background: var(--tg-accent);
-  transition: width 160ms var(--tg-ease);
-}
-.conn-usage-inline-pill {
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.conn-apps {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  font-size: var(--tg-fs-sm);
-}
-.conn-apps-label {
-  color: var(--tg-fg-subtle);
-  font-weight: 600;
-}
-.conn-apps-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1) var(--tg-s-2);
-}
-.conn-apps-list a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
   overflow-wrap: anywhere;
-  padding: var(--tg-s-1) var(--tg-s-2);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg);
-  font-weight: 600;
-  text-decoration: none;
-}
-.conn-apps-list a:hover {
-  border-color: var(--tg-line-strong);
-}
-@media (max-width: 640px) {
-  .acct-row,
-  .acct-danger-row {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .acct-row-amount {
-    align-self: flex-start;
-  }
-  .tg-settings-row {
-    gap: var(--tg-s-2);
-    padding-inline: var(--tg-s-3);
-  }
-  .conn-details > summary.tg-settings-row {
-    flex-wrap: wrap;
-    row-gap: var(--tg-s-2);
-    padding-block: var(--tg-s-3);
-  }
-  .conn-details > summary .tg-settings-row-text {
-    flex: 1 1 11rem;
-  }
-  .conn-details > summary .conn-summary-badges {
-    flex: 1 0 100%;
-    padding-inline-start: calc(32px + var(--tg-s-2));
-    justify-content: flex-start;
-  }
-  .conn-details > summary .conn-chevron {
-    margin-inline-start: auto;
-  }
-  .tg-settings-page .acct-confirm .tg-btn {
-    flex: 0 1 auto;
-  }
-  .conn-details > summary > .tg-badge {
-    flex: none;
-  }
-  .acct-role {
-    grid-template-columns: 1fr;
-    gap: 0;
-  }
 }

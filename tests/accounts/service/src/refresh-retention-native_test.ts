@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import { loadD1AccountsMigrationCatalog } from "../../../../accounts/service/src/d1-migrations.ts";
 
 test("workerd native D1 retains live expiry and replay state while atomically collecting dead rows", async () => {
@@ -9,9 +9,9 @@ test("workerd native D1 retains live expiry and replay state while atomically co
   expect(build.success, build.logs.map(String).join("\n")).toBe(true);
   const migration = (await loadD1AccountsMigrationCatalog()).migrations.find(entry => entry.name === "refresh_chain_retention_indexes");
   expect(migration).toBeDefined();
-  const runtime = new Miniflare({ compatibilityDate: "2026-07-17",
+  const runtime = await isolatedWorkerRuntime({ compatibilityDate: "2026-07-17",
     modules: [{ type: "ESModule", path: "refresh-retention-workerd.mjs", contents: await build.outputs[0]!.text() }],
-    d1Databases: ["ACCOUNTS_TEST_DB"], bindings: { RETENTION_INDEX_SQL: JSON.stringify(migration!.body) } });
+    d1Databases: ["ACCOUNTS_TEST_DB"], bindings: { RETENTION_INDEX_SQL: JSON.stringify(migration!.body) } }, "database");
   try {
     const response = await runtime.dispatchFetch("https://fixture.example.test/");
     expect(response.status).toBe(200);

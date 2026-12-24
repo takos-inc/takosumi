@@ -1,7 +1,11 @@
 import {
   capsuleNameFromUrl,
   parseInstallPrefill,
+  isSafeHttpsGitUrl,
+  parseInstallPrefillFromInput,
   type InstallPrefill,
+  type StoreReturn,
+  validStoreReturn,
 } from "./install-link.ts";
 import {
   appendAppHandoff,
@@ -10,6 +14,7 @@ import {
 } from "./app-handoff.ts";
 
 export interface InstallReturnContext {
+  readonly store?: StoreReturn;
   readonly git: string;
   readonly ref: string;
   readonly sourcePath: string;
@@ -42,12 +47,26 @@ export function installReturnContext(
   const parsed = new URL(safePath, "https://takosumi.invalid");
   if (parsed.pathname !== "/new") return undefined;
 
-  const prefill = parseInstallPrefill(parsed.search);
+  const params = new URLSearchParams(parsed.search);
+  let store: StoreReturn | undefined;
+  if (params.has("tcsBase") || params.has("tcsListing")) {
+    if (!params.has("git") || params.get("entry") !== "git" ||
+        ["entry", "tcsBase", "tcsListing"].some((key) => params.getAll(key).length !== 1)) {
+      return undefined;
+    }
+    store = { base: params.get("tcsBase")!, listingId: params.get("tcsListing")! };
+    if (!validStoreReturn(store)) return undefined;
+    params.delete("entry");
+    params.delete("tcsBase");
+    params.delete("tcsListing");
+  }
+  const prefill = parseInstallPrefill(params.toString());
   if (!prefill) return undefined;
   const handoff = appHandoffFromSearch(parsed.search);
 
   return {
     ...prefill,
+    ...(store ? { store } : {}),
     ...(handoff ? { handoff } : {}),
     label: prefill.name || capsuleNameFromUrl(prefill.git),
     host: new URL(prefill.git).host,
@@ -56,10 +75,11 @@ export function installReturnContext(
   };
 }
 
-export function installReturnPathFromPrefill(
-  prefill: Pick<InstallPrefill, "git"> &
-    Partial<Pick<InstallPrefill, "ref" | "sourcePath" | "path" | "name">>,
-): string | undefined {
+type SourceDraft = Pick<InstallPrefill, "git"> &
+  Partial<Pick<InstallPrefill, "ref" | "sourcePath" | "path" | "name">> &
+  Pick<InstallReturnContext, "store">;
+
+function sourceQuery(prefill: SourceDraft): URLSearchParams | undefined {
   const params = new URLSearchParams();
   params.set("git", prefill.git.trim());
   const ref = prefill.ref?.trim() ?? "";
@@ -79,13 +99,41 @@ export function installReturnPathFromPrefill(
   if (safe.sourcePath !== ".") canonical.set("sourcePath", safe.sourcePath);
   if (safe.path) canonical.set("path", safe.path);
   if (safe.name) canonical.set("name", safe.name);
+  return canonical;
+}
+
+export function installReturnPathFromPrefill(prefill: SourceDraft): string | undefined {
+  const canonical = sourceQuery(prefill);
+  if (!canonical) return undefined;
+  if (prefill.store && validStoreReturn(prefill.store)) {
+    canonical.set("entry", "git");
+    canonical.set("tcsBase", prefill.store.base);
+    canonical.set("tcsListing", prefill.store.listingId);
+  }
   return `/new?${canonical.toString()}`;
+}
+
+/** Only retain the public source and validated listing in this document's draft.
+ * Never copy the input's credentials, arbitrary fragment or app handoff. */
+export function retainedGitDraft(value: string): string {
+  const parsed = parseInstallPrefillFromInput(value);
+  if (!parsed) return isSafeHttpsGitUrl(value) ? value.trim() : "";
+  const original = new URL(value.trim());
+  if (original.username || original.password) return "";
+  const query = sourceQuery(parsed);
+  if (!query) return "";
+  const link = new URL("/install", original.origin);
+  if (parsed.store) {
+    link.hash = new URLSearchParams({ tcsBase: parsed.store.base, tcsListing: parsed.store.listingId }).toString();
+  }
+  link.search = query.toString();
+  return link.href;
 }
 
 export function installReturnPathFromContext(
   context: Pick<
     InstallReturnContext,
-    "git" | "ref" | "sourcePath" | "path" | "name" | "handoff"
+    "git" | "ref" | "sourcePath" | "path" | "name" | "handoff" | "store"
   >,
 ): string | undefined {
   return appendAppHandoff(

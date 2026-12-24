@@ -27,6 +27,7 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE?: import("@takosjp/takosumi-accounts-service").D1AccountsSchemaMode;
   /** Bare operator origin used as the exact Interface OAuth resource base. */
   readonly TAKOSUMI_ACCOUNTS_ISSUER?: string;
+  readonly TAKOSUMI_CAPSULE_OWNER_SUBJECT?: import("../../deploy/shared/runtime-composition/accounts_oidc_client_registration.ts").CapsuleOwnerSubjectPort;
   /** Explicit rollback switch for the Phase 3 legacy Workspace mutation freeze. */
   readonly TAKOSUMI_ACCOUNTS_WORKSPACE_MUTATIONS_FROZEN?: string;
   /** ISO date or HTTP-date announced as `Sunset` on legacy Workspace routes. */
@@ -56,6 +57,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * historical immutable-state subset; requires a qualified owner inventory. */
   readonly TAKOSUMI_STORED_SERVICE_USAGE?: import("./stored-service-usage.ts").StoredServiceUsagePort;
   readonly TAKOSUMI_STORED_OBJECT_OWNERS?: import("./stored-service-usage.ts").StoredObjectOwnerPort;
+  /** Optional private reservation service paired with the complete store profile. */
+  readonly TAKOSUMI_RUNNER_STORAGE_RESERVATIONS?: import("./stored-service-usage.ts").RunnerStorageReservations;
   /** Backup/export bucket (`takosumi-backups`, core-spec.md §26 / §33). */
   /**
    * Required, not optional: `checkPlatformBindings` calls it required and a
@@ -93,6 +96,10 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * composition; this is never a persisted Workspace billing mode.
    */
   readonly TAKOSUMI_BILLING_REQUIRED?: string;
+  /** Operator-only staging restriction for observed Runner billing. */
+  readonly TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID?: string;
+  /** Host-only container observations. Requires a predeployed v81 Control D1. */
+  readonly TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS?: string;
   /** In-process host factory; cannot be used alongside TAKOSUMI_BILLING RPC. */
   readonly TAKOSUMI_BILLING_EXTENSION_FACTORY?: import("takosumi-contract/billing").BillingExtensionFactory;
   /**
@@ -162,6 +169,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * contributes only the provider-neutral `opentofu-default` profile.
    */
   readonly TAKOSUMI_RUNNER_HOST_COMPOSITION?: RunnerHostComposition;
+  /** Code-only registrations or operator-pinned JSON descriptor. The hosted RunOwner supplies its own durable receipt storage. */
+  readonly TAKOSUMI_CUSTOMER_RUNNERS?: string | readonly import("./customer_runner_registration.ts").OwnerRunnerRegistration[];
   /**
    * Additive, code-only Credential Recipe contribution supplied by a trusted
    * composing Worker. This runtime object may contain driver functions and is
@@ -240,9 +249,14 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_APP_SOURCE_ARCHIVE_ROOTS?: string;
   /**
    * Optional JSON array of operator-curated Takoform v1 Host presets exposed to
-   * the Direct Login UI (`[{ id, label, labels?, endpoint, defaultAllowanceLimit? }]`).
+   * the Direct Login UI (`[{ id, label, labels?, endpoint }]`).
    */
   readonly TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS?: string;
+  /**
+   * Optional ADR 0043 standalone account origin for thin read-only account
+   * handoff links (no billing HTML proxying or client-certificate mTLS).
+   */
+  readonly TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN?: string;
   /** Dedicated AES-GCM/HKDF state secret for Takoform v1 Direct Login flows. */
   readonly TAKOSUMI_TAKOFORM_V1_LOGIN_STATE_SECRET?: string;
   /**
@@ -304,6 +318,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
  * dispatch authority for a profile's `executorId`.
  */
 export interface RunnerHostComposition {
+  /** Trusted host code. Only a matching, enabled, immutable profile may launch. */
+  readonly connectionRunners?: readonly Omit<import("./d1_connection_runner.ts").D1RunnerRegistration, "profile">[];
   readonly profiles: readonly import("@takosumi/internal/deploy-control-api").RunnerProfile[];
   readonly executors?: import("../../core/domains/deploy-control/mod.ts").OpenTofuRunnerExecutorRegistry;
   /**

@@ -52,6 +52,7 @@ export interface OpenTofuConfigurationDiagnostic {
 }
 
 export interface OpenTofuConfigurationGraph {
+  readonly versionConstraints: readonly ProviderVersionConstraint[];
   readonly complete: boolean;
   readonly files: readonly OpenTofuSourceFile[];
   /** Reachable package set used only for install policy, mirrors, and locks. */
@@ -62,6 +63,7 @@ export interface OpenTofuConfigurationGraph {
 }
 
 export interface OpenTofuProviderLockObservation {
+  readonly versions?: Readonly<Record<string, string>>;
   readonly complete: boolean;
   readonly sources: readonly string[];
   readonly diagnostics: readonly OpenTofuConfigurationDiagnostic[];
@@ -131,6 +133,69 @@ export function openTofuConfigurationFileKind(
       : undefined;
 }
 
+// A range is never itself a release. Check the version selected by init,
+// including constraints from every reachable local module using the package.
+export interface ProviderVersionConstraint {
+  readonly source: string;
+  readonly constraint: string;
+}
+
+const RELEASE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+
+function releaseParts(value: string) {
+  const match = RELEASE.exec(value);
+  if (!match || match[0] !== value || match[4]?.split(".").some((part) => /^0\d+$/u.test(part))) return;
+  return { core: match.slice(1, 4), prerelease: match[4] };
+}
+
+function satisfiesConstraint(version: string, expression: string): boolean {
+  const selected = releaseParts(version);
+  if (!selected) return false;
+  return expression.split(",").every((term) => {
+    const match = /^(~>|!=|>=|<=|>|<|=)?\s*(\d+(?:\.\d+){0,2})([-+].*)?$/u.exec(term.trim());
+    if (!match) return false;
+    const operator = match[1] ?? "=";
+    const core = match[2]!.split(".");
+    const precision = core.length;
+    while (core.length < 3) core.push("0");
+    const bound = releaseParts(core.join(".") + (match[3] ?? ""));
+    if (!bound) return false;
+    if (selected.prerelease !== undefined || bound.prerelease !== undefined) {
+      if (operator !== "=" || selected.prerelease !== bound.prerelease) return false;
+    }
+    let order = 0;
+    for (let index = 0; index < 3 && !order; index++) {
+      // Compare decimal identifiers without losing precision to Number.
+      const a = selected.core[index]!;
+      const b = bound.core[index]!;
+      order = a.length - b.length || compareCodePoints(a, b);
+    }
+    switch (operator) {
+      case "=": return order === 0;
+      case "!=": return order !== 0;
+      case ">": return order > 0;
+      case ">=": return order >= 0;
+      case "<": return order < 0;
+      case "<=": return order <= 0;
+      case "~>": return order >= 0 && selected.core[0] === bound.core[0] &&
+        (precision < 3 || selected.core[1] === bound.core[1]);
+      default: return false;
+    }
+  });
+}
+
+export function incompatibleProviderLocks(
+  constraints: readonly ProviderVersionConstraint[],
+  observation: OpenTofuProviderLockObservation,
+): readonly string[] {
+  const invalid = new Set<string>();
+  for (const { source, constraint } of constraints) {
+    const version = observation.versions?.[source];
+    if (!version || !satisfiesConstraint(version, constraint)) invalid.add(source);
+  }
+  return [...invalid].sort(compareCodePoints);
+}
+
 /** Provider package sources observed after credential-free `tofu init`. */
 export function parseOpenTofuProviderLockObservation(
   text: string,
@@ -141,17 +206,28 @@ export function parseOpenTofuProviderLockObservation(
     ? topLevelBlocks(masked.text, "provider", 1)
     : { blocks: [], complete: false };
   const sources = new Set<string>();
+  const versions = new Map<string, string>();
   let complete = masked.complete && blocks.complete;
   for (const block of blocks.blocks) {
     const canonical = canonicalProviderAddress(block.labels[0] ?? "");
-    if (!canonical) {
+    if (!canonical || sources.has(canonical)) {
       complete = false;
       continue;
     }
     sources.add(canonical);
+    const parsed = topLevelAssignments(block.body);
+    const fields = parsed.assignments.filter((entry) => entry.name === "version");
+    if (!parsed.complete || fields.length > 1) {
+      complete = false;
+    } else if (fields.length === 1) {
+      const version = literalString(fields[0]!.expression);
+      if (!version || !releaseParts(version)) complete = false;
+      else versions.set(canonical, version);
+    }
   }
   return {
     complete,
+    ...(complete && versions.size ? { versions: Object.fromEntries(versions) } : {}),
     sources: [...sources].sort(compareCodePoints),
     diagnostics: complete
       ? []
@@ -444,6 +520,7 @@ export async function compileOpenTofuConfigurationGraphFromLoader(
 }
 
 interface ProviderDeclaration {
+  readonly constraint?: string;
   readonly path: string;
   readonly source: string;
   readonly moduleLocalName: string;
@@ -635,6 +712,9 @@ class ConfigurationGraphCompiler {
       files: [...this.#files].sort((left, right) =>
         compareCodePoints(left.path, right.path),
       ),
+      versionConstraints: reachableDeclarations.flatMap(({ source, constraint }) =>
+        constraint && !isOpenTofuBuiltinProviderSource(source) ? [{ source, constraint }] : []
+      ).sort((a, b) => compareCodePoints(a.source, b.source) || compareCodePoints(a.constraint, b.constraint)),
       providerPackages: mergeProviderPackages(reachableDeclarations),
       rootProviderRequirements:
         mergeRootProviderRequirements(selectedDeclarations),
@@ -976,7 +1056,7 @@ function providerDeclarationFromHclAssignment(
   const localName = assignment.name;
   if (!PROVIDER_LOCAL_NAME.test(localName)) return undefined;
   let source = `hashicorp/${localName}`;
-  let version: string | undefined;
+  let constraint: string | undefined;
   let childAliases: readonly string[] = [];
   const expression = assignment.expression.trim();
   if (expression.startsWith("{")) {
@@ -984,6 +1064,7 @@ function providerDeclarationFromHclAssignment(
     const parsedAttributes = topLevelAssignments(expression.slice(1, -1));
     if (!parsedAttributes.complete) return undefined;
     const attributes = parsedAttributes.assignments;
+    if (new Set(attributes.map((entry) => entry.name)).size !== attributes.length) return undefined;
     if (
       attributes.some(
         (entry) =>
@@ -1004,9 +1085,8 @@ function providerDeclarationFromHclAssignment(
       (entry) => entry.name === "version",
     );
     if (versionAttribute) {
-      const constraint = literalString(versionAttribute.expression);
+      constraint = literalString(versionAttribute.expression);
       if (constraint === undefined) return undefined;
-      version = exactProviderVersion(constraint);
     }
     const aliasesAttribute = attributes.find(
       (entry) => entry.name === "configuration_aliases",
@@ -1017,14 +1097,15 @@ function providerDeclarationFromHclAssignment(
       childAliases = aliases;
     }
   } else {
-    const constraint = literalString(expression);
+    constraint = literalString(expression);
     if (constraint === undefined) return undefined;
-    version = exactProviderVersion(constraint);
   }
   const canonical = canonicalProviderAddress(source);
   if (!canonical) return undefined;
+  const version = constraint ? exactProviderVersion(constraint) : undefined;
   return {
     path,
+    ...(constraint ? { constraint } : {}),
     source: canonical,
     moduleLocalName: localName,
     childAliases,
@@ -1204,11 +1285,11 @@ function providerDeclarationFromJson(
 ): ProviderDeclaration | undefined {
   if (!PROVIDER_LOCAL_NAME.test(localName)) return undefined;
   let source = `hashicorp/${localName}`;
-  let version: string | undefined;
+  let constraint: string | undefined;
   let childAliases: readonly string[] = [];
   if (typeof specification === "string") {
     if (hasTemplate(specification)) return undefined;
-    version = exactProviderVersion(specification);
+    constraint = specification;
   } else if (isRecord(specification)) {
     if (
       Object.keys(specification).some(
@@ -1233,11 +1314,8 @@ function providerDeclarationFromJson(
       typeof specification.version === "string" &&
       !hasTemplate(specification.version)
     ) {
-      version = exactProviderVersion(specification.version);
-    } else if (
-      specification.version !== undefined &&
-      typeof specification.version !== "string"
-    ) {
+      constraint = specification.version;
+    } else if (specification.version !== undefined) {
       return undefined;
     }
     if (specification.configuration_aliases !== undefined) {
@@ -1253,8 +1331,10 @@ function providerDeclarationFromJson(
   }
   const canonical = canonicalProviderAddress(source);
   if (!canonical) return undefined;
+  const version = constraint ? exactProviderVersion(constraint) : undefined;
   return {
     path,
+    ...(constraint ? { constraint } : {}),
     source: canonical,
     moduleLocalName: localName,
     childAliases,

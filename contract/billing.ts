@@ -184,6 +184,8 @@ export interface ShowbackRating {
 
 /** Plan measurement handed to an injected {@link ShowbackRater}. */
 export interface PlanShowbackRatingContext {
+  /** Controller-selected profile for the original Plan. Never a payment authorization. */
+  readonly runnerProfileId?: string;
   readonly workspaceId: string;
   readonly billingSubjectId: string;
   readonly runId: string;
@@ -257,6 +259,8 @@ export interface AppBillingIdentity {
 
 /** Context handed to {@link BillingEnforcement.reservePlanBilling} at plan time. */
 export interface BillingReservationContext extends AppBillingIdentity {
+  /** Controller-selected profile for the original Plan. Never a payment authorization. */
+  readonly runnerProfileId?: string;
   /** Legacy host routing context; payer authority is payerAccountId. Retire in Phase 9. */
   readonly workspaceId: string;
   /** Hosted compatibility alias for payerAccountId; retire in Phase 9. */
@@ -286,6 +290,8 @@ export interface BillingEnforcementDecision {
 }
 
 export interface BillingReservationCheckContext extends AppBillingIdentity {
+  /** Controller-selected profile for the original Plan. Never a payment authorization. */
+  readonly runnerProfileId?: string;
   /** Legacy host routing context; payer authority is payerAccountId. Retire in Phase 9. */
   readonly workspaceId: string;
   /** Hosted compatibility alias for payerAccountId; retire in Phase 9. */
@@ -295,6 +301,8 @@ export interface BillingReservationCheckContext extends AppBillingIdentity {
 }
 
 export interface BillingCaptureContext extends AppBillingIdentity {
+  /** Controller-selected profile for the original Plan. Never a payment authorization. */
+  readonly runnerProfileId?: string;
   /** Legacy host routing context; payer authority is payerAccountId. Retire in Phase 9. */
   readonly workspaceId: string;
   /** Hosted compatibility alias for payerAccountId; retire in Phase 9. */
@@ -308,6 +316,8 @@ export interface BillingCaptureContext extends AppBillingIdentity {
 }
 
 export interface BillingReleaseContext extends Partial<AppBillingIdentity> {
+  /** Controller-selected profile for the original Plan. Never a payment authorization. */
+  readonly runnerProfileId?: string;
   /** Legacy host routing context. Retire in Phase 9. */
   readonly workspaceId: string;
   /**
@@ -357,6 +367,12 @@ export interface BillingEnforcement {
 }
 
 export interface QuotaEvaluationContext extends AppBillingIdentity {
+  /** Controller-selected profile for the original Plan. Never a payment authorization. */
+  readonly runnerProfileId?: string;
+  readonly runId?: string;
+  /** Read-only admission for required, unpriced Runner work. Do not reserve
+   * or charge. Absent on the existing post-plan resource quota check. */
+  readonly phase?: "before-plan";
   /** Legacy host routing context; payer authority is payerAccountId. Retire in Phase 9. */
   readonly workspaceId: string;
   /** Hosted compatibility alias for payerAccountId; retire in Phase 9. */

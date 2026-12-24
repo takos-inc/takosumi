@@ -1,0 +1,54 @@
+/* Store browse (`/new`) layout, heading, catalogue frame, and error primitives.
+   App detail chrome, progress cards, and direct Git entry rules live in
+   `install-app-chrome.css` and `install-view.css` so cold `/new` only downloads
+   rules used on the Store browse view. */
+
+.iv-page { width: 100%; min-width: 0; }
+.iv-hero { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--tg-s-4); margin-bottom: var(--tg-s-7); }
+.iv-hero h1 { min-width: 0; margin: 0; overflow-wrap: anywhere; letter-spacing: -0.025em; font-size: clamp(2rem, 7vw, 3.75rem); line-height: 0.96; }
+.iv-hero p, .iv-error p { margin: var(--tg-s-2) 0 0; color: var(--tg-fg-muted); }
+.iv-error p:first-child { margin-top: 0; }
+.iv-catalogue { border: 1px solid var(--tg-line); border-radius: var(--tg-r-lg); background: var(--tg-bg-elev); box-shadow: none; padding: var(--tg-s-5); }
+.iv-page .tg-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.iv-error { display: flex; gap: var(--tg-s-3); width: min(100%, 46rem); margin: 0 auto var(--tg-s-4); padding: var(--tg-s-4); border: 1px solid var(--tg-danger-border); border-radius: var(--tg-r-lg); background: var(--tg-danger-soft); color: var(--tg-fg); }
+.iv-browse-page > .iv-error { width: 100%; max-width: none; margin: 0 0 var(--tg-s-4); }
+.iv-muted { color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.6; }
+
+/* The Store heading and its direct Git entry. */
+.iv-browse-page .iv-page-heading {
+  flex-flow: row wrap;
+  align-items: center;
+  margin-bottom: var(--tg-s-4);
+}
+.iv-browse-page .iv-page-heading h1 { font-size: var(--tg-page-heading); line-height: 1.2; }
+.iv-page .iv-catalogue.iv-catalogue-browse { border: 0; border-radius: 0; background: transparent; box-shadow: none; padding: 0; }
+.iv-git-link {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+  min-height: 44px;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  font-weight: 500;
+  text-decoration: none;
+  transition: color var(--tg-dur) var(--tg-ease);
+}
+.iv-git-link:is(:hover, :focus-visible) {
+  color: var(--tg-fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.iv-git-link:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
+  border-radius: var(--tg-r-sm);
+}
+
+.iv-page .iv-error { min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
+.iv-page .iv-error > div { min-width: 0; }
+
+@media (max-width: 39.99rem) {
+  .iv-hero { align-items: flex-start; flex-direction: column; }
+  .iv-catalogue { padding: var(--tg-s-4); }
+}

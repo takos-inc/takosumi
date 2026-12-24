@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../helpers/isolated_workerd.ts";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,13 +81,13 @@ beforeAll(async () => {
   if (!result.success || result.outputs.length !== 1) {
     throw new Error(`own notification worker bundle failed: ${result.logs.join("\n")}`);
   }
-  mf = new Miniflare({
+  mf = await isolatedWorkerRuntime({
     modules: true,
     script: await result.outputs[0]!.text(),
     compatibilityDate: "2026-04-01",
     compatibilityFlags: ["nodejs_compat"],
     durableObjects: { RECORDER: "Recorder" },
-  });
+  }, "durable-object");
   await mf.ready;
 }, 180_000);
 

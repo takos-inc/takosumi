@@ -1,0 +1,47 @@
+/* Lazy Home app tile context menu (`HomeTileContextMenu.tsx`), loaded on
+   pointer/focus preload or first menu open so cold Home (`/`) skips menu CSS. */
+
+.av-tile-context-menu {
+  position: fixed;
+  z-index: var(--tg-z-popover);
+  min-width: 10.5rem;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  padding: var(--tg-s-1);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-elev);
+  box-shadow: var(--tg-shadow-md);
+}
+.av-tile-context-action {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+  min-width: 8rem;
+  min-height: 44px;
+  padding-inline: var(--tg-s-3);
+  border-radius: var(--tg-r-sm);
+  color: var(--tg-fg);
+  font: inherit;
+  font-size: var(--tg-fs-sm);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background var(--tg-dur) var(--tg-ease);
+}
+.av-tile-context-action:hover,
+.av-tile-context-action:focus-visible {
+  background: var(--tg-bg-subtle);
+}
+.av-tile-context-action:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: -2px;
+}
+.av-tile-context-action-danger {
+  color: var(--tg-danger-text);
+}
+.av-tile-context-action-danger:hover,
+.av-tile-context-action-danger:focus-visible {
+  color: var(--tg-danger-text);
+  background: var(--tg-danger-soft);
+}

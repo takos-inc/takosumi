@@ -1,3 +1,5 @@
+import { runnerBillingWorkspaceAllowed } from "../../worker/src/billing_rpc.ts";
+import { runnerObservationReady } from "../../worker/src/runner-request-observations.ts";
 import { runSourceMaintenanceSchedule } from "../../worker/src/source_maintenance_schedule.ts";
 import { disabledInventoryResponse } from "../../core/api/inventory_response.ts";
 import {
@@ -126,7 +128,8 @@ import { createCloudflareD1OpenTofuControlStore } from "../../core/adapters/stor
 import { handleSourceOwnershipMigrationOperatorRequest } from "../../worker/src/source_ownership_migration_operator.ts";
 import { fenceControlDatabase } from "./fenced-control-database.ts";
 import { handlePlatformAppLinksRequest } from "./app-links.ts";
-import { handlePlatformBrowserBillingRequest } from "./browser-billing.ts";
+import { handleStateExport, stateExportEnabled, STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH, type StateExportEnvironment } from "./state-export.ts";
+import { accountPath, handlePlatformBrowserBillingRequest, paymentMethodPath } from "./browser-billing.ts";
 import { handleSharedAuthApiKeyRequest, matchSharedAuthApiKeyRoute } from "./shared-auth-api-keys.ts";
 import { createCloudflareD1PatWorkspaceMembershipReader } from "./pat-workspace-membership-reader.ts";
 import type {
@@ -315,7 +318,7 @@ export async function platformCapsuleExecutionAuthority(
  * `TAKOSUMI_ACCOUNTS_DB`) cannot be erased by an unchecked DeployControl cast.
  */
 export type CloudflareWorkerEnv = AccountsCloudflareWorkerEnv &
-  DeployControlEnv & SharedAuthEnvironment;
+  DeployControlEnv & SharedAuthEnvironment & StateExportEnvironment;
 type PlatformEnv = CloudflareWorkerEnv;
 
 export interface PlatformExecutionContext {
@@ -478,6 +481,52 @@ export async function handlePlatformDestroyRecoveryRequest(
       }),
     }),
   );
+}
+
+/** Private wake-up only. Never route through request-controlled HTTP fields. */
+export async function resumePlatformRunnerPlan(
+  env: CloudflareWorkerEnv,
+  input: Parameters<TakosumiOperations["controller"]["resumeRunnerPlan"]>[0],
+  operationsFor: (env: CloudflareWorkerEnv) => Promise<Pick<TakosumiOperations, "controller">> = takosumiOperationsFor,
+) {
+  if (!runnerBillingWorkspaceAllowed(env, input?.workspaceId) || env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS !== "1" ||
+    !input || typeof input !== "object" || Array.isArray(input) ||
+    Object.keys(input).sort().join(",") !== "billingSubjectId,planRunId,workspaceId" ||
+    !Object.values(input).every(value=>typeof value==="string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u.test(value))) return false;
+  const {controller}=await operationsFor(env);
+  return controller.resumeRunnerPlan(input);
+}
+
+/** Private binding only. The caller cannot select the executor, payer or funding. */
+export async function readPlatformRunnerExecution(
+  env: CloudflareWorkerEnv,
+  input: Parameters<TakosumiOperations["controller"]["readRunnerExecution"]>[0],
+  operationsFor: (env: CloudflareWorkerEnv) => Promise<Pick<TakosumiOperations, "controller">> = takosumiOperationsFor,
+) {
+  return readRunnerExecutionWith(env, input, () => operationsFor(env));
+}
+
+export async function readRunnerExecutionWith(
+  env: Parameters<typeof runnerBillingWorkspaceAllowed>[0] & Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB">,
+  input: Parameters<TakosumiOperations["controller"]["readRunnerExecution"]>[0],
+  open: () => Promise<Pick<TakosumiOperations, "controller">>,
+) {
+  if (!runnerBillingWorkspaceAllowed(env, input?.workspaceId) || !input || typeof input !== "object" ||
+    Array.isArray(input)) return null;
+  const { workspaceId, planRunId, phase, applyRunId } = input;
+  const id = (value: unknown) => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u.test(value);
+  const keys = Object.keys(input).sort().join(",");
+  if (!id(workspaceId) || !id(planRunId) || !["admit", "apply", "settle", "release"].includes(phase) ||
+    (phase === "settle"
+      ? !id(applyRunId) || keys !== "applyRunId,phase,planRunId,workspaceId"
+      : applyRunId !== undefined || keys !== "phase,planRunId,workspaceId")) return null;
+  const { controller } = await open();
+  const execution = await controller.readRunnerExecution({ workspaceId, planRunId, phase, ...(applyRunId ? { applyRunId } : {}) });
+  if (execution?.funding === "official" && env.TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS === "1" &&
+      (phase === "admit" || phase === "apply")) {
+    return { ...execution, requestObservationReady: await runnerObservationReady(env.TAKOSUMI_CONTROL_DB, execution, phase) };
+  }
+  return execution;
 }
 
 async function controlPlaneOperationsFor(
@@ -727,11 +776,12 @@ function requiresSharedAuthRead(request: Request, url: URL): boolean {
   }
   const path = url.pathname;
   return path === "/api/v1/apps" || path === "/api/v1/dashboard/bootstrap" ||
+    path === "/api/v1/usage" || path === "/api/v1/credential-recipes" ||
     (path === "/api/v1/connections" && !url.searchParams.has("workspaceId")) ||
     (path === "/api/v1/ownership-transfers" && url.searchParams.get("state") === "pending") ||
     (path === "/api/v1/ui-surfaces" &&
       url.searchParams.getAll("capsuleId").length === 1 && Boolean(url.searchParams.get("capsuleId")?.trim())) ||
-    /^\/api\/v1\/(?:capsules\/[^/]+(?:\/(?:provider-bindings|state-versions|activity))?|capsule-configs\/[^/]+|runs\/[^/]+(?:\/(?:logs|cost))?)$/u.test(path);
+    /^\/api\/v1\/(?:capsules\/[^/]+(?:\/(?:app|runs|provider-bindings|state-versions|activity))?|capsule-configs\/[^/]+|connections\/[^/]+\/usage|runs\/[^/]+(?:\/(?:logs|cost))?)$/u.test(path);
 }
 
 const platformWorker = {
@@ -742,6 +792,8 @@ const platformWorker = {
   ): Promise<Response> {
     const sharedIngressFailure = sharedAuthRequestFailure(request, env);
     if (sharedIngressFailure) return sharedIngressFailure;
+    const exportPage = await handleStateExport(request, env);
+    if (exportPage) return exportPage;
     const sourceOwnershipMigrationResponse = await handleSourceOwnershipMigrationOperatorRequest(request, env);
     if (sourceOwnershipMigrationResponse) return sourceOwnershipMigrationResponse;
     const privateFilesResponse = await handlePlatformPrivateRunFilesRequest(request, env, context);
@@ -791,6 +843,7 @@ const platformWorker = {
       return Response.json(
         createTakosumiWellKnownDocument(
           platformDiscoveryOptions(url.origin, env),
+          url.searchParams.get("include") === "capabilities",
         ),
       );
     }
@@ -918,8 +971,9 @@ const platformWorker = {
     } catch {
       extensionRoutes = [];
     }
+    // The payment portal requires the existing Account opt-in, never its own extension.
     const platformExtensionRoute = matchPlatformExtensionRoute(
-      url.pathname,
+      url.pathname === paymentMethodPath ? accountPath : url.pathname,
       extensionRoutes,
     );
     const browserBillingResponse = await handlePlatformBrowserBillingRequest(request, env, platformExtensionRoute);
@@ -1318,6 +1372,7 @@ function platformDiscoveryOptions(
   const mobileOidcClientId = configuredTakosumiMobileOidcClientId(env);
   const storeEndpoint = normalizePublicStoreEndpoint(env.TAKOSUMI_TCS_STORE_URL);
   const sharedDashboardSession = sharedDashboardSessionEnabled(origin, env);
+  const stateExport = stateExportEnabled(env, origin);
   const oidcIssuer = env.TAKOSUMI_ACCOUNTS_ISSUER?.trim() || undefined;
   const legal = normalizeOperatorLegalInfoFromEnv({
     TAKOSUMI_OPERATOR_NAME: env.TAKOSUMI_OPERATOR_NAME,
@@ -1337,6 +1392,7 @@ function platformDiscoveryOptions(
     extensions: [
       ...new Set([
         ...extensionDiscovery.extensions,
+        ...(stateExport ? [STATE_EXPORT_CAPABILITY] : []),
         ...(operatorControlMcp ? ["mcp.operator-control.v1"] : []),
         ...(storeEndpoint ? ["takosumi.tcs-store.v1"] : []),
         ...(sharedDashboardSession ? [TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY] : []),
@@ -1345,6 +1401,7 @@ function platformDiscoveryOptions(
     endpoints: Object.fromEntries(
       [
         ...Object.entries(extensionDiscovery.endpoints),
+        ...(stateExport ? ([[STATE_EXPORT_CAPABILITY, STATE_EXPORT_PATH]] as const) : []),
         ...(operatorControlMcp
           ? ([["mcp.operator-control.v1", OPERATOR_CONTROL_MCP_PATH]] as const)
           : []),
@@ -1909,7 +1966,11 @@ async function platformExtensionSessionAppPartition(
       // same shared-auth control dispatch the dashboard uses, which
       // authenticates the shared RP identity and applies the per-app view.
       headers.delete("authorization");
-      response = await handlePlatformSharedAuthControlRequest(capsuleRequest(headers), env);
+      response = await handlePlatformSharedAuthControlRequest(capsuleRequest(headers), env, {
+        // Partition lookup is authorization context for an independently
+        // billed extension target, not a Takosumi management read.
+        appPartitionAuthorizationOnly: true,
+      });
     } else {
       response = await accountsWorker.fetch(capsuleRequest(headers), env, options.context);
     }
@@ -2180,12 +2241,21 @@ export async function handlePlatformSharedAuthControlRequest(
     readonly resolveOperations?: () => Promise<ControlPlaneOperations>;
     readonly runStreamTiming?: RunStreamTiming;
     readonly initialDashboardSession?: true;
+    /** Internal exact Capsule view for extension partition authorization only. */
+    readonly appPartitionAuthorizationOnly?: true;
     readonly issueFederatedAssertion?: (
       claims: Record<string, unknown>,
     ) => Promise<string>;
     readonly federatedLoginFetch?: typeof fetch;
   } = {},
 ): Promise<Response | undefined> {
+  // ADR 0043 Cut 2: Hosted removed readNextManagementAuthorization,
+  // readNextMachineManagementAuthorization, and readNextRuntimeAuthorization.
+  // Fail closed whenever the retired flag is still present instead of calling
+  // deleted RPC methods on a Cloudflare Workers Service Binding proxy.
+  if (env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== undefined) {
+    return sharedAuthUnavailableResponse();
+  }
   if (!sharedAuthConfigured(env)) return undefined;
   const url = new URL(request.url);
   const resource = controlInventoryResourceKey(url.pathname);
@@ -2253,10 +2323,11 @@ export async function handlePlatformSharedAuthControlRequest(
       }
       // Keep the attempt cookie for the provider redirect. The Accounts callback
       // checks its own proof and uses the same store as the session-authenticated start.
+      const callbackStore = dependencies.store ?? platformAccountsStore(env);
       return await handleControlRoute({
         request,
         url,
-        store: dependencies.store ?? platformAccountsStore(env),
+        store: callbackStore,
         resolveOperations,
       }) ?? Response.json({ error: "not found" }, {
         status: 404, headers: { "cache-control": "no-store" },
@@ -2746,7 +2817,7 @@ function platformExtensionDiscovery(env: CloudflareWorkerEnv): {
   const endpoints: Record<string, string> = {};
   for (const route of configuredRoutes) {
     for (const capability of route.capabilities ?? []) {
-      if (capability === TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY) continue;
+      if (capability === TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY || capability === STATE_EXPORT_CAPABILITY) continue;
       extensions.add(capability);
       endpoints[capability] = route.basePath;
     }

@@ -19,7 +19,9 @@ import type { SourceSnapshot } from "takosumi-contract/sources";
 import {
   compileOpenTofuConfigurationGraph,
   openTofuConfigurationFileKind,
+  incompatibleProviderLocks,
   parseOpenTofuProviderLockObservation,
+  type ProviderVersionConstraint,
   type OpenTofuConfigurationDiagnostic,
 } from "takosumi-opentofu-configuration";
 
@@ -275,8 +277,9 @@ export function analyzeOpenTofuCapsuleFiles(
     dataSources.some(
       (dataSource) => dataSource.type !== "terraform_remote_state",
     );
-  collectDependencyLockFindings(
+  const locked = collectDependencyLockFindings(
     input.files,
+    configuration.versionConstraints,
     hclFiles,
     providerPackages,
     hasInstallableProviderBackedBlocks,
@@ -364,8 +367,8 @@ export function analyzeOpenTofuCapsuleFiles(
   return {
     level,
     findings,
-    providerPackages,
-    rootProviderRequirements,
+    providerPackages: providerPackages.map((entry) => withLockedVersion(entry, locked)),
+    rootProviderRequirements: rootProviderRequirements.map((entry) => withLockedVersion(entry, locked)),
     resources,
     dataSources,
     provisioners,
@@ -521,14 +524,34 @@ function collectProvisioners(
     .sort((a, b) => a.type.localeCompare(b.type));
 }
 
+function withLockedVersion<T extends { source: string; version?: string }>(
+  entry: T,
+  locked: ReadonlyMap<string, string> | undefined,
+): T {
+  const version = locked?.get(entry.source);
+  return version && entry.version === undefined ? { ...entry, version } : entry;
+}
+
 function collectDependencyLockFindings(
   files: readonly CapsuleSourceFile[],
+  constraints: readonly ProviderVersionConstraint[],
   hclFiles: readonly CapsuleSourceFile[],
   providerPackages: readonly CapsuleProviderPackage[],
   hasInstallableProviderBackedBlocks: boolean,
   findings: CapsuleGateFinding[],
-): void {
-  const lock = files.find((file) => file.path === ".terraform.lock.hcl");
+): ReadonlyMap<string, string> | undefined {
+  const locks = files.filter((file) => file.path === ".terraform.lock.hcl");
+  if (locks.length > 1) {
+    findings.push({
+      severity: "error",
+      compatibilityImpact: "unsupported",
+      code: "dependency_lock_incomplete",
+      message: "Expected one unambiguous provider dependency lock.",
+      path: ".terraform.lock.hcl",
+    });
+    return;
+  }
+  const lock = locks[0];
   if (!lock) {
     const usesExternalProviders =
       providerPackages.some(
@@ -595,7 +618,26 @@ function collectDependencyLockFindings(
       suggestion:
         "Declare every provider required by the selected and reachable local module graph, then rerun compatibility review before Plan.",
     });
+    return;
   }
+  if (incompatibleProviderLocks(constraints, observation).length) {
+    findings.push({
+      severity: "error",
+      compatibilityImpact: "unsupported",
+      code: "provider_lock_version_mismatch",
+      message: "The selected provider release does not satisfy every reachable module's version constraints.",
+      path: lock.path,
+      suggestion: "Reconcile required_providers and regenerate the dependency lock before continuing.",
+    });
+    return;
+  }
+  // Only checked concrete versions can turn ranges into generated-root pins.
+  const pinned = new Map<string, string>();
+  for (const { source } of constraints) {
+    const version = observation.versions?.[source];
+    if (version) pinned.set(source, version);
+  }
+  return pinned;
 }
 
 const MODULE_LOCAL_FILESYSTEM_PATTERNS: readonly {

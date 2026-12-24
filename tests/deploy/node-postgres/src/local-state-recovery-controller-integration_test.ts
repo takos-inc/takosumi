@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import {
   OpenTofuController,
@@ -33,9 +33,27 @@ const PLAN_DIGEST = `sha256:${createHash("sha256").update(PLAN_BYTES).digest("he
 const SOURCE_DIGEST = `sha256:${"d".repeat(64)}` as const;
 const CUSTODY_DIGEST = `sha256:${"c".repeat(64)}` as const;
 
+let activeServer: ReturnType<typeof Bun.serve> | undefined;
+let activeClient: PGliteSqlClient | undefined;
+let activeTempDir: string | undefined;
+
+afterEach(async () => {
+  activeServer?.stop(true);
+  activeServer = undefined;
+  const client = activeClient;
+  activeClient = undefined;
+  const tempDir = activeTempDir;
+  activeTempDir = undefined;
+  await client?.close().catch(() => {});
+  if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+}, 15_000);
+
 test("committed local state recovery flows through Core destroy planning into the HTTP runner", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-controller-"));
-  const client = await PGliteSqlClient.create();
+  const tempDir = await mkdtemp(join(runnerTestDirectory(), "takosumi-local-recovery-controller-"));
+  activeTempDir = tempDir;
+  // Single-test file: migrate once directly instead of dumping and rebooting a second PGlite instance.
+  const client = await PGliteSqlClient.createThroughMigrationVersion(Number.POSITIVE_INFINITY);
+  activeClient = client;
   let server: ReturnType<typeof Bun.serve> | undefined;
   try {
     const store = new SqlOpenTofuControlStore({ client });
@@ -196,6 +214,7 @@ test("committed local state recovery flows through Core destroy planning into th
         return new Response("not found", { status: 404 });
       },
     });
+    activeServer = server;
 
     const httpRunner = createHttpOpenTofuRunner({
       archiveStore: { write: async () => {}, read: async () => sourceArchiveBytes },
@@ -268,8 +287,11 @@ test("committed local state recovery flows through Core destroy planning into th
     expect(capsule?.currentStateVersionId).toBe(recovered.stateVersion.id);
     expect(capsule?.currentOutputId).toBeUndefined();
   } finally {
+    activeServer = undefined;
     server?.stop(true);
+    activeClient = undefined;
     await client.close();
+    activeTempDir = undefined;
     await rm(tempDir, { recursive: true, force: true });
   }
 });

@@ -1,14 +1,20 @@
+import "./CommercialBillingPanel.css";
 import {
   createEffect,
   createMemo,
   createResource,
   createSignal,
+  ErrorBoundary,
   For,
+  lazy,
+  on,
+  onCleanup,
+  onMount,
   Show,
+  Suspense,
 } from "solid-js";
 import {
   CreditCard,
-  ExternalLink,
   ReceiptText,
   RefreshCw,
   WalletCards,
@@ -18,9 +24,6 @@ import {
   Button,
   Card,
   CardHeader,
-  Checkbox,
-  type Column,
-  DataTable,
   FormField,
   Select,
   Skeleton,
@@ -29,49 +32,126 @@ import {
 import {
   beginCommercialBillingCheckout,
   type CommercialBillingAccount,
-  type CommercialBillingAutoRechargeSettings,
   type CommercialBillingConfiguration,
   type CommercialBillingCustomerType,
-  type CommercialBillingPayment,
   type CommercialBillingSummary,
-  type CommercialBillingTransaction,
   loadCommercialBilling,
   openCommercialBillingPortal,
-  updateCommercialBillingAutoRecharge,
 } from "../../lib/commercial-billing.ts";
 import { formatUsdMicros } from "../../lib/billing-format.ts";
-import {
-  formatDate,
-  intlLocale,
-  type MessageKey,
-  t,
-} from "../../i18n/index.ts";
-import { friendlyError } from "../../lib/error-copy.ts";
+import { intlLocale, type MessageKey, t } from "../../i18n/index.ts";
+import { friendlyError } from "../../lib/error-copy-core.ts";
 import {
   billingReturnUrl,
   checkoutReturnUrl,
 } from "../../lib/billing-return-url.ts";
-import { createCommercialBillingTransactions } from "./commercial-billing-transactions.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+  reloadForStaleAsset,
+} from "../../lib/chunk-reload.ts";
+import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
+import { settledOrUndefined } from "../../lib/resource-read.ts";
+import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
+import { currentSessionCheck } from "../../views/account/lib/session.ts";
+
+const POST_NAVIGATE_RESET_MS = 2_000;
+
+const CommercialBillingDetails = lazy(
+  routeModule(() => import("./CommercialBillingDetails.tsx")),
+);
+
+const preloadCommercialBillingDetails = () => {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  void CommercialBillingDetails.preload().catch(() => {});
+};
+
+function CommercialBillingDetailsLoadError(props: {
+  readonly err: unknown;
+  readonly reset: () => void;
+}) {
+  const unrequested = props.err instanceof OfflineRouteError;
+  const staleAsset =
+    !unrequested &&
+    (Boolean(failedRouteModule(props.err)) ||
+      isLikelyStaleAssetError(props.err));
+  const offline = createOfflineState();
+  if (staleAsset) {
+    if (!offline()) reloadForStaleAsset(props.err);
+    onCleanup(() => cancelDashboardRecovery(props.err));
+  }
+  const handleRetry = (
+    event: MouseEvent & { currentTarget: HTMLButtonElement },
+  ) => {
+    if (offline()) return;
+    const details = event.currentTarget.closest<HTMLDetailsElement>("details");
+    const hadFocus = document.activeElement === event.currentTarget;
+    props.reset();
+    if (!hadFocus) return;
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        active !== document.documentElement
+      ) {
+        return;
+      }
+      details?.querySelector<HTMLElement>("summary")?.focus({
+        preventScroll: true,
+      });
+    });
+  };
+  return (
+    <div
+      class="wb-billing-history-body"
+      data-testid="commercial-billing-details-load-error"
+    >
+      <Toast tone="error">
+        {offline() || unrequested
+          ? t("errorBoundary.routeOffline")
+          : t("billing.commercial.loadError", {
+              message: friendlyError(props.err, t).message,
+            })}
+        <Show
+          when={staleAsset}
+          fallback={
+            <Button
+              size="sm"
+              variant="secondary"
+              type="button"
+              disabled={offline()}
+              onClick={handleRetry}
+            >
+              {t("common.retry")}
+            </Button>
+          }
+        >
+          <Button
+            size="sm"
+            variant="secondary"
+            type="button"
+            busy={checkingDashboardAsset(props.err)}
+            disabled={offline()}
+            onClick={() => reloadDashboard(props.err)}
+          >
+            {t("errorBoundary.reload")}
+          </Button>
+        </Show>
+      </Toast>
+    </div>
+  );
+}
 
 interface Props {
   readonly basePath: `/${string}`;
   readonly workspaceId: string;
   readonly title: string;
   readonly description?: string;
+  readonly onSettled?: () => void;
 }
-
-const PAYMENT_STATUS_KEYS: Readonly<Record<string, MessageKey>> = {
-  paid: "billing.commercial.payment.status.paid",
-  failed: "billing.commercial.payment.status.failed",
-  partially_refunded: "billing.commercial.payment.status.partiallyRefunded",
-  refunded: "billing.commercial.payment.status.refunded",
-  disputed: "billing.commercial.payment.status.disputed",
-};
-
-const TRANSACTION_STATUS_KEYS: Readonly<Record<string, MessageKey>> = {
-  charged: "billing.commercial.transaction.status.charged",
-  reversed: "billing.commercial.transaction.status.reversed",
-};
 
 type CompleteCommercialBillingSnapshot = {
   readonly configuration: CommercialBillingConfiguration;
@@ -79,27 +159,81 @@ type CompleteCommercialBillingSnapshot = {
 };
 
 export default function CommercialBillingPanel(props: Props) {
+  const requests = new AbortController();
+  let panelSectionRef: HTMLElement | undefined;
+  let walletHeadingRef: HTMLSpanElement | undefined;
+  let configHeadingRef: HTMLSpanElement | undefined;
+  let postNavigateResetTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearPostNavigateResetTimer = () => {
+    if (postNavigateResetTimer !== undefined) {
+      clearTimeout(postNavigateResetTimer);
+      postNavigateResetTimer = undefined;
+    }
+  };
+  const schedulePostNavigateReset = (reset: () => void) => {
+    clearPostNavigateResetTimer();
+    postNavigateResetTimer = setTimeout(() => {
+      postNavigateResetTimer = undefined;
+      if (!requests.signal.aborted) reset();
+    }, POST_NAVIGATE_RESET_MS);
+  };
   const [snapshot, { refetch }] = createResource(
     () => ({ basePath: props.basePath, workspaceId: props.workspaceId }),
-    loadCommercialBilling,
+    (input) => loadCommercialBilling({ ...input, signal: requests.signal }),
   );
-  const [customerType, setCustomerType] =
-    createSignal<CommercialBillingCustomerType>("individual");
-  const [country, setCountry] = createSignal("");
+  const [customerTypeDraft, setCustomerTypeDraft] = createSignal<
+    CommercialBillingCustomerType | undefined
+  >(undefined);
+  const [countryDraft, setCountryDraft] = createSignal<string | undefined>(
+    undefined,
+  );
   const [checkoutAmount, setCheckoutAmount] = createSignal<number>();
   const [portalBusy, setPortalBusy] = createSignal(false);
-  const [settingsBusy, setSettingsBusy] = createSignal(false);
   const [actionError, setActionError] = createSignal<string>();
-  const [autoRecharge, setAutoRecharge] =
-    createSignal<CommercialBillingAutoRechargeSettings>();
-  const checkoutResult = initialCheckoutResult();
+  const [autoRechargeSaved, setAutoRechargeSaved] = createSignal(false);
+  const [autoRechargeOpened, setAutoRechargeOpened] = createSignal(false);
+  const [transactionsOpened, setTransactionsOpened] = createSignal(false);
+  const [paymentsOpened, setPaymentsOpened] = createSignal(false);
+  const [checkoutResult, setCheckoutResult] = createSignal<
+    "success" | "cancelled" | undefined
+  >(initialCheckoutResult());
 
-  // SolidJS throws when an errored resource accessor is read. Keep those
-  // failures local to this panel so the surrounding workspace settings remain
-  // usable and the error toast below can preserve the HTTP evidence.
+  const restoreBillingNavigation = (event: PageTransitionEvent) => {
+    if (!event.persisted) return;
+    clearPostNavigateResetTimer();
+    setCheckoutAmount(undefined);
+    setPortalBusy(false);
+  };
+  onMount(() => {
+    if (typeof window === "undefined") return;
+    window.addEventListener("pageshow", restoreBillingNavigation);
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("checkout")) {
+      params.delete("checkout");
+      const next = params.toString();
+      window.history.replaceState(
+        window.history.state,
+        "",
+        window.location.pathname +
+          (next ? `?${next}` : "") +
+          window.location.hash,
+      );
+    }
+  });
+  onCleanup(() => {
+    requests.abort();
+    clearPostNavigateResetTimer();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pageshow", restoreBillingNavigation);
+    }
+  });
+
+  // SolidJS throws when an errored resource accessor is read and suspends
+  // ancestor <Suspense> on raw `snapshot()`. Use `settledOrUndefined` so
+  // failures stay local and refetches never collapse the panel into skeletons.
   const snapshotValue = createMemo(() => {
     if (snapshot.error) return undefined;
-    return snapshot();
+    return settledOrUndefined(snapshot);
   });
   const completeSnapshot = createMemo<
     CompleteCommercialBillingSnapshot | undefined
@@ -118,21 +252,6 @@ export default function CommercialBillingPanel(props: Props) {
       ? current.configuration
       : undefined;
   });
-  createEffect(() => {
-    const current = snapshotValue();
-    const account = current?.billing?.account;
-    if (account?.customerType) setCustomerType(account.customerType);
-    if (account?.taxJurisdiction) setCountry(account.taxJurisdiction);
-    if (current?.billing?.credits.autoRecharge) {
-      setAutoRecharge(current.billing.credits.autoRecharge);
-    }
-  });
-
-  const transactions = createCommercialBillingTransactions(() => ({
-    basePath: props.basePath,
-    workspaceId: props.workspaceId,
-  }));
-
   const hasEstablishedProfile = createMemo(() => {
     const current = snapshotValue();
     return Boolean(
@@ -140,18 +259,61 @@ export default function CommercialBillingPanel(props: Props) {
         current?.billing?.account?.taxJurisdiction,
     );
   });
-  const autoRechargeSummary = createMemo(() => {
-    const settings = autoRecharge();
-    if (!settings?.enabled) return t("billing.commercial.autoRecharge.off");
-    return t("billing.commercial.autoRecharge.onSummary", {
-      threshold: formatUsdMicros(settings.thresholdUsdMicros),
-      amount: formatUsdMicros(settings.rechargeUsdMicros),
-      limit: formatUsdMicros(settings.monthlyLimitUsdMicros),
-    });
+  // Derive profile synchronously from the resolved snapshot so the wallet
+  // card, low-credit notice, and country hint paint settled on the very first
+  // frame without a post-paint effect shift. Once a billing profile is
+  // established on the server, return server values directly so stale
+  // pre-profile drafts never override them.
+  const customerType = (): CommercialBillingCustomerType => {
+    const serverType = snapshotValue()?.billing?.account?.customerType;
+    if (hasEstablishedProfile() && serverType) return serverType;
+    return customerTypeDraft() ?? serverType ?? "individual";
+  };
+  const country = (): string => {
+    const serverCountry = snapshotValue()?.billing?.account?.taxJurisdiction;
+    if (hasEstablishedProfile() && serverCountry) return serverCountry;
+    return countryDraft() ?? serverCountry ?? "";
+  };
+  createEffect(
+    on(
+      () => [props.basePath, props.workspaceId] as const,
+      () => {
+        setCustomerTypeDraft(undefined);
+        setCountryDraft(undefined);
+        setAutoRechargeSaved(false);
+      },
+      { defer: true },
+    ),
+  );
+  createEffect(() => {
+    if (!completeSnapshot()) {
+      setAutoRechargeOpened(false);
+      setTransactionsOpened(false);
+      setPaymentsOpened(false);
+    }
   });
+  createEffect(() => {
+    if (!snapshot.loading) {
+      props.onSettled?.();
+    }
+  });
+
   const serverAutoRecharge = createMemo(
     () => completeSnapshot()?.billing.credits.autoRecharge,
   );
+  const snapshotLoadErrors = createMemo((): readonly string[] => {
+    const configError = snapshotValue()?.errors?.configuration;
+    const summaryError = snapshotValue()?.errors?.summary;
+    const messages: string[] = [];
+    if (configError) {
+      messages.push(friendlyError(configError, t).message);
+    }
+    if (summaryError) {
+      const message = friendlyError(summaryError, t).message;
+      if (!messages.includes(message)) messages.push(message);
+    }
+    return messages;
+  });
   const lowCredit = createMemo(() => {
     const current = completeSnapshot();
     const settings = serverAutoRecharge();
@@ -162,7 +324,9 @@ export default function CommercialBillingPanel(props: Props) {
     ) {
       return false;
     }
-    return current.billing.credits.availableUsdMicros <= settings.thresholdUsdMicros;
+    return (
+      current.billing.credits.availableUsdMicros <= settings.thresholdUsdMicros
+    );
   });
   const lowCreditMessage = createMemo(() => {
     return serverAutoRecharge()?.enabled === true
@@ -170,180 +334,144 @@ export default function CommercialBillingPanel(props: Props) {
       : t("billing.commercial.lowCredit.manual");
   });
 
-  const paymentColumns = createMemo<
-    readonly Column<CommercialBillingPayment>[]
-  >(() => [
-    {
-      header: t("billing.commercial.payment.date"),
-      cell: (payment) =>
-        payment.createdAt ? formatDate(payment.createdAt) : "-",
-    },
-    {
-      header: t("billing.commercial.payment.status"),
-      cell: (payment) => (
-        <Badge tone={paymentTone(payment)}>{paymentStatusLabel(payment)}</Badge>
-      ),
-    },
-    {
-      header: t("billing.commercial.payment.amount"),
-      align: "right",
-      cell: (payment) => formatPaymentAmount(payment),
-    },
-    {
-      header: t("billing.commercial.payment.action"),
-      align: "right",
-      cell: (payment) => (
-        <Show when={payment.receiptUrl} fallback="-">
-          {(href) => (
-            <Button
-              href={href()}
-              target="_blank"
-              rel="noopener noreferrer"
-              variant="ghost"
-              size="sm"
-              icon={<ExternalLink size={14} />}
-            >
-              {t("billing.commercial.payment.open")}
-            </Button>
-          )}
-        </Show>
-      ),
-    },
-  ]);
-
-  const transactionColumns = createMemo<
-    readonly Column<CommercialBillingTransaction>[]
-  >(() => [
-    {
-      header: t("billing.commercial.transaction.time"),
-      cell: (transaction) => formatDate(transaction.acceptedAt),
-    },
-    {
-      header: t("billing.commercial.transaction.status"),
-      cell: (transaction) => (
-        <Badge tone={transactionTone(transaction)}>
-          {transactionStatusLabel(transaction)}
-        </Badge>
-      ),
-    },
-    {
-      header: t("billing.commercial.transaction.resource"),
-      cell: (transaction) => (
-        <span>
-          {transaction.resourceId}
-          <small>{transaction.workspaceId}</small>
-        </span>
-      ),
-    },
-    {
-      header: t("billing.commercial.transaction.operation"),
-      cell: (transaction) => (
-        <span>
-          {transaction.operation}
-          <small>{transaction.meterId}</small>
-        </span>
-      ),
-    },
-    {
-      header: t("billing.commercial.transaction.quantity"),
-      cell: (transaction) => `${transaction.quantity} ${transaction.unit}`,
-    },
-    {
-      header: t("billing.commercial.transaction.amount"),
-      align: "right",
-      cell: (transaction) => formatTransactionAmount(transaction),
-    },
-  ]);
+  const retrySnapshot = (button: HTMLButtonElement) => {
+    if (snapshot.loading || requests.signal.aborted) return;
+    const hadFocus =
+      typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetch()).finally(() => {
+      if (
+        !hadFocus ||
+        requests.signal.aborted ||
+        typeof document === "undefined"
+      ) {
+        return;
+      }
+      queueMicrotask(() => {
+        if (requests.signal.aborted || button.isConnected) return;
+        const active = document.activeElement;
+        if (
+          active &&
+          active !== document.body &&
+          active !== document.documentElement
+        ) {
+          return;
+        }
+        const target =
+          (walletHeadingRef?.isConnected ? walletHeadingRef : undefined) ??
+          (configHeadingRef?.isConnected ? configHeadingRef : undefined) ??
+          (panelSectionRef?.isConnected ? panelSectionRef : undefined);
+        target?.focus({ preventScroll: true });
+      });
+    });
+  };
 
   const beginCheckout = async (amountUsdMicros: number) => {
-    if (checkoutAmount()) return;
+    if (checkoutAmount() || requests.signal.aborted) return;
+    const sessionIsCurrent = currentSessionCheck();
+    const targetBasePath = props.basePath;
+    const targetWorkspaceId = props.workspaceId;
+    const isCurrent = () =>
+      !requests.signal.aborted &&
+      sessionIsCurrent() &&
+      props.basePath === targetBasePath &&
+      props.workspaceId === targetWorkspaceId;
     setCheckoutAmount(amountUsdMicros);
+    setCheckoutResult(undefined);
     setActionError(undefined);
+    setAutoRechargeSaved(false);
     try {
       const origin = window.location.origin;
       const destination = await beginCommercialBillingCheckout({
-        basePath: props.basePath,
-        workspaceId: props.workspaceId,
+        basePath: targetBasePath,
+        workspaceId: targetWorkspaceId,
         amountUsdMicros,
         customerType: customerType(),
         country: country(),
-        successUrl: checkoutReturnUrl(props.workspaceId, "success", origin)
+        successUrl: checkoutReturnUrl(targetWorkspaceId, "success", origin)
           .href,
-        cancelUrl: checkoutReturnUrl(props.workspaceId, "cancelled", origin)
+        cancelUrl: checkoutReturnUrl(targetWorkspaceId, "cancelled", origin)
           .href,
+        signal: requests.signal,
       });
+      if (!isCurrent()) {
+        if (!requests.signal.aborted) setCheckoutAmount(undefined);
+        return;
+      }
       window.location.assign(destination);
+      schedulePostNavigateReset(() => setCheckoutAmount(undefined));
     } catch (error) {
-      setActionError(friendlyError(error, t).message);
-      setCheckoutAmount(undefined);
+      if (isCurrent()) setActionError(friendlyError(error, t).message);
+      if (!requests.signal.aborted) setCheckoutAmount(undefined);
     }
   };
 
   const openPortal = async () => {
-    if (portalBusy()) return;
+    if (portalBusy() || requests.signal.aborted) return;
+    const sessionIsCurrent = currentSessionCheck();
+    const targetBasePath = props.basePath;
+    const targetWorkspaceId = props.workspaceId;
+    const isCurrent = () =>
+      !requests.signal.aborted &&
+      sessionIsCurrent() &&
+      props.basePath === targetBasePath &&
+      props.workspaceId === targetWorkspaceId;
     setPortalBusy(true);
+    setCheckoutResult(undefined);
     setActionError(undefined);
+    setAutoRechargeSaved(false);
     try {
       const destination = await openCommercialBillingPortal({
-        basePath: props.basePath,
-        workspaceId: props.workspaceId,
-        returnUrl: billingReturnUrl(props.workspaceId, window.location.origin)
+        basePath: targetBasePath,
+        workspaceId: targetWorkspaceId,
+        returnUrl: billingReturnUrl(targetWorkspaceId, window.location.origin)
           .href,
+        signal: requests.signal,
       });
+      if (!isCurrent()) {
+        if (!requests.signal.aborted) setPortalBusy(false);
+        return;
+      }
       window.location.assign(destination);
+      schedulePostNavigateReset(() => setPortalBusy(false));
     } catch (error) {
-      setActionError(friendlyError(error, t).message);
-      setPortalBusy(false);
+      if (isCurrent()) setActionError(friendlyError(error, t).message);
+      if (!requests.signal.aborted) setPortalBusy(false);
     }
   };
 
-  const saveAutoRecharge = async () => {
-    const settings = autoRecharge();
-    if (!settings || settingsBusy()) return;
-    setSettingsBusy(true);
-    setActionError(undefined);
-    try {
-      const saved = await updateCommercialBillingAutoRecharge({
-        basePath: props.basePath,
-        workspaceId: props.workspaceId,
-        ...settings,
-      });
-      setAutoRecharge(saved);
-      await refetch();
-    } catch (error) {
-      setActionError(friendlyError(error, t).message);
-    } finally {
-      setSettingsBusy(false);
-    }
+  const handleAutoRechargeToggle = (event: Event) => {
+    const details = event.currentTarget as HTMLDetailsElement | null;
+    if (details?.open) setAutoRechargeOpened(true);
   };
-
-  const updateAutoRecharge = (
-    patch: Partial<CommercialBillingAutoRechargeSettings>,
-  ) => {
-    const current =
-      autoRecharge() ??
-      snapshotValue()?.configuration?.credits.autoRecharge.defaultSettings;
-    if (current) setAutoRecharge({ ...current, ...patch });
-  };
-
   const handleTransactionToggle = (event: Event) => {
     const details = event.currentTarget as HTMLDetailsElement | null;
-    if (details?.open) transactions.open();
+    if (details?.open) setTransactionsOpened(true);
+  };
+  const handlePaymentsToggle = (event: Event) => {
+    const details = event.currentTarget as HTMLDetailsElement | null;
+    if (details?.open) setPaymentsOpened(true);
   };
 
   return (
-    <section class="wb-billing-native" aria-label={props.title}>
-      <Show when={checkoutResult === "success"}>
-        <Toast tone="success">{t("billing.commercial.checkout.success")}</Toast>
+    <section
+      ref={panelSectionRef}
+      tabindex="-1"
+      class="wb-billing-native"
+      aria-label={props.title}
+    >
+      <Show when={checkoutResult() === "success"}>
+        <Toast tone="success" onDismiss={() => setCheckoutResult(undefined)}>
+          {t("billing.commercial.checkout.success")}
+        </Toast>
       </Show>
-      <Show when={checkoutResult === "cancelled"}>
-        <Toast tone="neutral">
+      <Show when={checkoutResult() === "cancelled"}>
+        <Toast tone="neutral" onDismiss={() => setCheckoutResult(undefined)}>
           {t("billing.commercial.checkout.cancelled")}
         </Toast>
       </Show>
       <Show when={actionError()}>
         {(message) => (
-          <Toast tone="error">
+          <Toast tone="error" onDismiss={() => setActionError(undefined)}>
             {t("billing.commercial.actionError", { message: message() })}
           </Toast>
         )}
@@ -353,36 +481,32 @@ export default function CommercialBillingPanel(props: Props) {
           {t("billing.commercial.loadError", {
             message: friendlyError(snapshot.error, t).message,
           })}
-          <Button size="sm" variant="secondary" onClick={() => void refetch()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            busy={snapshot.loading}
+            onClick={(event) => retrySnapshot(event.currentTarget)}
+          >
             {t("common.retry")}
           </Button>
         </Toast>
       </Show>
-      <Show when={snapshotValue()?.errors?.configuration}>
-        {(error) => (
+      <For each={snapshotLoadErrors()}>
+        {(message) => (
           <Toast tone="error">
-            {t("billing.commercial.loadError", {
-              message: friendlyError(error(), t).message,
-            })}
-            <Button size="sm" variant="secondary" onClick={() => void refetch()}>
+            {t("billing.commercial.loadError", { message })}
+            <Button
+              size="sm"
+              variant="secondary"
+              busy={snapshot.loading}
+              onClick={(event) => retrySnapshot(event.currentTarget)}
+            >
               {t("common.retry")}
             </Button>
           </Toast>
         )}
-      </Show>
-      <Show when={snapshotValue()?.errors?.summary}>
-        {(error) => (
-          <Toast tone="error">
-            {t("billing.commercial.loadError", {
-              message: friendlyError(error(), t).message,
-            })}
-            <Button size="sm" variant="secondary" onClick={() => void refetch()}>
-              {t("common.retry")}
-            </Button>
-          </Toast>
-        )}
-      </Show>
-      <Show when={snapshot.loading}>
+      </For>
+      <Show when={snapshot.loading && !snapshotValue()}>
         <Card class="wb-billing-loading">
           <Skeleton variant="row" count={2} />
           <Skeleton variant="card" />
@@ -393,7 +517,11 @@ export default function CommercialBillingPanel(props: Props) {
         {(configuration) => (
           <Card class="wb-billing-add">
             <CardHeader
-              title={props.title}
+              title={
+                <span ref={configHeadingRef} tabindex="-1">
+                  {props.title}
+                </span>
+              }
               subtitle={
                 props.description ?? t("billing.commercial.description")
               }
@@ -443,14 +571,16 @@ export default function CommercialBillingPanel(props: Props) {
               )}
             </Show>
             <Show when={lowCredit()}>
-              <Toast tone="neutral">
-                {lowCreditMessage()}
-              </Toast>
+              <Toast tone="neutral">{lowCreditMessage()}</Toast>
             </Show>
 
             <Card class="wb-billing-wallet">
               <CardHeader
-                title={props.title}
+                title={
+                  <span ref={walletHeadingRef} tabindex="-1">
+                    {props.title}
+                  </span>
+                }
                 subtitle={
                   props.description ?? t("billing.commercial.description")
                 }
@@ -507,7 +637,7 @@ export default function CommercialBillingPanel(props: Props) {
                         name="billingCustomerType"
                         value={customerType()}
                         onInput={(event) =>
-                          setCustomerType(
+                          setCustomerTypeDraft(
                             event.currentTarget
                               .value as CommercialBillingCustomerType,
                           )
@@ -529,7 +659,7 @@ export default function CommercialBillingPanel(props: Props) {
                         name="billingCountry"
                         value={country()}
                         onInput={(event) =>
-                          setCountry(event.currentTarget.value)
+                          setCountryDraft(event.currentTarget.value)
                         }
                       >
                         <option value="">
@@ -565,7 +695,8 @@ export default function CommercialBillingPanel(props: Props) {
                       disabled={
                         !data().billing.configured ||
                         country() === "" ||
-                        Boolean(checkoutAmount())
+                        (checkoutAmount() !== undefined &&
+                          checkoutAmount() !== amount)
                       }
                       onClick={() => void beginCheckout(amount)}
                     >
@@ -575,167 +706,83 @@ export default function CommercialBillingPanel(props: Props) {
                   )}
                 </For>
               </div>
+              <Show when={data().billing.configured && country() === ""}>
+                <p class="wb-billing-tax-note" role="status">
+                  {t(
+                    (data().configuration.countryMatrix?.supportedCountries
+                      .length ?? 0) === 0
+                      ? "billing.commercial.unavailable"
+                      : "billing.commercial.country.select",
+                  )}
+                </p>
+              </Show>
               <p class="wb-billing-tax-note">
                 {t("billing.commercial.credits.taxNote")}
               </p>
             </Card>
 
             <Card class="wb-billing-auto">
-              <details class="wb-billing-auto-disclosure">
-                <summary>
+              <details
+                class="wb-billing-auto-disclosure"
+                onToggle={handleAutoRechargeToggle}
+              >
+                <summary
+                  onPointerEnter={preloadCommercialBillingDetails}
+                  onFocus={preloadCommercialBillingDetails}
+                  onTouchStart={preloadCommercialBillingDetails}
+                >
                   <span>
                     <RefreshCw size={18} aria-hidden="true" />
                     <span>
-                      <strong>{t("billing.commercial.autoRecharge.title")}</strong>
+                      <strong>
+                        {t("billing.commercial.autoRecharge.title")}
+                      </strong>
                       <small>
                         {t("billing.commercial.autoRecharge.subtitle")}
                       </small>
                     </span>
                   </span>
                   <Badge
-                    tone={autoRecharge()?.enabled === true ? "ok" : "muted"}
+                    tone={
+                      serverAutoRecharge()?.enabled === true ? "ok" : "muted"
+                    }
                   >
-                    {autoRecharge()?.enabled === true
+                    {serverAutoRecharge()?.enabled === true
                       ? t("billing.commercial.autoRecharge.on")
                       : t("billing.commercial.autoRecharge.off")}
                   </Badge>
                 </summary>
-                <div class="wb-billing-auto-body">
-                  <Checkbox
-                    label={t("billing.commercial.autoRecharge.enable")}
-                    checked={autoRecharge()?.enabled ?? false}
-                    disabled={!data().billing.credits.paymentMethodReady}
-                    onInput={(event) =>
-                      updateAutoRecharge({
-                        enabled: event.currentTarget.checked,
-                      })
-                    }
-                  />
-                  <Show when={!data().billing.credits.paymentMethodReady}>
-                    <span>
-                      {t("billing.commercial.autoRecharge.requiresCard")}
-                    </span>
-                  </Show>
-                  <Show when={autoRecharge()?.enabled}>
-                    <div class="wb-billing-auto-summary">
-                      <RefreshCw size={16} aria-hidden="true" />
-                      <span>{autoRechargeSummary()}</span>
-                    </div>
-                    <div class="wb-billing-form-grid">
-                      <FormField
-                        label={t("billing.commercial.autoRecharge.threshold")}
-                      >
-                        <Select
-                          value={autoRecharge()?.thresholdUsdMicros}
-                          onInput={(event) =>
-                            updateAutoRecharge({
-                              thresholdUsdMicros: Number(
-                                event.currentTarget.value,
-                              ),
-                            })
-                          }
-                        >
-                          <For
-                            each={
-                              data().configuration.credits.autoRecharge
-                                .thresholdOptionsUsdMicros
-                            }
-                          >
-                            {(amount) => (
-                              <option
-                                value={amount}
-                                selected={
-                                  autoRecharge()?.thresholdUsdMicros === amount
-                                }
-                              >
-                                {formatUsdMicros(amount)}
-                              </option>
-                            )}
-                          </For>
-                        </Select>
-                      </FormField>
-                      <FormField
-                        label={t("billing.commercial.autoRecharge.amount")}
-                      >
-                        <Select
-                          value={autoRecharge()?.rechargeUsdMicros}
-                          onInput={(event) =>
-                            updateAutoRecharge({
-                              rechargeUsdMicros: Number(
-                                event.currentTarget.value,
-                              ),
-                            })
-                          }
-                        >
-                          <For
-                            each={
-                              data().configuration.credits.autoRecharge
-                                .rechargeOptionsUsdMicros
-                            }
-                          >
-                            {(amount) => (
-                              <option
-                                value={amount}
-                                selected={
-                                  autoRecharge()?.rechargeUsdMicros === amount
-                                }
-                              >
-                                {formatUsdMicros(amount)}
-                              </option>
-                            )}
-                          </For>
-                        </Select>
-                      </FormField>
-                      <FormField
-                        label={t(
-                          "billing.commercial.autoRecharge.monthlyLimit",
-                        )}
-                      >
-                        <Select
-                          value={autoRecharge()?.monthlyLimitUsdMicros}
-                          onInput={(event) =>
-                            updateAutoRecharge({
-                              monthlyLimitUsdMicros: Number(
-                                event.currentTarget.value,
-                              ),
-                            })
-                          }
-                        >
-                          <For
-                            each={
-                              data().configuration.credits.autoRecharge
-                                .monthlyLimitOptionsUsdMicros
-                            }
-                          >
-                            {(amount) => (
-                              <option
-                                value={amount}
-                                selected={
-                                  autoRecharge()?.monthlyLimitUsdMicros === amount
-                                }
-                              >
-                                {formatUsdMicros(amount)}
-                              </option>
-                            )}
-                          </For>
-                        </Select>
-                      </FormField>
-                    </div>
-                  </Show>
-                  <Button
-                    variant="secondary"
-                    busy={settingsBusy()}
-                    disabled={
-                      !data().billing.account ||
-                      !autoRecharge() ||
-                      (autoRecharge()?.enabled === true &&
-                        !data().billing.credits.paymentMethodReady)
-                    }
-                    onClick={() => void saveAutoRecharge()}
+                <Show when={autoRechargeOpened()}>
+                  <ErrorBoundary
+                    fallback={(err, reset) => (
+                      <CommercialBillingDetailsLoadError
+                        err={err}
+                        reset={reset}
+                      />
+                    )}
                   >
-                    {t("billing.commercial.autoRecharge.save")}
-                  </Button>
-                </div>
+                    <Suspense
+                      fallback={
+                        <div class="wb-billing-history-body">
+                          <Skeleton variant="row" count={2} />
+                        </div>
+                      }
+                    >
+                      <CommercialBillingDetails
+                        section="autoRecharge"
+                        basePath={props.basePath}
+                        workspaceId={props.workspaceId}
+                        configuration={data().configuration}
+                        billing={data().billing}
+                        saved={autoRechargeSaved()}
+                        onSavedChange={setAutoRechargeSaved}
+                        onActionError={setActionError}
+                        onRefetch={() => refetch()}
+                        signal={requests.signal}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </Show>
               </details>
             </Card>
 
@@ -744,11 +791,17 @@ export default function CommercialBillingPanel(props: Props) {
                 class="wb-billing-disclosure"
                 onToggle={handleTransactionToggle}
               >
-                <summary>
+                <summary
+                  onPointerEnter={preloadCommercialBillingDetails}
+                  onFocus={preloadCommercialBillingDetails}
+                  onTouchStart={preloadCommercialBillingDetails}
+                >
                   <span>
                     <ReceiptText size={18} aria-hidden="true" />
                     <span>
-                      <strong>{t("billing.commercial.transaction.title")}</strong>
+                      <strong>
+                        {t("billing.commercial.transaction.title")}
+                      </strong>
                       <small>
                         {t("billing.commercial.transaction.subtitle")}
                       </small>
@@ -756,50 +809,43 @@ export default function CommercialBillingPanel(props: Props) {
                   </span>
                   <span>{t("common.details")}</span>
                 </summary>
-                <Show when={transactions.opened()}>
-                  <div class="wb-billing-history-body">
-                    <DataTable
-                      columns={transactionColumns()}
-                      rows={transactions.items()}
-                      loading={transactions.loading()}
-                      error={
-                        transactions.error()
-                          ? t("billing.commercial.transaction.error", {
-                              message: friendlyError(transactions.error(), t)
-                                .message,
-                            })
-                          : undefined
+                <Show when={transactionsOpened()}>
+                  <ErrorBoundary
+                    fallback={(err, reset) => (
+                      <CommercialBillingDetailsLoadError
+                        err={err}
+                        reset={reset}
+                      />
+                    )}
+                  >
+                    <Suspense
+                      fallback={
+                        <div class="wb-billing-history-body">
+                          <Skeleton variant="row" count={2} />
+                        </div>
                       }
-                      rowKey={(transaction) => transaction.transactionId}
-                      empty={t("billing.commercial.transaction.empty")}
-                    />
-                    <Show when={transactions.error()}>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => void transactions.retry()}
-                      >
-                        {t("common.retry")}
-                      </Button>
-                    </Show>
-                    <Show when={transactions.canLoadMore()}>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        busy={transactions.loadingMore()}
-                        onClick={() => void transactions.loadMore()}
-                      >
-                        {t("billing.commercial.transaction.more")}
-                      </Button>
-                    </Show>
-                  </div>
+                    >
+                      <CommercialBillingDetails
+                        section="transactions"
+                        basePath={props.basePath}
+                        workspaceId={props.workspaceId}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 </Show>
               </details>
             </Card>
 
             <Card class="wb-billing-history">
-              <details class="wb-billing-disclosure">
-                <summary>
+              <details
+                class="wb-billing-disclosure"
+                onToggle={handlePaymentsToggle}
+              >
+                <summary
+                  onPointerEnter={preloadCommercialBillingDetails}
+                  onFocus={preloadCommercialBillingDetails}
+                  onTouchStart={preloadCommercialBillingDetails}
+                >
                   <span>
                     <ReceiptText size={18} aria-hidden="true" />
                     <span>
@@ -813,38 +859,31 @@ export default function CommercialBillingPanel(props: Props) {
                   </span>
                   <span>{t("common.details")}</span>
                 </summary>
-                <div class="wb-billing-history-body">
-                  <div class="wb-billing-payment-actions">
-                    <Badge
-                      tone={
-                        data().billing.credits.paymentMethodReady
-                          ? "ok"
-                          : "muted"
+                <Show when={paymentsOpened()}>
+                  <ErrorBoundary
+                    fallback={(err, reset) => (
+                      <CommercialBillingDetailsLoadError
+                        err={err}
+                        reset={reset}
+                      />
+                    )}
+                  >
+                    <Suspense
+                      fallback={
+                        <div class="wb-billing-history-body">
+                          <Skeleton variant="row" count={2} />
+                        </div>
                       }
                     >
-                      {data().billing.credits.paymentMethodReady
-                        ? t("billing.commercial.paymentMethod.ready")
-                        : t("billing.commercial.paymentMethod.missing")}
-                    </Badge>
-                    <Show when={data().billing.account}>
-                      <Button
-                        variant="secondary"
-                        busy={portalBusy()}
-                        icon={<CreditCard size={16} />}
-                        onClick={() => void openPortal()}
-                      >
-                        {t("billing.commercial.manage")}
-                      </Button>
-                    </Show>
-                  </div>
-                  <p>{t("billing.commercial.payment.subtitle")}</p>
-                  <DataTable
-                    columns={paymentColumns()}
-                    rows={data().billing.payments}
-                    rowKey={(payment) => payment.id}
-                    empty={t("billing.commercial.payment.empty")}
-                  />
-                </div>
+                      <CommercialBillingDetails
+                        section="payments"
+                        billing={data().billing}
+                        portalBusy={portalBusy()}
+                        onOpenPortal={() => void openPortal()}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </Show>
               </details>
             </Card>
           </>
@@ -852,69 +891,6 @@ export default function CommercialBillingPanel(props: Props) {
       </Show>
     </section>
   );
-}
-
-function formatPaymentAmount(payment: CommercialBillingPayment): string {
-  if (payment.amountUsdMicros !== undefined) {
-    return formatUsdMicros(payment.amountUsdMicros);
-  }
-  if (payment.amountMinor === undefined) return "-";
-  try {
-    const formatter = new Intl.NumberFormat(intlLocale(), {
-      style: "currency",
-      currency: payment.currency,
-    });
-    const digits = formatter.resolvedOptions().maximumFractionDigits ?? 2;
-    return formatter.format(payment.amountMinor / 10 ** digits);
-  } catch {
-    return `${payment.currency} ${payment.amountMinor}`;
-  }
-}
-
-function paymentStatusLabel(payment: CommercialBillingPayment): string {
-  const key = PAYMENT_STATUS_KEYS[payment.status];
-  return key ? t(key) : t("billing.commercial.status.unknown");
-}
-
-function paymentTone(
-  payment: CommercialBillingPayment,
-): "ok" | "warn" | "danger" | "muted" {
-  if (payment.status === "disputed" || payment.status === "failed")
-    return "danger";
-  if (
-    payment.status === "refunded" ||
-    payment.status === "partially_refunded"
-  )
-    return "warn";
-  if (payment.paid) return "ok";
-  return "muted";
-}
-
-function formatTransactionAmount(
-  transaction: CommercialBillingTransaction,
-): string {
-  try {
-    return new Intl.NumberFormat(intlLocale(), {
-      style: "currency",
-      currency: transaction.currency,
-      currencyDisplay: "code",
-    }).format(transaction.amountUsdMicros / 1_000_000);
-  } catch {
-    return `${transaction.currency} ${transaction.amountUsdMicros}`;
-  }
-}
-
-function transactionStatusLabel(
-  transaction: CommercialBillingTransaction,
-): string {
-  const key = TRANSACTION_STATUS_KEYS[transaction.status];
-  return key ? t(key) : t("billing.commercial.status.unknown");
-}
-
-function transactionTone(
-  transaction: CommercialBillingTransaction,
-): "ok" | "warn" | "danger" | "muted" {
-  return transaction.status === "reversed" ? "warn" : "ok";
 }
 
 function billingAccountStatusLabel(account: CommercialBillingAccount): string {

@@ -1,119 +1,229 @@
 /**
- * Avatar pill in TopBar: signed-in identity, the アカウント destination (the
- * same one the primary nav carries), docs, language and theme, and sign-out
- * as the last, plain item.
+ * Quiet TopBar menu trigger. The popover body, its icons, notification feed,
+ * and styles live in lazy `./UserMenuPopover.tsx`, preloaded on pointer/focus/
+ * touch intent so opening feels instantaneous while every signed-in route stays
+ * slim on cold load.
  */
-import { createSignal, createUniqueId, onCleanup, onMount, Show } from "solid-js";
-import { useNavigate } from "@solidjs/router";
-import { HelpCircle, LogOut, UserCircle2 } from "lucide-solid";
 import {
-  onSessionChange,
-  readSession,
-  signOutSession,
-  type SessionRecord,
-} from "../../lib/session.ts";
-import { locale, setLocale, t } from "../../../../i18n/index.ts";
-import type { MessageKey } from "../../../../i18n/index.ts";
-import {
-  setThemePreference,
-  themePreference,
-  type ThemePreference,
-} from "../../../../lib/theme.ts";
+  createSignal,
+  createUniqueId,
+  ErrorBoundary,
+  lazy,
+  onCleanup,
+  onMount,
+  Show,
+  Suspense,
+} from "solid-js";
+import { Menu } from "lucide-solid";
+import { t } from "../../../../i18n/index.ts";
 import { isImeComposing } from "../../../../lib/ime.ts";
-import { dashboardDocsHref } from "../../../../lib/runtime-capabilities.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+} from "../../../../lib/chunk-reload.ts";
+import { createOfflineState, OfflineRouteError } from "../../../../lib/offline.ts";
+import { failedRouteModule, routeModule } from "../../../../lib/route-module.ts";
 
-// The Takos embedded shell keeps its external docs site; the standalone
-// dashboard links same-origin `/docs/` (the platform worker serves docs on the
-// same origin), so a self-hosted or local deployment never points at the
-// operator's hosted host.
-const THEME_LABEL_KEY: Record<ThemePreference, MessageKey> = {
-  system: "theme.system",
-  light: "theme.light",
-  dark: "theme.dark",
-};
+const UserMenuPopover = lazy(
+  routeModule(() => import("./UserMenuPopover.tsx")),
+);
+
+function UserMenuPopoverError(props: {
+  readonly err: unknown;
+  readonly menuId: string;
+  readonly reset: () => void;
+  readonly onClose: () => void;
+  readonly onMount?: () => void;
+}) {
+  const unrequested = props.err instanceof OfflineRouteError;
+  const staleAsset =
+    !unrequested &&
+    (Boolean(failedRouteModule(props.err)) || isLikelyStaleAssetError(props.err));
+  const offline = createOfflineState();
+  if (!unrequested) {
+    console.error("[dashboard] User menu load error", props.err);
+  }
+  onMount(() => {
+    props.onMount?.();
+  });
+  onCleanup(() => {
+    if (staleAsset) cancelDashboardRecovery(props.err);
+  });
+
+  return (
+    <div
+      id={props.menuId}
+      class="user-menu-pop user-menu-fallback"
+      role="group"
+      aria-label={t("shell.userMenu")}
+    >
+      <p class="user-menu-fallback-message" role="alert">
+        {unrequested
+          ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeReconnected")
+          : staleAsset
+            ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeInterrupted")
+            : t("error.generic")}
+      </p>
+      <div class="user-menu-fallback-actions">
+        <Show when={unrequested || !staleAsset}>
+          <button
+            type="button"
+            class="tg-btn tg-btn-secondary tg-btn-sm"
+            disabled={unrequested && offline()}
+            onClick={() => {
+              if (unrequested && offline()) return;
+              props.reset();
+            }}
+          >
+            {t("errorBoundary.tryAgain")}
+          </button>
+        </Show>
+        <Show when={staleAsset}>
+          <button
+            type="button"
+            class="tg-btn tg-btn-secondary tg-btn-sm"
+            disabled={offline() || checkingDashboardAsset(props.err)}
+            aria-busy={checkingDashboardAsset(props.err) ? "true" : undefined}
+            onClick={() => reloadDashboard(props.err)}
+          >
+            {t("errorBoundary.reload")}
+          </button>
+        </Show>
+        <button
+          type="button"
+          class="tg-btn tg-btn-ghost tg-btn-sm"
+          onClick={props.onClose}
+        >
+          {t("common.cancel")}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export default function UserMenu() {
   const [open, setOpen] = createSignal(false);
-  const [session, setSession] = createSignal<SessionRecord | null>(null);
   const [signingOut, setSigningOut] = createSignal(false);
-  const [signOutUnavailable, setSignOutUnavailable] = createSignal(false);
-  const nav = useNavigate();
   const menuId = createUniqueId();
   let containerRef: HTMLDivElement | undefined;
   let triggerRef: HTMLButtonElement | undefined;
+  let retryFocusPending = false;
+  let disposed = false;
+
+  onCleanup(() => {
+    disposed = true;
+    retryFocusPending = false;
+  });
+
+  const preloadPopover = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    void UserMenuPopover.preload().catch(() => {});
+  };
+
+  const closeMenu = (restoreFocus = false) => {
+    retryFocusPending = false;
+    setOpen(false);
+    if (restoreFocus) triggerRef?.focus();
+  };
+
+  const retryPopover = (reset: () => void) => {
+    const hadFocus =
+      typeof document !== "undefined" &&
+      Boolean(containerRef?.contains(document.activeElement));
+    if (hadFocus) {
+      retryFocusPending = true;
+      // Keep focus on the menu trigger while reloading so removing the Try again
+      // button never triggers onFocusOut collapse or drops focus to <body>.
+      triggerRef?.focus({ preventScroll: true });
+    } else {
+      retryFocusPending = false;
+    }
+    reset();
+  };
+
+  const handlePopoverMount = () => {
+    if (!retryFocusPending) return;
+    retryFocusPending = false;
+    queueMicrotask(() => {
+      if (disposed || !open() || !containerRef || typeof document === "undefined") return;
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        !containerRef.contains(active)
+      ) {
+        return;
+      }
+      const popover = document.getElementById(menuId);
+      const firstInteractive = popover?.querySelector<HTMLElement>(
+        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      if (firstInteractive?.isConnected) {
+        firstInteractive.focus({ preventScroll: true });
+      } else if (triggerRef?.isConnected) {
+        triggerRef.focus({ preventScroll: true });
+      }
+    });
+  };
+
+  const handleErrorMount = () => {
+    retryFocusPending = false;
+  };
+
+  const toggleMenu = () => {
+    if (signingOut()) return;
+    if (open()) {
+      closeMenu();
+      return;
+    }
+    setOpen(true);
+  };
 
   onMount(() => {
-    // The first readSession() often returns null while /session/me is still
-    // inflight; subscribe so displayName/email fill in once it resolves.
-    setSession(readSession());
-    const unsubscribe = onSessionChange(setSession);
     const onDocClick = (e: MouseEvent) => {
       if (!containerRef) return;
-      if (containerRef.contains(e.target as Node)) return;
-      if (!open()) return;
+      // Check composedPath first: activating a control inside the popover
+      // (such as ErrorBoundary "Try again") can detach e.target before the
+      // same click event reaches document.
+      if (
+        (typeof e.composedPath === "function" && e.composedPath().includes(containerRef)) ||
+        containerRef.contains(e.target as Node)
+      ) {
+        return;
+      }
+      if (!open() || signingOut()) return;
       // Check before closing: removing the popup drops focus to <body> when
       // the click landed on a non-focusable surface.
       const focusWasInside = containerRef.contains(document.activeElement);
-      setOpen(false);
-      if (focusWasInside) triggerRef?.focus();
+      closeMenu(focusWasInside);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !isImeComposing(e) && open()) {
-        setOpen(false);
-        triggerRef?.focus();
+        e.preventDefault();
+        e.stopPropagation();
+        if (signingOut()) return;
+        closeMenu(true);
       }
     };
     document.addEventListener("click", onDocClick);
     document.addEventListener("keydown", onKeyDown);
     onCleanup(() => {
-      unsubscribe();
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("keydown", onKeyDown);
     });
   });
-
-  const initial = () => {
-    const s = session();
-    if (!s) return "?";
-    return (s.displayName ?? s.email ?? t("nav.account"))
-      .charAt(0)
-      .toUpperCase();
-  };
-  const label = () => {
-    const s = session();
-    if (!s) return "-";
-    return s.displayName ?? s.email ?? t("nav.account");
-  };
-
-  const signOut = async () => {
-    if (signingOut()) return;
-    setSigningOut(true);
-    setSignOutUnavailable(false);
-    let completed = false;
-    try {
-      completed = await signOutSession();
-    } catch {
-      completed = false;
-    } finally {
-      setSigningOut(false);
-    }
-    if (!completed) {
-      setSignOutUnavailable(true);
-      return;
-    }
-    setSignOutUnavailable(false);
-    setOpen(false);
-    nav("/sign-in", { replace: true });
-  };
 
   return (
     <div
       class="user-menu"
       ref={containerRef}
       onFocusOut={(e) => {
-        if (!open() || !containerRef) return;
+        if (!open() || signingOut() || !containerRef) return;
         const next = e.relatedTarget as Node | null;
-        if (next && !containerRef.contains(next)) setOpen(false);
+        if (next && !containerRef.contains(next)) closeMenu();
       }}
     >
       <button
@@ -125,93 +235,49 @@ export default function UserMenu() {
         aria-expanded={open()}
         aria-controls={open() ? menuId : undefined}
         ref={triggerRef}
-        onClick={() => setOpen(!open())}
+        onPointerEnter={preloadPopover}
+        onFocus={preloadPopover}
+        onTouchStart={preloadPopover}
+        onClick={toggleMenu}
       >
-        <span class="topbar-avatar">{initial()}</span>
+        <span class="topbar-user-label">{t("shell.menu")}</span>
+        <Menu class="topbar-user-icon" size={20} aria-hidden="true" />
       </button>
       <Show when={open()}>
-        <div
-          id={menuId}
-          class="user-menu-pop"
-          role="group"
-          aria-label={t("shell.userMenu")}
+        <ErrorBoundary
+          fallback={(err, reset) => (
+            <UserMenuPopoverError
+              err={err}
+              menuId={menuId}
+              reset={() => retryPopover(reset)}
+              onClose={() => closeMenu(true)}
+              onMount={handleErrorMount}
+            />
+          )}
         >
-          <div class="user-menu-id">
-            <div class="user-menu-name">{label()}</div>
-            <Show when={session()?.displayName && session()?.email}>
-              {(email) => <div class="user-menu-sub">{email()}</div>}
-            </Show>
-          </div>
-          <a
-            class="user-menu-item"
-            href="/account"
-            onClick={() => setOpen(false)}
-          >
-            <UserCircle2 size={16} aria-hidden="true" /> {t("nav.account")}
-          </a>
-          <a
-            class="user-menu-item"
-            href={dashboardDocsHref()}
-            target="_blank"
-            rel="external noopener"
-            onClick={() => setOpen(false)}
-          >
-            <HelpCircle size={16} aria-hidden="true" /> {t("nav.docs")}
-          </a>
-          <div
-            class="user-menu-lang"
-            role="group"
-            aria-label={t("shell.language")}
-          >
-            <span class="user-menu-lang-label">{t("shell.language")}</span>
-            <button
-              type="button"
-              class="user-menu-lang-btn"
-              classList={{ active: locale() === "ja" }}
-              aria-pressed={locale() === "ja"}
-              onClick={() => void setLocale("ja")}
-            >
-              日本語
-            </button>
-            <button
-              type="button"
-              class="user-menu-lang-btn"
-              classList={{ active: locale() === "en" }}
-              aria-pressed={locale() === "en"}
-              onClick={() => void setLocale("en")}
-            >
-              English
-            </button>
-          </div>
-          <div
-            class="user-menu-lang"
-            role="group"
-            aria-label={t("shell.theme")}
-          >
-            <span class="user-menu-lang-label">{t("shell.theme")}</span>
-            {(["system", "light", "dark"] as const).map((theme) => (
-              <button
-                type="button"
-                class="user-menu-lang-btn"
-                classList={{ active: themePreference() === theme }}
-                aria-pressed={themePreference() === theme}
-                onClick={() => setThemePreference(theme)}
+          <Suspense
+            fallback={
+              <div
+                id={menuId}
+                class="user-menu-pop user-menu-fallback"
+                role="group"
+                aria-label={t("shell.userMenu")}
               >
-                {t(THEME_LABEL_KEY[theme])}
-              </button>
-            ))}
-          </div>
-          <div class="user-menu-divider" />
-          <Show when={signingOut()}>
-            <p role="status">{t("account.signOut.pending")}</p>
-          </Show>
-          <Show when={signOutUnavailable()}>
-            <p role="alert">{t("account.signOut.unavailable")}</p>
-          </Show>
-          <button class="user-menu-item" type="button" disabled={signingOut()} onClick={signOut}>
-            <LogOut size={16} aria-hidden="true" /> {t("shell.signOut")}
-          </button>
-        </div>
+                <p class="user-menu-fallback-message" role="status">
+                  {t("common.loading")}
+                </p>
+              </div>
+            }
+          >
+            <UserMenuPopover
+              menuId={menuId}
+              signingOut={signingOut()}
+              onSigningOutChange={setSigningOut}
+              closeMenu={closeMenu}
+              onMount={handlePopoverMount}
+            />
+          </Suspense>
+        </ErrorBoundary>
       </Show>
     </div>
   );

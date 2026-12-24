@@ -4,6 +4,7 @@ import {
   clearSession,
   initialSessionOptions,
   onSessionStateChange,
+  onSessionInvalidationSignal,
   readSharedAccountProfile,
   readSession,
   readSessionState,
@@ -843,6 +844,26 @@ describe("dashboard session bootstrap", () => {
     }
   });
 
+  test("a lost expired-session cleanup response does not send another DELETE after login", async () => {
+    const reply = Promise.withResolvers<Response>();
+    let deletes = 0;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "DELETE") {
+        deletes++;
+        return reply.promise;
+      }
+      return Response.json({ session: { subject: "new-account" } });
+    }) as typeof fetch;
+    clearSession();
+    expect(deletes).toBe(1);
+    await refreshSession();
+    expect(readSession()?.subject).toBe("new-account");
+    reply.reject(new TypeError("cleanup response lost"));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(deletes).toBe(1);
+    expect(readSession()?.subject).toBe("new-account");
+  });
+
   test("a failed sign-out keeps the active session for an explicit retry", async () => {
     const calls: string[] = [];
     let deletes = 0;
@@ -925,11 +946,16 @@ describe("dashboard session bootstrap", () => {
 
   test("app ownership cache survives same-account refresh and resets on account change and sign-out", async () => {
     let subject = "account-a";
-    let appReads = 0;
+    let homeProjectionReads = 0;
+    let fullAccessReads = 0;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
+      if (path === "/api/v1/apps?projection=home") {
+        homeProjectionReads += 1;
+        return Response.json({ projection: "home", apps: [{ capsuleId: subject, role: "owner" }] });
+      }
       if (path === "/api/v1/apps") {
-        appReads += 1;
+        fullAccessReads += 1;
         return Response.json({ apps: [{ capsuleId: subject, role: "owner" }] });
       }
       if (init?.method === "DELETE") return new Response(null, { status: 204 });
@@ -939,15 +965,22 @@ describe("dashboard session bootstrap", () => {
     await refreshSession();
     expect(await appOwnershipAvailable()).toBe(true);
     await refreshSession();
+    expect(await appOwnershipAvailable()).toBe(true);
     expect((await listAccessibleApps())?.[0]?.capsuleId).toBe("account-a");
-    expect(appReads).toBe(1);
+    expect((await listAccessibleApps())?.[0]?.capsuleId).toBe("account-a");
+    expect(homeProjectionReads).toBe(1);
+    expect(fullAccessReads).toBe(1);
     subject = "account-b";
     await refreshSession();
+    expect(await appOwnershipAvailable()).toBe(true);
     expect((await listAccessibleApps())?.[0]?.capsuleId).toBe("account-b");
-    expect(appReads).toBe(2);
+    expect(homeProjectionReads).toBe(2);
+    expect(fullAccessReads).toBe(2);
     clearSession();
     await appOwnershipAvailable();
-    expect(appReads).toBe(3);
+    await listAccessibleApps();
+    expect(homeProjectionReads).toBe(3);
+    expect(fullAccessReads).toBe(3);
   });
 
   test("Home return supersedes a previous session GET and discards its late identity", async () => {
@@ -1123,5 +1156,71 @@ describe("dashboard session bootstrap", () => {
       }
     });
   }
+
+  test("sign-out still notifies other tabs if refresh confirmed revocation first", async () => {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const pending = Promise.withResolvers<Response>();
+    const keys: string[] = [];
+    let signedIn = true;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true, value: { setItem(key: string) { keys.push(key); } },
+    });
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "DELETE" ? pending.promise : signedIn
+        ? Response.json({ session: { subject: "account-a" } })
+        : new Response(null, { status: 401 })) as typeof fetch;
+    try {
+      await refreshSession();
+      const signingOut = signOutSession();
+      signedIn = false;
+      expect(await refreshSession()).toBeNull();
+      pending.resolve(new Response(null, { status: 204 }));
+      expect(await signingOut).toBe(true);
+      expect(keys.filter(key => key === "takosumi.session-check")).toHaveLength(1);
+    } finally {
+      pending.resolve(new Response(null, { status: 204 }));
+      if (prior) Object.defineProperty(globalThis, "localStorage", prior);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+
+  test("confirmed sign-out emits only a non-authoritative cross-tab check hint", async () => {
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const target = new EventTarget();
+    let signaledKey: string | undefined;
+    let signaledValue: string | undefined;
+    Object.defineProperty(globalThis, "window", { configurable: true, value: target });
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: { setItem: (key: string, value: string) => { signaledKey = key; signaledValue = value; } },
+    });
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "DELETE"
+        ? new Response(null, { status: 204 })
+        : Response.json({ session: { subject: "account-a" } })
+    ) as typeof fetch;
+    let checks = 0;
+    const off = onSessionInvalidationSignal(() => { checks++; });
+    try {
+      await refreshSession();
+      expect(await signOutSession()).toBe(true);
+      expect(signaledKey).toBe("takosumi.session-check");
+      expect(typeof signaledValue).toBe("string");
+      const event = new Event("storage");
+      Object.defineProperties(event, {
+        key: { value: signaledKey },
+        newValue: { value: signaledValue },
+      });
+      target.dispatchEvent(event);
+      expect(checks).toBe(1);
+    } finally {
+      off();
+      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
 
 });

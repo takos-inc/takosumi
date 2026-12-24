@@ -4,11 +4,15 @@
  * (export evidence, delete-only verification, system-approved teardown).
  */
 
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
-import { cp, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  closedD1Template,
+  rethrowAfterCleanup,
+  withD1Cleanup,
+  type D1FixtureCopy,
+} from "../../../helpers/closed_d1_template.ts";
 import type {
   OpenTofuApplyJob,
   OpenTofuDestroyJob,
@@ -30,7 +34,12 @@ import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control
 import {
   CloudflareD1OpenTofuControlStore,
   ensureD1OpenTofuLedgerSchema,
+  verifyD1OpenTofuLedgerSchemaPredeployed,
 } from "../../../../worker/src/d1_opentofu_store.ts";
+import {
+  acquireControlD1MaintenanceFence,
+  releaseControlD1MaintenanceFence,
+} from "../../../../worker/src/d1_schema_maintenance.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
 import { workerdD1Database, workerdD1Module } from "../../../helpers/deploy-control/workerd_d1.ts";
@@ -77,6 +86,8 @@ import {
   seedProviderConnections,
   transitionProviderBindingSetForFixture,
 } from "../../../helpers/deploy-control/model_fixture.ts";
+
+process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const START = Date.parse("2026-10-13T00:00:00.000Z");
@@ -416,6 +427,72 @@ async function insertRetiredDependency(
   ).run();
 }
 
+interface ActiveNativeHandle {
+  runtime?: Miniflare;
+  copy?: D1FixtureCopy<void>;
+  aborted: boolean;
+  runtimeDisposed?: Promise<void>;
+  copyClosed?: Promise<void>;
+}
+
+const activeNativeHandles = new Set<ActiveNativeHandle>();
+const activePgClients = new Set<PGliteSqlClient>();
+
+function disposeTrackedRuntime(handle: ActiveNativeHandle): Promise<void> {
+  const runtime = handle.runtime;
+  if (!runtime) return Promise.resolve();
+  return handle.runtimeDisposed ??= Promise.resolve().then(() => runtime.dispose());
+}
+
+function closeTrackedCopy(handle: ActiveNativeHandle): Promise<void> {
+  const copy = handle.copy;
+  if (!copy) return Promise.resolve();
+  return handle.copyClosed ??= Promise.resolve().then(() => copy.close());
+}
+
+async function waitBounded(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function abortNativeHandle(handle: ActiveNativeHandle): Promise<void> {
+  handle.aborted = true;
+  activeNativeHandles.delete(handle);
+  try {
+    await waitBounded(disposeTrackedRuntime(handle).catch(() => {}), 10_000);
+  } finally {
+    await closeTrackedCopy(handle).catch(() => {});
+  }
+}
+
+beforeAll(async () => {
+  // Build the immutable PGlite schema snapshot once before 5s postgres cases run.
+  const warm = await PGliteSqlClient.create();
+  await warm.close();
+}, 30_000);
+
+afterEach(async () => {
+  const handles = [...activeNativeHandles];
+  activeNativeHandles.clear();
+  for (const handle of handles) handle.aborted = true;
+  const pgClients = [...activePgClients];
+  activePgClients.clear();
+  await Promise.all([
+    ...pgClients.map((client) => client.close().catch(() => {})),
+    ...handles.map((handle) => abortNativeHandle(handle)),
+  ]);
+}, 15_000);
+
 const durableStores: readonly [
   string,
   () => Promise<{ store: OpenTofuControlStore; appOwnership: AppOwnershipStore; close(): Promise<void> }>,
@@ -433,11 +510,15 @@ const durableStores: readonly [
     "postgres",
     async () => {
       const client = await PGliteSqlClient.create();
+      activePgClients.add(client);
       const store = new SqlOpenTofuControlStore({ client });
       return {
         store,
         appOwnership: new SqlAppOwnershipStore(client, store),
-        close: () => client.close(),
+        close: async () => {
+          activePgClients.delete(client);
+          await client.close();
+        },
       };
     },
   ],
@@ -454,58 +535,81 @@ const durableStores: readonly [
 function nativeUninstallRuntime(directory: string) {
   return new Miniflare({
     compatibilityDate: "2026-07-17",
+    cf: false,
     modules: [workerdD1Module("app-uninstall-authority.mjs")],
     d1Databases: { CONTROL: "app-uninstall-authority" },
     d1Persist: join(directory, "d1"),
+    cachePersist: join(directory, "cache"),
   });
 }
 
-async function createNativeUninstallBaseline(): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-uninstall-baseline-"));
+// Share only a closed, empty migrated D1 schema. Never share live runtimes,
+// failed/timed-out builds, or per-test rows.
+const nativeUninstallTemplate = closedD1Template("uninstall-native", async (directory) => {
+  const handle: ActiveNativeHandle = { aborted: false };
+  activeNativeHandles.add(handle);
   try {
-    const runtime = nativeUninstallRuntime(directory);
     try {
-      await ensureD1OpenTofuLedgerSchema(workerdD1Database(runtime));
-    } finally {
-      await runtime.dispose();
+      handle.runtime = nativeUninstallRuntime(directory);
+      const database = workerdD1Database(handle.runtime);
+      await ensureD1OpenTofuLedgerSchema(database);
+      const fence = await acquireControlD1MaintenanceFence(
+        database,
+        {
+          sourceCommit: "a".repeat(40),
+          manifestDigest: `sha256:${"b".repeat(64)}`,
+          environment: "uninstall-lifecycle-native-test",
+          databaseRole: "in_place",
+          releasePolicy: "in_place",
+        },
+        new Date(START).toISOString(),
+      );
+      await releaseControlD1MaintenanceFence(
+        database,
+        fence,
+        new Date(START + 1_000).toISOString(),
+      );
+      await verifyD1OpenTofuLedgerSchemaPredeployed(database);
+    } catch (error) {
+      if (handle.aborted) {
+        await abortNativeHandle(handle);
+        throw error;
+      }
+      return rethrowAfterCleanup(error, () => disposeTrackedRuntime(handle));
     }
-    return directory;
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
+    if (handle.aborted) {
+      await abortNativeHandle(handle);
+      throw new Error("Native uninstall baseline fixture aborted");
+    }
+    await disposeTrackedRuntime(handle);
+  } finally {
+    activeNativeHandles.delete(handle);
   }
-}
-
-let nativeUninstallBaseline: Promise<string> | undefined;
-afterAll(() =>
-  nativeUninstallBaseline?.then(
-    directory => rm(directory, { recursive: true, force: true }),
-    () => undefined,
-  )
-);
+});
+afterAll(() => nativeUninstallTemplate.close());
 
 async function openNativeUninstallStore() {
-  const baseline = await (nativeUninstallBaseline ??= createNativeUninstallBaseline());
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-uninstall-native-"));
-  let runtime: Miniflare | undefined;
+  const handle: ActiveNativeHandle = { aborted: false };
+  activeNativeHandles.add(handle);
   const close = async () => {
-    try {
-      await runtime?.dispose();
-    } finally {
-      await rm(directory, { recursive: true, force: true });
+    activeNativeHandles.delete(handle);
+    if (handle.aborted) {
+      await abortNativeHandle(handle);
+      return;
     }
+    await withD1Cleanup(() => disposeTrackedRuntime(handle), () => closeTrackedCopy(handle));
   };
   try {
     // The baseline is closed and contains only the schema. Every test
     // gets its own files, Workerd instance, and writable D1 binding.
-    await cp(join(baseline, "d1"), join(directory, "d1"), { recursive: true });
-    runtime = nativeUninstallRuntime(directory);
-    const database = workerdD1Database(runtime);
-    const store = new CloudflareD1OpenTofuControlStore(database);
+    handle.copy = await nativeUninstallTemplate.open();
+    if (handle.aborted) throw new Error("Native uninstall fixture aborted");
+    handle.runtime = nativeUninstallRuntime(handle.copy.directory);
+    const database = workerdD1Database(handle.runtime);
+    const store = new CloudflareD1OpenTofuControlStore(database, { schemaMode: "predeployed" });
     return { store, appOwnership: new D1AppOwnershipStore(database, store), close };
   } catch (error) {
-    await close();
-    throw error;
+    return rethrowAfterCleanup(error, close);
   }
 }
 

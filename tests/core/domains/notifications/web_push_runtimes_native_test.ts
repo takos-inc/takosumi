@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -89,7 +89,7 @@ test("workerd computes the same P-256 points, VAPID key and RFC 8291 message", a
     const probe = await bundle(root, `${PROBE}
 export default { async fetch() { return Response.json(await probe()); } };
 `, "browser");
-    const mf = new Miniflare({
+    const mf = await isolatedWorkerRuntime({
       modules: true,
       script: probe,
       compatibilityDate: "2026-04-01",

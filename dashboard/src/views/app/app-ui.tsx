@@ -35,11 +35,16 @@ export function AppManagementRow(props: {
   readonly section: AppPageSection;
   readonly href: string;
   readonly onNavigate: (event: MouseEvent, section: AppPageSection) => void;
+  readonly onPreload?: () => void;
   readonly icon: JSX.Element;
   readonly label: string;
   readonly detail?: string;
   readonly danger?: boolean;
 }): JSX.Element {
+  const preload = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    props.onPreload?.();
+  };
   return (
     <li>
       <a
@@ -47,6 +52,9 @@ export function AppManagementRow(props: {
         classList={{ "ap-menu-row-danger": props.danger }}
         href={props.href}
         onClick={(event) => props.onNavigate(event, props.section)}
+        onPointerEnter={preload}
+        onFocus={preload}
+        onTouchStart={preload}
         data-app-section-link={props.section}
       >
         <span class="ap-menu-icon" aria-hidden="true">{props.icon}</span>
@@ -66,6 +74,7 @@ export function AppSection(props: {
   readonly actions?: JSX.Element;
   readonly children: JSX.Element;
   readonly testId?: string;
+  readonly busy?: boolean;
   /** An extra class for a section that is also shown outside the app page. */
   readonly class?: string;
 }): JSX.Element {
@@ -74,6 +83,7 @@ export function AppSection(props: {
     <section
       id={props.id}
       hidden={isSectionVisible ? !isSectionVisible(props.id) : undefined}
+      aria-busy={props.busy || undefined}
       class={props.class ? `tg-card ap-section ${props.class}` : "tg-card ap-section"}
       aria-labelledby={`${props.id}-title`}
       data-testid={props.testId}
@@ -208,9 +218,11 @@ export function OpenAppButton(props: {
                   : undefined
               }
             >
-              <Show when={nativeName()} fallback={t("app.open.cta")}>
-                {(name) => t("app.phone.nativeOpen", { name: name() })}
-              </Show>
+              <span class="ap-open-cta">
+                <Show when={nativeName()} fallback={t("app.open.cta")}>
+                  {(name) => t("app.phone.nativeOpen", { name: name() })}
+                </Show>
+              </span>
               <Show when={props.surfaces.length > 1}>
                 <span class="ap-open-name">{surfaceName(surface(), 0)}</span>
               </Show>

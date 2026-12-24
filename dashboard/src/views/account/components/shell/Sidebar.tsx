@@ -5,6 +5,7 @@ import { A, useLocation } from "@solidjs/router";
 import { ArrowLeft } from "lucide-solid";
 import { For, Show } from "solid-js";
 import Wordmark from "../brand/Wordmark.tsx";
+import { browseTabState } from "../../../../lib/tab-browse.ts";
 import { isNavActive, PRIMARY_NAV } from "./nav.ts";
 import { t } from "../../../../i18n/index.ts";
 import {
@@ -39,6 +40,7 @@ export default function PrimaryNavigation() {
           {(item) => (
             <A
               href={item.href}
+              state={browseTabState(item.href, loc)}
               class="sidebar-link"
               classList={{ active: isNavActive(loc.pathname, item) }}
               aria-current={

@@ -788,7 +788,7 @@ test("predeployed verification is strictly read-only", async () => {
   );
 });
 
-test("predeployed qualification verification accepts complete v75 through v79 ledgers during the additive rollout", async () => {
+test("predeployed qualification verification accepts complete v75 through v82 ledgers during the additive rollout", async () => {
   const predecessor = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(predecessor, {
     throughMigrationVersion: 62,
@@ -845,7 +845,7 @@ test("predeployed qualification verification accepts complete v75 through v79 le
   await extra
     .prepare(
       `insert into schema_migrations (version, name, checksum, applied_at)
-       values (80, 'unexpected', ?, '2026-08-05T00:00:00.000Z')`,
+      values (83, 'unexpected', ?, '2026-08-05T00:00:00.000Z')`,
     )
     .bind(`sha256:${"f".repeat(64)}`)
     .run();
@@ -854,8 +854,43 @@ test("predeployed qualification verification accepts complete v75 through v79 le
   );
 });
 
-test("predeployed v71-v79 bridge keeps billing at v72 and identity at v73 without request DDL", async () => {
-  for (const head of [71, 72, 73, 74, 75, 76, 77, 78, 79]) {
+test("v82 keeps each run and approval unique without consuming historical approvals", async () => {
+  const db = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 81 });
+  await verifyD1OpenTofuLedgerSchemaPredeployed(db);
+  expect((await tableNames(db)).has("connection_runner_launches")).toBe(false);
+  await ensureD1OpenTofuLedgerSchema(db);
+  await verifyD1OpenTofuLedgerSchemaPredeployed(db);
+  const insert = async (run: string, approval: string) => db
+    .prepare("insert into connection_runner_launches values (?, ?, 'invocation')")
+    .bind(run, approval).run();
+  await insert("run1", "approval1");
+  await expect(insert("run1", "approval2")).rejects.toThrow("UNIQUE");
+  await expect(insert("run2", "approval1")).rejects.toThrow("UNIQUE");
+  await insert("run2", "approval2");
+  await ensureD1OpenTofuLedgerSchema(db);
+  expect(await db.prepare("select count(*) n from connection_runner_launches").first()).toEqual({ n: 2 });
+
+  for (const [run, approval] of [
+    ["unique", "unique"],
+    ["primary key", ""],
+    ["primary key", "unique on conflict replace"],
+    ["primary key", "collate nocase unique"],
+  ]) {
+    await db.prepare("drop table connection_runner_launches").run();
+    await db.prepare(`create table connection_runner_launches (
+      run_id text not null ${run},
+      approval_digest text not null ${approval},
+      invocation_digest text not null
+    )`).run();
+    await expect(verifyD1OpenTofuLedgerSchemaPredeployed(db)).rejects.toThrow(
+      "D1 OpenTofu predeployed schema verification failed",
+    );
+  }
+});
+
+test("predeployed v71-v82 bridge keeps billing at v72 and identity at v73 without request DDL", async () => {
+  for (const head of [71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82]) {
     const db = new SqliteFakeD1();
     await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: head });
     await prepareInactiveBridgeMaintenance(db);
@@ -1633,4 +1668,26 @@ test("applyD1GuardedTableRenames is a no-op when the target already exists", asy
     .prepare(`select v from new_demo where id = 'a'`)
     .first<{ v: string }>();
   expect(row?.v).toBe("final");
+});
+
+test("existing bootstrap verification never migrates and observes a fence acquired after warmup", async () => {
+  const db = new SqliteFakeD1();
+  const store = createCloudflareD1OpenTofuControlStore(db, { schemaMode: "verify-bootstrap" });
+  await expect(store.getWorkspace("missing")).rejects.toThrow("predeployed schema verification failed");
+  expect((await tableNames(db)).has("schema_migrations")).toBe(false);
+  await ensureD1OpenTofuLedgerSchema(db);
+  await db.prepare("drop table connection_runner_launches").run();
+  await db.prepare("delete from schema_migrations where version = 82").run();
+  await db.prepare("drop table runner_request_observations").run();
+  await db.prepare("delete from schema_migrations where version = 81").run();
+  expect(await store.getWorkspace("missing")).toBeUndefined();
+  expect((await tableNames(db)).has("runner_request_observations")).toBe(false);
+  await acquireControlD1MaintenanceFence(db, {
+    sourceCommit: "a".repeat(40),
+    manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test",
+    databaseRole: "in_place",
+    releasePolicy: "in_place",
+  }, "2026-07-16T00:00:00.000Z");
+  await expect(store.getWorkspace("missing")).rejects.toThrow("maintenance_fence_active");
 });

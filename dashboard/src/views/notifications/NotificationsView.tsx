@@ -10,7 +10,7 @@
  */
 import "../../styles/wave-b.css";
 import "../../styles/wave-c.css";
-import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js";
 import { A } from "@solidjs/router";
 import { AlertTriangle, Bell } from "lucide-solid";
 import Page from "../account/components/auth/Page.tsx";
@@ -40,7 +40,7 @@ import {
   Skeleton,
   Toast,
 } from "../../components/ui/index.ts";
-import { fetchFailedMessage } from "../../lib/error-copy.ts";
+import { fetchFailedMessage } from "../../lib/error-copy-core.ts";
 import { activityEventHref } from "../../lib/activity-links.ts";
 import {
   activityServiceName,
@@ -62,7 +62,7 @@ function NotificationRow(props: {
   const failure = () => props.attention;
   const description = () => describeActivityEvent(props.entry.event, props.serviceName);
   const href = () => eventHref(props.entry.event);
-  // The feed stays cross-Workspace, but the bell badge / 要対応 banner count
+  // The feed stays cross-Workspace, but the menu count / 要対応 banner count
   // only the CURRENT Workspace — call out entries that belong to another
   // Workspace so their exclusion from the count is legible.
   const otherWorkspace = () => {
@@ -113,21 +113,27 @@ export default function NotificationsView() {
   return (
     <Page title={t("notif.title")}>
       {() => {
-        // Same feed snapshot the TopBar badge reads. The page revalidates in
+        // Same feed snapshot the menu count reads. The page revalidates in
         // the BACKGROUND (force refresh) but renders the existing shared
-        // snapshot immediately — a bell click must not full-skeleton over
-        // entries the badge already counted. The 要対応 banner and the bell
-        // badge derive the SAME count from this feed (attentionCount, scoped to
+        // snapshot immediately — opening notifications must not full-skeleton
+        // over entries already counted. The 要対応 banner and menu count derive
+        // the SAME count from this feed (attentionCount, scoped to
         // the current Workspace).
         const [personalApps, { refetch: refetchAppOwnership }] = createResource(() => appOwnershipAvailable());
-        const legacyNotifications = () => !personalApps.error && personalApps() === false;
+        const personalAppsReady = () => readyOrUndefined(personalApps);
+        const legacyNotifications = createMemo(() => !personalApps.error && personalAppsReady() === false);
         const selectedWorkspaceId = () =>
           legacyNotifications() ? currentWorkspaceId() || undefined : undefined;
-        const [refreshed] = createResource(
-          () => !personalApps.error && personalApps() !== undefined
-            ? { selectedWorkspaceId: selectedWorkspaceId() }
-            : null,
-          (scope) => refreshNotificationFeed({ force: true, ...scope }),
+        // Start the feed refresh immediately in parallel with app-ownership
+        // probing so cold loads save a sequential round-trip; legacy hosts
+        // with a selected Workspace refine the scope once ownership settles.
+        const [refreshed, { refetch: refetchFeed }] = createResource(
+          () => (personalApps.error ? null : (selectedWorkspaceId() ?? "")),
+          (workspaceId) =>
+            refreshNotificationFeed({
+              force: true,
+              ...(workspaceId ? { selectedWorkspaceId: workspaceId } : {}),
+            }),
         );
         const feed = () => notificationFeed();
         const serviceNameFor = (event: ActivityEvent): string | undefined =>
@@ -145,20 +151,28 @@ export default function NotificationsView() {
             ? workspaceName(workspace)
             : workspaceName({ displayName: "", handle: entry.workspaceHandle });
         };
-        // Skeleton / error only before the FIRST snapshot exists; afterwards a
-        // failed background refresh silently keeps the last-known entries
-        // (mirrors the TopBar badge's behaviour).
+        // Skeleton / full-page error only before the FIRST snapshot exists;
+        // afterwards keep rendering the last-known entries and show an inline
+        // refresh alert so the user knows the feed may be stale and can retry.
         const loading = () => feed() === undefined && (personalApps.loading || refreshed.loading);
         const error = () =>
           feed() === undefined
             ? ((personalApps.error ?? refreshed.error) as ControlApiError | undefined)
             : undefined;
+        const refreshError = () =>
+          feed() !== undefined
+            ? ((personalApps.error ?? refreshed.error) as ControlApiError | undefined)
+            : undefined;
+        const retryNotifications = () => {
+          if (personalApps.error) void refetchAppOwnership();
+          else void refetchFeed();
+        };
         const seenBefore = () => readAcknowledgedAt();
         const failureCount = () =>
           attentionCount(feed(), selectedWorkspaceId());
         const liveAttentionCount = () =>
           !legacyNotifications() ? liveAttentionBadgeCount() : undefined;
-        // Mirror TopBar.tsx's exact badge precedence so the bell count and page
+        // Mirror UserMenu.tsx's exact count precedence so the menu and page
         // banner never disagree (e.g., bell showing 1 while banner claims 2).
         const showLiveAttentionBanner = () =>
           liveAttentionCount() !== undefined && liveAttentionCount()! > 0;
@@ -166,10 +180,58 @@ export default function NotificationsView() {
           liveAttentionCount() === undefined && failureCount() > 0;
         const openFailures = createMemo(() => attentionEvents(feed()));
         const [acknowledgedNotice, setAcknowledgedNotice] = createSignal(false);
-        const markAllRead = () => {
+        let refreshButtonRef: HTMLButtonElement | undefined;
+        let focusFrame: number | undefined;
+        let errorFocusFrame: number | undefined;
+        onCleanup(() => {
+          if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
+          if (errorFocusFrame !== undefined) cancelAnimationFrame(errorFocusFrame);
+        });
+        // If focus was on an error Retry button that unmounts when the feed
+        // recovers, move focus cleanly to Refresh (or #main) instead of body.
+        createEffect(
+          on(
+            () => Boolean(error() || refreshError()),
+            (hasError, hadError) => {
+              if (!hadError || hasError || typeof document === "undefined") return;
+              if (errorFocusFrame !== undefined) cancelAnimationFrame(errorFocusFrame);
+              errorFocusFrame = requestAnimationFrame(() => {
+                errorFocusFrame = undefined;
+                const active = document.activeElement;
+                const focusDropped =
+                  active === null ||
+                  active === document.body ||
+                  active === document.documentElement;
+                if (!focusDropped) return;
+                if (refreshButtonRef?.isConnected) {
+                  refreshButtonRef.focus({ preventScroll: true });
+                } else {
+                  document.getElementById("main")?.focus({ preventScroll: true });
+                }
+              });
+            },
+            { defer: true },
+          ),
+        );
+        const markAllRead = (event?: MouseEvent) => {
+          const button = event?.currentTarget as HTMLButtonElement | null | undefined;
           acknowledgeNotifications(feed());
           setAcknowledgedNotice(true);
-          requestAnimationFrame(() => document.getElementById("main")?.focus());
+          if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
+          focusFrame = requestAnimationFrame(() => {
+            focusFrame = undefined;
+            const active = document.activeElement;
+            const unmounted = button
+              ? !button.isConnected
+              : active === document.body;
+            const focusDropped =
+              active === null ||
+              active === document.body ||
+              active === document.documentElement;
+            if (unmounted && focusDropped) {
+              document.getElementById("main")?.focus();
+            }
+          });
         };
 
         return (
@@ -177,16 +239,30 @@ export default function NotificationsView() {
             <PageHeader
               title={t("notif.title")}
               actions={
-                <Show when={failureCount() > 0}>
+                <>
+                  <Show when={failureCount() > 0}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      onClick={markAllRead}
+                    >
+                      {t("notif.markAllRead")}
+                    </Button>
+                  </Show>
                   <Button
-                    variant="secondary"
+                    ref={(el) => {
+                      refreshButtonRef = el;
+                    }}
+                    variant="ghost"
                     size="sm"
                     type="button"
-                    onClick={markAllRead}
+                    busy={personalApps.loading || refreshed.loading}
+                    onClick={retryNotifications}
                   >
-                    {t("notif.markAllRead")}
+                    {t("common.refresh")}
                   </Button>
-                </Show>
+                </>
               }
             />
             <p class="sr-only" role="status" aria-live="polite">
@@ -196,9 +272,6 @@ export default function NotificationsView() {
             </p>
 
             <Switch>
-              <Match when={loading()}>
-                <Skeleton variant="card" count={3} />
-              </Match>
               <Match when={error()}>
                 <Toast tone="error">
                   {fetchFailedMessage(error(), t)}
@@ -206,28 +279,46 @@ export default function NotificationsView() {
                     variant="secondary"
                     size="sm"
                     type="button"
-                    onClick={() =>
-                      personalApps.error
-                        ? void refetchAppOwnership()
-                        : void refreshNotificationFeed({ force: true, selectedWorkspaceId: selectedWorkspaceId() })
-                    }
+                    busy={personalApps.loading || refreshed.loading}
+                    onClick={retryNotifications}
                   >
                     {t("common.retry")}
                   </Button>
                 </Toast>
               </Match>
+              <Match when={loading()}>
+                <Skeleton variant="card" count={3} />
+              </Match>
               <Match when={feed()}>
                 {(list) => (
-                  <Show
-                    when={list().length > 0 || showLiveAttentionBanner()}
-                    fallback={
-                      <EmptyState
-                        icon={<Bell />}
-                        title={t("notif.empty.title")}
-                      />
-                    }
-                  >
-                    <div class="wc-stack-sm">
+                  <div class="wc-stack-sm">
+                    <Show when={refreshError()}>
+                      {(err) => (
+                        <div data-testid="notif-refresh-error">
+                          <Toast tone="error">
+                            {fetchFailedMessage(err(), t)}
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              type="button"
+                              busy={personalApps.loading || refreshed.loading}
+                              onClick={retryNotifications}
+                            >
+                              {t("common.retry")}
+                            </Button>
+                          </Toast>
+                        </div>
+                      )}
+                    </Show>
+                    <Show
+                      when={list().length > 0 || showLiveAttentionBanner()}
+                      fallback={
+                        <EmptyState
+                          icon={<Bell />}
+                          title={t("notif.empty.title")}
+                        />
+                      }
+                    >
                       <Show when={showFeedAttentionBanner()}>
                         <p class="wc-notif-summary">
                           <AlertTriangle aria-hidden="true" />
@@ -273,8 +364,8 @@ export default function NotificationsView() {
                           </For>
                         </ul>
                       </Show>
-                    </div>
-                  </Show>
+                    </Show>
+                  </div>
                 )}
               </Match>
             </Switch>

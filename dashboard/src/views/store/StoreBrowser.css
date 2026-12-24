@@ -25,18 +25,26 @@
 }
 .tcs-page-list .tcs-controls {
   gap: var(--tg-s-3, 12px);
-  margin-bottom: var(--tg-s-5, 24px);
+  margin-bottom: 0;
+}
+/* Reuse the existing space below Search for a single slow inventory read. */
+.tcs-inventory-progress {
+  display: flex;
+  align-items: center;
+  min-height: max(var(--tg-s-5, 24px), 1.5rem);
+  color: var(--c-muted);
+  font-size: var(--tg-fs-xs, 0.78rem);
+  overflow-wrap: anywhere;
 }
 .tcs-search {
   flex: 1;
   min-width: min(100%, 10rem);
   position: relative;
 }
-.tcs-search input,
-.tcs-add input {
+.tcs-search input {
   width: 100%;
   background: var(--c-panel);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--tg-line-control, var(--tg-line-strong));
   border-radius: var(--tg-r-md, 10px);
   color: var(--c-fg);
   padding: var(--tg-s-2, 8px) var(--tg-s-3, 12px);
@@ -45,12 +53,16 @@
     background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
     border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
 }
+.tcs-search input::placeholder {
+  color: var(--tg-fg-subtle, var(--c-muted));
+  opacity: 1;
+}
 .tcs-page-list .tcs-search input {
   background: var(--c-panel);
-  border-color: var(--c-border);
+  border-color: var(--tg-line-control, var(--tg-line-strong));
   border-radius: 12px;
   padding-inline-start: 40px;
-  padding-inline-end: 42px;
+  padding-inline-end: 44px;
 }
 .tcs-page-list .tcs-search input:hover {
   border-color: var(--tg-line-strong, var(--c-border));
@@ -71,16 +83,22 @@
   pointer-events: none;
 }
 .tcs-search input { min-height: 44px; padding-inline-start: 38px; padding-inline-end: 44px; }
+.tcs-search input:placeholder-shown,
+.tcs-page-list .tcs-search input:placeholder-shown {
+  padding-inline-end: var(--tg-s-3, 12px);
+}
 .tcs-search input::-webkit-search-cancel-button { display: none; }
 .tcs-search-clear {
   position: absolute;
-  inset-inline-end: 2px;
+  inset-inline-end: 0;
   top: 50%;
   transform: translateY(-50%);
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
   border: 0;
   border-radius: 10px;
   background: transparent;
@@ -96,45 +114,8 @@
   outline: 2px solid var(--tg-accent, var(--c-accent));
   outline-offset: 2px;
 }
-.tcs-active-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2, 8px);
-  margin-bottom: var(--tg-s-4, 16px);
-}
-.tcs-active-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-  min-height: 36px;
-  max-width: 100%;
-  padding: var(--tg-s-1, 4px) var(--tg-s-3, 12px);
-  border: 1px solid var(--c-border);
-  border-radius: var(--tg-r-full, 999px);
-  background: var(--c-panel2);
-  color: var(--c-fg);
-  font: inherit;
-  font-size: var(--tg-fs-xs, 0.78rem);
-  font-weight: 600;
-  cursor: pointer;
-}
-.tcs-active-chip:hover {
-  border-color: var(--tg-line-strong, var(--c-border));
-}
-.tcs-active-chip:focus-visible {
-  outline: 2px solid var(--tg-accent, var(--c-accent));
-  outline-offset: 2px;
-}
-.tcs-active-chip-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tcs-active-chip svg {
-  flex: none;
-}
 .tcs-controls .tcs-display-options {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -155,43 +136,25 @@
   border-color: var(--tg-line-strong, var(--c-border));
   background: var(--c-panel2);
 }
-.tcs-display-options[aria-expanded="true"] {
+.tcs-display-options[aria-expanded="true"],
+.tcs-display-options[data-active="true"] {
   background: var(--c-panel2);
   color: var(--c-fg);
   border-color: var(--tg-line-strong, var(--c-border));
 }
-.tcs-options-panel { margin-bottom: var(--tg-s-5, 24px); padding: 14px 16px; background: var(--c-panel); border: 1px solid var(--c-border); border-radius: var(--tg-r-lg, 14px); }
-.tcs-options-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
-.tcs-options-row select { min-height: 44px; }
-.tcs-options-row:empty { display: none; }
-.tcs-sort {
-  background: var(--c-panel);
-  border: 1px solid var(--c-border);
-  border-radius: var(--tg-r-md, 10px);
-  color: var(--c-fg);
-  padding: 0 var(--tg-s-2, 8px);
-  font: inherit;
-  /* A long store-source URL option must not stretch the control past the row
-     and force horizontal page scroll. */
-  min-width: 0;
-  max-width: 100%;
-}
-.tcs-select-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-  min-width: 0;
-  max-width: 100%;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-sm, 0.88rem);
-}
-.tcs-select-label > span {
-  white-space: nowrap;
+.tcs-options-dot {
+  width: 6px;
+  height: 6px;
   flex: none;
+  border-radius: var(--tg-r-full, 999px);
+  background: var(--c-accent);
 }
-.tcs-select-label .tcs-sort {
-  min-height: 37px;
-  flex: 1 1 auto;
+@media (forced-colors: active) {
+  .tcs-options-dot {
+    forced-color-adjust: none;
+    background: Highlight;
+    border: 1px solid Highlight;
+  }
 }
 .tcs-btn {
   background: var(--c-panel2);
@@ -203,9 +166,21 @@
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+  transition:
+    background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
+    border-color var(--tg-dur, 140ms) var(--tg-ease, ease),
+    color var(--tg-dur, 140ms) var(--tg-ease, ease);
+}
+@media (hover: hover) {
+  .tcs-btn:not(:disabled):not(.tcs-primary):hover {
+    border-color: var(--tg-line-strong, var(--c-border));
+    background: var(--tg-bg-hi, var(--c-panel2));
+  }
 }
 .tcs-btn.tcs-sm {
-  padding: var(--tg-s-1, 4px) var(--tg-s-2, 8px);
+  min-width: 44px;
+  min-height: 44px;
+  padding: var(--tg-s-1, 4px) var(--tg-s-3, 12px);
   font-size: var(--tg-fs-xs, 0.78rem);
 }
 .tcs-btn.tcs-primary {
@@ -231,84 +206,6 @@
   cursor: default;
 }
 
-.tcs-servers {
-  min-width: 0;
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-.tcs-servers ul {
-  list-style: none;
-  margin: 0 0 var(--tg-s-2, 8px);
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-1, 4px);
-}
-.tcs-servers li {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-}
-.tcs-servers li .tcs-mono {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.tcs-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.tcs-dot.ok {
-  background: var(--c-accent2);
-}
-.tcs-dot.bad {
-  background: var(--c-err);
-}
-.tcs-add {
-  display: flex;
-  gap: var(--tg-s-2, 8px);
-}
-.tcs-add input {
-  min-width: 0;
-  flex: 1;
-}
-
-.tcs-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-  gap: var(--tg-s-3, 12px);
-}
-.tcs-card {
-  background: var(--c-panel);
-  border: 1px solid var(--c-border);
-  border-radius: var(--tg-r-lg, 14px);
-  padding: var(--tg-s-4, 16px);
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-3, 12px);
-  min-height: 204px;
-  transition:
-    background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
-    border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
-}
-.tcs-card:hover {
-  border-color: var(--tg-line-strong, var(--c-border));
-  background: var(--c-panel2);
-}
-.tcs-card-top {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: var(--tg-s-3, 12px);
-  align-items: start;
-  min-width: 0;
-}
-.tcs-card-main {
-  display: grid;
-  gap: var(--tg-s-2, 8px);
-  min-width: 0;
-}
 /* App artwork — full-bleed declared icon (app-store style), or a monogram
    fallback when the repo declares none. Same visual language as the home
    launcher tiles, so browsing reads as picking apps, not scanning a table. */
@@ -354,10 +251,13 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-fg) 10%, transparent);
   pointer-events: none;
 }
+/* These are initials in a fixed-size icon. The name beside it can wrap. */
 .tcs-app-mono {
+  line-height: 1;
+  white-space: nowrap;
   font-family: var(--tg-font-display, inherit);
   font-weight: 700;
-  font-size: var(--tg-fs-xl, 1.31rem);
+  font-size: min(var(--tg-fs-xl, 1.31rem), 24px);
   letter-spacing: -0.02em;
 }
 .tcs-app-icon img {
@@ -365,42 +265,30 @@
   height: 100%;
   object-fit: cover;
 }
-/* Card title is now an <h2> wrapping the open <button> (headings-outline fix);
-   the button carries the interaction, the h2 carries the type scale. */
-.tcs-card-title {
-  margin: 0 0 var(--tg-s-1, 4px);
-  font-size: var(--tg-fs-base, 1rem);
-  font-weight: 640;
-  letter-spacing: -0.015em;
-  overflow-wrap: break-word;
-}
-.tcs-card-sub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-1, 4px) var(--tg-s-2, 8px);
-  min-width: 0;
-}
-.tcs-card-cat {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px var(--tg-s-2, 8px);
-  border-radius: var(--tg-r-full, 999px);
-  font-size: 0.72rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
 .tcs-card-open {
   background: none;
   border: 0;
   text-align: left;
   color: inherit;
   font: inherit;
-  display: block;
-  width: 100%;
+  display: inline;
+  width: auto;
+  max-width: 100%;
   padding: 0;
   cursor: pointer;
   min-width: 0;
+}
+.tcs-card-open-name {
+  min-width: 0;
+  overflow-wrap: break-word;
+  word-break: auto-phrase;
+}
+.tcs-card-detail-cue {
+  display: inline-block;
+  vertical-align: -0.18em;
+  margin-inline-start: 0.2em;
+  flex: none;
+  color: var(--c-muted);
 }
 .tcs-card-desc {
   margin: 0;
@@ -413,34 +301,34 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.tcs-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1, 4px);
-  margin-top: auto;
-}
-.tcs-card-actions,
-.tcs-detail-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-}
-.tcs-card-actions {
-  justify-content: flex-end;
-  margin-top: auto;
-}
 .tcs-page-list .tcs-card-actions {
+  display: grid;
+  align-items: center;
   position: relative;
   z-index: 1;
   align-self: center;
   margin-top: 0;
   flex: none;
 }
+/* Reserve the localized Install width while checking existing apps. Otherwise
+   the category can jump to a new line on every card and displace Back focus. */
+.tcs-page-list .tcs-card-actions:empty { pointer-events: none; }
+.tcs-page-list .tcs-card-actions::before {
+  content: attr(data-action-label);
+  visibility: hidden;
+  border: 1px solid transparent;
+}
+.tcs-page-list .tcs-card-actions::before,
+.tcs-page-list .tcs-card-actions > * {
+  grid-area: 1 / 1;
+  justify-content: center;
+}
+.tcs-page-list .tcs-card-actions::before,
 .tcs-page-list .tcs-card-actions .tcs-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 34px;
+  min-height: 44px;
   min-width: 84px;
   padding: 0 15px;
   font-size: 0.82rem;
@@ -494,6 +382,58 @@
   color: var(--tg-accent-text, var(--c-accent));
   text-decoration: none;
 }
+.tcs-root a.tcs-btn.tcs-install-activity {
+  gap: 6px;
+  background: var(--c-panel2);
+  border-color: var(--tg-line-strong, var(--c-border));
+  color: var(--c-fg);
+}
+.tcs-root a.tcs-btn.tcs-install-activity[data-stage="review"] {
+  background: var(--tg-warn-soft, color-mix(in srgb, var(--tg-warn, #b26a09) 10%, var(--c-panel)));
+  border-color: var(--tg-warn-border, color-mix(in srgb, var(--tg-warn, #b26a09) 34%, var(--c-border)));
+  color: var(--tg-warn-text, #945506);
+}
+.tcs-root a.tcs-btn.tcs-install-activity[data-stage="failed"] {
+  background: var(--tg-danger-soft, color-mix(in srgb, var(--c-err) 10%, var(--c-panel)));
+  border-color: var(--tg-danger-border, color-mix(in srgb, var(--c-err) 34%, var(--c-border)));
+  color: var(--tg-danger-text, var(--c-err));
+}
+@media (hover: hover) {
+  .tcs-root a.tcs-btn.tcs-install-activity:hover {
+    background: var(--tg-bg-hi, var(--c-panel2));
+    border-color: var(--tg-line-strong, var(--c-border));
+    color: var(--c-fg);
+  }
+  .tcs-root a.tcs-btn.tcs-install-activity[data-stage="review"]:hover {
+    background: color-mix(in srgb, var(--tg-warn, #b26a09) 16%, var(--c-panel));
+    border-color: color-mix(in srgb, var(--tg-warn, #b26a09) 48%, var(--c-border));
+    color: var(--tg-warn-text, #945506);
+  }
+  .tcs-root a.tcs-btn.tcs-install-activity[data-stage="failed"]:hover {
+    background: color-mix(in srgb, var(--c-err) 16%, var(--c-panel));
+    border-color: color-mix(in srgb, var(--c-err) 48%, var(--c-border));
+    color: var(--tg-danger-text, var(--c-err));
+  }
+}
+.tcs-activity-spinner {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-right-color: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tcs-activity-spinner {
+    animation: tcs-spin 0.85s linear infinite;
+  }
+}
+@keyframes tcs-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
 .tcs-btn.tcs-open-btn:focus-visible,
 .tcs-page-list .tcs-btn.tcs-install:focus-visible {
   outline: 2px solid var(--tg-accent, var(--c-accent));
@@ -501,27 +441,6 @@
 }
 .tcs-card-dev {
   white-space: nowrap;
-}
-.tcs-card-actions .tcs-btn {
-  min-height: 36px;
-  min-width: 112px;
-}
-.tcs-card-state {
-  min-height: 36px;
-  display: inline-flex;
-  align-items: center;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.78rem);
-}
-/* Card-level install: outlined accent in standalone drawer mode; calm elevated
-   neutral pill in the Store page list (filled accent reserved for detail CTA). */
-.tcs-btn.tcs-install {
-  background: transparent;
-  border-color: var(--c-accent);
-  color: var(--tg-accent-text, var(--c-accent));
-}
-.tcs-btn.tcs-install:hover:not(:disabled) {
-  background: var(--tg-accent-soft, var(--c-panel2));
 }
 /* Publisher byline alongside the category tag. */
 .tcs-card-by {
@@ -531,13 +450,6 @@
   overflow-wrap: break-word;
 }
 
-.tcs-tag {
-  background: var(--c-panel2);
-  border-radius: var(--tg-r-sm, 6px);
-  padding: 0 var(--tg-s-2, 8px);
-  font-size: var(--tg-fs-xs, 0.78rem);
-  color: var(--c-muted);
-}
 .tcs-status-pill {
   display: inline-flex;
   align-items: center;
@@ -552,13 +464,6 @@
 }
 .tcs-muted {
   color: var(--c-muted);
-}
-.tcs-mono {
-  font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
-  font-size: var(--tg-fs-sm, 0.88rem);
-}
-.tcs-break {
-  word-break: break-all;
 }
 .tcs-err {
   color: var(--c-err);
@@ -588,188 +493,41 @@
   background: color-mix(in srgb, var(--tg-warn, #b26a09) 8%, var(--c-panel));
   color: var(--c-fg);
   font-size: var(--tg-fs-sm, 0.88rem);
+  min-width: 0;
+  overflow-wrap: break-word;
 }
+.tcs-partial .tcs-btn {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  white-space: nowrap;
+}
+.tcs-inventory { justify-content: space-between; }
+.tcs-inventory span { min-width: 0; overflow-wrap: anywhere; }
+.tcs-inventory .tcs-btn { flex: none; min-width: 44px; min-height: 44px; white-space: nowrap; }
+.tcs-inventory .tcs-btn[aria-disabled="true"] { cursor: wait; color: var(--c-muted); }
+.tcs-page-retry {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2, 8px) var(--tg-s-4, 16px);
+  margin-top: var(--tg-s-4, 16px);
+  color: var(--c-muted);
+  font-size: var(--tg-fs-sm, 0.88rem);
+  overflow-wrap: anywhere;
+}
+.tcs-page-retry .tcs-btn,
+.tcs-loadmore .tcs-btn { min-height: 44px; }
+.tcs-page-retry .tcs-btn[aria-disabled="true"],
+.tcs-loadmore .tcs-btn[aria-disabled="true"] { cursor: wait; }
 .tcs-loadmore {
   display: flex;
   justify-content: center;
   margin-top: 20px;
 }
-.tcs-link {
-  /* AA-safe text-red leaf: raw --tg-accent measured 4.15:1 on the light ground
-     (below AA); --tg-accent-text clears 4.5:1 in both themes. */
-  color: var(--tg-accent-text, var(--c-accent));
-  text-decoration: none;
-  font-size: var(--tg-fs-sm, 0.88rem);
-}
-.tcs-link:hover {
-  text-decoration: underline;
-}
-
-.tcs-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.55);
-  display: flex;
-  justify-content: flex-end;
-  /* Modal layer: must cover the sticky top bar (--tg-z-header: 100). */
-  z-index: var(--tg-z-overlay, 1000);
-}
-.tcs-detail {
-  width: min(460px, 100%);
-  height: 100%;
-  overflow-y: auto;
-  background: var(--tg-bg, #f6f7f9);
-  border-left: 1px solid var(--c-border);
-  padding: var(--tg-s-4, 16px) var(--tg-s-4, 16px) var(--tg-s-8, 64px);
-}
-.tcs-detail header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: var(--tg-s-3, 12px);
-}
-.tcs-detail-title {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--tg-s-3, 12px);
-  min-width: 0;
-}
-.tcs-detail header h2 {
-  margin: var(--tg-s-1, 4px) 0 0;
-  /* Retagged h3 → h2 for heading order; keep the old h3 size. */
-  font-size: 1.17em;
-  overflow-wrap: anywhere;
-}
-.tcs-detail section {
-  margin-top: 18px;
-  border-top: 1px solid var(--c-border);
-  padding-top: 14px;
-}
-.tcs-detail section h3 {
-  margin: 0 0 var(--tg-s-2, 8px);
-  color: var(--c-muted);
-  font-size: var(--tg-fs-sm, 0.88rem);
-}
 .tcs-compact {
   margin: 0;
-}
-.tcs-advanced {
-  margin-top: 18px;
-  border-top: 1px solid var(--c-border);
-  padding-top: 14px;
-}
-.tcs-advanced summary {
-  color: var(--c-muted);
-  cursor: pointer;
-  font-size: var(--tg-fs-sm, 0.88rem);
-  font-weight: 600;
-}
-.tcs-detail-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-2, 8px);
-  margin: 0 0 var(--tg-s-2, 8px);
-}
-.tcs-detail-list div {
-  display: grid;
-  gap: 0;
-}
-.tcs-detail-list dt {
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.78rem);
-}
-.tcs-detail-list dd {
-  margin: 0;
-}
-.tcs-bare {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-1, 4px);
-}
-
-@media (max-width: 520px) {
-  .tcs-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .tcs-options-row {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .tcs-select-label {
-    display: grid;
-    gap: var(--tg-s-1, 4px);
-    width: 100%;
-  }
-
-  .tcs-select-label .tcs-sort {
-    width: 100%;
-  }
-
-  .tcs-card {
-    min-height: 0;
-  }
-
-  .tcs-root:not(.tcs-page-list) .tcs-card-actions .tcs-btn {
-    width: 100%;
-  }
-
-  .tcs-detail {
-    width: 100%;
-    border-left: 0;
-  }
-}
-
-/* Skeleton tiles while the store loads (matches .tcs-card footprint). */
-.tcs-card-skeleton {
-  min-height: 204px;
-  background: linear-gradient(
-    100deg,
-    var(--c-panel) 30%,
-    var(--c-panel2) 50%,
-    var(--c-panel) 70%
-  );
-  background-size: 200% 100%;
-  animation: tcs-skel 1.2s ease-in-out infinite;
-}
-@keyframes tcs-skel {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
-}
-
-.tcs-installed-choice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-  min-width: 0;
-  width: 100%;
-}
-.tcs-installed-label {
-  width: 100%;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.78rem);
-  font-weight: 600;
-}
-.tcs-installed-choice a {
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-.tcs-installed-hint {
-  flex-basis: 100%;
-  margin: 0;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.78rem);
-  line-height: 1.6;
 }
 
 /* ===== Calm, flat hairline store shelves & cards (host page mode) ===== */
@@ -816,8 +574,8 @@
 .tcs-shelf-heading {
   margin: 0 0 var(--tg-s-3, 12px);
   color: var(--c-muted);
-  font-size: 0.92rem;
-  font-weight: 620;
+  font-size: 1rem;
+  font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.3;
   overflow-wrap: anywhere;
@@ -832,6 +590,8 @@
 }
 .tcs-page-list .tcs-card {
   position: relative;
+  display: flex;
+  flex-direction: column;
   justify-content: center;
   min-height: 0;
   min-width: 0;
@@ -852,9 +612,11 @@
 }
 
 .tcs-page-list .tcs-card-top {
+  display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 14px;
   align-items: center;
+  min-width: 0;
 }
 
 .tcs-page-list .tcs-app-icon {
@@ -864,11 +626,13 @@
 }
 
 .tcs-page-list .tcs-app-mono {
-  font-size: 1.12rem;
+  font-size: min(1.12rem, 21px);
 }
 
 .tcs-page-list .tcs-card-main {
+  display: grid;
   gap: 4px;
+  min-width: 0;
 }
 
 .tcs-page-list .tcs-card-head {
@@ -886,15 +650,19 @@
   font-weight: 620;
   letter-spacing: -0.015em;
   line-height: 1.3;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: auto-phrase;
 }
 
 .tcs-page-list .tcs-card-open {
+  display: inline;
   width: auto;
   max-width: 100%;
 }
 
 .tcs-page-list .tcs-card-cat {
+  display: inline-flex;
+  align-items: center;
   padding: 0;
   border-radius: 0;
   background: transparent;
@@ -902,11 +670,13 @@
   font-size: 0.74rem;
   font-weight: 500;
   line-height: 1.3;
+  white-space: nowrap;
 }
 
 .tcs-page-list .tcs-card-desc {
   font-size: 0.82rem;
   line-height: 1.45;
+  text-wrap: pretty;
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
@@ -933,24 +703,45 @@
 }
 
 .tcs-page-list .tcs-card-skeleton {
-  min-height: 82px;
+  min-height: 96px;
   background: var(--c-panel);
   border: 1px solid var(--c-border);
   border-radius: var(--tg-r-lg, 14px);
   animation: none;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 840px) {
   .tcs-page-list .tcs-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
   }
 }
 
-@media (max-width: 520px) {
-  .tcs-page-list .tcs-card {
-    padding: 12px 14px;
+@media (max-width: 720px) {
+  /* Only the first three loading rows need to occupy the phone viewport. */
+  .tcs-page-list .tcs-card-skeleton:nth-child(n + 4) { display: none; }
+  /* Single-column shelves share one edge. Give the title the space a
+     separate card frame would take, keeping Install as a separate target. */
+  .tcs-page-list .tcs-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
   }
+  .tcs-page-list .tcs-shelf-heading { margin-bottom: var(--tg-s-1, 4px); }
+  .tcs-page-list .tcs-card:not(.tcs-card-skeleton) {
+    padding: var(--tg-s-3, 12px) 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .tcs-page-list .tcs-card:not(.tcs-card-skeleton) + .tcs-card {
+    border-top: 1px solid var(--c-border);
+  }
+  .tcs-page-list .tcs-card-open::after {
+    border-radius: var(--tg-r-sm, 8px);
+  }
+  .tcs-page-list .tcs-card-open:active::after { background: color-mix(in srgb, var(--c-fg) 6%, transparent); }
+}
+
+@media (max-width: 520px) {
   .tcs-page-list .tcs-card-top {
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 12px;
@@ -961,15 +752,20 @@
     height: 48px;
     border-radius: 12px;
   }
-  .tcs-page-list .tcs-card-desc {
-    -webkit-line-clamp: 1;
-    line-clamp: 1;
-  }
+  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     width: auto;
     min-width: 78px;
-    padding-inline: 13px;
-    min-height: 36px;
+    padding-inline: 12px;
+  }
+}
+
+@media (max-width: 420px) {
+  .tcs-partial {
+    flex-wrap: wrap;
+  }
+  .tcs-page-list .tcs-card-desc {
+    overflow-wrap: break-word;
   }
 }
 
@@ -982,7 +778,7 @@
   }
   .tcs-page-list .tcs-search input {
     padding-inline-start: 34px;
-    padding-inline-end: 36px;
+    padding-inline-end: 44px;
     font-size: 0.88rem;
   }
   .tcs-page-list .tcs-controls .tcs-display-options {
@@ -991,10 +787,35 @@
   }
 }
 
-@media (max-width: 359px) {
-  .tcs-page-list .tcs-card {
-    padding: 11px 12px;
+/* Keep narrow search and filter targets on one row, including English
+   and large text. The active source is named by the chip underneath. */
+@container dashboard-shell (width < 21rem) {
+  .tcs-page-list .tcs-controls .tcs-display-options {
+    min-width: 44px;
+    padding-inline: 0;
+    justify-content: center;
   }
+  .tcs-page-list .tcs-display-options span:not(.tcs-options-dot) { display: none; }
+  .tcs-page-list .tcs-display-options .tcs-options-dot {
+    position: absolute;
+    top: 8px;
+    inset-inline-end: 8px;
+  }
+  .tcs-page-list .tcs-search { min-width: min(60%, 10rem); }
+}
+@media (max-width: 360px) {
+  .tcs-page-list .tcs-card-top {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 10px 12px;
+  }
+  .tcs-page-list .tcs-card-actions {
+    grid-column: 2;
+    justify-self: start;
+    margin-top: 2px;
+  }
+}
+@media (max-width: 359px) {
   .tcs-page-list .tcs-card-top {
     gap: 10px;
   }
@@ -1004,8 +825,9 @@
     border-radius: 11px;
   }
   .tcs-page-list .tcs-app-mono {
-    font-size: 1rem;
+    font-size: min(1rem, 18px);
   }
+  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-width: 72px;
     padding-inline: 11px;
@@ -1013,14 +835,26 @@
   }
 }
 
+/* Let the title use the row before reserving space for the action. */
+@container dashboard-shell (width < 18rem) {
+  .tcs-page-list .tcs-card-top { grid-template-columns: auto minmax(0, 1fr); }
+  .tcs-page-list .tcs-card-actions { grid-column: 1 / -1; justify-self: start; min-width: 0; }
+  .tcs-page-list .tcs-card-actions::before,
+  .tcs-page-list .tcs-card-actions .tcs-btn {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* Touch targets (WCAG 2.5.8 / M37): coarse pointers get a >=44px tap size on the
    store's compact buttons, chips, and selects; fine pointers keep dense sizing.
    Kept at the bottom so coarse-pointer minimums always beat narrow-width rules. */
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 640px) {
   .tcs-btn,
   .tcs-btn.tcs-sm,
-  .tcs-active-chip,
-  .tcs-select-label .tcs-sort,
+  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-height: 44px;
   }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../helpers/isolated_workerd.ts";
 import { resolve } from "node:path";
 
 const origin = "https://hosted.staging.example.test";
@@ -28,7 +28,7 @@ test("native actual platform fetch crosses the narrow Worker RPC with one bounde
   };
   const gatewaySource = await bundle("browser-billing-gateway-runtime.ts");
   const receiverSource = await bundle("browser-billing-rpc-runtime.ts");
-  const createRuntime = () => new Miniflare({ workers: [
+  const createRuntime = () => isolatedWorkerRuntime({ workers: [
     { name: "gateway", compatibilityDate: "2026-07-17", compatibilityFlags: ["nodejs_compat"],
       modules: [{ type: "ESModule", path: "browser-billing-gateway.mjs", contents: gatewaySource }],
       bindings: { TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account", TAKOSUMI_SHARED_AUTH_ORIGIN: origin, TAKOSUMI_ENVIRONMENT: "staging",
@@ -39,7 +39,7 @@ test("native actual platform fetch crosses the narrow Worker RPC with one bounde
     { name: "receiver", compatibilityDate: "2026-07-17", compatibilityFlags: ["nodejs_compat"],
       modules: [{ type: "ESModule", path: "browser-billing-receiver.mjs", contents: receiverSource }] },
   ] });
-  const runtime = createRuntime();
+  const runtime = await createRuntime();
   try {
     const gateway = await runtime.getWorker("gateway");
     const receiver = await runtime.getWorker("receiver");
@@ -127,7 +127,7 @@ test("native actual platform fetch crosses the narrow Worker RPC with one bounde
     // The mixed Node getWorker/RPC driver reset on this case, while an isolated
     // HTTP probe passed. Keep that harness state separate; do not reconstruct
     // a synthetic body inside workerd or change the production cancellation.
-    const httpRuntime = createRuntime();
+    const httpRuntime = await createRuntime();
     try {
       const ready = await httpRuntime.ready;
       expect(ready.hostname).toBe("127.0.0.1");

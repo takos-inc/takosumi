@@ -18,9 +18,9 @@ from the hosted-service owner's contract or an authorized Interface.
 A normal Takosumi API key, an S3 access key, and a runtime Interface credential
 are separate authorities and are not interchangeable.
 
-## Free-tier launch scope
+## Hosted service scope
 
-During the free-tier launch, `app.takosumi.com` exposes the control-plane API and OIDC Accounts surface. It does not mount S3-compatible object gateway or OpenAI-compatible AI gateway endpoints.
+`app.takosumi.com` exposes the control-plane API and OIDC Accounts surface. It does not mount S3-compatible object gateway or OpenAI-compatible AI gateway endpoints.
 
 When a hosted deployment exposes data endpoints in the future, they are data paths, not creation APIs: the repository's OpenTofu provider graph always owns resource lifecycle, and endpoint URLs and credentials come from Run outputs or an authorized Interface rather than being guessed.
 
@@ -35,9 +35,9 @@ credential flow. A Takosumi API key is not converted into a data-plane credentia
 
 ## Billing and failure behavior
 
-A paid request checks the Workspace, permission, availability, credit, and quota
-before the backend call. An unavailable service, missing permission, or
-insufficient credit fails closed and never falls back to another service.
+Before paid work starts, the service checks the Workspace, permissions,
+service availability, payment authorization and remaining limits. If a check
+fails, the request stops without falling back to another service.
 
 A retryable error still needs a fence against duplicate charging or mutation.
 When the backend outcome is unknown, the service does not report success and

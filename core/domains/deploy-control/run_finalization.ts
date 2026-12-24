@@ -13,6 +13,20 @@ export function applyRunBillingCapturePending(run: ApplyRun): boolean {
   return pendingAfterCompletion(run, APPLY_BILLING_CAPTURE_PENDING_EVENT, APPLY_BILLING_CAPTURE_COMPLETED_EVENT);
 }
 
+/** The provider committed State before projecting Output. Only a matching
+ * durable capture obligation or its completed replay can settle this failure. */
+export function committedProjectionFailure(
+  stateVersionId: unknown,
+  auditEvents: unknown,
+): boolean {
+  return typeof stateVersionId === "string" && stateVersionId.length > 0 &&
+    Array.isArray(auditEvents) &&
+    auditEvents.some(event => event?.type === "apply.output_projection_failed" &&
+      event.data?.stateVersionId === stateVersionId) &&
+    auditEvents.some(event => event?.type === APPLY_BILLING_CAPTURE_PENDING_EVENT ||
+      event?.type === APPLY_BILLING_CAPTURE_COMPLETED_EVENT);
+}
+
 export function applyRunRuntimeSecretRetirementPending(run: ApplyRun): boolean {
   return pendingAfterCompletion(run, APPLY_RUNTIME_SECRET_RETIREMENT_PENDING_EVENT, APPLY_RUNTIME_SECRET_RETIREMENT_COMPLETED_EVENT);
 }

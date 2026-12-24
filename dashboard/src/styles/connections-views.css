@@ -1,0 +1,320 @@
+/* Connections page (/connections) and ConnectionsTab.
+ * Shared .tg-settings-* primitives live in styles/settings-surface.css;
+ * Account-only rules live in styles/account-views.css. */
+
+/* Layout helpers used by ConnectionsTab so /connections avoids loading wave-c.css. */
+.wc-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-5);
+}
+.wc-form-actions {
+  display: flex;
+  gap: var(--tg-s-3);
+  flex-wrap: wrap;
+  align-items: center;
+}
+.wc-inline-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-3);
+  flex-wrap: wrap;
+}
+@media (max-width: 640px) {
+  .wc-inline-feedback {
+    align-items: stretch;
+  }
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .wc-conn-test-detail > summary {
+    min-width: var(--tg-control-height);
+    min-height: var(--tg-control-height);
+    padding-block: 10px;
+  }
+}
+/* Raw server detail under a connection-test failure toast: supplementary
+   muted mono reference text — the localized sentence stays the headline.
+   Solid mix, not plain --tg-fg-muted: the toast's danger-10% tint leaves
+   muted at 4.34:1 (light); this mix measures >=5.59:1 light / >=7.55:1 dark on
+   the tint over any app surface. */
+.wc-conn-test-detail {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--tg-font-mono);
+  font-size: var(--tg-fs-xs);
+  color: color-mix(in srgb, var(--tg-fg) 25%, var(--tg-fg-muted));
+  overflow-wrap: anywhere;
+}
+
+/* Keep the title and first row stationary when the list reveals Add. */
+.connections-page .tg-page-header {
+  min-height: var(--tg-control-height);
+  align-items: center;
+}
+.conn-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.conn-list:not(.tg-settings-group) {
+  gap: var(--tg-s-2);
+}
+.conn-search {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+  min-height: var(--tg-control-height);
+  padding-inline: var(--tg-s-3);
+  border: 1px solid var(--tg-line-control);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-muted);
+}
+.conn-search:focus-within {
+  border-color: var(--tg-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tg-accent) 24%, transparent);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}
+.conn-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: calc(var(--tg-control-height) - 2px);
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--tg-fg);
+  font: inherit;
+}
+.conn-search input::placeholder { color: var(--tg-fg-muted); opacity: 1; }
+.conn-search button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 var(--tg-control-height);
+  width: var(--tg-control-height);
+  height: var(--tg-control-height);
+  margin-inline-end: calc(var(--tg-s-3) * -1);
+  /* The clear target spans the border without increasing the row height. */
+  margin-block: -1px;
+  border: 0;
+  border-radius: var(--tg-r-md);
+  background: transparent;
+  color: var(--tg-fg-muted);
+  cursor: pointer;
+}
+.conn-search input::-webkit-search-cancel-button { display: none; }
+.conn-search button:hover { background: var(--tg-bg-hi); color: var(--tg-fg); }
+.conn-search button:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: -2px;
+}
+.conn-search-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-3);
+  margin: 0;
+  padding: var(--tg-s-4);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+}
+.conn-search-empty > p {
+  margin: 0;
+}
+.conn-details > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.conn-details > summary.tg-settings-row {
+  /* Reserve the stable 2-line row height up front so late recipe subtitles or
+   * inline usage pills do not grow collapsed rows and shift siblings below. */
+  min-height: 4.25rem;
+}
+.conn-details > summary::-webkit-details-marker {
+  display: none;
+}
+.conn-add-action {
+  display: flex;
+  justify-content: flex-end;
+}
+.conn-details[open] > summary .conn-chevron {
+  transform: rotate(90deg);
+}
+.conn-details[open] > summary {
+  border-bottom: 1px solid var(--tg-line);
+}
+.conn-row-feedback,
+.conn-row-details-fallback {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--tg-s-3);
+  padding: var(--tg-s-3) var(--tg-s-4);
+}
+.conn-row-feedback {
+  padding-top: 0;
+}
+.conn-row-details-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+  font-size: var(--tg-fs-sm);
+}
+.conn-create-settings {
+  display: grid;
+  gap: var(--tg-s-4);
+}
+.conn-create-settings .wc-guided {
+  min-width: 0;
+}
+.conn-summary-badges {
+  display: flex;
+  flex: 0 1 auto;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-1);
+  min-width: 0;
+}
+/* Expanded row layout (.conn-detail-body, .conn-card-meta, .conn-usage-state,
+ * .conn-apps*) lives in views/workspace/connections/connection-row-details.css;
+ * expanded usage-block rules (.conn-usage-block, .conn-usage-head,
+ * .conn-usage-primary, .conn-usage-meta, .conn-usage-bar*) live in
+ * views/workspace/connections/ConnectionUsageBlock.css. */
+.conn-usage-inline-pill {
+  min-width: 0;
+  font-size: var(--tg-fs-xs);
+  color: var(--tg-fg-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (min-width: 721px) {
+  .conn-details > summary .conn-summary-badges {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+  .conn-details > summary .tg-settings-row-text {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: hidden;
+  }
+  .conn-details > summary .tg-settings-label,
+  .conn-details > summary .tg-settings-note {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .conn-usage-inline-pill {
+    flex-shrink: 0;
+    max-width: 15rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+@media (max-width: 720px) {
+  .conn-summary-badges > :is(.tg-badge, .conn-usage-inline-pill) {
+    white-space: normal;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+}
+@media (max-width: 640px) {
+  /* Use Home's compact add action when the translated title and button
+     would otherwise wrap onto two separate rows. */
+  @container dashboard-shell (width < 21rem) {
+    .connections-page .tg-page-actions [data-add-connection] {
+      width: var(--tg-control-height);
+      height: var(--tg-control-height);
+      padding: 0;
+      border-radius: var(--tg-r-full);
+    }
+    .connections-page .conn-add-label { display: none; }
+  }
+  @container dashboard-shell (width < 18rem) {
+    .connections-page .tg-page-title { font-size: var(--tg-fs-lg); }
+  }
+  /* Align the name and provider with their status and usage. Repeating
+     the same plug icon on every phone row leaves too little room for names. */
+  .conn-details > summary.tg-settings-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(44%) 16px;
+    row-gap: var(--tg-s-1);
+    padding-block: var(--tg-s-3);
+    min-height: 4.5rem;
+  }
+  .conn-details > summary .tg-settings-symbol { display: none; }
+  .conn-details > summary .tg-settings-row-text { gap: 0; }
+  .conn-details > summary .conn-summary-badges {
+    display: grid;
+    justify-items: end;
+    align-content: start;
+    gap: 0;
+    min-width: 0;
+    min-height: 2.875rem;
+    text-align: end;
+  }
+  .conn-summary-badges > :is(.tg-badge, .conn-usage-inline-pill) {
+    white-space: normal;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+  .conn-summary-badges .conn-usage-inline-pill { order: 1; line-height: 1.3; }
+  .conn-summary-badges .tg-badge:not(.tg-badge-muted) { padding-inline: 0; }
+  .conn-details > summary .conn-chevron {
+    grid-column: 3;
+    grid-row: 1;
+    align-self: center;
+  }
+  @container dashboard-shell (width < 17rem) {
+    .conn-details > summary.tg-settings-row { grid-template-columns: minmax(0, 1fr) 16px; }
+    .conn-details > summary .conn-summary-badges {
+      grid-column: 1;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      align-items: center;
+      align-content: start;
+      gap: var(--tg-s-1) var(--tg-s-3);
+      min-height: 2.875rem;
+      text-align: start;
+    }
+    .conn-details > summary .conn-chevron { grid-column: 2; grid-row: 1 / span 2; }
+  }
+  .conn-details > summary > .tg-badge {
+    flex: none;
+  }
+}
+@media (max-width: 420px) {
+  .conn-details > summary.tg-settings-row {
+    grid-template-columns: minmax(0, 1fr) 16px;
+    min-height: 4.75rem;
+  }
+  .conn-details > summary .conn-summary-badges {
+    grid-column: 1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    align-items: center;
+    align-content: start;
+    gap: var(--tg-s-1) var(--tg-s-3);
+    min-height: 2.875rem;
+    text-align: start;
+  }
+  .conn-details > summary .conn-chevron {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+}
+@media (forced-colors: active) {
+  .conn-search:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .conn-summary-badges .tg-badge:not(.tg-badge-muted) {
+    padding-inline: 8px;
+  }
+}

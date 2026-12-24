@@ -1,3 +1,6 @@
+import { customerRunnerRegistrationsFor } from "../../worker/src/customer_runner_env.ts";
+import { ownerRunnerComposition } from "../../worker/src/customer_runner_registration.ts";
+import type { ContainerHostContext } from "../../worker/src/connection_run_relay.ts";
 import platformWorker, {
   type CloudflareWorkerEnv,
   type PlatformExecutionContext,
@@ -42,6 +45,7 @@ export class OpenTofuRunOwnerObject extends BaseOpenTofuRunOwnerObject {
       state,
       composeTakoserverHostedWorkerEnv(
         env as unknown as CloudflareWorkerEnv,
+        state.storage as ContainerHostContext["storage"],
       ),
       deps,
     );
@@ -69,12 +73,35 @@ function stagingLocalExecInstallConfig(): InstallConfig {
   });
 }
 
+function stripCustomerRunnerEnvBindings(raw: CloudflareWorkerEnv): CloudflareWorkerEnv {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === "TAKOSUMI_CUSTOMER_RUNNERS" || key.startsWith("CUSTOMER_RUNNER_TOKEN_")) {
+      continue;
+    }
+    out[key] = value;
+  }
+  return out as CloudflareWorkerEnv;
+}
+
 export function composeTakoserverHostedWorkerEnv(
-  env: CloudflareWorkerEnv,
+  raw: CloudflareWorkerEnv,
+  storage?: ContainerHostContext["storage"],
 ): CloudflareWorkerEnv {
-  const privateRunFiles = privateRunFilesCompositionFor(env);
-  const existing = composed.get(env);
+  // Never cache an owner's receipt capability under a shared binding object.
+  const registrations = customerRunnerRegistrationsFor(raw);
+  const privateRunFiles = privateRunFilesCompositionFor(raw);
+  const ownerSpecific = registrations.length > 0 && storage !== undefined;
+  const existing = ownerSpecific ? undefined : composed.get(raw);
   if (existing) return existing;
+  const stripped = stripCustomerRunnerEnvBindings(raw);
+  let env = stripped;
+  if (registrations.length > 0) {
+    env = {
+      ...stripped,
+      TAKOSUMI_RUNNER_HOST_COMPOSITION: ownerRunnerComposition(raw, registrations, storage),
+    };
+  }
   // The platform runtime deliberately builds its string environment from
   // Object.entries(env).  An Object.create(env) wrapper therefore hides every
   // Wrangler variable on the prototype and can make the authenticated control
@@ -177,7 +204,7 @@ export function composeTakoserverHostedWorkerEnv(
       },
     );
   }
-  composed.set(env, value);
+  if (!ownerSpecific) composed.set(raw, value);
   return value;
 }
 

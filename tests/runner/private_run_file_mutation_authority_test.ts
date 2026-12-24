@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 
 test("local mutation preparation ignores only reminted private Run file grants before dispatch", async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-private-run-mutation-"));
+  const root = await mkdtemp(join(runnerTestDirectory(), "takosumi-private-run-mutation-"));
   const runRoot = join(root, "runs");
   await mkdir(runRoot);
   // The runner freezes its run root when it first loads, for every later test

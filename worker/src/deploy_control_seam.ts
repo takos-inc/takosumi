@@ -1,3 +1,4 @@
+import { registeredCustomerOverride } from "./connection_runner_profiles.ts";
 import {
   type CreatedTakosumiService,
   type TakosumiOperations,
@@ -43,6 +44,7 @@ export function deployControlServiceOptions(env: CloudflareWorkerEnv): {
   readonly privateRunFiles?: WorkerPrivateRunFilesComposition;
   readonly runnerProfiles: readonly RunnerProfile[];
   readonly runnerExecutors?: OpenTofuRunnerExecutorRegistry;
+  readonly connectionRunners?: RunnerHostComposition["connectionRunners"];
   readonly executionEvidenceAuthority?: RunnerHostComposition["executionEvidenceAuthority"];
   readonly defaultRunnerProfileId?: string;
   readonly interfaceOAuth2ResourceAuthorizer?: InterfaceOAuth2ResourceAuthorizer;
@@ -76,7 +78,10 @@ export function deployControlServiceOptions(env: CloudflareWorkerEnv): {
         !executionEvidenceAuthoritiesEqual(
           profileAuthority,
           effectiveExecutionEvidenceAuthority,
-        )
+        ) &&
+        !registeredCustomerOverride(profile, effectiveExecutionEvidenceAuthority, {
+          ...profileConfiguration, connectionRunners: hostComposition?.connectionRunners,
+        })
       ) {
         throw new TypeError(
           `runner profile ${profile.id} execution evidence authority conflicts with release pins`,
@@ -96,6 +101,7 @@ export function deployControlServiceOptions(env: CloudflareWorkerEnv): {
     env.TAKOSUMI_EXPOSE_INTERNAL_EDGE === "1"
       ? { mountInternalLedgerRoutes: true }
       : {}),
+    ...(hostComposition?.connectionRunners ? { connectionRunners: hostComposition.connectionRunners } : {}),
     ...(hostComposition?.executors
       ? { runnerExecutors: hostComposition.executors }
       : {}),
@@ -331,6 +337,7 @@ function resolveEnabledRunnerProfilesFromEnv(
 const RUNNER_HOST_COMPOSITION_KEYS = new Set([
   "profiles",
   "executors",
+  "connectionRunners",
   "executionEvidenceAuthority",
 ]);
 
@@ -387,11 +394,27 @@ export function runnerHostCompositionFromEnv(
       executorIds.add(executorId);
     }
   }
+  const connectionRunners = value.connectionRunners;
+  if (connectionRunners !== undefined) {
+    if (!Array.isArray(connectionRunners)) throw new TypeError("Invalid connection Runner catalog");
+    const reserved = new Set<string>();
+    for (const item of connectionRunners) {
+      const id = item?.target?.executorId;
+      if (!id || reserved.has(id) || value.executors?.has(id) ||
+          profiles.filter(profile => profile.executorId === id).length !== 1 ||
+          typeof item.host?.canRunInWorkspace !== "function" || typeof item.host?.authorize !== "function" ||
+          typeof item.host?.withIsolatedRunner !== "function") {
+        throw new TypeError("Invalid or conflicting connection Runner");
+      }
+      reserved.add(id);
+    }
+  }
   const executionEvidenceAuthority = executionEvidenceAuthorityFromComposition(
     record.executionEvidenceAuthority,
   );
   return {
     profiles,
+    ...(connectionRunners ? { connectionRunners } : {}),
     ...(executors !== undefined
       ? { executors: executors as RunnerHostComposition["executors"] }
       : {}),

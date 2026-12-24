@@ -125,5 +125,5 @@ export function authPage(input: {
   const task = input.body ? `<div class="auth-task">${input.body}</div>` : "";
   const companyIssuer = input.issuer === "https://auth-staging.takos.jp" || input.issuer === "https://auth.takos.jp";
   const company = companyIssuer ? '<p class="auth-brand">TAKOS INC.</p>' : "";
-  return `<!doctype html><html lang="${input.language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}${companyIssuer ? " · TAKOS INC." : ""}</title><style nonce="${escapeAuthHtml(input.nonce)}">${authStyle}</style></head><body><main class="auth-shell">${company}<h1>${title}</h1>${description}${task}${badge}</main></body></html>`;
+  return `<!doctype html><html lang="${input.language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${title}${companyIssuer ? " · TAKOS INC." : ""}</title><style nonce="${escapeAuthHtml(input.nonce)}">${authStyle}</style></head><body><main class="auth-shell">${company}<h1>${title}</h1>${description}${task}${badge}</main></body></html>`;
 }

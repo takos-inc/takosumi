@@ -1,0 +1,18 @@
+{
+  "source": "registry.opentofu.org/cloudflare/cloudflare",
+  "version": "5.19.1",
+  "fields": {
+    "base_url": {
+      "type": "string",
+      "required": false
+    },
+    "email": {
+      "type": "string",
+      "required": false
+    },
+    "user_agent_operator_suffix": {
+      "type": "string",
+      "required": false
+    }
+  }
+}

@@ -1,3 +1,6 @@
+import { resolvedRunnerProfiles } from "./connection_runner_profiles.ts";
+import { connectionReceiptProbe } from "./connection_recovery.ts";
+import { resolveD1RunnerExecutors } from "./d1_connection_runner.ts";
 import { bindRunOwnerDispatch, type RunOwnerDispatch } from "./committed_apply_recovery.ts";
 import {
   type CreateTakosumiServiceOptions,
@@ -120,6 +123,7 @@ interface WorkerServiceOptions {
   readonly runnerProfiles?: readonly RunnerProfile[];
   readonly defaultRunnerProfileId?: string;
   readonly runnerExecutors?: OpenTofuRunnerExecutorRegistry;
+  readonly connectionRunners?: RunnerHostComposition["connectionRunners"];
   /** Host-pinned immutable identities for terminal mutation evidence. */
   readonly executionEvidenceAuthority?: RunnerHostComposition["executionEvidenceAuthority"];
   readonly releaseActivator?: ReleaseActivator;
@@ -203,6 +207,10 @@ export async function createWorkerServiceApp(
       schemaMode: controlD1SchemaMode ?? "bootstrap",
     },
   );
+  const runnerExecutors = options.connectionRunners !== undefined
+    ? await resolveD1RunnerExecutors(env.TAKOSUMI_CONTROL_DB, options)
+    : options.runnerExecutors;
+  const runnerProfiles = resolvedRunnerProfiles(options, runnerExecutors);
   const adapters = createWorkerAdapters(env);
   const enqueueRun = options.enqueueRun ?? openTofuRunOwnerEnqueuer(env);
   const enqueueSourceSync =
@@ -484,8 +492,8 @@ export async function createWorkerServiceApp(
     interfaceOAuth2ResourceAuthorizer,
     operatorCapabilities,
     opentofuRunner,
-    ...(options.runnerExecutors
-      ? { opentofuRunnerExecutors: options.runnerExecutors }
+    ...(runnerExecutors
+      ? { opentofuRunnerExecutors: runnerExecutors }
       : {}),
     ...(options.executionEvidenceAuthority
       ? { executionEvidenceAuthority: options.executionEvidenceAuthority }
@@ -503,8 +511,8 @@ export async function createWorkerServiceApp(
     // Environment lease (spec §10.2): front the shared CoordinationObject so the
     // apply consumer serializes write runs per environment across isolates.
     ...(capsuleCoordination ? { capsuleCoordination } : {}),
-    ...(options.runnerProfiles
-      ? { runnerProfiles: options.runnerProfiles }
+    ...(runnerProfiles
+      ? { runnerProfiles }
       : {}),
     ...(options.defaultRunnerProfileId
       ? { defaultRunnerProfileId: options.defaultRunnerProfileId }
@@ -520,7 +528,10 @@ export async function createWorkerServiceApp(
   ownNotificationOperations = service.operations;
   if (mode === "run-owner") {
     return Object.assign(service, {
-      dispatchOwnedRun: bindRunOwnerDispatch(service, opentofuRunner),
+      dispatchOwnedRun: bindRunOwnerDispatch(service, opentofuRunner,
+        options.connectionRunners !== undefined && runnerExecutors
+          ? (runId, workspaceId) => connectionReceiptProbe(env.TAKOSUMI_CONTROL_DB, runnerExecutors, runId, workspaceId)
+          : undefined),
     });
   }
   return service;
@@ -670,7 +681,8 @@ function interfaceCredentialIssuerFromAccountsStore(
 export function workerRepositoryOidcMaterializer(
   env: Partial<Pick<CloudflareWorkerEnv,
     "TAKOSUMI_ACCOUNTS_ISSUER" | "TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET" |
-    "TAKOSUMI_ENVIRONMENT" | "TAKOSUMI_SHARED_AUTH_PROFILE" | "TAKOSUMI_SHARED_AUTH_ORIGIN">>,
+    "TAKOSUMI_ENVIRONMENT" | "TAKOSUMI_SHARED_AUTH_PROFILE" | "TAKOSUMI_SHARED_AUTH_ORIGIN" |
+    "TAKOSUMI_CAPSULE_OWNER_SUBJECT">>,
   input: {
     readonly control: AccountsOidcModuleVariableControlLedger;
     readonly accounts: AccountsOidcModuleVariableAccountsLedger | undefined;
@@ -692,7 +704,10 @@ export function workerRepositoryOidcMaterializer(
     control: input.control,
     accounts: input.accounts,
     issuer: sharedStaging ? AUTH_STAGING_ISSUER : issuer,
-    ...(sharedStaging ? { retainedIssuer: issuer } : {}),
+    ...(sharedStaging ? {
+      retainedIssuer: issuer,
+      ownerSubjectAuthority: { port: env.TAKOSUMI_CAPSULE_OWNER_SUBJECT },
+    } : {}),
     pairwiseSubjectSecret,
   });
 }
@@ -906,7 +921,7 @@ export function durableObjectCapsuleCoordination(
  * and performs long dispatch from its alarm, so routing through Queue first only
  * adds delivery latency on the first deploy path.
  */
-function openTofuRunOwnerEnqueuer(env: CloudflareWorkerEnv): EnqueueRun {
+export function openTofuRunOwnerEnqueuer(env: Pick<CloudflareWorkerEnv, "RUN_OWNER">): EnqueueRun {
   return async (dispatch) => {
     await scheduleOpenTofuRunOwner(env, {
       action: dispatch.action,
@@ -934,14 +949,14 @@ function openTofuRunOwnerSourceSyncEnqueuer(
 }
 
 async function scheduleOpenTofuRunOwner(
-  env: CloudflareWorkerEnv,
+  env: Pick<CloudflareWorkerEnv, "RUN_OWNER">,
   dispatch: {
     readonly action: OpenTofuRunAction;
     readonly runId: string;
     readonly workspaceId: string;
     readonly queueAttempt: number;
     readonly messageId: string;
-    readonly cause?: "controller_retry";
+    readonly cause?: "controller_retry" | "approval_received";
   },
 ): Promise<void> {
   const namespace = env.RUN_OWNER;

@@ -1,16 +1,18 @@
 /**
- * Client-side TCS aggregation: merge across servers, de-dup by (url,path)
+ * Client-side TCS aggregation: merge across servers, de-dup by repository URL
  * with seenOn, isolate failures, filter loaded metadata locally, and paginate
  * per server. fetch is stubbed so these run without network.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import {
   initTcsState,
   filterTcsItems,
   loadMoreTcs,
+  retryFailedTcs,
   mergeTcsListingBatches,
   prefetchDefaultTcsPage,
   sortTcsItems,
+  tcsListingForStore,
   type AggregatedTcsListing,
 } from "../../../../dashboard/src/lib/tcs-aggregate.ts";
 import type { TcsListing } from "../../../../dashboard/src/lib/tcs-client.ts";
@@ -108,6 +110,67 @@ describe("tcs aggregate", () => {
     const result = await loadMoreTcs(initTcsState([server!], { sort: "recommended", locale: "ja" }));
     expect(result.items.map((item) => item.id)).toEqual(["recovered"]);
     expect(calls).toBe(2);
+  });
+
+  test("a stalled catalog prefetch reaches Retry once and a manual retry uses a fresh request", async () => {
+    jest.useFakeTimers();
+    try {
+      let requests = 0;
+      globalThis.fetch = ((_: RequestInfo | URL, init?: RequestInit) => {
+        if (++requests > 1) return Promise.resolve(json({ items: [W("recovered")] }));
+        return new Promise<Response>((_, reject) => {
+          init!.signal!.addEventListener("abort", () => reject(new Error("unavailable")), { once: true });
+        });
+      }) as typeof fetch;
+      const server = SERVERS[0]!;
+      const initial = initTcsState([server], { sort: "recommended", locale: "ja" });
+      prefetchDefaultTcsPage(server.base);
+      jest.advanceTimersByTime(500);
+      const loading = loadMoreTcs(initial);
+      jest.advanceTimersByTime(7_500);
+      const result = await loading;
+      expect(requests).toBe(1);
+      expect(result.loading).toBe(false);
+      expect(result.status[0]?.ok).toBe(false);
+      const retry = await loadMoreTcs(initial);
+      expect(requests).toBe(2);
+      expect(retry.items.map((item) => item.id)).toEqual(["recovered"]);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a shorter catalog deadline covers both a speculative read and its fallback", async () => {
+    jest.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      let failEarly!: () => void;
+      let onFallback!: () => void;
+      const fallbackStarted = new Promise<void>((resolve) => { onFallback = resolve; });
+      globalThis.fetch = ((_: RequestInfo | URL, init?: RequestInit) => {
+        signals.push(init!.signal!);
+        return new Promise<Response>((resolve, reject) => {
+          if (signals.length === 1) failEarly = () => resolve(json({}, 503));
+          else onFallback();
+          init!.signal!.addEventListener("abort", () => reject(new Error("unavailable")), { once: true });
+        });
+      }) as typeof fetch;
+      const server = SERVERS[0]!;
+      prefetchDefaultTcsPage(server.base);
+      const loading = loadMoreTcs(initTcsState([server], { sort: "recommended", locale: "ja" }), 80);
+      jest.advanceTimersByTime(60);
+      failEarly();
+      await fallbackStarted;
+      jest.advanceTimersByTime(19);
+      expect(signals[1]?.aborted).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(signals[1]?.aborted).toBe(true);
+      expect((await loading).status[0]?.ok).toBe(false);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("preserves server recommended rank across pages and remembers 400 fallback per server", async () => {
@@ -265,6 +328,34 @@ describe("tcs aggregate", () => {
     ]);
   });
 
+  test("selects the source Store's own listing ID, module, and metadata through pagination", () => {
+    const url = "https://github.com/o/shared.git";
+    const first = "https://a.test";
+    const second = "https://b.test";
+    const combined = mergeTcsListingBatches([], [
+      { base: first, isDefault: true, items: [L("a/app", { url, path: "deploy/a" })] },
+      { base: second, isDefault: false, items: [L("b/app", { url, path: "deploy/b" })], rankOffset: 4 },
+    ]);
+    const [listing] = mergeTcsListingBatches(combined, [
+      {
+        base: second, isDefault: false, rankOffset: 9,
+        items: [L("b/latest", { url, path: "deploy/b-next" }, "2026-02-01T00:00:00Z")],
+      },
+      {
+        base: second, isDefault: false,
+        items: [L("b/older", { url, path: "deploy/b-old" }, "2025-12-01T00:00:00Z")],
+      },
+    ]);
+
+    expect(listing?.id).toBe("a/app");
+    expect(tcsListingForStore(listing!, first)?.source.path).toBe("deploy/a");
+    expect(tcsListingForStore(listing!, second)).toMatchObject({
+      id: "b/latest", name: text("b/latest"), primaryServer: second,
+      source: { url, path: "deploy/b-next" }, serverRank: 9,
+    });
+    expect(tcsListingForStore(listing!, "https://other.test")).toBeUndefined();
+  });
+
   test("does not prefer a store listing just because it carries a ref hint", () => {
     const sharedSource = {
       url: "https://github.com/o/shared.git",
@@ -322,6 +413,98 @@ describe("tcs aggregate", () => {
     expect(s.status.find((st) => st.base === "https://b.test")!.ok).toBe(false);
   });
 
+  test("retries only a failed first page, including a second failure, then continues its cursor", async () => {
+    const servers: TcsServer[] = [
+      { base: "https://retry-a.test", isDefault: true },
+      { base: "https://retry-b.test", isDefault: false },
+    ];
+    const requests: string[] = [];
+    let firstA = 0;
+    stub((url) => {
+      const cursor = url.searchParams.get("cursor");
+      requests.push(`${url.host}:${cursor ?? "first"}`);
+      if (url.host === "retry-a.test") {
+        if (cursor) return json({ items: [W("a2")] });
+        return ++firstA < 3
+          ? json({}, 503)
+          : json({ items: [W("shared-a", SHARED), W("a1")], nextCursor: "A2" });
+      }
+      return cursor
+        ? json({ items: [W("b2")] })
+        : json({ items: [W("b1"), W("shared-b", SHARED)], nextCursor: "B2" });
+    });
+
+    let state = await loadMoreTcs(initTcsState(servers, { sort: "updated", locale: "en" }));
+    expect(state.cursors[servers[0]!.base]).toBeNull();
+    expect(Object.hasOwn(state.failedCursors ?? {}, servers[0]!.base)).toBe(true);
+    expect(state.failedCursors?.[servers[0]!.base]).toBeUndefined();
+    expect(state.cursors[servers[1]!.base]).toBe("B2");
+    state = await loadMoreTcs(state);
+    expect(requests).toEqual(["retry-a.test:first", "retry-b.test:first", "retry-b.test:B2"]);
+    expect(state.done).toBe(true);
+
+    state = await retryFailedTcs(state);
+    expect(state.status[0]?.ok).toBe(false);
+    expect(state.items.map((item) => item.id).sort()).toEqual(["b1", "b2", "shared-b"]);
+    state = await retryFailedTcs(state);
+    expect(state.status.every((status) => status.ok)).toBe(true);
+    expect(state.cursors[servers[0]!.base]).toBe("A2");
+    expect(state.done).toBe(false);
+    const shared = state.items.find((item) => item.id === "shared-a");
+    expect(shared?.primaryServer).toBe(servers[0]!.base);
+    expect(shared?.seenOn.toSorted()).toEqual(servers.map((server) => server.base).toSorted());
+    expect(shared?.serverRank).toBe(0);
+    state = await loadMoreTcs(state);
+    expect(state.done).toBe(true);
+    expect(state.items.map((item) => item.id).sort()).toEqual(["a1", "a2", "b1", "b2", "shared-a"]);
+    expect(requests).toEqual([
+      "retry-a.test:first", "retry-b.test:first", "retry-b.test:B2",
+      "retry-a.test:first", "retry-a.test:first", "retry-a.test:A2",
+    ]);
+    const settled = await retryFailedTcs(state);
+    expect(settled).toBe(state);
+    expect(requests).toHaveLength(6);
+  });
+
+  test("retries a failed later page at its cursor and keeps the legacy sort fallback", async () => {
+    const servers: TcsServer[] = [
+      { base: "https://later-a.test", isDefault: true },
+      { base: "https://later-b.test", isDefault: false },
+    ];
+    const requests: string[] = [];
+    let secondB = 0;
+    stub((url) => {
+      const sort = url.searchParams.get("sort");
+      const cursor = url.searchParams.get("cursor");
+      requests.push(`${url.host}:${sort}:${cursor ?? "first"}`);
+      if (url.host === "later-a.test") {
+        return cursor
+          ? json({ items: [W("a2")] })
+          : json({ items: [W("shared-a", SHARED)], nextCursor: "A2" });
+      }
+      if (sort === "recommended") return json({ error: "invalid_argument" }, 400);
+      if (!cursor) return json({ items: [W("b1")], nextCursor: "B2" });
+      return ++secondB === 1 ? json({}, 503) : json({ items: [W("shared-b", SHARED), W("b2")] });
+    });
+
+    let state = await loadMoreTcs(initTcsState(servers, { sort: "recommended", locale: "en" }));
+    expect(state.serverSortFallbacks?.[servers[1]!.base]).toBe("updated");
+    state = await loadMoreTcs(state);
+    expect(state.cursors[servers[1]!.base]).toBeNull();
+    expect(state.failedCursors?.[servers[1]!.base]).toBe("B2");
+    expect(state.items.map((item) => item.id)).toEqual(["shared-a", "a2", "b1"]);
+    state = await retryFailedTcs(state);
+    expect(state.done).toBe(true);
+    expect(state.status.every((status) => status.ok)).toBe(true);
+    expect(state.serverSortFallbacks?.[servers[1]!.base]).toBe("updated");
+    expect(state.items.find((item) => item.id === "b2")?.serverRank).toBe(2);
+    expect(state.items.find((item) => item.id === "shared-a")?.seenOn).toEqual([servers[0]!.base, servers[1]!.base]);
+    expect(requests).toEqual([
+      "later-a.test:recommended:first", "later-b.test:recommended:first", "later-b.test:updated:first",
+      "later-a.test:recommended:A2", "later-b.test:updated:B2", "later-b.test:updated:B2",
+    ]);
+  });
+
   test("searches loaded metadata locally without calling the reserved search route", async () => {
     const requests: string[] = [];
     stub((url) => {
@@ -360,6 +543,42 @@ describe("tcs aggregate", () => {
     s = await loadMoreTcs(s);
     expect(s.done).toBe(true);
     expect(s.items.map((i) => i.id).sort()).toEqual(["a1", "a2", "b1"]);
+  });
+
+  test("searches localized JA/EN category and badge labels with NFKC memoization", () => {
+    const items: TcsListing[] = [
+      {
+        ...L("chat"),
+        category: "communication",
+        badges: ["official"],
+        name: { ja: "チャット", en: "Chat" },
+        description: { ja: "チーム向け", en: "For teams" },
+      },
+      {
+        ...L("notes"),
+        category: "productivity",
+        badges: [],
+        name: { ja: "メモ", en: "Notes" },
+        description: { ja: "軽量メモ", en: "Light notes" },
+      },
+      {
+        ...L("foundation"),
+        category: "building_block",
+        badges: [],
+        name: { ja: "土台", en: "Base" },
+        description: { ja: "共通", en: "Shared" },
+      },
+    ];
+
+    expect(filterTcsItems(items, "コミュニケーション").map((i) => i.id)).toEqual(["chat"]);
+    expect(filterTcsItems(items, "Communication").map((i) => i.id)).toEqual(["chat"]);
+    expect(filterTcsItems(items, "公式").map((i) => i.id)).toEqual(["chat"]);
+    expect(filterTcsItems(items, "Official").map((i) => i.id)).toEqual(["chat"]);
+    expect(filterTcsItems(items, "仕事・文書").map((i) => i.id)).toEqual(["notes"]);
+    expect(filterTcsItems(items, "基盤").map((i) => i.id)).toEqual(["foundation"]);
+    expect(filterTcsItems(items, "Building blocks").map((i) => i.id)).toEqual(["foundation"]);
+    // Fullwidth NFKC query still matches cached haystack.
+    expect(filterTcsItems(items, "ＣＨＡＴ 公式").map((i) => i.id)).toEqual(["chat"]);
   });
 
   test("sortTcsItems orders updated and created desc", () => {

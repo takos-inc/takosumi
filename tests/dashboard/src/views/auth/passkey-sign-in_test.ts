@@ -12,6 +12,7 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const viewSource = readFileSync(resolve(here, "../../../../../dashboard/src/views/auth/SignInView.tsx"), "utf8");
+const standaloneSource = readFileSync(resolve(here, "../../../../../dashboard/src/views/auth/StandaloneSignInMethods.tsx"), "utf8");
 const original = new Map(["window", "navigator", "PublicKeyCredential", "fetch"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 
 function setGlobal(key: string, value: unknown) {
@@ -33,11 +34,11 @@ describe("discoverable passkey sign-in", () => {
   test("advertised passkey is an explicit supported-browser action with other methods retained", () => {
     expect(viewSource).toContain("res.providers.some(isEnabledDashboardPasskey)");
     expect(viewSource).toContain('provider.id === "passkey" && provider.enabled');
-    expect(viewSource).toContain("passkeyBrowserAvailable()");
-    expect(viewSource).toContain("onClick={() => void startPasskey()}");
-    expect(viewSource).toContain("<PasswordSignIn returnTo={returnParam()}");
-    expect(viewSource).toContain("rpc.auth.startUpstreamOAuth(p)");
-    expect(viewSource).toContain("requiresDocumentNavigation(destination)");
+    expect(standaloneSource).toContain("passkeyBrowserAvailable()");
+    expect(standaloneSource).toContain("onClick={() => void startPasskey()}");
+    expect(standaloneSource).toMatch(/<PasswordSignIn\s+returnTo=\{returnParam\(\)\}/u);
+    expect(standaloneSource).toContain("auth.startUpstreamOAuth(p)");
+    expect(standaloneSource).toContain("requiresDocumentNavigation(destination)");
   });
 
   test("serializes all assertion bytes including the required account handle", () => {

@@ -1,13 +1,14 @@
 import { batch, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js";
-import { sortHomeApps } from "./home-launcher.ts";
-import { getCapsuleApp, listAccessibleAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api.ts";
+import { homeAttention, sortHomeApps, type HomeAttention } from "./home-launcher.ts";
+import { listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api-core.ts";
+import { safeInstalledAppIcon } from "./safe-app-icon.ts";
+import { routeModule } from "./route-module.ts";
+import type { CapsuleAppReadOptions } from "./control-api-app-view.ts";
 import { currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "./workspace-state.ts";
-import { listWorkspacesCached } from "./workspace-list.ts";
-import { listCapsulesCached } from "./capsule-list.ts";
-import { isVisibleServiceCapsule } from "./capsules-ui.ts";
-import { type AppState, appState, openableScreens } from "./app-page.ts";
-import { listAuthorizedUiSurfaces } from "./ui-surface-interfaces.ts";
+import { openableScreens, type AppState } from "./app-screens.ts";
 import { locale } from "../i18n/index.ts";
+
+const loadAppViewApi = routeModule(() => import("./control-api-app-view.ts"));
 
 /** Home read model and compatibility adapter for older Takosumi servers. */
 export interface HomeApp {
@@ -19,6 +20,7 @@ export interface HomeApp {
   readonly role?: AccessibleApp["role"];
   readonly ownerDisplayName?: string;
   readonly state: AppState;
+  readonly attention?: HomeAttention;
   /** True when teardown is scheduled for later rather than actively running. */
   readonly uninstallScheduled?: boolean;
   readonly surfaces: ReturnType<typeof openableScreens>;
@@ -26,9 +28,25 @@ export interface HomeApp {
   readonly screensFailed?: boolean;
 }
 
-interface HomePage {
+// Null records a known legacy draft. An absent id alone may be on a later page.
+type PendingFace = Pick<HomeApp, "displayName" | "iconUrl"> | null;
+
+interface DraftRecovery {
+  readonly id: string;
+  readonly name: string;
+  readonly displayName?: AccessibleApp["displayName"];
+  readonly action: AccessibleApp["primaryAction"];
+}
+
+interface HomeRows {
+  readonly recoveries?: readonly DraftRecovery[];
   readonly apps: readonly HomeApp[];
+  readonly pending?: ReadonlyMap<string, PendingFace>;
+}
+
+interface HomePage extends HomeRows {
   readonly nextCursor?: string;
+  readonly projection?: "home";
   readonly surfacesFailed?: boolean;
   readonly workspaceId: string;
   readonly requestedQuery: string;
@@ -36,7 +54,7 @@ interface HomePage {
 }
 
 interface ScreenRead {
-  readonly detail?: Pick<HomeApp, "surfaces" | "state" | "uninstallScheduled" | "iconUrl" | "category">;
+  readonly detail?: Pick<HomeApp, "surfaces" | "attention" | "state" | "uninstallScheduled" | "iconUrl" | "category">;
   readonly failed: boolean;
 }
 
@@ -59,21 +77,54 @@ function fromSummary(entry: AccessibleApp): HomeApp {
     ...(entry.state === "uninstall_scheduled" ? { uninstallScheduled: true } : {}),
     surfaces: openableScreens(entry.screens ?? []), category: entry.screens?.[0]?.category,
     screensFailed: entry.incomplete?.includes("screens"),
-    needsScreenRead: entry.screens === undefined && (state === "ready" || state === "update_available" || state === "needs_attention"),
+    needsScreenRead: state === "needs_attention" ||
+      (entry.screens === undefined && (state === "ready" || state === "update_available")),
   };
 }
 
-function installedSummaries(entries: readonly AccessibleApp[]): readonly HomeApp[] {
-  // Older servers have no applied fact. Their "installing" rows are drafts;
-  // preserve recovery for ambiguous errors until upgraded summaries arrive.
-  return entries.filter((entry) => entry.applied ?? entry.state !== "installing").map(fromSummary);
+function homeRows(page: { readonly apps: readonly AccessibleApp[]; readonly projection?: "home" }): HomeRows {
+  const apps: HomeApp[] = [];
+  const recoveries: DraftRecovery[] = [];
+  let pending: Map<string, PendingFace> | undefined;
+  for (const entry of page.apps) {
+    // Older servers have no applied fact. Their installing rows are drafts.
+    if (entry.applied === true || (entry.applied === undefined && entry.state !== "installing")) {
+      apps.push(fromSummary(entry));
+    } else if (page.projection === "home") {
+      // A draft can decorate an independently verified receipt, never create
+      // a tile, supply a launch link or enter installed-app search and counts.
+      if (entry.applied === false && entry.state === "needs_attention") {
+        recoveries.push({ id: entry.capsuleId, name: entry.name || entry.capsuleId,
+          displayName: entry.displayName, action: entry.primaryAction });
+      }
+      pending ??= new Map();
+      pending.set(entry.capsuleId, entry.applied === false
+        ? { displayName: entry.displayName, iconUrl: safeInstalledAppIcon(entry.iconUrl) }
+        : null);
+    }
+  }
+  return { apps, pending, recoveries };
 }
 
 /** Only absence of the account collection route selects the old Workspace list. */
 async function loadHome(workspaceId: string, q: string, signal: AbortSignal): Promise<HomePage> {
-  const first = await listAccessibleAppsPage(undefined, signal, q);
+  const first = await listHomeAppsPage(undefined, signal, q);
   const scope = { workspaceId, requestedQuery: q };
-  if (first) return { ...first, ...scope, apps: installedSummaries(first.apps) };
+  if (first) return { ...first, ...scope, ...homeRows(first) };
+  const [
+    { listWorkspacesCached },
+    { listCapsulesCached },
+    { isVisibleServiceCapsule },
+    { appState },
+    { listAuthorizedUiSurfaces },
+  ] = await Promise.all([
+    import("./workspace-list.ts"),
+    import("./capsule-list.ts"),
+    import("./capsules-ui.ts"),
+    import("./app-page.ts"),
+    import("./ui-surface-interfaces.ts"),
+  ]);
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
   const workspaces = await listWorkspacesCached();
   if (signal.aborted) throw new DOMException("Aborted", "AbortError");
   const id = selectAvailableWorkspaceId(workspaceId, workspaces);
@@ -114,12 +165,16 @@ function homeAppName(app: HomeApp): string {
 
 /** A summary row can link to its own page. Only an authorized screen can launch an app. */
 async function readScreen(app: HomeApp, signal: AbortSignal): Promise<ScreenRead> {
-  const view = await getCapsuleApp(app.id, { signal });
+  const { getCapsuleApp } = await loadAppViewApi();
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  const options: CapsuleAppReadOptions = { signal, ...(app.state === "needs_attention" ? { cache: "no-store" as const } : {}) };
+  const view = await getCapsuleApp(app.id, options);
   const surfaces = openableScreens(view.screens);
   const state = view.state === "installed" && view.version.updateAvailable ? "update_available" : homeState(view.state);
   return {
     detail: {
       state,
+      attention: homeAttention(view),
       uninstallScheduled: view.state === "uninstall_scheduled",
       surfaces,
       iconUrl: app.iconUrl ?? view.iconUrl,
@@ -134,7 +189,7 @@ async function readScreen(app: HomeApp, signal: AbortSignal): Promise<ScreenRead
 export function createHomeLibrary(initialQuery = "") {
   const SCREEN_READS_IN_FLIGHT = 4;
   const [extra, setExtra] = createSignal<{
-    readonly pages: readonly (readonly HomeApp[])[];
+    readonly pages: readonly HomeRows[];
     readonly nextCursor?: string;
   }>();
   const [query, setQueryValue] = createSignal(initialQuery);
@@ -212,28 +267,77 @@ export function createHomeLibrary(initialQuery = "") {
   };
   const cursor = () => firstPage()?.requestedQuery !== serverQuery() || term() !== serverQuery()
     ? undefined : extra() ? extra()?.nextCursor : firstPage()?.nextCursor;
+  const pageCount = () => 1 + (extra()?.pages.length ?? 0);
+  // Pages are immutable. Appending a page should not sort all prior pages.
+  const sortedPages = createMemo(() => {
+    const language = locale();
+    const sorted = new WeakMap<readonly HomeApp[], readonly HomeApp[]>();
+    return (page: readonly HomeApp[]) => {
+      const existing = sorted.get(page);
+      if (existing) return existing;
+      const rows = sortHomeApps(page, homeAppName, language);
+      sorted.set(page, rows);
+      return rows;
+    };
+  });
   const apps = createMemo(() => {
     const byId = new Map<string, HomeApp>();
     // Keep earlier pages in place when the server returns more apps.
-    for (const batch of [firstPage()?.apps ?? [], ...(extra()?.pages ?? [])]) {
-      for (const app of sortHomeApps(batch, homeAppName, locale())) {
+    for (const page of [firstPage(), ...(extra()?.pages ?? [])]) {
+      if (!page) continue;
+      for (const app of sortedPages()(page.apps)) {
         if (!byId.has(app.id)) byId.set(app.id, app);
       }
     }
     return [...byId.values()];
   });
   const names = createMemo(() => new Map(apps().map((app) => [app.id, homeAppName(app)])));
-  const searchable = createMemo(() => apps().map((app) => ({
-    app,
-    keys: [app.name, ...(typeof app.displayName === "string" ? [app.displayName] : Object.values(app.displayName ?? {})),
-      app.role === "member" ? app.ownerDisplayName ?? "" : ""].map((part) => part.toLowerCase()),
-  })));
+  // Separate management links only. Never borrow a draft's screens or treat it as installed.
+  const draftRecoveries = createMemo(() => {
+    const byId = new Map<string, DraftRecovery>();
+    const search = term();
+    for (const page of [firstPage(), ...(extra()?.pages ?? [])]) {
+      for (const row of page?.recoveries ?? []) {
+        if (names().has(row.id) || byId.has(row.id)) continue;
+        const label = row.displayName;
+        const name = (typeof label === "string" ? label : label?.[locale()]) || row.name;
+        if (search && firstPage()?.appliedQuery !== search &&
+          ![name, row.name].some((value) => value.toLowerCase().includes(search))) continue;
+        byId.set(row.id, { id: row.id, name, action: row.action });
+      }
+    }
+    return [...byId.values()];
+  });
+  function installFace(id?: string) {
+    const first = firstPage();
+    // Follow the same workspace, search preview and error boundary as the
+    // displayed grid. Keep its artwork steady during a same-page refresh.
+    if (!id || first?.projection !== "home" || names().has(id)) return;
+    for (const page of [first, ...(extra()?.pages ?? [])]) {
+      const face = page.pending?.get(id);
+      if (face === null) return;
+      if (!face) continue;
+      const name = face.displayName;
+      return { label: (typeof name === "string" ? name : name?.[locale()])?.trim(), iconUrl: face.iconUrl };
+    }
+    // Never walk extra pages for a receipt. When the current inventory is
+    // incomplete, only the verified app itself can supply the missing face.
+    if ((extra() ? extra()?.nextCursor : first.nextCursor) && apps().length) {
+      return { laterPage: true as const, mayRead: !term() && !home.loading && !moreFailed() };
+    }
+  }
   const matches = createMemo(() => {
     const search = term();
-    if (firstPage()?.appliedQuery === search) return apps();
-    return search
-      ? searchable().filter(({ keys }) => keys.some((part) => part.includes(search))).map(({ app }) => app)
-      : apps();
+    if (!search || firstPage()?.appliedQuery === search) return apps();
+    // Only a local preview or a legacy server needs client-side matching.
+    const contains = (part?: string) => part?.toLowerCase().includes(search);
+    return apps().filter((app) =>
+      contains(app.name) ||
+      (typeof app.displayName === "string"
+        ? contains(app.displayName)
+        : Object.values(app.displayName ?? {}).some(contains)) ||
+      (app.role === "member" && contains(app.ownerDisplayName)),
+    );
   });
 
   function loadNext(): Promise<boolean> {
@@ -247,16 +351,18 @@ export function createHomeLibrary(initialQuery = "") {
     const isCurrent = () => !signal.aborted && q === term() && workspaceId === currentWorkspaceId();
     setLoadingMore(true);
     setMoreFailed(false);
-    pendingPage = listAccessibleAppsPage(next, signal, q).then((data) => {
+    pendingPage = listHomeAppsPage(next, signal, q).then((data) => {
       if (!isCurrent()) return false;
-      if (!data || data.appliedQuery !== appliedQuery) { setMoreFailed(true); return false; }
+      if (!data || data.projection !== firstPage()?.projection || data.appliedQuery !== appliedQuery) {
+        setMoreFailed(true); return false;
+      }
       if (data.nextCursor && (data.nextCursor === next || seenCursors.has(data.nextCursor))) {
         setMoreFailed(true);
         return false;
       }
-      const page = installedSummaries(data.apps);
+      const page = homeRows(data);
       seenCursors.add(next);
-      setSeekNextMatch(page.length === 0 && data.nextCursor !== undefined);
+      setSeekNextMatch(page.apps.length === 0 && data.nextCursor !== undefined);
       setExtra((previous) => ({ pages: [...(previous?.pages ?? []), page], nextCursor: data.nextCursor }));
       return true;
     }).catch(() => {
@@ -325,6 +431,6 @@ export function createHomeLibrary(initialQuery = "") {
     setRetryScreens((n) => n + 1);
   }
 
-  return { home, firstPage, cursor, apps, names, query, setQuery, term, matches,
+  return { home, firstPage, cursor, pageCount, apps, names, draftRecoveries, installFace, query, setQuery, term, matches,
     searchComplete, searching, setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext };
 }

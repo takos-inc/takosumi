@@ -4,6 +4,8 @@
  * only when asked for, and the API detail is one plain line of help. A key's
  * secret is shown once, right after it is created.
  */
+import "../../../styles/account-subpages.css";
+import "../../../styles/api-keys.css";
 import {
   createMemo,
   createResource,
@@ -32,8 +34,9 @@ import {
   Toast,
 } from "../../../components/ui/index.ts";
 import RelativeTime from "./RelativeTime.tsx";
-import { fetchFailedMessage, friendlyError } from "../../../lib/error-copy.ts";
-import { latestOrUndefined } from "../../../lib/resource-read.ts";
+import { fetchFailedMessage, friendlyError } from "../../../lib/error-copy-core.ts";
+import { isImeComposing } from "../../../lib/ime.ts";
+import { settledOrUndefined } from "../../../lib/resource-read.ts";
 import { formatDate, formatDateTime, locale, t } from "../../../i18n/index.ts";
 import { ApiError } from "../lib/http.ts";
 import { currentSessionCheck } from "../lib/session.ts";
@@ -64,7 +67,18 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
     return rows;
   });
   const [scopeCatalog, { refetch: refetchScopeCatalog }] = createResource(
-    listTakosumiApiKeyScopeCatalog,
+    async () => {
+      const sessionIsCurrent = currentSessionCheck();
+      const catalog = await listTakosumiApiKeyScopeCatalog(requests.signal);
+      if (requests.signal.aborted || !sessionIsCurrent()) {
+        throw new ApiError(
+          0,
+          "session_changed",
+          "Session changed while loading API key permissions.",
+        );
+      }
+      return catalog;
+    },
   );
   const [name, setName] = createSignal("");
   const [expirationDays, setExpirationDays] = createSignal(90);
@@ -74,25 +88,57 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
     createSignal<Pick<TakosumiAccountsCreatePatResponse, "token">>();
   const [issuanceUnconfirmed, setIssuanceUnconfirmed] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
+  const [copyError, setCopyError] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const [confirmingRevoke, setConfirmingRevoke] = createSignal<string>();
   const [formOpen, setFormOpen] = createSignal(false);
+  let sectionRef: HTMLElement | undefined;
+  let listHeadingRef: HTMLHeadingElement | undefined;
   let createTriggerRef: HTMLButtonElement | undefined;
   let createdCopyRef: HTMLButtonElement | undefined;
+  let formRef: HTMLFormElement | undefined;
   let nameInputRef: HTMLInputElement | undefined;
   const openCreateForm = () => {
+    setCopyError(false);
+    setCopied(false);
+    setError(undefined);
     setFormOpen(true);
     setCreated(undefined);
-    requestAnimationFrame(() => nameInputRef?.focus());
+    const focus = () => {
+      if (requests.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;
+      if (nameInputRef?.isConnected) nameInputRef.focus();
+    };
+    queueMicrotask(() => {
+      if (requests.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;
+      if (nameInputRef?.isConnected) {
+        nameInputRef.focus();
+        return;
+      }
+      requestAnimationFrame(focus);
+    });
   };
   const closeCreateForm = () => {
+    setCopyError(false);
+    setError(undefined);
     setFormOpen(false);
     requestAnimationFrame(() => createTriggerRef?.focus());
   };
+  const restoreDismissFocus = () => {
+    queueMicrotask(() => {
+      if (requests.signal.aborted || typeof document === "undefined") return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const target =
+        (createTriggerRef?.isConnected ? createTriggerRef : undefined) ??
+        (listHeadingRef?.isConnected ? listHeadingRef : undefined) ??
+        (sectionRef?.isConnected ? sectionRef : undefined);
+      target?.focus({ preventScroll: true });
+    });
+  };
   const scopeCatalogEntries = createMemo(
     (): readonly TakosumiAccountsPatScopeCatalogEntry[] =>
-      scopeCatalog.error ? [] : (scopeCatalog.latest?.scopes ?? []),
+      settledOrUndefined(scopeCatalog)?.scopes ?? [],
   );
   // Only the core account scopes are offered here. Hosted-resource and AI
   // keys stay out of this card until their host routes accept app- or
@@ -128,6 +174,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
     const sessionIsCurrent = currentSessionCheck();
     setBusy(true);
     setError(undefined);
+    setCopyError(false);
     setIssuanceUnconfirmed(false);
     setCopied(false);
     try {
@@ -149,7 +196,10 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
         setName("");
         setScopes([]);
         setFormOpen(false);
-        requestAnimationFrame(() => (createdCopyRef ?? createTriggerRef)?.focus());
+        requestAnimationFrame(() => {
+          if (requests.signal.aborted || !sessionIsCurrent() || !sectionRef?.isConnected) return;
+          (createdCopyRef ?? createTriggerRef)?.focus();
+        });
       } else {
         setIssuanceUnconfirmed(true);
         closeCreateForm();
@@ -168,6 +218,12 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
   const revoke = async (tokenId: string) => {
     if (busy()) return;
     const sessionIsCurrent = currentSessionCheck();
+    const activeKeysBefore = keyRows().filter(isApiKeyActive);
+    const revokedIndex = activeKeysBefore.findIndex((entry) => entry.id === tokenId);
+    const adjacentKeyIds = [
+      activeKeysBefore[revokedIndex + 1]?.id,
+      activeKeysBefore[revokedIndex - 1]?.id,
+    ].filter((id): id is string => Boolean(id));
     setBusy(true);
     setError(undefined);
     try {
@@ -190,11 +246,34 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
         }
         setConfirmingRevoke(undefined);
       }
-      requestAnimationFrame(() =>
-        (createTriggerRef?.isConnected
-          ? createTriggerRef
-          : document.getElementById("main"))?.focus(),
-      );
+      requestAnimationFrame(() => {
+        if (requests.signal.aborted || !sessionIsCurrent() || !sectionRef?.isConnected) return;
+        const active = document.activeElement;
+        if (
+          active &&
+          active !== document.body &&
+          active !== document.documentElement &&
+          active.isConnected
+        ) {
+          return;
+        }
+        const buttons = [
+          ...sectionRef.querySelectorAll<HTMLButtonElement>("[data-api-key-revoke]"),
+        ];
+        const adjacentButton = adjacentKeyIds
+          .map((id) =>
+            buttons.find((button) => button.dataset.apiKeyRevoke === id && !button.disabled),
+          )
+          .find((button): button is HTMLButtonElement => Boolean(button?.isConnected));
+        const fallbackButton = buttons.find((button) => button.isConnected && !button.disabled);
+        const target =
+          adjacentButton ??
+          fallbackButton ??
+          (listHeadingRef?.isConnected ? listHeadingRef : undefined) ??
+          (createTriggerRef?.isConnected ? createTriggerRef : undefined) ??
+          document.getElementById("main");
+        target?.focus({ preventScroll: true });
+      });
     } catch (cause) {
       if (!requests.signal.aborted && sessionIsCurrent()) {
         setError(friendlyError(cause, t).message);
@@ -207,15 +286,54 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
   const copyCreatedToken = async () => {
     const token = created()?.token;
     if (!token) return;
+    setCopyError(false);
     try {
       await navigator.clipboard.writeText(token);
       setCopied(true);
     } catch {
-      setError(t("account.apiKeys.copyFailed"));
+      setCopyError(true);
     }
   };
 
-  const keyRows = () => latestOrUndefined(keys) ?? [];
+  const retryScopeCatalog = (button: HTMLButtonElement) => {
+    if (scopeCatalog.loading || requests.signal.aborted) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetchScopeCatalog()).finally(() => {
+      if (!hadFocus || requests.signal.aborted || typeof document === "undefined") return;
+      queueMicrotask(() => {
+        if (requests.signal.aborted || button.isConnected) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const target =
+          formRef?.querySelector<HTMLElement>(
+            ".wc-api-key-scopes input:not([disabled]), .wc-api-key-scope-field button:not([disabled])",
+          ) ??
+          (nameInputRef?.isConnected ? nameInputRef : undefined) ??
+          (createTriggerRef?.isConnected ? createTriggerRef : undefined);
+        target?.focus({ preventScroll: true });
+      });
+    });
+  };
+
+  const retryKeysList = (button: HTMLButtonElement) => {
+    if (keys.loading || requests.signal.aborted) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetch()).finally(() => {
+      if (!hadFocus || requests.signal.aborted || typeof document === "undefined") return;
+      queueMicrotask(() => {
+        if (requests.signal.aborted || button.isConnected) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const target =
+          (listHeadingRef?.isConnected ? listHeadingRef : undefined) ??
+          (sectionRef?.isConnected ? sectionRef : undefined) ??
+          document.getElementById("main");
+        target?.focus({ preventScroll: true });
+      });
+    });
+  };
+
+  const keyRows = () => settledOrUndefined(keys) ?? [];
 
   return (
     <div class="acct-stack">
@@ -241,14 +359,38 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
 
         <Show when={error()}>
           {(message) => (
-            <Toast tone="error">
+            <Toast
+              tone="error"
+              onDismiss={() => {
+                setError(undefined);
+                restoreDismissFocus();
+              }}
+            >
               {t("account.apiKeys.error", { message: message() })}
             </Toast>
           )}
         </Show>
 
+        <Show when={copyError()}>
+          <Toast
+            tone="error"
+            onDismiss={() => {
+              setCopyError(false);
+              restoreDismissFocus();
+            }}
+          >
+            {t("account.apiKeys.copyFailed")}
+          </Toast>
+        </Show>
+
         <Show when={issuanceUnconfirmed()}>
-          <Toast tone="neutral" onDismiss={() => setIssuanceUnconfirmed(false)}>
+          <Toast
+            tone="neutral"
+            onDismiss={() => {
+              setIssuanceUnconfirmed(false);
+              restoreDismissFocus();
+            }}
+          >
             <span class="wc-form-actions">
               <span>{t("account.apiKeys.issuanceUnconfirmed")}</span>
               <Button
@@ -266,7 +408,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
 
         <Show when={created()}>
           {(result) => (
-            <div class="wc-api-key-created" role="status">
+            <div class="wc-api-key-created">
               <div>
                 <strong>{t("account.apiKeys.created")}</strong>
                 <span>{t("account.apiKeys.createdHint")}</span>
@@ -288,6 +430,8 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                   variant="ghost"
                   size="sm"
                   onClick={() => {
+                    setCopyError(false);
+                    setCopied(false);
                     setCreated(undefined);
                     requestAnimationFrame(() => createTriggerRef?.focus());
                   }}
@@ -298,10 +442,25 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
             </div>
           )}
         </Show>
+        <p class="sr-only" role="status" aria-live="polite" data-testid="api-key-status">
+          {copied() ? t("account.apiKeys.copied") : created() ? t("account.apiKeys.created") : ""}
+        </p>
 
         <Show when={formOpen()}>
           <form
+            ref={formRef}
             class="wc-api-key-create"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && isImeComposing(event)) {
+                event.preventDefault();
+                return;
+              }
+              if (event.key === "Escape" && !isImeComposing(event) && !busy()) {
+                event.preventDefault();
+                event.stopPropagation();
+                closeCreateForm();
+              }
+            }}
             onSubmit={(event) => {
               event.preventDefault();
               void create();
@@ -314,6 +473,8 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                 name="apiKeyName"
                 value={name()}
                 maxlength={80}
+                readOnly={busy()}
+                aria-disabled={busy() ? "true" : undefined}
                 placeholder={t("account.apiKeys.namePlaceholder")}
                 onInput={(event) => setName(event.currentTarget.value)}
               />
@@ -322,6 +483,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
               <Select
                 name="apiKeyExpiration"
                 value={expirationDays()}
+                disabled={busy()}
                 onInput={(event) =>
                   setExpirationDays(Number(event.currentTarget.value))
                 }
@@ -340,6 +502,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
               label={t("account.apiKeys.scopes")}
               hint={t("account.apiKeys.scopesHint")}
               class="wc-api-key-scope-field"
+              required
             >
               <Show when={scopeCatalog.loading}>
                 <span class="muted">
@@ -353,7 +516,8 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                     variant="secondary"
                     size="sm"
                     type="button"
-                    onClick={() => void refetchScopeCatalog()}
+                    busy={scopeCatalog.loading}
+                    onClick={(event) => retryScopeCatalog(event.currentTarget)}
                   >
                     {t("account.apiKeys.scopeCatalog.retry")}
                   </Button>
@@ -374,6 +538,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                         <Checkbox
                           label={`${scope.label[locale()]}: ${scope.description[locale()]}`}
                           checked={scopes().includes(scope.scope)}
+                          disabled={busy()}
                           onInput={(event) =>
                             toggleScope(scope.scope, event.currentTarget.checked)
                           }
@@ -414,26 +579,31 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
 
       {/* `keys()` throws once the list read has failed; show the failure
           with a retry instead of taking the page down. */}
-      <section class="acct-list-section" aria-label={t("account.apiKeys.listLabel")}>
-        <h2 class="acct-list-title">{t("account.apiKeys.listLabel")}</h2>
+      <section
+        ref={sectionRef}
+        tabindex="-1"
+        class="acct-list-section"
+        aria-label={t("account.apiKeys.listLabel")}
+      >
+        <h2 ref={listHeadingRef} tabindex="-1" class="acct-list-title">{t("account.apiKeys.listLabel")}</h2>
         <Switch>
           <Match when={keys.error}>
             <Toast tone="error">
-              <span class="wc-form-actions">
+              <span class="wc-form-actions" data-testid="api-keys-list-error">
                 <span>{fetchFailedMessage(keys.error, t)}</span>
                 <Button
                   variant="secondary"
                   size="sm"
                   type="button"
                   busy={keys.loading}
-                  onClick={() => void refetch()}
+                  onClick={(event) => retryKeysList(event.currentTarget)}
                 >
                   {t("common.retry")}
                 </Button>
               </span>
             </Toast>
           </Match>
-          <Match when={keys.loading && !keys.latest}>
+          <Match when={keys.state === "pending" || (keys.loading && !settledOrUndefined(keys))}>
             <Skeleton variant="card" count={2} />
           </Match>
           <Match when={keyRows().length === 0}>
@@ -509,6 +679,8 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                                 ref={revokeTriggerRef}
                                 variant="ghost"
                                 size="sm"
+                                data-api-key-revoke={key.id}
+                                aria-label={`${t("account.apiKeys.revoke")}: ${key.name}`}
                                 disabled={busy()}
                                 onClick={openRevokeConfirm}
                               >
@@ -520,11 +692,23 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                               class="acct-confirm"
                               role="group"
                               aria-label={`${t("account.apiKeys.revoke")}: ${key.name}`}
+                              onKeyDown={(event) => {
+                                if (
+                                  event.key === "Escape" &&
+                                  !isImeComposing(event) &&
+                                  !busy()
+                                ) {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  cancelRevokeConfirm();
+                                }
+                              }}
                             >
                               <span>{t("account.apiKeys.revokeConsequence")}</span>
                               <Button
                                 variant="danger"
                                 size="sm"
+                                aria-label={`${t("account.apiKeys.revokeConfirm")}: ${key.name}`}
                                 busy={busy()}
                                 onClick={() => void revoke(key.id)}
                               >

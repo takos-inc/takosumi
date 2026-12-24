@@ -10,8 +10,24 @@ const runViewSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/runs/RunView.tsx"),
   "utf8",
 );
+const runDiagnosticsSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/runs/RunDiagnosticsSection.tsx"),
+  "utf8",
+);
+const runExpertDetailsSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/runs/RunExpertDetails.tsx"),
+  "utf8",
+);
 const completedRunLaunchSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/runs/run-completed-launch.ts"),
+  "utf8",
+);
+const completedLaunchSectionSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/runs/RunCompletedLaunchSection.tsx"),
+  "utf8",
+);
+const approvalPanelSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/runs/RunApprovalPanel.tsx"),
   "utf8",
 );
 const controlApiSource = readFileSync(
@@ -75,7 +91,7 @@ describe("Run review ProviderConnection evidence", () => {
     expect(providerConnectionSource).toContain(
       "readableProviderSourceLabel(connection.providerSource)",
     );
-    expect(runViewSource).not.toContain("managedProvider");
+    expect(runViewSource + runExpertDetailsSource).not.toContain("managedProvider");
     expect(en["run.details.title"]).toBe("Reference info");
     expect(ja["run.details.title"]).toBe("参照情報");
     expect(en["run.connections.reviewTitle"]).toBe(
@@ -86,8 +102,8 @@ describe("Run review ProviderConnection evidence", () => {
     );
     expect(en).not.toHaveProperty("run.connections.ownership");
     expect(ja).not.toHaveProperty("run.connections.ownership");
-    expect(runViewSource).not.toContain('t("run.connections.ownership")');
-    expect(runViewSource).not.toContain("conn.ownership.takosProvided");
+    expect(runViewSource + runExpertDetailsSource).not.toContain('t("run.connections.ownership")');
+    expect(runViewSource + runExpertDetailsSource).not.toContain("conn.ownership.takosProvided");
   });
 
   test("shows public plan resources as the reviewable resource list", () => {
@@ -95,7 +111,7 @@ describe("Run review ProviderConnection evidence", () => {
       "readonly planResources?: readonly RunPlanResource[]",
     );
     expect(runViewSource).toContain(
-      'import PlanResourceList from "../../components/run/PlanResourceList.tsx"',
+      'const PlanResourceList = lazy(routeModule(() => import("../../components/run/PlanResourceList.tsx"), loadRunReviewMessages));',
     );
     expect(runViewSource).toContain("runLatest()?.planResources ?? []");
     expect(runViewSource).toContain(
@@ -115,7 +131,7 @@ describe("Run review ProviderConnection evidence", () => {
     // change-count strip), NOT buried inside the folded "Reference info"
     // expert details. It must appear before that expert-details summary.
     expect(runViewSource.indexOf("<PlanResourceList")).toBeLessThan(
-      runViewSource.indexOf('summary>{t("run.details.title")}</summary>'),
+      runViewSource.indexOf('{t("run.details.title")}'),
     );
     expect(en["run.resources.title"]).toBe("Planned changes");
     expect(ja["run.resources.title"]).toBe("変更予定");
@@ -129,20 +145,21 @@ describe("Run review ProviderConnection evidence", () => {
   });
 
   test("keeps run identifiers and raw audit detail nested under support details", () => {
-    expect(runViewSource).toContain("supportDetailItems");
-    expect(runViewSource).toContain("debugDetailItems");
-    expect(runViewSource).toContain('t("run.details.debug")');
-    expect(runViewSource).toContain('t("run.audit.detail")');
-    expect(runViewSource.indexOf("debugDetailItems")).toBeGreaterThan(
-      runViewSource.indexOf("supportDetailItems"),
+    expect(runViewSource).toContain("<RunExpertDetails");
+    expect(runExpertDetailsSource).toContain("supportDetailItems");
+    expect(runExpertDetailsSource).toContain("debugDetailItems");
+    expect(runExpertDetailsSource).toContain('t("run.details.debug")');
+    expect(runExpertDetailsSource).toContain('t("run.audit.detail")');
+    expect(runExpertDetailsSource.indexOf("debugDetailItems")).toBeGreaterThan(
+      runExpertDetailsSource.indexOf("supportDetailItems"),
     );
     expect(
-      runViewSource.indexOf('label: t("run.details.runId")'),
-    ).toBeGreaterThan(runViewSource.indexOf("debugDetailItems"));
+      runExpertDetailsSource.indexOf('label: t("run.details.runId")'),
+    ).toBeGreaterThan(runExpertDetailsSource.indexOf("debugDetailItems"));
     expect(
-      runViewSource.indexOf('<summary>{t("run.audit.detail")}</summary>'),
+      runExpertDetailsSource.indexOf('<summary>{t("run.audit.detail")}</summary>'),
     ).toBeLessThan(
-      runViewSource.indexOf('<pre class="wa-pre">{value()}</pre>'),
+      runExpertDetailsSource.indexOf('<pre class="wa-pre">{value()}</pre>'),
     );
     expect(en["run.details.debug"]).toBe("Identifiers");
     expect(ja["run.details.debug"]).toBe("識別情報");
@@ -154,11 +171,11 @@ describe("Run review ProviderConnection evidence", () => {
     expect(runViewSource).toContain("const diagnosticRows = createMemo");
     expect(runViewSource).toContain("const showDiagnosticsPanel = createMemo");
     expect(runViewSource).toContain("<Show when={showDiagnosticsPanel()}>");
-    expect(runViewSource).toContain('t("run.diagnostics.failed")');
-    expect(runViewSource).not.toContain(
+    expect(runDiagnosticsSource).toContain('t("run.diagnostics.failed")');
+    expect(runViewSource + runDiagnosticsSource).not.toContain(
       'fallback={\\n                          <ul class="wa-diags">',
     );
-    expect(runViewSource).not.toContain(
+    expect(runViewSource + runDiagnosticsSource).not.toContain(
       '<p class="muted">{t("run.diagnostics.empty")}</p>',
     );
     expect(en["run.diagnostics.failed"]).toContain("Open details");
@@ -185,8 +202,11 @@ describe("Run review ProviderConnection evidence", () => {
     );
     expect(runCostSource).toContain('cost.ratingStatus === "unrated"');
     expect(costSummarySource).toContain('t("run.cost.unrated")');
-    expect(en["run.cost.unrated"]).toContain("no price policy");
-    expect(ja["run.cost.unrated"]).toContain("価格ポリシー");
+    expect(en["run.cost.unrated"]).toContain("estimate");
+    expect(ja["run.cost.unrated"]).toContain("見積額");
+    expect(en["run.cost.unrated"]).not.toContain("no price policy");
+    expect(ja["run.cost.unrated"]).not.toContain("未設定");
+    expect(costSummarySource).toContain("formatRunCostReason(reason)");
   });
 
   test("shows a failed cost read as an unknown cost instead of hiding it", () => {
@@ -194,7 +214,8 @@ describe("Run review ProviderConnection evidence", () => {
     // and the summary renders an explicit unavailable line for it.
     expect(runViewSource).toMatch(/readRunCost\(\(\) => getRunCostInfo\(/u);
     expect(runViewSource).toContain("runCostDisplayState(read)");
-    expect(runViewSource).toContain("<CostSummary state={state()} />");
+    expect(approvalPanelSource).toContain("<CostSummary state={state()} preserveReview={props.preserveReview} />");
+    expect(runViewSource).toContain("preserveReview={Boolean(appHandoff())}");
     expect(runViewSource).not.toContain("hasCostToShow");
     expect(runCostSource).toContain('return { status: "unavailable" };');
     expect(costSummarySource).toContain('t("run.cost.unavailable")');
@@ -213,16 +234,16 @@ describe("Run review ProviderConnection evidence", () => {
     expect(runViewSource).toContain(
       't("run.summary.connectionVerificationHint")',
     );
-    expect(runViewSource).toContain(
+    expect(runDiagnosticsSource).toContain(
       't("run.diagnostics.connectionVerificationRequired")',
     );
-    expect(runViewSource).toContain(
+    expect(runDiagnosticsSource).toContain(
       't("run.diagnostics.connectionVerificationShort")',
     );
-    expect(runViewSource).toContain(
+    expect(runDiagnosticsSource).toContain(
       't("run.diagnostics.connectionVerificationDetail")',
     );
-    expect(runViewSource).toContain("connectionVerificationRequired())");
+    expect(runViewSource).toContain("connectionVerificationRequired()");
     expect(en["run.summary.connectionVerificationRequired"]).toContain(
       "Connected account",
     );
@@ -246,11 +267,11 @@ describe("Run review ProviderConnection evidence", () => {
     expect(runViewSource).toContain('t("run.summary.connectionSetupRequired")');
     expect(runViewSource).toContain('t("run.summary.connectionChanged")');
     expect(runViewSource).toContain('t("run.summary.credentialServiceIssue")');
-    expect(runViewSource).toContain(
+    expect(runDiagnosticsSource).toContain(
       't("run.diagnostics.connectionSetupRequired")',
     );
-    expect(runViewSource).toContain('t("run.diagnostics.connectionChanged")');
-    expect(runViewSource).toContain(
+    expect(runDiagnosticsSource).toContain('t("run.diagnostics.connectionChanged")');
+    expect(runDiagnosticsSource).toContain(
       't("run.diagnostics.credentialServiceIssue")',
     );
     expect(en["run.summary.connectionSetupRequired"]).toContain(
@@ -266,21 +287,21 @@ describe("Run review ProviderConnection evidence", () => {
   });
 
   test("redacts secret-shaped values before rendering run diagnostics", () => {
-    expect(runViewSource).toContain("function diagnosticDisplayText");
-    expect(runViewSource).toContain(
+    expect(runDiagnosticsSource).toContain("function diagnosticDisplayText");
+    expect(runDiagnosticsSource).toContain(
       'import { redactString } from "takosumi-contract/redaction"',
     );
-    expect(runViewSource).toContain("const redacted = redactString(value)");
-    expect(runViewSource).toContain(
+    expect(runDiagnosticsSource).toContain("const redacted = redactString(value)");
+    expect(runDiagnosticsSource).toContain(
       "diagnosticDisplayText(props.diagnostic.message)",
     );
-    expect(runViewSource).toContain(
+    expect(runDiagnosticsSource).toContain(
       "diagnosticDisplayText(props.diagnostic.detail)",
     );
-    expect(runViewSource).not.toContain(
+    expect(runViewSource + runDiagnosticsSource).not.toContain(
       '<span class="wa-diag-msg">{props.diagnostic.message}</span>',
     );
-    expect(runViewSource).not.toContain(
+    expect(runViewSource + runDiagnosticsSource).not.toContain(
       '<pre class="wa-pre">{props.diagnostic.detail}</pre>',
     );
   });
@@ -300,6 +321,8 @@ describe("Run review ProviderConnection evidence", () => {
   test("gates commercial recovery behind the generic capability surface", () => {
     expect(costSummarySource).toContain("hasPlatformExtensionCapability");
     expect(costSummarySource).toContain('"billing.commercial.v1"');
+    expect(costSummarySource).toContain("const readOnly = billingReadOnly()");
+    expect(costSummarySource).toContain('<Show when={!readOnly}>');
     expect(costSummarySource).toContain('href="/account/billing"');
     expect(costSummarySource).not.toContain('href="/settings/billing"');
     expect(costSummarySource).not.toContain('href="/billing"');
@@ -314,19 +337,20 @@ describe("Run review ProviderConnection evidence", () => {
   });
 
   test("keeps launch URLs Interface-owned instead of inferring them from run state or outputs", () => {
-    expect(runViewSource + completedRunLaunchSource).not.toContain("listDeployments");
-    expect(runViewSource).toContain("listCapsuleActivity");
-    expect(runViewSource + completedRunLaunchSource).not.toContain("launchUrlFromDeployment");
+    const launchSources = runViewSource + completedRunLaunchSource + completedLaunchSectionSource;
+    expect(launchSources).not.toContain("listDeployments");
+    expect(completedLaunchSectionSource).toContain("listCapsuleActivity");
+    expect(launchSources).not.toContain("launchUrlFromDeployment");
     expect(completedRunLaunchSource).toContain("listAuthorizedUiSurfaces");
-    expect(runViewSource + completedRunLaunchSource).not.toContain("refreshSession");
+    expect(launchSources).not.toContain("refreshSession");
     expect(completedRunLaunchSource).toContain("capsuleId: id");
     expect(runViewSource).toContain("completedRunLaunchUrl");
     expect(completedRunLaunchSource).toContain(
       "Runtime launch surfaces are Interface-owned",
     );
-    expect(runViewSource + completedRunLaunchSource).not.toContain("publicUrlFromOutputs");
+    expect(launchSources).not.toContain("publicUrlFromOutputs");
     expect(completedRunLaunchSource).toContain("completedRunUiSurfaces.error");
-    expect(runViewSource).toContain("<Show when={completedRunLaunchNotice()}>");
+    expect(runViewSource).toContain("<Show when={completedRunLaunchNotice() || reloadingLaunchSurfaces()}>");
     expect(runViewSource).toContain('t("apps.openApp")');
     expect(runViewSource).toContain('target="_blank"');
     expect(runViewSource).toContain('rel="noreferrer noopener"');
@@ -339,28 +363,33 @@ describe("Run review ProviderConnection evidence", () => {
   });
 
   test("waits for release activation before presenting a successful apply as ready", () => {
-    expect(runViewSource).toContain("stateVersionReadinessAfterApply");
-    expect(runViewSource).toContain("completedRunStateVersion");
-    expect(runViewSource).toContain("completedRunReadiness");
+    expect(completedLaunchSectionSource).toContain("stateVersionReadinessAfterApply");
+    expect(completedLaunchSectionSource).toContain("completedRunStateVersion");
+    expect(completedLaunchSectionSource).toContain("completedRunReadiness");
     expect(runViewSource).toContain('readiness === "activation_pending"');
     expect(runViewSource).toContain('readiness === "activation_failed"');
     expect(runViewSource).toContain('readiness === "unavailable"');
-    expect(runViewSource).toContain("readyOrUndefined(stateVersions)");
-    expect(runViewSource).toContain("activity.latest");
-    expect(runViewSource).not.toContain("stateVersions()");
-    expect(runViewSource).toContain("stateVersions.error || activity.error");
-    expect(runViewSource).not.toContain("activity.error ? []");
-    expect(runViewSource).not.toContain("return [];");
+    expect(completedLaunchSectionSource).toContain("readyOrUndefined(stateVersions)");
+    expect(completedLaunchSectionSource).toContain("activity.latest");
+    expect(completedLaunchSectionSource).not.toContain("stateVersions()");
+    expect(completedLaunchSectionSource).toContain("stateVersions.error || activity.error");
+    expect(completedLaunchSectionSource).not.toContain("activity.error ? []");
+    expect(completedLaunchSectionSource).not.toContain("return [];");
     expect(runViewSource).toContain('t("run.summary.readinessUnavailable")');
     expect(runViewSource).toContain('text: t("run.summary.activationFailed")');
-    expect(runViewSource).toContain(
-      'if (readiness === "ready" || readiness === "activation_failed" || readiness === "historical") return;',
+    expect(completedLaunchSectionSource).toMatch(
+      /if \(\s*readiness === "ready" \|\|\s*readiness === "activation_failed" \|\|\s*readiness === "historical"\s*\) \{\s*return;\s*\}/u,
     );
-    expect(runViewSource).toContain("refetchStateVersions()");
-    expect(runViewSource).toContain("refetchActivity()");
+    expect(completedLaunchSectionSource).toContain("refetchStateVersions()");
+    expect(completedLaunchSectionSource).toContain("refetchActivity()");
+    expect(completedLaunchSectionSource).toContain("readAppliedRunStateVersion");
+    expect(completedLaunchSectionSource).toContain("committedStateVersionIdForApply(r)");
+    expect(completedLaunchSectionSource).not.toContain("listStateVersions(");
+    expect(completedLaunchSectionSource).toMatch(
+      /activity\.loading \|\| !completedRunStateVersion\(\)\s*\?\s*undefined\s*:\s*refetchActivity\(\)/u,
+    );
     expect(runViewSource).toContain('t("run.summary.activationPending")');
     expect(runViewSource).toContain('t("run.summary.activationFailed")');
-    expect(runViewSource).toContain('t("run.summary.activationPending")');
     expect(en["run.summary.activationPending"]).toContain("screen ready");
     expect(ja["run.summary.activationPending"]).toContain("画面を準備");
     expect(en["run.summary.activationFailed"]).toContain("failed");

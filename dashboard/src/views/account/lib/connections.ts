@@ -6,18 +6,20 @@
  * metadata can improve labels and link to setup documentation, but execution
  * remains exclusively defined by each recipe's env/files/preRun contract.
  */
-import type {
-  CredentialRecipe,
-  CredentialRecipePresentationText,
-} from "takosumi-contract";
+import type { CredentialRecipe } from "takosumi-contract";
 import {
   isOpenTofuIdentifier,
   sameProviderSource,
 } from "takosumi-contract/provider-env-rules";
+import { credentialRecipePresentationText } from "./recipe-presentation-text.ts";
+
+export { credentialRecipePresentationText };
 
 export interface ProviderCredentialField {
   readonly name: string;
   readonly destination: "env" | "providerConfig";
+  readonly endpoint?: true;
+  readonly configType?: "number" | "bool";
   readonly label: string;
   readonly required: boolean;
   readonly secret: boolean;
@@ -59,22 +61,6 @@ export interface ProviderConnectionSetupGroup {
   readonly providerAliases: readonly string[];
   /** Ordered guided setup options (manual auth methods) for this provider. */
   readonly options: readonly ProviderConnectionSetupOption[];
-}
-
-/** Localize service-owned presentation text without interpreting its meaning. */
-export function credentialRecipePresentationText(
-  value: CredentialRecipePresentationText | undefined,
-  locale: string,
-): string | undefined {
-  if (typeof value === "string") return nonEmpty(value);
-  if (!value) return undefined;
-  const language = locale.toLowerCase().split("-")[0];
-  return (
-    nonEmpty(value[locale]) ??
-    (language ? nonEmpty(value[language]) : undefined) ??
-    nonEmpty(value.en) ??
-    Object.values(value).map(nonEmpty).find(Boolean)
-  );
 }
 
 /**
@@ -135,6 +121,8 @@ export function providerSetupOptionsFromCredentialRecipes(
             return [
               {
                 name: envName,
+                ...(material.from === "value" && material.name === "endpoint" && !hint?.secret
+                  ? { endpoint: true as const } : {}),
                 destination: "env" as const,
                 label,
                 required: hint?.required ?? true,
@@ -148,11 +136,13 @@ export function providerSetupOptionsFromCredentialRecipes(
         );
         for (const [name, text] of Object.entries(presentation.providerConfigFields ?? {})) {
           if (!isOpenTofuIdentifier(name)) continue;
+          const config = presentation.providerConfigOptions?.[name];
           fields.push({
             name,
+            ...(config?.type === "number" || config?.type === "bool" ? { configType: config.type } : {}),
             destination: "providerConfig",
             label: credentialRecipePresentationText(text, locale) ?? readableToken(name),
-            required: true,
+            required: config?.required ?? true,
             secret: false,
           });
         }
@@ -288,4 +278,17 @@ function safeHttpsUrl(value: string | undefined): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Blank optional inputs are omitted by the caller. Never coerce env secrets. */
+export function providerConfigValue(
+  field: ProviderCredentialField,
+  raw: string,
+): string | number | boolean | undefined {
+  if (field.destination !== "providerConfig" || !field.configType) return raw;
+  if (field.configType === "bool") return raw === "true" ? true : raw === "false" ? false : undefined;
+  if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(raw)) return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value))
+    ? value : undefined;
 }

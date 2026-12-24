@@ -1,10 +1,12 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import {
   type Accessor,
+  createEffect,
   createMemo,
   createSignal,
   type JSX,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -12,6 +14,7 @@ import {
 } from "solid-js";
 import {
   initialSessionOptions,
+  onSessionInvalidationSignal,
   onSessionStateChange,
   readSessionState,
   refreshSessionAfterHomeReturn,
@@ -24,7 +27,8 @@ import {
 import { t } from "../../../../i18n/index.ts";
 import Button from "../../../../components/ui/Button.tsx";
 import { isHostedSessionUnavailable } from "../../../../lib/shared-auth-session-preflight.ts";
-import { appPathForSignIn } from "../../../../lib/app-links.ts";
+import { canStartHostedBrowserLoginDirectly } from "../../../../lib/sign-in-redirect.ts";
+import { appPathForSignIn } from "../../../../lib/app-url.ts";
 
 interface Props {
   children: (session: Accessor<SessionRecord>) => JSX.Element;
@@ -32,10 +36,12 @@ interface Props {
   transportRecoveryLayout?: (body: JSX.Element) => JSX.Element;
   /** True when already mounted inside AppShell's `<main>` landmark. */
   insideMain?: boolean;
-  revalidateHomeOnReturn?: () => boolean;
+  revalidateOnReturn?: boolean;
 }
 
 type AuthState = Exclude<SessionState["kind"], "loading"> | "loading";
+
+const SIGN_IN_RESET_MS = 12_000;
 
 /**
  * Wraps an account screen that requires a signed-in account-plane session.
@@ -54,9 +60,7 @@ export default function AuthGuard(props: Props) {
   // re-probing /session/me and flashing a full-screen spinner every time.
   // App-owned screens need only the session. Legacy Workspace screens fetch
   // their own list without making it a prerequisite for signing in.
-  const cached = readSessionState(initialSessionOptions, {
-    returningHome: props.insideMain === true && loc.pathname === "/",
-  });
+  const cached = readSessionState(initialSessionOptions);
   const [session, setSession] = createSignal<SessionRecord | null>(
     cached.kind === "authenticated" ? cached.session : null,
   );
@@ -75,7 +79,31 @@ export default function AuthGuard(props: Props) {
       ? cached.error
       : null,
   );
+  const [redirectingToLogin, setRedirectingToLogin] = createSignal(false);
+  const [signingIn, setSigningIn] = createSignal(false);
+  const [retrying, setRetrying] = createSignal(false);
+  const [offline, setOffline] = createSignal(
+    typeof navigator !== "undefined" && navigator.onLine === false,
+  );
   const nav = useNavigate();
+  let active = true;
+  let foregroundCheck = 0;
+  let signInResetTimer: ReturnType<typeof setTimeout> | undefined;
+  let errorHeadingRef: HTMLHeadingElement | undefined;
+  const clearSigningIn = () => {
+    if (signInResetTimer !== undefined) {
+      clearTimeout(signInResetTimer);
+      signInResetTimer = undefined;
+    }
+    setSigningIn(false);
+  };
+  const scheduleSigningInReset = () => {
+    if (signInResetTimer !== undefined) clearTimeout(signInResetTimer);
+    signInResetTimer = setTimeout(() => {
+      signInResetTimer = undefined;
+      if (active) setSigningIn(false);
+    }, SIGN_IN_RESET_MS);
+  };
   const canSignInAgain = () => isHostedSessionUnavailable(failure()?.cause);
   const withRecoveryLayout = (body: JSX.Element) =>
     hadAuthenticatedSession() && failure()?.status === 0 && props.transportRecoveryLayout
@@ -83,14 +111,31 @@ export default function AuthGuard(props: Props) {
       : body;
 
   const redirectToSignIn = (preserveReturn: boolean): void => {
-    const target = preserveReturn
-      ? "/sign-in?return=" + encodeURIComponent(appPathForSignIn(loc))
-      : "/sign-in";
+    if (!preserveReturn) {
+      setRedirectingToLogin(false);
+      clearSigningIn();
+      // Keep the explicit sign-out path local so it cannot start another issuer login.
+      nav("/sign-in", { replace: true });
+      return;
+    }
+    const returnPath = appPathForSignIn(loc);
+    const target = "/sign-in?return=" + encodeURIComponent(returnPath);
+    if (canStartHostedBrowserLoginDirectly()) {
+      setRedirectingToLogin(true);
+      void import("../../../../lib/hosted-browser-login.ts")
+        .then(({ startHostedBrowserLogin }) => {
+          if (!active || !redirectingToLogin()) return;
+          return startHostedBrowserLogin({ returnPath, fallbackHref: target });
+        })
+        .catch(() => {
+          if (!active || !redirectingToLogin()) return;
+          window.location.assign(target);
+        });
+      return;
+    }
     // A pending install must reach the owning server's login route; SPA
-    // navigation would render the legacy sign-in screen instead. Keep the
-    // explicit sign-out path local so it cannot start another issuer login.
-    if (preserveReturn) window.location.assign(target);
-    else nav(target, { replace: true });
+    // navigation would render the legacy sign-in screen instead.
+    window.location.assign(target);
   };
 
   const applyState = (
@@ -98,16 +143,21 @@ export default function AuthGuard(props: Props) {
     preserveReturn: boolean,
   ): void => {
     if (next.kind === "loading") {
+      setRedirectingToLogin(false);
+      clearSigningIn();
       setSession(null);
       setState("loading");
       return;
     }
+    setRetrying(false);
     setFailure(
       next.kind === "maintenance" || next.kind === "error"
         ? next.error
         : null,
     );
     if (next.kind === "authenticated") {
+      setRedirectingToLogin(false);
+      clearSigningIn();
       setHadAuthenticatedSession(true);
       setSession(next.session);
       setState("authenticated");
@@ -118,32 +168,109 @@ export default function AuthGuard(props: Props) {
     if (next.kind === "unauthenticated") {
       setHadAuthenticatedSession(false);
       redirectToSignIn(preserveReturn);
+    } else {
+      setRedirectingToLogin(false);
+      clearSigningIn();
     }
   };
 
-  const retrySession = (): void => {
-    applyState({ kind: "loading" }, false);
-    void refreshSessionState(initialSessionOptions).then((next) =>
-      applyState(next, true),
-    );
+  const signInAgain = (): void => {
+    if (signingIn() || retrying() || offline()) return;
+    setSigningIn(true);
+    scheduleSigningInReset();
+    redirectToSignIn(true);
   };
 
+  const retrySession = (): void => {
+    if (signingIn() || retrying()) return;
+    const check = ++foregroundCheck;
+    const keepRecoveryMounted =
+      state() === "maintenance" || state() === "error";
+    if (keepRecoveryMounted) {
+      setRetrying(true);
+    } else {
+      applyState({ kind: "loading" }, false);
+    }
+    void refreshSessionState(initialSessionOptions).then((next) => {
+      if (!active || check !== foregroundCheck) return;
+      applyState(next, true);
+    });
+  };
+
+  createEffect(
+    on(
+      () => state() === "maintenance" || state() === "error",
+      (inRecovery) => {
+        if (!inRecovery || typeof document === "undefined") return;
+        queueMicrotask(() => {
+          if (!active || !errorHeadingRef?.isConnected) return;
+          const activeEl = document.activeElement;
+          if (
+            activeEl &&
+            activeEl !== document.body &&
+            activeEl !== document.documentElement
+          ) {
+            return;
+          }
+          errorHeadingRef.focus({ preventScroll: true });
+        });
+      },
+    ),
+  );
+
   onMount(() => {
-    if (props.revalidateHomeOnReturn) {
-      let wasVisible = document.visibilityState !== "hidden";
-      let homeVerification: AbortController | undefined;
-      let releaseWhileHidden: (() => void) | undefined;
-      const releaseHiddenVerification = () => {
-        releaseWhileHidden?.();
-        releaseWhileHidden = undefined;
+    let returnVerification: AbortController | undefined;
+    let releaseWhileHidden: (() => void) | undefined;
+    const releaseHiddenVerification = () => {
+      releaseWhileHidden?.();
+      releaseWhileHidden = undefined;
+    };
+    const quietlyVerify = (): Promise<void> | undefined => {
+      if (document.visibilityState === "hidden" || (state() !== "authenticated" && state() !== "loading")) return;
+      returnVerification?.abort();
+      const verification = new AbortController();
+      returnVerification = verification;
+      return refreshSessionAfterHomeReturn(verification.signal).catch(() => undefined).then(() => undefined).finally(() => {
+        if (returnVerification === verification) returnVerification = undefined;
+      });
+    };
+    const offInvalidationSignal = onSessionInvalidationSignal(quietlyVerify);
+    if (typeof window !== "undefined") {
+      const updateOffline = () => {
+        const isOffline =
+          typeof navigator !== "undefined" && navigator.onLine === false;
+        setOffline(isOffline);
+        if (isOffline && signingIn()) clearSigningIn();
       };
+      const onPageShow = (event: PageTransitionEvent) => {
+        updateOffline();
+        if (event.persisted && signingIn()) {
+          clearSigningIn();
+          retrySession();
+          return;
+        }
+        if (!event.persisted || !redirectingToLogin()) return;
+        setRedirectingToLogin(false);
+        retrySession();
+      };
+      window.addEventListener("online", updateOffline);
+      window.addEventListener("offline", updateOffline);
+      window.addEventListener("pageshow", onPageShow);
+      onCleanup(() => {
+        window.removeEventListener("online", updateOffline);
+        window.removeEventListener("offline", updateOffline);
+        window.removeEventListener("pageshow", onPageShow);
+      });
+    }
+    if (props.revalidateOnReturn) {
+      let wasVisible = document.visibilityState !== "hidden";
       const visibilityChanged = () => {
         const visible = document.visibilityState !== "hidden";
         if (visible === wasVisible) return;
         wasVisible = visible;
-        homeVerification?.abort();
-        homeVerification = undefined;
-        if (!props.revalidateHomeOnReturn?.() || (state() !== "authenticated" && state() !== "loading")) {
+        returnVerification?.abort();
+        returnVerification = undefined;
+        if (state() !== "authenticated" && state() !== "loading") {
           releaseHiddenVerification();
           return;
         }
@@ -153,26 +280,20 @@ export default function AuthGuard(props: Props) {
         }
         const releasePreviousHidden = releaseWhileHidden;
         releaseWhileHidden = undefined;
-        const verification = new AbortController();
-        homeVerification = verification;
         // Revalidate quietly in the background without unmounting or blanking
-        // Home. If the session signed out or switched accounts, applyState /
-        // keyed sessionOwner swaps the tree cleanly.
-        void refreshSessionAfterHomeReturn(verification.signal).catch(() => undefined).finally(() => {
-          releasePreviousHidden?.();
-          if (homeVerification === verification) {
-            homeVerification = undefined;
-          }
-        });
+        // the protected route. If the session signed out or switched accounts,
+        // applyState / keyed sessionOwner swaps the tree cleanly.
+        void quietlyVerify()?.finally(() => releasePreviousHidden?.());
       };
       document.addEventListener("visibilitychange", visibilityChanged);
       onCleanup(() => {
-        homeVerification?.abort();
-        homeVerification = undefined;
+        returnVerification?.abort();
+        returnVerification = undefined;
         releaseHiddenVerification();
         document.removeEventListener("visibilitychange", visibilityChanged);
       });
     }
+    onCleanup(() => offInvalidationSignal());
     // With a cached session we already render the page; readSession() above has
     // already scheduled a quiet background refresh if it was stale, and
     // onSessionChange reacts if it changed. Only block on the probe when there
@@ -181,19 +302,26 @@ export default function AuthGuard(props: Props) {
       if (cached.kind === "unauthenticated") redirectToSignIn(true);
       return;
     }
-    void refreshSessionState(initialSessionOptions).then((next) =>
-      applyState(next, true),
-    );
+    const check = ++foregroundCheck;
+    void refreshSessionState(initialSessionOptions).then((next) => {
+      if (!active || check !== foregroundCheck) return;
+      applyState(next, true);
+    });
   });
 
   const off = onSessionStateChange((next) => {
     // The mount/retry promise owns the redirect when a foreground probe runs.
     // A background probe can reject a cached session while a route is open.
     // Sign-out and local clears leave sign-in to the explicit login action.
-    if (next.kind === "unauthenticated" && state() === "loading") return;
+    if (next.kind === "unauthenticated" && (state() === "loading" || retrying())) return;
     applyState(next, next.kind === "unauthenticated" && next.preserveReturn !== false);
   });
-  onCleanup(() => off());
+  onCleanup(() => {
+    active = false;
+    foregroundCheck += 1;
+    clearSigningIn();
+    off();
+  });
 
   const loading = () => props.loadingFallback ?? (
     <div class="auth-loading" role="status" aria-label={t("common.loading")}>
@@ -206,26 +334,51 @@ export default function AuthGuard(props: Props) {
         {typeof document !== "undefined" && document.getElementById("dashboard-boot-loading")
           ? null : withRecoveryLayout(loading())}
       </Match>
+      <Match when={state() === "unauthenticated" && redirectingToLogin()}>
+        {typeof document !== "undefined" && document.getElementById("dashboard-boot-loading")
+          ? null : withRecoveryLayout(loading())}
+      </Match>
       <Match when={state() === "maintenance" || state() === "error"}>
         {(() => {
           const panel = (
             <div class="sign-in-panel notfound-panel">
-              <h1 class="sign-in-title">
-                {canSignInAgain() ? t("auth.sessionCouldNotVerify") : state() === "maintenance"
-                  ? t("auth.sessionMaintenanceTitle")
-                  : t("errorBoundary.title")}
+              <h1 ref={errorHeadingRef} class="sign-in-title" tabindex="-1">
+                {offline()
+                  ? t("errorBoundary.offlineTitle")
+                  : canSignInAgain()
+                    ? t("auth.sessionCouldNotVerify")
+                    : state() === "maintenance"
+                      ? t("auth.sessionMaintenanceTitle")
+                      : t("errorBoundary.title")}
               </h1>
               <p class="sign-in-sub">
-                {canSignInAgain() ? t("auth.sessionSignInAgainHint") : state() === "maintenance"
-                  ? t("auth.sessionMaintenanceBody")
-                  : t("errorBoundary.body")}
+                {offline()
+                  ? t("errorBoundary.routeOffline")
+                  : canSignInAgain()
+                    ? t("auth.sessionSignInAgainHint")
+                    : state() === "maintenance"
+                      ? t("auth.sessionMaintenanceBody")
+                      : t("errorBoundary.body")}
               </p>
               <Show when={canSignInAgain()}>
-                <Button variant="secondary" type="button" onClick={() => redirectToSignIn(true)}>
+                <Button
+                  variant="secondary"
+                  type="button"
+                  busy={signingIn()}
+                  disabled={retrying()}
+                  aria-disabled={offline() ? "true" : undefined}
+                  onClick={signInAgain}
+                >
                   {t("auth.sessionSignInAgain")}
                 </Button>
               </Show>
-              <Button variant="primary" type="button" onClick={retrySession}>
+              <Button
+                variant="primary"
+                type="button"
+                busy={retrying()}
+                disabled={signingIn()}
+                onClick={retrySession}
+              >
                 {t("common.retry")}
               </Button>
               <Show when={failure()?.status && failure()!.status > 0}>

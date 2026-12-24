@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { join } from "node:path";
 
@@ -29,7 +30,6 @@ const CONTAINER_OWNER_LABEL = "io.takosumi.test.owner";
 const CONTAINER_PURPOSE_LABEL = "io.takosumi.test.purpose";
 const CONTAINER_DATA_LABEL = "io.takosumi.test.pgdata";
 const PGDATA_CONTAINER_PATH = "/var/lib/postgresql/data";
-const DEFAULT_DATA_ROOT = "/root/hdd/takos-dev";
 const DOCKER_INSPECTION_FORMAT = [
   '{"Id":{{json .Id}},"Name":{{json .Name}},',
   '"Config":{"Image":{{json .Config.Image}},"Labels":{',
@@ -711,7 +711,7 @@ export async function createNativePostgresRestartContainer(
 ): Promise<NativePostgresRestartContainer> {
   if (!options.runDocker) assertNativeOptIn();
   const runDocker = options.runDocker ?? runNativePostgresDockerCommand;
-  const dataRoot = options.dataRoot ?? DEFAULT_DATA_ROOT;
+  const dataRoot = options.dataRoot ?? tmpdir();
 
   // `docker image inspect` is local-only; `--pull=never` prevents any registry fetch.
   await runNativePostgresPhase("container.preflight.image", () =>

@@ -1,4 +1,4 @@
-import type { CreateGitRevisionPlanRequest, GitRevisionPlanResponse } from "takosumi-contract";
+import type { CreateGitRevisionPlanRequest, GitRevisionPlanResponse, Run } from "takosumi-contract";
 import { ControlApiError } from "./control-api-error.ts";
 import {
   throwIfAborted,
@@ -16,6 +16,43 @@ import {
   type ResolvedGitPlanPollCadence,
 } from "./git-plan-reconcile.ts";
 import { randomUuid } from "./random-uuid.ts";
+
+type Revision = GitRevisionPlanResponse["revisionPlan"];
+export type RevisionProgress = (pending: Revision | undefined) => void;
+
+/** A coordinator can remain in planning while its Run is already executing. */
+export function queuedRevisionQuery(
+  plan: Pick<Revision, "planRunId" | "workspaceId" | "capsuleId"> & { revision: Pick<Revision["revision"], "targetRef"> },
+  run: Pick<Run, "id" | "type" | "status" | "workspaceId" | "capsuleId" | "origin">,
+): string | undefined {
+  if (!plan.planRunId || !plan.workspaceId || !plan.capsuleId ||
+    run.id !== plan.planRunId || run.type !== "plan" || run.status !== "queued" ||
+    run.workspaceId !== plan.workspaceId || run.capsuleId !== plan.capsuleId ||
+    (run.origin && (run.origin.kind !== "revision" || run.origin.ref !== plan.revision.targetRef))) return;
+  return new URLSearchParams({ workspaceId: plan.workspaceId, runnerPlanId: run.id }).toString();
+}
+
+function observeRevision(
+  id: string, capsuleId: string | undefined, ref: string | undefined,
+  scope: Pick<RequestOpts, "signal" | "isCurrent">, notify?: RevisionProgress,
+) {
+  let runId: string | undefined;
+  return (response: GitRevisionPlanResponse) => {
+    throwIfAborted(scope.signal);
+    throwIfReadRetired(scope);
+    const plan = response.revisionPlan;
+    if (notify) {
+      const matches = id && plan.id === id && plan.operation === "revision" &&
+        capsuleId && plan.capsuleId === capsuleId && plan.revision?.targetRef &&
+        (!ref || plan.revision.targetRef === ref) && plan.phase === "planning" &&
+        response.nextAction === "reconcile" && plan.planRunId &&
+        (!runId || runId === plan.planRunId) && plan.runnerComputeProvider !== "customer";
+      if (matches) runId = plan.planRunId;
+      notify(matches ? plan : undefined);
+    }
+    return response;
+  };
+}
 
 interface GitRevisionPlanTransport {
   readonly basePath: string;
@@ -126,6 +163,7 @@ export function createGitRevisionPlanClient({
       readonly timeoutMs?: number;
       /** Reconcile cadence; see {@link GitPlanPollCadence}. */
       readonly pollCadence?: GitPlanPollCadence;
+      readonly onProgress?: RevisionProgress;
       /** Observe this request's acknowledged coordinator before reconciliation. */
       readonly onCreated?: (response: GitRevisionPlanResponse) => void;
       /** Observe the coordinator's final response before a failed result is raised. */
@@ -144,14 +182,16 @@ export function createGitRevisionPlanClient({
       throwIfAborted(signal);
       throwIfReadRetired(requestScope);
       options.onCreated?.(first);
+      const observe = observeRevision(first.revisionPlan.id, capsuleId, request.ref, requestScope, options.onProgress);
+      observe(first);
       const response = await driveGitPlanReconcile<GitRevisionPlanResponse>({
         kind: "revision",
         maxReconciles: options.maxReconciles ?? 120,
         checkAbort: () => throwIfAborted(signal),
         cadence,
         initial: first,
-        reconcile: (current) =>
-          reconcileGitRevisionPlanForReview(current.revisionPlan.id, requestScope, cadence, capsuleId),
+        reconcile: () =>
+          reconcileGitRevisionPlanForReview(first.revisionPlan.id, requestScope, cadence, capsuleId).then(observe),
       });
       throwIfReadRetired(requestScope);
       options.onSettled?.(response);
@@ -169,6 +209,7 @@ export function createGitRevisionPlanClient({
     options: {
       readonly timeoutMs?: number;
       readonly pollCadence?: GitPlanPollCadence;
+      readonly onProgress?: RevisionProgress;
       readonly isCurrent?: () => boolean;
       readonly expectedCapsuleId?: string;
     } = {},
@@ -176,7 +217,8 @@ export function createGitRevisionPlanClient({
     const cadence = resolveGitPlanPollCadence(options.pollCadence);
     return await withGitPlanDeadline("revision", options.timeoutMs, async (signal) => {
       const requestScope = { signal, isCurrent: options.isCurrent };
-      const reconcile = () => reconcileGitRevisionPlanForReview(revisionPlanId, requestScope, cadence, options.expectedCapsuleId);
+      const observe = observeRevision(revisionPlanId, options.expectedCapsuleId, undefined, requestScope, options.onProgress);
+      const reconcile = () => reconcileGitRevisionPlanForReview(revisionPlanId, requestScope, cadence, options.expectedCapsuleId).then(observe);
       const first = await reconcile();
       throwIfAborted(signal);
       throwIfReadRetired(requestScope);

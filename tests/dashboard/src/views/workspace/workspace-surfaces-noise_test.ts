@@ -20,6 +20,7 @@ const accountViewSource = read("account/AccountView.tsx");
 const sidebarSource = read("account/components/shell/Sidebar.tsx");
 const topBarSource = read("account/components/shell/TopBar.tsx");
 const userMenuSource = read("account/components/auth/UserMenu.tsx");
+const userMenuPopoverSource = read("account/components/auth/UserMenuPopover.tsx");
 
 describe("workspace and account surfaces", () => {
   test("screens that no behavior needs are removed, not folded away", () => {
@@ -52,7 +53,7 @@ describe("workspace and account surfaces", () => {
     expect(accountViewSource).not.toContain("WorkspaceCreateForm");
     expect(sidebarSource).not.toContain("WorkspaceSwitcher");
     expect(topBarSource).toContain("WorkspaceSwitcher");
-    expect(read("account/components/shell/WorkspaceSwitcher.tsx")).toContain("!await appOwnershipAvailable()");
+    expect(read("account/components/shell/WorkspaceSwitcher.tsx")).toContain("!await appOwnershipAvailable(undefined, { probeOnly: !browsesApps })");
   });
 
   test("connections never render raw ids, sources, or env names", () => {
@@ -71,10 +72,10 @@ describe("workspace and account surfaces", () => {
   });
 
   test("connection creation opens on an explicit action", () => {
-    expect(connectionsTabSource).toContain(
-      "const shouldShowCreateForm = () => createFormOpen();",
-    );
-    expect(connectionsTabSource).toContain("open={shouldShowCreateForm()}");
+    expect(connectionsTabSource).toContain("started => started || createFormOpen()");
+    expect(connectionsTabSource).toContain("<Show when={formRequested()}>");
+    expect(connectionsTabSource).toContain("open={createFormOpen()}");
+    expect(connectionsTabSource).not.toContain("credentialRecipes.latest");
     expect(connectionsTabSource).toContain(
       "!props.embedded || hasProviderConnections()",
     );
@@ -115,8 +116,10 @@ describe("workspace and account surfaces", () => {
   });
 
   test("keeps raw account subjects out of the always-visible user menu", () => {
-    expect(userMenuSource).toContain("session()?.email");
+    expect(userMenuPopoverSource).toContain("session()?.email");
     expect(userMenuSource).not.toContain("{sub()}</div>");
     expect(userMenuSource).not.toContain("session()?.subject}");
+    expect(userMenuPopoverSource).not.toContain("{sub()}</div>");
+    expect(userMenuPopoverSource).not.toContain("session()?.subject}");
   });
 });

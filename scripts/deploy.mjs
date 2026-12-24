@@ -66,6 +66,14 @@ const PLATFORM_STAGING_CODE = {
   target: "cloudflare-worker:takosumi-staging",
 };
 
+const INSTALL_LIMITS = "takosumi-platform-staging-install-limits";
+const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
+const CAPSULE_OWNER_SUBJECT = "takosumi-platform-staging-capsule-owner-subject";
+const RUNNER_BILLING = "takosumi-platform-staging-runner-billing";
+const RUNNER_READER = "takosumi-platform-staging-runner-reader";
+const NEXT_HANDLERS = "takosumi-platform-staging-next-handlers";
+const WORKSPACE_DIRECTORY = "takosumi-platform-staging-workspace-directory";
+
 const PLATFORM_STAGING_LOGIN_ADMISSION = {
   surface: "takosumi-platform-staging-login-admission",
   environment: "staging",
@@ -165,6 +173,55 @@ const CONTRACT = {
   kind: "takos.deploy-contract@v2",
   surfaces: [
     {
+      surface: "takosumi-runner-next-staging",
+      target: "cloudflare-worker:takosumi-runner-next-staging",
+      lineage: "rehearsal",
+      triggers: [],
+      requiresScripts: ["deploy"],
+      requiresTools: ["bun", "wrangler"],
+      requiresEnv: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
+      obligations: {
+        provenance: "Pin the isolated RPC bundle by dry-run SHA-256. Use existing Wrangler login or CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN for the account hosting the matching isolated preview.",
+        "post-conditions": "Read back a single active Worker version, dedicated D1 database and billing requirement. Check private RPC from Hosted with a synthetic unpaid account.",
+        reversal: "Restore the previous Worker version from provider history. On first install disconnect the Hosted binding. Preserve the isolated D1 ledger.",
+        "failure-handling": "Do not retry a failed create or upload until the exact Worker and database state have been inspected.",
+      },
+    },
+    {
+      surface: "takosumi-runner-next-schema",
+      target: "cloudflare-d1:takosumi-runner-next-staging",
+      lineage: "rehearsal",
+      triggers: ["irreversible", "authority"],
+      requiresScripts: ["deploy"],
+      requiresTools: ["bun", "wrangler"],
+      requiresEnv: [],
+      obligations: {
+        provenance: "Build the v81 SQL from the owner migration catalog and pin its SHA-256 and the reviewed serving Worker version.",
+        "pre-mutation-proof": "Check isolated Hosted binding, unique dedicated D1, compatible Worker, exact v80 ledger and both closed synthetic runs before import.",
+        "independent-review": "Review the additive file, isolated target checks and v80/v81 Worker compatibility independently before apply.",
+        "post-conditions": "Verify v81 history, table definition, unchanged runs and Hosted replay without launches.",
+        reversal: "Keep v81 and the compatible Worker. Repair forward, never delete measurements or restore a v80-only Worker.",
+        "failure-handling": "After an import attempt inspect remote state before any further action. Never retry on acknowledgement loss.",
+      },
+    },
+    {
+      surface: "takosumi-runner-next-owner",
+      target: "cloudflare-durable-object:takosumi-runner-next-staging/RehearsalRunOwner",
+      lineage: "rehearsal",
+      triggers: ["irreversible", "authority"],
+      requiresScripts: ["deploy"],
+      requiresTools: ["bun", "wrangler"],
+      requiresEnv: [],
+      obligations: {
+        provenance: "Pin the dry-run bundle digest, one exact active Worker version, and the fixed SQLite class addition.",
+        "pre-mutation-proof": "Verify the existing isolated Hosted service binding, unique D1, v81 catalog and closed unpaid fixture before registration.",
+        "independent-review": "Review the isolated fixed Plan, private actions and additive class registration before applying.",
+        "post-conditions": "Check the single serving version, private bindings, waiting alarm and one Plan start across approval replay.",
+        reversal: "Keep D1 and the registered class. Disable preview access and repair forward without deleting the namespace.",
+        "failure-handling": "Read back provider history and bindings after any upload ambiguity. Do not repeat registration.",
+      },
+    },
+    {
       surface: PLATFORM_STAGING_HOSTED_AUTH_MAINTENANCE.surface,
       target: PLATFORM_STAGING_HOSTED_AUTH_MAINTENANCE.target,
       lineage: "integration",
@@ -189,6 +246,97 @@ const CONTRACT = {
         "post-conditions": "requires the exact issuer Version at readiness and verifies the updated immutable product Version and unchanged bindings, settings, secret names and Runner with the existing anonymous smoke",
         reversal: "the preceding product Version disables API-key admission while retaining the repaired writer",
         "failure-handling": "refuses a changed Version or artifact without activation; reports an incomplete publication without retrying any mutation",
+      },
+    },
+    {
+      surface: INSTALL_LIMITS,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the serving staging Version, its Worker and dashboard digests, and the clean source",
+        "independent-review": "review either staging apps 5 to 25 and sources 10 to 50, or apply-daily-runs for 30 to 60 with monthly 200, concurrency 1 and timeout 600000 ms unchanged, or remove-run-counts removing only daily 60 and monthly 200 while retaining concurrency 1 and timeout 600000 ms, or apply-tls-provider adding only registry.opentofu.org/hashicorp/tls",
+        "post-conditions": "verify the sole serving Version, exact bindings, unchanged Runner and routes, discovery and login start",
+        reversal: "restore the preceding Worker Version and private configuration, retaining all existing apps and sources",
+        "failure-handling": "refuse drift or an intervening upload and inspect provider history after any uncertain write without retrying",
+      },
+    },
+    {
+      surface: NEXT_ACCOUNT,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pins the existing staging and Hosted Versions, entry module and dashboard digests",
+        "independent-review": "review the single Workspace Account contribution, private receiver and separately pinned checkout origin or explicit Workspace Host preset against its approved receiver",
+        "post-conditions": "read back the sole Account link and retain the current authentication, data, Runner and core discovery",
+        reversal: "restore the preceding staging Worker Version to undo the selected Account link, checkout origin or Host preset change",
+        "failure-handling": "reject drift and do not repeat uploads or promotions on ambiguous responses",
+      },
+    },
+    {
+      surface: CAPSULE_OWNER_SUBJECT,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin serving Platform and Auth Versions, clean source, Worker entry and dashboard digests",
+        "independent-review": "review the private CapsuleOwnerSubject binding and the Auth ownerSubject RPC",
+        "post-conditions": "verify only the staging Auth service binding was added and the pinned issuer still serves all traffic",
+        reversal: "restore the preceding staging Platform Version and config before reverting Auth",
+        "failure-handling": "stop on issuer, handler or configuration drift and reconcile serving history before recovery",
+      },
+    },
+    {
+      surface: RUNNER_BILLING,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the serving platform and Hosted Versions, source, Worker entry, dashboard and one reviewed Workspace",
+        "independent-review": "review the Workspace, billing RPC target, observation schema, consent and settlement readiness",
+        "post-conditions": "verify the three exact variables and private HostedBillingEntrypoint binding with unchanged code and unrelated settings",
+        reversal: "stop new work and reconcile all outstanding approvals and charges before restoring the preceding staging Worker and config",
+        "failure-handling": "stop on drift or uncertain mutation and inspect serving history before any recovery",
+      },
+    },
+    {
+      surface: RUNNER_READER,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the clean staging source and serving predecessor with the existing Runner execution service",
+        "independent-review": "review the private read-only projection before connecting the metering service",
+        "post-conditions": "verify only PrivateRunnerObservationWorker with fetch and the two reads was added, preserving existing handlers and bindings",
+        reversal: "disconnect the metering caller before restoring the preceding Worker Version",
+        "failure-handling": "stop on unexpected handlers or ambiguous publication and reconcile provider history before recovery",
+      },
+    },
+    {
+      surface: NEXT_HANDLERS,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pins the clean Next source and the exact staging predecessor with Workspace directory",
+        "independent-review": "review private Runner execution and State review exports before activation",
+        "post-conditions": "verify both exact handler additions and unchanged bindings, data, routes, secrets and Runner",
+        reversal: "return to the preceding staging Version before wiring new callers or changing the schema",
+        "failure-handling": "stop on drift or ambiguous publication and inspect provider history before recovery",
+      },
+    },
+    {
+      surface: WORKSPACE_DIRECTORY,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pins the clean shared staging source and the exact predecessor Version",
+        "independent-review": "review the read-only directory and its denial cases before activation",
+        "post-conditions": "verify only PrivateWorkspaceBindingWorker with currentWorkspace and fetch was added, retaining all previous handlers, bindings, secrets, routes and Runner",
+        reversal: "return to the preceding Worker Version before connecting any caller",
+        "failure-handling": "do not activate unexpected handler changes or retry uncertain writes",
       },
     },
     {
@@ -399,6 +547,11 @@ if (!requested || !known.includes(requested)) {
 }
 
 const selected = requested;
+if (selected === "takosumi-runner-next-staging" || selected === "takosumi-runner-next-schema" || selected === "takosumi-runner-next-owner") {
+  const { deployRunnerRehearsal } = await import("./next-runner-staging.ts");
+  await deployRunnerRehearsal(process.argv.slice(3), selected === "takosumi-runner-next-schema", selected === "takosumi-runner-next-owner");
+  process.exit(0);
+}
 
 if (selected === OSS_GITHUB_RELEASE_CONTRACT_SURFACE.surface) {
   const { runOssGitHubRelease } = await import("./oss-github-release.ts");
@@ -560,7 +713,54 @@ if (controlSchema) {
     "--environment",
     controlSchema.environment,
     ...args,
-  ]));
+  ], process.env, console.log, {
+    async verifySharedStagingReader(env) {
+      const { verifySharedStagingIssuerReader } = await import("./auth-staging-release.ts");
+      await verifySharedStagingIssuerReader(env);
+    },
+  }));
+}
+
+if (selected === INSTALL_LIMITS) {
+  const { runPlatformInstallLimitsActivation } = await import("./platform-worker-release.ts");
+  await runPlatformInstallLimitsActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === NEXT_ACCOUNT) {
+  const { runPlatformNextAccountActivation } = await import("./platform-worker-release.ts");
+  await runPlatformNextAccountActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === CAPSULE_OWNER_SUBJECT) {
+  const { runPlatformCapsuleOwnerSubjectActivation } = await import("./platform-worker-release.ts");
+  await runPlatformCapsuleOwnerSubjectActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === RUNNER_BILLING) {
+  const { runPlatformRunnerBillingActivation } = await import("./platform-worker-release.ts");
+  await runPlatformRunnerBillingActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === RUNNER_READER) {
+  const { runPlatformRunnerReaderRelease } = await import("./platform-worker-release.ts");
+  await runPlatformRunnerReaderRelease(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === NEXT_HANDLERS) {
+  const { runPlatformNextHandlersRelease } = await import("./platform-worker-release.ts");
+  await runPlatformNextHandlersRelease(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === WORKSPACE_DIRECTORY) {
+  const { runPlatformWorkspaceDirectoryRelease } = await import("./platform-worker-release.ts");
+  await runPlatformWorkspaceDirectoryRelease(process.argv.slice(3), "staging");
+  process.exit(0);
 }
 
 if (

@@ -9,6 +9,7 @@
  * - Never leak raw backend snake_case codes on the banner face; technical
  *   details stay inside a subtle collapsed link/disclosure.
  */
+import "./app-page-panes.css";
 import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
 import { ExternalLink } from "lucide-solid";
 import type { DestroyProviderConnectionReplacement } from "takosumi-contract";
@@ -18,13 +19,13 @@ import type {
   CapsuleAppProblem,
   CapsuleAppView,
   RunType,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-core.ts";
 import {
   appVersionChangeBusy,
   appViewIncomplete,
   primaryProblem,
 } from "../../lib/app-page.ts";
-import { installAttemptHref, uninstallConnectionsHref } from "../../lib/app-links.ts";
+import { installAttemptHref, uninstallConnectionsHref } from "../../lib/app-url.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
 import {
   appUninstallAuthorizationBlocked,
@@ -44,6 +45,7 @@ import { AppSection } from "./app-ui.tsx";
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
 import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx";
 import { consolidateAttentionProblems, problemKey } from "./app-attention-problems.ts";
+import type { AppDangerActionKind } from "./AppDangerSection.tsx";
 
 export { consolidateAttentionProblems, problemKey };
 
@@ -119,11 +121,12 @@ export default function AppAttentionSection(props: {
   /** A review or change is being started, so other changes wait. */
   readonly busy: boolean;
   /** Which action is starting right now, for its busy spinner. */
-  readonly startingAction?: CapsuleAppAction | "continue_revision";
+  readonly startingAction?: CapsuleAppAction | "continue_revision" | "review_drift";
   readonly canUninstall?: boolean;
   readonly canFixConnection?: boolean;
   readonly dismissBusy?: boolean;
   readonly uninstallBusy: boolean;
+  readonly busyDangerAction?: AppDangerActionKind;
   readonly screenRetryBusy: boolean;
   readonly error?: string;
   readonly notice?: string;
@@ -287,6 +290,16 @@ export default function AppAttentionSection(props: {
     app().primaryAction !== "uninstall_now" &&
     app().state !== "uninstalling";
 
+  const discardDraftBusy = () =>
+    props.busyDangerAction === "confirm_uninstall" ||
+    (props.busyDangerAction === undefined && props.uninstallBusy);
+  const cancelUninstallBusy = () =>
+    props.busyDangerAction === "cancel_uninstall" ||
+    (props.busyDangerAction === undefined && props.uninstallBusy);
+  const uninstallNowBusy = () =>
+    props.startingAction === "uninstall_now" ||
+    props.busyDangerAction === "confirm_uninstall";
+
   const detailsDisclosure = (runId: string) => (
     <details class="ap-problem-details">
       <summary>{t("app.problem.details")}</summary>
@@ -355,7 +368,7 @@ export default function AppAttentionSection(props: {
             variant="secondary"
             type="button"
             busy={props.startingAction === "continue_install"}
-            disabled={props.busy}
+            disabled={props.busy && props.startingAction !== "continue_install"}
             onClick={() => props.actions.continueInstall()}
           >
             {t("app.problem.continueInstall")}
@@ -367,7 +380,6 @@ export default function AppAttentionSection(props: {
             variant="secondary"
             type="button"
             busy={props.screenRetryBusy}
-            disabled={props.screenRetryBusy}
             onClick={() => props.actions.retryScreen(problem)}
           >
             {t("app.problem.screenRetry")}
@@ -379,7 +391,7 @@ export default function AppAttentionSection(props: {
             variant={variant}
             type="button"
             busy={props.startingAction === "retry"}
-            disabled={props.busy}
+            disabled={props.busy && props.startingAction !== "retry"}
             onClick={() => props.actions.retry(problem)}
           >
             {t(!problem.runId && app().applied ? "app.problem.retryInstalled" : "app.problem.retry")}
@@ -486,7 +498,8 @@ export default function AppAttentionSection(props: {
           <Button
             variant="secondary"
             type="button"
-            disabled={props.busy}
+            busy={props.startingAction === "review_drift"}
+            disabled={props.busy && props.startingAction !== "review_drift"}
             onClick={() => props.actions.reviewDrift?.()}
           >
             {t("app.problem.driftCheckReview")}
@@ -497,7 +510,7 @@ export default function AppAttentionSection(props: {
             variant="ghost"
             type="button"
             busy={props.dismissBusy}
-            disabled={props.busy || props.dismissBusy}
+            disabled={props.busy && !props.dismissBusy}
             onClick={() => props.actions.dismissPlan?.(problem().runId)}
           >
             {props.dismissBusy
@@ -516,8 +529,8 @@ export default function AppAttentionSection(props: {
           <Button
             variant="ghost"
             type="button"
-            busy={props.uninstallBusy}
-            disabled={props.busy || props.uninstallBusy}
+            busy={discardDraftBusy()}
+            disabled={props.busy && !discardDraftBusy()}
             onClick={() => props.actions.discardDraft?.()}
           >
             {t("app.problem.discardDraft")}
@@ -564,8 +577,8 @@ export default function AppAttentionSection(props: {
                   <Button
                     variant="secondary"
                     type="button"
-                    busy={props.uninstallBusy}
-                    disabled={props.uninstallBusy}
+                    busy={cancelUninstallBusy()}
+                    disabled={props.busy && !cancelUninstallBusy()}
                     onClick={() => props.actions.cancelUninstall()}
                   >
                     {t("app.uninstall.cancel")}
@@ -578,8 +591,8 @@ export default function AppAttentionSection(props: {
                       <Button
                         variant="danger"
                         type="button"
-                        busy={props.startingAction === "uninstall_now"}
-                        disabled={props.busy}
+                        busy={uninstallNowBusy()}
+                        disabled={props.busy && !uninstallNowBusy()}
                         onClick={() => props.actions.uninstallNow()}
                       >
                         {t("app.uninstall.now")}
@@ -600,7 +613,7 @@ export default function AppAttentionSection(props: {
                         variant={isPrimary(problem(), "retry") ? "primary" : "secondary"}
                         type="button"
                         busy={props.startingAction === "retry"}
-                        disabled={props.busy}
+                        disabled={props.busy && props.startingAction !== "retry"}
                         onClick={() => props.actions.retry(problem())}
                       >
                         {t("app.problem.retry")}
@@ -712,7 +725,7 @@ export default function AppAttentionSection(props: {
                   variant="secondary"
                   type="button"
                   busy={props.startingAction === "continue_revision"}
-                  disabled={props.busy}
+                  disabled={props.busy && props.startingAction !== "continue_revision"}
                   onClick={() => props.actions.continueRevision(revisionPlanId())}
                 >
                   {t("app.progress.continueRevision")}
@@ -757,7 +770,7 @@ export default function AppAttentionSection(props: {
                     variant="secondary"
                     type="button"
                     busy={props.startingAction === "continue_revision"}
-                    disabled={props.busy || revisionWaits()}
+                    disabled={(props.busy && props.startingAction !== "continue_revision") || revisionWaits()}
                     onClick={() => props.actions.continueRevision(revisionPlanId())}
                   >
                     {t("app.progress.continueRevision")}

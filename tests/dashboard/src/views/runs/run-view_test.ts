@@ -11,6 +11,41 @@ const source = readFileSync(
   ),
   "utf8",
 );
+const diagnosticsSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/runs/RunDiagnosticsSection.tsx",
+  ),
+  "utf8",
+);
+const retryActionsSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/runs/run-retry-actions.ts",
+  ),
+  "utf8",
+);
+const decisionActionsSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/runs/run-decision-actions.ts",
+  ),
+  "utf8",
+);
+const completedLaunchSectionSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/runs/RunCompletedLaunchSection.tsx",
+  ),
+  "utf8",
+);
+const approvalPanelSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/runs/RunApprovalPanel.tsx",
+  ),
+  "utf8",
+);
 const planResourceListSource = readFileSync(
   resolve(
     import.meta.dir,
@@ -72,15 +107,21 @@ describe("RunView", () => {
 
   test("a retained Restore Run has a history message and both approval guards apply", () => {
     expect(source).toContain('canApproveRun(r) && reviewState(r) === "ready"');
-    expect(source).toContain('<Show when={canApproveCurrentRun(r()) && !heldUninstallApp(r())}>');
-    expect(source).toContain('if (isRouting() || !r || !canApproveCurrentRun(r) || approve.busy() || heldUninstallApp(r)) return;');
-    expect(source).toContain('if (isRouting() || !ownsApply(attempt) || !canApproveCurrentRun(current) || heldUninstallApp(current)) return;');
-    expect(source).toContain('if (!ok || !ownsApply(attempt) || !canApproveCurrentRun(runLatest()) || approve.busy() || heldUninstallApp(r)) return;');
+    expect(approvalPanelSource).toContain('<Show when={props.canApproveCurrentRun(r()) && !props.heldUninstallApp(r())}>');
+    expect(approvalPanelSource).toMatch(
+      /props\.isRouting\(\)\s*\|\|\s*!r\s*\|\|\s*!props\.canApproveCurrentRun\(r\)\s*\|\|\s*props\.approve\.busy\(\)\s*\|\|\s*props\.heldUninstallApp\(r\)/u,
+    );
+    expect(decisionActionsSource).toMatch(
+      /deps\.isRouting\(\)\s*\|\|\s*!deps\.ownsApply\(attempt\)\s*\|\|\s*!deps\.canApproveCurrentRun\(current\)\s*\|\|\s*deps\.heldUninstallApp\(current\)/u,
+    );
+    expect(approvalPanelSource).toMatch(
+      /!ok\s*\|\|\s*!props\.ownsApply\(attempt\)\s*\|\|\s*!props\.canApproveCurrentRun\(props\.runLatest\(\)\)\s*\|\|\s*props\.approve\.busy\(\)\s*\|\|\s*props\.heldUninstallApp\(r\)/u,
+    );
     expect(source).toContain('if (r.type === "restore" && r.status === "waiting_approval")');
     expect(source).toContain('t("run.summary.restoreApprovalRetired")');
-    expect(source).not.toContain('run.approveConfirm.restore');
-    expect(source).toContain('if (r.type !== "destroy_plan")');
-    expect(source).toContain('title: t("run.approveConfirm.destroyTitle")');
+    expect(source + approvalPanelSource).not.toContain('run.approveConfirm.restore');
+    expect(approvalPanelSource).toContain('if (r.type !== "destroy_plan")');
+    expect(approvalPanelSource).toContain('title: t("run.approveConfirm.destroyTitle")');
     expect(en["run.summary.restoreApprovalRetired"]).toContain("legacy restore request");
     expect(ja["run.summary.restoreApprovalRetired"]).toContain("承認受付は終了");
   });
@@ -88,7 +129,7 @@ describe("RunView", () => {
   test("timeout recovery uses the exact Apply Run -> Plan Run relation", () => {
     const recovery = readFileSync(resolve(import.meta.dir, "../../../../../dashboard/src/lib/apply-run-recovery.ts"), "utf8");
     const controller = readFileSync(resolve(import.meta.dir, "../../../../../dashboard/src/views/runs/run-apply-recovery.ts"), "utf8");
-    expect(source).toContain("createRunApplyRecovery(ownsApply)");
+    expect(decisionActionsSource).toContain("createRunApplyRecovery(deps.ownsApply)");
     expect(controller).toContain("recoverApplyRun(attempt.plan,");
     expect(recovery).toContain("listPlanApplyRuns(plan,");
     expect(recovery).toContain("current?.id === candidate.id && matchesReviewedApplyRun(plan, current)");
@@ -119,7 +160,7 @@ describe("RunView", () => {
     expect(source).not.toContain("useSearchParams");
     // Confirmation is a local review step over structured Run facts. There is
     // no server-error prose fallback and no retired confirmDestructive field.
-    expect(source).toContain("confirmedReview !== true");
+    expect(decisionActionsSource).toContain("confirmedReview !== true");
     expect(source).not.toContain("isDestructiveConfirmationRequired");
     expect(source).not.toContain("confirmDestructive");
   });
@@ -147,16 +188,17 @@ describe("RunView", () => {
   test("try again re-plans through the shared retry selector", () => {
     // Behavior lives in lib/run-retry.ts (tests/dashboard/src/views/runs/
     // run-retry_test.ts); the run page and the app page both call it.
-    expect(source).toContain("defaultRetryPlanApi(revisionRetryAttempts, rollbackAttemptKeys,");
-    expect(source).toContain("rollbackAttemptKeys.clear();");
-    expect(source).toContain("retryPlanForRun(currentRun, capsule, retryApi, isCurrent)");
-    expect(source).toContain("const capsule = await getCapsule(instId, { isCurrent });");
+    expect(decisionActionsSource).toContain('import("./run-retry-actions.ts")');
+    expect(retryActionsSource).toContain("defaultRetryPlanApi(revisionRetryAttempts, rollbackAttemptKeys,");
+    expect(decisionActionsSource).toContain("rollbackAttemptKeys.clear();");
+    expect(retryActionsSource).toContain("retryPlanForRun(currentRun, capsule, retryApi, isCurrent)");
+    expect(retryActionsSource).toContain("const capsule = await getCapsule(instId, { isCurrent });");
   });
 
   test("a failed first-install Plan abandons its stale snapshot before rebuilding from latest source", () => {
-    const restart = source.slice(
-      source.indexOf("const restartFailedInitialPlan"),
-      source.indexOf("const retryPlan"),
+    const restart = retryActionsSource.slice(
+      retryActionsSource.indexOf("export async function runRestartFailedInitialPlan"),
+      retryActionsSource.indexOf("export async function runRetryPlan"),
     );
     expect(restart).toContain('currentRun.type !== "plan"');
     expect(restart).toContain("currentCapsule.currentStateGeneration !== 0");
@@ -175,11 +217,11 @@ describe("RunView", () => {
       restart.indexOf("await abandonUnappliedCapsule"),
     );
     expect(restart.indexOf("await abandonUnappliedCapsule")).toBeLessThan(
-      restart.indexOf("navigate("),
+      restart.indexOf("input.navigate("),
     );
-    expect(source).toContain("ordinaryRetryAllowed()");
+    expect(approvalPanelSource).toContain("props.ordinaryRetryAllowed()");
     expect(source).toContain("capsuleLatest()?.id !== r.capsuleId");
-    expect(source).toContain('t("run.restartLatestSource")');
+    expect(approvalPanelSource).toContain('t("run.restartLatestSource")');
     expect(ja["run.restartLatestSource"]).toContain("最新のソース");
     expect(en["run.restartLatestSource"]).toContain("latest source");
     expect(ja["run.restartLatestSourceConfirm.message"]).toContain(
@@ -190,22 +232,23 @@ describe("RunView", () => {
     );
   });
 
-  test("terminal applies clear the install-config list cache with the rest", () => {
-    expect(source).toContain("clearInstallConfigListCache(workspaceId)");
+  test("terminal applies clear the install-config list cache synchronously via its reset bridge", () => {
+    expect(source).toContain("clearLoadedInstallConfigListCache(workspaceId)");
+    expect(source).toContain("clearLoadedCapsuleListCache(workspaceId)");
   });
 
   test("cancelling a run requires an explicit named confirmation", () => {
     expect(source).toContain("useConfirmDialog");
-    expect(source).toContain('t("run.cancelConfirm.title")');
-    expect(source).toContain(
+    expect(approvalPanelSource).toContain('t("run.cancelConfirm.title")');
+    expect(approvalPanelSource).toContain(
       't("run.cancelConfirm.message", { name, operation })',
     );
-    expect(source).toContain(
+    expect(approvalPanelSource).toContain(
       't("run.cancelConfirm.messageGeneric", { operation })',
     );
-    expect(source).toContain("onClick={() => void confirmCancel()}");
+    expect(approvalPanelSource).toContain("onClick={() => void confirmCancel()}");
     // The one-click path must be gone.
-    expect(source).not.toContain("onClick={() => void cancel.run()}");
+    expect(source + approvalPanelSource).not.toContain("onClick={() => void cancel.run()}");
     expect(ja["run.cancelConfirm.message"]).toContain("{name}");
     expect(ja["run.cancelConfirm.message"]).toContain("{operation}");
     expect(en["run.cancelConfirm.message"]).toContain("{name}");
@@ -251,5 +294,115 @@ describe("RunView", () => {
     expect(planResourceListSource).toContain(
       't("run.resources.more", { n: hiddenCount() })',
     );
+  });
+
+  test("appHandoff is reactive across SPA run transitions and loads lazily only when handoff params exist", () => {
+    expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/app-handoff\.ts"/mu);
+    expect(source).toContain('const loadAppHandoffModule = routeModule(() => import("../../lib/app-handoff.ts"));');
+    expect(source).toContain("hasAppHandoffSearchParams(routeLocation.search)");
+    expect(source).toContain("appHandoffModule()?.appHandoffFromSearch(routeLocation.search)");
+    expect(source).not.toContain('typeof location === "undefined" ? "" : location.search');
+    expect(source).toContain("appHandoffModule()?.appendAppHandoff(path, handoff)");
+    expect(retryActionsSource).toContain("appendAppHandoff(restartPath, input.appHandoff())");
+    expect(retryActionsSource).toContain("appendAppHandoff(`/runs/${newRunId}`, input.appHandoff())");
+    expect(source).toContain("appHandoffModule()?.createAppHandoffConnectHref(");
+    expect(source).toContain("appHandoff()!.product");
+    expect(completedLaunchSectionSource).toContain("!props.appHandoff() &&");
+  });
+
+  test("applyRunHref preserves verified RunGroup return params and stopGoBack restores group or app history return context", () => {
+    const applyHrefBlock = source.slice(
+      source.indexOf("const applyRunHref ="),
+      source.indexOf("const linkedApplyHref ="),
+    );
+    expect(source).toContain("const withRunGroupOrigin = (path: string) => {");
+    expect(source).toContain("const groupId = groupReturnPath() ? runLatest()?.runGroupId : undefined;");
+    expect(applyHrefBlock).toContain("withRunGroupOrigin(withAppHistoryOrigin(withHandoff))");
+
+    const stopGoBackIndex = approvalPanelSource.indexOf('t("run.stopGoBack")');
+    expect(stopGoBackIndex).toBeGreaterThan(0);
+    const stopGoBackBlock = approvalPanelSource.slice(stopGoBackIndex - 850, stopGoBackIndex);
+    expect(stopGoBackBlock).toContain("const groupPath = props.groupReturnPath();");
+    expect(stopGoBackBlock).toContain("if (groupPath) {\n                props.navigate(groupPath);");
+    expect(stopGoBackBlock).toContain('props.navigate("/apps");');
+    expect(stopGoBackBlock).toContain("const key = props.verifiedAppHistoryReturnKey(id);");
+    expect(stopGoBackBlock).toContain("props.appReturnHref(id),");
+    expect(stopGoBackBlock).toContain("key ? { state: { takosumiAppHistory: key }, scroll: false } : undefined");
+  });
+
+  test("post-apply readiness avoids polling flicker, bounds unavailable retries, and exposes manual retry", () => {
+    expect(completedLaunchSectionSource).toContain("const READINESS_UNAVAILABLE_WAIT_MS = 30_000;");
+    expect(completedLaunchSectionSource).toContain("const completedRunReadinessState = createMemo");
+    expect(completedLaunchSectionSource).toContain("const readinessReadRefused = () =>");
+    expect(completedLaunchSectionSource).toContain("if (readinessReadRefused()) return;");
+    expect(completedLaunchSectionSource).toContain("unavailablePollAttempts >= READINESS_UNAVAILABLE_MAX_RETRIES");
+    expect(completedLaunchSectionSource).toContain("now - unavailablePollStartedAt >= READINESS_UNAVAILABLE_WAIT_MS");
+    expect(source).toContain("retry: retryCompletedRunReadiness");
+    expect(completedLaunchSectionSource).toContain("const retryCompletedRunReadiness = () => {");
+  });
+
+  test("missing diagnostic message falls back to localized copy instead of hardcoded English", () => {
+    const diagnosticRow = diagnosticsSource.slice(
+      diagnosticsSource.indexOf("function DiagnosticRow("),
+      diagnosticsSource.indexOf("export default function RunDiagnosticsSection("),
+    );
+    expect(diagnosticRow).not.toContain('?? "diagnostic"');
+    expect(diagnosticRow).toContain(
+      "diagnosticDisplayText(props.diagnostic.message) ??",
+    );
+    expect(diagnosticRow).toContain('t("run.diagnostics.logs")');
+    expect(ja["run.diagnostics.logs"]).toBe("診断ログ");
+    expect(ja["run.diagnostics.logs"]).not.toMatch(/diagnostic/iu);
+    expect(en["run.diagnostics.logs"]).toBe("Diagnostic logs");
+  });
+
+  test("Wave 8C: RunView lazy-loads heavy conditional sections under ErrorBoundary + Suspense, narrows control-api, and memoizes changesByAction", () => {
+    const completedLaunchSource = readFileSync(
+      resolve(
+        import.meta.dir,
+        "../../../../../dashboard/src/views/runs/run-completed-launch.ts",
+      ),
+      "utf8",
+    );
+    expect(source).not.toContain('from "../../lib/control-api.ts"');
+    expect(source).not.toContain('from "../../lib/control-api-install.ts"');
+    expect(source).not.toContain('from "../../lib/run-retry.ts"');
+    expect(source).not.toContain('from "takosumi-contract/redaction"');
+    expect(source).toContain('const PlanResourceList = lazy(routeModule(() => import("../../components/run/PlanResourceList.tsx"), loadRunReviewMessages));');
+    expect(source).toContain('const PolicyReasonList = lazy(routeModule(() => import("../../components/run/PolicyReasonList.tsx"), loadRunReviewMessages));');
+    expect(source).toContain('const CostSummary = lazy(routeModule(() => import("../../components/run/CostSummary.tsx"), loadRunReviewMessages));');
+    expect(source).toContain('const loadRunExpertDetails = () => import("./RunExpertDetails.tsx");');
+    expect(source).toContain('const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"), loadErrorCopyMessages);');
+    expect(decisionActionsSource).toContain('const loadRunRetryActions = routeModule(() => import("./run-retry-actions.ts"));');
+    expect(source).toContain('import { clearLoadedInstallConfigListCache } from "../../lib/install-config-list-reset.ts";');
+    expect(source).not.toContain("loadInstallConfigList");
+    expect(completedLaunchSource).toContain('const loadUiSurfaceInterfaces = routeModule(() => import("../../lib/ui-surface-interfaces.ts"));');
+    expect(source).toContain('const RunDiagnosticsSection = lazy(routeModule(() => import("./RunDiagnosticsSection.tsx")));');
+    expect(source).toContain('const RunExpertDetails = lazy(routeModule(loadRunExpertDetails));');
+    expect(source).toContain('const ProviderResolutionTable = lazy(');
+    expect(source).toContain('loadRunExpertDetails().then((mod) => ({ default: mod.ProviderResolutionTable }))');
+    expect(source).toContain('const RunChangesDetails = lazy(');
+    expect(source).toContain('loadRunExpertDetails().then((mod) => ({ default: mod.RunChangesDetails }))');
+    expect(source).toContain("<LazySectionError");
+    expect(source).toContain("chunkLoadErrorMessage(cause, t)");
+    expect(source).toContain("const changesByAction = createMemo(");
+    expect(source).not.toContain("changes().filter((c) => c.action === action)");
+    expect(source.match(/<ErrorBoundary\b/gu)?.length).toBeGreaterThanOrEqual(8);
+    expect(source).toContain("function DiagnosticPre(");
+    expect(source).toContain("getRunLogs(");
+  });
+
+  test("PlanResourceList suppresses its top divider when mounted as the first child of a Card", () => {
+    const planResourceListCss = readFileSync(
+      resolve(import.meta.dir, "../../../../../dashboard/src/components/run/PlanResourceList.css"),
+      "utf8",
+    );
+    const firstChildRule = planResourceListCss.match(
+      /\.wa-plan-resources:first-child\s*\{[^}]*\}/u,
+    )?.[0];
+    expect(firstChildRule).toBeDefined();
+    expect(firstChildRule).toContain("margin-top: 0;");
+    expect(firstChildRule).toContain("padding-top: 0;");
+    expect(firstChildRule).toContain("border-top: 0;");
   });
 });

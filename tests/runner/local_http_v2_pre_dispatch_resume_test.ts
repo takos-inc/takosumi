@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { deflateRawSync } from "node:zlib";
 import {
@@ -34,16 +34,82 @@ if (import.meta.main && mode === "--pre-dispatch-resume-supervisor") {
   await runHttpChildFixture(Bun.argv[3] ?? "", Bun.argv[4] ?? "");
 }
 
+interface ActiveTestScope {
+  aborted: boolean;
+}
+
+const activeTestScopes = new Set<ActiveTestScope>();
+const activeSupervisors = new Set<Bun.Subprocess<"pipe", "pipe", "ignore">>();
+const activeProxies = new Set<ReturnType<typeof Bun.serve>>();
+
+function runTrackedTest(
+  execute: () => Promise<void>,
+): () => Promise<void> {
+  return async () => {
+    const scope: ActiveTestScope = { aborted: false };
+    activeTestScopes.add(scope);
+    try {
+      await execute();
+    } catch (error) {
+      if (scope.aborted) return;
+      throw error;
+    } finally {
+      activeTestScopes.delete(scope);
+    }
+  };
+}
+
+async function stopSupervisorBounded(
+  proc: Bun.Subprocess<"pipe", "pipe", "ignore">,
+): Promise<void> {
+  activeSupervisors.delete(proc);
+  if (proc.exitCode !== null) return;
+  try {
+    proc.stdin.end();
+  } catch {
+    // Stdin may already be closed.
+  }
+  try {
+    proc.kill("SIGTERM");
+  } catch {
+    // Process may have already exited.
+  }
+  const exited = await Promise.race([
+    proc.exited.then(() => true),
+    Bun.sleep(2_000).then(() => false),
+  ]);
+  if (!exited && proc.exitCode === null) {
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // Process may have exited before SIGKILL.
+    }
+    await Promise.race([proc.exited.catch(() => null), Bun.sleep(2_000)]);
+  }
+}
+
 if (
   mode !== "--pre-dispatch-resume-supervisor" &&
   mode !== "--pre-dispatch-resume-http-child"
-)
+) {
+  afterEach(async () => {
+    for (const scope of activeTestScopes) scope.aborted = true;
+    activeTestScopes.clear();
+    for (const activeProxy of activeProxies) {
+      activeProxies.delete(activeProxy);
+      activeProxy.stop(true);
+    }
+    await Promise.all(
+      [...activeSupervisors].map((proc) => stopSupervisorBounded(proc)),
+    );
+  }, 15_000);
+
   test.skipIf(
     process.platform !== "linux" ||
       (process.arch !== "x64" && process.arch !== "arm64"),
   )(
     "local v2 adapter resumes a pre-dispatch interruption on the same serving Runner",
-    async () => {
+    runTrackedTest(async () => {
       const fixtureRoot = await mkdtemp(
         join(tmpdir(), "takosumi-pre-dispatch-resume-"),
       );
@@ -96,6 +162,7 @@ if (
         ],
         { stdin: "pipe", stdout: "pipe", stderr: "ignore", env },
       );
+      activeSupervisors.add(supervisor);
       const lines = lineReader(supervisor.stdout);
       let supervisorClosed = false;
       let proxy: ReturnType<typeof Bun.serve> | undefined;
@@ -229,6 +296,7 @@ if (
             return upstream;
           },
         });
+        activeProxies.add(proxy);
 
         const storedStates: LocalOpenTofuStateArtifact[] = [];
         const storedOutputs: unknown[] = [];
@@ -351,23 +419,28 @@ if (
         expect(
           (await readFile(applyCalls, "utf8")).trim().split("\n"),
         ).toHaveLength(1);
+
+        supervisor.stdin.write("stop\n");
+        expect(await lines.next()).toBe("stop-received");
+        expect(await lines.next()).toBe("runner-settled");
+        expect(await lines.next()).toBe("supervisor-closed");
+        const closed = await lines.next();
+        expect(closed.startsWith("closed:0:")).toBe(true);
+        supervisorClosed = closed.startsWith("closed:0:");
+        expect(await supervisor.exited).toBe(0);
       } finally {
-        proxy?.stop(true);
-        if (supervisor.exitCode === null) {
-          supervisor.stdin.write("stop\n");
-          expect(await lines.next()).toBe("stop-received");
-          expect(await lines.next()).toBe("runner-settled");
-          expect(await lines.next()).toBe("supervisor-closed");
-          const closed = await lines.next();
-          supervisorClosed = closed.startsWith("closed:0:");
-          const exitCode = await supervisor.exited;
-          if (supervisorClosed) expect(exitCode).toBe(0);
+        if (proxy) {
+          activeProxies.delete(proxy);
+          proxy.stop(true);
         }
+        await lines.close();
+        await stopSupervisorBounded(supervisor);
         if (supervisorClosed)
           await rm(fixtureRoot, { recursive: true, force: true });
       }
-    },
+    }),
   );
+}
 
 function fakeTofu(callsFile: string): string {
   const quotedCalls = `'${callsFile.replaceAll("'", "'\\''")}'`;
@@ -464,6 +537,13 @@ async function runSupervisorFixture(
 ): Promise<void> {
   let owner: RunRootOwnership | undefined;
   let supervisor: PreparationV2ChildSupervisor | undefined;
+  let settled:
+    | Promise<
+      | { readonly ok: true; readonly result: { readonly exitCode: number | null; readonly signalCode: string | null } }
+      | { readonly ok: false }
+    >
+    | undefined;
+  const stopWatcher = createStopWatcher();
   try {
     owner = await acquireRunRootOwnership(runRoot);
     supervisor = new PreparationV2ChildSupervisor(runRoot, owner);
@@ -483,13 +563,17 @@ async function runSupervisorFixture(
       ],
       { env, drainTimeoutMs: 5_000, retryIntervalMs: 20 },
     );
-    const settled = run.then(
+    settled = run.then(
       (result) => ({ ok: true as const, result }),
       () => ({ ok: false as const }),
     );
-    const port = await waitForPort(portFile, settled);
+    const port = await waitForPort(portFile, settled, stopWatcher.promise);
     process.stdout.write(`ready:${port}\n`);
-    await waitForStopCommand();
+    const trigger = await stopWatcher.promise;
+    if (trigger === "abort") {
+      await stopRunnerWithGrace(supervisor, settled);
+      process.exit(1);
+    }
     process.stdout.write("stop-received\n");
     if (!supervisor.signalRunner("SIGTERM"))
       throw new Error("runner stop refused");
@@ -507,8 +591,12 @@ async function runSupervisorFixture(
     await owner.close();
     process.stdout.write("closed:0:drained\n");
   } catch {
+    stopWatcher.close();
+    await stopRunnerWithGrace(supervisor, settled);
     process.stdout.write("fixture-failed\n");
-    process.exitCode = 1;
+    process.exit(1);
+  } finally {
+    stopWatcher.close();
   }
 }
 
@@ -517,32 +605,69 @@ async function runHttpChildFixture(
   portFile: string,
 ): Promise<void> {
   let owner: RunRootOwnership | undefined;
+  let running: Awaited<ReturnType<typeof startRunnerHttpServer>> | undefined;
+  let requestedShutdownCode: number | undefined;
+  let startupComplete = false;
+  let shutdownStarted = false;
+  const executeShutdown = (code: number) => {
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+    if (code !== 0) {
+      setTimeout(() => process.exit(code), 2_000).unref();
+    }
+    const cleanup = running ? running.close() : owner?.close() ?? Promise.resolve();
+    void cleanup.then(
+      () => process.exit(code),
+      () => process.exit(1),
+    );
+  };
+  const requestShutdown = (code: number) => {
+    requestedShutdownCode ??= code;
+    if (startupComplete) executeShutdown(requestedShutdownCode);
+  };
+  const isIpcDisconnected = (): boolean => process.connected === false;
+  const onSignal = () => requestShutdown(0);
+  const onDisconnect = () => requestShutdown(1);
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+  process.on("disconnect", onDisconnect);
   try {
     owner = await adoptRunRootOwnershipFromStdin(runRoot);
-    const running = await startRunnerHttpServer({
+    if (requestedShutdownCode !== undefined || isIpcDisconnected()) {
+      executeShutdown(requestedShutdownCode ?? 1);
+      return;
+    }
+    running = await startRunnerHttpServer({
       hostname: "127.0.0.1",
       port: 0,
       localPreparationV2: true,
       runRootOwnership: owner,
     });
     owner = undefined;
+    if (requestedShutdownCode !== undefined || isIpcDisconnected()) {
+      executeShutdown(requestedShutdownCode ?? 1);
+      return;
+    }
     await writeFile(portFile, String(running.server.port), { flag: "wx" });
-    process.on("SIGTERM", () => {
-      void running.close().then(
-        () => process.exit(0),
-        () => process.exit(1),
-      );
-    });
+    startupComplete = true;
+    if (requestedShutdownCode !== undefined || isIpcDisconnected()) {
+      executeShutdown(requestedShutdownCode ?? 1);
+      return;
+    }
     await new Promise<void>(() => {});
   } catch {
-    await owner?.close().catch(() => {});
-    process.exitCode = 1;
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
+    process.off("disconnect", onDisconnect);
+    await (running ? running.close() : owner?.close())?.catch(() => {});
+    process.exit(1);
   }
 }
 
 async function waitForPort(
   path: string,
   settled: Promise<{ readonly ok: true } | { readonly ok: false }>,
+  stopped: Promise<StopTrigger>,
 ): Promise<number> {
   const deadline = performance.now() + 5_000;
   for (;;) {
@@ -553,27 +678,85 @@ async function waitForPort(
       // The child publishes this only after the HTTP listener is ready.
     }
     const result = await Promise.race([
-      settled,
+      settled.then((outcome) => ({ kind: "settled" as const, outcome })),
+      stopped.then((trigger) => ({ kind: "stopped" as const, trigger })),
       Bun.sleep(10).then(() => undefined),
     ]);
-    if (result && !result.ok)
+    if (result?.kind === "stopped")
+      throw new Error("Runner supervisor stopped before listen");
+    if (result?.kind === "settled" && !result.outcome.ok)
       throw new Error("Runner child failed before listen");
     if (performance.now() >= deadline)
       throw new Error("Runner child listen timed out");
   }
 }
 
-function waitForStopCommand(): Promise<void> {
-  return new Promise((resolve) => {
-    process.stdin.setEncoding("utf8");
-    const onData = (chunk: string) => {
-      if (!chunk.includes("stop\n")) return;
-      process.stdin.off("data", onData);
-      process.stdin.pause();
-      resolve();
-    };
-    process.stdin.on("data", onData);
+type StopTrigger = "stop-command" | "abort";
+
+function createStopWatcher(): {
+  readonly promise: Promise<StopTrigger>;
+  readonly close: () => void;
+} {
+  let resolved = false;
+  let buffered = "";
+  let resolveStop!: (trigger: StopTrigger) => void;
+  const promise = new Promise<StopTrigger>((resolve) => {
+    resolveStop = resolve;
   });
+  const finish = (trigger: StopTrigger) => {
+    if (resolved) return;
+    resolved = true;
+    cleanup();
+    resolveStop(trigger);
+  };
+  const onData = (chunk: string) => {
+    buffered += chunk;
+    if (buffered.includes("stop\n")) finish("stop-command");
+  };
+  const onAbort = () => finish("abort");
+  const cleanup = () => {
+    process.stdin.off("data", onData);
+    process.stdin.off("end", onAbort);
+    process.stdin.off("close", onAbort);
+    process.off("SIGTERM", onAbort);
+    process.off("SIGINT", onAbort);
+    process.stdin.pause();
+  };
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", onData);
+  process.stdin.once("end", onAbort);
+  process.stdin.once("close", onAbort);
+  process.on("SIGTERM", onAbort);
+  process.on("SIGINT", onAbort);
+  return { promise, close: cleanup };
+}
+
+async function stopRunnerWithGrace(
+  supervisor: PreparationV2ChildSupervisor | undefined,
+  settled: Promise<{ readonly ok: true } | { readonly ok: false }> | undefined,
+): Promise<void> {
+  if (!supervisor || !settled) return;
+  const deadline = performance.now() + 1_500;
+  let signaled = false;
+  while (performance.now() < deadline) {
+    if (supervisor.signalRunner("SIGTERM")) {
+      signaled = true;
+      break;
+    }
+    const done = await Promise.race([
+      settled.then(() => true),
+      Bun.sleep(10).then(() => false),
+    ]);
+    if (done) return;
+  }
+  const exitedGracefully = await Promise.race([
+    settled.then(() => true),
+    Bun.sleep(signaled ? 1_500 : 100).then(() => false),
+  ]);
+  if (!exitedGracefully) {
+    supervisor.signalRunner("SIGKILL");
+    await Promise.race([settled, Bun.sleep(1_000)]);
+  }
 }
 
 function lineReader(stream: ReadableStream<Uint8Array>) {
@@ -593,6 +776,9 @@ function lineReader(stream: ReadableStream<Uint8Array>) {
         if (done) throw new Error("supervisor fixture exited before status");
         buffered += decoder.decode(value, { stream: true });
       }
+    },
+    async close(): Promise<void> {
+      await reader.cancel().catch(() => {});
     },
   };
 }

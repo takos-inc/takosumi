@@ -7,7 +7,7 @@ import {
 } from "../../../../dashboard/src/lib/billing-format.ts";
 import { ControlApiError } from "../../../../dashboard/src/lib/control-api-error.ts";
 import { friendlyError } from "../../../../dashboard/src/lib/error-copy.ts";
-import { setLocale, t } from "../../../../dashboard/src/i18n/index.ts";
+import { locale, setLocale, t } from "../../../../dashboard/src/i18n/index.ts";
 
 describe("billing-format defensive NaN guards & usage formatting", () => {
   test("formatUsdMicros and formatBillingNumber never render NaN", () => {
@@ -30,6 +30,30 @@ describe("billing-format defensive NaN guards & usage formatting", () => {
     expect(formatUsageAmount("not-a-number", "USD")).toBe("-");
     expect(formatUsageAmount(undefined, "USD")).toBe("-");
     setLocale("ja");
+  });
+
+  test("display provider decimals without rounding a balance away or changing its sign", () => {
+    const previous = locale();
+    try {
+      for (const lang of ["en", "ja"] as const) {
+        setLocale(lang);
+        expect(formatUsageAmount("0.000001", "USD")).toBe("$0.000001");
+        expect(formatUsageAmount("0.000000", "USD")).toBe("$0.00");
+        expect(formatUsageAmount("-0.000000", "USD")).toBe("$0.00");
+        expect(formatUsageAmount("-0.0000010", "USD")).toBe("-$0.000001");
+        expect(formatUsageAmount("0004.999999", "usd")).toBe("$4.999999");
+        expect(formatUsageAmount("9007199254740993.01", "USD")).toBe("$9,007,199,254,740,993.01");
+        expect(formatUsageAmount("0.012345678912", "CREDITS")).toBe("0.012345678912 CREDITS");
+        expect(formatUsageAmount("0.00000000000000000000000000000000000003")).toBe("0.00000000000000000000000000000000000003");
+        expect(formatUsageAmount("0.1", "JPY")).toMatch(/^[¥￥]0\.1$/u);
+        expect(formatUsageAmount("100.0000", "JPY")).toMatch(/^[¥￥]100$/u);
+        for (const input of ["", " ", "1e-5", "0x20", "NaN", "-Infinity", "-.", "1.2.3", "9".repeat(41)]) {
+          expect(formatUsageAmount(input, "USD")).toBe("-");
+        }
+      }
+    } finally {
+      setLocale(previous);
+    }
   });
 
   test("budgetUsagePercent calculates bounded utilization from spent or remaining", () => {

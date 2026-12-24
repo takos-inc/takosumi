@@ -401,6 +401,65 @@ rollback owner; restoring it also restores its former fail-closed login503.
 Any upload, activation or final-smoke ambiguity remains incomplete; no mutation
 is retried. Production and other targets are outside this surface.
 
+### Raise shared staging installation limits
+
+This one-time change lets staging users install more apps without deleting
+existing apps or sources. Review the current private staging config and edit
+only these two double-quoted strings under `[vars]`. The current values must
+be `"5"` and `"10"`, respectively.
+
+```toml
+TAKOSUMI_FREE_MAX_CAPSULES = "25"
+TAKOSUMI_FREE_MAX_SOURCES = "50"
+```
+
+Use a clean pinned checkout and the serving Platform release receipt for all
+three pins. After independent review, run the following command.
+
+```sh
+bun run deploy -- takosumi-platform-staging-install-limits apply \
+  --config /absolute/operator-private/wrangler.staging.toml \
+  --predecessor <platform-version> --entry-digest <sha256:entry> \
+  --dashboard-digest <sha256:dashboard>
+```
+
+The Worker and dashboard bytes, Runner image, authentication, billing,
+connection and Run limits must match the predecessor. The existing derived
+cap on untouched drafts follows the app limit from 15 to 75. No data is
+removed. Confirm the serving Version and login check, then try the intended
+install. If publication is incomplete, inspect the tagged Version and serving
+history before acting. Restore the predecessor Version and private config to
+restore the former limits. Existing records above those limits remain stored.
+
+### Qualify Store installs on shared staging
+
+Once the app and source limits are 25 and 50, the same surface accepts three
+separate changes. Use the command above with one action in place of `apply`.
+Each action needs independent review, the current serving Version and both
+artifact digests. Keep the other settings identical to that Version.
+
+- `apply-daily-runs` changes `TAKOSUMI_RUN_QUOTA_MAX_PER_DAY` from 30 to 60.
+  It requires the monthly limit of 200, concurrency of 1 and 600000 ms
+  timeout. Check the rolling usage display after activation.
+- `remove-run-counts` removes both rolling Run count limits on shared staging.
+  In the private candidate config, delete only the adjacent lines
+  `TAKOSUMI_RUN_QUOTA_MAX_PER_DAY = "60"` and
+  `TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH = "200"`. The pinned serving Version
+  must have both values. Preserve concurrency 1, timeout 600000 ms,
+  `TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT`, billing and all other settings.
+  Verify that both count limits are absent and the concurrency and timeout
+  limits still apply. This action cannot target production.
+- `apply-tls-provider` appends `,registry.opentofu.org/hashicorp/tls` to
+  `TAKOSUMI_ALLOWED_PROVIDERS`. Verify the selected module's lock and the
+  Runner mirror first. The prior list must contain takos-inc/edge and must
+  contain only unqualified source pairs. Check the module again on the same
+  commit. Provider availability does not authorize a paid Plan.
+
+If login readback fails after activation, check the latest and serving
+Versions and use the code lane's read-only `confirm` before any further
+change. To revert, check active work and restore the matching previous
+Version and private settings. Retain apps, usage and execution records.
+
 ### Enable Hosted auth maintenance in shared staging
 
 The five-minute staging schedule can complete Hosted session revocations after
@@ -490,14 +549,39 @@ below. The official staging release admits only this exact optional third
     "id": "hosted-workspace-billing",
     "slot": "workspace.billing",
     "href": "/api/v1/billing",
-    "label": "Usage and billing",
+    "label": "使用量と課金",
     "labels": {
-      "en": "Usage and billing"
+      "en": "Usage and billing",
+      "ja": "使用量と課金"
     },
     "presentation": "link"
   }]
 }
 ```
+
+To opt into the Next Account screen in staging, replace just the single
+`href` above with `/api/v1/billing/account`. Preserve the ID, labels and
+presentation. The selected Workspace is added at navigation time. This
+choice does not supply payment authority or configure the Hosted operator
+binding. Without that binding the private handler stays unavailable.
+
+For HTML account form submissions, a lost dashboard response or a receiver
+status of 401, 403, 409 or 503 shows a localized recovery page. The page
+preserves the failure status and links only to a fresh authenticated GET
+for the same workspace. It never repeats a mutation or displays the
+receiver's error body. Check the current subscription before resubmitting.
+
+For HTML quote forms, a missing service selection or a 400 from Hosted
+shows localized input guidance and the same workspace link. The gateway
+does not echo payment details or replay the request. API clients retain
+their JSON errors.
+
+The same selected account route can read a statement at
+`GET /api/v1/billing/account/statement`. The only query fields are the
+selected `workspaceId`, the period start `startMs` in UTC epoch milliseconds
+and a nonnegative payment offset `after`. The Hosted receiver rechecks
+membership and the organization binding before returning that page. The
+statement path cannot submit a purchase or serve as a Dashboard entry.
 
 The official recipe requires `TAKOSUMI_SHARED_AUTH_PROFILE=shared-account` and
 `TAKOSUMI_SHARED_AUTH_ORIGIN=https://app-staging.takosumi.com` in the staging
@@ -510,12 +594,14 @@ an alias handler is not accepted. Contributions may be omitted to add no
 Dashboard entries; the descriptor's catalog entry and capability declarations
 are unaffected. Each supplied contribution must be an explicit
 `workspace.billing` link to `/api/v1/billing`, `/api/v1/billing/subscription`,
-or `/api/v1/billing/top-up`. The Dashboard adds the selected `workspaceId` to
+`/api/v1/billing/top-up`, or `/api/v1/billing/account`. The Dashboard adds the selected `workspaceId` to
 the full-document URL. Native presentation, omitted presentation and
 inline-frame/embed are unsupported, and `billing.commercial.v1` must not be
 advertised by this descriptor. Duplicate descriptors are checked after merge.
 
-The bridge accepts GET on those three documents. It also accepts
+The bridge accepts GET on those documents. The Account page requires its
+own link and only admits its dedicated quote, approve and cancel POST
+forms with the selected Workspace and same-origin checks. The bridge also accepts
 `POST /api/v1/billing?workspaceId=<selected>` for a command-free selected
 Workspace view: the bounded JSON or form body must contain only `workspaceId`,
 equal to the one required query selector. The existing private bridge retains
@@ -568,6 +654,90 @@ continuation RPC composition. A valid descriptor or a successful synthetic RPC
 test supplies no Financial permission. Keep the route inactive until those
 owning deployment and binding readbacks are qualified; an unavailable selected
 consumer must refuse rather than fall back to another billing path.
+
+### Optional staging payment method portal
+
+The shared-account staging Worker serves `/account/payment-method` only with
+the dedicated `workspace.billing` link to `/api/v1/billing/account` on the
+`HOSTED` billing route. The private `fetchNextPaymentMethod(request)` RPC
+authenticates the session and resolves current Workspace access. Processor
+return pages receive no cookie and require a new same-origin POST to finish.
+If the portal cannot serve a confirmation or cancellation page, the Web
+gateway keeps the failure status and offers a read-only link to billing for
+the same Workspace. It does not repeat the operation or copy the setup
+reference into the link. A redirect or an unusable success response on the
+return path yields 503. API callers retain their existing response format.
+
+Set the platform Worker variable `TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN`
+to the operator's exact external HTTPS checkout origin, without a trailing
+slash, path, credentials or wildcard. Keep it aligned with the independent
+processor allowlist in the payment service. Missing or invalid configuration
+blocks setup before a session starts. Account reads and existing billing
+routes do not require this variable.
+
+For the shared staging Account link, the owning surface
+`takosumi-platform-staging-next-account` supports a separate
+`allow-checkout --checkout-origin https://checkout.stripe.com` action.
+The origin must be reviewed separately against the private receiver and
+passed immediately after the action. Never derive this argument from the
+proposed file. Start with the current private configuration and
+add only `TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN = "https://checkout.stripe.com"`
+under `[vars]`. Pass `--config`, `--predecessor`, `--hosted-version`,
+`--entry-digest` and `--dashboard-digest` from the current serving releases.
+This action requires an existing Account-only link, a clean source pin and
+the same Worker and dashboard artifacts. It does not enable registration or
+sales on the organization service. Remove permission by restoring the
+immediately preceding Worker version and the previous private configuration.
+
+### Runner billing for one shared staging Workspace
+
+First publish and verify the Control code with the existing private config.
+The serving Version must already expose `PrivateRunnerExecutionWorker` and
+`PrivateRunnerObservationWorker` and use the shared-account Account link.
+Review the selected Workspace, the Control D1 observation schema, the Hosted
+checkout, approval, signed measurement and settlement configuration separately.
+Use the sole serving Hosted Version and both digests from the serving Control
+release. The activation accepts no code, dashboard or unrelated binding changes.
+
+Copy the private config outside the repository. Add these three lines under
+its existing `[vars]`, replacing the placeholder with the reviewed Workspace ID.
+
+```toml
+TAKOSUMI_BILLING_REQUIRED = "1"
+TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS = "1"
+TAKOSUMI_STAGING_RUNNER_WORKSPACE_ID = "<workspace-id>"
+```
+
+Append this separate block in the order shown. Preserve the existing `HOSTED`
+service for Account requests.
+
+```toml
+[[services]]
+binding = "TAKOSUMI_BILLING"
+service = "takosumi-hosted-staging"
+entrypoint = "HostedBillingEntrypoint"
+```
+
+Pass the independently reviewed Workspace ID immediately after `apply`.
+Keep the clean source pin beside the proposed private config.
+
+```sh
+bun run deploy -- takosumi-platform-staging-runner-billing apply \
+  --workspace-id "$WORKSPACE_ID" --config "$CONFIG" \
+  --predecessor "$CONTROL_VERSION" --hosted-version "$HOSTED_VERSION" \
+  --entry-digest "$ENTRY_DIGEST" --dashboard-digest "$DASHBOARD_DIGEST"
+bun run deploy -- takosumi-platform-staging status --config "$CONFIG"
+```
+
+Status checks the exact Workspace, three variables, RPC target and private
+handlers. It reports binding names and types only. Use the activated config
+unchanged for subsequent `takosumi-platform-staging-code` updates. The activation
+does not prove an actual purchase or execution. Verify the selected official
+Run and an unaffected self-managed Run separately. On an uncertain upload or
+promotion, inspect Version history and current traffic before any further write.
+Keep the scope pinned through all outstanding work. To reverse, stop new
+approvals, reconcile reservations and settlement retries, then restore the prior
+staging Version and its private config together.
 
 ### Realized Hosted extension descriptors
 
@@ -1157,3 +1327,41 @@ cleanup, records only its SHA-256 digest, and writes `--out-file` once to a new
 owner-private path outside the source checkout. Session-token files follow the
 same owner-private boundary. Cloud extension, payment, and Cloud-capacity
 evidence belongs to the hosting layer, not this OSS runbook.
+
+### Staging Workspace directory
+
+The named `PrivateWorkspaceBindingWorker` accepts only a private
+`currentWorkspace({account, workspaceId})` call. HTTP returns 404. It reads
+the predeployed Accounts and Control stores, checks the staging issuer's
+existing binding and acknowledgement, and returns no roles or payment
+authority. It does not enroll a Workspace. Bind only to an authenticated
+operator service that separately checks Organization permissions.
+
+Use `bun run deploy -- takosumi-platform-staging-workspace-directory apply
+--config <absolute-path> --predecessor <serving-version-id>` once, after
+reviewing the private reader and confirming the staging issuer and platform
+share both databases. The clean pinned candidate may add only that handler
+pair. Version history must confirm direct succession before activation.
+Subsequent code releases preserve the handlers. Keep the prior Version for
+rollback and disconnect consumers before reverting the directory.
+
+### Register Next handlers on shared staging
+
+With an independently reviewed clean source and the existing Workspace
+directory, use the following one-time handler transition.
+
+```bash
+bun run deploy -- takosumi-platform-staging-next-handlers apply \
+  --config "$CONFIG" --predecessor "$SERVING_VERSION"
+bun run deploy -- takosumi-platform-staging status --config "$CONFIG"
+```
+
+Only the StateExportReviewObject class and the PrivateRunnerExecutionWorker
+entrypoint with fetch, readRunnerExecution, readClosedRunnerRequests and
+resumeRunnerPlan may be added. Keep the configuration, namespace bindings,
+secrets and Runner unchanged. This step does not provision a State review
+namespace, turn on purchases or apply database migrations. On Control D1
+v79, Runner selection uses browser storage. Verify the serving Version,
+discovery, login and Store install redirect. Stop on ambiguous writes and
+read provider history before recovery. Restore the preceding Version before
+introducing new callers or advancing the database schema.

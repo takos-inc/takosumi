@@ -61,10 +61,12 @@ export function publicCapsule(capsule: Capsule): PublicCapsule {
 
 export function publicPlanRun(planRun: PlanRun): PublicPlanRun {
   const {
+    runnerAssignment: _runnerAssignment,
     executionInputsDigest: _executionInputsDigest,
     rollbackInstallConfig: _rollbackInstallConfig,
     providerLockArtifact: _providerLockArtifact,
     pendingAutoApplyRunId: _pendingAutoApplyRunId,
+    initialInstall: _initialInstall,
     ...publicRecord
   } = planRun;
   return publicRecord;

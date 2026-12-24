@@ -1014,6 +1014,12 @@ test("composed app owns Takosumi product discovery before account fallback", asy
   const capabilitiesBody = await capabilities.json();
   assert.equal(capabilitiesBody.resources.Stack, true);
   assert.equal(capabilitiesBody.adapters.opentofu, false);
+  assert.equal("capabilities" in wellKnownBody, false);
+  const projected = await app.fetch(
+    new Request("https://app.takosumi.test/.well-known/takosumi?include=capabilities"),
+  );
+  assert.equal(projected.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await projected.json(), { ...wellKnownBody, capabilities: capabilitiesBody });
 
   assert.equal(spy.calls.length, 0);
 });

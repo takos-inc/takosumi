@@ -87,6 +87,41 @@ Terminal billing and runtime-secret finalizers CAS against the full Run snapshot
 read before external I/O so delayed responses cannot erase newer completed
 markers.
 
+## Private operator decisions
+
+`runWorkspaceTransfer` in `core/domains/deploy-control/workspace_transfer.ts` accepts
+one opaque approval reference. Its qualified owner must authenticate the holder,
+check current operator authority and whole-Workspace consent, and bind an expiry,
+source instance, Workspace owner, Workspace ID and exact management epoch to one
+action. The app owner export page has no such authority. The private Worker
+factory `composePrivateWorkspaceTransfer` requires the existing predeployed D1
+ledger and a dedicated, persistent namespace. The object name is derived by
+`workspaceTransferObjectName` from the source and Workspace. Wrong-object RPCs
+are refused. No public handler, deployment, issuer or external verifier is enabled.
+
+1. Use `drain` with the current active epoch. Use the returned draining epoch
+   for `freeze` after settling blockers. A blocked attempt never implies completion.
+   An explicit `abort-drain` advances the epoch again. Work queued before the
+   stop cannot borrow the new epoch. The abort is unavailable after freeze.
+2. Use `inventory` after freeze. The digest covers all pages, including pending
+   and destroyed Capsules, their current StateVersion and applied Plan when present.
+   Keep source and destination writes stopped. Copy data using separate per-app
+   owner approvals and verify the destination configuration and providers.
+3. The operator must independently verify all owners' consent, effective removal
+   of source write credentials, destination write exclusion and a zero-change
+   destination plan. `readDestinationEvidence` must return the actual evidence
+   bound to the exact inventory, destination and proof digest. Echoing the
+   requested values or trusting caller-provided flags is insufficient.
+4. Use `release` only with that verified evidence. An immutable destination pin
+   is committed before retiring the source. Reconcile an unknown outcome with the
+   same inventory, destination and evidence. Missing pins on an already released
+   Workspace, changed evidence or a different destination require investigation.
+   Keep the decision storage with the ledger across recovery and migrations.
+5. Only a confirmed `source-retired` result for the exact intended target permits
+   the destination operator to consider enabling its writer. The command does
+   not issue credentials or execute Apply. After freeze, failed checks leave
+   writes disabled. Repair the problem and retry without reopening the source.
+
 ## Operational limits
 
 - Schema changes are strictly additive forward-only migrations (see

@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import type { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { rethrowAfterCleanup } from "../../helpers/closed_d1_template.ts";
 import {
   storedNativeVersion,
   storedObjectReference,
@@ -134,57 +134,54 @@ let bundles: Promise<{ caller: string; inventory: string }> | undefined;
 async function buildBundles() {
   if (bundles) return await bundles;
   bundles = (async () => {
-    const dir = await mkdtemp(join(tmpdir(), "takosumi-stored-service-build-"));
-    try {
-      const usage = fileURLToPath(new URL("../../../worker/src/stored-service-usage.ts", import.meta.url));
-      const inventory = fileURLToPath(new URL("../../../worker/src/stored-service-inventory-worker.ts", import.meta.url));
-      const entry = join(dir, "caller.ts");
-      await Bun.write(entry, `
-        import {storedServiceUsageBucket,storedServiceCompositionFromEnv} from ${JSON.stringify(usage)};
-        const bindings={state:"STATE",artifacts:"ARTIFACTS",source:"SOURCE",backups:"BACKUPS"};
-        async function control(db,name){return (await db.prepare("SELECT value FROM fixture_controls WHERE name=?").bind(name).first())?.value}
-        async function event(db,kind,role,key){await db.prepare("INSERT INTO fixture_effects(kind,role,key) VALUES(?,?,?)").bind(kind,role,key).run()}
-        export default {async fetch(request,env){
-          const input=await request.json();const role=input.role??"state";const key=input.key??"objects/value";
-          try{
-            if(input.action==="inventory")return Response.json(await env.INVENTORY.readStoredInventoryPage(input.page));
-            if(input.action==="inventory-http")return new Response(null,{status:(await env.INVENTORY.fetch("https://fixture.test/ingest")).status});
-            if(input.action==="composition"){
-              storedServiceCompositionFromEnv({TAKOSUMI_STORED_SERVICE_USAGE:env.CUSTODY,...(input.owners?{TAKOSUMI_STORED_OBJECT_OWNERS:env.CUSTODY}:{}),...(input.legacy?{TAKOSUMI_ARTIFACT_STORAGE_USAGE:{}}:{})});
-              return Response.json({composed:true});
-            }
-            const native=env[bindings[role]];
-            const raw={
-              async get(k){await event(env.DB,"get",role,k);return await native.get(k)},
-              async head(k){await event(env.DB,"head",role,k);const object=await native.head(k);return object&&input.missingVersion?{key:object.key,size:object.size,etag:object.etag,uploaded:object.uploaded,httpMetadata:object.httpMetadata,customMetadata:object.customMetadata}:object},
-              list:o=>native.list(o),
-              async put(k,value,options){
-                if(await control(env.DB,"pause_dispatch")==="yes"){
-                  await env.DB.prepare("INSERT INTO fixture_controls VALUES('dispatch_waiting','yes') ON CONFLICT(name) DO UPDATE SET value='yes'").run();
-                  while(await control(env.DB,"pause_dispatch")==="yes")await new Promise(resolve=>setTimeout(resolve,2));
-                }
-                await event(env.DB,"put",role,k);
-                const effect=await native.put(k,value,await control(env.DB,"refuse_put")==="yes"?{...options,onlyIf:{etagMatches:"never-current-etag"}}:options);
-                if(await control(env.DB,"put_ack")==="lost")throw new Error("synthetic lost native PUT ACK");
-                return effect;
-              },
-              async delete(k){await event(env.DB,"delete",role,k);await native.delete(k);if(await control(env.DB,"delete_ack")==="lost")throw new Error("synthetic lost native DELETE ACK")},
-            };
-            const composition=input.selfHost?undefined:{usage:env.CUSTODY,owners:env.CUSTODY};
-            const bucket=storedServiceUsageBucket(raw,composition,{bucketRole:role,writerId:"test-writer",maxBytes:1024*1024});
-            if(input.action==="delete"){await bucket.delete(key);return Response.json({deleted:true})}
-            const object=input.action==="get"?await bucket.get(key):input.action==="head"?await bucket.head(key):await bucket.put(key,input.value??"value",input.options??{});
-            return Response.json(object?{key:object.key,size:object.size,version:object.version,httpMetadata:object.httpMetadata,customMetadata:object.customMetadata,...(input.action==="get"?{text:new TextDecoder().decode(await object.arrayBuffer())}:{})}:null);
-          }catch(error){return Response.json({error:error.message},{status:503})}
-        }};
-      `);
-      const result = await Promise.all([entry, inventory].map(async path => {
-        const build = await Bun.build({ entrypoints: [path], target: "browser", format: "esm", external: ["cloudflare:workers"] });
-        if (!build.success || build.outputs.length !== 1) throw new Error("stored service native build failed");
-        return await build.outputs[0]!.text();
-      }));
-      return { caller: result[0]!, inventory: result[1]! };
-    } finally { await rm(dir, { recursive: true, force: true }); }
+    const usage = fileURLToPath(new URL("../../../worker/src/stored-service-usage.ts", import.meta.url));
+    const inventory = fileURLToPath(new URL("../../../worker/src/stored-service-inventory-worker.ts", import.meta.url));
+    const entry = join(import.meta.dir, "stored-service-caller.ts");
+    const source = `
+      import {storedServiceUsageBucket,storedServiceCompositionFromEnv} from ${JSON.stringify(usage)};
+      const bindings={state:"STATE",artifacts:"ARTIFACTS",source:"SOURCE",backups:"BACKUPS"};
+      async function control(db,name){return (await db.prepare("SELECT value FROM fixture_controls WHERE name=?").bind(name).first())?.value}
+      async function event(db,kind,role,key){await db.prepare("INSERT INTO fixture_effects(kind,role,key) VALUES(?,?,?)").bind(kind,role,key).run()}
+      export default {async fetch(request,env){
+        const input=await request.json();const role=input.role??"state";const key=input.key??"objects/value";
+        try{
+          if(input.action==="inventory")return Response.json(await env.INVENTORY.readStoredInventoryPage(input.page));
+          if(input.action==="inventory-http")return new Response(null,{status:(await env.INVENTORY.fetch("https://fixture.test/ingest")).status});
+          if(input.action==="composition"){
+            storedServiceCompositionFromEnv({TAKOSUMI_STORED_SERVICE_USAGE:env.CUSTODY,...(input.owners?{TAKOSUMI_STORED_OBJECT_OWNERS:env.CUSTODY}:{}),...(input.legacy?{TAKOSUMI_ARTIFACT_STORAGE_USAGE:{}}:{})});
+            return Response.json({composed:true});
+          }
+          const native=env[bindings[role]];
+          const raw={
+            async get(k){await event(env.DB,"get",role,k);return await native.get(k)},
+            async head(k){await event(env.DB,"head",role,k);const object=await native.head(k);return object&&input.missingVersion?{key:object.key,size:object.size,etag:object.etag,uploaded:object.uploaded,httpMetadata:object.httpMetadata,customMetadata:object.customMetadata}:object},
+            list:o=>native.list(o),
+            async put(k,value,options){
+              if(await control(env.DB,"pause_dispatch")==="yes"){
+                await env.DB.prepare("INSERT INTO fixture_controls VALUES('dispatch_waiting','yes') ON CONFLICT(name) DO UPDATE SET value='yes'").run();
+                while(await control(env.DB,"pause_dispatch")==="yes")await new Promise(resolve=>setTimeout(resolve,2));
+              }
+              await event(env.DB,"put",role,k);
+              const effect=await native.put(k,value,await control(env.DB,"refuse_put")==="yes"?{...options,onlyIf:{etagMatches:"never-current-etag"}}:options);
+              if(await control(env.DB,"put_ack")==="lost")throw new Error("synthetic lost native PUT ACK");
+              return effect;
+            },
+            async delete(k){await event(env.DB,"delete",role,k);await native.delete(k);if(await control(env.DB,"delete_ack")==="lost")throw new Error("synthetic lost native DELETE ACK")},
+          };
+          const composition=input.selfHost?undefined:{usage:env.CUSTODY,owners:env.CUSTODY};
+          const bucket=storedServiceUsageBucket(raw,composition,{bucketRole:role,writerId:"test-writer",maxBytes:1024*1024});
+          if(input.action==="delete"){await bucket.delete(key);return Response.json({deleted:true})}
+          const object=input.action==="get"?await bucket.get(key):input.action==="head"?await bucket.head(key):await bucket.put(key,input.value??"value",input.options??{});
+          return Response.json(object?{key:object.key,size:object.size,version:object.version,httpMetadata:object.httpMetadata,customMetadata:object.customMetadata,...(input.action==="get"?{text:new TextDecoder().decode(await object.arrayBuffer())}:{})}:null);
+        }catch(error){return Response.json({error:error.message},{status:503})}
+      }};
+    `;
+    const result = await Promise.all([entry, inventory].map(async path => {
+      const build = await Bun.build({ entrypoints: [path], files: path === entry ? { [entry]: source } : {}, write: false, target: "browser", format: "esm", external: ["cloudflare:workers"] });
+      if (!build.success || build.outputs.length !== 1) throw new Error("stored service native build failed");
+      return await build.outputs[0]!.text();
+    }));
+    return { caller: result[0]!, inventory: result[1]! };
   })();
   return await bundles;
 }
@@ -197,15 +194,26 @@ const worker = (name: string, contents: string) => ({ name, compatibilityDate: "
 async function fixture() {
   const built = await buildBundles();
   const buckets = Object.fromEntries(ROLES.map(role => [BINDINGS[role], "stored-native-" + role]));
-  const runtime = new Miniflare({ workers: [
-    { ...worker("caller", built.caller), r2Buckets: buckets, d1Databases: { DB: "stored-native-fixture" }, serviceBindings: { CUSTODY: { name: "receiver", entrypoint: "Custody" }, INVENTORY: { name: "inventory", entrypoint: "PrivateStoredInventoryWorker" } } },
-    { ...worker("receiver", RECEIVER), r2Buckets: { STATE: buckets.STATE! }, d1Databases: { DB: "stored-native-fixture" } },
-    { ...worker("inventory", built.inventory), r2Buckets: { R2_ARTIFACTS: buckets.ARTIFACTS!, R2_SOURCE: buckets.SOURCE!, R2_BACKUPS: buckets.BACKUPS! }, serviceBindings: {
-      R2_STATE: { name: "receiver", entrypoint: "ShortStatePages" },
-      TAKOSUMI_STORED_INVENTORY_FENCES: { name: "receiver", entrypoint: "Custody" },
-      TAKOSUMI_STORED_OBJECT_OWNERS: { name: "receiver", entrypoint: "Custody" },
-    } },
-  ] });
+  const runtime = await isolatedD1Runtime({
+    workers: [
+      { ...worker("caller", built.caller), r2Buckets: buckets, d1Databases: { DB: "stored-native-fixture" }, serviceBindings: { CUSTODY: { name: "receiver", entrypoint: "Custody" }, INVENTORY: { name: "inventory", entrypoint: "PrivateStoredInventoryWorker" } } },
+      { ...worker("receiver", RECEIVER), r2Buckets: { STATE: buckets.STATE! }, d1Databases: { DB: "stored-native-fixture" } },
+      { ...worker("inventory", built.inventory), r2Buckets: { R2_ARTIFACTS: buckets.ARTIFACTS!, R2_SOURCE: buckets.SOURCE!, R2_BACKUPS: buckets.BACKUPS! }, serviceBindings: {
+        R2_STATE: { name: "receiver", entrypoint: "ShortStatePages" },
+        TAKOSUMI_STORED_INVENTORY_FENCES: { name: "receiver", entrypoint: "Custody" },
+        TAKOSUMI_STORED_OBJECT_OWNERS: { name: "receiver", entrypoint: "Custody" },
+      } },
+    ],
+  }, "database-and-bucket");
+  const dispose = () => runtime.dispose();
+  try {
+    return await initializeStoredFixture(runtime, dispose);
+  } catch (error) {
+    return rethrowAfterCleanup(error, dispose);
+  }
+}
+
+async function initializeStoredFixture(runtime: Miniflare, dispose: () => Promise<void>) {
   const db = await runtime.getD1Database("DB", "caller");
   await db.exec(`
     CREATE TABLE fixture_controls(name TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -233,7 +241,7 @@ async function fixture() {
   async function snapshot() {
     return await db.prepare("SELECT revision,bytes,version_digest,pending_ref FROM fixture_objects").first<{ revision: number; bytes: string; version_digest: string | null; pending_ref: string | null }>();
   }
-  return { runtime, db, control, seed, request, count, snapshot, dispose: async () => await runtime.dispose() };
+  return { runtime, db, control, seed, request, count, snapshot, dispose };
 }
 
 test("native complete-store wrapper preserves self-host behavior and rejects incomplete/overlapping composition", async () => {

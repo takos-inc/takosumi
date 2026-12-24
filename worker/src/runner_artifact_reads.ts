@@ -1,5 +1,5 @@
 import type { R2Object, R2ObjectBody } from "./bindings.ts";
-import type { RunnerArtifactKind } from "./durable/OpenTofuRunnerObject.ts";
+import type { RunnerArtifactKind } from "./connection_run_relay.ts";
 
 const BOUNDED_STREAM_INITIAL_BYTES = 64 * 1024;
 

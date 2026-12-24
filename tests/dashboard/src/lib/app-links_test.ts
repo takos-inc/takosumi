@@ -7,6 +7,7 @@ import {
   APP_PAGE_SECTIONS,
   appPageHref,
   appPageSectionFromHash,
+  matchesAppPagePath,
   installAttemptHref,
   isSameAppPaneNavigation,
   legacyAppTabSection,
@@ -42,6 +43,14 @@ describe("uninstall connection links", () => {
 });
 
 describe("app page links", () => {
+  test("only the static route prefix and a final slash allow spelling variations", () => {
+    expect(matchesAppPagePath("/Apps/cap_AbC/", "cap_AbC")).toBe(true);
+    expect(matchesAppPagePath("/apps/cap_abc", "cap_AbC")).toBe(false);
+    expect(matchesAppPagePath("/apps/cap_AbC//", "cap_AbC")).toBe(false);
+    expect(matchesAppPagePath("/apps/cap_AbC/other", "cap_AbC")).toBe(false);
+    expect(matchesAppPagePath("/apps/cap_AbC", "cap_AbC")).toBe(true);
+  });
+
   test("an app's page is /apps/:id, its sections are fragments", () => {
     expect(appPageHref("cap_a")).toBe("/apps/cap_a");
     expect(appPageHref("cap a/b")).toBe("/apps/cap%20a%2Fb");

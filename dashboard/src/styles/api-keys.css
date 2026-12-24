@@ -1,0 +1,129 @@
+/* Account-scoped Takosumi API keys styles, split out of wave-c.css and
+   account-views.css so /account Profile, /account/devices, and /notifications
+   avoid downloading API-key-only rules. */
+
+/* The secret reveal is intentionally visually distinct from the durable
+   metadata table because it exists only in memory. */
+.wc-api-keys {
+  display: grid;
+  gap: var(--tg-s-4);
+}
+.wc-api-keys .tg-card-header-actions .tg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-1);
+}
+.wc-api-key-created {
+  display: grid;
+  gap: var(--tg-s-3);
+  padding: var(--tg-s-4);
+  border: 1px solid color-mix(in srgb, var(--tg-success) 42%, var(--tg-line));
+  border-radius: var(--tg-r-lg);
+  background: color-mix(in srgb, var(--tg-success) 8%, var(--tg-bg-subtle));
+}
+.wc-api-key-created > div:first-child {
+  display: grid;
+  gap: var(--tg-s-1);
+}
+.wc-api-key-created > div:first-child span {
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+}
+.wc-api-key-created code {
+  display: block;
+  padding: var(--tg-s-3);
+  overflow-x: auto;
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-code-bg);
+  color: var(--tg-code-fg);
+  font-family: var(--tg-font-mono);
+  font-size: var(--tg-fs-sm);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.wc-api-key-create {
+  display: grid;
+  grid-template-columns:
+    minmax(180px, 1.25fr) minmax(120px, 0.55fr)
+    minmax(210px, 1fr) auto;
+  gap: var(--tg-s-3);
+  align-items: end;
+  padding: var(--tg-s-4);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  background: var(--tg-bg-subtle);
+}
+.wc-api-key-scope-field {
+  min-width: 0;
+}
+.wc-api-key-scopes {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-3);
+  flex-wrap: wrap;
+}
+
+@media (max-width: 980px) {
+  .wc-api-key-create {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .wc-api-key-create {
+    grid-template-columns: 1fr;
+  }
+  .wc-api-key-actions > .tg-btn-ghost {
+    margin-inline-start: 0;
+    border-color: var(--tg-line-strong);
+    background: var(--tg-bg-elev);
+    color: var(--tg-fg);
+  }
+  .wc-api-key-actions > .tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--tg-bg-subtle);
+  }
+  .wc-api-key-actions > .tg-btn-ghost:disabled,
+  .wc-api-key-actions > .tg-btn-ghost[aria-disabled="true"] {
+    border-color: var(--tg-line);
+    background: var(--tg-bg-subtle);
+    color: var(--tg-fg-muted);
+  }
+}
+
+/* Account-page quiet overrides for API keys. */
+.acct-account .wc-api-keys {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--tg-s-3);
+}
+.acct-account .wc-api-key-create {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--tg-s-4);
+  padding: var(--tg-s-4) 0;
+  border: 0;
+  border-block: 1px solid var(--tg-line);
+  border-radius: 0;
+  background: transparent;
+}
+.acct-account .wc-api-key-create > .tg-field {
+  min-width: 0;
+}
+.acct-account .wc-api-key-scopes {
+  display: grid;
+  gap: 0;
+}
+.acct-account .wc-api-key-scopes .tg-checkbox {
+  min-height: 44px;
+  padding-block: var(--tg-s-1);
+}
+.acct-account .wc-api-key-scopes .tg-checkbox input {
+  flex: none;
+}
+@media (min-width: 641px) {
+  .acct-account .wc-api-key-create {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+  .acct-account .wc-api-key-create > :is(.acct-help, .wc-api-key-scope-field, .wc-form-actions) {
+    grid-column: 1 / -1;
+  }
+}

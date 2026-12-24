@@ -153,11 +153,12 @@ export function normalizeTakosumiApiKeyScopeCatalog(
   };
 }
 
-export async function listTakosumiApiKeyScopeCatalog(): Promise<
-  TakosumiAccountsPatScopeCatalogResponse
-> {
+export async function listTakosumiApiKeyScopeCatalog(
+  signal?: AbortSignal,
+): Promise<TakosumiAccountsPatScopeCatalogResponse> {
   const response = await apiFetch<unknown>(
     TAKOSUMI_ACCOUNTS_PAT_SCOPE_CATALOG_PATH,
+    { signal },
   );
   return normalizeTakosumiApiKeyScopeCatalog(response);
 }

@@ -21,12 +21,13 @@ const source = readFileSync(
   "utf8",
 );
 
-/** Collect the `path="..."` values in document order from the route table. */
+/** Collect both standalone paths and literal alias groups in document order. */
 function routePaths(src: string): string[] {
   const paths: string[] = [];
-  const re = /<Route\s+path="([^"]+)"/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src)) !== null) paths.push(m[1]);
+  for (const match of src.matchAll(/<Route\s+path=(?:"([^"]+)"|\{\[([^\]]+)\]\})/gu)) {
+    if (match[1]) paths.push(match[1]);
+    else for (const path of match[2]!.matchAll(/"([^"]+)"/gu)) paths.push(path[1]!);
+  }
   return paths;
 }
 
@@ -89,7 +90,7 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
     expect(source).toContain('<Route path="/" component={AppListView} />');
     // `/new` is the store and install page; an old `?capsule=` locator alone
     // opens that app's page instead.
-    expect(source).toContain('<Route path="/new" component={NewRoute} />');
+    expect(source).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
     expect(source).toContain('resolveLegacyAppUrl("/new", untrack(() => location.search))');
     expect(source).toContain("appPage ? <Navigate href={appPage} /> : <InstallView />");
     expect(source).toContain(
@@ -105,7 +106,7 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
     );
     // An app's page (canonical `/apps/:id`) and the details opened from its
     // history stay routable.
-    expect(source).toContain('<Route path="/apps/:id" component={AppPage} />');
+    expect(source).toContain('<Route path="/apps/:id" component={AppPage} preload={preloadAppPage} />');
     expect(source).toContain('<Route path="/runs/:id" component={RunView} />');
     expect(source).toContain(
       '<Route path="/run-groups/:id" component={RunGroupView} />',
@@ -137,7 +138,16 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
       ["/account/profile", "/account"],
       ["/account/sessions", "/account"],
     ];
+    // The aliases all discard the old query. Billing and the Workspace
+    // tab routes below must remain separate because they preserve it.
+    const account = source.match(
+      /<Route\s+path=\{\[[^\]]+\]\}\s+component=\{\(\)\s*=>\s*<Navigate\s+href="\/account"\s*\/>\}\s*\/>/u,
+    );
+    expect(routePaths(account?.[0] ?? "")).toEqual(
+      redirects.filter(([, to]) => to === "/account").map(([from]) => from),
+    );
     for (const [from, to] of redirects) {
+      if (to === "/account") continue;
       expect(source).toMatch(
         new RegExp(
           `<Route\\s+path="${from.replace(/[/]/gu, "\\/")}"\\s+component=\\{\\(\\)\\s*=>\\s*<Navigate\\s+href="${to.replace(/[/]/gu, "\\/")}"\\s*\\/>\\}\\s*\\/>`,
@@ -195,6 +205,12 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
     expect(source).toMatch(
       /import\s*\{[^}]*\bNavigate\b[^}]*\}\s*from\s*"@solidjs\/router"/,
     );
+  });
+
+  test("startup entry lazy-loads /install and legacy app URL helpers instead of importing them statically", () => {
+    expect(source).toContain('await import("./lib/install-route.ts")');
+    expect(source).toContain('await import("./lib/app-url.ts")');
+    expect(source).not.toMatch(/^import\b.*from\s*"\.\/lib\/(?:app-handoff|install-link|app-links|app-url)\.ts"/mu);
   });
 });
 

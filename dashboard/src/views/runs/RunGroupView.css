@@ -1,0 +1,76 @@
+/* RunGroupView.css — grouped update member list styling. */
+
+.wa-run-group-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-3);
+}
+.wa-run-group-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--tg-s-3);
+  align-items: center;
+  padding: var(--tg-s-4);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-elev);
+}
+.wa-run-group-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wa-run-group-service {
+  font-weight: 700;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wa-run-group-change {
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+}
+.wa-run-group-review {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--tg-accent-text);
+  font-size: var(--tg-fs-sm);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.wa-run-group-review:hover {
+  text-decoration-color: currentColor;
+}
+.wa-run-group-review:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
+  border-radius: var(--tg-r-sm);
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .wa-run-group-service,
+  .wa-run-group-review {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+@media (max-width: 760px) {
+  .wa-run-group-row {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+  .wa-run-group-row > .tg-badge {
+    justify-self: start;
+    width: fit-content;
+  }
+  .wa-run-group-review {
+    white-space: normal;
+  }
+}

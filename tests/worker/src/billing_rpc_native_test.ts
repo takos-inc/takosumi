@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -105,7 +106,7 @@ test("workerd direct billing service binding transfers seven plain DTO calls and
   let runtime: Miniflare | undefined;
   try {
     const bundle = await callerBundle(root);
-    runtime = new Miniflare({
+    runtime = await isolatedD1Runtime({
       host: "127.0.0.1", port: 0, workers: [
         {
           name: "caller", compatibilityDate: "2026-07-17",

@@ -14,12 +14,6 @@ import type {
 } from "./api/deploy_control_shared.ts";
 import {
   createTakoformV1DirectLoginServiceFromEnv,
-  parseTakoformV1PresetHosts,
-  refreshTakoformV1ConnectionAllowanceIfNeeded,
-  resolveTakoformV1EnvNamesForRecipe,
-  TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
-  TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
-  TAKOFORM_V1_PRESET_HOSTS_ENV,
   type TakoformV1DirectLoginService,
 } from "./api/takoform_v1_direct_login.ts";
 import {
@@ -67,6 +61,7 @@ import {
 import {
   runQuotaConfigFromEnv,
   type OperatorRunQuotaConfig,
+  type RunQuotaStatusScope,
   type RunQuotaUsageSummary,
 } from "./domains/deploy-control/run_quota.ts";
 import type {
@@ -171,6 +166,7 @@ import type { CompatibilityCheckManagementContext, EnsureOwnedSourceRequest } fr
 import type { ProviderBindings } from "takosumi-contract/connections";
 import type { CreateRestoreRequest } from "takosumi-contract/backups";
 import type {
+  InitialInstallContinuation,
   ApplyRunResponse,
   ProviderConnection,
   ConnectionOAuthStartResponse,
@@ -677,6 +673,8 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   readonly billingExtensionFactory?: BillingExtensionFactory;
   /** Operator-only invariant: Workspace showback settings cannot bypass this port. */
   readonly billingEnforcementRequired?: boolean;
+  /** Trusted host restriction to externally funded Runs in one Workspace. */
+  readonly billingRunnerWorkspaceId?: string;
   /** Optional override for deployment-wide provider allowlist & mirror-only ceiling. */
   readonly operatorProviderPolicy?: OperatorProviderPolicyCeiling;
   /** Optional override for operator-configured free-tier Run quotas & resource caps. */
@@ -811,10 +809,7 @@ export interface TakosumiOperations {
     readonly usageEvents: readonly UsageEvent[];
     readonly nextCursor?: string;
   }>;
-  getRunQuotaStatus(scope: {
-    readonly workspaceId?: string;
-    readonly accountId?: string;
-  }): Promise<RunQuotaUsageSummary | undefined>;
+  getRunQuotaStatus(scope: RunQuotaStatusScope): Promise<RunQuotaUsageSummary | undefined>;
   /** True when operator policy disables automatic source polling (`TAKOSUMI_FREE_DISABLE_AUTO_SYNC`). */
   readonly autoSyncDisabled: boolean;
   /** True when operator policy disables `sourceBuild` execution (`TAKOSUMI_DISABLE_SOURCE_BUILD`). */
@@ -849,7 +844,9 @@ export interface TakosumiOperations {
     readonly tag: string;
     readonly commit: string;
   }>;
-  listRunnerProfiles(): Promise<ListRunnerProfilesResponse>;
+  defaultInstallRunnerAvailable?(accountId: string): boolean;
+  defaultInstallComputeProvider?(accountId: string, workspaceId: string): "operator" | "customer" | undefined;
+  listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
   createPlanRun(request: CreatePlanRunRequest): Promise<PlanRunResponse>;
   /**
    * Canonical Capsule-driven plan: resolves the Capsule's
@@ -861,6 +858,8 @@ export interface TakosumiOperations {
     options?: {
       readonly compatibilityReportId?: string;
       readonly requireInitialState?: true;
+      /** Validated only on an explicitly requested, owner-bound initial install. */
+      readonly initialInstall?: InitialInstallContinuation;
       readonly runnerProfileId?: string;
       readonly sourceSnapshotId?: string;
       readonly planRunId?: string;
@@ -1329,9 +1328,6 @@ export async function createTakosumiService(
   // missing — provider plan/apply + private-git source_sync had no vault to mint).
   const appAccess = options.appAccessResolver ?? appOwnershipStore;
   const appMintLeases = options.appMintLeaseStore ?? (options.sqlClient ? new SqlAppMintLeaseStore(options.sqlClient) : undefined);
-  const takoformV1Presets =
-    options.takoformV1DirectLogin?.descriptor().presets ??
-    parseTakoformV1PresetHosts(runtimeEnv[TAKOFORM_V1_PRESET_HOSTS_ENV]);
   const opentofuConnectionVault =
     options.opentofuConnectionVault ??
     (options.secretCrypto
@@ -1348,29 +1344,6 @@ export async function createTakosumiService(
             ? { runCredentialIssuer: options.runCredentialIssuer }
             : {}),
           sourceCredentialDrivers: options.sourceCredentialDrivers ?? {},
-          bestEffortMaterialRefresher: async ({ connection, env, now, fetch }) => {
-            const recipe = connection.credentialRecipe;
-            if (!recipe || recipe.id !== TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID) {
-              return undefined;
-            }
-            const names = resolveTakoformV1EnvNamesForRecipe(
-              credentialRecipeById.get(recipe.id),
-              recipe.authMode,
-            );
-            if (!names) return undefined;
-            const refreshed = await refreshTakoformV1ConnectionAllowanceIfNeeded({
-              env,
-              presets: takoformV1Presets,
-              endpointEnvName: names.endpointEnvName,
-              tokenEnvName: names.tokenEnvName,
-              allowanceEnvName: names.allowanceEnvName,
-              allowCreateWhenMissing:
-                recipe.authMode === TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
-              fetchImpl: fetch,
-              now: () => now.getTime(),
-            });
-            return refreshed.refreshed ? refreshed.env : undefined;
-          },
         })
       : undefined);
   const runtimeSecretFileMaterializer =
@@ -1567,6 +1540,8 @@ export async function createTakosumiService(
     ...(showbackRater ? { showbackRater } : {}),
     ...(billingEnforcement ? { billingEnforcement } : {}),
     ...(quotaPolicy ? { quotaPolicy } : {}),
+    ...(options.billingRunnerWorkspaceId !== undefined
+      ? { billingRunnerWorkspaceId: options.billingRunnerWorkspaceId } : {}),
     ...(options.billingEnforcementRequired === true
       ? { billingEnforcementRequired: true }
       : {}),
@@ -2055,7 +2030,10 @@ export async function createTakosumiService(
       opentofuController.readSourceSnapshotFiles(id, fileOptions),
     resolveStableSourceTag: (url, scope) =>
       opentofuController.resolveStableSourceTag(url, scope),
-    listRunnerProfiles: () => opentofuController.listRunnerProfiles(),
+    defaultInstallRunnerAvailable: (accountId) => opentofuController.defaultInstallRunnerAvailable(accountId),
+    defaultInstallComputeProvider: (accountId, workspaceId) =>
+      opentofuController.defaultInstallComputeProvider(accountId, workspaceId),
+    listRunnerProfiles: (accountId, workspaceId) => opentofuController.listRunnerProfiles(accountId, workspaceId),
     createPlanRun: (request) => opentofuController.createPlanRun(request),
     createCapsulePlan: (capsuleId, options) =>
       opentofuController.createCapsulePlan(
@@ -2070,6 +2048,7 @@ export async function createTakosumiService(
           : {},
         options?.compatibilityReportId ||
         options?.requireInitialState ||
+        options?.initialInstall ||
         options?.runnerProfileId ||
         options?.sourceSnapshotId ||
         options?.planRunId ||
@@ -2081,6 +2060,7 @@ export async function createTakosumiService(
                 ? { compatibilityReportId: options.compatibilityReportId }
                 : {}),
               ...(options?.requireInitialState ? { requireInitialState: true as const } : {}),
+              ...(options?.initialInstall ? { initialInstall: options.initialInstall } : {}),
               ...(options?.runnerProfileId
                 ? { runnerProfileId: options.runnerProfileId }
                 : {}),

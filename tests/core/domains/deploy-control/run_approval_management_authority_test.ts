@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 
 import type { ApplyRun, PlanRun } from "@takosumi/internal/deploy-control-api";
 import type { Run } from "takosumi-contract/runs";
@@ -224,7 +224,7 @@ function currentTransition(
 }
 
 test("ordinary Plan approval requires its current state version and generation at the write", async () => {
-  const runtime = new Miniflare({
+  const runtime = await isolatedD1Runtime({
     compatibilityDate: "2026-07-17",
     modules: [workerdD1Module("plan-approval-base.mjs")],
     d1Databases: { CONTROL: "plan-approval-base" },

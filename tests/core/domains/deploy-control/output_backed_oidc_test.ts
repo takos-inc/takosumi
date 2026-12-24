@@ -115,7 +115,7 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
     });
   });
 
-  test("Plan -> Apply (registers redirectUri from launch_url) -> Update Apply (rotates redirectUri) -> Destroy (revokes client)", async () => {
+  for (const separateIssuer of [false, true]) test("separate issuer=" + separateIssuer + " Plan -> Apply (registers redirectUri from launch_url) -> Update Apply (rotates redirectUri) -> Destroy (revokes client)", async () => {
     const store = new InMemoryOpenTofuControlStore();
     const accountsStore = new InMemoryAccountsStore();
     const manifestDocument = {
@@ -249,7 +249,34 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
       },
     };
 
+    if (separateIssuer) {
+      const capsule = (await store.getCapsule(seeded.capsule.id))!;
+      const installConfig = (await store.getInstallConfig(capsule.installConfigId))!;
+      for (const port of [undefined, { async ownerSubject() { return "tsub_bad"; } }]) {
+        const unavailable = createTakosumiAccountsOidcModuleVariableMaterializer({
+          control: store, accounts: accountsStore, issuer: ISSUER,
+          pairwiseSubjectSecret: PAIRWISE_SECRET, ownerSubjectAuthority: { port },
+        });
+        await expect(unavailable.materialize({
+          phase: "plan", capsule, installConfig, resolvedProviderBindings: [], variables: {},
+        })).rejects.toThrow(/issuer/u);
+        expect(await accountsStore.findOidcClientForCapsule(capsule.id)).toBeUndefined();
+      }
+    }
+    const issuerKey = separateIssuer ? "test-authority-for-dedicated-capsule-identity" : PAIRWISE_SECRET;
     const materializer = createTakosumiAccountsOidcModuleVariableMaterializer({
+      ...(separateIssuer ? { ownerSubjectAuthority: { port: {
+        async ownerSubject(input) {
+          expect(input.issuer).toBe(ISSUER);
+          expect(input.installingPrincipalId).toBe("tsub_owner_yuru");
+          expect(Object.keys(input).sort()).toEqual(["capsuleId", "capsuleName", "clientId", "installingPrincipalId", "issuer"]);
+          return derivePairwiseSubject({
+            secret: issuerKey,
+            takosumiSubject: "tsub_owner_yuru",
+            clientId: input.capsuleName + ":" + input.capsuleId + ":" + input.clientId,
+          });
+        },
+      } } } : {}),
       control: {
         getCapsule: (id) => store.getCapsule(id),
         getInstallConfig: (id) => store.getInstallConfig(id),
@@ -283,7 +310,7 @@ describe("Output-backed identity.oidc (originOutput) lifecycle", () => {
     expect(clientId).toMatch(/^tko_/u);
     expect(ownerSubject).toBe(
       await derivePairwiseSubject({
-        secret: PAIRWISE_SECRET,
+        secret: issuerKey,
         takosumiSubject: "tsub_owner_yuru",
         clientId: `yurucommu-free:${seeded.capsule.id}:${clientId}`,
       }),

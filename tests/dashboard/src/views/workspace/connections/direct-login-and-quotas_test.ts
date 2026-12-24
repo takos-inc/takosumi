@@ -1,3 +1,5 @@
+import { ja as jaMessages } from "../../../../../../dashboard/src/i18n/ja.ts";
+import { en as enMessages } from "../../../../../../dashboard/src/i18n/en.ts";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -56,6 +58,13 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
       );
       expect(sourceBuildResult.message).toBeTruthy();
       expect(sourceBuildResult.message).not.toContain("source_build_disabled");
+      const repositoryBuildResult = friendlyError(
+        new ControlApiError(403, "permission_denied", "raw", {
+          error: { details: { reason: "repository_source_build_disabled" } },
+        }),
+        t,
+      );
+      expect(repositoryBuildResult.message).toBe(sourceBuildResult.message);
 
       // Quota counts (current/limit) and retryAfterSeconds are surfaced cleanly
       const dailyDetailed = friendlyError(
@@ -107,8 +116,7 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     expect(form).toContain("directLoginPending");
     expect(form).toContain("verificationUrl");
     expect(form).toContain("parseHttpsVerificationUrl");
-    expect(form).toContain("popup.opener = null");
-    expect(form).toContain("popup.location.replace(verifiedUrl)");
+    expect(form).toContain("popupModule.navigateDirectLoginPopup(popup, verifiedUrl)");
     expect(form).toContain('.replace(/\\/+$/u, "")');
     expect(form).toContain("userCode");
     expect(form).toContain("conn.directLogin.openVerification");
@@ -127,16 +135,18 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     expect(form).toContain("ref={setProviderSelectEl}");
     expect(form).toContain("ref={setMethodSelectEl}");
     expect(form).toContain("el.value = current;");
-    expect(uiForm).toContain("ref={local.ref}");
+    expect(uiForm).toContain("ref={assignRef}");
+    expect(uiForm).toContain("local.ref(el)");
   });
 
   test("BillingTab renders free-tier Run quota usage readout only when limits exist", () => {
     const billingTab = readDashboard("views/workspace/tabs/BillingTab.tsx");
     const quotaHelper = readDashboard("views/account/lib/run-quota.ts");
     expect(billingTab).toContain('data-testid="run-quota-summary"');
-    expect(billingTab).toContain("runQuotaDisplayRows(runQuota()).length > 0");
+    expect(billingTab).toContain('runQuotaDisplayRows(runQuota(), "usage")');
+    expect(billingTab).toContain("quotaRows().length > 0 || durationLabel()");
     expect(billingTab).toContain("runQuota");
-    expect(billingTab).toContain("billing.quota.title");
+    expect(billingTab).toContain("billing.quota.runLimits");
     expect(quotaHelper).toContain("billing.quota.today");
     expect(quotaHelper).toContain("billing.quota.month");
     expect(quotaHelper).toContain("billing.quota.active");
@@ -166,15 +176,23 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
 
   test("StoreBrowser and InstallView gate in_development listings while keeping source link", () => {
     const storeBrowser = readDashboard("views/store/StoreBrowser.tsx");
+    const storeBrowserStandalone = readDashboard("views/store/StoreBrowserStandalone.tsx");
+    const storeFallbackDrawer = readDashboard("views/store/StoreFallbackDrawer.tsx");
     const storeBrowserCss = readDashboard("views/store/StoreBrowser.css");
-    const installView = readDashboard("views/new/InstallView.tsx");
+    const installView = readDashboard("views/new/AppInstallPage.tsx");
     expect(storeBrowser).toContain('listing.badges?.includes("in_development")');
     expect(storeBrowser).toContain('inDevelopment: { ja: "開発中", en: "In development" }');
     expect(storeBrowser).toContain('data-testid="tcs-in-development"');
-    expect(storeBrowser).toContain('class="tcs-status-pill"');
-    expect(storeBrowser).toContain("const disabled = () => isInDevelopment(listing);");
-    expect(storeBrowser).toContain("<Show when={!disabled()} fallback={");
-    expect(storeBrowser).toContain('s("openRepo", props.locale)');
+    expect(storeBrowserStandalone).toContain('class="tcs-status-pill"');
+    expect(storeBrowserStandalone).toContain("const disabled = () => props.isInDevelopment(listing);");
+    // The development notice must win before either installed or new app
+    // actions. The mobile browser case also clicks through the real listing.
+    const actions = storeBrowserStandalone.slice(storeBrowserStandalone.indexOf("const installButtonWithoutActivity ="));
+    const development = actions.indexOf("<Match when={disabled()}>");
+    expect(development).toBeGreaterThanOrEqual(0);
+    expect(actions.indexOf("<Match when={installed().length > 0}>")).toBeGreaterThan(development);
+    expect(actions.indexOf("<Match when={verifiedComplete()}>")).toBeGreaterThan(development);
+    expect(storeFallbackDrawer).toContain('s("openRepo", props.locale)');
     expect(storeBrowserCss).toContain(".tcs-status-pill");
     expect(installView).toContain("listingInDevelopment");
     expect(installView).toContain('badges?.includes("in_development")');
@@ -185,9 +203,10 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     const returnCtx = readDashboard("lib/install-return-context.ts");
     const appList = readDashboard("views/apps/AppListView.tsx");
     const installView = readDashboard("views/new/InstallView.tsx");
+    const gitInstallPage = readDashboard("views/new/GitInstallPage.tsx");
     const legalView = readDashboard("views/legal/LegalView.tsx");
-    const ja = readDashboard("i18n/ja.ts");
-    const en = readDashboard("i18n/en.ts");
+    const ja = Object.values(jaMessages).join("\n");
+    const en = Object.values(enMessages).join("\n");
 
     expect(returnCtx).not.toContain("STANDALONE_EXAMPLE_INSTALL");
     expect(returnCtx).not.toContain("tako0614/takosumi");
@@ -195,8 +214,9 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     expect(appList).toContain("PROVIDER_CONNECTIONS_PATH");
     expect(appList).toContain('t("apps.start.optionConnect")');
     expect(installView).not.toContain("STANDALONE_EXAMPLE_INSTALL");
-    expect(installView).toContain("PROVIDER_CONNECTIONS_PATH");
-    expect(installView).toContain('t("installStore.connectFirst")');
+    expect(gitInstallPage).not.toContain("STANDALONE_EXAMPLE_INSTALL");
+    expect(gitInstallPage).toContain("PROVIDER_CONNECTIONS_PATH");
+    expect(gitInstallPage).toContain('t("installStore.connectFirst")');
 
     // OSS LegalView must stay operator-neutral (no hardcoded Takos Inc. / support@takos.jp)
     // and read optional operator legal info from runtime capabilities.

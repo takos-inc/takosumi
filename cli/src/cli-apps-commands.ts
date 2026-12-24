@@ -258,6 +258,12 @@ export async function runAppInstall(args: string[], io: CliIo): Promise<number> 
         : "Workspace-less app install is not available on this server; update the server or pass --workspace for legacy compatibility.");
       return 1;
     }
+    if (error instanceof DeployControlApiError && error.status === 400 && error.code === "runner_profile_unavailable") {
+      io.stderr(isJapaneseCli()
+        ? "CLI で利用できる既定の Runner がありません。Web の設定で Runner を選んでから Web で導入するか、管理者に既定の Runner の設定を依頼してください。"
+        : "No default Runner is available to the CLI. Choose a Runner in Web settings and install there, or ask the administrator to configure a default Runner.");
+      return 1;
+    }
     const status = reportAppRequestFailure(error, responseStatus, io);
     if (isUnconfirmedAppResponse(status) ||
         (status === 404 && (!(error instanceof DeployControlApiError) || error.code === undefined))) {

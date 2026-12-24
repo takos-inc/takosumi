@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@takosjp/takosumi-accounts-service": "workspace:*",
-    "hono": "^4.13.5",
+    "hono": "^4.13.28",
     "pg": "^8.11.0"
   }
 }

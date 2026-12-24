@@ -10,7 +10,7 @@ import { verifyD1BackupOwnerIndexesPredeployed } from "../../core/adapters/stora
 import type { D1Database, R2Bucket } from "./bindings.ts";
 import { sourceArchiveOwnerLedger, storedOwnerDatabase, storedOwnerForKey, storedOwnerRecord, storedOwnerRows } from "./stored-object-owner-resolver.ts";
 import { storedCapsuleArtifactRoot } from "./stored-capsule-root.ts";
-import { storedServiceUsageBucket, StoredServiceUsageError, type StoredBucketRole, type StoredObjectOwner, type StoredServiceComposition } from "./stored-service-usage.ts";
+import { STORED_SERVICE_MAX_BYTES, storedDigest, storedObjectReference, storedSourceRef, storedServiceCall, type RunnerStorageSlot, type RunnerStorageReservations, storedServiceUsageBucket, StoredServiceUsageError, type StoredBucketRole, type StoredObjectOwner, type StoredServiceComposition } from "./stored-service-usage.ts";
 
 const SEGMENT = /^[A-Za-z0-9._-]+$/u;
 export const STORED_RUN_LEASE_HEADER = "x-takosumi-run-lease";
@@ -221,7 +221,8 @@ async function assertAcceptedBackupWrite(database: D1Database, original: BackupA
 /** The private Runner binding supplies the Run selector. D1, rather than the
  * dispatch body, supplies its original owner, lease and exact Capsule lineage.
  * Unscoped historical Resource/legacy mutations have no such proof and block. */
-export function runnerStoredServiceBucket(bucket: R2Bucket, composition: StoredServiceComposition | undefined, database: D1Database, allocation: {
+interface RunnerAllocation {
+  readonly reservation?: RunnerStorageReservation;
   readonly bucketRole: Exclude<StoredBucketRole, "backups">;
   readonly runId?: string;
   /** Exact original Core dispatch lease, captured before the private transport.
@@ -235,9 +236,9 @@ export function runnerStoredServiceBucket(bucket: R2Bucket, composition: StoredS
   readonly sourceCleanup?: SourceArchiveCleanupAllocation;
   readonly sourceRetirement?: RetiredSourceArchiveAllocation;
   readonly sourceRetirementBatch?: { readonly workspaceId: string; readonly sourceId: string; readonly archiveRefs: readonly string[] };
-}): R2Bucket {
-  if (!composition) return bucket;
-  const frozen = structuredClone(allocation);
+}
+
+function runnerOwnerResolver(database: D1Database, frozen: RunnerAllocation) {
   const fences = new Map<string, string>();
   let batchPrepare: Promise<boolean> | undefined;
   let batchDispatch: Promise<boolean> | undefined;
@@ -313,6 +314,67 @@ export function runnerStoredServiceBucket(bucket: R2Bucket, composition: StoredS
     }
     return await storedOwnerForKey(database, key, { workspaceId: run.workspaceId, ...ownerLedger });
   };
+  return { resolve, fences };
+}
+
+export interface RunnerStorageReservation {
+  readonly workspaceId: string;
+  readonly reservationRef: string;
+  readonly slots: ReadonlyMap<string, RunnerStorageSlot>;
+}
+
+export async function reserveRunnerStorage(
+  database: D1Database,
+  composition: StoredServiceComposition,
+  lease: StoredRunLease,
+  scope: StoredRunnerScope,
+  limits: { readonly state: number; readonly evidence: number; readonly rawOutput?: { readonly key: string; readonly maxBytes: number } },
+): Promise<RunnerStorageReservation> {
+  const port = composition.reservations;
+  if (!port) throw new StoredServiceUsageError();
+  const slots = new Map<string, RunnerStorageSlot>();
+  const checks: (() => Promise<void>)[] = [];
+  let workspaceId: string | undefined;
+  for (const bucketRole of ["state", "artifacts"] as const) {
+    if (bucketRole === "artifacts" && !limits.rawOutput) continue;
+    const { resolve } = runnerOwnerResolver(database, { bucketRole, runId: lease.runId, expectedLeaseToken: lease.leaseToken, scope });
+    const sourceRef = await storedSourceRef(composition.usage, bucketRole, "runner");
+    const objects = bucketRole === "state"
+      ? [{ key: scope.stateRef, maxBytes: limits.state }, { key: scope.stateRef + ".execution-evidence.json", maxBytes: limits.evidence }]
+      : [limits.rawOutput!];
+    for (const { key, maxBytes } of objects) {
+      if (slots.has(key) || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > STORED_SERVICE_MAX_BYTES) throw new StoredServiceUsageError();
+      const owner = await resolve(key, true);
+      workspaceId ??= owner.workspaceId;
+      if (owner.workspaceId !== workspaceId) throw new StoredServiceUsageError();
+      checks.push(async () => {
+        const current = await resolve(key, true);
+        if (current.workspaceId !== owner.workspaceId || current.capsuleId !== owner.capsuleId) throw new StoredServiceUsageError();
+      });
+      slots.set(key, { bucketRole, sourceRef, objectRef: await storedObjectReference(bucketRole, key, sourceRef), maxBytes });
+    }
+  }
+  if (!workspaceId) throw new StoredServiceUsageError();
+  const reservationRef = await storedDigest(JSON.stringify(["takosumi.runner-storage.v1", workspaceId, lease.runId]));
+  const request = { workspaceId, reservationRef, slots: [...slots.values()] };
+  const ack = await storedServiceCall(() => port.reserveRunnerStorage(request));
+  if (ack?.accepted !== true || ack.reservationRef !== reservationRef) throw new StoredServiceUsageError();
+  // Never release on an ambiguous ACK or a takeover. A successor can still
+  // own this exact deterministic reservation.
+  for (const check of checks) await check();
+  return { workspaceId, reservationRef, slots };
+}
+
+export async function releaseRunnerStorage(port: RunnerStorageReservations, reservation: RunnerStorageReservation): Promise<void> {
+  const { workspaceId, reservationRef } = reservation;
+  const ack = await storedServiceCall(() => port.releaseRunnerStorage({ workspaceId, reservationRef }));
+  if (ack?.released !== true || ack.reservationRef !== reservationRef) throw new StoredServiceUsageError();
+}
+
+export function runnerStoredServiceBucket(bucket: R2Bucket, composition: StoredServiceComposition | undefined, database: D1Database, allocation: RunnerAllocation): R2Bucket {
+  if (!composition) return bucket;
+  const frozen = structuredClone(allocation);
+  const { resolve, fences } = runnerOwnerResolver(database, frozen);
   return storedServiceUsageBucket(bucket, {
     usage: composition.usage,
     owners: { async resolveStoredObjectOwner(input) {
@@ -333,6 +395,14 @@ export function runnerStoredServiceBucket(bucket: R2Bucket, composition: StoredS
     } },
   }, {
     bucketRole: frozen.bucketRole, writerId: "runner",
+    reservationForPut(key, ctx, bytes) {
+      const reservation = frozen.reservation;
+      const slot = reservation?.slots.get(key);
+      if (!reservation || !slot) return undefined;
+      if (ctx.workspaceId !== reservation.workspaceId || ctx.bucketRole !== slot.bucketRole ||
+        ctx.sourceRef !== slot.sourceRef || ctx.objectRef !== slot.objectRef || bytes > slot.maxBytes) throw new StoredServiceUsageError();
+      return reservation.reservationRef;
+    },
     beforePrepare: async (key, kind) => {
       if (frozen.restoreCleanup || frozen.sourceCleanup || frozen.sourceRetirement || frozen.sourceRetirementBatch ? kind !== "delete" : kind !== "put") throw new StoredServiceUsageError();
       await resolve(key, frozen.sourceRetirementBatch ? false : true);

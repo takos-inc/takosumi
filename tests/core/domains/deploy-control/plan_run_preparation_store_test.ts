@@ -1,5 +1,8 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 
+import { OpenTofuController } from "../../../../core/domains/deploy-control/mod.ts";
+import { publicPlanRun } from "../../../../core/domains/deploy-control/projection.ts";
+import { planRunExecutionInputsDigestMaterial } from "../../../../core/domains/deploy-control/store.ts";
 import type { ApplyRun, PlanRun } from "@takosumi/internal/deploy-control-api";
 import type { Workspace } from "takosumi-contract/workspaces";
 import {
@@ -658,5 +661,70 @@ test("scheduled recovery retains legacy torn PlanRuns for fail-closed repair", a
       ).map((run) => run.id),
       label,
     ).toEqual([complete.run.id, torn.run.id]);
+  }
+});
+
+test("a private Runner assignment and original payer survive restart and input retirement", async () => {
+  const pg = await PGliteSqlClient.create();
+  pgClients.push(pg);
+  const db = new SqliteFakeD1();
+  for (const restart of [
+    () => new SqlOpenTofuControlStore({ client: pg }),
+    () => new CloudflareD1OpenTofuControlStore(db),
+  ]) {
+    const writer = restart();
+    const base = await preparation("assignment");
+    const authority = await seedWorkspace(writer, base.run.workspaceId);
+    const runnerAssignment = { runnerProfileId: base.run.runnerProfileId, executorId: "customer.local", selfManaged: true };
+    const inputs = { ...base.inputs, runnerAssignment };
+    const run: PlanRun = {
+      ...base.run, runnerAssignment,
+      executionInputsDigest: await stableJsonDigest(planRunExecutionInputsDigestMaterial(inputs)),
+    };
+    const command = { run, inputs, expectedWorkspaceManagementAuthority: authority };
+    await writer.preparePlanRun(command);
+    expect(publicPlanRun(run)).not.toHaveProperty("runnerAssignment");
+    const other = { ...runnerAssignment, selfManaged: false };
+    await expect(writer.preparePlanRun({ ...command, inputs: { ...inputs, runnerAssignment: other } })).rejects.toThrow();
+    await expect(writer.preparePlanRun({ ...command, run: { ...run, runnerAssignment: other },
+      inputs: { ...inputs, runnerAssignment: other } })).rejects.toThrow();
+    const restarted = restart();
+    expect((await restarted.getPlanRun(run.id))?.runnerAssignment).toEqual(runnerAssignment);
+    const applied = "apply-retained";
+    await restarted.putPlanRun({ ...run, status: "succeeded", appliedApplyRunId: applied, auditEvents: [
+      { id: "rated", type: "plan.policy_evaluated", at: 1, data: { billing: {
+        identityVersion: 1, payerAccountId: "original-owner", capsuleId: run.capsuleId!,
+      } } },
+    ] });
+    const completed = await restarted.putApplyRun({
+      id: applied, status: "succeeded", workspaceId: run.workspaceId, planRunId: run.id, capsuleId: run.capsuleId,
+      runnerProfileId: run.runnerProfileId, operation: run.operation, createdAt: 1, updatedAt: 1, auditEvents: [],
+      expected: {
+        planRunId: run.id, runnerProfileId: run.runnerProfileId, sourceDigest: run.sourceDigest,
+        variablesDigest: run.variablesDigest, policyDecisionDigest: run.policyDecisionDigest,
+        planDigest: "sha256:review", planArtifactDigest: "sha256:review",
+      },
+      stateBackend: { kind: "managed", ref: "state" },
+      stateLock: { status: "pending", backendRef: "state" },
+    });
+    await restarted.deletePlanRunInputs(run.id);
+    const controller = new OpenTofuController({ store: restart() });
+    const request = { workspaceId: run.workspaceId, planRunId: run.id, phase: "settle", applyRunId: applied } as const;
+    expect(await controller.readRunnerExecution(request)).toMatchObject({
+      funding: "self", billingSubjectId: "original-owner", applyRunId: applied, authorized: true,
+    });
+    expect(await controller.readRunnerExecution({ ...request, workspaceId: "foreign" })).toBeNull();
+    expect(await controller.readRunnerExecution({ ...request, applyRunId: "other" })).toBeNull();
+    expect(await controller.readRunnerExecution({ ...request, phase: "release" })).toBeNull();
+    const failed = { ...completed, status: "failed" as const, stateVersionId: "committed-state" };
+    await restarted.putApplyRun(failed);
+    expect(await controller.readRunnerExecution(request)).toBeNull();
+    await restarted.putApplyRun({ ...failed, auditEvents: [
+      { id: "project", type: "apply.output_projection_failed", at: 2, data: { stateVersionId: failed.stateVersionId } },
+      { id: "pending", type: "billing.capture.pending", at: 2, data: { planRunId: run.id, applyRunId: applied } },
+    ] });
+    expect(await controller.readRunnerExecution(request)).toMatchObject({ billingSubjectId: "original-owner", funding: "self" });
+    expect(await controller.readRunnerExecution({ workspaceId: run.workspaceId, planRunId: run.id, phase: "release" }))
+      .toMatchObject({ funding: "self", billingSubjectId: "original-owner" });
   }
 });

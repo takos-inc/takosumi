@@ -68,8 +68,11 @@ audit records
 ```
 
 Provider-managed OpenTofu state can contain secrets such as connection
-strings. Takosumi encrypts the complete state and decrypts it only for an
-authorized Run. Do not treat state like a published Output or a general export.
+strings. Takosumi encrypts the complete state. Authorized Runs can use it.
+With separate local approval, a self-hosted operator using Postgres and encrypted
+local files can copy a frozen generation for OpenTofu. Follow the procedure in
+`docs/operations/local-state-export.md` in the Takosumi source tree. Keep plaintext
+state private even after transfer.
 
 ## Apps manage their own inputs
 

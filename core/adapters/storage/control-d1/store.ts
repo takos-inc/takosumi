@@ -415,6 +415,8 @@ import {
   validateCommitRestoredStateInterfaceMaterialization,
   validateCommitRunStateInterfaceMaterializationIntent,
 } from "../../../domains/deploy-control/store.ts";
+import { workspaceManagementDecision, type WorkspaceManagementDecision,
+  type WorkspaceManagementDecisionResult } from "../../../domains/workspaces/management_admission.ts";
 import {
   SQLITE_GIT_INSTALL_PLAN_MANAGEMENT_BLOCKER_SQL,
 } from "../../../domains/install-plans/management_blockers_sql.ts";
@@ -2677,7 +2679,10 @@ function d1WorkspaceUpdatedDescKeysetWhere(
   return filter === undefined ? keyset : and(filter, keyset);
 }
 
-export type D1OpenTofuControlSchemaMode = "bootstrap" | "predeployed";
+// Existing bootstrap installations lack the out-of-band maintenance singleton
+// required by optimized predeployed reads. Verify their catalog without DDL,
+// retaining the bootstrap store's per-operation fence checks.
+export type D1OpenTofuControlSchemaMode = "bootstrap" | "predeployed" | "verify-bootstrap";
 
 export interface CloudflareD1OpenTofuControlStoreOptions {
   readonly schemaMode?: D1OpenTofuControlSchemaMode;
@@ -2812,7 +2817,7 @@ export function initializeD1OpenTofuLedgerSchemaBinding(
   db: D1Database,
   schemaMode: D1OpenTofuControlSchemaMode,
 ): Promise<void> {
-  return schemaMode === "predeployed"
+  return schemaMode !== "bootstrap"
     ? ensurePredeployedD1SchemaReady(db)
     : ensureBootstrapD1SchemaReady(db);
 }
@@ -3482,7 +3487,9 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         : undefined;
     const appGuard = run.capsuleId !== undefined
       ? d1AppApplyAdmissionGuardStmt(
-        this.#orm, run, appOwnershipPhysical, expectedCapsule?.requireReservedAutoApply,
+        this.#orm, run, appOwnershipPhysical,
+        expectedCapsule?.requireReservedAutoApply,
+        expectedCapsule?.requireReservedInitialInstall,
       )
       : undefined;
     const insert = this.#orm
@@ -5698,6 +5705,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
   async beginWorkspaceDraining(
     workspaceId: string,
     expectedInput: WorkspaceManagementAuthority,
+    expectedOwnerUserId?: string,
   ): Promise<BeginWorkspaceDrainingResult> {
     const expected = { ...expectedInput };
     assertWorkspaceManagementAuthorityInput(expected, workspaceId);
@@ -5724,6 +5732,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
           eq(schema.workspaces.id, workspaceId),
           eq(schema.workspaces.managementState, "active"),
           eq(schema.workspaces.managementEpoch, expected.managementEpoch),
+          expectedOwnerUserId === undefined ? undefined : eq(schema.workspaces.ownerUserId, expectedOwnerUserId),
         ),
       )
       .run();
@@ -5739,6 +5748,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     }
     const observed = await this.getWorkspaceManagement(workspaceId);
     if (observed === undefined) return { status: "not_found" };
+    if (expectedOwnerUserId !== undefined && (await this.getWorkspace(workspaceId))?.ownerUserId !== expectedOwnerUserId) return { status: "conflict", management: observed };
     if (
       observed.managementState === "draining" &&
       observed.managementEpoch === expected.managementEpoch + 1
@@ -5748,8 +5758,28 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     return { status: "conflict", management: observed };
   }
 
+  async decideWorkspaceManagement(input: WorkspaceManagementDecision): Promise<WorkspaceManagementDecisionResult> {
+    const decision = workspaceManagementDecision(input);
+    const { expected, next } = decision;
+    await this.#ensureSchema();
+    const updated = await this.db.prepare(
+      `update workspaces set management_state = ?, management_epoch = ?
+        where id = ? and owner_user_id = ? and management_state = ? and management_epoch = ?`,
+    ).bind(next.managementState, next.managementEpoch, expected.workspaceId, expected.ownerUserId,
+      expected.managementState, expected.managementEpoch).run();
+    if (updated.success === false) throw new Error("Workspace management decision failed");
+    if (changes(updated) === 1) return decision.applied();
+    // Only classify the failed CAS. Never retry with the newly observed epoch.
+    const row = await this.db.prepare(
+      "select owner_user_id, management_state, management_epoch from workspaces where id = ?",
+    ).bind(expected.workspaceId).first<{ owner_user_id: string; management_state: string; management_epoch: number }>();
+    return decision.observed(row ? normalizeWorkspaceManagement(expected.workspaceId, row.management_state,
+      row.management_epoch) : undefined, row?.owner_user_id);
+  }
+
   async freezeWorkspaceManagementIfQuiescent(
     expectedInput: FreezeWorkspaceManagementExpectation,
+    expectedOwnerUserId?: string,
   ): Promise<FreezeWorkspaceManagementResult> {
     const expected = structuredClone(expectedInput);
     assertWorkspaceFreezeExpectation(expected);
@@ -5763,7 +5793,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       .prepare(
         `with
           freeze_expected(workspace_id, management_epoch) as materialized (
-            values (?, ?)
+            select id, ? from workspaces where id = ? and (? = 0 or owner_user_id = ?)
           ),
           freeze_runs as materialized (
             select
@@ -5848,7 +5878,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
               select 1 from freeze_git_blockers
             )`,
       )
-      .bind(expected.workspaceId, expected.managementEpoch)
+      .bind(expected.managementEpoch, expected.workspaceId, expectedOwnerUserId === undefined ? 0 : 1, expectedOwnerUserId ?? "")
       .run();
     if (changes(updated as D1Result) > 0) {
       return {
@@ -5865,7 +5895,8 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     // used to authorize a second write or to replace the atomic blocker scan.
     const observed = await this.getWorkspaceManagement(expected.workspaceId);
     if (observed === undefined) return { status: "not_found" };
-    if (observed.managementEpoch !== expected.managementEpoch) {
+    if (observed.managementEpoch !== expected.managementEpoch || (expectedOwnerUserId !== undefined &&
+      (await this.getWorkspace(expected.workspaceId))?.ownerUserId !== expectedOwnerUserId)) {
       return { status: "conflict", management: observed };
     }
     if (observed.managementState === "frozen") {
@@ -10428,11 +10459,21 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
   ): Promise<RunQuotaUsageCounts> {
     const createdAtMs = d1QuotaRunCreatedAtMillis();
     const countable = d1RunCountedInRollingQuotaSql();
+    // Keep the estimate in the same aggregate as the counts. A single
+    // other or unknown creator suppresses timing for that whole window.
+    const oldest = (since: number) => sql<number | null>`min(case
+      when ${createdAtMs} >= ${since} and ${countable}
+      then case when json_extract(${schema.runs.runJson}, '$.createdBy') = ${accountId} then ${createdAtMs} else -1 end
+    end)`;
     const [row] = await this.#orm
       .select({
         active: sql<number>`coalesce(sum(case when ${schema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)`,
         lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} and ${countable} then 1 else 0 end), 0)`,
         lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} and ${countable} then 1 else 0 end), 0)`,
+        ...(windows.includeRollingEstimate ? {
+          oldestDayMs: oldest(windows.daySinceMs),
+          oldestMonthMs: oldest(windows.monthSinceMs),
+        } : {}),
       })
       .from(schema.runs)
       .where(
@@ -10442,6 +10483,8 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       active: Number(row?.active ?? 0),
       lastDay: Number(row?.lastDay ?? 0),
       lastMonth: Number(row?.lastMonth ?? 0),
+      ...(row?.oldestDayMs != null ? { oldestDayMs: Number(row.oldestDayMs) } : {}),
+      ...(row?.oldestMonthMs != null ? { oldestMonthMs: Number(row.oldestMonthMs) } : {}),
     };
   }
 
@@ -12631,7 +12674,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     // promise stays cached and bootstrap runs exactly once.
     if (this.#initialized === undefined) {
       const attempt = (
-        this.#schemaMode === "predeployed"
+        this.#schemaMode !== "bootstrap"
           ? ensurePredeployedD1SchemaReady(this.db).then(() => {
               this.#predeployedSchemaVerified = true;
             })
@@ -13329,6 +13372,7 @@ function d1AppPlanAdmissionGuardStmt(
 function d1AppApplyAdmissionGuardStmt(
   orm: DrizzleD1Database<typeof schema>, run: ApplyRun, physical: boolean,
   requireReservedAutoApply?: true,
+  requireReservedInitialInstall?: true,
 ) {
   const capsule = schema.capsules;
   const plan = schema.runs;
@@ -13347,7 +13391,7 @@ function d1AppApplyAdmissionGuardStmt(
   ));
   const existing = orm.select({ one: sql`1` }).from(schema.runs)
     .where(eq(schema.runs.id, run.id));
-  const reserved = requireReservedAutoApply === true
+  const reservedAutoUpdate = requireReservedAutoApply === true
     ? orm.select({ one: sql`1` }).from(plan).where(and(
       eq(plan.id, run.planRunId),
       eq(plan.type, RUN_KIND_PLAN),
@@ -13362,9 +13406,43 @@ function d1AppApplyAdmissionGuardStmt(
       sql`json_type(${plan.runJson}, '$.appliedApplyRunId') IS NULL`,
     ))
     : undefined;
+  const reservedInitialInstall = requireReservedInitialInstall === true
+    ? orm.select({ one: sql`1` }).from(plan).where(and(
+      eq(plan.id, run.planRunId),
+      eq(plan.type, RUN_KIND_PLAN),
+      eq(plan.status, "succeeded"),
+      eq(plan.workspaceId, run.workspaceId),
+      eq(plan.capsuleId, run.capsuleId!),
+      sql`json_extract(${plan.runJson}, '$.operation') = 'create'`,
+      sql`json_extract(${plan.runJson}, '$.pendingAutoApplyRunId') = ${run.id}`,
+      sql`json_type(${plan.runJson}, '$.appliedApplyRunId') IS NULL`,
+      sql`json_extract(${plan.runJson}, '$.autoApplyRequested') IS NULL`,
+      sql`json_extract(${plan.runJson}, '$.initialInstall.attemptId') = 'gip_' || substr(${plan.runJson} ->> '$.id', 6)`,
+      sql`json_extract(${plan.runJson}, '$.capsuleId') = 'cap_' || substr(json_extract(${plan.runJson}, '$.initialInstall.attemptId'), 5)`,
+      sql`json_extract(${plan.runJson}, '$.initialInstall.ownerAccountId') = ${run.createdBy}`,
+      sql`json_extract(${plan.runJson}, '$.createdBy') = ${run.createdBy}`,
+      sql`json_extract(${plan.runJson}, '$.initialInstall.ownershipEpoch') = json_extract(${plan.runJson}, '$.ownershipEpoch')`,
+      sql`json_extract(${plan.runJson}, '$.initialInstall.managementEpoch') = json_extract(${plan.runJson}, '$.appManagementEpoch')`,
+      sql`json_type(${plan.runJson}, '$.capsuleCurrentStateVersionId') = 'null'`,
+      sql`json_extract(${plan.runJson}, '$.baseStateGeneration') = 0`,
+      sql`json_type(${plan.runJson}, '$.sourceSnapshotId') = 'text'`,
+    ))
+    : undefined;
+  const conflictingInitialInstallReservation = requireReservedInitialInstall === true
+    ? undefined
+    : orm.select({ one: sql`1` }).from(plan).where(and(
+      eq(plan.id, run.planRunId),
+      eq(plan.type, RUN_KIND_PLAN),
+      eq(plan.workspaceId, run.workspaceId),
+      eq(plan.capsuleId, run.capsuleId!),
+      sql`json_type(${plan.runJson}, '$.initialInstall') = 'object'`,
+      sql`json_type(${plan.runJson}, '$.pendingAutoApplyRunId') = 'text'`,
+    ));
+  const reserved = reservedAutoUpdate ?? reservedInitialInstall;
   return orm.insert(legacyCapsuleGuardTable).select(orm.select(d1InvalidCapsuleGuardRow(run.capsuleId!))
     .from(sql`(select 1) as app_apply_guard_source`)
-    .where(and(or(notExists(current), reserved && notExists(reserved)), notExists(existing))));
+    .where(and(or(notExists(current), reserved && notExists(reserved),
+      conflictingInitialInstallReservation && exists(conflictingInitialInstallReservation)), notExists(existing))));
 }
 
 function d1AppClaimAdmissionWhere(
@@ -20306,7 +20384,66 @@ ${D1_APP_LIST_VISIBILITY_INDEX_STATEMENTS.join("\n---\n")}`,
     async atomicStatements() { return D1_APP_LIST_VISIBILITY_INDEX_STATEMENTS; },
     async apply(db) { await runD1AtomicSql(db, D1_APP_LIST_VISIBILITY_INDEX_STATEMENTS); },
   },
+  {
+    version: 80,
+    name: "d1_install_runner_preferences",
+    checksumSource: () => `Additive account and Workspace Runner preference table. Stores only actor subject, scope key, revision, and optional Runner profile reference.
+${D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS.join("\n---\n")}`,
+    async atomicStatements() { return D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS; },
+    async apply(db) { await runD1AtomicSql(db, D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS); },
+  },
+  {
+    version: 81,
+    name: "d1_runner_request_observations",
+    checksumSource: () => `Additive Runner host request observations. No backfill of earlier runs.
+${D1_RUNNER_REQUEST_STATEMENTS.join("\n---\n")}`,
+    async atomicStatements() { return D1_RUNNER_REQUEST_STATEMENTS; },
+    async apply(db) { await runD1AtomicSql(db, D1_RUNNER_REQUEST_STATEMENTS); },
+  },
+  {
+    version: 82,
+    name: "d1_connection_runner_launches",
+    checksumSource: () => `Additive one-time launch records for connection Runners. No historical approvals are imported.
+${D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS.join("\n---\n")}`,
+    async atomicStatements() { return D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS; },
+    async apply(db) { await runD1AtomicSql(db, D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS); },
+  },
 ] as const satisfies readonly D1OpenTofuSchemaMigration[];
+
+const D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS = [
+  `create table if not exists connection_runner_launches (
+    run_id text not null primary key,
+    approval_digest text not null unique,
+    invocation_digest text not null
+  )`,
+] as const;
+
+const D1_RUNNER_REQUEST_STATEMENTS = [
+  `create table if not exists runner_request_observations (
+    run_id text not null primary key,
+    plan_id text not null,
+    workspace_id text not null,
+    capsule_id text not null,
+    profile_id text not null,
+    executor_id text not null,
+    inputs_digest text not null,
+    action text not null,
+    attempt_id text not null,
+    started_at integer not null,
+    duration_ms integer not null,
+    disputed integer not null
+  )`,
+] as const;
+
+const D1_INSTALL_RUNNER_PREFERENCES_STATEMENTS = [
+  `create table if not exists install_runner_preferences (
+    actor_subject text not null,
+    scope_key text not null,
+    revision integer not null,
+    runner_profile_id text,
+    primary key (actor_subject, scope_key)
+  )`,
+] as const;
 
 /**
  * v45 is replayed during destructive convergence. Once v54 has installed the
@@ -21241,26 +21378,34 @@ type D1SchemaMigrationRow = {
   readonly applied_at: string;
 };
 
-const D1_RUNTIME_INDEX_PROJECTION = `json_object('name', indexes.name, 'unique', indexes."unique", 'partial', indexes.partial,
+const d1RuntimeIndexProjection = (definition: string) => `json_object('name', indexes.name, 'unique', indexes."unique", 'partial', indexes.partial,
   'columns', (select json_group_array(name) from (select name from pragma_index_info(indexes.name) order by seqno)),
-  'sql', (select sql from sqlite_master where type = 'index' and name = indexes.name),
+  'sql', ${definition},
   'xinfo', (select json_group_array(json_object('seqno', seqno, 'cid', cid, 'name', name, 'desc', "desc", 'coll', coll, 'key', "key"))
     from (select * from pragma_index_xinfo(indexes.name) order by seqno)))`;
-const D1_BACKUP_OWNER_INDEX_PROJECTION = `(select json_group_array(${D1_RUNTIME_INDEX_PROJECTION})
+const D1_BACKUP_OWNER_INDEX_PROJECTION = `(select json_group_array(${d1RuntimeIndexProjection(
+  "(select sql from sqlite_master where type = 'index' and name = indexes.name)",
+)})
   from pragma_index_list('backups') indexes where indexes.name in ('backups_created_by_run_id_idx', 'backups_legacy_created_by_run_text_idx'))`;
 
-/** Cold readiness co-reads structures; warm Workspace reads stay one statement. */
+// Cold readiness reads the index catalog once per statement. A correlated
+// sqlite_master lookup for each index would repeatedly scan the same catalog.
+// Warm Workspace reads still skip this projection entirely.
+const D1_RUNTIME_INDEX_PROJECTION = d1RuntimeIndexProjection("definition.sql");
 const D1_RUNTIME_STRUCTURE_PROJECTION = `(
+  with index_definitions as materialized (select name, sql from sqlite_master where type = 'index')
   select json_group_array(json_object('name', master.name, 'sql', master.sql,
     'columns', (select json_group_array(json_object('name', name, 'type', type, 'notnull', "notnull", 'pk', pk, 'defaultValue', dflt_value)) from pragma_table_xinfo(master.name)),
-    'indexes', (select json_group_array(${D1_RUNTIME_INDEX_PROJECTION}) from pragma_index_list(master.name) indexes),
+    'indexes', (select json_group_array(${D1_RUNTIME_INDEX_PROJECTION}) from pragma_index_list(master.name) indexes
+      left join index_definitions definition on definition.name = indexes.name),
     'foreignKeys', (select count(*) from pragma_foreign_key_list(master.name))))
   from sqlite_master master where master.type = 'table' and master.name in (
     'workspaces', 'workspace_members', 'interface_bindings', 'interface_links', 'scheduled_sweep_cursors',
     'capsules', 'capsule_members', 'capsule_ownership_transfers', 'app_credential_mint_leases', 'connections', 'usage_events', 'credential_mint_events', 'account_billing_bindings',
     'workspace_billing_intents', 'workspace_billing_bindings',
     'identity_reconciliation_operations', 'identity_reconciliation_events', 'backups',
-    'workspace_financial_sources','workspace_financial_events','workspace_financial_materializations','workspace_financial_receipts')
+    'workspace_financial_sources','workspace_financial_events','workspace_financial_materializations','workspace_financial_receipts',
+    'install_runner_preferences', 'runner_request_observations', 'connection_runner_launches')
 )`;
 
 type D1RuntimeIndex = {
@@ -21478,6 +21623,42 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
     }
   }
 
+  if (head >= 82) {
+    check("connection_runner_launches", [
+      ["run_id", "text", 1, 1], ["approval_digest", "text", 1], ["invocation_digest", "text", 1],
+    ]);
+    const table = tables.get("connection_runner_launches")!;
+    // A replacement conflict policy could overwrite an earlier approval even
+    // when both indexes are unique. Check the declaration as well as the keys.
+    const definition = (sql: string | null) => normalizedD1IndexSql(sql)
+      ?.replace(/^create table if not exists /u, "create table ")
+      .replace(/ *([(),]) */gu, "$1");
+    if (table.indexes.length !== 2 || table.foreignKeys !== 0 ||
+      definition(table.sql) !== definition(D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS[0])) {
+      throw new Error("D1 OpenTofu predeployed schema verification failed");
+    }
+    for (const [cid, name] of ["run_id", "approval_digest"].entries()) {
+      const xinfo = [
+        { seqno: 0, cid, name, desc: 0, coll: "BINARY", key: 1 },
+        { seqno: 1, cid: -1, name: null, desc: 0, coll: "BINARY", key: 0 },
+      ];
+      if (!table.indexes.some((index) => index.unique === 1 && index.partial === 0 &&
+        stableStringify(index.columns) === stableStringify([name]) &&
+        stableStringify(index.xinfo) === stableStringify(xinfo))) {
+        throw new Error("D1 OpenTofu predeployed schema verification failed");
+      }
+    }
+  }
+  if (head >= 81) {
+    check("runner_request_observations", [
+      ["run_id", "text", 1, 1], ["plan_id", "text", 1], ["workspace_id", "text", 1], ["capsule_id", "text", 1],
+      ["profile_id", "text", 1], ["executor_id", "text", 1], ["inputs_digest", "text", 1], ["action", "text", 1],
+      ["attempt_id", "text", 1], ["started_at", "integer", 1], ["duration_ms", "integer", 1], ["disputed", "integer", 1],
+    ]);
+  }
+  if (head >= 80) {
+    check("install_runner_preferences", [["actor_subject", "text", 1, 1], ["scope_key", "text", 1, 2], ["revision", "integer", 1], ["runner_profile_id", "text", 0]]);
+  }
   if (head >= 74) {
     check("backups", [["id", "text", 0, 1], ["space_id", "text", 1], ["installation_id", "text", 0], ["environment", "text", 0],
       ["created_by_run_id", "text", 0], ["record_json", "text", 1], ["created_at", "text", 1]]);
@@ -21489,7 +21670,7 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
  * Strict read-only readiness check for hosts that predeploy the OSS control
  * schema. Unlike {@link ensureD1OpenTofuLedgerSchema}, this function never
  * executes DDL or data migration. During the additive TASK-0118 rollout it
- * accepts complete v75 through v79 catalogs with exact names/checksums and
+ * accepts complete v75 through v82 catalogs with exact names/checksums and
  * physical shape.
  */
 export async function verifyD1OpenTofuLedgerSchemaPredeployed(
@@ -21500,7 +21681,7 @@ export async function verifyD1OpenTofuLedgerSchemaPredeployed(
 }
 
 /** Runtime floors never weaken complete catalog and physical qualification. */
-async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79): Promise<void> {
+async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82): Promise<void> {
   let columns: readonly D1TableInfoRow[];
   let rows: readonly D1SchemaMigrationRow[];
   let structures: string | null;
@@ -21530,11 +21711,11 @@ async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion:
 async function validateD1OpenTofuLedgerSchemaPredeployed(
   columns: readonly D1TableInfoRow[],
   rows: readonly D1SchemaMigrationRow[],
-  minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 = 76,
+  minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 = 76,
 ): Promise<void> {
   assertD1SchemaMigrationLedgerShape(columns);
   const head = rows.at(-1)?.version;
-  if ((head !== 71 && head !== 72 && head !== 73 && head !== 74 && head !== 75 && head !== 76 && head !== 77 && head !== 78 && head !== 79) || head < minimumVersion) throw new Error("D1 OpenTofu predeployed schema verification failed");
+  if ((head !== 71 && head !== 72 && head !== 73 && head !== 74 && head !== 75 && head !== 76 && head !== 77 && head !== 78 && head !== 79 && head !== 80 && head !== 81 && head !== 82) || head < minimumVersion) throw new Error("D1 OpenTofu predeployed schema verification failed");
   const catalog = D1_OPEN_TOFU_SCHEMA_MIGRATIONS.filter((migration) => migration.version <= head);
   if (rows.length !== catalog.length) {
     throw new Error("D1 OpenTofu predeployed schema verification failed");

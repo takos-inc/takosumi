@@ -22,9 +22,11 @@
 .ap-phone-native-list > li { display: grid; gap: var(--tg-s-2); min-width: 0; }
 .ap-phone-native-list strong { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); overflow-wrap: anywhere; }
 .ap-phone-remember { display: grid; gap: var(--tg-s-2); min-width: 0; }
-.ap-phone-check { display: inline-flex; align-items: center; gap: var(--tg-s-2); font-weight: 600; cursor: pointer; }
+.ap-phone-check { display: inline-flex; align-items: center; gap: var(--tg-s-2); min-height: var(--tg-control-height); font-weight: 600; cursor: pointer; }
 .ap-phone-check input { width: 1.125rem; height: 1.125rem; margin: 0; }
-.ap-phone-remembered { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); margin: 0; font-size: var(--tg-fs-sm); }
+.ap-phone-remembered-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); }
+.ap-phone-remembered-row:not(:has(> :not(:empty))) { display: none; }
+.ap-phone-remembered { margin: 0; font-size: var(--tg-fs-sm); }
 .ap-phone-remembered:empty { display: none; }
 
 .ap-phone { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--tg-s-5); min-width: 0; }
@@ -44,7 +46,7 @@
 .ap-phone-feedback[data-outcome="copied"] { color: var(--tg-success-text, var(--tg-success)); }
 .ap-phone-feedback[data-outcome="failed"] { color: var(--tg-danger-text, var(--tg-danger)); }
 
-.ap-phone-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--tg-s-3); margin: 0; padding: 0; list-style: none; }
+.ap-phone-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: var(--tg-s-3); margin: 0; padding: 0; list-style: none; }
 .ap-phone-step { display: grid; gap: var(--tg-s-1); align-content: start; padding: var(--tg-s-3) var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); min-width: 0; }
 .ap-phone-step[data-current] { border-color: var(--tg-info); }
 .ap-phone-step strong { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); }
@@ -54,7 +56,7 @@
    that card's width (install-view.css .iv-workbench) and keeps a gap to it. */
 .iv-page > .ap-phone-section { width: min(100%, 46rem); margin: var(--tg-s-5) auto 0; }
 
-.ap-phone[data-phone-device] { grid-template-areas: "body qr"; }
+.ap-phone[data-phone-device] { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "body qr"; }
 .ap-phone[data-phone-device] .ap-phone-body { grid-area: body; }
 .ap-phone[data-phone-device] .ap-phone-qr,
 .ap-phone[data-phone-device] .ap-phone-noqr { grid-area: qr; }
@@ -63,5 +65,5 @@
   .ap-phone { grid-template-columns: minmax(0, 1fr); }
   .ap-phone-qr { justify-self: center; width: min(12rem, 100%); }
   .ap-phone-noqr { max-width: none; }
-  .ap-phone[data-phone-device] { grid-template-areas: "body" "qr"; }
+  .ap-phone[data-phone-device] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "body" "qr"; }
 }

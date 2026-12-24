@@ -1,3 +1,5 @@
+import { parseInstallPrefillFromInput } from "../../../../dashboard/src/lib/install-link.ts";
+import { resolveInstallEntryTarget } from "../../../../dashboard/src/lib/install-route.ts";
 import { describe, expect, test } from "bun:test";
 import {
   installReturnContext,
@@ -5,6 +7,7 @@ import {
   installReturnPathFromPrefill,
   installReturnPathFromReturnParam,
   providerConnectionsHrefForInstallReturn,
+  retainedGitDraft,
 } from "../../../../dashboard/src/lib/install-return-context.ts";
 
 describe("installReturnContext", () => {
@@ -23,6 +26,71 @@ describe("installReturnContext", () => {
       sourceLabel: "github.com/acme/worker",
       displayRef: "main",
     });
+  });
+
+  test("pasting a Store link keeps the same reviewed module and listing after connecting", () => {
+    const git = "https://github.com/takos-inc/takos-storage";
+    const path = "deploy/takoform-edge-v1";
+    const query = new URLSearchParams({ git, path, name: "storage" });
+    const base = "https://store-staging.takosumi.com";
+    const listingId = "tako/takos-storage";
+    const fragment = new URLSearchParams({ tcsBase: base, tcsListing: listingId });
+    const link = new URL(`https://app-staging.takosumi.com/install?${query}#${fragment}`);
+    const pasted = parseInstallPrefillFromInput(link.href)!;
+    const target = installReturnPathFromPrefill(pasted)!;
+    expect(target).toBe(resolveInstallEntryTarget(link));
+    const back = new URL(providerConnectionsHrefForInstallReturn(target), link).searchParams.get("return");
+    expect(installReturnContext(back)).toMatchObject({ git, path, store: { base, listingId } });
+    for (const hash of [
+      fragment + "&auto=1",
+      fragment + "&tcsListing=tako%2Fother",
+      new URLSearchParams({ tcsBase: base + "/private", tcsListing: listingId }),
+      new URLSearchParams({ tcsBase: base, tcsListing: "tako/.." }),
+    ]) {
+      link.hash = String(hash);
+      expect(parseInstallPrefillFromInput(link.href)).toMatchObject({ git, path });
+      expect(parseInstallPrefillFromInput(link.href)?.store).toBeUndefined();
+      expect(resolveInstallEntryTarget(link)).toBe(`/new?${query}`);
+    }
+  });
+
+  test("history reconstructs only public source fields and a valid listing", () => {
+    const git = "https://github.com/acme/worker.git";
+    const origin = "https://app.example.test";
+    const params = new URLSearchParams({ git, ref: "v2", path: "deploy/edge" });
+    const direct = `${origin}/install?${params}`;
+    const handoff = "&product=yurucommu&return_uri=yurucommu%3A%2F%2Fconnect&handoff_nonce=nonce_roundtrip_0123456789";
+    expect(retainedGitDraft(direct + handoff + "#unused")).toBe(direct);
+    expect(retainedGitDraft(direct.replace("https://", "https://person:private@"))).toBe("");
+    expect(retainedGitDraft(direct + "#tcsBase=https://store.example.test&tcsListing=a/b&extra=1")).toBe(direct);
+    expect(retainedGitDraft(git)).toBe(git);
+    expect(retainedGitDraft(git + "?credential=private")).toBe("");
+    const packed = new URLSearchParams({ source: `git::${git}//deploy/edge?ref=v2` });
+    expect(retainedGitDraft(`${origin}/install?${packed}`)).toBe(direct);
+  });
+
+  test("Store app stays visible through sign-in and the connection round trip", () => {
+    const git = "https://github.com/takos-inc/takos-storage";
+    const path = "deploy/takoform-edge-v1";
+    const store = { base: "https://store-staging.takosumi.com", listingId: "tako/takos-storage" };
+    const target = resolveInstallEntryTarget({
+      search: "?" + new URLSearchParams({ git, path, name: "storage" }),
+      hash: "#" + new URLSearchParams({ tcsBase: store.base, tcsListing: store.listingId }),
+    });
+    const context = installReturnContext(target);
+    expect(context).toMatchObject({ label: "storage", git, path, store });
+    const href = providerConnectionsHrefForInstallReturn(target);
+    const back = new URL(href, "https://app-staging.takosumi.com").searchParams.get("return");
+    expect(back).toBe(target);
+    expect(installReturnPathFromContext(installReturnContext(back)!)).toBe(target);
+    for (const invalid of [
+      target + "&tcsBase=https://other.test",
+      target + "&installPlan=gip_1234567890123456",
+      target + "&entry=git",
+      target.replace("https%3A%2F%2Fstore-", "https%3A%2F%2Fuser%40store-"),
+      target.replace("tako%2Ftakos-storage", "tako%2F.."),
+      target.replace("github.com", "user%40github.com"),
+    ]) expect(installReturnContext(invalid)).toBeUndefined();
   });
 
   test("supports packed OpenTofu module source links", () => {

@@ -9,8 +9,8 @@
       content="Takosumi dashboard for hosting services with connected provider credentials."
     />
     <meta name="robots" content="noindex, nofollow" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f6f7f9" />
-    <link rel="preload" href="/.well-known/takosumi" as="fetch" crossorigin="anonymous" />
     <link rel="icon" type="image/png" href="/tako.png" />
     <link rel="apple-touch-icon" href="/tako.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -19,11 +19,21 @@
       /* Pre-hydration flash guard — must match tokens.css --tg-bg / --tg-fg
          exactly (light + dark) so there is no color jump when the stylesheet
          loads. */
+      :root {
+        color-scheme: light dark;
+      }
       html,
       body {
         margin: 0;
         background: #f7f7f8;
         color: #18181b;
+      }
+      @media (prefers-color-scheme: dark) {
+        html:not([data-theme="light"]),
+        html:not([data-theme="light"]) body {
+          background: #0a0a0b;
+          color: #f5f5f6;
+        }
       }
       html[data-theme="dark"],
       html[data-theme="dark"] body {
@@ -36,11 +46,17 @@
       #dashboard-boot-loading {
         min-height: 100vh;
         display: grid;
-        place-items: center;
+        min-height: 100dvh;
+        place-content: center;
+        justify-items: center;
+        gap: 0.875rem;
+        padding-inline: 1.25rem;
+        text-align: center;
         font: 400 0.875rem/1.4 system-ui, sans-serif;
         color: inherit;
         animation: dashboard-boot-reveal 0s 200ms both;
       }
+      #dashboard-boot-loading p { margin: 0; }
       @keyframes dashboard-boot-reveal {
         from {
           opacity: 0;
@@ -52,8 +68,8 @@
     </style>
   </head>
   <body>
-    <div id="dashboard-boot-loading" role="status" aria-live="polite">
-      読み込み中…
+    <div id="dashboard-boot-loading">
+      <span role="status" aria-live="polite">読み込み中…</span>
     </div>
     <div id="root"></div>
     <script type="module" src="/src/index.tsx"></script>

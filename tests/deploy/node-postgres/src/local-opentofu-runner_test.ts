@@ -1,5 +1,5 @@
 // takos-secret-scan: synthetic — the runner fixture sets a named placeholder Cloudflare token.
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -12,6 +12,8 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import type { RunnerRequestObservation } from "../../../../deploy/node-postgres/src/runner-request-clock.ts";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import {
   createFileOpenTofuStateArtifactStore,
@@ -36,8 +38,50 @@ const TEST_STATE_CRYPTO = new PartitionedSecretBoundaryCrypto({
   globalPassphrase: "local-opentofu-state-test-passphrase-32-bytes-minimum",
 });
 
+const originalGlobalFetch = globalThis.fetch;
+const activeServers = new Set<ReturnType<typeof Bun.serve>>();
+const activeTempDirs = new Set<string>();
+const activeRunIds = new Set<string>();
+
+function trackServer(server: ReturnType<typeof Bun.serve>): ReturnType<typeof Bun.serve> {
+  activeServers.add(server);
+  return server;
+}
+
+function stopTrackedServer(server: ReturnType<typeof Bun.serve>): void {
+  activeServers.delete(server);
+  server.stop(true);
+}
+
+async function createTrackedTempDir(prefix: string, parent = tmpdir()): Promise<string> {
+  const dir = await mkdtemp(join(parent, prefix));
+  activeTempDirs.add(dir);
+  return dir;
+}
+
+async function removeTrackedTempDir(dir: string): Promise<void> {
+  activeTempDirs.delete(dir);
+  await rm(dir, { recursive: true, force: true });
+}
+
+afterEach(async () => {
+  globalThis.fetch = originalGlobalFetch;
+  for (const server of activeServers) server.stop(true);
+  activeServers.clear();
+  const runIds = [...activeRunIds];
+  activeRunIds.clear();
+  const dirs = [...activeTempDirs];
+  activeTempDirs.clear();
+  await Promise.all([
+    ...runIds.map((runId) => removeRunWorkspace(runId).catch(() => {})),
+    ...dirs.map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {})),
+  ]);
+}, 15_000);
+
 test("local source archive cleanup removes only the noncanonical allocated key", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-source-cleanup-"));
+  // These cleanup cases use one-byte stand-ins. Real archives and executable
+  // fixtures below still use the build directory.
+  const directory = await createTrackedTempDir("takosumi-source-cleanup-", runnerTestDirectory());
   try {
     const archiveStore = createFileSourceArchiveStore(join(directory, "archives"));
     const runner = createLocalOpenTofuRunner({ archiveStore,
@@ -55,12 +99,12 @@ test("local source archive cleanup removes only the noncanonical allocated key",
     expect(Array.from(await archiveStore.read(canonical))).toEqual([2]);
     await runner.cleanupUnusedSourceArchive!(cleanup);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await removeTrackedTempDir(directory);
   }
 });
 
 test("local Source retirement removes exact archives and resumes after deletion", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-source-retirement-"));
+  const directory = await createTrackedTempDir("takosumi-source-retirement-", runnerTestDirectory());
   try {
     const archiveStore = createFileSourceArchiveStore(join(directory, "archives"));
     const runner = createLocalOpenTofuRunner({ archiveStore,
@@ -76,12 +120,12 @@ test("local Source retirement removes exact archives and resumes after deletion"
     await expect(archiveStore.read(owned)).rejects.toThrow();
     expect(Array.from(await archiveStore.read(other))).toEqual([2]);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await removeTrackedTempDir(directory);
   }
 });
 
 test("local archive custody covers an app-owned Source's apps prefix only for its owner (TASK-0118 P9.1-f)", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-source-apps-"));
+  const directory = await createTrackedTempDir("takosumi-source-apps-", runnerTestDirectory());
   try {
     const archiveStore = createFileSourceArchiveStore(join(directory, "archives"));
     const runner = createLocalOpenTofuRunner({ archiveStore,
@@ -110,12 +154,14 @@ test("local archive custody covers an app-owned Source's apps prefix only for it
     await runner.cleanupUnusedSourceArchive!({ ...cleanup, ownerCapsuleId: "cap_1" });
     await expect(archiveStore.read(unused)).rejects.toThrow();
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await removeTrackedTempDir(directory);
   }
 });
 
 test("local OpenTofu runner executes generic release commands in restored source", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-runner-"));
+  const tempDir = await createTrackedTempDir("takosumi-local-runner-");
+  const releaseRunId = `release_apply_${crypto.randomUUID()}`;
+  activeRunIds.add(releaseRunId);
   try {
     const sourceDir = join(tempDir, "source");
     const archivePath = join(tempDir, "source.tar.zst");
@@ -141,7 +187,7 @@ test("local OpenTofu runner executes generic release commands in restored source
     });
 
     const result = await runner.release!({
-      runId: "release_apply_1",
+      runId: releaseRunId,
       applyRunId: "apply_1",
       capsuleId: "inst_1",
       stateVersionId: "state_1",
@@ -209,7 +255,7 @@ test("local OpenTofu runner executes generic release commands in restored source
     });
 
     expect(result.status).toBe("succeeded");
-    expect(result.runId).toBe("release_apply_1");
+    expect(result.runId).toBe(releaseRunId);
     expect(result.commandCount).toBe(1);
     expect(result.stdout).toContain(
       "apply_1:https://app.example.test:https://provider.example.test/api",
@@ -224,15 +270,21 @@ test("local OpenTofu runner executes generic release commands in restored source
       "fixture-cloudflare-release-token",
     );
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    activeRunIds.delete(releaseRunId);
+    await removeRunWorkspace(releaseRunId);
+    await removeTrackedTempDir(tempDir);
   }
 });
 
 test("local OpenTofu runner durably commits and replays exact apply and destroy state", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-state-"));
+  const tempDir = await createTrackedTempDir("takosumi-local-state-");
+  // The source and OpenTofu run directory stay on the normal filesystem.
+  // Only small synthetic receipts may use the separate file-store root.
+  const receipts = await createTrackedTempDir("takosumi-local-receipts-", runnerTestDirectory());
   const runIds = ["plan_create", "apply_create", "plan_destroy", "apply_destroy"].map(
     (prefix) => `${prefix}_${crypto.randomUUID()}`,
   );
+  for (const runId of runIds) activeRunIds.add(runId);
   const [createPlanId, createApplyId, destroyPlanId, destroyApplyId] = runIds as [
     string,
     string,
@@ -253,7 +305,7 @@ test("local OpenTofu runner durably commits and replays exact apply and destroy 
       ref: "sources/snap_local/source.tar.zst",
       digest: `sha256:${createHash("sha256").update(archiveBytes).digest("hex")}`,
     };
-    const stateArtifactDir = join(tempDir, "state-artifacts");
+    const stateArtifactDir = join(receipts, "state-artifacts");
     const durableStateStore = createFileOpenTofuStateArtifactStore(
       stateArtifactDir,
       TEST_STATE_CRYPTO,
@@ -500,8 +552,9 @@ test("local OpenTofu runner durably commits and replays exact apply and destroy 
       }),
     ).rejects.toThrow(`already owned by ApplyRun ${destroyApplyId}`);
   } finally {
+    for (const runId of runIds) activeRunIds.delete(runId);
     await Promise.all(runIds.map(removeRunWorkspace));
-    await rm(tempDir, { recursive: true, force: true });
+    await Promise.all([removeTrackedTempDir(tempDir), removeTrackedTempDir(receipts)]);
   }
 });
 
@@ -537,7 +590,7 @@ test("local OpenTofu plan promotes exact post-init provider lockfile bytes", asy
     .digest("hex")}`;
   const requests: string[] = [];
   let postedRunRequest: Record<string, unknown> | undefined;
-  const server = Bun.serve({
+  const server = trackServer(Bun.serve({
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
@@ -590,7 +643,7 @@ test("local OpenTofu plan promotes exact post-init provider lockfile bytes", asy
       }
       return new Response("not found", { status: 404 });
     },
-  });
+  }));
   const committed: LocalOpenTofuProviderLockfileArtifact[] = [];
   const stateStore = {
     read: async () => undefined,
@@ -654,7 +707,7 @@ test("local OpenTofu plan promotes exact post-init provider lockfile bytes", asy
       `GET /runs/${runId}/artifacts/tf-lockfile`,
     ]);
   } finally {
-    server.stop(true);
+    stopTrackedServer(server);
   }
 });
 
@@ -673,14 +726,14 @@ test("HTTP OpenTofu runner preserves status with safe diagnostics for proxy and 
 
   for (const scenario of cases) {
     const runId = `plan_http_error_${scenario.status}_${crypto.randomUUID()}`;
-    const server = Bun.serve({
+    const server = trackServer(Bun.serve({
       port: 0,
       fetch: () =>
         new Response(scenario.body, {
           status: scenario.status,
           headers: { "content-type": "text/html" },
         }),
-    });
+    }));
     try {
       const runner = createHttpOpenTofuRunner({
         archiveStore: {
@@ -704,7 +757,7 @@ test("HTTP OpenTofu runner preserves status with safe diagnostics for proxy and 
       expect((failure as Error).message).toContain(scenario.expectedStatus);
       expect((failure as Error).message).not.toContain(proxyMarker);
     } finally {
-      server.stop(true);
+      stopTrackedServer(server);
     }
   }
 });
@@ -712,7 +765,13 @@ test("HTTP OpenTofu runner preserves status with safe diagnostics for proxy and 
 test("HTTP OpenTofu runner allows large successful JSON and preserves body stream aborts", async () => {
   const runId = `plan_http_large_${crypto.randomUUID()}`;
   const digest = `sha256:${"a".repeat(64)}`;
+  const observations: RunnerRequestObservation[] = [];
+  const observeRequest = async (event: RunnerRequestObservation) => {
+    observations.push(event);
+    throw new Error("diagnostic sink unavailable");
+  };
   const largeSuccess = {
+    startedAt: 1, durationMs: 999999, elapsedNs: "0",
     status: "succeeded",
     planDigest: digest,
     planArtifact: {
@@ -723,12 +782,12 @@ test("HTTP OpenTofu runner allows large successful JSON and preserves body strea
     diagnostics: [],
     stdout: "x".repeat(2 * 1024 * 1024 + 1),
   };
-  const server = Bun.serve({
+  const server = trackServer(Bun.serve({
     port: 0,
     fetch() {
       return Response.json(largeSuccess);
     },
-  });
+  }));
   try {
     const runner = createHttpOpenTofuRunner({
       archiveStore: {
@@ -736,6 +795,7 @@ test("HTTP OpenTofu runner allows large successful JSON and preserves body strea
         read: async () => new Uint8Array(),
       },
       stateStore: emptyLocalStateStore(),
+      observeRequest,
       baseUrl: server.url.href,
     });
     const result = await runner.plan({
@@ -744,8 +804,13 @@ test("HTTP OpenTofu runner allows large successful JSON and preserves body strea
       variables: {},
     });
     expect(result.planDigest).toBe(digest);
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({runId, action: "plan", outcome: "response"});
+    expect(observations[0]!.startedAt).toBeGreaterThan(1);
+    expect(BigInt(observations[0]!.elapsedNs)).toBeGreaterThan(0n);
+    expect(Object.keys(observations[0]!).sort()).toEqual(["action","elapsedNs","outcome","runId","startedAt"]);
   } finally {
-    server.stop(true);
+    stopTrackedServer(server);
   }
 
   const originalFetch = globalThis.fetch;
@@ -764,6 +829,7 @@ test("HTTP OpenTofu runner allows large successful JSON and preserves body strea
         read: async () => new Uint8Array(),
       },
       stateStore: emptyLocalStateStore(),
+      observeRequest,
       baseUrl: "http://runner.invalid/",
     });
     await expect(
@@ -773,6 +839,8 @@ test("HTTP OpenTofu runner allows large successful JSON and preserves body strea
         variables: {},
       }),
     ).rejects.toMatchObject({ name: "AbortError" });
+    expect(observations).toHaveLength(2);
+    expect(observations[1]).toMatchObject({action: "plan", outcome: "unknown"});
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -823,7 +891,7 @@ test("HTTP OpenTofu runner preserves status when a non-JSON error stream is alre
 test("HTTP OpenTofu runner preserves planned import evidence without accepting lookalike values", async () => {
   const runId = `plan_http_import_${crypto.randomUUID()}`;
   const digest = `sha256:${"a".repeat(64)}`;
-  const server = Bun.serve({
+  const server = trackServer(Bun.serve({
     port: 0,
     fetch: () => Response.json({
       status: "succeeded",
@@ -839,7 +907,7 @@ test("HTTP OpenTofu runner preserves planned import evidence without accepting l
         { address: "resource.lookalike", type: "example_resource", actions: ["no-op"], importing: "true" },
       ],
     }),
-  });
+  }));
   try {
     const runner = createHttpOpenTofuRunner({
       archiveStore: {
@@ -860,21 +928,21 @@ test("HTTP OpenTofu runner preserves planned import evidence without accepting l
       { address: "resource.lookalike", type: "example_resource", actions: ["no-op"] },
     ]);
   } finally {
-    server.stop(true);
+    stopTrackedServer(server);
   }
 });
 
 test("HTTP OpenTofu runner preserves structured error codes without echoing response details", async () => {
   const runId = `plan_http_code_${crypto.randomUUID()}`;
   const privateDetail = "provider output and credential must not be copied";
-  const server = Bun.serve({
+  const server = trackServer(Bun.serve({
     port: 0,
     fetch: () =>
       Response.json(
         { errorCode: "capacity_exhausted", stderr: privateDetail },
         { status: 503 },
       ),
-  });
+  }));
   try {
     const runner = createHttpOpenTofuRunner({
       archiveStore: {
@@ -904,13 +972,13 @@ test("HTTP OpenTofu runner preserves structured error codes without echoing resp
     );
     expect((failure as Error).message).not.toContain(privateDetail);
   } finally {
-    server.stop(true);
+    stopTrackedServer(server);
   }
 });
 
 test("HTTP OpenTofu runner never adopts the Durable Object-only not-dispatched reason", async () => {
   const runId = `plan_http_not_dispatched_${crypto.randomUUID()}`;
-  const server = Bun.serve({
+  const server = trackServer(Bun.serve({
     port: 0,
     fetch: () =>
       Response.json(
@@ -921,7 +989,7 @@ test("HTTP OpenTofu runner never adopts the Durable Object-only not-dispatched r
         },
         { status: 500 },
       ),
-  });
+  }));
   try {
     const runner = createHttpOpenTofuRunner({
       archiveStore: {
@@ -946,7 +1014,7 @@ test("HTTP OpenTofu runner never adopts the Durable Object-only not-dispatched r
       "runner_http_error",
     );
   } finally {
-    server.stop(true);
+    stopTrackedServer(server);
   }
 });
 
@@ -962,7 +1030,7 @@ async function assertAmbiguousMutationResponse(
     .update(planBytes)
     .digest("hex")}`;
   let applyRequests = 0;
-  const server = Bun.serve({
+  const server = trackServer(Bun.serve({
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
@@ -1007,7 +1075,7 @@ async function assertAmbiguousMutationResponse(
       }
       return new Response("not found", { status: 404 });
     },
-  });
+  }));
   try {
     const runner = createHttpOpenTofuRunner({
       archiveStore: {
@@ -1060,7 +1128,7 @@ async function assertAmbiguousMutationResponse(
     );
     expect(applyRequests).toBe(1);
   } finally {
-    server.stop(true);
+    stopTrackedServer(server);
   }
 }
 
@@ -1096,7 +1164,7 @@ test.each([
     let reserveCount = 0;
     let stateWrites = 0;
     let providerPosts = 0;
-    const server = Bun.serve({
+    const server = trackServer(Bun.serve({
       port: 0,
       async fetch(request) {
         const url = new URL(request.url);
@@ -1130,7 +1198,7 @@ test.each([
         }
         return new Response("not found", { status: 404 });
       },
-    });
+    }));
     try {
       const runner = createHttpOpenTofuRunner({
         archiveStore: {
@@ -1190,7 +1258,7 @@ test.each([
       expect(providerPosts).toBe(0);
       expect(requests).not.toContain(`PUT /runs/${runId}/artifacts/tfstate`);
     } finally {
-      server.stop(true);
+      stopTrackedServer(server);
     }
   },
 );
@@ -1205,7 +1273,7 @@ test("local runner permits a legacy missing-size first saved Plan against absent
   let reserveCount = 0;
   let restoredPlanBytes: Uint8Array | undefined;
   let applyPostCount = 0;
-  const server = Bun.serve({
+  const server = trackServer(Bun.serve({
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
@@ -1237,7 +1305,7 @@ test("local runner permits a legacy missing-size first saved Plan against absent
       }
       return new Response("not found", { status: 404 });
     },
-  });
+  }));
   try {
     const runner = createHttpOpenTofuRunner({
       archiveStore: { write: async () => {}, read: async () => new Uint8Array() },
@@ -1264,7 +1332,7 @@ test("local runner permits a legacy missing-size first saved Plan against absent
     expect(restoredPlanBytes).toEqual(planBytes);
     expect(applyPostCount).toBe(1);
   } finally {
-    server.stop(true);
+    stopTrackedServer(server);
   }
 });
 
@@ -1284,7 +1352,7 @@ test("local runner restores the exact captured saved Plan and prior state bytes"
   let priorStateReads = 0;
   let restoredPlanBytes: Uint8Array | undefined;
   let restoredStateBytes: Uint8Array | undefined;
-  const server = Bun.serve({
+  const server = trackServer(Bun.serve({
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
@@ -1317,7 +1385,7 @@ test("local runner restores the exact captured saved Plan and prior state bytes"
       }
       return new Response("not found", { status: 404 });
     },
-  });
+  }));
   try {
     const runner = createHttpOpenTofuRunner({
       archiveStore: { write: async () => {}, read: async () => new Uint8Array() },
@@ -1369,12 +1437,12 @@ test("local runner restores the exact captured saved Plan and prior state bytes"
     expect(restoredPlanBytes).toEqual(planBytes);
     expect(restoredStateBytes).toEqual(priorStateBytes);
   } finally {
-    server.stop(true);
+    stopTrackedServer(server);
   }
 });
 
 test("local provider lockfile store preserves an empty present artifact separately from absence", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-lockfile-empty-"));
+  const tempDir = await createTrackedTempDir("takosumi-local-lockfile-empty-", runnerTestDirectory());
   try {
     const ref = "local-opentofu://runs/empty_lockfile/provider-lockfile";
     const bytes = new Uint8Array();
@@ -1396,12 +1464,12 @@ test("local provider lockfile store preserves an empty present artifact separate
     expect(reopened?.digest).toBe(digest);
     expect(reopened?.bytes).toEqual(bytes);
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    await removeTrackedTempDir(tempDir);
   }
 });
 
 test("local state store durably keeps recovered state resultless and adopts only an exact retry", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-"));
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-", runnerTestDirectory());
   try {
     const stateRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000001.tfstate.enc";
     const stateBytes = new TextEncoder().encode('{"version":4,"terraform_version":"1.9.8","serial":1,"lineage":"b8d6c5f4-8f27-4d16-8b90-839c7f770001","outputs":{},"resources":[]}');
@@ -1427,12 +1495,12 @@ test("local state store durably keeps recovered state resultless and adopts only
     await expect(store.commitRecovery({ ...input, result: {} } as never)).rejects.toThrow();
     await expect(store.commit({ ...input, result: { stateDigest } } as never)).rejects.toThrow();
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    await removeTrackedTempDir(tempDir);
   }
 });
 
 test("local recovery custody follows the persisted root, not the live Workspace id", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-root-"));
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-root-", runnerTestDirectory());
   try {
     const stateBytes = new TextEncoder().encode('{"version":4,"terraform_version":"1.9.8","serial":1,"lineage":"b8d6c5f4-8f27-4d16-8b90-839c7f770002","outputs":{},"resources":[]}');
     const stateDigest = `sha256:${createHash("sha256").update(stateBytes).digest("hex")}`;
@@ -1462,12 +1530,12 @@ test("local recovery custody follows the persisted root, not the live Workspace 
       await expect(store.commitRecovery({ ...input, stateRef }), stateRef).rejects.toThrow("scope or custody is invalid");
     }
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    await removeTrackedTempDir(tempDir);
   }
 });
 
 test("local recovery readback rejects an oversized occupied v3 file before allocation", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-oversize-"));
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-oversize-");
   try {
     const stateRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000001.tfstate.enc";
     const key = createHash("sha256").update(stateRef).digest("hex");
@@ -1483,12 +1551,12 @@ test("local recovery readback rejects an oversized occupied v3 file before alloc
     try { await spoofed.truncate(33 * 1024 * 1024); } finally { await spoofed.close(); }
     await expect(store.readRecovery(stateRef)).rejects.toThrow(/recovery.*size limit/);
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    await removeTrackedTempDir(tempDir);
   }
 });
 
 test("local recovery reader rejects altered v3 custody metadata and fabricated results", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-tamper-"));
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-tamper-", runnerTestDirectory());
   try {
     const stateRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000001.tfstate.enc";
     const stateBytes = new TextEncoder().encode('{"version":4,"terraform_version":"1.9.8","serial":1,"lineage":"b8d6c5f4-8f27-4d16-8b90-839c7f770001","outputs":{},"resources":[]}');
@@ -1515,12 +1583,12 @@ test("local recovery reader rejects altered v3 custody metadata and fabricated r
       await expect(store.commitRecovery(candidate)).rejects.toThrow();
     }
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    await removeTrackedTempDir(tempDir);
   }
 });
 
 test("local HTTP Plan and Destroy Plan consume resultless recovered prior state without provider dispatch", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-plan-"));
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-plan-", runnerTestDirectory());
   const stateRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000001.tfstate.enc";
   const stateBytes = new TextEncoder().encode('{"version":4,"terraform_version":"1.9.8","serial":1,"lineage":"b8d6c5f4-8f27-4d16-8b90-839c7f770001","outputs":{},"resources":[]}');
   const stateDigest = `sha256:${createHash("sha256").update(stateBytes).digest("hex")}`;
@@ -1533,7 +1601,7 @@ test("local HTTP Plan and Destroy Plan consume resultless recovered prior state 
   });
   const restored: Uint8Array[] = [];
   let planPosts = 0;
-  const server = Bun.serve({ port: 0, async fetch(request) {
+  const server = trackServer(Bun.serve({ port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/healthz") return Response.json({ ok: true, mutationCustodyMode: "local-http" });
     if (request.method === "PUT" && path.endsWith("/artifacts/tfstate")) {
@@ -1545,7 +1613,7 @@ test("local HTTP Plan and Destroy Plan consume resultless recovered prior state 
       return new Response("plan runner unavailable", { status: 503 });
     }
     return new Response("not found", { status: 404 });
-  } });
+  } }));
   try {
     const runner = createHttpOpenTofuRunner({
       archiveStore: { write: async () => {}, read: async () => new Uint8Array() },
@@ -1569,13 +1637,13 @@ test("local HTTP Plan and Destroy Plan consume resultless recovered prior state 
     expect(planPosts).toBe(2); // Plan execution only; no Apply/Destroy mutation.
     expect((await store.read(stateRef))?.action).toBe("state_recovery");
   } finally {
-    server.stop(true);
-    await rm(tempDir, { recursive: true, force: true });
+    stopTrackedServer(server);
+    await removeTrackedTempDir(tempDir);
   }
 });
 
 test("local Restore accepts a recovered source only through exact Core source authority", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-restore-"));
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-restore-", runnerTestDirectory());
   try {
     const sourceRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000001.tfstate.enc";
     const targetRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000002.tfstate.enc";
@@ -1612,7 +1680,7 @@ test("local Restore accepts a recovered source only through exact Core source au
     expect((await store.read(sourceRef))?.action).toBe("state_recovery");
     expect((await store.read(targetRef))?.action).toBe("restore");
   } finally {
-    await rm(tempDir, { recursive: true, force: true });
+    await removeTrackedTempDir(tempDir);
   }
 });
 

@@ -5,22 +5,34 @@
  * pages they navigate to — this view itself is public on purpose so the 404
  * answer never depends on a session probe.
  */
-import { Compass } from "lucide-solid";
-import { setDocumentTitle, t } from "../i18n/index.ts";
+import { A } from "@solidjs/router";
 import { onMount } from "solid-js";
-import Button from "../components/ui/Button.tsx";
+import { setDocumentTitle, t } from "../i18n/index.ts";
 
 export default function NotFoundView() {
   onMount(() => setDocumentTitle(t("notFound.title")));
   return (
     <main class="auth-page">
       <div class="sign-in-panel notfound-panel">
-        <Compass size={40} aria-hidden="true" />
+        <svg
+          width="40"
+          height="40"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="10" />
+          <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+        </svg>
         <h1 class="sign-in-title">{t("notFound.title")}</h1>
         <p class="sign-in-sub">{t("notFound.message")}</p>
-        <Button variant="primary" href="/">
+        <A class="tg-btn tg-btn-primary" href="/">
           {t("notFound.goHome")}
-        </Button>
+        </A>
       </div>
     </main>
   );

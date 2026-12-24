@@ -2,10 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { setImmediate as realSetImmediate } from "node:timers";
 import { appUninstallRecoveryConnections, appUninstallRecoveryMode, readUninstallPreflight } from "../../../../../dashboard/src/lib/capsule-uninstall.ts";
+import { chunkLoadErrorMessage, isChunkLoadError } from "../../../../../dashboard/src/lib/chunk-error.ts";
 import { ControlApiError, createCapsuleDestroyRecoveryPlan, extractRunId, getCapsuleApp, getCapsuleProviderBindingSet, isRevisionAlreadyCurrent, listProviderConnectionsWithSignal, resetAppOwnershipCache } from "../../../../../dashboard/src/lib/control-api.ts";
+import { OfflineRouteError } from "../../../../../dashboard/src/lib/offline.ts";
 import { trackSubmittedUninstallReview } from "../../../../../dashboard/src/lib/uninstall-review-hold.ts";
 
-const source = readFileSync(new URL("../../../../../dashboard/src/views/app/AppManagePage.tsx", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../../../../dashboard/src/views/app/AppManageWorkspace.tsx", import.meta.url), "utf8");
 function between(start: string, end: string): string {
   const from = source.indexOf(start), to = source.indexOf(end, from);
   if (from < 0 || to < 0) throw new Error("actual uninstall controller boundary changed");
@@ -13,7 +15,7 @@ function between(start: string, end: string): string {
 }
 const start = between("  const startReview = async (", "\n  // After a review ends");
 const pageOwnership = between("  const ownsPage = ", "\n  const capsuleId = ");
-const replacementRows = between("  const matchesUninstallReplacementRows = (", "\n  const uninstallReviewRecovery = (");
+const replacementRows = between("  const matchesUninstallReplacementRows = (", "\n  const reviewUninstallWithConnection = (");
 const replacement = between("  const reviewUninstallWithConnection = (", "\n\n  // --- the one primary action");
 const transpile = (body: string) => new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(body);
 const realFetch = globalThis.fetch;
@@ -66,7 +68,7 @@ test.each(["bindings", "ownership", "paged", "legacy"] as const)("retiring the c
   const staleResponses: string[] = [];
   globalThis.fetch = Object.assign(async (input: string | URL | Request) => {
     const path = String(input);
-    if (path === "/api/v1/apps" && endpoint !== "ownership") {
+    if (path === "/api/v1/apps?projection=home&limit=1" && endpoint !== "ownership") {
       return endpoint === "legacy"
         ? Response.json({ error: "route_not_found" }, { status: 404 })
         : Response.json({ apps: [] });
@@ -84,7 +86,7 @@ test.each(["bindings", "ownership", "paged", "legacy"] as const)("retiring the c
     await expect(read).rejects.toMatchObject({ name: "AbortError" });
     expect(staleResponses).toEqual([{
       bindings: "/api/v1/capsules/app/provider-bindings",
-      ownership: "/api/v1/apps",
+      ownership: "/api/v1/apps?projection=home&limit=1",
       paged: "/api/v1/connections?cursor=next",
       legacy: "/api/v1/provider-connections?workspaceId=workspace",
     }[endpoint]]);
@@ -102,13 +104,14 @@ function controller(uninstallMode: "scheduled" | "none" = "scheduled") {
     review: undefined as { planRunId: string } | undefined, errors: [] as unknown[], reads: 0 };
   const script = `let disposed = false; let uninstallEpoch = 0; let reviewScopeEpoch = 0;\n${pageOwnership}\n${start}\n${replacementRows}\n${replacement}\nreturn {
     send: reviewUninstallWithConnection,
+    startReview,
     retire: () => { uninstallEpoch++; },
     dispose: () => { disposed = true; },
   };`;
-  const actual = new Function("capsuleId", "capsule", "props", "reviewBusy", "appRole", "isOwner", "starting", "setStarting", "setSectionError", "setNotice", "setReview", "setReAdoptionRevisionId", "reAdoptionRevisionFromError", "isRevisionAlreadyCurrent", "friendlyError", "t", "queueMicrotask", "ControlApiError", "refetchApp", "app", "review", "appUninstallRecoveryMode", "appUninstallRecoveryConnections", "createCapsuleDestroyRecoveryPlan", "extractRunId", "uninstallScope", "setReservedReviewCheck", "uninstallReviewAppScope", "trackSubmittedUninstallReview", "readUninstallPreflight", transpile(script))(
+  const actual = new Function("capsuleId", "capsule", "props", "reviewBusy", "appRole", "isOwner", "starting", "setStarting", "setSectionError", "setNotice", "setReview", "setReAdoptionRevisionId", "reAdoptionRevisionFromError", "isRevisionAlreadyCurrent", "isChunkLoadError", "chunkLoadErrorMessage", "friendlyError", "t", "queueMicrotask", "ControlApiError", "refetchApp", "app", "review", "appUninstallRecoveryMode", "appUninstallRecoveryConnections", "createCapsuleDestroyRecoveryPlan", "extractRunId", "uninstallScope", "setReservedReviewCheck", "setPendingRevision", "uninstallReviewAppScope", "trackSubmittedUninstallReview", "readUninstallPreflight", transpile(script))(
     () => state.capsuleId, () => ({ sourceId: "source" }), state, () => Boolean(state.starting), () => state.owner ? "owner" : undefined, () => state.owner,
     () => state.starting, (value: unknown) => { state.starting = value; }, (value: unknown) => { if (value) state.errors.push(value); }, () => {},
-    (value: { planRunId: string }) => { state.review = value; }, () => {}, () => undefined, isRevisionAlreadyCurrent, () => ({ message: "fixture error" }), (key: string) => key, () => {}, ControlApiError,
+    (value: { planRunId: string }) => { state.review = value; }, () => {}, () => undefined, isRevisionAlreadyCurrent, isChunkLoadError, chunkLoadErrorMessage, () => ({ message: "fixture error" }), (key: string) => key, () => {}, ControlApiError,
     async (options?: { signal?: AbortSignal; isCurrent?: () => boolean }) => { state.reads++; return await getCapsuleApp(state.capsuleId, options); },
     () => ({
       capsuleId: state.capsuleId, workspaceId: state.workspaceId, progress: {},
@@ -118,8 +121,14 @@ function controller(uninstallMode: "scheduled" | "none" = "scheduled") {
     createCapsuleDestroyRecoveryPlan, extractRunId,
     () => JSON.stringify([state.capsuleId, state.workspaceId, state.accountId, state.principalId]),
     () => {},
+    () => {},
     () => [state.principalId, state.accountId, state.workspaceId, state.capsuleId], trackSubmittedUninstallReview, readUninstallPreflight,
-  ) as { send: (answer: typeof pairs) => void; retire: () => void; dispose: () => void };
+  ) as {
+    send: (answer: typeof pairs) => void;
+    startReview: (section: string, purpose: string, create: () => Promise<string | null | undefined>, options?: Record<string, unknown>) => Promise<void>;
+    retire: () => void;
+    dispose: () => void;
+  };
   return { state, ...actual };
 }
 
@@ -221,4 +230,19 @@ test("a replacement's unknown-response app read cannot sign out a later page", a
     if (descriptor) Object.defineProperty(globalThis, "location", descriptor);
     else Reflect.deleteProperty(globalThis, "location");
   }
+});
+
+test("startReview never marks a pre-request chunk-load TypeError or OfflineRouteError as unconfirmed mutation", async () => {
+  const c = controller();
+  await c.startReview("settings", "apply", async () => {
+    throw new TypeError("Failed to fetch dynamically imported module: https://app.example.test/assets/app-secondary-actions-12345678.js");
+  });
+  await c.startReview("attention", "uninstall", async () => {
+    throw new OfflineRouteError();
+  }, { action: "uninstall_now" });
+  expect(c.state.reads).toBe(0);
+  expect(c.state.errors).toEqual([
+    { section: "settings", message: "errorBoundary.routeInterrupted" },
+    { section: "attention", message: "errorBoundary.routeOffline" },
+  ]);
 });

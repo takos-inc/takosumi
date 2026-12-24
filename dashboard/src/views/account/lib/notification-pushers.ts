@@ -7,15 +7,22 @@ import {
 import { apiFetch } from "./http.ts";
 
 /** Devices registered to receive this instance's own notifications. */
-export async function listNotificationPushers(): Promise<TakosumiAccountsNotificationPusherList> {
+export async function listNotificationPushers(
+  options?: { readonly signal?: AbortSignal },
+): Promise<TakosumiAccountsNotificationPusherList> {
   return await apiFetch<TakosumiAccountsNotificationPusherList>(
     TAKOSUMI_ACCOUNTS_NOTIFICATION_PUSHERS_PATH,
+    { signal: options?.signal },
   );
 }
 
-export async function deleteNotificationPusher(pusherId: string): Promise<void> {
+export async function deleteNotificationPusher(
+  pusherId: string,
+  options?: { readonly signal?: AbortSignal },
+): Promise<void> {
   await apiFetch(takosumiAccountsNotificationPusherPath(pusherId), {
     method: "DELETE",
+    signal: options?.signal,
   });
 }
 

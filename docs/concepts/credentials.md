@@ -54,6 +54,35 @@ Verify a Connection with `/test`. To take one out of service, use `/revoke` rath
 deleting it. A revoked Connection cannot be used by later Runs, and the records of past
 Runs remain.
 
+Takoform v1 Direct Login exchanges a Host credential and can connect to a Core-only or
+free Host without billing. Open the Host's verification page and confirm the code
+shown in Takosumi. Takosumi preserves the Host's query and fragment and does not
+append the code to that URL. If a popup is blocked, use the verification link.
+Login and federated auto-connect do not request, purchase,
+select, or renew an Allowance. A Host integration that sells metered use must obtain
+separate approval with the organization Principal, payment method, currency, spending
+cap, exact Host origin, and charge rights. A trusted server-only resolver supplies
+`approvedAllowance` when Direct Login is polled; browser fields cannot supply it.
+The ID can then be attached while creating or reconnecting a Connection.
+Before writing it, Core reads the same Host's Discovery, `/me`, Allowance, and optional
+Offering revision; mismatches fail. The Host still checks charge permission on each
+Resource operation. A purchase screen and approval authority belong to the Host
+integration, not this OSS login route.
+
+An operator can set `requiresWorkspaceAllowance: true` for a Host in
+`TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS`. Choose the Workspace that owns the
+approved spending limit. The same rule applies when entering the Host URL
+manually. Direct Login checks the current approval before saving a
+Workspace connection. An existing personal connection or a connection
+in another Workspace cannot supply this approval. This option cannot be
+combined with automatic sign-in. Other Hosts keep their normal login flow.
+
+The connection form lists the Host addresses that require approval.
+If the shared service offers account billing, you can review the selected
+Workspace's plan and spending limit in a new tab before connecting.
+Return to the form after approval. Opening the review does not start a
+purchase or retry the connection.
+
 For some supported providers, a Connection can keep renewing a short-lived credential while
 a Run is executing (credential renewal during a Run). To use it, explicitly choose that
 Connection when setting up the Capsule's provider assignment. It works only when the
@@ -143,11 +172,307 @@ Recipe or Connection in by itself. Actual renewal during a Run is enabled only b
 explicit renewal descriptor on a run-issued Credential Recipe. It also requires selecting
 the corresponding Connection and meeting that provider's version requirement.
 
+## Generate connection settings from an OpenTofu schema
+
+An operator can add a guided form without writing dashboard code. In a clean,
+isolated workspace with an already verified provider package, collect
+[`tofu providers schema -json`](https://opentofu.org/docs/cli/commands/providers/schema/)
+without credentials. Verify the package source and exact version against the
+lock file or the reviewed build first. The schema's own version describes its
+structure and cannot establish the package version. The default snapshot command reads
+JSON from stdin without installing or executing a plugin.
+
+```bash
+bun scripts/provider-config-snapshot.ts registry.example.com/team/cloud 2.1.0 \
+  < schema.json > recipes/provider-schemas/cloud-2.1.0.json
+```
+
+Alternatively, collect a release already present in a trusted local Runner
+image's packed filesystem mirror. Use the immutable local Docker image ID
+after verifying the image and its package provenance. This operator command
+executes the plugin on a local Docker host. Never pass a user-selected image
+or execute unreviewed packages.
+
+```bash
+bun scripts/provider-config-snapshot.ts registry.example.com/team/cloud 2.1.0 \
+  --mirror-image "$REVIEWED_RUNNER_IMAGE_ID" > cloud-candidate.json
+```
+
+The collector uses an empty temporary filesystem without external network
+access or host mounts. It clears the guest environment, verifies the archive
+against the mirror's SHA-256, initializes only from the mirror, and checks
+the selected source and version before reading the configuration schema.
+The candidate records the platform, image and package digest. The digest
+comes from the reviewed image and cannot independently prove its origin.
+A missing package fails without a Registry fallback. Review the candidate
+before copying it into `recipes/provider-schemas/`.
+
+Review the snapshot, then add a selection under the auth mode's
+`presentation` in `recipes/providers/*.yaml`. Keep the recipe's credential
+delivery rules separate. Use an existing recipe driver for the auth mode or
+register an implementation before enabling it.
+
+```yaml
+provider_schema:
+  snapshot: cloud-2.1.0.json
+  source: registry.example.com/team/cloud
+  version: "2.1.0"
+  public_fields: [region, replicas, enabled]
+  require: [region]
+  labels:
+    region: { en: Region, ja: リージョン }
+```
+
+Only select settings safe to expose in connection metadata and generated
+OpenTofu configuration. The importer excludes sensitive, write-only, computed,
+deprecated and complex attributes. A provider can omit a sensitivity marker,
+so each public field still needs review. Optional inputs can be made mandatory
+by the deployment profile. Blank optional fields are omitted. Numbers and
+booleans retain their JSON types. Token, OAuth and file handling remain the
+recipe's responsibility. No environment names are inferred from field names.
+
+Run `bun run credential-recipes:assets` and `bun run credential-recipes:check`.
+The snapshot records a reviewed version for form generation. It does not
+authorize a provider release or prove compatibility with other releases.
+The Takoform 5.0.0 example uses a source candidate and additionally requires
+Space and the remote intent store slot for this deployment profile.
+
 ## Keep non-secret settings out
 
 Non-secret values such as an endpoint or a region belong in module variables or in
 `providerConfig`, not in a Connection. Writing a credential-shaped field there (a token,
 a password, or a private key) **is rejected**.
+
+## Reuse a connection for an OCI Runner
+
+A host may register a connection-backed execution profile with
+`createConnectionRunner` in `core/domains/deploy-control/mod.ts`. Use the
+returned `profileId` for a non-default profile and register the returned
+adapter under the target's distinct `executorId`. Pin the approved OCI digest
+in the profile's immutable `runnerArtifact` for a direct Runner or
+`executorArtifact` for the Worker relay described below. The host selects
+the latter through `imageArtifact` in trusted code. The profile ID includes
+the connection revision, owner, Workspace, compute provider, executor and
+image. Use `computeProvider: "operator"` for service-provided compute even
+when the connection belongs to an individual account. Existing customer
+targets retain their assignment when this field is omitted. A replaced
+connection requires a fresh choice. Deployment ProviderBindings remain
+independent. An execution profile alone never injects a cloud credential into
+the module.
+
+To offer reviewed images under one destination, register a separate
+executor and immutable profile per image on the same connection. Set
+`host.imagePolicy` on the standard and custom registrations to the same
+`standardExecutorId` and `standardImageDigest`. Give each image a short
+public `label`. The host's `verify(target)` must consult its own trusted
+review records for the exact image digest and return `{imageDigest, trusted,
+compatible}`. Check provenance and job, State and artifact compatibility
+before approval. A failed or withdrawn review blocks discovery and execution.
+Use per-profile evidence authorities for distinct images. The Worker always
+pins the controller and relay to the release. Only an explicitly enabled,
+nondefault customer profile with an independently enrolled launch verifier
+and an approved image may pin a different executor digest. The live D1
+binding must match that profile at registration and dispatch. No user-supplied image reference,
+tag or label can authorize execution. See the Docker review procedure in
+`deploy/node-postgres/README.md` for the local adapter.
+
+Only a trusted verification driver that proves container launch permission
+may attest `runner.oci.launch`. The reference drivers do not assert this for
+ordinary deployment accounts. A host must provide live access checks, a
+per-operation execution and spending decision, and a single-run OCI launcher.
+The launcher must validate the Run lease, caller, connection revision and
+approval together at launch, deduplicate the operation and clean up even on
+cancellation or lost responses. It resolves the credential inside its vault.
+It must establish the actual image and isolation before returning the launch
+receipt and must keep the launch credential outside the guest. Plan, Apply
+and Destroy use independent admissions. A customer profile does not grant a
+paid official Runner entitlement.
+
+### Connection Runners on a Worker with Control D1
+
+Use the [Control D1 rollout](https://github.com/takos-inc/takosumi/blob/main/docs/operations/control-d1-schema-predeploy.md)
+before enabling a connection launcher. The API and RunOwner both require
+the same trusted host code and reviewed profile. A Provider connection by
+itself does not enable container launches.
+
+1. For customer compute with an ordinary deployment credential, call
+   [proposeD1CustomerRunner](../../worker/src/d1_connection_runner.ts)
+   once with the managed v82 database, target, Workspace access check and
+   reviewed image policy. This returns only the canonical target and its
+   profile ID. Review the proposal on the task host and the Worker. Keep
+   that approved pair fixed across restarts. Never regenerate it at boot.
+   Pass the same approved pair, profile template, endpoint, private client,
+   receipt context and policy callbacks to
+   [customerRunnerComposition](../../worker/src/customer_runner_registration.ts)
+   in both Worker entrypoints. This constructs the host composition using
+   the deployed controller and relay digests. Explicit enablement in step 2
+   is still required. For credentials already verified for OCI launch, use
+   [d1ConnectionRunnerComposition](../../worker/src/d1_connection_runner.ts)
+   with approved targets, immutable profile templates and launcher adapters
+   to resolve the current profile IDs. Review and pin the resulting profiles.
+   Keep the ordinary default executor separate. On this Worker the release
+   pins the controller and Runner relay to the Worker bundle. Set the target
+   image digest to the immutable `executorArtifact` (OCI image), never the
+   relay digest. Direct Docker hosts use their own Runner artifact pin.
+2. Supply the pinned profiles in `TAKOSUMI_RUNNER_HOST_COMPOSITION.profiles`.
+   In the same host code, supply `connectionRunners` with the corresponding
+   target and host for each distinct executor. Do not also register that
+   executor in `executors`. Enable only approved IDs in
+   `TAKOSUMI_ENABLED_RUNNER_PROFILES`. A changed connection needs a fresh
+   review and a new profile ID. Never select it as the default.
+3. The host checks current Workspace access for the connection owner and
+   authorizes the actual requester, operation, cost and target. It returns
+   a unique approval ID and an absolute expiry in milliseconds.
+   D1 consumes the approval and Run atomically before the launcher is called.
+   After startup and before dispatch, Core refreshes access and image trust.
+   A primary D1 read verifies the original claim, current lease, heartbeat,
+   connection, ownership and maintenance state. A rejected dispatch still
+   consumes the claim. A claim is not evidence that a container ran. On an uncertain result,
+   reconcile by Run ID with the launcher and committed State. Never delete
+   the claim or repeat a mutation to obtain a receipt.
+
+#### Keeping receipts on the platform RunOwner
+
+For the platform entrypoint, a trusted host can supply the same reviewed
+registrations to the API and RunOwner through the code-only
+`TAKOSUMI_CUSTOMER_RUNNERS` array. Supply the fields accepted by
+`customerRunnerComposition` above, omitting `remote.contextForRun`.
+Keep the exact enabled profile IDs. Do not also supply
+`TAKOSUMI_RUNNER_HOST_COMPOSITION`. A text binding or a deployment
+credential cannot provide these callbacks.
+
+The API can list the verified targets. Only a running RunOwner for the
+matching Workspace and Run can ask the host for launch approval and open
+the private receipt store. The existing D1 claim and live lease checks
+still apply. After eviction, reopen the same RunOwner to reconcile a lost
+reply. The relay has its own key prefix and cannot reschedule the owner's
+alarm. Keep the old receipt location for already claimed Runs during a
+change of storage. A missing receipt never authorizes re-execution.
+
+#### Using the encrypted relay with an isolated task
+
+Set the D1 registration's `host.withIsolatedRunner` to
+[`connectionContainerLauncher(env, driver)`](../../worker/src/connection_container_runner.ts).
+The trusted host provides two operations.
+
+- `contextForRun(runId)` returns durable, operator-controlled storage for
+  that Run's mutation receipts. Reopen the same storage after an interruption.
+- `withTask(invocation, control, approval, use)` opens one isolated task,
+  verifies its actual image and identity, and calls `use(receipt, transport)`.
+  Keep the launch credential, D1 claim and lease on the host. Retire the
+  task after confirmed completion. Reconcile unknown outcomes against
+  the original task and storage before cleanup.
+
+Only the private HTTP transport carries Runner requests. On a local
+Docker host, [`dockerRunnerTransport(containerId)`](../../deploy/node-postgres/src/docker-runner-transport.ts)
+uses the exact full container ID with the local daemon. The Bun guest must
+serve the standard Runner protocol on loopback port 8080. No published port
+is needed. The pipe limits each body to 50 MiB. Cancelling the CLI does not
+prove that the guest stopped. The driver owns termination and recovery.
+
+The relay verifies readiness and the D1 claim before uploading inputs.
+It seals the actual Plan in the operator artifact bucket and restores it
+for the next task. State uses the existing encrypted version allocation.
+A customer task cannot substitute an external Plan reference. A remote
+host still needs an authenticated private channel and explicit launch
+authorization. Registering this adapter alone creates neither.
+
+Use the exact function returned by `connectionContainerLauncher` for both
+service compositions. RunOwner associates its read-only recovery capability
+with that function. When reopening a claimed Apply or Destroy, it checks
+the original D1 invocation and reads the same Run's durable context and
+encrypted objects. It will not launch a task to reconstruct missing output.
+Retain the original image and connection registration until outstanding
+operations have settled. To disable all launchers on a v82 host while
+preserving the hold on outstanding claims, supply `connectionRunners: []`.
+Omitting the registry entirely selects the legacy service without D1 launch
+lookup, which also supports pre-v82 databases.
+
+#### Private Docker host for customer tasks
+
+Use [remoteConnectionLauncher](../../worker/src/remote_connection_runner.ts)
+as the D1 registration's `withIsolatedRunner` for customer compute. Pass an
+operator-controlled HTTPS origin, a dedicated [Worker mTLS binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/mtls/),
+the reviewed profile ID and the same durable `contextForRun` described above.
+Never take an origin, client certificate or Runner image from an install form.
+The stock Worker does not register a remote host.
+
+To reuse an ordinary verified deployment connection, spread the result of
+`enrolledRemoteConnection(env, { origin, client, profileId, imageDigest, contextForRun })`
+into the private registration host alongside `imagePolicy`, `canRunInWorkspace`
+and `authorize`. Supply an `enrolled()` callback on the task server that checks
+current approval for its exact profile and image. The profile ID covers the
+owner, workspace, executor, image and connection revision. Rotation requires
+a new registration. Startup validates local pins without contacting the host.
+Discovery and launch require a fresh challenge response over mutual TLS.
+No launch capability is added to the stored deployment credential. Removing
+approval blocks new jobs while keeping recovery of prior results separate.
+
+On the customer machine, use [createRunnerTaskServer](../../deploy/node-postgres/src/runner-task-host.ts)
+with Node HTTPS and a persistent, private SQLite database. Protect the server
+key and trust only the dedicated client CA and exact SHA-256 leaf fingerprint.
+Pin the same origin, profile and immutable local Docker image. Use a positive
+capacity and a `permitted` callback that checks each invocation digest and
+ticket against the host's own approval. The mTLS peer alone cannot approve
+a job. Bind the listener only on the intended private network. Never expose
+the Docker socket. Guests have no host mounts or published ports. By default
+they have no network access. Supply a source snapshot and mirror every
+required provider in the approved image.
+
+To keep a single source of approval on the customer machine, set the
+platform registration's `authorize` to `"task-owner"`. Supply `enrolled` and
+`lookupApproval(invocationDigest)` instead of `permitted` to the task server.
+The lookup returns a previously approved `{ invocation, approval }` or
+`undefined`. The owner must obtain execution and spending consent for that
+exact operation independently. It must never issue approval in response to
+the lookup itself. Use a unique nonsecret approval ID (1–128 letters,
+digits, periods, underscores or hyphens, starting with a letter or digit)
+and an absolute expiry in milliseconds.
+
+The Worker sends the digest of the complete invocation and a fresh nonce
+to the registered endpoint over mutual TLS. The task server checks the
+stored invocation, image, profile, consent and expiry before answering.
+It reads the decision again before opening the container and forwarding
+the job. Withdrawal blocks further dispatch. A lookup consumes neither a
+D1 claim nor a local task slot. Keep the original decision available
+through the approved task window, including preparation and submission.
+
+For a dedicated single-endpoint profile the host can set
+`egress: { hostname, gatewayImage }`. Bind the exact hostname and reviewed
+HAProxy image digest to the host's approval for this profile. Changes require
+a new review. Never accept either value from the guest. The host resolves the
+name once per task, rejects private answers and pins one public IPv4 address.
+The task has its own internal Docker bridge in isolated gateway mode. A
+separate HAProxy container checks the TLS ClientHello server name and
+forwards to that fixed address on port 443. TLS verification stays in
+the provider. This policy cannot inspect encrypted HTTP headers, paths,
+account IDs or permissions. Use a scoped credential and explicitly review
+the risk of endpoints sharing an address. Direct Git checkout and access to
+additional registry hosts are outside this profile.
+
+Keep the guest's writable tmpfs non-executable. For provider binaries use
+[the unpacked mirror image](https://github.com/takos-inc/takosumi/blob/main/runner/Dockerfile.readonly-mirror) built
+offline with a reviewed linux/amd64 Runner as `RUNNER_IMAGE`. Verify the
+resulting single-platform image digest and provider lockfile before launch.
+Mirror-only initialization can link executables from the read-only image.
+Allow for one additional container and two Docker networks per active task.
+Use Docker Engine with support for isolated internal bridge networks.
+
+One host owns the database and Docker namespace. Each Run and approval can
+reserve capacity only once. Before restarting the listener, use
+`reconcileRunnerTasks(database, settled)` in an exclusive maintenance period.
+The `settled` callback must confirm durable completion of the same invocation,
+Run and operation from independent operator records. Return false if unsure.
+A submitted mutation with no confirmed outcome keeps its slot. An interrupted
+removal can be completed only after the exact container identity matches or
+Docker confirms absence. Investigate an unknown identity without deleting
+the claim or launching the Run again. Reconciliation removes the task
+before its gateway and verifies owned network IDs before releasing capacity.
+Preserve the database across restarts.
+
+The adapter does not create an OCI host, provision a connection or assign
+a billing policy. The launcher owns isolated execution, live permission
+checks, termination and cleanup. Keep launch credentials out of the guest.
 
 ## Running one module against different credentials
 
