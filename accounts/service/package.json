@@ -11,6 +11,6 @@
     "@noble/hashes": "2.2.0",
     "@takosjp/takosumi-accounts-contract": "workspace:*",
     "drizzle-orm": "^0.45.2",
-    "hono": "^4.13.5"
+    "hono": "^4.13.28"
   }
 }
