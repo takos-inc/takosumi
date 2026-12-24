@@ -2002,6 +2002,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     onCleanup(() => clearTimeout(timer));
   });
 
+  // Forget failed attempts from local activity pointers immediately while
+  // keeping Retry/Discard available on this open attempt URL.
+  createEffect(() => {
+    if (view().stage === "failed") forgetActivity();
+  });
+
   // Preparing again ends when the new Plan is there or the person is needed.
   createEffect(() => {
     if (!replanning() || mutating()) return;

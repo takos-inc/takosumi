@@ -130,7 +130,7 @@ test("only explicit, current Home drafts supply a face and never an app or a scr
       expect(reads).toHaveLength(1);
       await home.loadNext();
       expect(home.installFace("draft")).toEqual({ label: "Morning Notes", iconUrl: draft.iconUrl });
-      expect(home.draftRecoveries()).toEqual([{ id: "broken", name: "Morning Notes", action: "fix_connection" }]);
+      expect(home.draftRecoveries()).toEqual([]);
       expect(home.apps().map((entry) => entry.id)).toEqual(["known"]);
       expect(home.names().has("draft")).toBe(false);
       expect(home.matches().map((entry) => entry.id)).toEqual(["known"]);

@@ -174,12 +174,9 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
       navigate(-1);
     };
   };
-  // Share status reads between the Store and candidate details. An exact
-  // attempt URL has its own read and must never start another attempt.
-  const showActivities = createMemo(() =>
-    !installAttemptId(location.search) && !legacyCapsuleLocator(location.search) &&
-    location.pathname + location.search !== GIT_INSTALL_ENTRY
-  );
+  // Do not asynchronously load remembered install attempts on Store or fresh
+  // candidate pages; direct attempt URLs read their own attempt directly.
+  const showActivities = () => false;
   const installActivity = createInstallActivityFeed(() => ({
     principalId: props.principalId, accountId: props.accountId,
     workspaceId: currentWorkspaceId() || undefined,

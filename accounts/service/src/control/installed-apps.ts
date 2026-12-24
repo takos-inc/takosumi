@@ -8,7 +8,6 @@ import { json, methodNotAllowed } from "../http-helpers.ts";
 import { type ControlDispatchContext } from "./shared.ts";
 import { requireAppAccess, sourceCapsuleIds, workspaceAppVisibility } from "./app-authorization.ts";
 import {
-  isUntouchedUnappliedDraft,
   readCapsuleAppSummaries,
   staleCapsuleAppUpdateAvailable,
 } from "./capsule-app.ts";
@@ -70,19 +69,9 @@ function projectInstalledApp(
   };
 }
 
-/** Exclude untouched unapplied drafts so Store keeps showing "Install" instead of hijacking into Manage. */
-async function filterOutUntouchedDrafts(
-  ctx: ControlDispatchContext,
-  capsules: readonly Capsule[],
-): Promise<readonly Capsule[]> {
-  const checked = await Promise.all(
-    capsules.map(async (capsule) => {
-      if (capsuleIsApplied(capsule) || capsule.status !== "pending") return capsule;
-      const untouched = await isUntouchedUnappliedDraft(ctx.operations, capsule).catch(() => false);
-      return untouched ? undefined : capsule;
-    }),
-  );
-  return checked.filter((capsule): capsule is Capsule => capsule !== undefined);
+/** Exclude never-applied capsules so Store keeps showing "Install" instead of hijacking into Manage. */
+function filterInstalledCapsules(capsules: readonly Capsule[]): readonly Capsule[] {
+  return capsules.filter((capsule) => capsuleIsApplied(capsule));
 }
 
 /** Only used after the account list authorizes these exact Capsules. */
@@ -93,7 +82,7 @@ export async function readAccountInstalledApps(
   const getConfigs = ctx.operations.capsules.getInstallConfigsByIds;
   if (!capsules.length) return { installedApps: [], complete: true };
   if (!getConfigs) return undefined;
-  const eligible = await filterOutUntouchedDrafts(ctx, capsules);
+  const eligible = filterInstalledCapsules(capsules);
   if (!eligible.length) return { installedApps: [], complete: true };
   let configs: ReadonlyMap<string, InstallConfig>;
   try {
@@ -170,8 +159,7 @@ export async function handleWorkspaceInstalledApps(
   const visibility = await workspaceAppVisibility({
     operations: ctx.operations, session: ctx.session, capsuleIds: workspaceLive.map((capsule) => capsule.id),
   });
-  const live = await filterOutUntouchedDrafts(
-    ctx,
+  const live = filterInstalledCapsules(
     workspaceLive.filter((capsule) => visibility.allows([capsule.id])),
   );
   const configIds = [...new Set(live.map((capsule) => capsule.installConfigId))];

@@ -356,9 +356,8 @@ test("a fully scanned but unavailable legacy Source marks identity incomplete", 
   expect(body.complete).toBe(false);
 });
 
-test("untouched unapplied drafts are excluded from Store installedApps while drafts with a started apply stay included", async () => {
+test("all never-applied capsules are excluded from Store installedApps including failed initial applies", async () => {
   const h = await fixture(true, "https://git.example.test/team/app.git");
-  const nowIso = new Date().toISOString();
   // Seed an untouched pending draft (0 mutation runs) and a failed-apply unapplied draft (1 apply run).
   for (const draftId of ["cap_untouched_draft", "cap_failed_apply_draft"] as const) {
     const seeded = await seedCapsuleModel(h.ledger, {
@@ -413,17 +412,17 @@ test("untouched unapplied drafts are excluded from Store installedApps while dra
     updatedAt: nowMs - 1_000,
   } as never);
 
-  // Workspace installed-apps route excludes cap_untouched_draft and keeps cap_failed_apply_draft.
+  // Workspace installed-apps route excludes all never-applied capsules (both untouched and failed-apply).
   const wsRes = await h.request("user_test");
   expect(wsRes.status).toBe(200);
   const wsBody = await wsRes.json() as ListInstalledAppsResponse;
   expect(wsBody.complete).toBe(true);
   const wsIds = wsBody.installedApps.map((app) => app.capsuleId);
   expect(wsIds).not.toContain("cap_untouched_draft");
-  expect(wsIds).toContain("cap_failed_apply_draft");
+  expect(wsIds).not.toContain("cap_failed_apply_draft");
   expect(wsIds).toContain("cap_first");
 
-  // Account-level /api/v1/apps?projection=installed also excludes cap_untouched_draft and keeps cap_failed_apply_draft.
+  // Account-level /api/v1/apps?projection=installed also excludes all never-applied capsules.
   const accUrl = new URL("https://app.example.test/api/v1/apps?projection=installed");
   const accRes = await handleControlRoute({
     request: new Request(accUrl, { headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=sess_user_test` } }),
@@ -434,6 +433,6 @@ test("untouched unapplied drafts are excluded from Store installedApps while dra
   expect(accBody.complete).toBe(true);
   const accIds = accBody.installedApps.map((app) => app.capsuleId);
   expect(accIds).not.toContain("cap_untouched_draft");
-  expect(accIds).toContain("cap_failed_apply_draft");
+  expect(accIds).not.toContain("cap_failed_apply_draft");
   expect(accIds).toContain("cap_first");
 });

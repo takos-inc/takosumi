@@ -195,45 +195,19 @@ if (Bun.env.TAKOSUMI_WAVE14B_CLIENT !== "1") {
     const transfers = readSrc("views/apps/IncomingOwnershipTransfers.tsx");
     const transfersList = readSrc("views/apps/IncomingOwnershipTransfersList.tsx");
 
-    test("HomeAppGrid and AppListView lazy-load HomeInstallTile only when trackedInstalls().length > 0", () => {
+    test("HomeAppGrid keeps HomeInstallTile type-only and AppListView omits async install activity pop-ins", () => {
       expect(homeAppGrid).toContain('import type { HomeInstallation } from "./HomeInstallTile.tsx";');
       expect(homeAppGrid).not.toMatch(/^import\s+HomeInstallTile\b/mu);
       expect(homeAppGrid).toContain("readonly renderInstallation:");
       expect(homeAppGrid).toContain("<Show when={props.installations.length > 0}>");
 
-      expect(appListView).toContain('import type { HomeInstallation } from "./HomeInstallTile.tsx";');
-      expect(appListView).not.toMatch(/^import\s+\{[^}]*createInstallTiles[^}]*\}\s+from\s+"\.\/HomeInstallTile\.tsx"/mu);
-      expect(appListView).toContain('const loadHomeInstallTile = routeModule(() => import("./HomeInstallTile.tsx"));');
-      expect(appListView).toContain("const HomeInstallTile = lazy(loadHomeInstallTile);");
-      expect(appListView).toContain("const [installTileRetry, setInstallTileRetry] = createSignal(0);");
-      expect(appListView).toContain("installTileRetry();");
-      expect(appListView).toContain("if (trackedInstalls().length === 0 || installTileLoadStarted) return;");
-      expect(appListView).toContain("setInstallTileRetry((n) => n + 1);");
-      expect(appListView).toContain("<ErrorBoundary");
-      expect(appListView).toContain("<Suspense fallback={<FallbackInstallTile");
-      expect(appListView).toContain("<HomeInstallTile activity={activity()} position={position()} />");
+      expect(appListView).not.toContain("HomeInstallTile");
+      expect(appListView).not.toContain("createInstallActivityFeed");
+      expect(appListView).not.toContain("apps.checkingInstalls");
       expect(appListView).not.toContain("AlertCircle");
       expect(appListView).not.toContain("AlertTriangle");
       expect(appListView).not.toContain("AppShell");
-
-      // FallbackInstallTile preserves keyboard focus across Suspense/ErrorBoundary swaps
-      // and carries stage aria-label using already-imported helpers (zero extra chunks).
-      const fallbackTileBlock = appListView.slice(
-        appListView.indexOf("function FallbackInstallTile("),
-        appListView.indexOf("function kindClass("),
-      );
-      expect(fallbackTileBlock).toContain("let link: HTMLAnchorElement | undefined;");
-      expect(fallbackTileBlock).toContain("ref={link}");
-      expect(fallbackTileBlock).toContain("if (!link || document.activeElement !== link) return;");
-      expect(fallbackTileBlock).toContain('const grid = link.closest("ul");');
-      expect(fallbackTileBlock).toContain("if (!grid.isConnected || document.activeElement !== document.body) return;");
-      expect(fallbackTileBlock).toContain(
-        'grid.querySelector<HTMLAnchorElement>(`a.av-install-tile[href="${CSS.escape(href)}"]`)',
-      );
-      expect(fallbackTileBlock).toContain("replacement?.focus({ preventScroll: true });");
-      expect(fallbackTileBlock).toContain(
-        "aria-label={`${props.activity.label} · ${installActivityLabel(props.activity.stage, locale())}`}",
-      );
+      expect(appListView).toContain("installations={[]}");
     });
 
     test("IncomingOwnershipTransfers keeps list read eager and lazy-loads interactive accept UI only when transfers arrive", () => {
