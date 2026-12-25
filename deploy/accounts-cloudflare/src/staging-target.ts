@@ -48,6 +48,16 @@ export const AUTH_PRODUCTION_PUBLIC_CLIENTS = [
     redirectUris: ["https://account.takoserver.com/account/callback"],
     allowedScopes: ["email", "openid", "profile"],
   },
+  {
+    clientId: "toc_takosumi_store",
+    redirectUris: ["https://store.takosumi.com/account/callback"],
+    allowedScopes: ["email", "openid", "profile"],
+  },
+  {
+    clientId: "takos-workspace-production",
+    redirectUris: ["takos://oauth/callback"],
+    allowedScopes: ["capsules:read", "capsules:write", "offline_access", "openid", "profile"],
+  },
 ] as const;
 
 export const AUTH_PRODUCTION_CLIENTS = [
