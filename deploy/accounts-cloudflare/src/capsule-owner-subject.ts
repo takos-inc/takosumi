@@ -6,7 +6,7 @@ import {
   verifyAuthStagingOwnerSchema,
   type AuthStagingEnv,
 } from "./staging-owner-bundle.ts";
-import { assertAuthStagingVariables, AUTH_STAGING_ISSUER } from "./staging-target.ts";
+import { assertAuthTargetVariables, resolveAuthTarget } from "./staging-target.ts";
 
 export interface CapsuleOwnerSubjectInput {
   readonly capsuleId: string;
@@ -31,9 +31,10 @@ function validInput(value: unknown): value is CapsuleOwnerSubjectInput {
 
 export async function resolveCapsuleOwnerSubject(env: AuthStagingEnv, input: unknown): Promise<string> {
   try {
-    assertAuthStagingVariables(env);
+    assertAuthTargetVariables(env);
+    const target = resolveAuthTarget(env);
     const secret = env.TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET?.trim();
-    if (!secret || !validInput(input) || input.issuer !== AUTH_STAGING_ISSUER ||
+    if (!secret || !validInput(input) || input.issuer !== target.issuer ||
       !publicClientId.test(input.clientId) || !/^tsub_[A-Za-z0-9_-]{1,128}$/u.test(input.installingPrincipalId)) {
       throw new Error();
     }

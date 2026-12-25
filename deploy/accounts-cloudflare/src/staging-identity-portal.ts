@@ -1,6 +1,6 @@
 import type { ControlIdentityContext } from "../../../contract/identity-reconciliation.ts";
 
-const stageIssuer = "https://auth-staging.takos.jp";
+const supportedIssuers = new Set(["https://auth-staging.takos.jp", "https://auth.takos.jp"]);
 const sessionCookieName = "__Host-takosumi_session";
 const browserCookieName = "__Host-takosumi-merge-browser";
 const nonceCookieName = "__Host-takosumi-context-csrf";
@@ -43,14 +43,16 @@ export function createStagingIdentityPortal(options: {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/identity-merges/")) return null;
     const match = /^\/identity-merges\/(imrg_[a-f0-9-]{36})\/contexts$/u.exec(url.pathname);
+    const issuer = options.issuer;
+    const expectedHost = supportedIssuers.has(issuer) ? new URL(issuer).host : undefined;
     const host = request.headers.get("host");
-    if (!match || options.issuer !== stageIssuer || url.origin !== stageIssuer || url.username || url.password || url.hash ||
-      (host !== null && host !== "auth-staging.takos.jp" && host !== "auth-staging.takos.jp:443")) {
+    if (!match || !expectedHost || url.origin !== issuer || url.username || url.password || url.hash ||
+      (host !== null && host !== expectedHost && host !== `${expectedHost}:443`)) {
       return page("Not found", 404);
     }
     if (url.search) return page("This confirmation link is invalid.", 400);
     if (request.method !== "GET" && request.method !== "POST") return page("Open this page with GET.", 405, "", { allow: "GET, POST" });
-    if (request.method === "POST" && request.headers.get("origin") !== stageIssuer) return page("The confirmation origin is invalid.", 403);
+    if (request.method === "POST" && request.headers.get("origin") !== issuer) return page("The confirmation origin is invalid.", 403);
     const operationId = match[1]!;
     const path = `/identity-merges/${operationId}/contexts`;
     const browser = readBrowser(request);
@@ -70,8 +72,8 @@ export function createStagingIdentityPortal(options: {
       const headers = new Headers({ cookie: browser.apiCookie, accept: "application/json" });
       const sourceIp = request.headers.get("cf-connecting-ip");
       if (sourceIp && /^[a-f0-9:.]{3,64}$/iu.test(sourceIp)) headers.set("cf-connecting-ip", sourceIp);
-      if (body !== undefined) { headers.set("origin", stageIssuer); headers.set("content-type", "application/json"); }
-      const response = await options.accountsHandler(new Request(`${stageIssuer}${suffix}`, {
+      if (body !== undefined) { headers.set("origin", issuer); headers.set("content-type", "application/json"); }
+      const response = await options.accountsHandler(new Request(`${issuer}${suffix}`, {
         method: body === undefined ? "GET" : "POST", headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }));
@@ -124,7 +126,7 @@ export function createStagingIdentityPortal(options: {
         ? await formHtml(browser, operationId, path, plan.digest, "complete", expiresAt, "Confirm the account merge")
         : "<p>Both accounts must accept this plan. The target account then confirms the merge.</p>";
       const providers = await api("/api/v1/auth/providers");
-      const switchLinks = providerLinks(providers, path, currentLeg === "source" ? operation.targetProviderId : operation.sourceProviderId);
+      const switchLinks = providerLinks(providers, path, currentLeg === "source" ? operation.targetProviderId : operation.sourceProviderId, issuer);
       const rows = plan.contexts.map((context) => contextHtml(context, plan.personalWorkspaceId)).join("");
       const details = `<p>Signed in as <strong>${escapeHtml(session.subject)}</strong> (${currentLeg === "source" ? "retained source account B" : "canonical target account A"}).</p><p>Canonical personal Workspace: <strong>${escapeHtml(plan.personalWorkspaceId)}</strong>.</p>${rows}<p>These Organizations keep their existing separate wallets, balances, resources and pending billing operations. Acceptance does not combine balances or replace their references.</p><p>Source account accepted: ${operation.sourceContextAccepted ? "Yes" : "No"}. Target account accepted: ${operation.targetContextAccepted ? "Yes" : "No"}.</p>${accept}${final}<h2>Continue with the other account</h2><p>Sign in using the other confirmed account, return here, and review this same plan. Your current account alone determines which acceptance is recorded.</p>${switchLinks}<p><a href="${escapeHtml(path)}">Reload this operation</a></p>`;
       return page("Review exactly how your existing contexts will be retained before accepting.", 200, details, {
@@ -197,7 +199,7 @@ function contextHtml(context: ControlIdentityContext, anchor: string): string {
   return `<section><h2>${context.workspaceId === anchor ? "Canonical personal anchor A" : "Retained additional context B"}</h2><dl><dt>Workspace</dt><dd>${escapeHtml(context.workspaceId)}</dd><dt>Existing Workspace reference</dt><dd>${escapeHtml(context.workspaceRef)}</dd><dt>Original owner retained</dt><dd>${escapeHtml(context.originalOwnerAccountId)}</dd><dt>Canonical account after merge</dt><dd>${escapeHtml(context.canonicalAccountId)}</dd><dt>Exact approved roles</dt><dd>${context.roles.map(escapeHtml).join(", ")}</dd><dt>Organization retained</dt><dd>${escapeHtml(context.organizationRef)}</dd><dt>Billing authority</dt><dd>${escapeHtml(context.billingAuthority)}</dd></dl><p>${context.workspaceId === anchor ? "This remains the canonical personal Workspace." : "The original owner and context are retained. The canonical account receives only this plan's exact additional membership."}</p></section>`;
 }
 
-function providerLinks(value: unknown, path: string, expectedProviderId: string | undefined): string {
+function providerLinks(value: unknown, path: string, expectedProviderId: string | undefined, issuer: string): string {
   if (!expectedProviderId) throw new PortalFailure(503);
   if (!record(value) || !Array.isArray(value.providers) || value.providers.length > 16) throw new PortalFailure(503);
   const links: string[] = [];
@@ -207,7 +209,7 @@ function providerLinks(value: unknown, path: string, expectedProviderId: string 
     seen.add(provider.id);
     if (!provider.enabled || provider.id !== expectedProviderId || !["google", "github"].includes(provider.id)) continue;
     if (provider.protocol !== (provider.id === "google" ? "oidc" : "oauth2")) throw new PortalFailure(503);
-    const target = new URL("/oauth/upstream/authorize", stageIssuer);
+    const target = new URL("/oauth/upstream/authorize", issuer);
     target.search = new URLSearchParams({ provider: provider.id, return_to: path }).toString();
     links.push(`<li><a href="${escapeHtml(target.pathname + target.search)}">Sign in with ${escapeHtml(provider.label)}</a></li>`);
   }
@@ -275,5 +277,5 @@ function securityHeaders(): Record<string, string> {
   return { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "content-security-policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" };
 }
 function page(message: string, status: number, content = "", extraHeaders: Record<string, string> = {}): Response {
-  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Review your account contexts</title></head><body><main><p>Takos staging · auth-staging.takos.jp</p><h1>Review your account contexts</h1><p>${escapeHtml(message)}</p>${content}</main></body></html>`, { status, headers: { "content-type": "text/html; charset=utf-8", ...securityHeaders(), ...extraHeaders } });
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Review your account contexts</title></head><body><main><p>Takos</p><h1>Review your account contexts</h1><p>${escapeHtml(message)}</p>${content}</main></body></html>`, { status, headers: { "content-type": "text/html; charset=utf-8", ...securityHeaders(), ...extraHeaders } });
 }

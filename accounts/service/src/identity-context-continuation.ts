@@ -4,9 +4,9 @@ import { assertIdentityContextPlanning } from "./identity-context.ts";
 import { readIdentityMergeBrowserBindingHash } from "./identity-merge-binding.ts";
 import { consumedProofReceipts } from "./identity-merge-proof-policy.ts";
 import { readCredentialUnlinkBrowserSession } from "./identity-unlink.ts";
-const stageOrigin = "https://auth-staging.takos.jp";
+const supportedOrigins = new Set(["https://auth-staging.takos.jp", "https://auth.takos.jp"]);
 export function identityContextContinuationPath(url: URL): string | undefined {
-  return url.origin === stageOrigin &&
+  return supportedOrigins.has(url.origin) &&
     !url.username &&
     !url.password &&
     !url.search &&
@@ -25,7 +25,7 @@ export async function createIdentityContextContinuation(input: {
   now: number;
 }): Promise<IdentityContextContinuation> {
   const path = identityContextContinuationPath(input.target);
-  if (!path || new URL(input.request.url).origin !== stageOrigin)
+  if (!path || new URL(input.request.url).origin !== input.target.origin)
     throw new Error("invalid_context_continuation");
   const operationId = path.split("/")[2]!;
   const operation = await input.store.findIdentityMergeOperation?.(operationId);
@@ -95,9 +95,10 @@ export async function validateIdentityContextContinuation(input: {
   accountSubject?: string;
 }): Promise<void> {
   const c = input.continuation;
-  const target = new URL(c.path, stageOrigin);
+  const requestOrigin = new URL(input.request.url).origin;
+  const target = new URL(c.path, requestOrigin);
   if (
-    new URL(input.request.url).origin !== stageOrigin ||
+    !supportedOrigins.has(requestOrigin) ||
     identityContextContinuationPath(target) !== c.path ||
     !Number.isSafeInteger(c.createdAt) ||
     !Number.isSafeInteger(c.expiresAt) ||

@@ -87,9 +87,11 @@ export function createIdentityMergeRetryService(input: {
   maxBatchDurationMs?: number;
 }): IdentityMergeRetryService {
   const stage = { ...input.stage };
+  const validTarget =
+    (stage.environment === "staging" && stage.issuerOrigin === "https://auth-staging.takos.jp") ||
+    (stage.environment === "production" && stage.issuerOrigin === "https://auth.takos.jp");
   if (
-    stage.environment !== "staging" ||
-    stage.issuerOrigin !== "https://auth-staging.takos.jp" ||
+    !validTarget ||
     stage.hostedSessionPolicy !== true ||
     stage.accountsSchemaHead !== 5 ||
     stage.accountsSchemaMode !== "predeployed"

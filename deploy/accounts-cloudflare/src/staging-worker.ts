@@ -7,13 +7,11 @@ import { parsePasswordAuthMode } from "../../../accounts/service/src/password-au
 import { createDerivedWorkspaceBillingEnrollment } from "../../../accounts/service/src/workspace-billing-organization.ts";
 import { createStagingIdentityPortal } from "./staging-identity-portal.ts";
 import {
-  AUTH_STAGING_CLIENTS,
   AUTH_STAGING_CONTROL_SECRETS,
-  AUTH_STAGING_ISSUER,
   AUTH_STAGING_RETRY_CRON,
-  AUTH_STAGING_WORKSPACE_BILLING_AUTHORITY,
-  assertAuthStagingVariables,
-  assertAuthStagingUpstreams,
+  assertAuthTargetVariables,
+  assertAuthTargetUpstreams,
+  resolveAuthTarget,
 } from "./staging-target.ts";
 
 import { authStagingOwnerBundle, authStagingControlOperations, type AuthStagingOwnerPorts, type AuthStagingEnv as AuthEnv } from "./staging-owner-bundle.ts";
@@ -31,9 +29,9 @@ const REQUIRED_BINDINGS = [
   "R2_STATE", "R2_BACKUPS", "COORDINATION", "RUN_OWNER", "RUNNER",
   "TAKOSUMI_VERSION_METADATA",
 ] as const;
-const REQUIRED_SECRETS = [
+const BASE_REQUIRED_SECRETS = [
   "TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK", "TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET",
-  "TAKOSUMI_ACCOUNT_SESSION_HASH_SALT", ...AUTH_STAGING_CLIENTS.map((client) => client.clientSecretEnv),
+  "TAKOSUMI_ACCOUNT_SESSION_HASH_SALT",
   ...AUTH_STAGING_CONTROL_SECRETS,
 ] as const;
 
@@ -130,29 +128,38 @@ export function createAuthStagingWorker(dependencies: {
     }
     return service;
   };
-  const accounts = suppliedAccounts ?? createCloudflareWorker<AuthEnv>({
-    controlPlaneOperations: controlOperations,
-    hostedAppAuthorizationClientId: AUTH_STAGING_CLIENTS[0].clientId,
-    loginCancellation: {
-      clientId: AUTH_STAGING_CLIENTS[0].clientId,
-      redirectUri: AUTH_STAGING_CLIENTS[0].redirectUris[0],
-    },
-    // This exact cached operations instance owns the canonical Core Workspace
-    // service. ownerBundle(env).store is a different AccountsStore instance and
-    // must never stand in for the HTTP handler's actual D1 store.
-    privateFinancialSourceOrigin: {
-      coreFinancialSource: async (env) => (await authStagingControlOperations(env)).workspaces.financialSource,
-      ...(sourceInputs ? {inputs: sourceInputs} : {}),
-      ...(sourceObserver ? {observe: sourceObserver} : {}),
-    },
-    identityMergeReconciler:(env)=>ownerPorts(env).identityMergeReconciler,
-    identityMergeRetry:retryService,
-    credentialUnlinkReconciler:(env)=>ownerPorts(env).credentialUnlinkReconciler,
-    // An explicit owner port wins; otherwise the staging realm derives the
-    // Organization reference under the pinned billing authority.
-    workspaceBillingEnrollment:(env)=>ownerPorts(env).workspaceBillingEnrollment ?? createDerivedWorkspaceBillingEnrollment(AUTH_STAGING_WORKSPACE_BILLING_AUTHORITY),
-  });
-  const sourceResolver = accounts.resolvePrivateFinancialSource;
+  const accountsByEnvironment = new Map<"staging" | "production", AccountsWorker>();
+  const accountsFor = (env: AuthEnv): AccountsWorker => {
+    if (suppliedAccounts) return suppliedAccounts;
+    const target = resolveAuthTarget(env);
+    let instance = accountsByEnvironment.get(target.environment);
+    if (!instance) {
+      instance = createCloudflareWorker<AuthEnv>({
+        controlPlaneOperations: controlOperations,
+        hostedAppAuthorizationClientId: target.hostedClient.clientId,
+        loginCancellation: {
+          clientId: target.hostedClient.clientId,
+          redirectUri: target.hostedClient.redirectUris[0],
+        },
+        // This exact cached operations instance owns the canonical Core Workspace
+        // service. ownerBundle(env).store is a different AccountsStore instance and
+        // must never stand in for the HTTP handler's actual D1 store.
+        privateFinancialSourceOrigin: {
+          coreFinancialSource: async (currentEnv) => (await authStagingControlOperations(currentEnv)).workspaces.financialSource,
+          ...(sourceInputs ? {inputs: sourceInputs} : {}),
+          ...(sourceObserver ? {observe: sourceObserver} : {}),
+        },
+        identityMergeReconciler:(currentEnv)=>ownerPorts(currentEnv).identityMergeReconciler,
+        identityMergeRetry:retryService,
+        credentialUnlinkReconciler:(currentEnv)=>ownerPorts(currentEnv).credentialUnlinkReconciler,
+        // An explicit owner port wins; otherwise the realm derives the
+        // Organization reference under the pinned billing authority.
+        workspaceBillingEnrollment:(currentEnv)=>ownerPorts(currentEnv).workspaceBillingEnrollment ?? createDerivedWorkspaceBillingEnrollment(target.workspaceBillingAuthority),
+      });
+      accountsByEnvironment.set(target.environment, instance);
+    }
+    return instance;
+  };
   const worker = {
     // Explicit in-process named caller only. A supplied mock Accounts worker
     // cannot qualify the actual HTTP D1 store captured by the default worker.
@@ -162,24 +169,26 @@ export function createAuthStagingWorker(dependencies: {
       return await owner.resolve(env);
     },
     async fetch(request: Request, env: AuthEnv, context?: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
-      const url = new URL(request.url);
-      if (url.origin !== AUTH_STAGING_ISSUER ||
-          (request.headers.has("host") && request.headers.get("host") !== url.host)) {
-        return Response.json({ error: "not_found" }, { status: 404 });
-      }
+      const target = resolveAuthTarget(env);
       try {
-        assertAuthStagingVariables(env);
+        assertAuthTargetVariables(env);
         if (REQUIRED_BINDINGS.some((name) => env[name] === null || env[name] === undefined) ||
-            [...REQUIRED_SECRETS, ...assertAuthStagingUpstreams(env.TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS)].some((name) => typeof env[name] !== "string" || !(env[name] as string).trim())) {
+            [...BASE_REQUIRED_SECRETS, ...target.requiredClientSecrets, ...assertAuthTargetUpstreams(env.TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS, target.issuer)].some((name) => typeof env[name] !== "string" || !(env[name] as string).trim())) {
           throw new Error("auth_staging_bindings_unavailable");
         }
       } catch {
         return Response.json({ error: "auth_staging_unavailable" }, { status: 503, headers: { "cache-control": "no-store" } });
       }
+      const url = new URL(request.url);
+      if (url.origin !== target.issuer ||
+          (request.headers.has("host") && request.headers.get("host") !== url.host)) {
+        return Response.json({ error: "not_found" }, { status: 404 });
+      }
+      const accounts = accountsFor(env);
       let response: Response;
       if (url.pathname === "/healthz" || url.pathname === "/") {
         if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed();
-        response = Response.json({ service: "takosumi-auth-staging", issuer: AUTH_STAGING_ISSUER });
+        response = Response.json({ service: target.worker, issuer: target.issuer });
       } else if (url.pathname === "/readyz") {
         if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed();
         try {
@@ -192,7 +201,7 @@ export function createAuthStagingWorker(dependencies: {
         try {
           await schemaFor(env);
           response = await createStagingIdentityPortal({
-            issuer: AUTH_STAGING_ISSUER,
+            issuer: target.issuer,
             accountsHandler: (portalRequest) => accounts.fetch(portalRequest, env, context),
           })(request) ?? Response.json({ error: "not_found" }, { status: 404 });
         } catch {
@@ -209,7 +218,7 @@ export function createAuthStagingWorker(dependencies: {
         try {
           await schemaForRequest(env, request);
           response = url.pathname === "/sign-in"
-            ? (await handleStagingLoginPortal({request,issuer:AUTH_STAGING_ISSUER,accountsHandler:(providerRequest)=>accounts.fetch(providerRequest,env,context)}))!
+            ? (await handleStagingLoginPortal({request,issuer:target.issuer,accountsHandler:(providerRequest)=>accounts.fetch(providerRequest,env,context)}))!
             : await accounts.fetch(request, env, context);
         } catch {
           response = Response.json({ error: "auth_staging_unavailable" }, { status: 503 });
@@ -229,10 +238,11 @@ export function createAuthStagingWorker(dependencies: {
       // A scheduled event has no browser URL; target and environment guards
       // therefore run independently before any schema/store/owner work.
       if (event.cron !== AUTH_STAGING_RETRY_CRON) return;
+      const target = resolveAuthTarget(env);
       try {
-        assertAuthStagingVariables(env);
+        assertAuthTargetVariables(env);
         if (REQUIRED_BINDINGS.some((name)=>env[name]===null||env[name]===undefined) ||
-          [...REQUIRED_SECRETS,...assertAuthStagingUpstreams(env.TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS)].some((name)=>typeof env[name]!=="string"||!(env[name] as string).trim())) return;
+          [...BASE_REQUIRED_SECRETS,...target.requiredClientSecrets,...assertAuthTargetUpstreams(env.TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS,target.issuer)].some((name)=>typeof env[name]!=="string"||!(env[name] as string).trim())) return;
         await schemaFor(env);
         const context = runtimeContext(env);
         // Configuration readback is not an execution heartbeat. Only this
@@ -247,12 +257,13 @@ export function createAuthStagingWorker(dependencies: {
   if (suppliedAccounts === undefined) {
     privateProofOwners.set(worker, Object.freeze({
       async assertReady(env: AuthEnv): Promise<void> {
-        assertAuthStagingVariables(env);
+        assertAuthTargetVariables(env);
         await schemaFor(env);
       },
       async resolve(env: AuthEnv): Promise<PrivateAccountsFinancialSourceFacade> {
-        if (!sourceResolver) throw new FinancialSourceUnavailable("source_unavailable");
-        return await sourceResolver.call(accounts, env);
+        const resolver = accountsFor(env).resolvePrivateFinancialSource;
+        if (!resolver) throw new FinancialSourceUnavailable("source_unavailable");
+        return await resolver.call(accountsFor(env), env);
       },
     }));
   }

@@ -1,6 +1,11 @@
 import { authLanguage } from "../../accounts/service/src/auth-page.ts";
 import type { CapsuleAuthorizeSessionResolver } from "../../accounts/service/src/oidc-routes.ts";
-import { AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER } from "../../deploy/accounts-cloudflare/src/staging-target.ts";
+import {
+  AUTH_PRODUCTION_HOSTED_CLIENT,
+  AUTH_PRODUCTION_ISSUER,
+  AUTH_STAGING_CLIENTS,
+  AUTH_STAGING_ISSUER,
+} from "../../deploy/accounts-cloudflare/src/staging-target.ts";
 
 /**
  * Optional operator authentication port. The private RP owns opaque sessions,
@@ -78,6 +83,38 @@ const BILLING_TRACE_HEADER = "x-takosumi-internal-billing-trace";
 const BILLING_TRACE = /^brpc_[0-9a-f]{32}$/u;
 const STAGING_HOSTED_RP = AUTH_STAGING_CLIENTS[0];
 const STAGING_PLATFORM_ORIGIN = new URL(STAGING_HOSTED_RP.redirectUris[0]).origin;
+const PRODUCTION_PLATFORM_ORIGIN = new URL(AUTH_PRODUCTION_HOSTED_CLIENT.redirectUris[0]).origin;
+
+function sharedAppIssuerTarget(env: SharedAuthEnvironment): {
+  readonly platformOrigin: string;
+  readonly issuer: string;
+  readonly clientId: string;
+} | undefined {
+  if (env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account") return undefined;
+  if (
+    env.TAKOSUMI_ENVIRONMENT === "staging" &&
+    env.TAKOSUMI_SHARED_AUTH_ORIGIN === STAGING_PLATFORM_ORIGIN &&
+    env.TAKOSUMI_ACCOUNTS_ISSUER === STAGING_PLATFORM_ORIGIN
+  ) {
+    return {
+      platformOrigin: STAGING_PLATFORM_ORIGIN,
+      issuer: AUTH_STAGING_ISSUER,
+      clientId: STAGING_HOSTED_RP.clientId,
+    };
+  }
+  if (
+    env.TAKOSUMI_ENVIRONMENT === "production" &&
+    env.TAKOSUMI_SHARED_AUTH_ORIGIN === PRODUCTION_PLATFORM_ORIGIN &&
+    env.TAKOSUMI_ACCOUNTS_ISSUER === PRODUCTION_PLATFORM_ORIGIN
+  ) {
+    return {
+      platformOrigin: PRODUCTION_PLATFORM_ORIGIN,
+      issuer: AUTH_PRODUCTION_ISSUER,
+      clientId: AUTH_PRODUCTION_HOSTED_CLIENT.clientId,
+    };
+  }
+  return undefined;
+}
 
 export function sharedAuthConfigured(env: SharedAuthEnvironment): boolean {
   return env.TAKOSUMI_SHARED_AUTH_PROFILE !== undefined ||
@@ -91,8 +128,14 @@ function composition(env: SharedAuthEnvironment): {
   if (!sharedAuthConfigured(env)) return undefined;
   if (
     env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
-    env.TAKOSUMI_ENVIRONMENT !== "staging" ||
+    (env.TAKOSUMI_ENVIRONMENT !== "staging" && env.TAKOSUMI_ENVIRONMENT !== "production") ||
     typeof env.TAKOSUMI_SHARED_AUTH_ORIGIN !== "string"
+  ) throw new TypeError("shared authentication configuration is invalid");
+  if (
+    env.TAKOSUMI_ENVIRONMENT === "production" &&
+    (env.TAKOSUMI_SHARED_AUTH_ORIGIN !== PRODUCTION_PLATFORM_ORIGIN ||
+      (env.TAKOSUMI_ACCOUNTS_ISSUER !== undefined &&
+        env.TAKOSUMI_ACCOUNTS_ISSUER !== PRODUCTION_PLATFORM_ORIGIN))
   ) throw new TypeError("shared authentication configuration is invalid");
   const origin = new URL(env.TAKOSUMI_SHARED_AUTH_ORIGIN);
   if (
@@ -110,17 +153,21 @@ function composition(env: SharedAuthEnvironment): {
   return { origin: origin.origin, rpc: rpc as SharedAuthRpc };
 }
 
-/** Reuse the existing staging cadence without entering an HTTP auth path. */
+/** Reuse the existing cron cadence without entering an HTTP auth path. */
 export async function runScheduledSharedAuthMaintenance(
   env: SharedAuthEnvironment,
   cron: unknown,
 ): Promise<void> {
+  const validMaintenanceTarget =
+    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
+    ((env.TAKOSUMI_ENVIRONMENT === "staging" &&
+      env.TAKOSUMI_SHARED_AUTH_ORIGIN === STAGING_PLATFORM_ORIGIN) ||
+      (env.TAKOSUMI_ENVIRONMENT === "production" &&
+        env.TAKOSUMI_SHARED_AUTH_ORIGIN === PRODUCTION_PLATFORM_ORIGIN));
   if (
     cron !== "*/5 * * * *" ||
     env.TAKOSUMI_HOSTED_AUTH_MAINTENANCE_ENABLED !== "1" ||
-    env.TAKOSUMI_ENVIRONMENT !== "staging" ||
-    env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN !== STAGING_PLATFORM_ORIGIN
+    !validMaintenanceTarget
   ) return;
 
   try {
@@ -154,19 +201,16 @@ function safeSharedAuthEmail(value: unknown): string | undefined {
 }
 
 function isSharedStagingAppIssuer(env: SharedAuthEnvironment): boolean {
-  return env.TAKOSUMI_ENVIRONMENT === "staging" &&
-    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN === STAGING_PLATFORM_ORIGIN &&
-    env.TAKOSUMI_ACCOUNTS_ISSUER === STAGING_PLATFORM_ORIGIN;
+  return sharedAppIssuerTarget(env) !== undefined;
 }
 
-/** Select the shared Accounts key surface only on its owning staging Worker. */
+/** Select the shared Accounts key surface on its owning Worker. */
 export function sharedStagingApiKeysEnabled(env: SharedAuthEnvironment): boolean {
   return isSharedStagingAppIssuer(env) && env.TAKOSUMI_SHARED_AUTH_API_KEYS === "enabled";
 }
 
-function isSharedStagingAppAuthorizeRequest(request: Request, url: URL): boolean {
-  return request.method === "GET" && url.origin === STAGING_PLATFORM_ORIGIN &&
+function isSharedStagingAppAuthorizeRequest(request: Request, url: URL, platformOrigin = STAGING_PLATFORM_ORIGIN): boolean {
+  return request.method === "GET" && url.origin === platformOrigin &&
     url.pathname === "/oauth/authorize" && !!url.searchParams.get("client_id") &&
     !request.headers.has("authorization");
 }
@@ -191,9 +235,10 @@ async function waitForContentionRetry(delayMs: number, signal?: AbortSignal): Pr
 export function sharedStagingAppAuthorizeSessionResolver(
   env: SharedAuthEnvironment,
 ): CapsuleAuthorizeSessionResolver | undefined {
-  if (!isSharedStagingAppIssuer(env)) return undefined;
+  const target = sharedAppIssuerTarget(env);
+  if (!target) return undefined;
   return async (request) => {
-    if (!isSharedStagingAppAuthorizeRequest(request, new URL(request.url))) {
+    if (!isSharedStagingAppAuthorizeRequest(request, new URL(request.url), target.platformOrigin)) {
       return { kind: "unauthenticated" };
     }
     try {
@@ -215,7 +260,7 @@ export function sharedStagingAppAuthorizeSessionResolver(
         if (proof?.kind === "unavailable") continue;
         if (proof?.kind === "unauthenticated") return { kind: "unauthenticated" };
         if (proof?.kind !== "authenticated" || !safeId(proof.subject) || !proof.subject.startsWith("tsub_") ||
-            proof.issuer !== AUTH_STAGING_ISSUER || proof.clientId !== STAGING_HOSTED_RP.clientId ||
+            proof.issuer !== target.issuer || proof.clientId !== target.clientId ||
             !safeId(proof.sessionId) || !proof.sessionId.startsWith("hsid_") ||
             !Number.isSafeInteger(proof.identityGeneration) || proof.identityGeneration < 0 ||
             !Number.isSafeInteger(proof.expiresAt) || proof.expiresAt <= Date.now()
@@ -338,7 +383,8 @@ export async function handleSharedAuthAccountBoundaryRequest(
     }
     // The Accounts handler performs the registered-client and PKCE checks
     // before invoking the same composition's RP proof resolver.
-    if (isSharedStagingAppIssuer(env) && isSharedStagingAppAuthorizeRequest(request, url)) {
+    const appTarget = sharedAppIssuerTarget(env);
+    if (appTarget && isSharedStagingAppAuthorizeRequest(request, url, appTarget.platformOrigin)) {
       return undefined;
     }
     if (url.pathname === "/sign-in") {
