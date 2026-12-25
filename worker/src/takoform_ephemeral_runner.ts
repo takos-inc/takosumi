@@ -18,8 +18,8 @@ const RUNNER_AUTH_SECRET_NAME = "TAKOSUMI_RUNNER_AUTH_TOKEN";
 const TAKOFORM_PROVIDER_SOURCE_SET = new Set<string>(TAKOFORM_PROVIDER_SOURCES);
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const DEFAULT_POLL_INTERVAL_MS = 500;
-const DEFAULT_CREATE_TIMEOUT_MS = 90_000;
-const DEFAULT_HEALTH_TIMEOUT_MS = 30_000;
+const DEFAULT_CREATE_TIMEOUT_MS = 150_000;
+const DEFAULT_HEALTH_TIMEOUT_MS = 45_000;
 const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
 
 export interface TakoformEphemeralRunnerLease {
@@ -484,8 +484,10 @@ export function createTakoformEphemeralRunnerManager(
         }
       }
       if (!connection) {
-        throw paymentRequiredError(
+        throw new OpenTofuControllerError(
+          "failed_precondition",
           "Connect Takoserver and activate billing before running this operation.",
+          { reason: "takoserver_connection_required" },
         );
       }
 
@@ -632,7 +634,7 @@ export function createTakoformEphemeralRunnerManager(
             healthCheck: {
               path: "/healthz",
               timeoutSeconds: 5,
-              startupTimeoutSeconds: 60,
+              startupTimeoutSeconds: 120,
             },
             env: {
               PORT: "8080",

@@ -1057,6 +1057,7 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
     case "insufficient_allowance":
     case "credit_limit_exceeded":
       return "runError.allowanceExhausted";
+    case "takoserver_connection_required":
     case "runner_connection_unavailable":
     case "runner_settings_unavailable":
     case "runner_profile_unavailable":

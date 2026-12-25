@@ -134,7 +134,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     ).toThrow();
   });
 
-  test("fails fast with payment_required when workspace has no verified Takoserver connection", async () => {
+  test("fails fast with takoserver_connection_required when workspace has no verified Takoserver connection", async () => {
     let fetchCalls = 0;
     const manager = makeManager({
       connections: [],
@@ -151,7 +151,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     }
     expect(caught).toBeInstanceOf(OpenTofuControllerError);
     expect((caught as OpenTofuControllerError).code).toBe("failed_precondition");
-    expect((caught as OpenTofuControllerError).details).toEqual({ reason: "payment_required" });
+    expect((caught as OpenTofuControllerError).details).toEqual({ reason: "takoserver_connection_required" });
     expect(fetchCalls).toBe(0);
   });
 

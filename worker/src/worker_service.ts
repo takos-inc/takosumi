@@ -389,6 +389,17 @@ export async function createWorkerServiceApp(
   // authority is the Accounts client the private runtime-binding lane already
   // registers. Same store, same issuer, same pairwise secret, same derivation
   // key: one Capsule keeps one client whichever lane hands it to the Worker.
+  const sharedStagingOidc =
+    env.TAKOSUMI_ENVIRONMENT === "staging" &&
+    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
+    accountsIssuer === "https://app-staging.takosumi.com" &&
+    env.TAKOSUMI_SHARED_AUTH_ORIGIN === accountsIssuer;
+  const sharedProductionOidc =
+    env.TAKOSUMI_ENVIRONMENT === "production" &&
+    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
+    accountsIssuer === "https://app.takosumi.com" &&
+    env.TAKOSUMI_SHARED_AUTH_ORIGIN === accountsIssuer;
+  const sharedOidc = sharedStagingOidc || sharedProductionOidc;
   const runtimeInputOidcClientSource =
     accountsStore &&
       typeof accountsIssuer === "string" &&
@@ -406,7 +417,17 @@ export async function createWorkerServiceApp(
               opentofuControlStore.getCapsuleExecutionAuthorityEpoch(id),
           },
           accounts: accountsStore,
-          issuer: accountsIssuer,
+          issuer: sharedProductionOidc
+            ? AUTH_PRODUCTION_ISSUER
+            : sharedStagingOidc
+              ? AUTH_STAGING_ISSUER
+              : accountsIssuer,
+          ...(sharedOidc
+            ? {
+                retainedIssuer: accountsIssuer,
+                ownerSubjectAuthority: { port: env.TAKOSUMI_CAPSULE_OWNER_SUBJECT },
+              }
+            : {}),
           pairwiseSubjectSecret,
           derivationKey: runtimeBindingDerivationKey,
           capsulePublicOrigin,

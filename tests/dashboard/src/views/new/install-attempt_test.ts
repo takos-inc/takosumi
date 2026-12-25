@@ -534,7 +534,7 @@ describe("words", () => {
     expect(attemptProblemKey("install_attempt_expired")).toBe("installStore.problem.expired");
     expect(attemptProblemKey("install_module_inspection_failed")).toBe("installStore.problem.inspectionFailed");
     expect(attemptProblemKey("repository_install_ux_compatibility_report_unsupported")).toBe("installStore.problem.compatibility");
-    for (const code of ["runner_connection_unavailable", "runner_settings_unavailable", "runner_profile_unavailable", "runner_capability_missing"]) {
+    for (const code of ["takoserver_connection_required", "runner_connection_unavailable", "runner_settings_unavailable", "runner_profile_unavailable", "runner_capability_missing"]) {
       expect(attemptProblemKey(code)).toBe("installStore.runnerProfileUnavailable");
     }
     expect(attemptProblemKey("source_sync_runner_rejected")).toBe("installStore.problem.syncRejected");

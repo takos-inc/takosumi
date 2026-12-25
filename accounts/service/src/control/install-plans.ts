@@ -118,6 +118,7 @@ import {
   previewRepoOwnedInstallConfig,
   resolveRepoOwnedInstallModulePath,
 } from "./repo-owned-install-config.ts";
+import { ensureAutoConnectedTakoformPresets } from "./connections.ts";
 import {
   resolveStoreBaseInstallConfig,
 } from "./sources.ts";
@@ -260,6 +261,7 @@ export async function handleWorkspaceInstallPlans(
   // drain -> active epoch cannot bless work prepared under the old epoch.
   const expectedWorkspaceManagementAuthority =
     await ctx.operations.workspaces.captureManagementAuthority(workspaceId);
+  await ensureAutoConnectedTakoformPresets(ctx).catch(() => false);
   const now = new Date().toISOString();
   if (attempt) {
     // Resolve once after replay detection. A retry must return the original
@@ -1693,6 +1695,7 @@ async function reconcileInstallPlan(
   ) {
     return await installPlanJson(ctx, observed);
   }
+  await ensureAutoConnectedTakoformPresets(ctx).catch(() => false);
   // Rows written before management-epoch persistence are terminal-read
   // compatible only. Never recapture a newer authority for a nonterminal
   // legacy coordinator, because that would bless stale preparation.

@@ -84,6 +84,11 @@ test("production auth target validates exact auth.takos.jp configuration and rej
   expect(() => assertAuthTargetVariables({ ...env, TAKOSUMI_ACCOUNTS_ISSUER: "https://auth-staging.takos.jp" })).toThrow();
   expect(() => assertAuthTargetVariables({ ...env, TAKOSUMI_AUTH_WORKER_NAME: "takosumi-auth-staging" })).toThrow();
   expect(() => assertAuthTargetVariables({ ...env, TAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST: "" })).toThrow();
+  expect(() => assertAuthTargetVariables({
+    ...env,
+    TAKOSUMI_ACCOUNTS_PLATFORM_ACCESS: "open",
+    TAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST: undefined,
+  })).not.toThrow();
 });
 
 test("production auth worker serves healthz and refuses staging host", async () => {
@@ -103,6 +108,8 @@ test("production login portal labels Takosumi and Takoserver without any staging
   for (const [clientId, redirectUri, expectedTitle] of [
     ["takosumi-hosted-production-v1", "https://app.takosumi.com/auth/oidc/callback", "Sign in to Takosumi"],
     ["toc_takoserver_account", "https://account.takoserver.com/account/callback", "Sign in to Takoserver"],
+    ["toc_takosumi_store", "https://store.takosumi.com/account/callback", "Sign in to Takosumi Store"],
+    ["takos-workspace-production", "takos://oauth/callback", "Sign in to Takos"],
   ] as const) {
     const continuation = `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&state=state-1`;
     const url = new URL("/sign-in", AUTH_PRODUCTION_ISSUER);

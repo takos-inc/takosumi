@@ -41,6 +41,7 @@ import type {
   RuntimeInputOidcRequest,
 } from "../../core/domains/deploy-control/runtime_input_materializer.ts";
 import {
+  type CapsuleOwnerSubjectPort,
   deriveCapsulePublicOidcClientIdentity,
   derivePublicOidcClientId,
   registerCapsulePublicOidcClient,
@@ -92,6 +93,10 @@ export function createTakosumiRuntimeInputOidcClientSource(input: {
   readonly control: RuntimeInputOidcControlLedger;
   readonly accounts: CapsuleOidcAccountsLedger;
   readonly issuer: string;
+  /** Only an already-registered Capsule may retain this issuer. */
+  readonly retainedIssuer?: string;
+  /** Separate issuer for new registrations. A missing binding must not fall back to the old key. */
+  readonly ownerSubjectAuthority?: { readonly port: CapsuleOwnerSubjectPort | undefined };
   readonly pairwiseSubjectSecret: string;
   /** Same host key the private runtime-binding lane derives its client from. */
   readonly derivationKey: string;
@@ -103,7 +108,10 @@ export function createTakosumiRuntimeInputOidcClientSource(input: {
   readonly capsulePublicOriginRelease?: RuntimeInputCapsulePublicOriginRelease;
   readonly clock?: () => Date;
 }): RuntimeInputOidcClientSource {
-  const issuer = exactHttpsOrigin(input.issuer);
+  const newIssuer = exactHttpsOrigin(input.issuer);
+  const retainedIssuer = input.retainedIssuer === undefined
+    ? undefined
+    : exactHttpsOrigin(input.retainedIssuer);
   const pairwiseSubjectSecret = boundedSecret(
     input.pairwiseSubjectSecret,
     "pairwiseSubjectSecret",
@@ -180,19 +188,35 @@ export function createTakosumiRuntimeInputOidcClientSource(input: {
         config.id,
       ),
     );
+    const existing = await input.accounts.findOidcClientForCapsule(capsule.id);
+    const activeIssuer =
+      retainedIssuer && existing?.issuerUrl === retainedIssuer
+        ? retainedIssuer
+        : newIssuer;
+    let subjectAuthority:
+      | { readonly issuer: string; readonly port: CapsuleOwnerSubjectPort }
+      | undefined;
+    if (activeIssuer === newIssuer && input.ownerSubjectAuthority) {
+      const port = input.ownerSubjectAuthority.port;
+      if (!port || typeof port.ownerSubject !== "function") {
+        invalid("Accounts owner subject issuer is unavailable");
+      }
+      subjectAuthority = { issuer: activeIssuer, port };
+    }
     const registration = {
       accounts: input.accounts,
       capsule,
       installingPrincipalId: installingPrincipalId as TakosumiSubject,
-      issuer,
+      issuer: activeIssuer,
       publicOrigin,
       callbackPath,
       scopes,
       clientId,
       pairwiseSubjectSecret,
+      ...(subjectAuthority ? { subjectAuthority } : {}),
     };
     const identity = await deriveCapsulePublicOidcClientIdentity(registration);
-    return { capsule, config, registration, identity };
+    return { capsule, config, registration, identity, issuer: activeIssuer };
   };
 
   const delivered = (
@@ -202,8 +226,9 @@ export function createTakosumiRuntimeInputOidcClientSource(input: {
       readonly ownerSubject: string;
       readonly redirectUri: string;
     },
+    activeIssuer: string,
   ): Readonly<Record<string, string>> => ({
-    [bindings.issuerBinding]: issuer,
+    [bindings.issuerBinding]: activeIssuer,
     [bindings.clientIdBinding]: identity.clientId,
     [bindings.ownerSubjectBinding]: identity.ownerSubject,
     [bindings.redirectUriBinding]: identity.redirectUri,
@@ -251,7 +276,7 @@ export function createTakosumiRuntimeInputOidcClientSource(input: {
 
   return {
     async generation(request) {
-      const { capsule, config, registration, identity } = await resolve(request);
+      const { capsule, config, registration, identity, issuer } = await resolve(request);
       // Read-only: Plan may not create or move an Accounts registration, but a
       // registration that already contradicts this identity must stop the plan
       // rather than be reviewed as if it agreed.
@@ -270,18 +295,18 @@ export function createTakosumiRuntimeInputOidcClientSource(input: {
       );
       return await generationDigest(
         request.bindings,
-        delivered(request.bindings, identity),
+        delivered(request.bindings, identity, issuer),
       );
     },
     async materialize(request) {
-      const { capsule, config, registration, identity } = await resolve(request);
+      const { capsule, config, registration, identity, issuer } = await resolve(request);
       const registered = await registerCapsulePublicOidcClient({
         ...registration,
         activationDigest: await activationDigest(input.control, capsule, config),
         clock,
       });
       assertRegistered(registered, identity);
-      const values = delivered(request.bindings, registered);
+      const values = delivered(request.bindings, registered, issuer);
       return {
         generation: await generationDigest(request.bindings, values),
         values,

@@ -714,6 +714,11 @@ function AttemptProblem(props: {
           )}
         </Show>
       </div>
+      <Show when={code() === "takoserver_connection_required"}>
+        <Button href="/connections" variant="primary">
+          {t("nav.connections")}
+        </Button>
+      </Show>
       <Show when={billingSetupUrlForRunFailure(code(), diagnostic() ? [diagnostic()!] : undefined, runtimeStandaloneAccountOrigin())}>
         {(setupUrl) => (
           <Button
