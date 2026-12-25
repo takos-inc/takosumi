@@ -2128,8 +2128,9 @@ function hostedConsentPage(
   const ja = language === "ja";
   const nonce = base64UrlEncodeBytes(crypto.getRandomValues(new Uint8Array(16)));
   const redirect = new URL(redirectUri);
+  const companyAuth = url.origin === "https://auth-staging.takos.jp" || url.origin === "https://auth.takos.jp";
   const stage = url.origin === "https://auth-staging.takos.jp";
-  const stageClientName = stage ? stagingSignInProduct(client.clientId) : undefined;
+  const stageClientName = companyAuth ? stagingSignInProduct(client.clientId) : undefined;
   const name = stageClientName ?? client.displayName ?? client.clientId;
   const scopes = NATIVE_CONSENT_COPY[language].scopes;
   const permissions = scope.split(/\s+/u).filter(Boolean).map((item) =>

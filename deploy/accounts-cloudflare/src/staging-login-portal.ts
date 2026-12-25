@@ -1,7 +1,7 @@
 import type { TakosumiAccountsAuthProvider } from "@takosjp/takosumi-accounts-contract";
 
 import { authLanguage, authPage, authSignInTitle, escapeAuthHtml as escapeHtml, stagingSignInProduct } from "../../../accounts/service/src/auth-page.ts";
-import { AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER as stagingIssuer } from "./staging-target.ts";
+import { AUTH_PRODUCTION_CLIENTS, AUTH_PRODUCTION_ISSUER, AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER as stagingIssuer } from "./staging-target.ts";
 
 const portalCopy = {
   en: {
@@ -60,33 +60,35 @@ export async function handleStagingLoginPortal(input: {
   if (url.pathname !== "/sign-in") return null;
   const language = authLanguage(input.request);
   const copy = portalCopy[language];
+  const issuer = input.issuer;
+  const expectedHost = issuer === AUTH_PRODUCTION_ISSUER || issuer === stagingIssuer ? new URL(issuer).host : undefined;
   const host = input.request.headers.get("host");
-  if (input.issuer !== stagingIssuer || url.origin !== stagingIssuer ||
+  if (!expectedHost || url.origin !== issuer ||
     url.username || url.password || url.hash ||
-    (host !== null && host !== "auth-staging.takos.jp" && host !== "auth-staging.takos.jp:443")) {
-    return portalResponse(input.request, copy.notFound, 404);
+    (host !== null && host !== expectedHost && host !== `${expectedHost}:443`)) {
+    return portalResponse(input.request, copy.notFound, 404, {}, { issuer: expectedHost ? issuer : stagingIssuer });
   }
   if (input.request.method !== "GET" && input.request.method !== "HEAD") {
-    return portalResponse(input.request, copy.method, 405, { allow: "GET, HEAD" });
+    return portalResponse(input.request, copy.method, 405, { allow: "GET, HEAD" }, { issuer });
   }
 
   let continuation: ReturnType<typeof validateContinuation>;
   try {
-    continuation = validateContinuation(url);
+    continuation = validateContinuation(url, issuer);
   } catch {
-    return portalResponse(input.request, copy.invalid, 400);
+    return portalResponse(input.request, copy.invalid, 400, {}, { issuer });
   }
-  if (!input.accountsHandler) return portalResponse(input.request, copy.unavailable, 503);
+  if (!input.accountsHandler) return portalResponse(input.request, copy.unavailable, 503, {}, { issuer });
 
   try {
     // The configured issuer and public in-process route are the only inputs.
     // Cookies, host forwarding and caller-supplied provider payloads are absent.
-    const providerResponse = await input.accountsHandler(new Request(`${stagingIssuer}/api/v1/auth/providers`, {
+    const providerResponse = await input.accountsHandler(new Request(`${issuer}/api/v1/auth/providers`, {
       headers: { accept: "application/json" },
     }));
     const { providers, passwordEnabled, passkeyEnabled } = await readProviders(providerResponse);
-    if (providers.length === 0 && !passwordEnabled && !passkeyEnabled) return portalResponse(input.request, copy.unavailable, 503);
-    if (continuation.returnTo === "/account" && !passwordEnabled) return portalResponse(input.request, copy.invalid, 400);
+    if (providers.length === 0 && !passwordEnabled && !passkeyEnabled) return portalResponse(input.request, copy.unavailable, 503, {}, { issuer });
+    if (continuation.returnTo === "/account" && !passwordEnabled) return portalResponse(input.request, copy.invalid, 400, {}, { issuer });
     const returnTo = continuation.returnTo ?? (passwordEnabled ? "/account" : undefined);
     const choices = providers.filter((provider) => provider.id !== "passkey").map((provider) => {
       const label = escapeHtml(provider.label);
@@ -95,7 +97,7 @@ export async function handleStagingLoginPortal(input: {
       if (continuation.fresh && provider.id === "github") {
         return `<li><button class="auth-button auth-provider-choice" type="button" disabled>${icon}${label}</button><p class="auth-hint">${copy.githubFresh}</p></li>`;
       }
-      const target = new URL("/oauth/upstream/authorize", stagingIssuer);
+      const target = new URL("/oauth/upstream/authorize", issuer);
       target.searchParams.set("provider", provider.id);
       target.searchParams.set("return_to", returnTo);
       if (continuation.fresh) {
@@ -109,6 +111,7 @@ export async function handleStagingLoginPortal(input: {
     const explanation = !returnTo ? copy.start : continuation.fresh ? copy.fresh
       : providersFirst ? copy.firstVisit(providers.map(provider => provider.label)) : "";
     return portalResponse(input.request, explanation, 200, {}, {
+      issuer,
       choices,
       providersFirst,
       passwordReturn: passwordEnabled ? returnTo : undefined,
@@ -116,11 +119,11 @@ export async function handleStagingLoginPortal(input: {
       product: continuation.product,
     });
   } catch {
-    return portalResponse(input.request, copy.unavailable, 503);
+    return portalResponse(input.request, copy.unavailable, 503, {}, { issuer });
   }
 }
 
-function validateContinuation(url: URL): { returnTo?: string; fresh: boolean; maxAge?: string; product?: string } {
+function validateContinuation(url: URL, issuer: string): { returnTo?: string; fresh: boolean; maxAge?: string; product?: string } {
   if (url.href.length > 32 * 1024) throw new TypeError("sign-in URL exceeds the limit");
   for (const name of url.searchParams.keys()) {
     if (!["return", "prompt", "max_age"].includes(name) || url.searchParams.getAll(name).length !== 1) {
@@ -145,8 +148,8 @@ function validateContinuation(url: URL): { returnTo?: string; fresh: boolean; ma
     !/^\/oauth\/authorize(?:\?|$)/u.test(rawReturn)) {
     throw new TypeError("invalid sign-in continuation");
   }
-  const target = new URL(rawReturn, stagingIssuer);
-  if (target.origin !== stagingIssuer || target.pathname !== "/oauth/authorize" ||
+  const target = new URL(rawReturn, issuer);
+  if (target.origin !== issuer || target.pathname !== "/oauth/authorize" ||
     target.username || target.password || target.hash) throw new TypeError("invalid issuer continuation");
   let count = 0;
   for (const [name, value] of target.searchParams) {
@@ -163,7 +166,8 @@ function validateContinuation(url: URL): { returnTo?: string; fresh: boolean; ma
     (authorizationMaxAge !== null && (!/^\d+$/u.test(authorizationMaxAge) || !Number.isSafeInteger(Number(authorizationMaxAge))))) {
     throw new TypeError("invalid authorization freshness");
   }
-  const client = AUTH_STAGING_CLIENTS.find(({ clientId, redirectUris }) =>
+  const registeredClients = issuer === AUTH_PRODUCTION_ISSUER ? AUTH_PRODUCTION_CLIENTS : AUTH_STAGING_CLIENTS;
+  const client = registeredClients.find(({ clientId, redirectUris }) =>
     clientId === target.searchParams.get("client_id") &&
     redirectUris.some((uri) => uri === target.searchParams.get("redirect_uri")),
   );
@@ -241,8 +245,8 @@ function portalResponse(
   message: string,
   status: number,
   extraHeaders: Record<string, string> = {},
-  { choices = "", passwordReturn, passkeyReturn, product, providersFirst = false }: {
-    choices?: string; passwordReturn?: string; passkeyReturn?: string; product?: string; providersFirst?: boolean;
+  { issuer = stagingIssuer, choices = "", passwordReturn, passkeyReturn, product, providersFirst = false }: {
+    issuer?: string; choices?: string; passwordReturn?: string; passkeyReturn?: string; product?: string; providersFirst?: boolean;
   } = {},
 ): Response {
   const language = authLanguage(request);
@@ -252,7 +256,8 @@ function portalResponse(
   const divider = form && choices ? `<p class="auth-divider">${copy.otherMethods}</p>` : "";
   const providers = choices ? `<ul class="auth-providers">${choices}</ul>` : "";
   const html = authPage({
-    language, nonce, issuer: stagingIssuer, badge: copy.stage,
+    language, nonce, issuer,
+    ...(issuer === stagingIssuer ? { badge: copy.stage } : {}),
     title: product ? authSignInTitle(language, product) : copy.title,
     description: message, body: providersFirst ? providers + divider + form : form + divider + providers,
   });

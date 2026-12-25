@@ -1178,7 +1178,7 @@ export default {
     if (
       request.method === "GET" &&
       standaloneOrigin &&
-      !sharedAuthConfigured(env) &&
+      (!sharedAuthConfigured(env) || !url.searchParams.has("workspaceId")) &&
       (url.pathname === "/api/v1/billing/account" ||
         url.pathname === "/account/payment-method")
     ) {
@@ -2249,7 +2249,7 @@ export function platformAccountsStore(env: CloudflareWorkerEnv): AccountsStore {
 }
 
 function sharedDashboardSessionEnabled(origin: string, env: SharedAuthEnvironment): boolean {
-  return env.TAKOSUMI_ENVIRONMENT === "staging" &&
+  return (env.TAKOSUMI_ENVIRONMENT === "staging" || env.TAKOSUMI_ENVIRONMENT === "production") &&
     env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
     env.TAKOSUMI_SHARED_AUTH_ORIGIN === origin;
 }

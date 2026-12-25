@@ -102,7 +102,7 @@ import {
   type AccountsOidcModuleVariableAccountsLedger,
   type AccountsOidcModuleVariableControlLedger,
 } from "../../deploy/platform/accounts_oidc_module_variable_materializer.ts";
-import { AUTH_STAGING_ISSUER } from "../../deploy/accounts-cloudflare/src/staging-target.ts";
+import { AUTH_PRODUCTION_ISSUER, AUTH_STAGING_ISSUER } from "../../deploy/accounts-cloudflare/src/staging-target.ts";
 import { decideInterfaceAppAccess } from "../../core/domains/app-ownership/interface-app-decision.ts";
 import {
   createTakosumiRuntimeInputOidcClientSource,
@@ -700,11 +700,17 @@ export function workerRepositoryOidcMaterializer(
     env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
     issuer === "https://app-staging.takosumi.com" &&
     env.TAKOSUMI_SHARED_AUTH_ORIGIN === issuer;
+  const sharedProduction =
+    env.TAKOSUMI_ENVIRONMENT === "production" &&
+    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
+    issuer === "https://app.takosumi.com" &&
+    env.TAKOSUMI_SHARED_AUTH_ORIGIN === issuer;
+  const shared = sharedStaging || sharedProduction;
   return createTakosumiAccountsOidcModuleVariableMaterializer({
     control: input.control,
     accounts: input.accounts,
-    issuer: sharedStaging ? AUTH_STAGING_ISSUER : issuer,
-    ...(sharedStaging ? {
+    issuer: sharedProduction ? AUTH_PRODUCTION_ISSUER : sharedStaging ? AUTH_STAGING_ISSUER : issuer,
+    ...(shared ? {
       retainedIssuer: issuer,
       ownerSubjectAuthority: { port: env.TAKOSUMI_CAPSULE_OWNER_SUBJECT },
     } : {}),

@@ -38,7 +38,7 @@ import {
   platformRateLimitBindings,
   verifyPlatformLoginStart,
 } from "./platform-login-admission.ts";
-import { AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../deploy/accounts-cloudflare/src/staging-target.ts";
+import { AUTH_PRODUCTION_WORKER, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../deploy/accounts-cloudflare/src/staging-target.ts";
 import {
   assertPlatformReleaseConfigPathless,
   assertPlatformReleaseSourcePinMatchesCheckout,
@@ -2385,6 +2385,12 @@ const capsuleOwnerService = {
   entrypoint: "CapsuleOwnerSubject",
 } as const;
 
+const productionCapsuleOwnerService = {
+  binding: "TAKOSUMI_CAPSULE_OWNER_SUBJECT",
+  service: AUTH_PRODUCTION_WORKER,
+  entrypoint: "CapsuleOwnerSubject",
+} as const;
+
 export async function runPlatformCapsuleOwnerSubjectActivation(
   argv: readonly string[],
   environment: PlatformEnvironment = "staging",
@@ -2406,10 +2412,12 @@ function capsuleOwnerConfigured(config: Record<string, unknown>, environment: Pl
   const vars = record(config.vars) ? config.vars : {};
   const matches = Array.isArray(config.services) ? config.services.filter(isCapsuleOwnerBinding) : [];
   if (!matches.length && !(capsuleOwnerService.binding in vars)) return false;
-  if (environment !== "staging" || vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
+  const expectedService = environment === "production" ? productionCapsuleOwnerService : capsuleOwnerService;
+  const expectedOrigin = platformTargetForEnvironment(environment).origin;
+  if (vars.TAKOSUMI_ENVIRONMENT !== environment ||
       vars.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
-      vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== platformTargetForEnvironment("staging").origin ||
-      capsuleOwnerService.binding in vars || !platformWorkerCodeEqual(matches, [capsuleOwnerService])) {
+      vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== expectedOrigin ||
+      capsuleOwnerService.binding in vars || !platformWorkerCodeEqual(matches, [expectedService])) {
     throw new Error("platform_worker_capsule_owner_subject_config_invalid");
   }
   return true;
