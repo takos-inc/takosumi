@@ -557,6 +557,16 @@ describe("words", () => {
     expect(attemptProblemKey("free_quota_connections_exceeded")).toBe("controlError.freeQuotaConnections");
     expect(attemptProblemKey("source_build_disabled")).toBe("controlError.sourceBuildDisabled");
     expect(attemptProblemKey("repository_source_build_disabled")).toBe("controlError.sourceBuildDisabled");
+    for (const code of [
+      "payment_required",
+      "provider_payment_required",
+      "allowance_exhausted",
+      "host_allowance_exhausted",
+      "insufficient_allowance",
+      "credit_limit_exceeded",
+    ]) {
+      expect(attemptProblemKey(code)).toBe("runError.allowanceExhausted");
+    }
   });
 
   test("a missing required output explains how to choose a compatible version", () => {

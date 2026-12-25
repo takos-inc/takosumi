@@ -1050,6 +1050,13 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
       return "installStore.problem.inspectionFailed";
     case "repository_install_ux_compatibility_report_unsupported":
       return "installStore.problem.compatibility";
+    case "payment_required":
+    case "provider_payment_required":
+    case "allowance_exhausted":
+    case "host_allowance_exhausted":
+    case "insufficient_allowance":
+    case "credit_limit_exceeded":
+      return "runError.allowanceExhausted";
     case "runner_connection_unavailable":
     case "runner_settings_unavailable":
     case "runner_profile_unavailable":

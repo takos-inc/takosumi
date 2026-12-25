@@ -1,0 +1,63 @@
+import { afterEach, expect, test } from "bun:test";
+import { handleRunnerRequestWithDependencies } from "../../runner/entrypoint.ts";
+
+const ENV_KEY = "TAKOSUMI_RUNNER_AUTH_TOKEN";
+const ORIGINAL_BUN_ENV = Bun.env[ENV_KEY];
+const ORIGINAL_PROCESS_ENV = process.env[ENV_KEY];
+
+afterEach(() => {
+  if (ORIGINAL_BUN_ENV === undefined) delete Bun.env[ENV_KEY];
+  else Bun.env[ENV_KEY] = ORIGINAL_BUN_ENV;
+  if (ORIGINAL_PROCESS_ENV === undefined) delete process.env[ENV_KEY];
+  else process.env[ENV_KEY] = ORIGINAL_PROCESS_ENV;
+});
+
+test("allows unauthenticated /healthz and /container/health when runner auth token is set", async () => {
+  Bun.env[ENV_KEY] = "secret-runner-token-fixture";
+  process.env[ENV_KEY] = "secret-runner-token-fixture";
+  expect((await handleRunnerRequestWithDependencies(new Request("http://runner/healthz"))).status).toBe(200);
+  expect((await handleRunnerRequestWithDependencies(new Request("http://runner/container/health"))).status).toBe(200);
+});
+
+test("rejects missing, malformed, and wrong bearer tokens with 401 no-store", async () => {
+  Bun.env[ENV_KEY] = "secret-runner-token-fixture";
+  process.env[ENV_KEY] = "secret-runner-token-fixture";
+  for (const authHeader of [
+    undefined,
+    "",
+    "Basic c2VjcmV0",
+    "Bearer wrong-token",
+    "Bearer secret-runner-token-fixtur",
+    "Bearer secret-runner-token-fixture-extra",
+  ]) {
+    const headers = authHeader === undefined ? undefined : { authorization: authHeader };
+    const response = await handleRunnerRequestWithDependencies(
+      new Request("http://runner/runs/run_fixture/credentials", { method: "GET", headers }),
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ error: "unauthorized" });
+  }
+});
+
+test("passes auth gate with matching Bearer token", async () => {
+  Bun.env[ENV_KEY] = "secret-runner-token-fixture";
+  process.env[ENV_KEY] = "secret-runner-token-fixture";
+  const response = await handleRunnerRequestWithDependencies(
+    new Request("http://runner/runs/run_fixture/credentials", {
+      method: "GET",
+      headers: { authorization: "Bearer secret-runner-token-fixture" },
+    }),
+  );
+  // Route executes past auth (409 = no active credential refresh session).
+  expect(response.status).toBe(409);
+});
+
+test("remains open when TAKOSUMI_RUNNER_AUTH_TOKEN is unset for local/DO mode", async () => {
+  delete Bun.env[ENV_KEY];
+  delete process.env[ENV_KEY];
+  const response = await handleRunnerRequestWithDependencies(
+    new Request("http://runner/runs/run_fixture/credentials", { method: "GET" }),
+  );
+  expect(response.status).toBe(409);
+});

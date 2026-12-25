@@ -1,3 +1,8 @@
+import {
+  REMOTE_RUNNER_AUTH_HEADER,
+  REMOTE_RUNNER_URL_HEADER,
+  takoformRunnerRequired,
+} from "./takoform_ephemeral_runner.ts";
 import { runnerBillingWorkspaceAllowed } from "./billing_rpc.ts";
 import { recordRunnerRequest } from "./runner-request-observations.ts";
 import type {
@@ -790,6 +795,7 @@ export const createOpenTofuRunnerRelayClass = (
   };
   readonly #restoreAuthorityLock = new AsyncSerialLock();
   readonly #localRunnerProxyUrl: URL | undefined;
+  #remoteRunnerTarget: { readonly baseUrl: URL; readonly authToken: string } | undefined;
   readonly #artifactLimits: RunnerArtifactLimits;
 
   constructor(ctx: ContainerHostContext, env: CloudflareWorkerEnv) {
@@ -821,6 +827,24 @@ export const createOpenTofuRunnerRelayClass = (
     request: Request,
     port?: number,
   ): Promise<Response> {
+    if (this.#remoteRunnerTarget) {
+      const source = new URL(request.url);
+      const targetUrl = new URL(
+        `${source.pathname}${source.search}`,
+        this.#remoteRunnerTarget.baseUrl,
+      );
+      const headers = new Headers(request.headers);
+      headers.delete(REMOTE_RUNNER_URL_HEADER);
+      headers.delete(REMOTE_RUNNER_AUTH_HEADER);
+      headers.set("authorization", `Bearer ${this.#remoteRunnerTarget.authToken}`);
+      return await fetch(new Request(targetUrl, request), {
+        headers,
+        redirect: "manual",
+      });
+    }
+    if (takoformRunnerRequired(this.env)) {
+      throw new Error("Takoserver remote runner target is required");
+    }
     if (this.#localRunnerProxyUrl) {
       return await proxyLocalOpenTofuRunnerRequest(
         request,
@@ -1171,7 +1195,42 @@ export const createOpenTofuRunnerRelayClass = (
         return Response.json({ error: "source archive cleanup failed" }, { status: 503 });
       }
     }
-    if (this.#containerRuntimeUnavailable()) {
+    const rawRemoteUrl = request.headers.get(REMOTE_RUNNER_URL_HEADER)?.trim();
+    const rawRemoteAuth = request.headers.get(REMOTE_RUNNER_AUTH_HEADER)?.trim();
+    const runDispatch = isRunDispatchRequest(request);
+    let nextRemoteTarget: { readonly baseUrl: URL; readonly authToken: string } | undefined;
+    if (rawRemoteUrl || rawRemoteAuth) {
+      try {
+        if (!rawRemoteUrl || !rawRemoteAuth) throw new Error("incomplete");
+        const parsed = new URL(rawRemoteUrl);
+        if (
+          parsed.protocol !== "https:" ||
+          parsed.username ||
+          parsed.password ||
+          parsed.search ||
+          parsed.hash
+        ) {
+          throw new Error("invalid");
+        }
+        nextRemoteTarget = { baseUrl: new URL(`${parsed.origin}/`), authToken: rawRemoteAuth };
+      } catch {
+        return Response.json(
+          { error: "Invalid remote runner target" },
+          { status: 400, headers: { "cache-control": "no-store" } },
+        );
+      }
+    }
+    const effectiveRemoteTarget = nextRemoteTarget ?? this.#remoteRunnerTarget;
+    if (takoformRunnerRequired(this.env) && !effectiveRemoteTarget) {
+      return Response.json(
+        {
+          error: "Takoserver remote runner target is required",
+          errorCode: "payment_required",
+        },
+        { status: 503, headers: { "cache-control": "no-store" } },
+      );
+    }
+    if (!effectiveRemoteTarget && this.#containerRuntimeUnavailable()) {
       return Response.json(
         {
           error: "OpenTofu runner container runtime is unavailable",
@@ -1181,7 +1240,8 @@ export const createOpenTofuRunnerRelayClass = (
         { status: 501 },
       );
     }
-    const runDispatch = isRunDispatchRequest(request);
+    const previousRemoteTarget = this.#remoteRunnerTarget;
+    if (nextRemoteTarget) this.#remoteRunnerTarget = nextRemoteTarget;
     let mutationIndeterminate = false;
     try {
       this.#lastStartupSeconds = undefined;
@@ -1272,6 +1332,7 @@ export const createOpenTofuRunnerRelayClass = (
         { status: 500 },
       );
     } finally {
+      this.#remoteRunnerTarget = previousRemoteTarget;
       if (this.#activeMutationRelay?.request === request) this.#activeMutationRelay = undefined;
       for (const [digest, owner] of this.#activeMutationPreparations) {
         if (owner === request) this.#activeMutationPreparations.delete(digest);
@@ -1448,6 +1509,8 @@ export const createOpenTofuRunnerRelayClass = (
   }
 
   #containerRuntimeUnavailable(): boolean {
+    if (this.#remoteRunnerTarget) return false;
+    if (takoformRunnerRequired(this.env)) return true;
     const fetcher = (this as unknown as Partial<ContainerRequestFetcher>)
       .containerFetch;
     if (typeof fetcher !== "function") return true;
@@ -1710,7 +1773,7 @@ export const createOpenTofuRunnerRelayClass = (
   }
 
   async #startContainerIfSupported(signal?: AbortSignal): Promise<void> {
-    if (this.#localRunnerProxyUrl) return;
+    if (this.#localRunnerProxyUrl || this.#remoteRunnerTarget || takoformRunnerRequired(this.env)) return;
     const startAndWaitForPorts = (
       this as unknown as Partial<ContainerStartWaiter>
     ).startAndWaitForPorts;
@@ -1737,7 +1800,7 @@ export const createOpenTofuRunnerRelayClass = (
   }
 
   async #shutdownContainerIfSupported(): Promise<void> {
-    if (this.#localRunnerProxyUrl) return;
+    if (this.#localRunnerProxyUrl || this.#remoteRunnerTarget || takoformRunnerRequired(this.env)) return;
     const destroy = (this as unknown as Partial<ContainerDestroyer>).destroy;
     if (typeof destroy === "function") {
       try {

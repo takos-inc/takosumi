@@ -49,6 +49,12 @@ import {
   backupArtifactStoreFromEnv,
   backupObjectReaderFromR2,
 } from "./backup_artifact_store.ts";
+import { StaticSecretConnectionVault } from "../../core/adapters/vault/mod.ts";
+import {
+  createTakoformEphemeralRunnerManager,
+  takoformRunnerRequired,
+  type TakoformEphemeralRunnerManager,
+} from "./takoform_ephemeral_runner.ts";
 import { CloudflareContainerOpenTofuRunner } from "./container_runner.ts";
 import {
   createCompositeReleaseActivator,
@@ -216,8 +222,11 @@ export async function createWorkerServiceApp(
   const enqueueSourceSync =
     options.enqueueSourceSync ?? openTofuRunOwnerSourceSyncEnqueuer(env);
   const capsuleCoordination = durableObjectCapsuleCoordination(env);
+  let cachedTakoformRunner: TakoformEphemeralRunnerManager | undefined;
+  let getTakoformRunner = (): TakoformEphemeralRunnerManager | undefined => undefined;
   const opentofuRunner = new CloudflareContainerOpenTofuRunner(env, {
     observability: adapters.observability,
+    takoformEphemeralRunner: () => getTakoformRunner(),
   });
   // Provider-credential Vault crypto (spec §8): the same env-backed, fail-closed
   // secret-boundary AES-GCM the secret store uses. Bootstrap builds the default
@@ -410,6 +419,34 @@ export async function createWorkerServiceApp(
         })
       : undefined;
   const appOwnershipStore = new D1AppOwnershipStore(env.TAKOSUMI_CONTROL_DB, opentofuControlStore);
+  const accountResourceReader = d1AccountResourceReader(env.TAKOSUMI_CONTROL_DB);
+  const runnerRecipeById = new Map(
+    credentialRecipeHost.credentialRecipes.map((recipe) => [recipe.id, recipe]),
+  );
+  if (takoformRunnerRequired(env)) {
+    const runnerVault = new StaticSecretConnectionVault({
+      store: opentofuControlStore,
+      crypto: secretCrypto,
+      appAccessResolver: appOwnershipStore,
+      appOwnership: appOwnershipStore,
+      appMintLeases: new D1AppMintLeaseStore(env.TAKOSUMI_CONTROL_DB),
+      credentialRecipeResolver: (id) => runnerRecipeById.get(id),
+      credentialDrivers: credentialRecipeHost.credentialRecipeDrivers,
+      ...(runCredentialIssuer ? { runCredentialIssuer } : {}),
+      sourceCredentialDrivers:
+        options.sourceCredentialDrivers ??
+        REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.sourceCredentialDrivers,
+    });
+    getTakoformRunner = () => {
+      cachedTakoformRunner ??= createTakoformEphemeralRunnerManager({
+        env,
+        store: opentofuControlStore,
+        accountResourceReader,
+        vault: runnerVault,
+      });
+      return cachedTakoformRunner;
+    };
+  }
   // Late-bound: the observer runs only after the service below exists.
   let ownNotificationOperations: Awaited<ReturnType<typeof createTakosumiService>>["operations"] | undefined;
   const service = await createTakosumiService({
@@ -428,7 +465,7 @@ export async function createWorkerServiceApp(
         }
       : {}),
     role,
-    accountResourceReader: d1AccountResourceReader(env.TAKOSUMI_CONTROL_DB),
+    accountResourceReader,
     appAuthorizationFactory: (access) => new D1AppAuthorizationStore(env.TAKOSUMI_CONTROL_DB, access),
     appMintLeaseStore: new D1AppMintLeaseStore(env.TAKOSUMI_CONTROL_DB),
     ...(accountsStore ? { publicSessionControlEndpoints: PUBLIC_SESSION_CONTROL_ENDPOINTS } : {}),

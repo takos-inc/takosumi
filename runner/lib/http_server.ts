@@ -4,6 +4,7 @@
 //
 // Pure code-motion out of runner/entrypoint.ts (P3 god-file split). No
 // behavior change; see runner/entrypoint.ts for the re-exported public surface.
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { RunCredentialRefreshUpdate, RunRequest } from "./types.ts";
 import { savedPlanStateMetadata, SAVED_PLAN_PREFLIGHT_MAX_BYTES } from "./saved_plan_state_metadata.ts";
 import { readJsonObject, parseAction } from "./util.ts";
@@ -198,6 +199,24 @@ async function handleRunnerRequestBody(
         ],
         mutationCustodyMode: custodyMode,
       });
+    }
+    const expectedRunnerAuth = (
+      Bun.env.TAKOSUMI_RUNNER_AUTH_TOKEN ??
+      process.env.TAKOSUMI_RUNNER_AUTH_TOKEN ??
+      ""
+    ).trim();
+    if (expectedRunnerAuth.length > 0) {
+      const authHeader = request.headers.get("authorization") ?? "";
+      const bearerMatch = /^Bearer\s+(\S+)$/iu.exec(authHeader.trim());
+      const presentedToken = bearerMatch?.[1] ?? "";
+      const expectedDigest = createHash("sha256").update(expectedRunnerAuth).digest();
+      const presentedDigest = createHash("sha256").update(presentedToken).digest();
+      if (!presentedToken || !timingSafeEqual(expectedDigest, presentedDigest)) {
+        return Response.json(
+          { error: "unauthorized" },
+          { status: 401, headers: { "cache-control": "no-store" } },
+        );
+      }
     }
     const credentialRefreshMatch = /^\/runs\/([^/]+)\/credentials$/.exec(
       url.pathname,

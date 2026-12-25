@@ -1,0 +1,427 @@
+import { describe, expect, test } from "bun:test";
+import type { ProviderConnection } from "takosumi-contract/connections";
+import { OpenTofuControllerError } from "../../../core/domains/deploy-control/errors.ts";
+import {
+  createOpenTofuRunnerRelayClass,
+  LocalContainerRuntime,
+  type ContainerHostContext,
+} from "../../../worker/src/connection_run_relay.ts";
+import {
+  createTakoformEphemeralRunnerManager,
+  REMOTE_RUNNER_AUTH_HEADER,
+  REMOTE_RUNNER_URL_HEADER,
+  takoformRunnerRequired,
+} from "../../../worker/src/takoform_ephemeral_runner.ts";
+import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
+
+const PINNED_IMAGE =
+  "ghcr.io/takos-inc/takosumi-runner@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const HOST_ORIGIN = "https://api.takoserver.com";
+const BASE_URL = `${HOST_ORIGIN}/takoform/v1`;
+const CONTAINER_FORM = "https://edge.forms.takoform.com/forms/Container/2.0.0/";
+const RUNNER_PUBLIC_URL = "https://runner-ephemeral.example.com";
+
+function takoformConnection(overrides: Partial<ProviderConnection> = {}): ProviderConnection {
+  return {
+    id: "conn_takoform_1",
+    workspaceId: "ws_1",
+    displayName: "Takoserver",
+    provider: "takoform",
+    scope: "workspace",
+    status: "verified",
+    materialization: "env",
+    envNames: ["TAKOFORM_ENDPOINT", "TAKOFORM_TOKEN"],
+    credentialRecipe: { id: "takoform-v1", version: 1 },
+    providerSource: "registry.opentofu.org/takos-inc/edge",
+    createdAt: "2026-12-25T00:00:00.000Z",
+    updatedAt: "2026-12-25T00:00:00.000Z",
+    ...overrides,
+  } as ProviderConnection;
+}
+
+const OFFERINGS_URL = `${BASE_URL}/offerings?form=${encodeURIComponent(CONTAINER_FORM)}`;
+
+function makeManager(options: {
+  connections?: readonly ProviderConnection[];
+  ownedConnections?: readonly ProviderConnection[];
+  workspaceOwnerUserId?: string;
+  mintEnv?: Readonly<Record<string, string>>;
+  fetchImpl: typeof fetch;
+}) {
+  return createTakoformEphemeralRunnerManager({
+    env: {
+      TAKOSUMI_ENVIRONMENT: "production",
+      TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: "https://account.takoserver.com",
+      TAKOSUMI_TAKOFORM_RUNNER_MODE: "required",
+      TAKOSUMI_TAKOFORM_RUNNER_IMAGE: PINNED_IMAGE,
+    },
+    store: {
+      listConnections: async () => options.connections ?? [takoformConnection()],
+      getCapsule: async () => undefined,
+      getWorkspace: async (id) =>
+        options.workspaceOwnerUserId
+          ? ({ id, ownerUserId: options.workspaceOwnerUserId } as never)
+          : undefined,
+    },
+    accountResourceReader: {
+      listConnections: async () => ({
+        items: options.ownedConnections ?? [],
+        hasMore: false,
+      }),
+    },
+    vault: {
+      mint: async () => ({
+        env: options.mintEnv ?? {
+          TAKOFORM_ENDPOINT: HOST_ORIGIN,
+          TAKOFORM_TOKEN: "host-token-fixture",
+        },
+      }),
+    },
+    fetchImpl: options.fetchImpl,
+    pollIntervalMs: 10,
+    sleep: async () => {},
+  });
+}
+
+function makeMemoryCtx(): ContainerHostContext {
+  const data = new Map<string, unknown>();
+  const storage = {
+    async get<T = unknown>(key: string): Promise<T | undefined> {
+      return data.get(key) as T | undefined;
+    },
+    async put<T = unknown>(key: string, value: T): Promise<void> {
+      data.set(key, value);
+    },
+    async delete(key: string): Promise<boolean> {
+      return data.delete(key);
+    },
+    async list<T = unknown>(): Promise<Map<string, T>> {
+      return new Map(data as Map<string, T>);
+    },
+    async transaction<T>(cb: (tx: typeof storage) => Promise<T>): Promise<T> {
+      return await cb(storage);
+    },
+    async getAlarm(): Promise<number | null> {
+      return null;
+    },
+    async setAlarm(): Promise<void> {},
+    async sync(): Promise<void> {},
+  };
+  return { storage };
+}
+
+describe("takoformRunnerRequired", () => {
+  test("returns true only when mode is required", () => {
+    expect(takoformRunnerRequired({ TAKOSUMI_TAKOFORM_RUNNER_MODE: "required" })).toBe(true);
+    expect(takoformRunnerRequired({ TAKOSUMI_TAKOFORM_RUNNER_MODE: "optional" })).toBe(false);
+    expect(takoformRunnerRequired({})).toBe(false);
+  });
+});
+
+describe("createTakoformEphemeralRunnerManager", () => {
+  test("rejects unpinned image references at construction", () => {
+    expect(() =>
+      createTakoformEphemeralRunnerManager({
+        env: {
+          TAKOSUMI_ENVIRONMENT: "production",
+          TAKOSUMI_TAKOFORM_RUNNER_MODE: "required",
+          TAKOSUMI_TAKOFORM_RUNNER_IMAGE: "ghcr.io/takos-inc/takosumi-runner:edge-v2",
+        },
+        store: { listConnections: async () => [], getCapsule: async () => undefined },
+        vault: { mint: async () => ({ env: {} }) },
+        fetchImpl: fetch,
+      }),
+    ).toThrow();
+  });
+
+  test("fails fast with payment_required when workspace has no verified Takoserver connection", async () => {
+    let fetchCalls = 0;
+    const manager = makeManager({
+      connections: [],
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return Response.json({});
+      }) as typeof fetch,
+    });
+    let caught: unknown;
+    try {
+      await manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_1", action: "plan" });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(OpenTofuControllerError);
+    expect((caught as OpenTofuControllerError).code).toBe("failed_precondition");
+    expect((caught as OpenTofuControllerError).details).toEqual({ reason: "payment_required" });
+    expect(fetchCalls).toBe(0);
+  });
+
+  test("fails fast with payment_required before POST /resources when billing/status is not ready", async () => {
+    const calls: string[] = [];
+    const manager = makeManager({
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push(`${init?.method ?? "GET"} ${url}`);
+        if (url === `${HOST_ORIGIN}/.well-known/takoform`) {
+          return Response.json({ baseUrl: BASE_URL });
+        }
+        if (url === `${BASE_URL}/billing/status`) {
+          return Response.json({ paymentMethodReady: false, allowanceReady: false });
+        }
+        throw new Error(`unexpected call: ${url}`);
+      }) as typeof fetch,
+    });
+    let caught: unknown;
+    try {
+      await manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_2", action: "source_sync" });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(OpenTofuControllerError);
+    expect((caught as OpenTofuControllerError).details).toEqual({ reason: "payment_required" });
+    expect((caught as OpenTofuControllerError).message).toContain("https://account.takoserver.com/account/payment-method");
+    expect(calls.some((entry) => entry.startsWith("POST "))).toBe(false);
+  });
+
+  test("maps HTTP 402 from POST /resources to payment_required", async () => {
+    const manager = makeManager({
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === `${HOST_ORIGIN}/.well-known/takoform`) {
+          return Response.json({ baseUrl: BASE_URL });
+        }
+        if (url === `${BASE_URL}/billing/status`) {
+          return Response.json({ paymentMethodReady: true, allowanceReady: true, allowanceId: "alw_1" });
+        }
+        if (url === OFFERINGS_URL) {
+          return Response.json({
+            items: [{ id: "off_container_1", revision: "rev_1", form: CONTAINER_FORM }],
+          });
+        }
+        if (url === `${BASE_URL}/resources` && init?.method === "POST") {
+          return Response.json(
+            { type: "https://takoform.com/v1/problems/payment-required", detail: "Payment method required." },
+            { status: 402 },
+          );
+        }
+        throw new Error(`unexpected call: ${init?.method ?? "GET"} ${url}`);
+      }) as typeof fetch,
+    });
+    let caught: unknown;
+    try {
+      await manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_3", action: "plan" });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(OpenTofuControllerError);
+    expect((caught as OpenTofuControllerError).details).toEqual({ reason: "payment_required" });
+    expect((caught as OpenTofuControllerError).message).toBe("Payment method required.");
+  });
+
+  test("provisions ephemeral public Container/2.0.0 with bearer auth, polls 202, waits healthz, and deletes with expected-generation", async () => {
+    let postedBody: Record<string, unknown> | undefined;
+    let deletedHeaders: Headers | undefined;
+    let deletedUrl = "";
+    let opPolls = 0;
+
+    const manager = makeManager({
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `${HOST_ORIGIN}/.well-known/takoform`) {
+          return Response.json({ baseUrl: BASE_URL });
+        }
+        if (url === `${BASE_URL}/billing/status`) {
+          return Response.json({ paymentMethodReady: true, allowanceReady: true });
+        }
+        if (url === `${BASE_URL}/allowances?status=active`) {
+          return Response.json({ items: [{ id: "alw_active_1", status: "active" }] });
+        }
+        if (url === OFFERINGS_URL) {
+          return Response.json({
+            items: [{ id: "off_container_v2", revision: "rev_1", form: CONTAINER_FORM }],
+          });
+        }
+        if (url === `${BASE_URL}/resources` && method === "POST") {
+          postedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return Response.json({ id: "op_create_1", resourceUid: "res_run_1" }, { status: 202 });
+        }
+        if (url === `${BASE_URL}/operations/op_create_1` && method === "GET") {
+          opPolls += 1;
+          return Response.json(
+            opPolls === 1
+              ? { id: "op_create_1", status: "running" }
+              : { id: "op_create_1", status: "succeeded", resourceUid: "res_run_1" },
+          );
+        }
+        if (url === `${BASE_URL}/resources/res_run_1` && method === "GET") {
+          return Response.json({
+            uid: "res_run_1",
+            generation: 3,
+            output: { url: `${RUNNER_PUBLIC_URL}/ignored-path` },
+          });
+        }
+        if (url === `${RUNNER_PUBLIC_URL}/healthz` && method === "GET") {
+          return Response.json({ ok: true });
+        }
+        if (url === `${BASE_URL}/resources/res_run_1` && method === "DELETE") {
+          deletedUrl = url;
+          deletedHeaders = new Headers(init?.headers);
+          return Response.json({ id: "op_delete_1" }, { status: 202 });
+        }
+        if (url === `${BASE_URL}/operations/op_delete_1` && method === "GET") {
+          return Response.json({ id: "op_delete_1", status: "succeeded", resourceUid: "res_run_1" });
+        }
+        throw new Error(`unexpected call: ${method} ${url}`);
+      }) as typeof fetch,
+    });
+
+    const lease = await manager.provisionForWorkspace({
+      workspaceId: "ws_1",
+      runId: "run_happy_1",
+      action: "apply",
+    });
+
+    expect(lease.runnerUrl).toBe(RUNNER_PUBLIC_URL);
+    expect(lease.resourceUid).toBe("res_run_1");
+    expect(lease.runnerAuthToken).toMatch(/^[0-9a-f]{64}$/u);
+    expect(lease.runnerAuthToken).not.toBe("host-token-fixture");
+
+    expect(postedBody?.form).toBe(CONTAINER_FORM);
+    const spec = postedBody?.spec as Record<string, unknown>;
+    expect(spec.image).toBe(PINNED_IMAGE);
+    expect(spec.exposure).toBe("public");
+    expect(spec.requiredSecrets).toEqual(["TAKOSUMI_RUNNER_AUTH_TOKEN"]);
+    expect((postedBody?.privateInputs as Record<string, string>).TAKOSUMI_RUNNER_AUTH_TOKEN).toBe(
+      lease.runnerAuthToken,
+    );
+    expect(postedBody?.settlement).toEqual({
+      offering: { id: "off_container_v2", revision: "rev_1" },
+      allowanceId: "alw_active_1",
+    });
+
+    await lease.cleanup();
+    // Second cleanup call is a no-op.
+    await lease.cleanup();
+    expect(deletedUrl).toBe(`${BASE_URL}/resources/res_run_1`);
+    expect(deletedHeaders?.get("expected-generation")).toBe("3");
+    expect(deletedHeaders?.get("authorization")).toBe("Bearer host-token-fixture");
+  });
+
+  test("falls back to personal Takoserver connection via workspace owner accountResourceReader", async () => {
+    let cleanedUp = false;
+    const manager = makeManager({
+      connections: [],
+      workspaceOwnerUserId: "acct_owner_1",
+      ownedConnections: [
+        takoformConnection({
+          id: "conn_personal_1",
+          scope: "personal",
+          workspaceId: undefined,
+          ownerAccountId: "acct_owner_1",
+        }),
+      ],
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `${HOST_ORIGIN}/.well-known/takoform`) {
+          return Response.json({ baseUrl: BASE_URL });
+        }
+        if (url === `${BASE_URL}/billing/status`) {
+          return Response.json({
+            paymentMethodReady: true,
+            allowanceReady: true,
+            allowanceId: "alw_personal_1",
+          });
+        }
+        if (url === OFFERINGS_URL) {
+          return Response.json({
+            items: [{ id: "off_container_v2", revision: "rev_2", form: CONTAINER_FORM }],
+          });
+        }
+        if (url === `${BASE_URL}/resources` && method === "POST") {
+          return Response.json({ uid: "res_personal_1", generation: 1 }, { status: 201 });
+        }
+        if (url === `${BASE_URL}/resources/res_personal_1` && method === "GET") {
+          return Response.json({
+            uid: "res_personal_1",
+            generation: 1,
+            output: { url: RUNNER_PUBLIC_URL },
+          });
+        }
+        if (url === `${RUNNER_PUBLIC_URL}/healthz` && method === "GET") {
+          return Response.json({ ok: true });
+        }
+        if (url === `${BASE_URL}/resources/res_personal_1` && method === "DELETE") {
+          cleanedUp = true;
+          return new Response(null, { status: 204 });
+        }
+        throw new Error(`unexpected call: ${method} ${url}`);
+      }) as typeof fetch,
+    });
+
+    const lease = await manager.provisionForWorkspace({
+      workspaceId: "ws_1",
+      runId: "run_personal_1",
+      action: "plan",
+    });
+    expect(lease.resourceUid).toBe("res_personal_1");
+    await lease.cleanup();
+    expect(cleanedUp).toBe(true);
+  });
+});
+
+describe("OpenTofuRunnerRelay fail-closed remote runner guard", () => {
+  test("returns 503 payment_required and never calls super.containerFetch when required mode has no remote target", async () => {
+    let superCalled = false;
+    class SpyContainer extends LocalContainerRuntime<CloudflareWorkerEnv> {
+      override containerFetch(): Promise<Response> {
+        superCalled = true;
+        return Promise.resolve(Response.json({ leaked: true }));
+      }
+    }
+    const Relay = createOpenTofuRunnerRelayClass(SpyContainer, { containerRuntimeAvailable: true });
+    const relay = new Relay(makeMemoryCtx(), {
+      TAKOSUMI_TAKOFORM_RUNNER_MODE: "required",
+    } as CloudflareWorkerEnv);
+
+    const response = await relay.fetch(
+      new Request("https://opentofu-runner.internal/runs/run_1", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "takosumi.opentofu-run@v1", action: "source_sync", runId: "run_1", request: {} }),
+      }),
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      error: "Takoserver remote runner target is required",
+      errorCode: "payment_required",
+    });
+    expect(superCalled).toBe(false);
+    await expect(
+      relay.containerFetch(new Request("https://opentofu-runner.internal/healthz")),
+    ).rejects.toThrow("Takoserver remote runner target is required");
+    expect(superCalled).toBe(false);
+  });
+
+  test("rejects incomplete remote runner headers with 400", async () => {
+    const Relay = createOpenTofuRunnerRelayClass(LocalContainerRuntime, { containerRuntimeAvailable: true });
+    const relay = new Relay(makeMemoryCtx(), {
+      TAKOSUMI_TAKOFORM_RUNNER_MODE: "required",
+    } as CloudflareWorkerEnv);
+
+    const response = await relay.fetch(
+      new Request("https://opentofu-runner.internal/runs/run_1", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          [REMOTE_RUNNER_URL_HEADER]: RUNNER_PUBLIC_URL,
+          // intentionally omitting REMOTE_RUNNER_AUTH_HEADER
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(response.status).toBe(400);
+  });
+});
