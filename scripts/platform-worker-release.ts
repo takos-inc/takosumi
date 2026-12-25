@@ -4021,7 +4021,7 @@ async function plan(
   // The full release changes code and infrastructure together. Scoped billing
   // is admitted only by its pinned transition and preserved by the code lane.
   const releaseConfig = Bun.TOML.parse(configSource) as Record<string, unknown>;
-  if (capsuleOwnerConfigured(releaseConfig, environment)) {
+  if (environment === "staging" && capsuleOwnerConfigured(releaseConfig, environment)) {
     throw new Error("platform_worker_capsule_owner_subject_requires_staging_code_lane");
   }
   if (runnerBillingScope(releaseConfig, environment)) {
