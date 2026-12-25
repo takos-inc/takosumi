@@ -11,8 +11,8 @@ import { financialSourceRef } from "../../../accounts/service/src/financial-sour
 import {
   privateAccountsFinancialProofOwner,
   type AuthStagingWorker,
-} from "./staging-worker.ts";
-import type { AuthStagingEnv } from "./staging-owner-bundle.ts";
+} from "./auth-worker.ts";
+import type { AuthStagingEnv } from "./auth-owner-bundle.ts";
 
 const facadeKeys = [
   "control",

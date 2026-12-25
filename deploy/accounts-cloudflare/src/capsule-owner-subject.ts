@@ -5,8 +5,8 @@ import {
   authStagingOwnerBundle,
   verifyAuthStagingOwnerSchema,
   type AuthStagingEnv,
-} from "./staging-owner-bundle.ts";
-import { assertAuthTargetVariables, resolveAuthTarget } from "./staging-target.ts";
+} from "./auth-owner-bundle.ts";
+import { assertAuthTargetVariables, resolveAuthTarget } from "./auth-target.ts";
 
 export interface CapsuleOwnerSubjectInput {
   readonly capsuleId: string;

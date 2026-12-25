@@ -131,17 +131,12 @@ export const PLATFORM_BINDINGS: {
   HOSTED: {
     kind: "service",
     lists: ["officialRelease"],
-    why: "The operator's private extension service binding. Deliberately absent from the OSS template and the local substrate: OSS names no closed handler as a dependency, and the release gate reads it back only for the official composition.",
+    why: "Legacy private extension Service Binding (takosumi-hosted). Not required when TAKOSUMI_SHARED_AUTH_ISSUER direct external-OIDC RP mode is active (ADR 0045).",
   },
   TAKOSUMI_RUNTIME_BINDING_DERIVATION_KEY: {
     kind: "secret_text",
     lists: ["officialRelease"],
     why: "Host key for the runtime-binding derivation lane. A secret, so it is never in a committed config; absent, the composition is on the declared sealed lane and /readyz says so.",
-  },
-  TAKOSUMI_ACCOUNTS_EXPORTS: {
-    kind: "r2",
-    lists: [],
-    why: "Bound by the operator's realized staging and production configs and read by no code in this repository. Declared here so it is a known fact rather than a binding that appears in no list; the gate asserts it stays out of every artifact until something reads it.",
   },
 };
 

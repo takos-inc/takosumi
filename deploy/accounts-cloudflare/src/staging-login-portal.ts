@@ -1,7 +1,7 @@
 import type { TakosumiAccountsAuthProvider } from "@takosjp/takosumi-accounts-contract";
 
 import { authLanguage, authPage, authSignInTitle, escapeAuthHtml as escapeHtml, stagingSignInProduct } from "../../../accounts/service/src/auth-page.ts";
-import { AUTH_PRODUCTION_CLIENTS, AUTH_PRODUCTION_ISSUER, AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER as stagingIssuer } from "./staging-target.ts";
+import { AUTH_PRODUCTION_CLIENTS, AUTH_PRODUCTION_ISSUER, AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER as stagingIssuer } from "./auth-target.ts";
 
 const portalCopy = {
   en: {

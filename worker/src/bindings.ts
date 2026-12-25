@@ -27,6 +27,12 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE?: import("@takosjp/takosumi-accounts-service").D1AccountsSchemaMode;
   /** Bare operator origin used as the exact Interface OAuth resource base. */
   readonly TAKOSUMI_ACCOUNTS_ISSUER?: string;
+  /** External OIDC issuer origin for direct RP mode (no env.HOSTED required). */
+  readonly TAKOSUMI_SHARED_AUTH_ISSUER?: string;
+  readonly TAKOSUMI_SHARED_AUTH_CLIENT_ID?: string;
+  readonly TAKOSUMI_SHARED_AUTH_CLIENT_SECRET?: string;
+  readonly TAKOSUMI_SHARED_AUTH_CLIENT_AUTH_METHOD?: string;
+  readonly TAKOSUMI_SHARED_AUTH_SESSION_SECRET?: string;
   readonly TAKOSUMI_CAPSULE_OWNER_SUBJECT?: import("../../deploy/shared/runtime-composition/accounts_oidc_client_registration.ts").CapsuleOwnerSubjectPort;
   /** Explicit rollback switch for the Phase 3 legacy Workspace mutation freeze. */
   readonly TAKOSUMI_ACCOUNTS_WORKSPACE_MUTATIONS_FROZEN?: string;

@@ -113,6 +113,7 @@ import { privateRunFilesCompositionFor } from "../../worker/src/private_run_file
 import { PRIVATE_RUN_FILE_HTTP_PATH } from "../../core/api/private_run_file_routes.ts";
 import {
   authenticateSharedAuthRequest,
+  externalOidcConfigured,
   handleSharedAuthRouteRequest,
   handleSharedAuthAccountBoundaryRequest,
   resolveSharedAuthWorkspace,
@@ -4472,7 +4473,7 @@ async function platformExtensionSessionCanAccessWorkspace(
   _context?: PlatformExecutionContext,
   operationsFor: (env: CloudflareWorkerEnv) => Promise<ControlPlaneOperations> = controlPlaneOperationsFor,
 ): Promise<boolean | WorkspaceRole | { readonly kind: "unavailable" }> {
-  if (session?.sharedAccount) {
+  if (session?.sharedAccount && !externalOidcConfigured(env)) {
     const result = await resolveSharedAuthWorkspace(
       request, env, session.subject ?? "", workspaceId,
     );

@@ -54,7 +54,7 @@ test("the projection can fail in both directions", () => {
     ),
   ).toBe(true);
 
-  // A binding declared for no artifact must stay out of every artifact.
+  // A retired binding removed from the table must stay out of every artifact.
   const withExports = ossTemplate.replace(
     'binding = "R2_BACKUPS"',
     'binding = "TAKOSUMI_ACCOUNTS_EXPORTS"',
@@ -63,7 +63,7 @@ test("the projection can fail in both directions", () => {
     checkPlatformBindingProjection({
       ossTemplate: withExports,
       localSubstrate,
-    }).some((line) => line.includes("which is declared for no artifact")),
+    }).some((line) => line.includes("the binding table does not declare at all")),
   ).toBe(true);
 
   const withoutRunner = localSubstrate.replace(
