@@ -1,7 +1,7 @@
 /// <reference path="../../../worker/src/cloudflare-workers-rpc.d.ts" />
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { authStagingOwnerBundle, verifyAuthStagingOwnerSchema, type AuthStagingEnv } from "./staging-owner-bundle.ts";
-import { assertAuthStagingVariables } from "./staging-target.ts";
+import { authStagingOwnerBundle, verifyAuthStagingOwnerSchema, type AuthStagingEnv } from "./auth-owner-bundle.ts";
+import { assertAuthStagingVariables } from "./auth-target.ts";
 import type { OwnerOperationAdmission } from "../../../accounts/service/src/owner-operation-contract.ts";
 
 /** Private service-binding capability only. No fetch handler, caller identity

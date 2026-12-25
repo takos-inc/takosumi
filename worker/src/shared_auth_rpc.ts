@@ -5,7 +5,17 @@ import {
   AUTH_PRODUCTION_ISSUER,
   AUTH_STAGING_CLIENTS,
   AUTH_STAGING_ISSUER,
-} from "../../deploy/accounts-cloudflare/src/staging-target.ts";
+} from "../../deploy/accounts-cloudflare/src/auth-target.ts";
+import {
+  authenticateExternalOidcRequest,
+  externalOidcConfigured,
+  handleExternalOidcRoute,
+  resolveExternalOidcConfig,
+  type ExternalOidcConfig,
+  type ExternalOidcEnvironment,
+} from "./external_oidc_rp.ts";
+
+export { externalOidcConfigured } from "./external_oidc_rp.ts";
 
 /**
  * Optional operator authentication port. The private RP owns opaque sessions,
@@ -48,7 +58,7 @@ export interface SharedAuthLoginRateLimiter {
   limit(input: { readonly key: string }): Promise<{ readonly success: boolean }>;
 }
 
-export interface SharedAuthEnvironment {
+export interface SharedAuthEnvironment extends ExternalOidcEnvironment {
   readonly TAKOSUMI_SHARED_AUTH_PROFILE?: string;
   /** Retired ADR 0043 flag; non-undefined values fail closed at shared-auth ingress. */
   readonly TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION?: string;
@@ -91,6 +101,9 @@ function sharedAppIssuerTarget(env: SharedAuthEnvironment): {
   readonly clientId: string;
 } | undefined {
   if (env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account") return undefined;
+  // External-OIDC RP mode delegates all OIDC issuance to the external issuer;
+  // app.takosumi.com never mounts /oauth/authorize in this mode.
+  if (externalOidcConfigured(env)) return undefined;
   if (
     env.TAKOSUMI_ENVIRONMENT === "staging" &&
     env.TAKOSUMI_SHARED_AUTH_ORIGIN === STAGING_PLATFORM_ORIGIN &&
@@ -118,14 +131,28 @@ function sharedAppIssuerTarget(env: SharedAuthEnvironment): {
 
 export function sharedAuthConfigured(env: SharedAuthEnvironment): boolean {
   return env.TAKOSUMI_SHARED_AUTH_PROFILE !== undefined ||
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN !== undefined;
+    env.TAKOSUMI_SHARED_AUTH_ORIGIN !== undefined ||
+    externalOidcConfigured(env);
 }
 
-function composition(env: SharedAuthEnvironment): {
-  readonly origin: string;
-  readonly rpc: SharedAuthRpc;
-} | undefined {
+type SharedAuthComposition =
+  | {
+      readonly mode: "external-oidc";
+      readonly origin: string;
+      readonly oidc: ExternalOidcConfig;
+    }
+  | {
+      readonly mode: "hosted-rpc";
+      readonly origin: string;
+      readonly rpc: SharedAuthRpc;
+    };
+
+function composition(env: SharedAuthEnvironment): SharedAuthComposition | undefined {
   if (!sharedAuthConfigured(env)) return undefined;
+  if (externalOidcConfigured(env)) {
+    const oidc = resolveExternalOidcConfig(env);
+    return { mode: "external-oidc", origin: oidc.origin, oidc };
+  }
   if (
     env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
     (env.TAKOSUMI_ENVIRONMENT !== "staging" && env.TAKOSUMI_ENVIRONMENT !== "production") ||
@@ -150,7 +177,7 @@ function composition(env: SharedAuthEnvironment): {
     typeof (rpc as Partial<SharedAuthRpc>).resolveSharedAuthWorkspace !== "function") {
     throw new TypeError("shared authentication service is unavailable");
   }
-  return { origin: origin.origin, rpc: rpc as SharedAuthRpc };
+  return { mode: "hosted-rpc", origin: origin.origin, rpc: rpc as SharedAuthRpc };
 }
 
 /** Reuse the existing cron cadence without entering an HTTP auth path. */
@@ -158,6 +185,7 @@ export async function runScheduledSharedAuthMaintenance(
   env: SharedAuthEnvironment,
   cron: unknown,
 ): Promise<void> {
+  if (externalOidcConfigured(env)) return;
   const validMaintenanceTarget =
     env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
     ((env.TAKOSUMI_ENVIRONMENT === "staging" &&
@@ -171,7 +199,8 @@ export async function runScheduledSharedAuthMaintenance(
   ) return;
 
   try {
-    const rpc = composition(env)?.rpc;
+    const selected = composition(env);
+    const rpc = selected?.mode === "hosted-rpc" ? selected.rpc : undefined;
     if (typeof rpc?.drainSharedAuthRevocations === "function") {
       await rpc.drainSharedAuthRevocations();
       return;
@@ -206,6 +235,15 @@ function isSharedStagingAppIssuer(env: SharedAuthEnvironment): boolean {
 
 /** Select the shared Accounts key surface on its owning Worker. */
 export function sharedStagingApiKeysEnabled(env: SharedAuthEnvironment): boolean {
+  if (externalOidcConfigured(env)) {
+    try {
+      const oidc = resolveExternalOidcConfig(env);
+      return env.TAKOSUMI_SHARED_AUTH_API_KEYS === "enabled" &&
+        env.TAKOSUMI_ACCOUNTS_ISSUER === oidc.issuer;
+    } catch {
+      return false;
+    }
+  }
   return isSharedStagingAppIssuer(env) && env.TAKOSUMI_SHARED_AUTH_API_KEYS === "enabled";
 }
 
@@ -242,7 +280,9 @@ export function sharedStagingAppAuthorizeSessionResolver(
       return { kind: "unauthenticated" };
     }
     try {
-      const rpc = composition(env)?.rpc;
+      const selected = composition(env);
+      if (selected?.mode !== "hosted-rpc") return { kind: "unavailable" };
+      const rpc = selected.rpc;
       if (!rpc?.authenticateAppAuthorization) return { kind: "unavailable" };
       const deadline = Date.now() + BROWSER_AUTH_DEADLINE_MS;
       for (const delay of [0, ...SHARED_AUTH_CONTENTION_RETRY_MS]) {
@@ -356,8 +396,18 @@ export async function handleSharedAuthAccountBoundaryRequest(
   env: SharedAuthEnvironment,
 ): Promise<Response | undefined> {
   const url = new URL(request.url);
-  const legacyHumanPath = ["/sign-in", "/api/v1/auth", "/api/v1/account",
-    "/api/v1/privacy", "/oauth/authorize", "/oauth/upstream"].some(
+  const externalOidc = externalOidcConfigured(env);
+  const legacyHumanPath = [
+    "/sign-in",
+    "/api/v1/auth",
+    "/api/v1/account",
+    "/api/v1/privacy",
+    "/oauth/authorize",
+    "/oauth/upstream",
+    ...(externalOidc
+      ? ["/.well-known/openid-configuration", "/oauth"]
+      : []),
+  ].some(
     (path) => url.pathname === path || url.pathname.startsWith(`${path}/`),
   );
   if (!sharedAuthConfigured(env) || !legacyHumanPath) {
@@ -539,7 +589,9 @@ export async function handleSharedAuthRouteRequest(
             headers: { "cache-control": "no-store", "retry-after": "60" },
           });
         }
-        return await selected.rpc.fetchSharedAuth(requestForRpc(request, true));
+        return await (selected.mode === "external-oidc"
+          ? handleExternalOidcRoute(request, selected.oidc)
+          : selected.rpc.fetchSharedAuth(requestForRpc(request, true)));
       }, BROWSER_AUTH_DEADLINE_MS,
     ).finally(() => { waitActive = false; });
     if (!(response instanceof Response)) return sharedAuthUnavailableResponse();
@@ -576,6 +628,9 @@ export async function authenticateSharedAuthRequest(
     if (!selected) return undefined;
     if (new URL(request.url).origin !== selected.origin) {
       return { kind: "unauthenticated" };
+    }
+    if (selected.mode === "external-oidc") {
+      return await authenticateExternalOidcRequest(request, selected.oidc);
     }
     const timeoutMs = options?.timeoutMs ??
       (options?.initialDashboardSession || options?.browserAuthDeadline ? BROWSER_AUTH_DEADLINE_MS : 5_000);
@@ -640,6 +695,11 @@ export async function resolveSharedAuthWorkspace(
   try {
     const selected = composition(env);
     if (!selected || new URL(request.url).origin !== selected.origin) {
+      return { kind: "forbidden" };
+    }
+    if (selected.mode === "external-oidc") {
+      // External-OIDC RP mode owns no env.HOSTED RPC; callers with Control D1
+      // access check membership directly via ControlPlaneOperations.
       return { kind: "forbidden" };
     }
     const result = await boundedRpc(

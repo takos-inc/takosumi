@@ -146,6 +146,9 @@ const { OSS_GITHUB_RELEASE_CONTRACT_SURFACE } = await import("./oss-github-relea
 const { AUTH_STAGING_RELEASE_SURFACES } = await import(
   "./auth-staging-release-contract.ts"
 );
+const { AUTH_PRODUCTION_RELEASE_SURFACE } = await import(
+  "./auth-production-release.ts"
+);
 
 const platformContract = ({ surface, target, environment }) => ({
   surface,
@@ -370,6 +373,7 @@ const CONTRACT = {
     },
     platformContract(PLATFORM_STAGING),
     platformContract(PLATFORM_PRODUCTION),
+    AUTH_PRODUCTION_RELEASE_SURFACE,
     ...AUTH_STAGING_RELEASE_SURFACES,
     OSS_GITHUB_RELEASE_CONTRACT_SURFACE,
     ...CONTROL_SCHEMA_SURFACES.map(({ surface, target, environment }) => ({
@@ -556,6 +560,11 @@ if (selected === "takosumi-runner-next-staging" || selected === "takosumi-runner
 if (selected === OSS_GITHUB_RELEASE_CONTRACT_SURFACE.surface) {
   const { runOssGitHubRelease } = await import("./oss-github-release.ts");
   process.exit(await runOssGitHubRelease(process.argv.slice(3)));
+}
+
+if (selected === AUTH_PRODUCTION_RELEASE_SURFACE.surface) {
+  const { runAuthProductionRelease } = await import("./auth-production-release.ts");
+  process.exit(await runAuthProductionRelease(process.argv.slice(3)));
 }
 
 if (AUTH_STAGING_RELEASE_SURFACES.some((entry) => entry.surface === selected)) {

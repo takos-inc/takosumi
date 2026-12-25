@@ -6558,7 +6558,15 @@ export function assertPublishedVersion(
     throw new Error("platform_worker_release_version_identity_invalid");
   }
   const bindings = value.resources.bindings;
+  const hasExternalOidc = bindings.some(
+    (binding) =>
+      record(binding) &&
+      (binding.name === "TAKOSUMI_SHARED_AUTH_ISSUER" || binding.binding === "TAKOSUMI_SHARED_AUTH_ISSUER") &&
+      binding.type === "plain_text",
+  );
   for (const required of REQUIRED_BINDINGS) {
+    // Direct external-OIDC RP mode (ADR 0045) drops the legacy HOSTED Service Binding.
+    if (required === "HOSTED" && hasExternalOidc) continue;
     const matches = bindings.filter(
       (binding) =>
         record(binding) &&
@@ -6747,11 +6755,21 @@ export function assertPlatformWorkerCodeVersionMatchesConfig(
   const assets = config.assets;
   const migrations = platformWorkerCodeRecords(config.migrations);
   const containers = platformWorkerCodeRecords(config.containers);
+  const ephemeralRunnerRequired =
+    record(config.vars) && config.vars.TAKOSUMI_TAKOFORM_RUNNER_MODE === "required";
+  const runtimeContainers = runtime.containers === undefined ? [] : runtime.containers;
+  const containerShapeValid = ephemeralRunnerRequired && containers.length === 0
+    ? Array.isArray(runtimeContainers) && runtimeContainers.length === 0
+    : containers.length === 1 &&
+      Array.isArray(runtime.containers) &&
+      runtime.containers.length === 1 &&
+      record(runtime.containers[0]) &&
+      runtime.containers[0].class_name === containers[0]?.class_name;
   if (
     !record(runtime.assets) ||
     !record(assets) ||
     migrations.length === 0 ||
-    containers.length !== 1 ||
+    !containerShapeValid ||
     runtime.migration_tag !== migrations.at(-1)?.tag ||
     runtime.compatibility_date !== config.compatibility_date ||
     !platformWorkerCodeEqual(
@@ -6761,11 +6779,7 @@ export function assertPlatformWorkerCodeVersionMatchesConfig(
     runtime.usage_model !== "standard" ||
     runtime.assets.not_found_handling !== assets.not_found_handling ||
     runtime.assets.serve_directly !== false ||
-    runtime.assets.raw_run_worker_first !== assets.run_worker_first ||
-    !Array.isArray(runtime.containers) ||
-    runtime.containers.length !== 1 ||
-    !record(runtime.containers[0]) ||
-    runtime.containers[0].class_name !== containers[0]?.class_name
+    runtime.assets.raw_run_worker_first !== assets.run_worker_first
   ) {
     throw new Error("platform_worker_code_settings_mismatch");
   }
@@ -6781,7 +6795,9 @@ export function assertPlatformWorkerCodeVersionMatchesConfig(
     "raw_run_worker_first",
     "serve_directly",
   ]);
-  platformWorkerCodeExactKeys(runtime.containers[0], ["class_name"]);
+  if (Array.isArray(runtime.containers) && runtime.containers.length === 1) {
+    platformWorkerCodeExactKeys(runtime.containers[0], ["class_name"]);
+  }
 
   const expected = platformWorkerCodeExpectedBindings(config);
   const expectedSecrets = [...secretNamesExpected].sort(codePointCompare);
@@ -8558,6 +8574,7 @@ export function assertConfigTargetsSource(
   let requestSignalEnabled = false;
   let publicOriginAnswerValid = false;
   let handlerKeysBound = false;
+  let externalOidcMode = false;
   try {
     const parsed = Bun.TOML.parse(source) as Record<string, unknown>;
     capsuleOwnerConfigured(parsed, environment);
@@ -8571,6 +8588,9 @@ export function assertConfigTargetsSource(
       record(versionMetadata) &&
       versionMetadata.binding === "TAKOSUMI_VERSION_METADATA";
     const vars = parsed.vars as Record<string, unknown> | undefined;
+    externalOidcMode =
+      typeof vars?.TAKOSUMI_SHARED_AUTH_ISSUER === "string" &&
+      vars.TAKOSUMI_SHARED_AUTH_ISSUER.trim().length > 0;
     if (vars?.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== undefined) {
       throw new Error("platform_worker_release_config_source_invalid");
     }
@@ -8671,11 +8691,13 @@ export function assertConfigTargetsSource(
     publicOriginAnswerValid = false;
     handlerKeysBound = false;
   }
+  const hostedBindingValid = externalOidcMode
+    ? hostedServices.length === 0
+    : hostedServices.length === 1 && hostedServices[0]?.[2] === target.hostedService;
   if (
     name !== target.workerName ||
     configuredEnvironment !== environment ||
-    hostedServices.length !== 1 ||
-    hostedServices[0]?.[2] !== target.hostedService ||
+    !hostedBindingValid ||
     !hostedRouteValid ||
     !publicOriginAnswerValid ||
     !handlerKeysBound ||

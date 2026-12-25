@@ -3,6 +3,7 @@ import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist
 import type { AccountResourceReader } from "../../core/domains/account-resources/read.ts";
 import { OpenTofuControllerError } from "../../core/domains/deploy-control/errors.ts";
 import type { OpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
+import { REFERENCE_CREDENTIAL_RECIPES } from "../../providers/credential-recipes.generated.ts";
 import {
   normalizeTakoformHostOrigin,
   TAKOFORM_CONTAINER_FORM_URL,
@@ -21,6 +22,31 @@ const DEFAULT_POLL_INTERVAL_MS = 500;
 const DEFAULT_CREATE_TIMEOUT_MS = 150_000;
 const DEFAULT_HEALTH_TIMEOUT_MS = 45_000;
 const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
+
+function takoformV1EnvNames(): {
+  readonly endpointEnv: string;
+  readonly tokenEnv: string;
+  readonly allowanceIdEnv?: string;
+} {
+  const recipe = REFERENCE_CREDENTIAL_RECIPES.find((entry) => entry.id === "takoform-v1");
+  const envMap = recipe?.authModes?.token?.env ?? {};
+  let endpointEnv: string | undefined;
+  let tokenEnv: string | undefined;
+  let allowanceIdEnv: string | undefined;
+  for (const [envName, binding] of Object.entries(envMap)) {
+    if (binding.from === "value" && binding.name === "endpoint") endpointEnv = envName;
+    else if (binding.from === "secret" && binding.name === "token") tokenEnv = envName;
+    else if (binding.from === "value" && binding.name === "allowance_id") allowanceIdEnv = envName;
+  }
+  if (!endpointEnv || !tokenEnv) {
+    throw new OpenTofuControllerError(
+      "failed_precondition",
+      "Takoform v1 credential recipe is missing endpoint or token env declarations.",
+      { reason: "runner_connection_unavailable" },
+    );
+  }
+  return { endpointEnv, tokenEnv, allowanceIdEnv };
+}
 
 export interface TakoformEphemeralRunnerLease {
   readonly runnerUrl: string;
@@ -497,8 +523,9 @@ export function createTakoformEphemeralRunnerManager(
       const minted = await options.vault.mint(workspaceId, [mintProvider], {
         connectionIds: [connection.id],
       });
-      const rawEndpoint = minted.env.TAKOFORM_ENDPOINT?.trim();
-      const token = minted.env.TAKOFORM_TOKEN?.trim();
+      const { endpointEnv, tokenEnv, allowanceIdEnv } = takoformV1EnvNames();
+      const rawEndpoint = minted.env[endpointEnv]?.trim();
+      const token = minted.env[tokenEnv]?.trim();
       if (!rawEndpoint || !token) {
         throw new OpenTofuControllerError(
           "failed_precondition",
@@ -552,7 +579,7 @@ export function createTakoformEphemeralRunnerManager(
         if (error instanceof OpenTofuControllerError) throw error;
       }
 
-      let allowanceId = minted.env.TAKOFORM_ALLOWANCE_ID?.trim() || statusAllowanceId;
+      let allowanceId = (allowanceIdEnv ? minted.env[allowanceIdEnv]?.trim() : undefined) || statusAllowanceId;
       if (!allowanceId) {
         const allowRes = await fetcher(`${baseUrl}/allowances?status=active`, {
           method: "GET",

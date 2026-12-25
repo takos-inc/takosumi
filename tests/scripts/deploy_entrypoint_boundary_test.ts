@@ -77,6 +77,11 @@ process.stdout.write = (...args) => {
         surface: "takosumi-platform",
         target: "cloudflare-worker:takosumi",
       }),
+      expect.objectContaining({
+        surface: "takosumi-auth",
+        target: "cloudflare-worker:takosumi-auth",
+        triggers: ["authority"],
+      }),
       expect.objectContaining({ surface: "takosumi-auth-staging-bootstrap", target: "cloudflare-worker:takosumi-auth-staging", triggers: ["irreversible", "authority"] }),
       expect.objectContaining({ surface: "takosumi-auth-staging-authority", target: "cloudflare-worker:takosumi-auth-staging", triggers: ["authority"] }),
       expect.objectContaining({ surface: "takosumi-auth-staging-code", target: "cloudflare-worker:takosumi-auth-staging", triggers: [] }),

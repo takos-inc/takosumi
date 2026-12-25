@@ -1,6 +1,6 @@
 /// <reference path="../../../worker/src/cloudflare-workers-rpc.d.ts" />
 import { WorkerEntrypoint } from "cloudflare:workers";
-import type { AuthStagingEnv } from "./staging-owner-bundle.ts";
+import type { AuthStagingEnv } from "./auth-owner-bundle.ts";
 import { resolveCapsuleOwnerSubject, type CapsuleOwnerSubjectInput } from "./capsule-owner-subject.ts";
 
 /** Private Platform service binding only. No HTTP or general subject lookup. */
