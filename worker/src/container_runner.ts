@@ -1,3 +1,10 @@
+import {
+  REMOTE_RUNNER_AUTH_HEADER,
+  REMOTE_RUNNER_URL_HEADER,
+  takoformRunnerRequired,
+  type TakoformEphemeralRunnerLease,
+  type TakoformEphemeralRunnerManager,
+} from "./takoform_ephemeral_runner.ts";
 import { committedApplyReceiptProbeCommand } from "../../core/domains/deploy-control/committed_apply_receipt.ts";
 import type { RunnerMutationAuthorityInspection } from "./connection_run_relay.ts";
 import type {
@@ -157,6 +164,8 @@ export class CloudflareContainerOpenTofuRunner
       readonly capabilityProbeTimeoutMs?: number;
       /** Optional fetch override for direct public Git Smart HTTP tag discovery tests. */
       readonly fetchImpl?: typeof fetch;
+      /** Optional lazy provider for user-billed Takoform `Container/2.0.0/` ephemeral runners. */
+      readonly takoformEphemeralRunner?: () => TakoformEphemeralRunnerManager | undefined;
     } = {},
   ) {
     this.#appSourceArchiveRoots = cachedRunnerCapabilityProbe(() => this.#probeAppSourceArchiveRoots());
@@ -168,6 +177,7 @@ export class CloudflareContainerOpenTofuRunner
   }
 
   async #probeAppSourceArchiveRoots(): Promise<boolean> {
+    if (takoformRunnerRequired(this.env)) return false;
     if (!this.env.RUNNER) return false;
     // A stuck container cold start must not hold up the install or sync that
     // asked: after the bound the archive keeps the Workspace layout, and the
@@ -383,6 +393,8 @@ export class CloudflareContainerOpenTofuRunner
     control?: RunExecutionControl,
   ): Promise<OpenTofuPlanResult> {
     const result = await this.#runContainer("plan", job.planRun.id, job, {
+      workspaceId: job.planRun.workspaceId,
+      capsuleId: job.planRun.capsuleId,
       runLease: control?.runLease,
       signal: control?.signal,
       deadlineAt: control?.deadlineAt,
@@ -524,6 +536,8 @@ export class CloudflareContainerOpenTofuRunner
         : runnerRunIdFromPlanArtifact(job.planArtifact) ?? job.planRun.id,
       job,
       {
+        workspaceId: job.applyRun.workspaceId,
+        capsuleId: job.applyRun.capsuleId,
         signal: control?.signal,
         deadlineAt: control?.deadlineAt,
         runnerObjectName: job.applyRun.id,
@@ -553,6 +567,8 @@ export class CloudflareContainerOpenTofuRunner
         : runnerRunIdFromPlanArtifact(job.planArtifact) ?? job.planRun.id,
       job,
       {
+        workspaceId: job.applyRun.workspaceId,
+        capsuleId: job.applyRun.capsuleId,
         signal: control?.signal,
         deadlineAt: control?.deadlineAt,
         runnerObjectName: job.applyRun.id,
@@ -625,6 +641,8 @@ export class CloudflareContainerOpenTofuRunner
         restoreState: job.sourceState,
       },
       {
+        workspaceId: job.sourceState.workspaceId,
+        capsuleId: job.sourceState.capsuleId,
         signal: control?.signal,
         runLease: control?.runLease,
         // Restore attempts for one logical state scope must rendezvous on one
@@ -744,6 +762,7 @@ export class CloudflareContainerOpenTofuRunner
         },
       },
       {
+        capsuleId: job.capsuleId,
         signal: control?.signal, deadlineAt: control?.deadlineAt,
         ...(storedServiceCompositionFromEnv(this.env) ? { runLease: control?.runLease } : {}),
       },
@@ -783,7 +802,7 @@ export class CloudflareContainerOpenTofuRunner
       archiveRef: job.archiveRef,
       ...(job.reuseSnapshot ? { reuseSnapshot: job.reuseSnapshot } : {}),
       ...(job.credentials ? { credentials: job.credentials } : {}),
-    }, { runLease: control?.runLease, signal: control?.signal, deadlineAt: control?.deadlineAt });
+    }, { workspaceId: job.workspaceId, runLease: control?.runLease, signal: control?.signal, deadlineAt: control?.deadlineAt });
     // The DO persists the archive to R2_SOURCE and rewrites `sourceArchive` to
     // the object-storage form ({ digest, sizeBytes }); `resolvedCommit` stays at
     // the top level. Read both top-level and `sourceArchive` so either shape is
@@ -905,6 +924,7 @@ export class CloudflareContainerOpenTofuRunner
           : {}),
       },
       {
+        ...(job.workspaceId ? { workspaceId: job.workspaceId } : {}),
         timeoutMs,
         ...(deadlineAt !== undefined ? { deadlineAt } : {}),
       },
@@ -982,6 +1002,8 @@ export class CloudflareContainerOpenTofuRunner
           : {}),
       },
       {
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.capsule?.id ? { capsuleId: input.capsule.id } : {}),
         ...(maxDurationMs !== undefined ? { timeoutMs: maxDurationMs } : {}),
         ...(deadlineAt !== undefined ? { deadlineAt } : {}),
       },
@@ -1014,6 +1036,8 @@ export class CloudflareContainerOpenTofuRunner
     runId: string,
     request: unknown,
     options: {
+      readonly workspaceId?: string;
+      readonly capsuleId?: string;
       readonly timeoutMs?: number;
       readonly signal?: AbortSignal;
       /**
@@ -1089,9 +1113,28 @@ export class CloudflareContainerOpenTofuRunner
     if (controller && timeoutMs) {
       timeout = setTimeout(() => controller.abort(), timeoutMs);
     }
+    let leasedRunner: TakoformEphemeralRunnerLease | undefined;
     try {
       await this.#recordActiveRuns(action, 1);
-      const attempts = runnerCapacityRetryAttempts(this.env);
+      if (takoformRunnerRequired(this.env)) {
+        const manager = this.options.takoformEphemeralRunner?.();
+        if (!manager) {
+          throw new OpenTofuControllerError(
+            "failed_precondition",
+            "Takoserver Container Runner is required but not configured.",
+            { reason: "runner_connection_unavailable" },
+          );
+        }
+        leasedRunner = await manager.provisionForWorkspace({
+          ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
+          ...(options.capsuleId ? { capsuleId: options.capsuleId } : {}),
+          runId,
+          action,
+          ...(controller ? { signal: controller.signal } : {}),
+          ...(effectiveDeadlineAt !== undefined ? { deadlineAt: effectiveDeadlineAt } : {}),
+        });
+      }
+      const attempts = leasedRunner ? 1 : runnerCapacityRetryAttempts(this.env);
       for (let attempt = 1; attempt <= attempts; attempt += 1) {
         try {
           const response = await this.env.RUNNER.get(id).fetch(
@@ -1104,6 +1147,12 @@ export class CloudflareContainerOpenTofuRunner
                   ...(runLeaseHeader ? { [STORED_RUN_LEASE_HEADER]: runLeaseHeader } : {}),
                   ...(deadlineAtHeader
                     ? { [RUN_DEADLINE_AT_HEADER]: deadlineAtHeader }
+                    : {}),
+                  ...(leasedRunner
+                    ? {
+                        [REMOTE_RUNNER_URL_HEADER]: leasedRunner.runnerUrl,
+                        [REMOTE_RUNNER_AUTH_HEADER]: leasedRunner.runnerAuthToken,
+                      }
                     : {}),
                 },
                 body: JSON.stringify({
@@ -1188,9 +1237,10 @@ export class CloudflareContainerOpenTofuRunner
           }
           return payloadWithWorkerTiming;
         } catch (error) {
-          // Preserve a typed DO terminal/indeterminate receipt that raced an
-          // abort; replacing it with AbortError can erase partial-state evidence.
+          // Preserve a typed DO terminal/indeterminate receipt or controller
+          // precondition (e.g. payment_required) without retrying.
           if (
+            error instanceof OpenTofuControllerError ||
             error instanceof OpenTofuRunnerExecutionError ||
             error instanceof OpenTofuRunnerInfrastructureError
           ) {
@@ -1217,6 +1267,7 @@ export class CloudflareContainerOpenTofuRunner
         { reason: "capacity_exhausted" },
       );
     } finally {
+      if (leasedRunner) await leasedRunner.cleanup();
       if (timeout) clearTimeout(timeout);
       options.signal?.removeEventListener("abort", abortFromCaller);
       await this.#recordActiveRuns(action, -1);

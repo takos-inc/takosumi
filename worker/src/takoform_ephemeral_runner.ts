@@ -1,0 +1,735 @@
+import type { ProviderConnection } from "takosumi-contract/connections";
+import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
+import type { AccountResourceReader } from "../../core/domains/account-resources/read.ts";
+import { OpenTofuControllerError } from "../../core/domains/deploy-control/errors.ts";
+import type { OpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
+import {
+  normalizeTakoformHostOrigin,
+  TAKOFORM_CONTAINER_FORM_URL,
+  TAKOFORM_PROVIDER_SOURCES,
+  validatePinnedOciImageRef,
+} from "../../providers/takoform/container-launch.ts";
+import type { CloudflareWorkerEnv } from "./bindings.ts";
+
+export const REMOTE_RUNNER_URL_HEADER = "x-takosumi-remote-runner-url";
+export const REMOTE_RUNNER_AUTH_HEADER = "x-takosumi-remote-runner-auth";
+
+const RUNNER_AUTH_SECRET_NAME = "TAKOSUMI_RUNNER_AUTH_TOKEN";
+const TAKOFORM_PROVIDER_SOURCE_SET = new Set<string>(TAKOFORM_PROVIDER_SOURCES);
+const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DEFAULT_POLL_INTERVAL_MS = 500;
+const DEFAULT_CREATE_TIMEOUT_MS = 90_000;
+const DEFAULT_HEALTH_TIMEOUT_MS = 30_000;
+const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
+
+export interface TakoformEphemeralRunnerLease {
+  readonly runnerUrl: string;
+  readonly runnerAuthToken: string;
+  readonly resourceUid: string;
+  cleanup(): Promise<void>;
+}
+
+export interface TakoformEphemeralRunnerProvisionInput {
+  readonly workspaceId?: string;
+  readonly capsuleId?: string;
+  readonly runId: string;
+  readonly action: string;
+  readonly signal?: AbortSignal;
+  readonly deadlineAt?: number;
+}
+
+export interface TakoformEphemeralRunnerManager {
+  provisionForWorkspace(
+    input: TakoformEphemeralRunnerProvisionInput,
+  ): Promise<TakoformEphemeralRunnerLease>;
+}
+
+export interface TakoformRunnerCredentialVault {
+  mint(
+    workspaceId: string,
+    providers: readonly string[],
+    options?: { readonly connectionIds?: readonly string[] },
+  ): Promise<{ readonly env: Readonly<Record<string, string>> }>;
+}
+
+export interface CreateTakoformEphemeralRunnerManagerOptions {
+  readonly env: Pick<
+    CloudflareWorkerEnv,
+    | "TAKOSUMI_ENVIRONMENT"
+    | "TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN"
+    | "TAKOSUMI_TAKOFORM_RUNNER_MODE"
+    | "TAKOSUMI_TAKOFORM_RUNNER_IMAGE"
+  >;
+  readonly store: Pick<OpenTofuControlStore, "listConnections" | "getCapsule"> &
+    Partial<Pick<OpenTofuControlStore, "getWorkspace">>;
+  readonly accountResourceReader?: Pick<AccountResourceReader, "listConnections">;
+  readonly vault: TakoformRunnerCredentialVault;
+  readonly fetchImpl?: typeof fetch;
+  readonly pollIntervalMs?: number;
+  readonly createTimeoutMs?: number;
+  readonly healthTimeoutMs?: number;
+  readonly cleanupTimeoutMs?: number;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+export function takoformRunnerRequired(
+  env: Pick<CloudflareWorkerEnv, "TAKOSUMI_TAKOFORM_RUNNER_MODE">,
+): boolean {
+  return env.TAKOSUMI_TAKOFORM_RUNNER_MODE === "required";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isRedirectResponse(response: Response): boolean {
+  return (
+    response.redirected ||
+    response.type === "opaqueredirect" ||
+    (response.status >= 300 && response.status < 400)
+  );
+}
+
+function isTakoformConnection(connection: ProviderConnection): boolean {
+  if (connection.status !== "verified") return false;
+  if (connection.credentialRecipe?.id === "takoform-v1") return true;
+  if (TAKOFORM_PROVIDER_SOURCE_SET.has(connection.providerSource)) {
+    return true;
+  }
+  return false;
+}
+
+function pickConnectionForWorkspace(
+  connections: readonly ProviderConnection[],
+  workspaceId: string,
+): ProviderConnection | undefined {
+  const candidates = connections.filter(isTakoformConnection);
+  const workspaceScoped = candidates.find(
+    (connection) => connection.scope === "workspace" && connection.workspaceId === workspaceId,
+  );
+  if (workspaceScoped) return workspaceScoped;
+  return candidates.find((connection) => connection.scope === "personal");
+}
+
+function billingUrlFor(accountOrigin: string | undefined, hostOrigin: string): string {
+  const raw = accountOrigin?.trim().replace(/\/$/u, "");
+  if (raw) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === "https:") return `${parsed.origin}/account`;
+    } catch {
+      // fall through
+    }
+  }
+  return `${hostOrigin}/account`;
+}
+
+function paymentRequiredError(message: string): OpenTofuControllerError {
+  return new OpenTofuControllerError("failed_precondition", message, {
+    reason: "payment_required",
+  });
+}
+
+function randomBearerToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function deterministicRunnerName(runId: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(runId),
+  );
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  return `tks-run-${hex.slice(0, 16)}`;
+}
+
+async function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function readJsonSafe(response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (!text.trim()) return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractContainerOffering(
+  payload: unknown,
+): { readonly id: string; readonly revision: string } | undefined {
+  const items = Array.isArray(payload)
+    ? payload
+    : isRecord(payload) && Array.isArray(payload.items)
+      ? payload.items
+      : isRecord(payload) && Array.isArray(payload.offerings)
+        ? payload.offerings
+        : [];
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    if (item.form !== TAKOFORM_CONTAINER_FORM_URL) continue;
+    const id = typeof item.id === "string" ? item.id : undefined;
+    const revision = typeof item.revision === "string" ? item.revision : undefined;
+    if (id && revision && IDENTIFIER_PATTERN.test(id) && IDENTIFIER_PATTERN.test(revision)) {
+      return { id, revision };
+    }
+  }
+  return undefined;
+}
+
+function extractAllowanceId(payload: unknown): string | undefined {
+  const items = Array.isArray(payload)
+    ? payload
+    : isRecord(payload) && Array.isArray(payload.items)
+      ? payload.items
+      : isRecord(payload) && Array.isArray(payload.allowances)
+        ? payload.allowances
+        : [];
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    if (item.status !== undefined && item.status !== "active") continue;
+    if (typeof item.id === "string" && IDENTIFIER_PATTERN.test(item.id)) {
+      return item.id;
+    }
+  }
+  return undefined;
+}
+
+function validateRunnerPublicUrl(rawUrl: unknown, allowWorkersDev: boolean): string | undefined {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    return undefined;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!allowWorkersDev && (hostname === "workers.dev" || hostname.endsWith(".workers.dev"))) {
+    return undefined;
+  }
+  try {
+    assertHostNotBlocked(hostname, "Takoserver runner URL");
+  } catch {
+    return undefined;
+  }
+  return parsed.origin;
+}
+
+function boundedSignal(
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): AbortSignal {
+  const timeout = AbortSignal.timeout(Math.max(1_000, timeoutMs));
+  return callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+}
+
+export function createTakoformEphemeralRunnerManager(
+  options: CreateTakoformEphemeralRunnerManagerOptions,
+): TakoformEphemeralRunnerManager {
+  const rawImage = options.env.TAKOSUMI_TAKOFORM_RUNNER_IMAGE?.trim();
+  if (!rawImage) {
+    throw new Error("TAKOSUMI_TAKOFORM_RUNNER_IMAGE is required when TAKOSUMI_TAKOFORM_RUNNER_MODE=required");
+  }
+  const pinnedImage = validatePinnedOciImageRef(rawImage);
+  const allowWorkersDev = options.env.TAKOSUMI_ENVIRONMENT === "staging";
+  const fetcher = options.fetchImpl ?? globalThis.fetch;
+  const pollIntervalMs = Math.max(10, options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
+  const createTimeoutMs = Math.max(1_000, options.createTimeoutMs ?? DEFAULT_CREATE_TIMEOUT_MS);
+  const healthTimeoutMs = Math.max(1_000, options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS);
+  const cleanupTimeoutMs = Math.max(1_000, options.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS);
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? defaultSleep;
+
+  async function discoverBaseUrl(hostOrigin: string, signal: AbortSignal): Promise<string> {
+    const response = await fetcher(`${hostOrigin}/.well-known/takoform`, {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: { accept: "application/json" },
+    });
+    if (isRedirectResponse(response) || !response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        "Takoserver discovery endpoint is unavailable.",
+        { reason: "runner_connection_unavailable" },
+      );
+    }
+    const payload = await readJsonSafe(response);
+    if (!isRecord(payload) || typeof payload.baseUrl !== "string" || !payload.baseUrl.trim()) {
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        "Takoserver discovery payload is invalid.",
+        { reason: "runner_connection_unavailable" },
+      );
+    }
+    const parsed = new URL(payload.baseUrl.trim());
+    if (parsed.origin !== hostOrigin || parsed.search || parsed.hash) {
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        "Takoserver discovery returned an unexpected API origin.",
+        { reason: "runner_connection_unavailable" },
+      );
+    }
+    return parsed.toString().replace(/\/+$/u, "");
+  }
+
+  async function waitOperation(
+    baseUrl: string,
+    token: string,
+    operationId: string,
+    signal: AbortSignal,
+  ): Promise<string> {
+    for (;;) {
+      const response = await fetcher(`${baseUrl}/operations/${encodeURIComponent(operationId)}`, {
+        method: "GET",
+        redirect: "manual",
+        signal,
+        headers: { accept: "application/json", authorization: `Bearer ${token}` },
+      });
+      if (isRedirectResponse(response) || !response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`Takoserver runner operation poll failed (${response.status})`);
+      }
+      const payload = await readJsonSafe(response);
+      if (!isRecord(payload) || typeof payload.status !== "string") {
+        throw new Error("Takoserver runner operation payload is invalid");
+      }
+      if (payload.status === "succeeded") {
+        const uid = typeof payload.resourceUid === "string" ? payload.resourceUid : "";
+        if (!IDENTIFIER_PATTERN.test(uid)) {
+          throw new Error("Takoserver runner operation did not return a resourceUid");
+        }
+        return uid;
+      }
+      if (payload.status === "failed") {
+        const err = isRecord(payload.error) ? payload.error : undefined;
+        const message = typeof err?.message === "string" ? err.message : "Container startup failed";
+        throw new Error(`Takoserver runner container failed: ${message}`);
+      }
+      await sleep(pollIntervalMs, signal);
+    }
+  }
+
+  async function readResource(
+    baseUrl: string,
+    token: string,
+    uid: string,
+    signal: AbortSignal,
+  ): Promise<{ readonly generation: number; readonly url?: string } | null> {
+    const response = await fetcher(`${baseUrl}/resources/${encodeURIComponent(uid)}`, {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: { accept: "application/json", authorization: `Bearer ${token}` },
+    });
+    if (response.status === 404) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    if (isRedirectResponse(response) || !response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`Takoserver runner resource read failed (${response.status})`);
+    }
+    const payload = await readJsonSafe(response);
+    if (!isRecord(payload)) return null;
+    const generation =
+      typeof payload.generation === "number" &&
+      Number.isSafeInteger(payload.generation) &&
+      payload.generation >= 1
+        ? payload.generation
+        : 1;
+    const output = isRecord(payload.output) ? payload.output : undefined;
+    const url = typeof output?.url === "string" ? output.url : undefined;
+    return { generation, ...(url ? { url } : {}) };
+  }
+
+  async function deleteResource(
+    baseUrl: string,
+    token: string,
+    uid: string,
+    knownGeneration: number | undefined,
+    idempotencyKey: string,
+    runId: string,
+  ): Promise<void> {
+    const signal = AbortSignal.timeout(cleanupTimeoutMs);
+    let generation = knownGeneration;
+    try {
+      if (generation === undefined) {
+        const current = await readResource(baseUrl, token, uid, signal);
+        if (!current) return;
+        generation = current.generation;
+      }
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const response = await fetcher(`${baseUrl}/resources/${encodeURIComponent(uid)}`, {
+          method: "DELETE",
+          redirect: "manual",
+          signal,
+          headers: {
+            authorization: `Bearer ${token}`,
+            accept: "application/json",
+            "idempotency-key": attempt === 0 ? `del-${idempotencyKey}` : `del-${generation}-${idempotencyKey}`,
+            "expected-generation": String(generation),
+          },
+        });
+        if (response.status === 200 || response.status === 204 || response.status === 404) {
+          await response.body?.cancel().catch(() => {});
+          return;
+        }
+        if (response.status === 202) {
+          const op = await readJsonSafe(response);
+          if (isRecord(op) && typeof op.id === "string" && IDENTIFIER_PATTERN.test(op.id)) {
+            await waitOperation(baseUrl, token, op.id, signal);
+          }
+          return;
+        }
+        await response.body?.cancel().catch(() => {});
+        if ((response.status === 409 || response.status === 412) && attempt === 0) {
+          const fresh = await readResource(baseUrl, token, uid, signal);
+          if (!fresh) return;
+          generation = fresh.generation;
+          continue;
+        }
+        console.warn("Takoserver ephemeral runner cleanup incomplete", {
+          runId,
+          status: response.status,
+        });
+        return;
+      }
+    } catch {
+      console.warn("Takoserver ephemeral runner cleanup error", { runId });
+    }
+  }
+
+  async function waitHealthz(
+    runnerUrl: string,
+    callerSignal: AbortSignal | undefined,
+    deadlineAt: number | undefined,
+  ): Promise<void> {
+    const remaining = deadlineAt !== undefined ? deadlineAt - now() : healthTimeoutMs;
+    const budget = Math.max(1_000, Math.min(healthTimeoutMs, remaining));
+    const endAt = now() + budget;
+    for (;;) {
+      if (callerSignal?.aborted) throw callerSignal.reason ?? new Error("aborted");
+      try {
+        const res = await fetcher(`${runnerUrl}/healthz`, {
+          method: "GET",
+          redirect: "manual",
+          signal: boundedSignal(callerSignal, Math.min(5_000, Math.max(1_000, endAt - now()))),
+          headers: { accept: "application/json" },
+        });
+        await res.body?.cancel().catch(() => {});
+        if (res.status === 200) return;
+      } catch {
+        // Retry until deadline for Fly edge DNS/TLS propagation.
+      }
+      if (now() >= endAt) {
+        throw new Error("Takoserver runner container health check timed out");
+      }
+      await sleep(Math.min(pollIntervalMs, Math.max(50, endAt - now())), callerSignal);
+    }
+  }
+
+  return {
+    async provisionForWorkspace(
+      input: TakoformEphemeralRunnerProvisionInput,
+    ): Promise<TakoformEphemeralRunnerLease> {
+      let workspaceId = input.workspaceId?.trim();
+      if (!workspaceId && input.capsuleId) {
+        workspaceId = (await options.store.getCapsule(input.capsuleId))?.workspaceId;
+      }
+      if (!workspaceId) {
+        throw paymentRequiredError(
+          "Connect Takoserver and activate billing before running this operation.",
+        );
+      }
+
+      const connections = await options.store.listConnections(workspaceId);
+      let connection = pickConnectionForWorkspace(connections, workspaceId);
+      if (!connection && options.store.getWorkspace && options.accountResourceReader) {
+        const workspace = await options.store.getWorkspace(workspaceId);
+        if (workspace?.ownerUserId) {
+          const owned = await options.accountResourceReader.listConnections(
+            workspace.ownerUserId,
+            { limit: 50 },
+          );
+          connection = owned.items.find(
+            (candidate) => isTakoformConnection(candidate) && candidate.scope === "personal",
+          );
+        }
+      }
+      if (!connection) {
+        throw paymentRequiredError(
+          "Connect Takoserver and activate billing before running this operation.",
+        );
+      }
+
+      const mintProvider = TAKOFORM_PROVIDER_SOURCE_SET.has(connection.providerSource)
+        ? connection.providerSource
+        : "registry.opentofu.org/takos-inc/edge";
+      const minted = await options.vault.mint(workspaceId, [mintProvider], {
+        connectionIds: [connection.id],
+      });
+      const rawEndpoint = minted.env.TAKOFORM_ENDPOINT?.trim();
+      const token = minted.env.TAKOFORM_TOKEN?.trim();
+      if (!rawEndpoint || !token) {
+        throw new OpenTofuControllerError(
+          "failed_precondition",
+          "Takoserver connection is missing endpoint or token credentials.",
+          { reason: "runner_connection_unavailable" },
+        );
+      }
+      const hostOrigin = normalizeTakoformHostOrigin(rawEndpoint, { allowWorkersDev });
+      const accountUrl = billingUrlFor(
+        options.env.TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN,
+        hostOrigin,
+      );
+
+      const remainingCreate =
+        input.deadlineAt !== undefined
+          ? Math.min(createTimeoutMs, Math.max(5_000, input.deadlineAt - now()))
+          : createTimeoutMs;
+      const createSignal = boundedSignal(input.signal, remainingCreate);
+      const baseUrl = await discoverBaseUrl(hostOrigin, createSignal);
+
+      // Fast pre-flight billing check BEFORE creating any Fly Machine container.
+      let statusAllowanceId: string | undefined;
+      try {
+        const billingRes = await fetcher(`${baseUrl}/billing/status`, {
+          method: "GET",
+          redirect: "manual",
+          signal: createSignal,
+          headers: { accept: "application/json", authorization: `Bearer ${token}` },
+        });
+        if (!isRedirectResponse(billingRes) && billingRes.ok) {
+          const billingBody = await readJsonSafe(billingRes);
+          if (isRecord(billingBody)) {
+            if (billingBody.paymentMethodReady === false) {
+              throw paymentRequiredError(
+                `A payment method is required on Takoserver before preparing apps. Set up billing at ${accountUrl}/payment-method and retry.`,
+              );
+            }
+            if (billingBody.allowanceReady === false) {
+              throw paymentRequiredError(
+                `Activate Runtime billing on Takoserver at ${accountUrl} before preparing apps.`,
+              );
+            }
+            if (typeof billingBody.allowanceId === "string" && IDENTIFIER_PATTERN.test(billingBody.allowanceId)) {
+              statusAllowanceId = billingBody.allowanceId;
+            }
+          }
+        } else {
+          await billingRes.body?.cancel().catch(() => {});
+        }
+      } catch (error) {
+        if (error instanceof OpenTofuControllerError) throw error;
+      }
+
+      let allowanceId = minted.env.TAKOFORM_ALLOWANCE_ID?.trim() || statusAllowanceId;
+      if (!allowanceId) {
+        const allowRes = await fetcher(`${baseUrl}/allowances?status=active`, {
+          method: "GET",
+          redirect: "manual",
+          signal: createSignal,
+          headers: { accept: "application/json", authorization: `Bearer ${token}` },
+        });
+        if (isRedirectResponse(allowRes) || !allowRes.ok) {
+          await allowRes.body?.cancel().catch(() => {});
+          throw paymentRequiredError(
+            `Activate Runtime billing on Takoserver at ${accountUrl} before preparing apps.`,
+          );
+        }
+        allowanceId = extractAllowanceId(await readJsonSafe(allowRes));
+      }
+      if (!allowanceId) {
+        throw paymentRequiredError(
+          `Activate Runtime billing on Takoserver at ${accountUrl} before preparing apps.`,
+        );
+      }
+
+      const offeringsRes = await fetcher(
+        `${baseUrl}/offerings?form=${encodeURIComponent(TAKOFORM_CONTAINER_FORM_URL)}`,
+        {
+          method: "GET",
+          redirect: "manual",
+          signal: createSignal,
+          headers: { accept: "application/json", authorization: `Bearer ${token}` },
+        },
+      );
+      if (isRedirectResponse(offeringsRes) || !offeringsRes.ok) {
+        await offeringsRes.body?.cancel().catch(() => {});
+        throw new OpenTofuControllerError(
+          "failed_precondition",
+          "Takoserver offerings catalog is unavailable.",
+          { reason: "runner_connection_unavailable" },
+        );
+      }
+      const containerOffering = extractContainerOffering(await readJsonSafe(offeringsRes));
+      if (!containerOffering) {
+        throw new OpenTofuControllerError(
+          "failed_precondition",
+          "Takoserver does not advertise a Container/2.0.0 offering.",
+          { reason: "runner_connection_unavailable" },
+        );
+      }
+
+      const runnerAuthToken = randomBearerToken();
+      if (runnerAuthToken === token) {
+        throw new Error("Generated runner auth token collided with host token");
+      }
+      const resourceName = await deterministicRunnerName(input.runId);
+      const idempotencyKey = resourceName;
+
+      const createRes = await fetcher(`${baseUrl}/resources`, {
+        method: "POST",
+        redirect: "manual",
+        signal: createSignal,
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          authorization: `Bearer ${token}`,
+          "idempotency-key": idempotencyKey,
+        },
+        body: JSON.stringify({
+          name: resourceName,
+          form: TAKOFORM_CONTAINER_FORM_URL,
+          spec: {
+            image: pinnedImage.imageRef,
+            exposure: "public",
+            port: 8080,
+            cpu: 2,
+            memoryMb: 2048,
+            diskMb: 4096,
+            shutdownGraceSeconds: 15,
+            ephemeralInstance: false,
+            scaling: { minInstances: 1, maxInstances: 1 },
+            egress: "internet",
+            healthCheck: {
+              path: "/healthz",
+              timeoutSeconds: 5,
+              startupTimeoutSeconds: 60,
+            },
+            env: {
+              PORT: "8080",
+              TAKOSUMI_RUNNER_START_SERVER: "1",
+              TAKOSUMI_OPENTOFU_RUNNER: "takoform-container",
+              TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR: "/tmp/takosumi-provider-cache",
+            },
+            requiredSecrets: [RUNNER_AUTH_SECRET_NAME],
+          },
+          privateInputs: {
+            [RUNNER_AUTH_SECRET_NAME]: runnerAuthToken,
+          },
+          settlement: {
+            offering: {
+              id: containerOffering.id,
+              revision: containerOffering.revision,
+            },
+            allowanceId,
+          },
+        }),
+      });
+
+      if (createRes.status === 402) {
+        const problem = await readJsonSafe(createRes);
+        const detail =
+          isRecord(problem) && typeof problem.detail === "string" && problem.detail.trim()
+            ? problem.detail.trim()
+            : `A payment method and active Runtime billing allowance are required on Takoserver at ${accountUrl}.`;
+        throw paymentRequiredError(detail);
+      }
+      if (isRedirectResponse(createRes) || (createRes.status !== 200 && createRes.status !== 201 && createRes.status !== 202)) {
+        await createRes.body?.cancel().catch(() => {});
+        throw new Error(`Takoserver runner Container creation failed (${createRes.status})`);
+      }
+
+      const createPayload = await readJsonSafe(createRes);
+      let resourceUid = "";
+      let generation: number | undefined;
+      if (createRes.status === 202) {
+        if (!isRecord(createPayload) || typeof createPayload.id !== "string" || !IDENTIFIER_PATTERN.test(createPayload.id)) {
+          throw new Error("Takoserver runner Container create returned malformed 202 operation");
+        }
+        resourceUid =
+          typeof createPayload.resourceUid === "string" && IDENTIFIER_PATTERN.test(createPayload.resourceUid)
+            ? createPayload.resourceUid
+            : "";
+        try {
+          resourceUid = await waitOperation(baseUrl, token, createPayload.id, createSignal);
+        } catch (error) {
+          if (resourceUid) {
+            await deleteResource(baseUrl, token, resourceUid, generation, idempotencyKey, input.runId);
+          }
+          throw error;
+        }
+      } else if (isRecord(createPayload)) {
+        resourceUid =
+          typeof createPayload.uid === "string"
+            ? createPayload.uid
+            : typeof createPayload.resourceUid === "string"
+              ? createPayload.resourceUid
+              : "";
+        if (typeof createPayload.generation === "number" && Number.isSafeInteger(createPayload.generation) && createPayload.generation >= 1) {
+          generation = createPayload.generation;
+        }
+      }
+      if (!IDENTIFIER_PATTERN.test(resourceUid)) {
+        throw new Error("Takoserver runner Container create did not return a valid resourceUid");
+      }
+
+      let cleaned = false;
+      const cleanup = async (): Promise<void> => {
+        if (cleaned) return;
+        cleaned = true;
+        await deleteResource(baseUrl, token, resourceUid, generation, idempotencyKey, input.runId);
+      };
+
+      try {
+        const record = await readResource(baseUrl, token, resourceUid, createSignal);
+        if (!record) {
+          throw new Error("Takoserver runner Container disappeared after creation");
+        }
+        generation = record.generation;
+        const runnerUrl = validateRunnerPublicUrl(record.url, allowWorkersDev);
+        if (!runnerUrl) {
+          throw new Error("Takoserver runner Container returned an invalid public URL");
+        }
+        await waitHealthz(runnerUrl, input.signal, input.deadlineAt);
+        return {
+          runnerUrl,
+          runnerAuthToken,
+          resourceUid,
+          cleanup,
+        };
+      } catch (error) {
+        await cleanup();
+        throw error;
+      }
+    },
+  };
+}

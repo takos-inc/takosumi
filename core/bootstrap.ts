@@ -1411,14 +1411,18 @@ export async function createTakosumiService(
       : {}),
     ...(options.opentofuRunner?.readCapsuleSourceFiles
       ? {
-          readCapsuleSourceFiles: (snapshot, fileOptions) =>
-            options.opentofuRunner!.readCapsuleSourceFiles!({
+          readCapsuleSourceFiles: async (snapshot, fileOptions) => {
+            const sourceWorkspaceId = (
+              await sharedOpenTofuStore.getSource(snapshot.sourceId)
+            )?.workspaceId;
+            return options.opentofuRunner!.readCapsuleSourceFiles!({
               // Separate compatibility requests may inspect the same immutable
               // snapshot concurrently from different service isolates. The
               // ledger Run id keeps their runner workspaces independent.
               runId:
                 fileOptions?.runId ??
                 `source_files_${crypto.randomUUID().replaceAll("-", "")}`,
+              ...(sourceWorkspaceId ? { workspaceId: sourceWorkspaceId } : {}),
               sourceSnapshot: snapshot,
               ...(fileOptions?.modulePath
                 ? { modulePath: fileOptions.modulePath }
@@ -1429,7 +1433,8 @@ export async function createTakosumiService(
               ...(fileOptions?.allowedProviders !== undefined
                 ? { allowedProviders: [...fileOptions.allowedProviders] }
                 : {}),
-            }),
+            });
+          },
         }
       : {}),
   });

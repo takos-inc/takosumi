@@ -260,6 +260,13 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   /** Dedicated AES-GCM/HKDF state secret for Takoform v1 Direct Login flows. */
   readonly TAKOSUMI_TAKOFORM_V1_LOGIN_STATE_SECRET?: string;
   /**
+   * When set to `"required"`, every Runner invocation executes on an ephemeral
+   * user-billed Takoform `Container/2.0.0/` Resource (never Cloudflare Containers).
+   */
+  readonly TAKOSUMI_TAKOFORM_RUNNER_MODE?: string;
+  /** Digest-pinned public OCI Runner image (`<registry>/<repo>@sha256:<64-hex>`). */
+  readonly TAKOSUMI_TAKOFORM_RUNNER_IMAGE?: string;
+  /**
    * Optional comma/whitespace-separated provider allowlist ceiling enforced
    * across compatibility checks, policy evaluation, and Runner execution.
    * Unset keeps OSS self-host unrestricted.

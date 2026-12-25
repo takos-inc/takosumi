@@ -42,6 +42,8 @@ import {
 } from "../../lib/chunk-reload.ts";
 import { capsuleNameFromUrl } from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
+import { billingSetupUrlForRunFailure } from "../../lib/run-errors.ts";
+import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 import type { useTabBrowse } from "../../lib/tab-browse.ts";
@@ -712,6 +714,19 @@ function AttemptProblem(props: {
           )}
         </Show>
       </div>
+      <Show when={billingSetupUrlForRunFailure(code(), diagnostic() ? [diagnostic()!] : undefined, runtimeStandaloneAccountOrigin())}>
+        {(setupUrl) => (
+          <Button
+            href={setupUrl()}
+            target="_blank"
+            rel="noopener noreferrer"
+            variant="primary"
+            icon={<ExternalLink size={16} />}
+          >
+            {t("runError.billingSetupCta")}
+          </Button>
+        )}
+      </Show>
       <Show when={attemptProblemKey(code()) === "installStore.runnerProfileUnavailable" || code() === "source_sync_runner_rejected"}>
         <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
           {t("installStore.runnerSettings")}

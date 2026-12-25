@@ -517,6 +517,7 @@ export interface OpenTofuCapsuleSourceFile {
 
 export interface OpenTofuCapsuleSourceFilesJob {
   readonly runId: string;
+  readonly workspaceId?: string;
   readonly sourceSnapshot: SourceSnapshot;
   readonly modulePath?: string;
   readonly requireProviderMirror?: true;
