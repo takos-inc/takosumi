@@ -736,10 +736,11 @@ export async function createWorkerServiceApp(
     ...(options.defaultRunnerProfileId
       ? { defaultRunnerProfileId: options.defaultRunnerProfileId }
       : {}),
+    // The catalog must always describe how consent is checked, even before
+    // anyone registers a customer-hosted target. The built-in execution
+    // provider has its own review and must remain discoverable in that case.
     runnerRegistrations: customerRegistrations,
-    ...(options.connectionRunners?.length ? {
-      customerRunnerApprovalRequired: customerRegistrations.customerRunnerApprovalRequired,
-    } : {}),
+    customerRunnerApprovalRequired: customerRegistrations.customerRunnerApprovalRequired,
     ...(defaultRunnerPresentation ? {
       defaultRunnerPresentation,
       readOperatorInstallExecutionReview: async (input) =>
