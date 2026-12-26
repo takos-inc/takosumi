@@ -1131,7 +1131,7 @@ export async function createAuthStagingInheritedPlan(input: AuthStagingInheritan
   const authorityDigest = digest(JSON.stringify({ kind: "takosumi.auth-staging-inherited-authority@v1", predecessor: input.predecessor,
     predecessorBindingsDigest, configDigest, continuityDigest, inheritedSecrets, replacedSecrets,
     replacementDigest: digest(JSON.stringify(Object.entries(input.newSecrets).sort())) }));
-  const body = { kind: "takosumi.auth-staging-inherited-plan@v1" as const, worker: AUTH_STAGING_WORKER, issuer: AUTH_STAGING_ISSUER,
+  const body: Omit<AuthStagingInheritedPlan, "confirmation"> = { kind: "takosumi.auth-staging-inherited-plan@v1", worker: AUTH_STAGING_WORKER, issuer: AUTH_STAGING_ISSUER,
     sourceCommit: input.sourceCommit, canonicalVersion: input.canonicalVersion, predecessor: input.predecessor,
     predecessorBindingsDigest, continuityDigest, configDigest, artifactDigest, authorityDigest, jwksSha256: input.jwksSha256,
     bindings: projected.bindings, vars, requiredSecrets: projected.requiredSecrets,
