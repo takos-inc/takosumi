@@ -2702,8 +2702,9 @@ export function hasFederatedAssertionHandler(version: unknown, expected: string)
   const matches = version.resources.script.named_handlers.filter((entry) =>
     record(entry) && entry.name === federatedAssertionService.entrypoint);
   const handler = matches[0];
-  return matches.length === 1 && record(handler) &&
-    platformWorkerCodeEqual(handler.handlers, ["issueForHostedSession"]);
+  return matches.length === 1 && record(handler) && Array.isArray(handler.handlers) &&
+    platformWorkerCodeEqual([...handler.handlers].sort(codePointCompare),
+      ["isHostedGrantCurrent", "issueForHostedSession", "revokeHostedGrantForSession"]);
 }
 
 export async function runPlatformCapsuleOwnerSubjectActivation(

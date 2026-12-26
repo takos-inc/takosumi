@@ -83,7 +83,7 @@ function fixtureTarget() {
   });
 }
 
-function harness(options: { exists?: boolean; active?: boolean; schemaError?: boolean; lostUploadAck?: boolean; badBinding?: boolean; badNamespace?: boolean; wrongCanonical?: boolean; wrongCurrent?: boolean; extraPreview?: boolean; publicError?: boolean; domainOwned?: boolean; schedules?: readonly {cron:string}[]; lostScheduleAck?: boolean; placement?: (uploaded: unknown) => unknown; versionPlacement?: unknown; predecessor?: (bindings: Record<string, unknown>[]) => Record<string, unknown>[]; servedSince?: number | null; staleContinuity?: boolean } = {}) {
+function harness(options: { exists?: boolean; active?: boolean; oldHandlers?: boolean; schemaError?: boolean; lostUploadAck?: boolean; badBinding?: boolean; badNamespace?: boolean; wrongCanonical?: boolean; wrongCurrent?: boolean; extraPreview?: boolean; publicError?: boolean; domainOwned?: boolean; schedules?: readonly {cron:string}[]; lostScheduleAck?: boolean; placement?: (uploaded: unknown) => unknown; versionPlacement?: unknown; predecessor?: (bindings: Record<string, unknown>[]) => Record<string, unknown>[]; servedSince?: number | null; staleContinuity?: boolean } = {}) {
   const target = fixtureTarget();
   const plan = createAuthStagingPlan(target, config, bytes);
   let exists = options.exists ?? true;
@@ -122,7 +122,7 @@ function harness(options: { exists?: boolean; active?: boolean; schemaError?: bo
         const bindings = metadata.bindings.map((binding: Record<string, unknown>) =>
           binding.type === "inherit" || binding.type === "secret_text" ? { name: binding.name, type: "secret_text" }
             : options.badBinding && binding.name === "TAKOSUMI_ACCOUNTS_DB" ? { ...binding, id: uuid("f") } : binding);
-        version = { resources: { script: { placement: { mode: "targeted", target: [{ id: 30, region: metadata.placement.region, type: "region" }] }, handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }, { name: "AccountsFederatedAssertion", handlers: ["issueForHostedSession"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings } };
+        version = { resources: { script: { placement: { mode: "targeted", target: [{ id: 30, region: metadata.placement.region, type: "region" }] }, handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }, { name: "AccountsFederatedAssertion", handlers: ["isHostedGrantCurrent", "issueForHostedSession", "revokeHostedGrantForSession"] }, { name: "AccountsFederatedGrantStatus", handlers: ["isHostedGrantCurrent"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings } };
         return { id: uploadedVersion };
       }
       if (method === "POST" && path.endsWith("/versions")) {
@@ -137,7 +137,7 @@ function harness(options: { exists?: boolean; active?: boolean; schemaError?: bo
           if (options.staleContinuity && binding.name === "TAKOSUMI_AUTH_IDENTITY_CONTINUITY_DIGEST") return { ...binding, text: identityContinuity };
           return binding;
         });
-        version = { resources: { script: { placement: options.versionPlacement === undefined ? { mode: metadata.placement.mode, target: [{ id: 30, region: metadata.placement.region, type: "region" }] } : options.versionPlacement, placement_mode: "targeted", handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }, { name: "AccountsFederatedAssertion", handlers: ["issueForHostedSession"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings } };
+        version = { resources: { script: { placement: options.versionPlacement === undefined ? { mode: metadata.placement.mode, target: [{ id: 30, region: metadata.placement.region, type: "region" }] } : options.versionPlacement, placement_mode: "targeted", handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }, { name: "AccountsFederatedAssertion", handlers: ["isHostedGrantCurrent", "issueForHostedSession", "revokeHostedGrantForSession"] }, { name: "AccountsFederatedGrantStatus", handlers: ["isHostedGrantCurrent"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings } };
         if (options.lostUploadAck) throw new Error("fixture_lost_ack");
         return { id: uploadedVersion };
       }
@@ -149,12 +149,18 @@ function harness(options: { exists?: boolean; active?: boolean; schemaError?: bo
       throw new Error(`unexpected fixture path ${path}`);
     },
   };
-  const existingVersion = () => ({ resources: { script: { handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }, { name: "AccountsFederatedAssertion", handlers: ["issueForHostedSession"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings: [
+  const existingVersion = () => { const value = { resources: { script: { handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }, { name: "AccountsFederatedAssertion", handlers: ["isHostedGrantCurrent", "issueForHostedSession", "revokeHostedGrantForSession"] }, { name: "AccountsFederatedGrantStatus", handlers: ["isHostedGrantCurrent"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings: [
     ...plan.bindings.map((binding) => ({ ...binding, ...(binding.type === "durable_object_namespace" ? { namespace_id: `fixture-${binding.name}` } : {}) })),
     ...Object.entries(target.vars).map(([name, text]) => ({ name, type: "plain_text", text })),
     { name: "TAKOSUMI_AUTH_ARTIFACT_DIGEST", type: "plain_text", text: plan.artifactDigest }, { name: "TAKOSUMI_AUTH_AUTHORITY_DIGEST", type: "plain_text", text: plan.authorityDigest },
     { name: "TAKOSUMI_AUTH_SOURCE_COMMIT", type: "plain_text", text: target.sourceCommit }, continuityBinding, { name: "TAKOSUMI_VERSION_METADATA", type: "version_metadata" }, ...target.requiredSecrets.map((name) => ({ name, type: "secret_text" })),
-  ] } });
+  ] } };
+    if (options.oldHandlers) {
+      value.resources.script.named_handlers = value.resources.script.named_handlers.filter((entry) => entry.name !== "AccountsFederatedGrantStatus");
+      value.resources.script.named_handlers.find((entry) => entry.name === "AccountsFederatedAssertion")!.handlers = ["issueForHostedSession"];
+    }
+    return value;
+  };
   const runtime: AuthStagingReleaseRuntime = {
     provider, async verifySchema() { schemaCalls++; if (options.schemaError) throw new Error("fixture_v4_or_drifted_schema"); },
     async publicReadback() { publicCalls++; if (options.publicError) throw new Error("fixture_readback_failed"); },
@@ -281,7 +287,7 @@ test("version readback accepts only the exact provider-reported handler surface 
     // Named entrypoint order as the Workers versions API reported it for the uploaded issuer.
     script: { handlers: ["scheduled", "fetch"], named_handlers: [
       { name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] },
-      { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }, { name: "AccountsFederatedAssertion", handlers: ["issueForHostedSession"] },
+      { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }, { name: "AccountsFederatedAssertion", handlers: ["isHostedGrantCurrent", "issueForHostedSession", "revokeHostedGrantForSession"] }, { name: "AccountsFederatedGrantStatus", handlers: ["isHostedGrantCurrent"] },
     ] },
     script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"], usage_model: "standard" },
     bindings: [
@@ -293,6 +299,14 @@ test("version readback accepts only the exact provider-reported handler surface 
     ],
   } });
   expect(() => assertAuthStagingVersion(version(), plan, target)).not.toThrow();
+  const predecessor = version();
+  predecessor.resources.script.named_handlers = predecessor.resources.script.named_handlers
+    .filter((entry) => entry.name !== "AccountsFederatedGrantStatus");
+  predecessor.resources.script.named_handlers.find((entry) => entry.name === "AccountsFederatedAssertion")!.handlers = ["issueForHostedSession"];
+  expect(() => assertAuthStagingVersion(predecessor, plan, target)).toThrow("auth_staging_entrypoint_invalid");
+  const partialUpgrade = structuredClone(predecessor);
+  partialUpgrade.resources.script.named_handlers.push({ name: "AccountsFederatedGrantStatus", handlers: ["isHostedGrantCurrent"] });
+  expect(() => assertAuthStagingVersion(partialUpgrade, plan, target)).toThrow("auth_staging_entrypoint_invalid");
   const changes: ((script: { handlers: string[]; named_handlers: { name: string; handlers: string[] }[] }) => void)[] = [
     (script) => { script.handlers.push("queue"); },
     (script) => { script.handlers.push("resolvePrivateFinancialSource"); },
@@ -423,7 +437,7 @@ ${Object.entries(target.vars).map(([name, value]) => `${name} = ${JSON.stringify
 }
 
 test("staging inherited authority pins the serving Version and never re-supplies identity secrets", async () => {
-  const h = harness({ active: true });
+  const h = harness({ active: true, oldHandlers: true });
   const input = inheritedInput();
   const projected = parseAuthStagingProjectedConfig(input.config);
   expect(projected.bindings).toHaveLength(2);
@@ -592,6 +606,12 @@ test("routine code preserves authority/topology and rejects enabled custom-domai
   expect(drift.requests.filter((request) => request.method !== "GET")).toHaveLength(0);
 });
 
+test("routine code refuses to upgrade the first-federation Auth authority", async () => {
+  const h = harness({ active: true, oldHandlers: true });
+  await expect(h.execute("code")).rejects.toThrow("auth_staging_entrypoint_invalid");
+  expect(h.requests.filter((request) => request.method !== "GET")).toHaveLength(0);
+});
+
 test("unreviewed or missing active cron is rejected before provider mutation",async()=>{
   for(const options of [{schedules:[{cron:"*/5 * * * *"}]},{active:true,schedules:[]}]){
     const h=harness(options);
@@ -680,7 +700,7 @@ test("private owner qualification reads exact realized graph, schema and topolog
     ...plan.bindings, ...Object.entries(target.vars).map(([name, value]) => text(name, value)),
     text("TAKOSUMI_AUTH_ARTIFACT_DIGEST", plan.artifactDigest), text("TAKOSUMI_AUTH_AUTHORITY_DIGEST", plan.authorityDigest), text("TAKOSUMI_AUTH_SOURCE_COMMIT", target.sourceCommit), continuityBinding,
     { name: "TAKOSUMI_VERSION_METADATA", type: "version_metadata" }, ...target.requiredSecrets.map((name) => ({ name, type: "secret_text" })),
-  ], script: { handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }, { name: "AccountsFederatedAssertion", handlers: ["issueForHostedSession"] }] },
+  ], script: { handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }, { name: "AccountsFederatedAssertion", handlers: ["isHostedGrantCurrent", "issueForHostedSession", "revokeHostedGrantForSession"] }, { name: "AccountsFederatedGrantStatus", handlers: ["isHostedGrantCurrent"] }] },
     script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"], exports: { AccountsOwnerAdmission: { type: "worker" } } } } };
   const ownerVersion = { id: previousVersion, resources: { bindings: [text("TAKOSUMI_ENVIRONMENT", "staging"), text("OWNER_SOURCE", expected.owner.sourceCommit),
     { name: "PRIVATE_ADMISSION", type: "service", service: AUTH_STAGING_WORKER, entrypoint: "AccountsOwnerAdmission" }, { name: "CUSTODY_DB", type: "d1", id: uuid("6") }], script: {}, script_runtime: {} } };

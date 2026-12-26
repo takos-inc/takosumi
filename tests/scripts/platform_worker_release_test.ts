@@ -1837,7 +1837,7 @@ test("federated assertion activation adds one private Auth binding to an already
   let issuerReads = 0;
   const issued = { id: STATUS_VERSION_ID, resources: { script: { named_handlers: [
     { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] },
-    { name: "AccountsFederatedAssertion", handlers: ["issueForHostedSession"] },
+    { name: "AccountsFederatedAssertion", handlers: ["isHostedGrantCurrent", "issueForHostedSession", "revokeHostedGrantForSession"] },
   ] } } };
   const native = codeNativeRead(source, { omitScriptContainers: true });
   const command: PlatformReleaseCommand = async (argv) => {
