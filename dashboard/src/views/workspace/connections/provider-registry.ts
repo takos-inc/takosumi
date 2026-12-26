@@ -1,6 +1,7 @@
 import {
   canonicalProviderSource,
   isOpenTofuBuiltinProviderSource,
+  sameProviderSource,
 } from "takosumi-contract/provider-env-rules";
 
 export const providerKeyword = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
@@ -20,6 +21,18 @@ export function providerAddress(input: string): string | undefined {
   )) return;
   if (!namespace || !name || !providerKeyword.test(namespace) || !providerKeyword.test(name)) return;
   return source;
+}
+
+/** A restricted catalog still permits an exact, install-required source. */
+export function genericProviderSourceAllowed(
+  source: string | undefined,
+  allowedProviders: readonly string[] | undefined,
+): boolean {
+  if (!source) return allowedProviders === undefined || allowedProviders.includes("*");
+  const address = providerAddress(source);
+  if (!address) return false;
+  return allowedProviders === undefined || allowedProviders.includes("*") ||
+    allowedProviders.some((allowed) => sameProviderSource(address, allowed));
 }
 
 export async function searchOpenTofuProviders(

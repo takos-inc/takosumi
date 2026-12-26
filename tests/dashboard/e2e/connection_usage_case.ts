@@ -153,10 +153,44 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       for (const address of ["other.example/hashicorp/aws", "cloudflare/cloudflare"]) {
         await input.fill(address);
         await input.press("Enter");
-        await expect(finder).toContainText("No authentication method is available");
+        await expect(finder).toContainText("unavailable under the current connection policy");
         await expect(page.locator("#connection-provider")).toHaveValue("aws");
         await expect(page.locator("#connection-generic-provider")).toHaveCount(0);
       }
+    });
+
+    test("an allowed custom Registry provider can use generic credentials without a guided recipe", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const source = "registry.example.com/team/service";
+      const recipe = REFERENCE_CREDENTIAL_RECIPES.find((item) => item.id === "generic-env");
+      expect(recipe).toBeDefined();
+      const saves: unknown[] = [];
+      await page.route(url => url.pathname === "/api/v1/credential-recipes", route =>
+        route.fulfill({ json: { recipes: [recipe], allowedProviders: [source], oauthHelpers: [] } }));
+      await page.route(url => url.pathname === "/api/v1/connections", route => {
+        if (route.request().method() === "POST") {
+          saves.push(route.request().postDataJSON());
+          return route.fulfill({ status: 400, json: { error: { code: "invalid_request" } } });
+        }
+        return route.fulfill({ json: { connections: [] } });
+      });
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      await page.locator("[data-add-connection]").click();
+      const finder = page.getByRole("search", { name: "Find a provider or enter its source" });
+      await expect(finder).toBeVisible();
+      await finder.getByRole("textbox").fill(source);
+      await finder.getByRole("textbox").press("Enter");
+      await expect(page.locator("#connection-generic-provider")).toHaveValue(source);
+      await expect(page.locator("#connection-generic-provider")).toHaveAttribute("readonly", "");
+      await page.locator("#connection-generic-env-name-0").fill("SERVICE_TOKEN");
+      await page.locator("#connection-generic-env-value-0").fill("synthetic-only");
+      await page.getByRole("button", { name: "Save connection", exact: true }).click();
+      await expect.poll(() => saves.length).toBe(1);
+      expect(saves[0]).toMatchObject({
+        provider: source,
+        credentialRecipe: { id: "generic-env", authMode: "env" },
+        values: { SERVICE_TOKEN: "synthetic-only" },
+      });
     });
 
     test("saved connections open while setup is pending and opening Add is cancellable", async ({ page }) => {

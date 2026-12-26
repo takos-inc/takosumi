@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  genericProviderSourceAllowed,
   providerAddress,
   searchOpenTofuProviders,
 } from "../../../../../../dashboard/src/views/workspace/connections/provider-registry.ts";
@@ -12,6 +13,17 @@ test("only short sources inherit the OpenTofu registry", () => {
     "example..org/team/name", "a:65536/b/c", "a:0/b/c", "user@example.org/team/name",
     "a/b#fragment", "a/b?key=1", "team/☁", "team//name", "aws",
   ]) expect(providerAddress(input)).toBeUndefined();
+});
+
+test("a required provider can use generic credentials only for its exact allowed source", () => {
+  expect(genericProviderSourceAllowed(undefined, undefined)).toBe(true);
+  expect(genericProviderSourceAllowed(undefined, ["hashicorp/aws"])).toBe(false);
+  expect(genericProviderSourceAllowed("hashicorp/aws", ["registry.opentofu.org/hashicorp/aws"])).toBe(true);
+  expect(genericProviderSourceAllowed("registry.example.com/team/cloud", ["registry.example.com/team/cloud"])).toBe(true);
+  expect(genericProviderSourceAllowed("hashicorp/aws", ["registry.terraform.io/hashicorp/aws"])).toBe(false);
+  expect(genericProviderSourceAllowed("registry.example.com/team/cloud", ["registry.opentofu.org/team/cloud"])).toBe(false);
+  expect(genericProviderSourceAllowed("terraform.io/builtin/tofu", ["*"])).toBe(false);
+  expect(genericProviderSourceAllowed("aws", ["*"])).toBe(false);
 });
 
 test("a private address or malformed keyword never contacts the public registry", async () => {

@@ -18,6 +18,7 @@
 import "../../../styles/connection-create.css";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { ProviderFinder } from "./ProviderFinder.tsx";
+import { genericProviderSourceAllowed, providerAddress } from "./provider-registry.ts";
 import {
   createEffect,
   createMemo,
@@ -298,14 +299,18 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     { name: "", value: "" },
   ]);
   const isGenericEnvProvider = () => provider() === GENERIC_ENV_PROVIDER_OPTION;
-  /** The service accepts keys for clouds without a guided method unless operator policy restricts providers. */
-  const genericEnvAvailable = () =>
-    !providerPolicyRestricted() &&
+  /** A recipe enables custom credentials; policy still pins the exact source. */
+  const hasGenericEnvRecipe = () =>
     installedCredentialRecipes().some(
       (recipe) =>
         recipe.id === "generic-env" &&
         recipe.authModes.env !== undefined &&
         Boolean(recipe.secretPartition),
+    );
+  const genericEnvAvailable = () =>
+    hasGenericEnvRecipe() && genericProviderSourceAllowed(
+      restrictedProviderSource() ?? (isGenericEnvProvider() ? genericEnvProvider() : undefined),
+      allowedProviders(),
     );
 
   const [providerSelectEl, setProviderSelectEl] =
@@ -925,11 +930,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
 
   // Quiet advanced path: switch the add flow to the raw BYOK env editor.
   // Dropping any half-entered secret values mirrors the provider switcher.
-  const openByokEditor = () => {
-    setProvider(GENERIC_ENV_PROVIDER_OPTION);
+  const openByokEditor = (source = "") => {
     setValues({});
-    setGenericEnvProvider("");
+    setGenericEnvProvider(source);
     setEnvPairs([{ name: "", value: "" }]);
+    setProvider(GENERIC_ENV_PROVIDER_OPTION);
     clearFieldErrors();
     createFromRecipe.clearError();
     createGenericEnvProvider.clearError();
@@ -944,10 +949,9 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       clearForm();
       setProvider(group.id);
       setAuthMethod(group.options[0]?.id ?? "");
-    } else if (genericEnvAvailable()) {
+    } else if (hasGenericEnvRecipe() && genericProviderSourceAllowed(source, allowedProviders())) {
       setDisplayName("");
-      openByokEditor();
-      setGenericEnvProvider(source);
+      openByokEditor(source);
     } else {
       return false;
     }
@@ -1034,8 +1038,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     const nextPairErrors: Record<number, string> = {};
     let firstInvalidId: string | undefined;
     const name = genericEnvProvider().trim();
-    if (!name) {
-      nextProviderError = t("conn.genericEnv.providerRequired");
+    const canonicalSource = providerAddress(name);
+    if (!name || !canonicalSource) {
+      nextProviderError = name ? t("conn.find.invalid") : t("conn.genericEnv.providerRequired");
+      firstInvalidId = "connection-generic-provider";
+    } else if (!genericProviderSourceAllowed(canonicalSource, allowedProviders())) {
+      nextProviderError = t("conn.find.unavailable");
       firstInvalidId = "connection-generic-provider";
     }
     const submitValues: Record<string, string> = {};
@@ -1088,6 +1096,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       focusFieldById(firstInvalidId);
       return;
     }
+    if (!canonicalSource) return;
     const genericRecipe = installedCredentialRecipes().find(
       (recipe) =>
         recipe.id === "generic-env" &&
@@ -1101,7 +1110,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     try {
       connection = await createConnection({
         ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
-        provider: name,
+        provider: canonicalSource,
         credentialRecipe: {
           id: "generic-env",
           authMode: "env",
@@ -1161,7 +1170,9 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     !credentialRecipes.error &&
     !isGenericEnvProvider() &&
     providerOptions().length === 0 &&
-    !genericEnvAvailable();
+    !genericEnvAvailable() &&
+    !(hasGenericEnvRecipe() && !restrictedProviderSource() &&
+      allowedProviders()?.some((source) => source === "*" || Boolean(providerAddress(source))));
 
   return (
     <Show when={props.open ?? true}>
@@ -1720,7 +1731,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                     placeholder={t("conn.genericEnv.providerPlaceholder")}
                     autocomplete="off"
                     spellcheck={false}
-                    readonly={Boolean(restrictedProviderSource())}
+                    readonly={Boolean(restrictedProviderSource()) || providerPolicyRestricted()}
                   />
                 </FormField>
 
@@ -1816,7 +1827,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 variant="ghost"
                 size="sm"
                 type="button"
-                onClick={openByokEditor}
+                onClick={() => openByokEditor()}
               >
                 {t("conn.add.genericEnvOption")}
               </Button>

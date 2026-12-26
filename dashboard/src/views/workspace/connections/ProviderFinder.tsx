@@ -86,7 +86,7 @@ export function ProviderFinder(props: {
           autocomplete="off"
           spellcheck={false}
           autocapitalize="none"
-          placeholder="cloudflare/cloudflare"
+          placeholder={t("conn.genericEnv.providerPlaceholder")}
           onInput={(event) => {
             reset();
             setInput(event.currentTarget.value);
