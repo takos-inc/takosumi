@@ -694,6 +694,12 @@ export interface HostedIdentityStore {
     | HostedOidcGrantRecord
     | undefined
     | Promise<HostedOidcGrantRecord | undefined>;
+  /** `undefined` means the bounded durable history could not prove absence. */
+  hasHostedOidcGrantHistoryForSession?(input: {
+    issuerSessionId: string;
+    clientId: string;
+    subject: TakosumiSubject;
+  }): boolean | undefined | Promise<boolean | undefined>;
   findHostedOidcGrantForCode?(
     authorizationCodeHash: string,
   ):

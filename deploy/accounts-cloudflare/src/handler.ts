@@ -22,6 +22,7 @@ import {
   type JsonWebKeySet,
   type OidcClientAuthMethod,
   type OidcClientRegistration,
+  type FirstPartyIdentityConsentPin,
   rejectDisallowedPresentedSession,
   resolveSessionHashSaltConfig,
   type PasskeyHttpOptions,
@@ -263,6 +264,7 @@ export interface CreateCloudflareWorkerOptions<
   ) => Promise<ControlPlaneOperations | undefined>;
   /** Selected by the issuer composition, never by the request or client registry. */
   readonly hostedAppAuthorizationClientId?: string;
+  readonly firstPartyIdentityConsent?: FirstPartyIdentityConsentPin;
   /** Explicit callback support from the operator, never from an authorize request. */
   readonly loginCancellation?: { readonly clientId: string; readonly redirectUri: string };
   readonly resolveCapsuleAuthorizeSession?: (env: TEnv) => CapsuleAuthorizeSessionResolver | undefined;
@@ -1382,6 +1384,7 @@ async function buildAccountsHandler<TEnv extends CloudflareWorkerEnv>(
     store,
     ...(hostedSessionPolicy ? { hostedSessionPolicy: true } : {}),
     hostedAppAuthorizationClientId: options.hostedAppAuthorizationClientId,
+    firstPartyIdentityConsent: options.firstPartyIdentityConsent,
     resolveCapsuleAuthorizeSession: options.resolveCapsuleAuthorizeSession?.(env),
     workspaceMutationsFrozen: parseWorkspaceMutationsFrozen(
       env.TAKOSUMI_ACCOUNTS_WORKSPACE_MUTATIONS_FROZEN,

@@ -821,6 +821,7 @@ export class D1AccountsStore implements AccountsStore {
     return record ? { record, authority: decodeHostedGrantAuthority(row) } : undefined;
   }
   findHostedOidcGrantForSession(input: {issuerSessionId: string; clientId: string; subject: TakosumiSubject}): Promise<HostedOidcGrantRecord | undefined> { return this.#hosted.findHostedOidcGrantForSession(input); }
+  hasHostedOidcGrantHistoryForSession(input: {issuerSessionId: string; clientId: string; subject: TakosumiSubject}): Promise<boolean | undefined> { return this.#hosted.hasHostedOidcGrantHistoryForSession(input); }
   findHostedOidcGrantForCode(authorizationCodeHash: string): Promise<HostedOidcGrantRecord | undefined> { return this.#hosted.findHostedOidcGrantForCode(authorizationCodeHash); }
   revokeHostedOidcGrant(sid: string, now: number): Promise<void> { return this.#hosted.revokeHostedOidcGrant(sid, now); }
   revokeHostedOidcSessionGrants(issuerSessionId: string, now: number): Promise<void> { return this.#hosted.revokeHostedOidcSessionGrants(issuerSessionId, now); }

@@ -679,6 +679,17 @@ export class HostedIdentityRecords implements HostedIdentityStore {
         r.revokedAt === undefined,
     );
   }
+  async hasHostedOidcGrantHistoryForSession(input: {
+    issuerSessionId: string;
+    clientId: string;
+    subject: TakosumiSubject;
+  }): Promise<boolean | undefined> {
+    const records = await this.repository.query<HostedOidcGrantRecord>(
+      "hosted_oidc_grants", "issuerSessionId", input.issuerSessionId, 101,
+    );
+    if (records.length > 100) return undefined;
+    return records.some((record) => record.clientId === input.clientId && record.subject === input.subject);
+  }
   async findHostedOidcGrantForCode(
     authorizationCodeHash: string,
   ): Promise<HostedOidcGrantRecord | undefined> {

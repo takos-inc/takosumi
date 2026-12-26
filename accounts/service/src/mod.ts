@@ -59,6 +59,7 @@ import {
 import type {
   OidcAuthorizationCodeFlow,
   OidcClientRegistration,
+  FirstPartyIdentityConsentPin,
   UpstreamOAuthOptions,
   UpstreamOAuthClientRegistration,
   PasskeyHttpOptions,
@@ -66,6 +67,7 @@ import type {
 export type {
   OidcAuthorizationCodeFlow,
   OidcClientRegistration,
+  FirstPartyIdentityConsentPin,
   UpstreamOAuthOptions,
   UpstreamOAuthClientRegistration,
   PasskeyHttpOptions,
@@ -315,6 +317,7 @@ export interface AccountsHandlerOptions {
   resolveCapsuleAuthorizeSession?: CapsuleAuthorizeSessionResolver;
   /** Confidential shared RP allowed to request its own app-authorization proof. */
   hostedAppAuthorizationClientId?: string;
+  firstPartyIdentityConsent?: FirstPartyIdentityConsentPin;
   /** Durable store chosen explicitly by the production-capable composition root. */
   store: AccountsStore;
   oidcFlow?: OidcAuthorizationCodeFlow;
@@ -386,6 +389,7 @@ export interface EphemeralAccountsHandlerOptions {
   clients?: readonly OidcClientRegistration[];
   resolveCapsuleAuthorizeSession?: CapsuleAuthorizeSessionResolver;
   hostedAppAuthorizationClientId?: string;
+  firstPartyIdentityConsent?: FirstPartyIdentityConsentPin;
   store?: AccountsStore;
   upstreamOAuth?: UpstreamOAuthOptions;
   passkeys?: PasskeyHttpOptions;
@@ -486,6 +490,7 @@ export async function createEphemeralAccountsHandler(
     clients: options.clients,
     resolveCapsuleAuthorizeSession: options.resolveCapsuleAuthorizeSession,
     hostedAppAuthorizationClientId: options.hostedAppAuthorizationClientId,
+    firstPartyIdentityConsent: options.firstPartyIdentityConsent,
     store: options.store ?? new InMemoryAccountsStore(),
     upstreamOAuth: options.upstreamOAuth,
     passkeys: options.passkeys,
@@ -838,6 +843,7 @@ export function createAccountsHandler(
         operations: options.controlPlaneOperations,
         resolveCapsuleAuthorizeSession: options.resolveCapsuleAuthorizeSession,
         loginEmailAllowlist,
+        firstPartyIdentityConsent: options.firstPartyIdentityConsent,
         ...(resolveControlPlaneOperations
           ? { resolveOperations: resolveControlPlaneOperations }
           : {}),

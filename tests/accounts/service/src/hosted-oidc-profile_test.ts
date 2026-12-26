@@ -16,6 +16,7 @@ import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import { resolve } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { PostgresAccountsStore } from "../../../../accounts/service/src/postgres-store.ts";
+import type { FirstPartyIdentityConsentPin } from "../../../../accounts/service/src/auth-options.ts";
 
 const issuer = "https://issuer.example.test";
 const subject = "tsub_shared_customer" as const;
@@ -27,14 +28,14 @@ const registrations = (): OidcClientRegistration[] => ["hosted", "takoserver"].m
   ...(clientId === "hosted" ? {accessDeniedRedirectUris: ["https://hosted.example.test/auth/callback"]} : {}),
 }));
 
-async function fixture(store: AccountsStore = new InMemoryAccountsStore(), hostedAppAuthorizationClientId?: string) {
+async function fixture(store: AccountsStore = new InMemoryAccountsStore(), hostedAppAuthorizationClientId?: string, firstPartyIdentityConsent?: FirstPartyIdentityConsentPin) {
   const now = Date.now();
   await store.saveAccount({subject,email:"User@example.test",emailVerified:true,displayName:"Customer",picture:"https://images.example.test/user.png",createdAt:now,updatedAt:now});
   await store.saveAccountEmailProof?.({subject,address:"User@example.test",normalizedAddress:"User@example.test",providerId:"google",upstreamIssuer:"https://accounts.google.com",upstreamSubject:"immutable-upstream",verification:"provider",authoritative:true,observedAt:now,validUntil:now+300_000});
   const session = await rotateAccountSession({store,subject,now,ttlMs:999_999,hostedPolicy:true,freshlyAuthenticatedAt:Math.floor(now/1000)});
   const cookie = `${HOSTED_ACCOUNT_SESSION_COOKIE_NAME}=${session.sessionId}`;
   const clients = registrations();
-  const handler = await createEphemeralAccountsHandler({issuer,store,clients,hostedSessionPolicy:true,hostedAppAuthorizationClientId,allowEphemeralKeyOnHttpsIssuer:true});
+  const handler = await createEphemeralAccountsHandler({issuer,store,clients,hostedSessionPolicy:true,hostedAppAuthorizationClientId,firstPartyIdentityConsent,allowEphemeralKeyOnHttpsIssuer:true});
   const challenge = base64UrlEncodeBytes(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
   function authorizeUrl(clientId = "hosted", scope="openid email profile offline_access") {
     const url = new URL(`${issuer}/oauth/authorize`);
@@ -170,6 +171,90 @@ test("minimum-scope RP login reuses old consent and retains existing refresh aut
   expect(idTokenClaims.sid).toStartWith("hsid_");
   const retained = await f.token({ grant_type: "refresh_token", refresh_token: previous.refresh_token! });
   expect(retained.status).toBe(200);
+});
+
+test("a pinned first-party identity navigation omits only its fresh minimum-scope consent", async () => {
+  const pin = {kind:"first-party-identity", issuer, clientId:"hosted", redirectUri:"https://hosted.example.test/auth/callback"} as const;
+  const f = await fixture(undefined, undefined, pin);
+  const navigate = (url: URL, headers: Record<string,string> = {}) => f.handler(new Request(url, {
+    headers: {cookie:f.cookie,"sec-fetch-dest":"document",...headers},
+  }));
+  const first = await navigate(f.authorizeUrl("hosted", "openid email"));
+  expect(first.status).toBe(302);
+  const callback = new URL(first.headers.get("location")!);
+  expect(callback.origin).toBe("https://hosted.example.test");
+  expect(callback.searchParams.get("state")).toBe("csrf-state");
+  const exchange = await f.token({grant_type:"authorization_code",code:callback.searchParams.get("code")!,
+    redirect_uri:pin.redirectUri,code_verifier:verifier});
+  expect(exchange.status).toBe(200);
+  const tokens = await exchange.json() as {id_token:string;scope:string;refresh_token?:string};
+  expect(tokens.scope).toBe("openid email");
+  expect(tokens.refresh_token).toBeUndefined();
+  const sid = claims(tokens.id_token).sid;
+  expect(sid).toStartWith("hsid_");
+  const existing = await f.store.findHostedOidcGrant(sid as string);
+  expect(existing?.clientId).toBe("hosted");
+
+  // An unrelated client, broader authority and an explicit prompt still use consent.
+  for (const url of [f.authorizeUrl("takoserver", "openid email"),
+    f.authorizeUrl("hosted", "openid email offline_access")]) {
+    const response = await navigate(url);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('name="consent_transaction"');
+  }
+  const explicit = f.authorizeUrl("hosted", "openid email");
+  explicit.searchParams.set("prompt", "consent");
+  expect((await navigate(explicit)).status).toBe(200);
+
+  await f.store.revokeHostedOidcGrant(sid as string, Date.now());
+  const afterWithdrawal = await navigate(f.authorizeUrl("hosted", "openid email"));
+  expect(afterWithdrawal.status).toBe(200);
+  expect(await afterWithdrawal.text()).toContain('name="consent_transaction"');
+});
+
+test("first-party consent opt-in fails closed for non-navigation, mismatched pin and missing history", async () => {
+  const pin = {kind:"first-party-identity", issuer, clientId:"hosted", redirectUri:"https://hosted.example.test/auth/callback"} as const;
+  const f = await fixture(undefined, undefined, pin);
+  const url = f.authorizeUrl("hosted", "openid email");
+  const withoutNavigation = await f.handler(new Request(url, {headers:{cookie:f.cookie}}));
+  expect(withoutNavigation.status).toBe(200);
+  const silent = new URL(url);
+  silent.searchParams.set("prompt", "none");
+  const none = await f.handler(new Request(silent,{headers:{cookie:f.cookie,"sec-fetch-dest":"document"}}));
+  expect(new URL(none.headers.get("location")!).searchParams.get("error")).toBe("consent_required");
+  const wrong = await fixture(undefined, undefined, {...pin,redirectUri:"https://other.example.test/auth/callback"});
+  expect((await wrong.handler(new Request(wrong.authorizeUrl("hosted","openid email"), {
+    headers:{cookie:wrong.cookie,"sec-fetch-dest":"document"},
+  }))).status).toBe(200);
+  const unknown = await fixture(undefined, undefined, pin);
+  unknown.store.hasHostedOidcGrantHistoryForSession = async () => undefined;
+  expect((await unknown.handler(new Request(unknown.authorizeUrl("hosted","openid email"), {
+    headers:{cookie:unknown.cookie,"sec-fetch-dest":"document"},
+  }))).status).toBe(200);
+});
+
+test("D1 grant withdrawal remains visible to first-party consent on another issuer instance", async () => {
+  const db = new SqliteFakeD1();
+  const store = new D1AccountsStore(db, {sessionHashSalt:"first-party-consent-fixture"});
+  const pin = {kind:"first-party-identity", issuer, clientId:"hosted", redirectUri:"https://hosted.example.test/auth/callback"} as const;
+  const f = await fixture(store, undefined, pin);
+  const url = f.authorizeUrl("hosted", "openid email");
+  const headers = {cookie:f.cookie,"sec-fetch-dest":"document"};
+  const first = await f.handler(new Request(url,{headers}));
+  expect(first.status).toBe(302);
+  const code = new URL(first.headers.get("location")!).searchParams.get("code")!;
+  const grant = await store.findHostedOidcGrantForCode(await sha256Text(`takosumi-hosted-code:${code}`));
+  expect(grant?.sid).toStartWith("hsid_");
+  await store.revokeHostedOidcGrant(grant!.sid, Date.now());
+  const replica = new D1AccountsStore(db, {sessionHashSalt:"first-party-consent-fixture"});
+  expect(await replica.hasHostedOidcGrantHistoryForSession({
+    issuerSessionId:grant!.issuerSessionId,clientId:"hosted",subject,
+  })).toBe(true);
+  const other = await createEphemeralAccountsHandler({issuer,store:replica,clients:registrations(),
+    hostedSessionPolicy:true,firstPartyIdentityConsent:pin,allowEphemeralKeyOnHttpsIssuer:true});
+  const response = await other(new Request(url,{headers}));
+  expect(response.status).toBe(200);
+  expect(await response.text()).toContain('name="consent_transaction"');
 });
 
 test("a shared consent submitted after sign-out never starts a new sign-in", async () => {

@@ -91,6 +91,12 @@ export interface AuthTargetConfig {
     readonly redirectUris: readonly [string];
     readonly clientSecretEnv: string;
   };
+  readonly firstPartyIdentityConsent: {
+    readonly kind: "first-party-identity";
+    readonly issuer: string;
+    readonly clientId: string;
+    readonly redirectUri: string;
+  };
   readonly clients: readonly {
     readonly clientId: string;
     readonly redirectUris: readonly string[];
@@ -107,6 +113,8 @@ export function resolveAuthTarget(env: Readonly<Record<string, unknown>>): AuthT
       host: AUTH_PRODUCTION_HOST,
       workspaceBillingAuthority: AUTH_PRODUCTION_WORKSPACE_BILLING_AUTHORITY,
       hostedClient: AUTH_PRODUCTION_HOSTED_CLIENT,
+      firstPartyIdentityConsent: { kind: "first-party-identity", issuer: AUTH_PRODUCTION_ISSUER,
+        clientId: AUTH_PRODUCTION_HOSTED_CLIENT.clientId, redirectUri: AUTH_PRODUCTION_HOSTED_CLIENT.redirectUris[0] },
       clients: AUTH_PRODUCTION_CLIENTS,
       requiredClientSecrets: [AUTH_PRODUCTION_HOSTED_CLIENT.clientSecretEnv],
     };
@@ -118,6 +126,8 @@ export function resolveAuthTarget(env: Readonly<Record<string, unknown>>): AuthT
     host: AUTH_STAGING_HOST,
     workspaceBillingAuthority: AUTH_STAGING_WORKSPACE_BILLING_AUTHORITY,
     hostedClient: AUTH_STAGING_HOSTED_CLIENT,
+    firstPartyIdentityConsent: { kind: "first-party-identity", issuer: AUTH_STAGING_ISSUER,
+      clientId: AUTH_STAGING_HOSTED_CLIENT.clientId, redirectUri: AUTH_STAGING_HOSTED_CLIENT.redirectUris[0] },
     clients: AUTH_STAGING_CLIENTS,
     requiredClientSecrets: [AUTH_STAGING_HOSTED_CLIENT.clientSecretEnv],
   };

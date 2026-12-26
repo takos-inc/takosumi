@@ -31,6 +31,7 @@ import {
 import type {
   OidcAuthorizationCodeFlow,
   OidcClientRegistration,
+  FirstPartyIdentityConsentPin,
 } from "./auth-options.ts";
 import { readEnvVar } from "./read-env.ts";
 import { resolveOidcClient, type ResolvedOidcClient } from "./oidc-client-resolution.ts";
@@ -478,6 +479,40 @@ export type CapsuleAuthorizeSessionResolver = (request: Request) => Promise<
   | { kind: "unavailable" }
 >;
 
+/** This opt-in is supplied only by the issuer composition. The static client,
+ * public issuer and sole HTTPS callback must all match its exact pin. */
+function firstPartyIdentityConsentEligible(input: {
+  pin: FirstPartyIdentityConsentPin | undefined;
+  issuer: string | undefined;
+  request: Request;
+  clients: ReadonlyMap<string, OidcClientRegistration>;
+  client: ResolvedOidcClient;
+  clientId: string;
+  redirectUri: string;
+  scope: string;
+  prompt: string | null;
+}): boolean {
+  const { pin, issuer, request, clients, client, clientId, redirectUri, scope, prompt } = input;
+  if (!pin || pin.kind !== "first-party-identity" || request.method !== "GET" ||
+      request.headers.get("sec-fetch-dest") !== "document" ||
+      prompt?.split(/\s+/u).some((part) => part === "none" || part === "consent") ||
+      scope !== "openid email" || issuer !== pin.issuer ||
+      clientId !== pin.clientId || redirectUri !== pin.redirectUri ||
+      client.profile !== "shared-account" || client.enabled !== true ||
+      client.tokenEndpointAuthMethod !== "client_secret_basic" || !client.clientSecret ||
+      client.redirectUris.length !== 1 || client.redirectUris[0] !== pin.redirectUri) return false;
+  const registration = clients.get(clientId);
+  if (!registration || registration.profile !== "shared-account" || registration.enabled !== true ||
+      registration.tokenEndpointAuthMethod !== "client_secret_basic" ||
+      registration.redirectUris.length !== 1 || registration.redirectUris[0] !== pin.redirectUri) return false;
+  try {
+    const issuerUrl = new URL(pin.issuer), callback = new URL(pin.redirectUri);
+    return issuerUrl.protocol === "https:" && issuerUrl.origin === pin.issuer &&
+      callback.protocol === "https:" && callback.href === pin.redirectUri &&
+      !callback.username && !callback.password && !callback.hash;
+  } catch { return false; }
+}
+
 export async function handleAuthorize(input: {
   issuer?: string;
   request: Request;
@@ -489,6 +524,7 @@ export async function handleAuthorize(input: {
   resolveOperations?: ResolveControlPlaneOperations;
   resolveCapsuleAuthorizeSession?: CapsuleAuthorizeSessionResolver;
   loginEmailAllowlist?: LoginEmailAllowlist;
+  firstPartyIdentityConsent?: FirstPartyIdentityConsentPin;
   /**
    * Called once an authenticated request names `workspace_id` (TASK-0118
    * Phase 9 telemetry). A sign-in redirect is not a use: the authorization
@@ -521,6 +557,7 @@ async function handleAuthorizeUncached(input: {
   resolveOperations?: ResolveControlPlaneOperations;
   resolveCapsuleAuthorizeSession?: CapsuleAuthorizeSessionResolver;
   loginEmailAllowlist?: LoginEmailAllowlist;
+  firstPartyIdentityConsent?: FirstPartyIdentityConsentPin;
   observeWorkspaceRequest?: () => void;
 }): Promise<Response> {
   // OAuth authorization is a top-level navigation. A subresource request can
@@ -860,7 +897,23 @@ async function handleAuthorizeUncached(input: {
     // The redirect has already passed the normal exact registration check.
     const canDecline = input.clients.get(clientId)?.accessDeniedRedirectUris?.includes(redirectUri) === true;
     const alreadyConsented = existing && existing.revokedAt === undefined && existing.absoluteExpiresAt > now && scopeIsAllowed(scope, existing.scope.split(/\s+/u));
-    const consentRequired = !alreadyConsented || (input.url.searchParams.get("prompt") ?? "").split(/\s+/u).includes("consent");
+    const firstPartyIdentity = !alreadyConsented && firstPartyIdentityConsentEligible({
+      pin: input.firstPartyIdentityConsent, issuer: input.issuer, request: input.request,
+      clients: input.clients, client, clientId, redirectUri, scope,
+      prompt: input.url.searchParams.get("prompt"),
+    });
+    let noPriorGrant = false;
+    if (firstPartyIdentity) {
+      try {
+        noPriorGrant = await input.store.hasHostedOidcGrantHistoryForSession?.({
+          issuerSessionId, clientId, subject: session.subject,
+        }) === false;
+      } catch {
+        // An unavailable history cannot prove that consent was not withdrawn.
+      }
+    }
+    const consentRequired = (!alreadyConsented && !noPriorGrant) ||
+      (input.url.searchParams.get("prompt") ?? "").split(/\s+/u).includes("consent");
     if (consentRequired && input.request.method !== "POST") {
       if (input.url.searchParams.get("prompt") === "none") return hostedAuthorizeError(redirectUri,input.url.searchParams.get("state"),"consent_required");
       const transaction = hostedOpaqueId("hcons_");

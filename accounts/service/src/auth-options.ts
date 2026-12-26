@@ -7,6 +7,14 @@ export interface OidcAuthorizationCodeFlow {
   issueIdToken: (claims: Record<string, unknown>) => Promise<string>;
 }
 
+/** Trusted issuer composition only. A browser authorize request cannot set it. */
+export interface FirstPartyIdentityConsentPin {
+  readonly kind: "first-party-identity";
+  readonly issuer: string;
+  readonly clientId: string;
+  readonly redirectUri: string;
+}
+
 export interface OidcClientRegistration {
   /** Identity-only first-party registration; existing static/Capsule clients are unchanged. */
   profile?: "shared-account";
