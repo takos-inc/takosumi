@@ -15,22 +15,6 @@ function activityKey() {
     "sub_portable_e2e", "sub_portable_e2e", "ws_alpha",
   ])).digest("hex");
 }
-function preparingInstallStatus(id: string) {
-  const capsuleId = "cap_pending_notes";
-  const planRunId = "plan_pending_notes";
-  const now = new Date().toISOString();
-  return {
-    installPlan: {
-      id, workspaceId: "ws_alpha", createdBy: "sub_portable_e2e", mode: "attempt", operation: "install",
-      requestDigest: "sha256:fixture", source: { name: "Pending Notes", url: "https://example.test/notes.git", ref: "main", path: "." },
-      capsule: { name: "Pending Notes", environment: "production" }, options: {}, phase: "reviewable",
-      capsuleId, planRunId, generation: 1, createdAt: now, updatedAt: now,
-    },
-    backgroundInstall: { stage: "preparing" },
-    nextAction: "review_run", userAction: { kind: "review_run", capsuleId, planRunId },
-    links: { self: `/api/v1/install-plans/${id}` },
-  };
-}
 function initialsFit(label: Element): boolean {
   const text = document.createRange();
   text.selectNodeContents(label);
@@ -638,10 +622,8 @@ export function registerHomeSearchCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
-    test("an empty Home keeps Store available and lets a person retry an unavailable install status", async ({ page }) => {
+    test("an empty Home ignores an install pointer and keeps Store available", async ({ page }) => {
       const attemptId = "gip_0000000000000000";
-      const held = heldResponse();
-      const retryHeld = heldResponse();
       const writes: string[] = [];
       let statusReads = 0;
       await page.clock.install();
@@ -660,52 +642,27 @@ export function registerHomeSearchCases(mode: string): void {
         const headers = route.request().headers()[sharedRead] === "1" ? { [sharedRead]: "1" } : undefined;
         return route.fulfill({ headers, json: { ...(projection === "home" ? { projection: "home" } : {}), apps: [] } });
       });
-      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, async route => {
+      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, route => {
         statusReads++;
-        if (statusReads === 1) {
-          await held.ready;
-          return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
-        }
-        await retryHeld.ready;
-        return route.fulfill({ json: preparingInstallStatus(attemptId) });
+        return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
       });
-      try {
-        await page.goto("/", { waitUntil: "domcontentloaded" });
-        const home = page.getByTestId("home-apps");
-        await expect.poll(() => statusReads).toBe(1);
-        await expect(home.getByRole("alert")).toHaveCount(0);
-        await expect(home.getByText("Checking installs…", { exact: true })).toBeVisible();
-        await expect(home.getByRole("heading", { name: "Your apps" })).toBeVisible();
-        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toBeVisible();
-        await expect(home.locator(".av-tile-skel, .av-start")).toHaveCount(0);
-        held.release();
-        await expect(home.getByRole("alert")).toHaveText("Couldn’t check installation progress.");
-        await expect(home.getByRole("heading", { name: "Your apps" })).toBeVisible();
-        await expect(home.getByRole("heading", { name: "No apps yet" })).toHaveCount(0);
-        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toHaveAttribute("href", "/new");
-        expect(await home.evaluate(element => element.scrollWidth <= window.innerWidth)).toBe(true);
-
-        const retry = home.getByRole("button", { name: "Retry", exact: true });
-        await retry.focus();
-        await page.keyboard.press("Enter");
-        await expect.poll(() => statusReads).toBe(2);
-        await expect(retry).toHaveAttribute("aria-busy", "true");
-        await expect(retry).toBeFocused();
-        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toBeVisible();
-        retryHeld.release();
-        await expect(home.locator(".av-install-tile")).toContainText("Preparing");
-        await expect(home.locator(".av-install-tile")).toBeFocused();
-        expect(statusReads).toBe(2);
-        expect(writes).toEqual([]);
-      } finally {
-        held.release();
-        retryHeld.release();
-      }
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await expect(home.getByRole("heading", { name: "No apps yet" })).toBeVisible();
+      const browse = home.getByRole("link", { name: "Find apps", exact: true });
+      await expect(browse).toHaveAttribute("href", "/new");
+      await expect(home.getByTestId("home-install-activity")).toHaveCount(0);
+      await expect(home.getByRole("alert")).toHaveCount(0);
+      await page.clock.fastForward(2_000);
+      expect(statusReads).toBe(0);
+      expect(await home.evaluate(element => element.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(writes).toEqual([]);
+      await browse.click();
+      await expect(page).toHaveURL(/\/new$/u);
     });
 
-    test("an unavailable install status does not hide existing Home apps", async ({ page }) => {
+    test("a stored install pointer cannot interrupt existing Home apps or search", async ({ page }) => {
       const attemptId = "gip_0000000000000000";
-      const held = heldResponse();
       let statusReads = 0;
       const writes: string[] = [];
       const start = Date.now();
@@ -730,49 +687,33 @@ export function registerHomeSearchCases(mode: string): void {
           ...(q ? { apps: [], appliedQuery: q } : { apps: [app("existing_home_app", "既存アプリ")] }),
         }, headers });
       });
-      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, async route => {
+      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, route => {
         statusReads++;
-        await held.ready;
-        if (statusReads > 1) return route.fulfill({ json: preparingInstallStatus(attemptId) });
         return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
       });
-      try {
-        await page.goto("/", { waitUntil: "domcontentloaded" });
-        const home = page.getByTestId("home-apps");
-        const existing = home.getByTestId("home-app");
-        await expect(existing).toContainText("既存アプリ");
-        await expect.poll(() => statusReads).toBe(1);
-        await expect(home.getByRole("alert")).toHaveCount(0);
-        await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
-        const notice = home.getByText("インストールを確認中", { exact: true });
-        const progress = home.locator(".av-home-check");
-        await expect(notice).toHaveCount(0);
-        await expect(progress).not.toHaveAttribute("role", "status");
-        const originalTop = await existing.evaluate(tile => tile.getBoundingClientRect().top);
-        await page.clock.fastForward(400);
-        await expect(notice).toBeVisible();
-        await expect(progress).toHaveAttribute("role", "status");
-        expect(await existing.evaluate(tile => tile.getBoundingClientRect().top)).toBe(originalTop);
-        held.release();
-        await expect(home.getByRole("alert")).toHaveText("インストール状況を確認できません。");
-        await expect(progress).not.toHaveAttribute("role", "status");
-        await expect(home.getByTestId("home-app")).toContainText("既存アプリ");
-        const query = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "pending");
-        await home.getByRole("searchbox").fill("pending");
-        await page.clock.fastForward(250);
-        await query;
-        await expect(home.getByTestId("home-app")).toHaveCount(0);
-        await expect(home.getByRole("alert")).toBeVisible();
-        await expect(home.locator(".av-search-empty")).toHaveCount(0);
-        await home.getByRole("button", { name: "再試行", exact: true }).press("Enter");
-        await expect(home.locator(".av-install-tile")).toBeFocused();
-        await expect(home.getByRole("searchbox")).toHaveValue("pending");
-        await expect(home.getByRole("alert")).toHaveCount(0);
-        expect(statusReads).toBe(2);
-        expect(writes).toEqual([]);
-      } finally {
-        held.release();
-      }
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      const existing = home.getByTestId("home-app");
+      await expect(existing).toContainText("既存アプリ");
+      await expect(existing.getByRole("link")).toHaveAttribute("href", "/apps/existing_home_app");
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      const originalTop = await existing.evaluate(tile => tile.getBoundingClientRect().top);
+      await page.clock.fastForward(2_000);
+      expect(statusReads).toBe(0);
+      await expect(home.getByTestId("home-install-activity")).toHaveCount(0);
+      await expect(home.getByRole("alert")).toHaveCount(0);
+      expect(await existing.evaluate(tile => tile.getBoundingClientRect().top)).toBe(originalTop);
+      const query = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "pending");
+      await home.getByRole("searchbox").fill("pending");
+      await page.clock.fastForward(250);
+      await query;
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+      await expect(home.locator(".av-search-empty")).toBeVisible();
+      await expect(home.getByRole("alert")).toHaveCount(0);
+      await home.getByRole("button", { name: "すべてのアプリを表示" }).click();
+      await expect(existing).toContainText("既存アプリ");
+      expect(statusReads).toBe(0);
+      expect(writes).toEqual([]);
     });
 
     test("applied-query search follows an empty candidate page without showing false no-results", async ({ page }) => {
