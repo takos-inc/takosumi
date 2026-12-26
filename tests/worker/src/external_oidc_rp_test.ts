@@ -165,15 +165,21 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
       { now: () => nowMs },
     ))!;
     expect(sessionRes.status).toBe(200);
-    expect(await sessionRes.json()).toEqual({
-      authenticated: true,
-      accountId: "tsub_alice_01",
-      email: "alice@example.test",
-      emailVerified: true,
-      expiresAt: nowMs + 3 * 24 * 60 * 60 * 1000,
-    });
+    expect(sessionRes.headers.get("cache-control")).toBe("no-store");
+    expect(await sessionRes.json()).toEqual({ authenticated: true });
+    expect(await authenticateExternalOidcRequest(
+      new Request(`${PROD_ORIGIN}/api/v1/apps`, { headers: { cookie: sessionCookie } }),
+      config,
+      nowMs,
+    )).toEqual({ kind: "authenticated", accountId: "tsub_alice_01", email: "alice@example.test", emailVerified: true });
 
     const tampered = `${sessionCookie.slice(0, -4)}AAAA`;
+    const tamperedHealth = (await handleExternalOidcRoute(
+      new Request(`${PROD_ORIGIN}/auth/oidc/session`, { headers: { cookie: tampered } }),
+      config,
+      { now: () => nowMs },
+    ))!;
+    expect(await tamperedHealth.json()).toEqual({ authenticated: false });
     expect(
       await authenticateExternalOidcRequest(
         new Request(`${PROD_ORIGIN}/api/v1/apps`, { headers: { cookie: tampered } }),

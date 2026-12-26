@@ -330,13 +330,10 @@ export async function handleExternalOidcRoute(
     if (!session) {
       return noStoreJson({ authenticated: false }, 200);
     }
-    return noStoreJson({
-      authenticated: true,
-      accountId: session.accountId,
-      ...(session.email ? { email: session.email } : {}),
-      ...(typeof session.emailVerified === "boolean" ? { emailVerified: session.emailVerified } : {}),
-      expiresAt: session.expiresAt,
-    }, 200);
+    // This is only an RP availability check. The dashboard deliberately
+    // accepts one boolean field and obtains identity from its separate
+    // authenticated bootstrap; never expose profile fields here.
+    return noStoreJson({ authenticated: true }, 200);
   }
 
   return undefined;
