@@ -64,6 +64,8 @@ async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, s
     profile.lifecycle.state !== "active" || profile.availability.state !== "available" ||
     profile.executionEvidenceAuthority?.executorArtifact.immutable !== true ||
     profile.executionEvidenceAuthority.executorArtifact.digest !== target.imageDigest ||
+    profile.secretExposurePolicy?.providerCredentials !== "runner-only" ||
+    profile.secretExposurePolicy.tenantWorkerOperatorSecrets !== "forbidden" ||
     connection.id !== target.connectionId || connection.ownerAccountId !== subject ||
     connection.status !== "verified") return;
   const physical = await db.prepare("select connection_json,status,space_id,owner_account_id from connections where id=?")
@@ -211,7 +213,8 @@ export function withD1CustomerRunnerEnrollment(
     registration.target.executorId !== target.executorId ||
     registration.target.imageDigest !== target.imageDigest) unavailable();
   const prior = registration.host.availabilityVerifier;
-  return { ...registration, host: { ...registration.host, enrollmentOptionId: hostOption.hostOptionId,
+  return { ...registration, trustedProfileId: hostOption.profileId,
+    host: { ...registration.host, enrollmentOptionId: hostOption.hostOptionId,
     async availabilityVerifier() {
       if (!await currentD1CustomerRunnerEnrollment(db, hostOption)) return false;
       return prior ? await prior().catch(() => false) === true : true;

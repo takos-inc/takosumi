@@ -2,7 +2,8 @@ import { bindConnectionReader } from "./connection_recovery.ts";
 import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import { D1AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import {
-  createConnectionRunner, proposeCustomerRunner, type ConnectionRunnerHost, type ConnectionRunnerInvocation, type ConnectionRunnerTarget,
+  createConnectionRunner, proposeCustomerRunner, pinDormantCustomerExecutor,
+  type ConnectionRunnerHost, type ConnectionRunnerInvocation, type ConnectionRunnerTarget,
 } from "../../core/domains/deploy-control/connection_runner.ts";
 import {
   prepareConnectionLaunch, refuseConnectionLaunch as refused, type LaunchApproval,
@@ -415,6 +416,8 @@ export interface D1LaunchControl extends RunExecutionControl {
 
 export type D1RunnerRegistration = {
   readonly target: ConnectionRunnerTarget;
+  /** Trusted static catalog pin allows construction before this Connection exists. */
+  readonly trustedProfileId?: string;
   readonly profile: Omit<RunnerProfile, "id" | "executorId">;
   readonly host: Omit<ConnectionRunnerHost<LaunchApproval, D1LaunchControl>,
     "getOwnership" | "getConnection" | "imageArtifact"> & {
@@ -454,7 +457,7 @@ export async function d1ConnectionRunnerComposition(
   const profiles: RunnerProfile[] = [];
   const executors = new Map<string, OpenTofuRunner>();
   const reserved = new Set([DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID]);
-  for (const { host, profile, target } of registrations) {
+  for (const { host, profile, target, trustedProfileId } of registrations) {
     const { executorId } = target;
     // platformExecutionEvidenceReleasePins binds the relay to runnerArtifact
     // and the OCI image to executorArtifact. Never accept the relay as the image.
@@ -462,7 +465,7 @@ export async function d1ConnectionRunnerComposition(
     if (reserved.has(executorId) ||
         artifact?.immutable !== true || artifact.digest !== target.imageDigest) refused();
     reserved.add(executorId);
-    const binding = await createConnectionRunner<LaunchApproval>(target, {
+    const createBinding = () => createConnectionRunner<LaunchApproval>(target, {
       ...(target.computeProvider === "operator" ? {} : { sourceSyncSupported: true }),
       ...(target.computeProvider === "operator" ? {} : { compatibilityCheckSupported: true }),
       imageArtifact: "executorArtifact",
@@ -486,12 +489,65 @@ export async function d1ConnectionRunnerComposition(
             return dispatch(executor, receipt, checkClaim);
           }, approval);
       },
-    }).catch((error: unknown) => {
+    });
+    const binding = await createBinding().catch((error: unknown) => {
       if (error instanceof OpenTofuControllerError &&
           (error.details as { reason?: string } | undefined)?.reason === "runner_connection_unavailable") return undefined;
       throw error;
     });
-    if (!binding) continue;
+    if (!binding) {
+      // The account can add its existing Connection after this Worker isolate
+      // started. Keep only the operator-pinned, inert executor in the catalog.
+      if (target.computeProvider === "operator" || !trustedProfileId ||
+        !host.availabilityVerifier || !host.enrollmentOptionId ||
+        !/^oci-[a-f0-9]{64}$/u.test(trustedProfileId) || !host.imagePolicy ||
+        (host.launchVerifier && (host.launchVerifier.profileId !== trustedProfileId ||
+          host.launchVerifier.imageDigest !== target.imageDigest))) continue;
+      let dormant!: OpenTofuRunner;
+      let image: OpenTofuRunner["connectionImage"];
+      const resolve = async (): Promise<OpenTofuRunner> => {
+        const live = await createBinding();
+        if (live.profileId !== trustedProfileId) {
+          throw new OpenTofuControllerError("failed_precondition", "Runner connection is unavailable.",
+            { reason: "runner_connection_unavailable" });
+        }
+        bindConnectionReader(dormant, target, live.connectionRevision, live.profileId, host.withIsolatedRunner);
+        image = live.runner.connectionImage;
+        return live.runner;
+      };
+      dormant = Object.freeze({
+        customerOwnerAccountId: target.ownerAccountId,
+        computeProvider: "customer" as const,
+        get connectionImage() { return image; },
+        async connectionTarget(value, workspace) {
+          const live = await resolve();
+          if (!live.connectionTarget) refused();
+          return live.connectionTarget(value, workspace);
+        },
+        async plan(job, control) { return (await resolve()).plan(job, control); },
+        async apply(job, control) { return (await resolve()).apply(job, control); },
+        async destroy(job, control) {
+          const live = await resolve();
+          if (!live.destroy) refused();
+          return live.destroy(job, control);
+        },
+        async sourceSync(job, control) {
+          const live = await resolve();
+          if (!live.sourceSync) refused();
+          return live.sourceSync(job, control);
+        },
+        async readCapsuleSourceFiles(job, control) {
+          const live = await resolve();
+          if (!live.readCapsuleSourceFiles) refused();
+          return live.readCapsuleSourceFiles(job, control);
+        },
+      } satisfies OpenTofuRunner);
+      if (host.launchVerifier) pinDormantCustomerExecutor(dormant, trustedProfileId, executorId, target.imageDigest);
+      profiles.push({ ...profile, id: trustedProfileId, executorId });
+      executors.set(executorId, dormant);
+      continue;
+    }
+    if (trustedProfileId && binding.profileId !== trustedProfileId) continue;
     profiles.push({ ...profile, id: binding.profileId, executorId });
     bindConnectionReader(binding.runner, target, binding.connectionRevision, binding.profileId, host.withIsolatedRunner);
     executors.set(executorId, binding.runner);
@@ -513,7 +569,7 @@ export async function resolveD1RunnerExecutors(db: D1Database, options: {
     const profile = options.runnerProfiles?.find(item => item.executorId === target.executorId);
     if (!profile) continue;
     if (profile.id === options.defaultRunnerProfileId || executors.has(target.executorId) || catalog.has(target.executorId)) refused();
-    catalog.set(target.executorId, { target, host, profile });
+    catalog.set(target.executorId, { target, host, profile, trustedProfileId: profile.id });
   }
   if (catalog.size) {
     const active = await d1ConnectionRunnerComposition(db, [...catalog.values()]);

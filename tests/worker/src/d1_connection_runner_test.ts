@@ -5,6 +5,7 @@ import {
   fakeProviderVault, fixtureExecutionEvidence, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority, seedCapsuleModel,
 } from "../../helpers/deploy-control/model_fixture.ts";
 import { D1AppOwnershipStore } from "../../../core/domains/app-ownership/store.ts";
+import { customerExecutorPin } from "../../../core/domains/deploy-control/connection_runner.ts";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
 import { createDefaultRunnerProfiles, OpenTofuController, RUN_HEARTBEAT_STALE_MS, applyExpectedGuardFromPlanRun } from "../../../core/domains/deploy-control/mod.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
@@ -115,10 +116,12 @@ test("a precomposed customer executor activates through exact D1 enrollment", as
   const hostOption = { hostOptionId: profileId, destinationLabel: "My cloud", target,
     profileId, imagePolicy, canRunInWorkspace: registration.host.canRunInWorkspace };
   const gated = withD1CustomerRunnerEnrollment(db, hostOption, { ...registration,
-    host: { ...registration.host, imagePolicy } });
+    host: { ...registration.host, imagePolicy,
+      launchVerifier: { profileId, imageDigest: target.imageDigest, verify: async () => true } } });
   const composed = await d1ConnectionRunnerComposition(db, [gated]);
   const runner = composed.executors!.get(target.executorId)!;
   const profile = composed.profiles[0]!;
+  expect(customerExecutorPin(runner, profile)).toBe(target.imageDigest);
   await expect(runner.connectionTarget!(profile, workspaceId)).rejects.toThrow("unavailable");
   const gatedController = new OpenTofuController({ store,
     appOwnership: new D1AppOwnershipStore(db, store), runnerProfiles: [...createDefaultRunnerProfiles(1), profile],
@@ -139,6 +142,32 @@ test("a precomposed customer executor activates through exact D1 enrollment", as
   expect(await port.remove({ subject: ownerAccountId, id: enrolled.registration.id, expectedRevision: 1 })).toBe(true);
   await expect(runner.connectionTarget!(profile, workspaceId)).rejects.toThrow("unavailable");
   expect((await gatedController.listRunnerProfiles(ownerAccountId)).runnerConnectionNames).toBeUndefined();
+});
+
+test("a warm isolate activates its pinned dormant executor after the customer adds a Connection", async () => {
+  const { db, store, registration, profileId } = await fixture();
+  await store.deleteConnection(connection.id);
+  const imagePolicy = { standardExecutorId: target.executorId, standardImageDigest: target.imageDigest,
+    label: "Customer cloud", verify: async () => ({ imageDigest: target.imageDigest, trusted: true, compatible: true }) };
+  const hostOption = { hostOptionId: profileId, destinationLabel: "My cloud", target,
+    profileId, imagePolicy, canRunInWorkspace: registration.host.canRunInWorkspace };
+  const gated = withD1CustomerRunnerEnrollment(db, hostOption, { ...registration,
+    host: { ...registration.host, imagePolicy,
+      launchVerifier: { profileId, imageDigest: target.imageDigest, verify: async () => true } } });
+  const composed = await d1ConnectionRunnerComposition(db, [gated]);
+  expect(composed.profiles[0]?.id).toBe(profileId);
+  const runner = composed.executors!.get(target.executorId)!;
+  expect(customerExecutorPin(runner, composed.profiles[0]!)).toBe(target.imageDigest);
+  await expect(runner.connectionTarget!(composed.profiles[0]!, workspaceId)).rejects.toThrow("unavailable");
+  await store.putConnection(connection);
+  const port = createD1CustomerRunnerRegistrationPort(db, [hostOption]);
+  const option = (await port.list(ownerAccountId, workspaceId)).options[0]!;
+  await port.register({ subject: ownerAccountId, connectionId: connection.id,
+    hostOptionId: profileId, expectedConnectionRevision: option.expectedConnectionRevision,
+    workspaceId, acceptedCustomerComputeCost: true });
+  expect(await runner.connectionTarget!(composed.profiles[0]!, workspaceId)).toBe(connection.displayName);
+  await store.putConnection({ ...connection, updatedAt: "2026-12-18T00:00:00Z" });
+  await expect(runner.connectionTarget!(composed.profiles[0]!, workspaceId)).rejects.toThrow("unavailable");
 });
 
 test("a Worker connection pins the OCI executor, never the relay bundle", async () => {

@@ -114,6 +114,16 @@ export function customerExecutorPin(runner: OpenTofuRunner | undefined, profile:
   return pin && pin.profileId === profile.id && pin.executorId === profile.executorId ? pin.imageDigest : undefined;
 }
 
+/** Trusted host precomposition; dispatch still resolves the current Connection. */
+export function pinDormantCustomerExecutor(
+  runner: OpenTofuRunner, profileId: string, executorId: string, imageDigest: string,
+): void {
+  if (!/^oci-[a-f0-9]{64}$/u.test(profileId) ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(executorId) ||
+    !/^sha256:[a-f0-9]{64}$/u.test(imageDigest) || customerPins.has(runner)) unavailable();
+  customerPins.set(runner, { profileId, executorId, imageDigest });
+}
+
 type ReviewHost = Pick<ConnectionRunnerHost, "getConnection" | "canRunInWorkspace" | "imagePolicy">;
 
 async function reviewTarget(input: ConnectionRunnerTarget, host: ReviewHost,
