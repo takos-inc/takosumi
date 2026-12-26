@@ -140,13 +140,16 @@ async function claimD1ConnectionCompatibilityLaunch(
     planJson = planRow.record_json;
     let plan: { id?: string; workspaceId?: string; actorSubject?: string; createdBy?: string;
       operation?: string; mode?: string; phase?: string; sourceId?: string;
+      sourceSnapshotId?: string; compatibilityCheckRunId?: string;
       options?: { runnerProfileId?: string }; expiresAt?: string; creationAttempted?: boolean };
     try { plan = JSON.parse(planJson) as typeof plan; } catch { refused(); }
     if (plan.id !== planId || plan.workspaceId !== input.workspaceId ||
       plan.actorSubject !== input.ownerAccountId || plan.createdBy !== input.ownerAccountId ||
       plan.operation !== "install" || plan.mode !== "attempt" ||
       plan.phase !== "analyzing_compatibility" || plan.creationAttempted ||
-      plan.sourceId !== input.sourceId || plan.options?.runnerProfileId !== input.profileId ||
+      plan.sourceId !== input.sourceId || plan.sourceSnapshotId !== input.sourceSnapshotId ||
+      plan.compatibilityCheckRunId !== input.runId ||
+      plan.options?.runnerProfileId !== input.profileId ||
       !plan.expiresAt || Date.parse(plan.expiresAt) <= Date.now()) refused();
   }
   const { lease, approvalDigest, invocationDigest, deadline } = prepared;
@@ -195,6 +198,9 @@ async function claimD1ConnectionCompatibilityLaunch(
             and json_extract(g.record_json,'$.operation')='install'
             and json_extract(g.record_json,'$.createdBy')=?8
             and json_extract(g.record_json,'$.options.runnerProfileId')=?10
+            and json_extract(g.record_json,'$.sourceId')=s.id
+            and json_extract(g.record_json,'$.sourceSnapshotId')=ss.id
+            and json_extract(g.record_json,'$.compatibilityCheckRunId')=r.id
             and json_extract(g.record_json,'$.creationAttempted') is null
             and json_extract(g.record_json,'$.expiresAt')>strftime('%Y-%m-%dT%H:%M:%fZ','now'))`}`;
   const params = [approvalDigest, invocationDigest, input.runId, input.sourceId,

@@ -294,6 +294,7 @@ test("pre-app compatibility claim pins the physical lease, policy, archive and l
   const snapshot = { id: snapshotId, sourceId, workspaceId, archiveRef, archiveDigest };
   const plan = { id: planId, workspaceId, actorSubject: ownerAccountId, createdBy: ownerAccountId,
     operation: "install", mode: "attempt", phase: "analyzing_compatibility", sourceId,
+    sourceSnapshotId: snapshotId, compatibilityCheckRunId: runId,
     options: { runnerProfileId: profileId }, expiresAt: new Date(Date.now() + 120_000).toISOString() };
   const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
     sourceId, sourceSnapshotId: snapshotId, runnerProfileId: profileId,
@@ -333,6 +334,9 @@ test("pre-app compatibility claim pins the physical lease, policy, archive and l
   await check();
   await expect(claimD1ConnectionLaunch(db, invocation, control, approval()))
     .rejects.toThrow("not admitted");
+  await db.prepare("update git_install_plans set record_json=? where id=?")
+    .bind(JSON.stringify({ ...plan, sourceSnapshotId: "snap_replaced" }), planId).run();
+  await expect(check()).rejects.toThrow("not admitted");
   await db.prepare("update git_install_plans set phase='failed' where id=?").bind(planId).run();
   await expect(check()).rejects.toThrow("not admitted");
 });
