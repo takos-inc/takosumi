@@ -110,6 +110,7 @@ COPY lib/rootgen/src/mod.ts ./lib/rootgen/src/mod.ts
 COPY core/shared/open-tofu-state-metadata.ts ./core/shared/open-tofu-state-metadata.ts
 COPY core/shared/private_run_file_refresh.ts ./core/shared/private_run_file_refresh.ts
 COPY core/shared/app_source_archive_roots.ts ./core/shared/app_source_archive_roots.ts
+COPY core/shared/git_semver_tags.ts ./core/shared/git_semver_tags.ts
 COPY runner/entrypoint.ts ./runner/entrypoint.ts
 # entrypoint.ts is a thin re-export/server shell; the runner implementation
 # lives in runner/lib/*.ts (P3 god-file split). These MUST be copied or the

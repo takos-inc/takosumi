@@ -38,6 +38,7 @@ test("runner image copies the whole runtime import closure", async () => {
     "contract/repository-manifest.ts",
     "contract/sources.ts",
     "core/shared/app_source_archive_roots.ts",
+    "core/shared/git_semver_tags.ts",
     "core/shared/open-tofu-state-metadata.ts",
     "core/shared/private_run_file_refresh.ts",
     "lib/opentofu-configuration/src/mod.ts",

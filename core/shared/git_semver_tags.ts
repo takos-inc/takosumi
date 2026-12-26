@@ -10,7 +10,7 @@
 import {
   assertHostNotBlocked,
   BlockedHostError,
-} from "takosumi-contract/reference/host-blocklist";
+} from "../../contract/reference/host-blocklist.ts";
 
 export const STABLE_TAG_DISCOVERY_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 export const STABLE_TAG_DISCOVERY_MAX_CANDIDATES = 10_000;
