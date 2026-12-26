@@ -366,15 +366,22 @@
     transform: translateX(-50%);
     margin: 0;
     padding: var(--tg-s-2);
-    border: 1px solid var(--tg-line);
     border-radius: var(--tg-r-lg);
-    background: var(--tg-bg-elev);
     box-shadow: var(--tg-shadow-md);
   }
-  .iv-app-surface > .iv-start .iv-decision .iv-action-row > .tg-btn-primary,
+  .iv-app-surface > .iv-start .iv-decision .iv-action-row {
+    border: 1px solid var(--tg-line);
+    background: var(--tg-bg-elev);
+  }
+  .iv-app-surface > .iv-start .iv-decision .iv-action-row > .tg-btn-primary {
+    width: 100%;
+  }
   .iv-app-surface > .iv-start > .iv-execution-consent > .tg-btn-primary,
   .iv-app-surface > .iv-start > .iv-execution-blocked .install-recovery > .tg-btn-primary {
-    width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+    min-height: max(44px, var(--tg-control-height));
   }
 }
 

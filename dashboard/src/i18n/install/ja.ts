@@ -207,7 +207,7 @@ export const jaInstall = {
   "installStore.executionConsentCap": "今回の準備（取得元の同期と互換性確認の合計）は最大10分、開始した1分ごとに $0.01 で、承認する上限は合計 $0.10 です。",
   "installStore.planExecutionConsentCap": "次の内容確認とインストールは合わせて1つの作業です。最大10分、開始した1分ごとに $0.01、承認する上限は合計 $0.10 です。月 $2 の基本料はもう一度かかりません。",
   "installStore.planExecutionConsentButton": "実行料金を承認してインストール",
-  "installStore.executionConsentButton": "実行料金を承認して続ける",
+  "installStore.executionConsentButton": "上限 $0.10 の実行料金を承認して続ける",
   "installStore.executionConsentHint": "この承認は選んだ実行先と現在の料金確認に限ります。アプリの稼働料金は、後の内容確認で別に確認します。",
   "installStore.executionChecking": "実行先と料金を確認しています…",
   "installStore.executionReviewChanged": "実行先または料金確認が変わりました。ここでは開始していません。内容を確認し直してください。",
