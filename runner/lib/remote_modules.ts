@@ -6,8 +6,9 @@
  */
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { tmpdir } from "node:os";
 import {
-  chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile,
+  chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -32,6 +33,8 @@ const REGISTRY_PART = /^[A-Za-z0-9_-]+$/;
 const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const MAX_REGISTRY_RESPONSE_BYTES = 128 * 1024;
 const MAX_MODULE_CONFIG_FILE_BYTES = 1024 * 1024;
+const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
+const MAX_ARCHIVE_FILE_BYTES = 64 * 1024 * 1024;
 const utf8 = new TextEncoder();
 
 export interface RegistryResponse {
@@ -56,6 +59,8 @@ export interface RemoteModuleMaterializeOptions {
   /** Test/connector seam. A checked-out full commit must be returned. */
   readonly cloneGit: (request: RemoteGitCloneRequest) => Promise<{ resolvedCommit: string }>;
   readonly registryRequest?: (url: string, signal?: AbortSignal) => Promise<RegistryResponse>;
+  /** Isolated test seam; default uses DNS-pinned credential-free cURL. */
+  readonly archiveRequest?: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
 }
 
 export interface RemoteModuleLock {
@@ -66,6 +71,7 @@ export interface RemoteModuleLock {
     readonly dir: string;
     readonly version?: string;
     readonly resolvedCommit?: string;
+    readonly archiveSha256?: string;
   }[];
   readonly files: readonly {
     readonly path: string;
@@ -204,12 +210,16 @@ function parseRegistrySource(source: string, version: string | undefined): Parse
   return { host, namespace, name, system, subdir };
 }
 
-async function registryGitLocation(
+type PackageLocation =
+  | { readonly kind: "git"; readonly git: ParsedGitSource }
+  | { readonly kind: "archive"; readonly url: string; readonly subdir: string | null };
+
+async function registryPackageLocation(
   source: ParsedRegistrySource,
   version: string,
   request: (url: string, signal?: AbortSignal) => Promise<RegistryResponse>,
   signal?: AbortSignal,
-): Promise<ParsedGitSource> {
+): Promise<PackageLocation> {
   const discoveryUrl = `https://${source.host}/.well-known/terraform.json`;
   const discovery = await request(discoveryUrl, signal);
   if (discovery.status !== 200 || discovery.body.length > MAX_REGISTRY_RESPONSE_BYTES) {
@@ -236,9 +246,169 @@ async function registryGitLocation(
     catch { throw new Error("Module Registry download response is invalid"); }
   }
   if (typeof location !== "string") throw new Error("Module Registry download location is unavailable");
-  const git = parseGitSource(location, false);
-  if (source.subdir && git.subdir) throw new Error("Module Registry subdirectory is ambiguous");
-  return { ...git, subdir: source.subdir ?? git.subdir };
+  if (location.startsWith("git::") || location.startsWith("github.com/")) {
+    const git = parseGitSource(location, false);
+    if (source.subdir && git.subdir) throw new Error("Module Registry subdirectory is ambiguous");
+    return { kind: "git", git: { ...git, subdir: source.subdir ?? git.subdir } };
+  }
+  const url = new URL(location, downloadUrl);
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+    throw new Error("Module Registry archive location is not a credential-free HTTPS URL");
+  }
+  return { kind: "archive", url: url.toString(), subdir: source.subdir };
+}
+
+/** Download a Registry archive with the same credential-free, pinned transport as discovery. */
+export async function publicArchiveRequest(url: string, signal?: AbortSignal): Promise<Uint8Array> {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error("Module archive URL is not credential-free HTTPS");
+  }
+  const addresses = await assertResolvedHostNotBlocked(parsed.hostname, "module archive host");
+  const address = addresses[0];
+  if (!address) throw new Error("Module archive host has no public address");
+  const pinned = address.includes(":") ? `[${address}]` : address;
+  const scratch = await mkdtemp(join(tmpdir(), "takosumi-module-archive-"));
+  try {
+    const target = join(scratch, "archive.zip");
+    const result = await runCommand([
+      "curl", "-q", "--silent", "--show-error", "--noproxy", "*", "--proto", "=https",
+      "--max-redirs", "0", "--connect-timeout", "10", "--max-time", "120",
+      "--max-filesize", String(MAX_ARCHIVE_BYTES), "--resolve",
+      `${parsed.hostname}:${parsed.port || "443"}:${pinned}`, "--output", target,
+      "--write-out", "%{http_code}", url,
+    ], { cwd: scratch, context: { env: {
+      ...baseCommandEnv(), HOME: "/dev/null", XDG_CONFIG_HOME: "/dev/null", CURL_HOME: "/dev/null",
+    }, ...(signal ? { signal } : {}) }, outputLimitBytes: 128 });
+    if (result.exitCode !== 0 || result.stdout.trim() !== "200") {
+      throw new Error("Module archive request failed");
+    }
+    const info = await stat(target);
+    if (!info.isFile() || info.size === 0 || info.size > MAX_ARCHIVE_BYTES) {
+      throw new Error("Module archive exceeds compressed byte limit");
+    }
+    return await readFile(target);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+const zip16 = (view: DataView, offset: number) => view.getUint16(offset, true);
+const zip32 = (view: DataView, offset: number) => view.getUint32(offset, true);
+const zipError = () => new Error("Module ZIP archive is invalid or unsupported");
+
+function crc32(bytes: Uint8Array): number {
+  let value = 0xffffffff;
+  for (const byte of bytes) {
+    value ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? (value >>> 1) ^ 0xedb88320 : value >>> 1;
+  }
+  return (value ^ 0xffffffff) >>> 0;
+}
+
+/** Parse the ZIP index before writing any member; never ask an extractor to interpret paths. */
+async function extractModuleZip(bytes: Uint8Array, destination: string): Promise<string> {
+  if (bytes.length === 0 || bytes.length > MAX_ARCHIVE_BYTES) throw zipError();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocd = -1;
+  for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 22 - 65535); at -= 1) {
+    if (zip32(view, at) === 0x06054b50 && at + 22 + zip16(view, at + 20) === bytes.length) {
+      eocd = at;
+      break;
+    }
+  }
+  if (eocd < 0 || zip16(view, eocd + 4) !== 0 || zip16(view, eocd + 6) !== 0 ||
+    zip16(view, eocd + 8) !== zip16(view, eocd + 10)) throw zipError();
+  const count = zip16(view, eocd + 10);
+  const indexBytes = zip32(view, eocd + 12);
+  const indexOffset = zip32(view, eocd + 16);
+  if (count === 0 || count > DEFAULT_SOURCE_ARCHIVE_MAX_ENTRIES ||
+    count === 0xffff || indexBytes === 0xffffffff || indexOffset === 0xffffffff ||
+    indexOffset + indexBytes !== eocd) throw zipError();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const names = new Set<string>();
+  let at = indexOffset;
+  let expanded = 0;
+  const members: Array<{ name: string; start: number; end: number; method: number;
+    size: number; crc: number; mode: number }> = [];
+  for (let index = 0; index < count; index += 1) {
+    if (at + 46 > eocd || zip32(view, at) !== 0x02014b50) throw zipError();
+    const flags = zip16(view, at + 8);
+    const method = zip16(view, at + 10);
+    const crc = zip32(view, at + 16);
+    const compressed = zip32(view, at + 20);
+    const size = zip32(view, at + 24);
+    const nameLength = zip16(view, at + 28);
+    const extraLength = zip16(view, at + 30);
+    const commentLength = zip16(view, at + 32);
+    const localOffset = zip32(view, at + 42);
+    const madeByUnix = (zip16(view, at + 4) >>> 8) === 3;
+    const unixMode = zip32(view, at + 38) >>> 16;
+    if (nameLength === 0 || at + 46 + nameLength + extraLength + commentLength > eocd ||
+      (flags & ~0x800) !== 0 || (method !== 0 && method !== 8) ||
+      compressed === 0xffffffff || size === 0xffffffff || localOffset === 0xffffffff ||
+      size > MAX_ARCHIVE_FILE_BYTES || (expanded += size) > DEFAULT_SOURCE_ARCHIVE_MAX_DECOMPRESSED_BYTES) {
+      throw zipError();
+    }
+    const rawName = decoder.decode(bytes.subarray(at + 46, at + 46 + nameLength));
+    const directory = rawName.endsWith("/");
+    if (directory && (compressed !== 0 || size !== 0)) throw zipError();
+    const name = safeRelative(directory ? rawName.slice(0, -1) : rawName);
+    if (name !== (directory ? rawName.slice(0, -1) : rawName) || names.has(name) ||
+      name.split("/").some((part) => part === ".git" || part === ".terraform")) throw zipError();
+    names.add(name);
+    const kind = unixMode & 0o170000;
+    if (madeByUnix && kind !== 0 && kind !== (directory ? 0o040000 : 0o100000)) throw zipError();
+    if (localOffset + 30 > indexOffset || zip32(view, localOffset) !== 0x04034b50 ||
+      zip16(view, localOffset + 6) !== flags || zip16(view, localOffset + 8) !== method ||
+      zip32(view, localOffset + 14) !== crc || zip32(view, localOffset + 18) !== compressed ||
+      zip32(view, localOffset + 22) !== size) throw zipError();
+    const localNameLength = zip16(view, localOffset + 26);
+    const localExtraLength = zip16(view, localOffset + 28);
+    const start = localOffset + 30 + localNameLength + localExtraLength;
+    if (start + compressed > indexOffset ||
+      decoder.decode(bytes.subarray(localOffset + 30, localOffset + 30 + localNameLength)) !== rawName ||
+      (method === 0 && compressed !== size)) throw zipError();
+    if (!directory) members.push({ name, start, end: start + compressed, method, size, crc,
+      mode: madeByUnix ? unixMode & 0o777 : 0o644 });
+    at += 46 + nameLength + extraLength + commentLength;
+  }
+  if (at !== eocd || members.length === 0) throw zipError();
+  for (const member of members) {
+    const compressed = bytes.subarray(member.start, member.end);
+    let content: Uint8Array;
+    if (member.method === 0) content = compressed;
+    else {
+      const stream = new Blob([Uint8Array.from(compressed)]).stream()
+        .pipeThrough(new DecompressionStream("deflate-raw"));
+      const reader = stream.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        while (true) {
+          const next = await reader.read();
+          if (next.done) break;
+          size += next.value.length;
+          if (size > member.size || size > MAX_ARCHIVE_FILE_BYTES) throw zipError();
+          chunks.push(next.value);
+        }
+      } finally { reader.releaseLock(); }
+      content = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) { content.set(chunk, offset); offset += chunk.length; }
+    }
+    if (content.length !== member.size || crc32(content) !== member.crc) throw zipError();
+    const target = join(destination, member.name);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, content, { mode: member.mode & 0o777 });
+  }
+  const top = new Set(members.map((member) => member.name.split("/")[0]));
+  const oneRoot = top.size === 1 ? [...top][0]! : null;
+  const rootHasConfig = (await moduleConfigFiles(destination, destination)).length > 0;
+  if (!rootHasConfig && oneRoot && members.every((member) => member.name.includes("/"))) {
+    return oneRoot;
+  }
+  return ".";
 }
 
 async function moduleConfigFiles(directory: string, snapshotRoot: string): Promise<OpenTofuSourceFile[]> {
@@ -291,6 +461,32 @@ async function walkLockedFiles(root: string): Promise<RemoteModuleLock["files"]>
   };
   await visit(root);
   return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+async function verifyGitCheckout(packageRoot: string, expectedCommit: string): Promise<void> {
+  let metadata;
+  try { metadata = await lstat(join(packageRoot, ".git")); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    throw error;
+  }
+  if (!metadata.isDirectory()) throw new Error("Git module metadata is not a directory");
+  const context = { env: baseCommandEnv() };
+  const head = await runCommand(["git", "rev-parse", "HEAD"],
+    { cwd: packageRoot, context, outputLimitBytes: 256 });
+  if (head.exitCode !== 0 || head.stdout.trim() !== expectedCommit) {
+    throw new Error("Git module checkout does not match its resolved commit");
+  }
+  const tracked = await runCommand(["git", "ls-files", "--stage", "-z"],
+    { cwd: packageRoot, context, outputLimitBytes: 16 * 1024 * 1024 });
+  if (tracked.exitCode !== 0) throw new Error("Git module tree metadata is unavailable");
+  for (const entry of tracked.stdout.split("\0")) {
+    if (!entry) continue;
+    const mode = entry.slice(0, 6);
+    if (mode === "120000" || mode === "160000") {
+      throw new Error("External Git module contains unsupported symlink or Gitlink");
+    }
+  }
 }
 
 function moduleDirectory(root: string, selected: string): string {
@@ -351,7 +547,7 @@ export async function materializeRemoteModules(options: RemoteModuleMaterializeO
   await mkdir(stageRoot, { recursive: true });
   const registryRequest = options.registryRequest ?? publicRegistryRequest;
   const modules: Array<{ key: string; source: string; dir: string;
-    version?: string; resolvedCommit?: string }> = [{ key: "", source: "", dir: "." }];
+    version?: string; resolvedCommit?: string; archiveSha256?: string }> = [{ key: "", source: "", dir: "." }];
   const remoteModuleDirectories: Record<string, string> = {};
   const queue: PendingModule[] = [{ key: "", physicalDir: selectedRoot,
     packageRoot: selectedRoot, finalDir: ".", ancestors: [selectedRoot] }];
@@ -371,6 +567,7 @@ export async function materializeRemoteModules(options: RemoteModuleMaterializeO
         let physicalDir: string;
         let packageRoot: string;
         let resolvedCommit: string | undefined;
+        let archiveSha256: string | undefined;
         if (sourceIsLocal(call.source)) {
           if (call.version !== undefined) throw new Error("Local module cannot set version");
           physicalDir = resolve(parent.physicalDir, call.source);
@@ -379,29 +576,41 @@ export async function materializeRemoteModules(options: RemoteModuleMaterializeO
             throw new Error("Local module leaves its sealed source package");
           }
         } else {
-          const git = call.source.startsWith("git::") || call.source.startsWith("github.com/")
-            ? parseGitSource(call.source, true)
-            : await registryGitLocation(parseRegistrySource(call.source, call.version),
+          const directGit = call.source.startsWith("git::") || call.source.startsWith("github.com/");
+          const location: PackageLocation = directGit
+            ? { kind: "git", git: parseGitSource(call.source, true) }
+            : await registryPackageLocation(parseRegistrySource(call.source, call.version),
                 call.version!, registryRequest, options.signal);
-          if ((call.source.startsWith("git::") || call.source.startsWith("github.com/")) &&
-            call.version !== undefined) throw new Error("Git module cannot set Registry version");
+          if (directGit && call.version !== undefined) throw new Error("Git module cannot set Registry version");
           packageRoot = join(stageRoot, key);
           await mkdir(dirname(packageRoot), { recursive: true });
-          const cloned = await options.cloneGit({ url: git.url, ref: git.ref,
-            destination: packageRoot, ...(options.signal ? { signal: options.signal } : {}) });
-          if (!COMMIT.test(cloned.resolvedCommit) ||
-            (COMMIT.test(git.ref) && git.ref !== cloned.resolvedCommit)) {
-            throw new Error("Git module checkout did not match its resolved commit");
-          }
-          resolvedCommit = cloned.resolvedCommit;
-          const gitMetadata = join(packageRoot, ".git");
-          try { await lstat(gitMetadata); await rm(gitMetadata, { recursive: true, force: false }); }
-          catch (error) {
-            if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+          if (location.kind === "git") {
+            const git = location.git;
+            const cloned = await options.cloneGit({ url: git.url, ref: git.ref,
+              destination: packageRoot, ...(options.signal ? { signal: options.signal } : {}) });
+            if (!COMMIT.test(cloned.resolvedCommit) ||
+              (COMMIT.test(git.ref) && git.ref !== cloned.resolvedCommit)) {
+              throw new Error("Git module checkout did not match its resolved commit");
+            }
+            resolvedCommit = cloned.resolvedCommit;
+            await verifyGitCheckout(packageRoot, resolvedCommit);
+            const gitMetadata = join(packageRoot, ".git");
+            try { await lstat(gitMetadata); await rm(gitMetadata, { recursive: true, force: false }); }
+            catch (error) {
+              if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+            }
+            await walkLockedFiles(packageRoot);
+            physicalDir = git.subdir ? resolve(packageRoot, git.subdir) : packageRoot;
+          } else {
+            const archive = await (options.archiveRequest ?? publicArchiveRequest)(location.url, options.signal);
+            archiveSha256 = digest(archive);
+            await mkdir(packageRoot);
+            const archiveRoot = await extractModuleZip(archive, packageRoot);
+            physicalDir = resolve(packageRoot, archiveRoot,
+              ...(location.subdir ? [location.subdir] : []));
           }
           await walkLockedFiles(packageRoot);
-          physicalDir = git.subdir ? resolve(packageRoot, git.subdir) : packageRoot;
-          if (!inside(packageRoot, physicalDir)) throw new Error("Git module subdirectory escapes package");
+          if (!inside(packageRoot, physicalDir)) throw new Error("Module subdirectory escapes package");
         }
         const actual = await lstat(physicalDir);
         if (!actual.isDirectory() || !inside(packageRoot, await realpath(physicalDir))) {
@@ -411,7 +620,8 @@ export async function materializeRemoteModules(options: RemoteModuleMaterializeO
         const dir = installedDir(stageRoot, selectedRoot, physicalDir);
         modules.push({ key, source: call.source, dir,
           ...(call.version ? { version: call.version } : {}),
-          ...(resolvedCommit ? { resolvedCommit } : {}) });
+          ...(resolvedCommit ? { resolvedCommit } : {}),
+          ...(archiveSha256 ? { archiveSha256 } : {}) });
         if (!sourceIsLocal(call.source)) {
           remoteModuleDirectories[`${parent.finalDir}\0${call.name}`] = dir;
         }
@@ -421,7 +631,7 @@ export async function materializeRemoteModules(options: RemoteModuleMaterializeO
     }
     modules.sort((a, b) => a.key === "" ? -1 : b.key === "" ? 1 :
       a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-    const nativeIndex = { Modules: modules.map(({ resolvedCommit: _commit, ...entry }) => ({
+    const nativeIndex = { Modules: modules.map(({ resolvedCommit: _commit, archiveSha256: _archive, ...entry }) => ({
       Key: entry.key, Source: entry.source, Dir: entry.dir,
       ...(entry.version ? { Version: entry.version } : {}),
     })) };
@@ -491,6 +701,11 @@ export async function verifyMaterializedRemoteModules(
   for (const entry of lock.modules) {
     if (!entry || typeof entry.key !== "string" || typeof entry.source !== "string" ||
       typeof entry.dir !== "string" || moduleKeys.has(entry.key) ||
+      (entry.resolvedCommit !== undefined &&
+        (typeof entry.resolvedCommit !== "string" || !COMMIT.test(entry.resolvedCommit))) ||
+      (entry.archiveSha256 !== undefined &&
+        (typeof entry.archiveSha256 !== "string" || !/^[0-9a-f]{64}$/.test(entry.archiveSha256))) ||
+      (entry.resolvedCommit !== undefined && entry.archiveSha256 !== undefined) ||
       (entry.key !== "" && !entry.key.split(".").every((part: string) => MODULE_NAME.test(part))) ||
       (entry.dir !== "." && (!entry.dir.startsWith(".terraform/modules/") &&
         !inside(selectedRoot, resolve(selectedRoot, entry.dir))))) {
@@ -502,7 +717,7 @@ export async function verifyMaterializedRemoteModules(
   const native = JSON.parse(await readFile(join(modulesRoot, "modules.json"), "utf8")) as {
     Modules?: unknown;
   };
-  const expectedNative = lock.modules.map(({ resolvedCommit: _commit, ...entry }) => ({
+  const expectedNative = lock.modules.map(({ resolvedCommit: _commit, archiveSha256: _archive, ...entry }) => ({
     Key: entry.key, Source: entry.source, Dir: entry.dir,
     ...(entry.version ? { Version: entry.version } : {}),
   }));
@@ -574,7 +789,7 @@ export async function projectMaterializedRemoteModules(
       remoteModuleDirectories[`${projectDir(call.slice(0, separator))}\0${call.slice(separator + 1)}`] =
         projectDir(dir);
     }
-    const nativeIndex = { Modules: sortedModules.map(({ resolvedCommit: _commit, ...entry }) => ({
+    const nativeIndex = { Modules: sortedModules.map(({ resolvedCommit: _commit, archiveSha256: _archive, ...entry }) => ({
       Key: entry.key, Source: entry.source, Dir: entry.dir,
       ...(entry.version ? { Version: entry.version } : {}),
     })) };

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateRawSync } from "node:zlib";
 import {
   materializeRemoteModules,
   projectMaterializedRemoteModules,
@@ -11,6 +12,53 @@ import {
 
 const ROOT_COMMIT = "a".repeat(40);
 const NESTED_COMMIT = "b".repeat(40);
+
+function zipFixture(name: string, content: string, mode = 0o100644): Uint8Array {
+  const nameBytes = new TextEncoder().encode(name);
+  const plain = new TextEncoder().encode(content);
+  const compressed = deflateRawSync(plain);
+  let crc = 0xffffffff;
+  for (const byte of plain) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+  }
+  crc = (crc ^ 0xffffffff) >>> 0;
+  const local = new Uint8Array(30 + nameBytes.length + compressed.length);
+  const l = new DataView(local.buffer);
+  l.setUint32(0, 0x04034b50, true);
+  l.setUint16(4, 20, true);
+  l.setUint16(8, 8, true);
+  l.setUint32(14, crc, true);
+  l.setUint32(18, compressed.length, true);
+  l.setUint32(22, plain.length, true);
+  l.setUint16(26, nameBytes.length, true);
+  local.set(nameBytes, 30);
+  local.set(compressed, 30 + nameBytes.length);
+  const central = new Uint8Array(46 + nameBytes.length);
+  const c = new DataView(central.buffer);
+  c.setUint32(0, 0x02014b50, true);
+  c.setUint16(4, 3 << 8, true);
+  c.setUint16(6, 20, true);
+  c.setUint16(10, 8, true);
+  c.setUint32(16, crc, true);
+  c.setUint32(20, compressed.length, true);
+  c.setUint32(24, plain.length, true);
+  c.setUint16(28, nameBytes.length, true);
+  c.setUint32(38, mode << 16, true);
+  central.set(nameBytes, 46);
+  const end = new Uint8Array(22);
+  const e = new DataView(end.buffer);
+  e.setUint32(0, 0x06054b50, true);
+  e.setUint16(8, 1, true);
+  e.setUint16(10, 1, true);
+  e.setUint32(12, central.length, true);
+  e.setUint32(16, local.length, true);
+  const archive = new Uint8Array(local.length + central.length + end.length);
+  archive.set(local);
+  archive.set(central, local.length);
+  archive.set(end, local.length + central.length);
+  return archive;
+}
 
 async function fixture(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "takosumi-remote-modules-"));
@@ -76,6 +124,55 @@ module "nested" { source = "git::https://example.com/inner.git?ref=${NESTED_COMM
     await expect(verifyMaterializedRemoteModules(root)).rejects.toThrow(/differ/);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Registry HTTPS ZIP is bounded, expanded, and content locked without Runner dependencies", async () => {
+  const root = await fixture();
+  const zip = zipFixture("package/main.tf", `terraform { required_version = ">= 1.12.0" }
+output "ready" { value = true }`);
+  let fetched = 0;
+  try {
+    await materializeRemoteModules({ snapshotRoot: root,
+      registryRequest: async (url) => url.endsWith("/.well-known/terraform.json")
+        ? { status: 200, headers: {}, body: JSON.stringify({ "modules.v1": "/v1/modules/" }) }
+        : { status: 204, headers: { "x-terraform-get": "https://cdn.example.test/module.zip" }, body: "" },
+      archiveRequest: async (url) => {
+        expect(url).toBe("https://cdn.example.test/module.zip");
+        fetched += 1;
+        return zip;
+      },
+      cloneGit: async () => { throw new Error("archive must not clone Git"); },
+    });
+    expect(fetched).toBe(1);
+    expect((await verifyMaterializedRemoteModules(root))?.remoteModuleDirectories).toEqual({
+      ".\0registry": ".terraform/modules/registry/package",
+    });
+    const lock = JSON.parse(await readFile(join(root, ".terraform/modules/takosumi-module-lock.json"), "utf8")) as {
+      modules: Array<{ archiveSha256?: string }>;
+    };
+    expect(lock.modules[1]?.archiveSha256).toMatch(/^[0-9a-f]{64}$/);
+    await writeFile(join(root, ".terraform/modules/registry/package/main.tf"), "changed");
+    await expect(verifyMaterializedRemoteModules(root)).rejects.toThrow(/differ/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("Registry ZIP traversal and symlink fail before cache publication", async () => {
+  for (const zip of [
+    zipFixture("../outside.tf", "evil"),
+    zipFixture("package/main.tf", "evil", 0o120777),
+  ]) {
+    const root = await fixture();
+    try {
+      await expect(materializeRemoteModules({ snapshotRoot: root,
+        registryRequest: async (url) => url.endsWith("/.well-known/terraform.json")
+          ? { status: 200, headers: {}, body: JSON.stringify({ "modules.v1": "/v1/modules/" }) }
+          : { status: 204, headers: { "x-terraform-get": "https://cdn.example.test/module.zip" }, body: "" },
+        archiveRequest: async () => zip,
+        cloneGit: async () => { throw new Error("archive must not clone Git"); },
+      })).rejects.toThrow();
+      expect(await verifyMaterializedRemoteModules(root)).toBeNull();
+    } finally { await rm(root, { recursive: true, force: true }); }
   }
 });
 
