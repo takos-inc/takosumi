@@ -7,6 +7,7 @@ import { requiredProviderSourcesFromTerraformTree } from "../../runner/lib/provi
 import { materializeRemoteModules } from "../../runner/lib/remote_modules.ts";
 import { materializeGeneratedRootFromModule } from "../../runner/lib/generated_root_workspace.ts";
 import type { RunWorkspace } from "../../runner/lib/types.ts";
+import { normalizePlanArtifact } from "../../core/domains/deploy-control/projection.ts";
 import {
   approvedOpenTofuToolchains,
   selectOpenTofuToolchain,
@@ -20,6 +21,29 @@ afterAll(async () => {
 });
 
 describe("reviewed OpenTofu CLI selection", () => {
+  test("the control Plan artifact retains the selected version and digest", async () => {
+    const selected = await selectOpenTofuToolchain({ requirements: [] });
+    const digest = `sha256:${"a".repeat(64)}`;
+    const artifact = normalizePlanArtifact({
+      artifact: {
+        kind: "runner-local",
+        ref: "runner-local://plan/tfplan",
+        digest,
+        tofuVersion: selected.version,
+        tofuSha256: selected.sha256,
+      },
+      planDigest: digest,
+      now: Date.now(),
+    });
+    expect(artifact.tofuVersion).toBe(selected.version);
+    expect(artifact.tofuSha256).toBe(selected.sha256);
+    expect(() => normalizePlanArtifact({
+      artifact: { ...artifact, tofuSha256: undefined },
+      planDigest: digest,
+      now: Date.now(),
+    })).toThrow(/executable identity is invalid/);
+  });
+
   test("selects the installed compatible binary and rejects conflicting versions", async () => {
     const installed = await selectOpenTofuToolchain({ requirements: [] });
     const selected = await selectOpenTofuToolchain({
