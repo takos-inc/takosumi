@@ -5,7 +5,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.addConnection": "Connect another account",
   "installStore.applyWait.addConnection": "Connect a cloud account.",
   "installStore.applyWait.checking": "Checking…",
-  "installStore.applyWait.operatorConsent": "Review the charges and cap, then press the button to start. Paid execution has not started.",
+  "installStore.applyWait.operatorConsent": "Review and installation will start when you approve the charges and spending cap.",
   "installStore.applyWait.connections": "Choose a connection to continue.",
   "installStore.applyWait.editing": "Checked once you finish typing",
   "installStore.applyWait.failed": "Fix something or try again to check it",

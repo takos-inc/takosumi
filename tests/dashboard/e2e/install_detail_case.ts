@@ -4373,7 +4373,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const planConsent = page.getByTestId("install-customer-plan-consent");
       await expect(planConsent).toContainText("My cloud");
       await expect(planConsent).toContainText("provider agreement");
-      await expect(page.getByText("Review the charges and cap, then press the button to start. Paid execution has not started.",
+      await expect(page.getByText("Review and installation will start when you approve the charges and spending cap.",
         { exact: true })).toHaveCount(0);
       const finish = planConsent.locator("..").getByRole("button", { name: "Install", exact: true });
       await expect(finish).toBeEnabled();
@@ -4423,7 +4423,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const install = paidPlan.locator("..").getByRole("button", { name: "Approve execution charges and install" });
       await expect(install).toBeEnabled();
       await expect(page.getByTestId("install-apply-reason"))
-        .toHaveText("Review the charges and cap, then press the button to start. Paid execution has not started.");
+        .toHaveText("Review and installation will start when you approve the charges and spending cap.");
       expect(f.attempts.log.answers.some((answer) => (answer as { continue?: boolean }).continue === true)).toBe(false);
       planPriceReviewId = "plan-price-changed";
       await install.click();
