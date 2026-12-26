@@ -90,7 +90,7 @@ if [ "${TAKOSUMI_RUNNER_PROOF_SKIP_BUILD:-0}" = "1" ]; then
 else
   echo "==================================================================="
   echo "STEP 1: docker build (context = repo root: ${REPO_ROOT})"
-  echo "  This bakes an OpenTofu provider mirror; allow up to ~10 minutes."
+  echo "  This downloads pinned runtimes only; providers resolve from each app's lockfile at init."
   echo "==================================================================="
   BUILD_START="$(date +%s)"
   build_image() {
@@ -100,7 +100,7 @@ else
       "${REPO_ROOT}"
   }
   if ! build_image; then
-    echo "WARN: docker build failed; retrying once (transient network on mirror layer)..." >&2
+    echo "WARN: docker build failed; retrying once (transient runtime download failure)..." >&2
     sleep 5
     build_image || fail "docker build failed after retry"
   fi

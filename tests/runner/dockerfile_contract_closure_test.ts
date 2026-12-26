@@ -54,27 +54,25 @@ test("runner image copies the whole runtime import closure", async () => {
   expect(dockerfile).toContain("COPY runner/lib/ ./runner/lib/");
 });
 
-test("both runner Dockerfiles mirror Edge 2.0.0 separately from the legacy provider set", async () => {
+test("both default runner Dockerfiles use direct provider installation without baked mirror files", async () => {
+  const tofuRc = await readFile(resolve(ROOT, "runner/tofu.rc"), "utf8");
+  expect(tofuRc).toContain("provider_installation {");
+  expect(tofuRc).toContain("direct {}");
+  expect(tofuRc).not.toContain("filesystem_mirror");
+
   for (const path of [
     resolve(ROOT, "runner/Dockerfile"),
     resolve(ROOT, "runner/Dockerfile.hosted-metered"),
   ]) {
     const dockerfile = await readFile(path, "utf8");
     expect(dockerfile).toContain(
-      "COPY runner/mirror-providers.tf /opt/opentofu/mirror-build/providers.tf",
+      "COPY runner/tofu.rc ${TF_CLI_CONFIG_FILE}",
     );
-    expect(dockerfile).toContain(
-      "COPY runner/mirror-edge-v2.tf /opt/opentofu/mirror-edge-v2/providers.tf",
-    );
-    expect(dockerfile).toContain(
-      "tofu -chdir=/opt/opentofu/mirror-build",
-    );
-    expect(dockerfile).toContain(
-      "tofu -chdir=/opt/opentofu/mirror-edge-v2",
-    );
-    expect(
-      Array.from(dockerfile.matchAll(/providers mirror "\$\{OPENTOFU_PROVIDER_MIRROR\}"/gu)),
-    ).toHaveLength(2);
+    expect(dockerfile).not.toContain("OPENTOFU_PROVIDER_MIRROR");
+    expect(dockerfile).not.toContain("provider-mirror");
+    expect(dockerfile).not.toContain("providers mirror");
+    expect(dockerfile).not.toContain("mirror-providers.tf");
+    expect(dockerfile).not.toContain("mirror-edge-v2.tf");
   }
 });
 

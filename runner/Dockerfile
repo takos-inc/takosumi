@@ -51,42 +51,15 @@ RUN set -eux; \
     rm "/tmp/${asset}" /tmp/tofu_SHA256SUM /tmp/tofu_SHA256SUMS; \
     tofu version
 
-# ---------------------------------------------------------------------------
-# Provider mirror (baked, offline plan/apply).
-#
-# Pre-mirror a curated cache into the reference image. The cache is an image
-# optimization, not a provider catalog: the baked tofu.rc lets every provider
-# use either the filesystem mirror or its ordinary registry. Mirror-only runs
-# receive a generated CLI config with their explicit provider set. Runtime
-# configs may use a run-local cache or the operator-configured
-# TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR for provider binaries only.
-#
-# The concrete list is owned only by runner/mirror-providers.tf and can change
-# with reference-image workload evidence without changing core semantics.
-# ---------------------------------------------------------------------------
-ENV OPENTOFU_PROVIDER_MIRROR=/opt/opentofu/provider-mirror
+# The default install policy resolves only the app's locked required_providers
+# from their declared registries at init. No provider binaries or source allowlist
+# are baked into this shared Runner image. Explicit per-run offline policies can
+# override this provider-neutral direct-only configuration.
 ENV TF_CLI_CONFIG_FILE=/opt/opentofu/tofu.rc
 
-# The baked provider-neutral CLI config. Per-run generated configs may add a
-# run-local or operator-configured provider plugin cache and strict policy.
+# Provider-neutral default. The lockfile and source snapshot select provider
+# identities and versions for each app at init time.
 COPY runner/tofu.rc ${TF_CLI_CONFIG_FILE}
-
-# Minimal build-time config that pins the provider set to mirror. Lives in its
-# own dir so `tofu providers mirror` resolves only this config.
-COPY runner/mirror-providers.tf /opt/opentofu/mirror-build/providers.tf
-COPY runner/mirror-edge-v2.tf /opt/opentofu/mirror-edge-v2/providers.tf
-
-RUN set -eux; \
-    mkdir -p "${OPENTOFU_PROVIDER_MIRROR}"; \
-    # `tofu providers mirror` must NOT use the baked filesystem-mirror config
-    # (it is what populates that mirror); run it with an empty CLI config so it
-    # talks to the registry directly.
-    env -u TF_CLI_CONFIG_FILE tofu -chdir=/opt/opentofu/mirror-build \
-        providers mirror "${OPENTOFU_PROVIDER_MIRROR}"; \
-    env -u TF_CLI_CONFIG_FILE tofu -chdir=/opt/opentofu/mirror-edge-v2 \
-        providers mirror "${OPENTOFU_PROVIDER_MIRROR}"; \
-    rm -rf /opt/opentofu/mirror-build /opt/opentofu/mirror-edge-v2; \
-    ls -R "${OPENTOFU_PROVIDER_MIRROR}" | head -40
 
 # Capsule execution authority comes from the immutable Git/SourceSnapshot
 # selected by the PlanRun. The image deliberately contains no app/module
@@ -132,13 +105,11 @@ RUN chmod -R a+rX ./contract ./core ./lib ./runner \
 # content remain root-owned and read-only to that account.
 RUN install -d -o bun -g bun -m 0700 \
     /tmp/takosumi-runs \
-    /tmp/takosumi-provider-cache \
     /tmp/takosumi-source-build-cache \
     /workspace
 
 ENV PORT=8080
 ENV TOFU_WORK_DIR=/workspace
-ENV TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR=/tmp/takosumi-provider-cache
 ENV TAKOSUMI_SOURCE_BUILD_CACHE_DIR=/tmp/takosumi-source-build-cache
 ENV TAKOSUMI_RUNNER_START_SERVER=1
 

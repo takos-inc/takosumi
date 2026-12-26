@@ -38,9 +38,8 @@ jobs:
   prove-runner-docker:
     name: prove and export exact Runner image
     runs-on: ubuntu-latest
-    # The provider-mirror layer (now including the large hashicorp/aws provider)
-    # dominates build time; allow generous headroom over the script's ~10-minute
-    # estimate plus the run/plan/apply E2E.
+    # Allow headroom for pinned runtime downloads plus the native run/plan/apply
+    # E2E. Provider packages are intentionally resolved by each app at init.
     timeout-minutes: 40
     permissions:
       contents: read

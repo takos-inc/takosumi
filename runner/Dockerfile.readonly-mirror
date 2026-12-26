@@ -1,5 +1,7 @@
-# Offline derivative of a reviewed linux/amd64 Runner. The task's writable
-# filesystem stays noexec. OpenTofu can link directly to the image contents.
+# Explicit offline derivative of a reviewed linux/amd64 Runner supplied by the
+# operator as RUNNER_IMAGE. The source image must carry the locked providers
+# required by the offline workload; standard and metered Runner defaults do not.
+# The task's writable filesystem stays noexec. OpenTofu can link to image contents.
 ARG RUNNER_IMAGE
 FROM ${RUNNER_IMAGE}
 USER root
@@ -14,4 +16,18 @@ RUN set -eu; \
       chmod 0555 "$destination"/terraform-provider-*; \
       rm "$archive"; \
     done
+
+# This opt-in derivative is the only image that selects an offline provider
+# filesystem mirror. It must be built from an explicit provider-bearing
+# RUNNER_IMAGE; standard and metered Runner defaults contain no providers.
+RUN printf '%s\n' \
+      'provider_installation {' \
+      '  filesystem_mirror {' \
+      '    path = "/opt/opentofu/provider-mirror"' \
+      '  }' \
+      '}' \
+      > /opt/opentofu/tofu-offline.rc \
+    && chmod 0444 /opt/opentofu/tofu-offline.rc
+ENV TF_CLI_CONFIG_FILE=/opt/opentofu/tofu-offline.rc
+
 USER bun

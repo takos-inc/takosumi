@@ -1,179 +1,112 @@
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { expect, test } from "bun:test";
 
 const ROOT = new URL("../../", import.meta.url);
-const MIRROR_PROVIDERS = new URL("runner/mirror-providers.tf", ROOT);
 const TOFU_RC = new URL("runner/tofu.rc", ROOT);
-const RUNNER_DOCKERFILE = new URL("runner/Dockerfile", ROOT);
-const HOSTED_METERED_DOCKERFILE = new URL(
-  "runner/Dockerfile.hosted-metered",
-  ROOT,
-);
-const EDGE_V2_MIRROR = new URL("runner/mirror-edge-v2.tf", ROOT);
-const PROVIDERS_TS = new URL("runner/lib/providers.ts", ROOT);
+const RUNNER_DOCKERFILES = [
+  new URL("runner/Dockerfile", ROOT),
+  new URL("runner/Dockerfile.hosted-metered", ROOT),
+];
 
-function providerSourcesFromMirrorConfig(config: string): readonly string[] {
-  return Array.from(
-    config.matchAll(/\bsource\s*=\s*"([^"]+)"/gu),
-    (match) => match[1]!,
-  ).sort();
+async function exists(url: URL): Promise<boolean> {
+  try {
+    await access(url);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-test("runner provider mirror pins Cloudflare to the GA Takos lockfile version", async () => {
-  const config = await readFile(MIRROR_PROVIDERS, "utf8");
-
-  expect(config).toContain(
-    'source  = "registry.opentofu.org/cloudflare/cloudflare"',
-  );
-  expect(config).toContain('version = "= 5.19.1"');
-  expect(config).not.toContain('version = "~> 5.0"');
-});
-
-test("runner provider mirror uses exact versions for offline-only providers", async () => {
-  const config = await readFile(MIRROR_PROVIDERS, "utf8");
-
-  expect(config).toContain('version = "= 3.9.0"');
-  expect(config).toContain('version = "= 4.3.0"');
-  expect(config).toContain('version = "= 3.6.0"');
-  expect(config).not.toContain('version = "~> 6.0"');
-  expect(config).not.toContain("hashicorp/aws");
-});
-
-// Takoform publishes to registry.terraform.io. registry.opentofu.org carries
-// only the older releases it has discovered, so caching the pinned release from
-// the OpenTofu registry would silently bake a different provider than the one
-// Takoform-deploying Capsules pin.
-test("runner provider mirror caches the pinned Takoform provider from its publishing registry", async () => {
-  const config = await readFile(MIRROR_PROVIDERS, "utf8");
-
-  expect(config).toContain(
-    'source  = "registry.terraform.io/tako0614/takoform"',
-  );
-  expect(config).toContain('version = "= 4.0.0"');
-  expect(config).not.toContain("registry.opentofu.org/tako0614/takoform");
-});
-
-test("runner provider mirror caches the pinned Takoform v1 providers from registry.opentofu.org", async () => {
-  const config = await readFile(MIRROR_PROVIDERS, "utf8");
-
-  expect(config).toMatch(
-    /edge\s*=\s*\{\s*source\s*=\s*"registry\.opentofu\.org\/takos-inc\/edge"\s*version\s*=\s*"= 1\.0\.1"\s*\}/u,
-  );
-  expect(config).toMatch(
-    /takoform-v1\s*=\s*\{\s*source\s*=\s*"registry\.opentofu\.org\/takos-inc\/takoform"\s*version\s*=\s*"= 1\.0\.1"\s*\}/u,
-  );
-  expect(config).not.toContain('version = "= 1.0.0"');
-  const localNames = Array.from(
-    config.matchAll(/^\s{4}([^\s=]+)\s*=\s*\{/gmu),
-    (match) => match[1]!,
-  );
-  expect(localNames.length).toBeGreaterThan(0);
-  for (const name of localNames) {
-    expect(name).toMatch(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/u);
+test("standard and metered images bake no provider package or fixed provider list", async () => {
+  for (const path of RUNNER_DOCKERFILES) {
+    const dockerfile = await readFile(path, "utf8");
+    expect(dockerfile).toContain(
+      "ENV TF_CLI_CONFIG_FILE=/opt/opentofu/tofu.rc",
+    );
+    expect(dockerfile).toContain(
+      "COPY runner/tofu.rc ${TF_CLI_CONFIG_FILE}",
+    );
+    expect(dockerfile).not.toContain("OPENTOFU_PROVIDER_MIRROR");
+    expect(dockerfile).not.toContain("provider-mirror");
+    expect(dockerfile).not.toContain("providers mirror");
+    expect(dockerfile).not.toContain("mirror-providers.tf");
+    expect(dockerfile).not.toContain("mirror-edge-v2.tf");
+    expect(dockerfile).not.toContain("terraform-provider-*_linux_amd64.zip");
   }
 });
 
-test("runner provider image keeps legacy Edge 1.0.1 and separately mirrors Edge 2.0.0", async () => {
-  const legacy = await readFile(MIRROR_PROVIDERS, "utf8");
-  const edgeV2 = await readFile(EDGE_V2_MIRROR, "utf8");
-  expect(legacy).toMatch(
-    /edge\s*=\s*\{\s*source\s*=\s*"registry\.opentofu\.org\/takos-inc\/edge"\s*version\s*=\s*"= 1\.0\.1"\s*\}/u,
-  );
-  expect(edgeV2).toMatch(
-    /edge\s*=\s*\{\s*source\s*=\s*"registry\.opentofu\.org\/takos-inc\/edge"\s*version\s*=\s*"= 2\.0\.0"\s*\}/u,
-  );
-  expect(edgeV2).not.toContain("hashicorp/aws");
+test("baked tofu.rc is direct-only and provider-neutral", async () => {
+  const config = await readFile(TOFU_RC, "utf8");
 
-  for (const dockerfileUrl of [RUNNER_DOCKERFILE, HOSTED_METERED_DOCKERFILE]) {
-    const dockerfile = await readFile(dockerfileUrl, "utf8");
-    expect(dockerfile).toContain(
-      "COPY runner/mirror-edge-v2.tf /opt/opentofu/mirror-edge-v2/providers.tf",
-    );
-    expect(dockerfile).toContain(
-      "tofu -chdir=/opt/opentofu/mirror-edge-v2",
-    );
-    expect(
-      Array.from(dockerfile.matchAll(/providers mirror "\$\{OPENTOFU_PROVIDER_MIRROR\}"/gu)),
-    ).toHaveLength(2);
-  }
-});
-
-test("runner image may curate a cache without making its providers runtime defaults", async () => {
-  const mirror = await readFile(MIRROR_PROVIDERS, "utf8");
-  const tofuRc = await readFile(TOFU_RC, "utf8");
-  const providersTs = await readFile(PROVIDERS_TS, "utf8");
-  const providers = providerSourcesFromMirrorConfig(mirror);
-
-  expect(providers).toEqual([
+  expect(config).toContain("provider_installation {");
+  expect(config).toContain("direct {}");
+  expect(config).not.toContain("filesystem_mirror");
+  expect(config).not.toContain("plugin_cache_dir");
+  for (const source of [
     "registry.opentofu.org/cloudflare/cloudflare",
-    "registry.opentofu.org/hashicorp/http",
-    "registry.opentofu.org/hashicorp/random",
-    "registry.opentofu.org/hashicorp/tls",
     "registry.opentofu.org/takos-inc/edge",
-    "registry.opentofu.org/takos-inc/takoform",
     "registry.terraform.io/tako0614/takoform",
-  ]);
-  for (const provider of providers) {
-    expect(tofuRc).not.toContain(JSON.stringify(provider));
-    expect(providersTs).not.toContain(JSON.stringify(provider));
-  }
-  expect(tofuRc).toContain("filesystem_mirror");
-  expect(tofuRc).toContain("direct {}");
-  expect(providersTs).not.toContain("DEFAULT_MIRRORED_PROVIDERS");
-});
-
-test("runner image configures only an OpenTofu provider plugin cache", async () => {
-  const dockerfile = await readFile(RUNNER_DOCKERFILE, "utf8");
-
-  expect(dockerfile).toContain(
-    "ENV TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR=/tmp/takosumi-provider-cache",
-  );
-  expect(dockerfile).not.toContain("TAKOSUMI_APP_ARTIFACT_CACHE_DIR");
-  expect(dockerfile).not.toContain("TAKOSUMI_BUILD_CACHE_DIR");
-});
-
-test("GA runner pins its base image and verified OpenTofu runtime bytes", async () => {
-  const dockerfile = await readFile(RUNNER_DOCKERFILE, "utf8");
-
-  expect(dockerfile).toContain(
-    "BUN_BASE_IMAGE=oven/bun:1@sha256:e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4",
-  );
-  expect(dockerfile).toContain("ARG OPENTOFU_VERSION=1.12.5");
-  expect(dockerfile).toContain(
-    "ARG OPENTOFU_SHA256=dade9650e6b74fc7a8b986bd8717497d32f9e09cf82e479afef4977fa3085536",
-  );
-  expect(dockerfile).not.toContain("FROM oven/bun:1\n");
-});
-
-test("GA runner pins the Node runtime required by app-owned provider CLIs", async () => {
-  const dockerfile = await readFile(RUNNER_DOCKERFILE, "utf8");
-
-  expect(dockerfile).toContain("ARG NODE_VERSION=24.19.0");
-  expect(dockerfile).toContain(
-    "ARG NODE_SHA256=14b342e71204f811bde6153be8e04b62aef63c236fef92b55f9c83154b409647",
-  );
-  expect(dockerfile).toContain(
-    'https://nodejs.org/dist/v${NODE_VERSION}/${archive}',
-  );
-  expect(dockerfile).toContain("sha256sum -c /tmp/node_SHA256SUM");
-  expect(dockerfile).toContain("/usr/local/share/licenses/node");
-  expect(dockerfile).toContain(
-    '"node-v${NODE_VERSION}-linux-x64/LICENSE"',
-  );
-  expect(dockerfile).toContain(
-    'test "$(node --version)" = "v${NODE_VERSION}"',
-  );
-});
-
-test("runner image copies the lifecycle provider-configuration contract closure", async () => {
-  const dockerfile = await readFile(RUNNER_DOCKERFILE, "utf8");
-
-  for (const path of [
-    "provider-env-rules.ts",
-    "provider-configurations.ts",
-    "redaction.ts",
-    "types.ts",
+    "registry.opentofu.org/hashicorp/aws",
   ]) {
-    expect(dockerfile).toContain(`COPY contract/${path} ./contract/${path}`);
+    expect(config).not.toContain(source);
+  }
+});
+
+test("fixed image-build provider configs are retired", async () => {
+  expect(await exists(new URL("runner/mirror-providers.tf", ROOT))).toBe(false);
+  expect(await exists(new URL("runner/mirror-edge-v2.tf", ROOT))).toBe(false);
+});
+
+test("operator-explicit readonly image remains a separate derivative", async () => {
+  const dockerfile = await readFile(
+    new URL("runner/Dockerfile.readonly-mirror", ROOT),
+    "utf8",
+  );
+  expect(dockerfile).toContain("ARG RUNNER_IMAGE");
+  expect(dockerfile).toContain("FROM ${RUNNER_IMAGE}");
+  expect(dockerfile).toContain("/opt/opentofu/provider-mirror");
+  expect(dockerfile).toContain(
+    "ENV TF_CLI_CONFIG_FILE=/opt/opentofu/tofu-offline.rc",
+  );
+  expect(dockerfile).toContain("filesystem_mirror {");
+  expect(dockerfile).not.toContain("direct {}");
+});
+
+test("runner images do not bake a writable cross-tenant provider plugin cache", async () => {
+  for (const path of RUNNER_DOCKERFILES) {
+    const dockerfile = await readFile(path, "utf8");
+    expect(dockerfile).not.toContain("TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR");
+    expect(dockerfile).not.toContain("/tmp/takosumi-provider-cache");
+    expect(dockerfile).not.toContain("TAKOSUMI_APP_ARTIFACT_CACHE_DIR");
+    expect(dockerfile).not.toContain("TAKOSUMI_BUILD_CACHE_DIR");
+  }
+});
+
+test("standard and metered runners pin the same OpenTofu runtime bytes", async () => {
+  for (const path of RUNNER_DOCKERFILES) {
+    const dockerfile = await readFile(path, "utf8");
+    expect(dockerfile).toContain(
+      "BUN_BASE_IMAGE=oven/bun:1@sha256:e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4",
+    );
+    expect(dockerfile).toContain("ARG OPENTOFU_VERSION=1.12.5");
+    expect(dockerfile).toContain(
+      "ARG OPENTOFU_SHA256=dade9650e6b74fc7a8b986bd8717497d32f9e09cf82e479afef4977fa3085536",
+    );
+  }
+});
+
+test("standard and metered runners pin the Node runtime required by app CLIs", async () => {
+  for (const path of RUNNER_DOCKERFILES) {
+    const dockerfile = await readFile(path, "utf8");
+    expect(dockerfile).toContain("ARG NODE_VERSION=24.19.0");
+    expect(dockerfile).toContain(
+      "ARG NODE_SHA256=14b342e71204f811bde6153be8e04b62aef63c236fef92b55f9c83154b409647",
+    );
+    expect(dockerfile).toContain(
+      'https://nodejs.org/dist/v${NODE_VERSION}/${archive}',
+    );
+    expect(dockerfile).toContain("sha256sum -c /tmp/node_SHA256SUM");
+    expect(dockerfile).toContain("/usr/local/share/licenses/node");
+    expect(dockerfile).toContain('test "$(node --version)" = "v${NODE_VERSION}"');
   }
 });
