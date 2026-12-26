@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, Show, onMount } from "solid-js";
+import { createEffect, createResource, createSignal, For, Show, onMount } from "solid-js";
 import type { RunnerHostOption, RunnerRegistration } from "takosumi-contract";
 import type { InstallRunnerSettings } from "../../../lib/control-api-install-profiles.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
@@ -20,6 +20,11 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const [enrolling, setEnrolling] = createSignal<string | null>(null);
   const [enrollmentFailed, setEnrollmentFailed] = createSignal(false);
   const [acceptedCost, setAcceptedCost] = createSignal(false);
+  createEffect(() => {
+    preference.key();
+    setAcceptedCost(false);
+    setEnrollmentFailed(false);
+  });
   const [enrollments, { refetch: refetchEnrollments }] = createResource(
     () => expanded() && preference.key(),
     async (key) => {
