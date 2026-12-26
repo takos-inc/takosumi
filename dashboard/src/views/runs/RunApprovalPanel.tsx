@@ -381,7 +381,7 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
           </Button>
         </Show>
 
-        <Show when={r().status === "failed" ? billingSetupUrlForRunFailure(r().errorCode, undefined, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly() }) : undefined}>
+        <Show when={r().status === "failed" ? billingSetupUrlForRunFailure(r().errorCode, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly() }) : undefined}>
           {(setupUrl) => (
             <Button
               href={setupUrl()}

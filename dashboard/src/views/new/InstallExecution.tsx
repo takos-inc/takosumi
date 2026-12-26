@@ -1847,7 +1847,7 @@ export default function InstallExecution(props: Props) {
                 <p>{billingReadOnly() && isBillingOrPaymentFailure(current().errorCode, logLatest()?.logs.diagnostics)
                   ? t("installStore.runnerReadOnly") : runFailureHint(current().errorCode, logLatest()?.logs.diagnostics)}</p>
                 <div class="iv-action-row">
-                  <Show when={billingSetupUrlForRunFailure(current().errorCode, logLatest()?.logs.diagnostics, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly(), compute: props.runnerComputeProvider })}>
+                  <Show when={billingSetupUrlForRunFailure(current().errorCode, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly(), compute: props.runnerComputeProvider })}>
                     {(setupUrl) => (
                       <Button
                         href={setupUrl()}

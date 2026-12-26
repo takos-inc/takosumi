@@ -40,6 +40,7 @@ function takoformConnection(overrides: Partial<ProviderConnection> = {}): Provid
   } as ProviderConnection;
 }
 
+const available = () => Response.json({ items: [{ id: "off_container", revision: "v1", form: CONTAINER_FORM }] });
 const OFFERINGS_URL = `${BASE_URL}/offerings?form=${encodeURIComponent(CONTAINER_FORM)}`;
 
 function makeManager(options: {
@@ -216,12 +217,13 @@ describe("createTakoformEphemeralRunnerManager", () => {
       onMint: (ids) => { chosen = ids; },
       fetchImpl: (async (input: RequestInfo | URL) => {
         if (String(input) === `${HOST_ORIGIN}/.well-known/takoform`) return Response.json({ baseUrl: BASE_URL });
-        if (String(input) === `${BASE_URL}/billing/status`) return Response.json({ paymentMethodReady: false });
+        if (String(input) === OFFERINGS_URL) return available();
+        if (String(input) === `${BASE_URL}/billing/status`) return Response.json({ paymentMethodReady: false, allowanceReady: false });
         throw new Error(`unexpected request ${String(input)}`);
       }) as typeof fetch,
     });
     await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_current", action: "source_sync" }))
-      .rejects.toMatchObject({ details: { reason: "payment_required" } });
+      .rejects.toMatchObject({ details: { reason: "runner_payment_method_required" } });
     expect(chosen).toEqual(["current"]);
   });
 
@@ -238,7 +240,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
       fetchImpl,
     });
     await expect(ambiguous.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_ambiguous", action: "source_sync" }))
-      .rejects.toMatchObject({ details: { reason: "runner_connection_unavailable" } });
+      .rejects.toMatchObject({ details: { reason: "runner_connection_ambiguous" } });
     const mismatched = makeManager({
       runnerPresets,
       connections: [takoformConnection({ scopeHints: { providerSettings: { endpoint: HOST_ORIGIN } } })],
@@ -246,7 +248,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
       fetchImpl,
     });
     await expect(mismatched.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_mismatched", action: "source_sync" }))
-      .rejects.toMatchObject({ details: { reason: "runner_connection_unavailable" } });
+      .rejects.toMatchObject({ details: { reason: "runner_connection_host_mismatch" } });
     expect(calls).toBe(0);
   });
 
@@ -259,7 +261,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
       fetchImpl: (async () => { fetched = true; return Response.json({}); }) as typeof fetch,
     });
     await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1", runId: "run_expired", action: "plan" }))
-      .rejects.toMatchObject({ details: { reason: "runner_connection_unavailable" },
+      .rejects.toMatchObject({ details: { reason: "runner_connection_expired" },
         message: "The execution Host connection has expired. Reconnect it before running." });
     expect(minted).toBe(false);
     expect(fetched).toBe(false);
@@ -273,7 +275,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     });
     await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1",
       runId: "run_pending", action: "plan" })).rejects.toMatchObject({
-      details: { reason: "runner_connection_unavailable" },
+      details: { reason: "runner_connection_unverified" },
       message: "The execution Host connection is not verified. Reconnect and verify it before running.",
     });
     expect(minted).toBe(false);
@@ -291,7 +293,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     });
     await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1",
       runId: "run_other_host", action: "plan" })).rejects.toMatchObject({
-      details: { reason: "runner_connection_unavailable" },
+      details: { reason: "runner_connection_host_mismatch" },
       message: "The saved execution connection points to another Host. Reconnect the configured Host before running.",
     });
     expect(minted).toBe(false);
@@ -310,7 +312,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     });
     await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1",
       runId: "run_ambiguous_pages", action: "plan" })).rejects.toMatchObject({
-      details: { reason: "runner_connection_unavailable" },
+      details: { reason: "runner_connection_ambiguous" },
       message: expect.stringContaining("Multiple verified connections"),
     });
     expect(pages).toBe(2);
@@ -328,7 +330,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     });
     await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1",
       runId: "run_two_payers", action: "plan" })).rejects.toMatchObject({
-      details: { reason: "runner_connection_unavailable" },
+      details: { reason: "runner_connection_ambiguous" },
       message: expect.stringContaining("Multiple verified connections"),
     });
     expect(minted).toBe(false);
@@ -369,7 +371,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     expect(fetchCalls).toBe(0);
   });
 
-  test("fails fast with payment_required before POST /resources when billing/status is not ready", async () => {
+  test("fails fast with runner_payment_method_required before POST /resources when billing/status is not ready", async () => {
     const calls: string[] = [];
     const manager = makeManager({
       fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -378,6 +380,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
         if (url === `${HOST_ORIGIN}/.well-known/takoform`) {
           return Response.json({ baseUrl: BASE_URL });
         }
+        if (url === OFFERINGS_URL) return available();
         if (url === `${BASE_URL}/billing/status`) {
           return Response.json({ paymentMethodReady: false, allowanceReady: false });
         }
@@ -391,9 +394,57 @@ describe("createTakoformEphemeralRunnerManager", () => {
       caught = error;
     }
     expect(caught).toBeInstanceOf(OpenTofuControllerError);
-    expect((caught as OpenTofuControllerError).details).toEqual({ reason: "payment_required" });
+    expect((caught as OpenTofuControllerError).details).toEqual({ reason: "runner_payment_method_required" });
     expect((caught as OpenTofuControllerError).message).toContain("https://account.takoserver.com/account/payment-method");
     expect(calls.some((entry) => entry.startsWith("POST "))).toBe(false);
+  });
+
+  test("an unavailable execution destination never suggests buying access or falls through to a charge", async () => {
+    for (const offer of [{ items: [] }, { items: [
+      { id: "first", revision: "1", form: CONTAINER_FORM },
+      { id: "second", revision: "1", form: CONTAINER_FORM },
+    ] }]) {
+      const calls: string[] = [];
+      const manager = makeManager({
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          calls.push(String(input));
+          return String(input) === OFFERINGS_URL ? Response.json(offer) : Response.json({ baseUrl: BASE_URL });
+        }) as typeof fetch,
+      });
+      await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "no-offer", action: "source_sync" }))
+        .rejects.toMatchObject({ details: { reason: "runner_host_unavailable" } });
+      expect(calls).toEqual([`${HOST_ORIGIN}/.well-known/takoform`, OFFERINGS_URL]);
+    }
+  });
+
+  test("uncertain, revoked, denied and mismatched billing states never create or pick a different allowance", async () => {
+    for (const [reply, reason] of [
+      [() => { throw new Error("network unavailable"); }, "runner_host_unavailable"],
+      [() => new Response(null, { status: 401 }), "runner_connection_unverified"],
+      [() => new Response(null, { status: 403 }), "runner_billing_permission_required"],
+      [() => new Response(null, { status: 503 }), "runner_host_unavailable"],
+      [() => Response.redirect("https://example.com"), "runner_host_unavailable"],
+      [() => Response.json({}), "runner_host_unavailable"],
+      [() => Response.json({ paymentMethodReady: true, allowanceReady: false }), "payment_required"],
+      [() => Response.json({ paymentMethodReady: true, allowanceReady: true }), "runner_host_unavailable"],
+      [() => Response.json({ paymentMethodReady: true, allowanceReady: true, allowanceId: "new_1" }), "runner_connection_unverified"],
+    ] as const) {
+      const calls: string[] = [];
+      const manager = makeManager({
+        runnerPresets: JSON.stringify([{ id: "host-current", label: "Takoserver", endpoint: HOST_ORIGIN, autoConnect: true }]),
+        connections: [takoformConnection({ scopeHints: { providerSettings: { endpoint: HOST_ORIGIN } } })],
+        mintEnv: { TAKOFORM_ENDPOINT: HOST_ORIGIN, TAKOFORM_TOKEN: "test", TAKOFORM_ALLOWANCE_ID: "old_1" },
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          calls.push(String(input));
+          if (String(input) === OFFERINGS_URL) return available();
+          if (String(input) === `${BASE_URL}/billing/status`) return reply();
+          return Response.json({ baseUrl: BASE_URL });
+        }) as typeof fetch,
+      });
+      await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "closed", action: "source_sync" }))
+        .rejects.toMatchObject({ details: { reason } });
+      expect(calls).toEqual([`${HOST_ORIGIN}/.well-known/takoform`, OFFERINGS_URL, `${BASE_URL}/billing/status`]);
+    }
   });
 
   test("maps HTTP 402 from POST /resources to payment_required", async () => {
@@ -428,7 +479,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     }
     expect(caught).toBeInstanceOf(OpenTofuControllerError);
     expect((caught as OpenTofuControllerError).details).toEqual({ reason: "payment_required" });
-    expect((caught as OpenTofuControllerError).message).toBe("Payment method required.");
+    expect((caught as OpenTofuControllerError).message).toBe("Confirm the execution contract and spending limit before retrying.");
   });
 
   test("provisions ephemeral public Container/2.0.0 with bearer auth, polls 202, waits healthz, and deletes with expected-generation", async () => {
@@ -599,19 +650,20 @@ describe("createTakoformEphemeralRunnerManager", () => {
       onMint: (ids) => { minted = ids; },
       fetchImpl: (async (input: RequestInfo | URL) => {
         if (String(input) === `${HOST_ORIGIN}/.well-known/takoform`) return Response.json({ baseUrl: BASE_URL });
-        if (String(input) === `${BASE_URL}/billing/status`) return Response.json({ paymentMethodReady: false });
+        if (String(input) === OFFERINGS_URL) return available();
+        if (String(input) === `${BASE_URL}/billing/status`) return Response.json({ paymentMethodReady: false, allowanceReady: false });
         throw new Error(`unexpected request ${String(input)}`);
       }) as typeof fetch,
     });
     await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_preapp", action: "source_sync" }))
-      .rejects.toMatchObject({ details: { reason: "payment_required" } });
+      .rejects.toMatchObject({ details: { reason: "runner_payment_method_required" } });
     expect(queriedAccount).toBe("acct_owner_1");
     expect(minted).toEqual(["conn_installer"]);
   });
 });
 
 describe("OpenTofuRunnerRelay fail-closed remote runner guard", () => {
-  test("returns 503 payment_required and never calls super.containerFetch when required mode has no remote target", async () => {
+  test("returns 503 runner_host_unavailable and never calls super.containerFetch when required mode has no remote target", async () => {
     let superCalled = false;
     class SpyContainer extends LocalContainerRuntime<CloudflareWorkerEnv> {
       override containerFetch(): Promise<Response> {
@@ -636,7 +688,7 @@ describe("OpenTofuRunnerRelay fail-closed remote runner guard", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual({
       error: "Takoserver remote runner target is required",
-      errorCode: "payment_required",
+      errorCode: "runner_host_unavailable",
     });
     expect(superCalled).toBe(false);
     await expect(

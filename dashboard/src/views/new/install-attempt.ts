@@ -30,6 +30,7 @@ import type {
   GitInstallPlanVariablePresentation,
   JsonValue,
 } from "takosumi-contract";
+import { executionProblem } from "../../lib/run-errors.ts";
 import type { MessageKey } from "../../i18n/index.ts";
 import type { ProviderConnection } from "takosumi-contract";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
@@ -1041,6 +1042,8 @@ export function deriveInstallView(
 
 /** What happened, for a failed or invalidated attempt's code. */
 export function attemptProblemKey(code: string | undefined): MessageKey {
+  const problem = executionProblem(code);
+  if (problem) return problem.key;
   switch (code) {
     case "install_attempt_expired":
       return "installStore.problem.expired";
@@ -1057,8 +1060,6 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
     case "insufficient_allowance":
     case "credit_limit_exceeded":
       return "runError.allowanceExhausted";
-    case "takoserver_connection_required":
-    case "runner_connection_unavailable":
     case "runner_settings_unavailable":
     case "runner_profile_unavailable":
     case "runner_capability_missing":

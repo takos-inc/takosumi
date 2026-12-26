@@ -534,8 +534,23 @@ describe("words", () => {
     expect(attemptProblemKey("install_attempt_expired")).toBe("installStore.problem.expired");
     expect(attemptProblemKey("install_module_inspection_failed")).toBe("installStore.problem.inspectionFailed");
     expect(attemptProblemKey("repository_install_ux_compatibility_report_unsupported")).toBe("installStore.problem.compatibility");
-    for (const code of ["takoserver_connection_required", "runner_connection_unavailable", "runner_settings_unavailable", "runner_profile_unavailable", "runner_capability_missing"]) {
+    for (const code of ["runner_settings_unavailable", "runner_profile_unavailable", "runner_capability_missing"]) {
       expect(attemptProblemKey(code)).toBe("installStore.runnerProfileUnavailable");
+    }
+    for (const [code, hint] of [
+      ["takoserver_connection_required", "runnerMissing"],
+      ["runner_connection_unavailable", "runnerUnavailable"],
+      ["runner_connection_unverified", "runnerUnverified"],
+      ["runner_connection_expired", "runnerExpired"],
+      ["runner_connection_host_mismatch", "runnerHostMismatch"],
+      ["runner_connection_ambiguous", "runnerAmbiguous"],
+      ["runner_host_unavailable", "runnerHostUnavailable"],
+      ["runner_billing_permission_required", "runnerPermission"],
+      ["runner_payment_method_required", "runnerCard"],
+      ["runner_spending_limit_reached", "runnerLimit"],
+    ]) {
+      expect(attemptProblemKey(code)).toBe(`runError.${hint}`);
+      expect(runFailureHint(code)).toBe(t(attemptProblemKey(code)));
     }
     expect(attemptProblemKey("source_sync_runner_rejected")).toBe("installStore.problem.syncRejected");
     expect(attemptProblemKey("source_sync_runner_unavailable")).toBe("installStore.problem.syncUnavailable");

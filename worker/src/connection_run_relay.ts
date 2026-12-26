@@ -1225,7 +1225,7 @@ export const createOpenTofuRunnerRelayClass = (
       return Response.json(
         {
           error: "Takoserver remote runner target is required",
-          errorCode: "payment_required",
+          errorCode: "runner_host_unavailable",
         },
         { status: 503, headers: { "cache-control": "no-store" } },
       );

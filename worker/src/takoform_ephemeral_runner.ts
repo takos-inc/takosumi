@@ -175,7 +175,7 @@ function selectRunnerConnection(
   // Never spend through whichever verified credential happens to be first.
   if (candidates.length > 1) throw new OpenTofuControllerError(
     "failed_precondition", "Multiple verified connections match the execution Host. Remove or reconnect the duplicate before running.",
-    { reason: "runner_connection_unavailable" },
+    { reason: "runner_connection_ambiguous" },
   );
   return candidates[0];
 }
@@ -192,17 +192,17 @@ function missingRunnerConnection(
     connectionHostOrigin(connection) !== host.endpoint)) {
     return new OpenTofuControllerError("failed_precondition",
       "The saved execution connection points to another Host. Reconnect the configured Host before running.",
-      { reason: "runner_connection_unavailable" });
+      { reason: "runner_connection_host_mismatch" });
   }
   const related = scoped.filter((connection) => !host || connectionHostOrigin(connection) === host.endpoint);
   const expired = related.some((connection) => connection.status === "expired" ||
     (connection.expiresAt !== undefined && !(Date.parse(connection.expiresAt) > Date.now())));
   if (expired) return new OpenTofuControllerError("failed_precondition",
     "The execution Host connection has expired. Reconnect it before running.",
-    { reason: "runner_connection_unavailable" });
+    { reason: "runner_connection_expired" });
   if (related.length > 0) return new OpenTofuControllerError("failed_precondition",
     "The execution Host connection is not verified. Reconnect and verify it before running.",
-    { reason: "runner_connection_unavailable" });
+    { reason: "runner_connection_unverified" });
   return new OpenTofuControllerError("failed_precondition",
     "Connect the configured execution Host before running. Billing approval is a separate step.",
     { reason: "takoserver_connection_required" });
@@ -277,9 +277,10 @@ function extractContainerOffering(
       : isRecord(payload) && Array.isArray(payload.offerings)
         ? payload.offerings
         : [];
-  for (const item of items) {
+  const matching = items.filter((item) => isRecord(item) && item.form === TAKOFORM_CONTAINER_FORM_URL);
+  if (matching.length !== 1 || (isRecord(payload) && payload.nextCursor)) return undefined;
+  for (const item of matching) {
     if (!isRecord(item)) continue;
-    if (item.form !== TAKOFORM_CONTAINER_FORM_URL) continue;
     const id = typeof item.id === "string" ? item.id : undefined;
     const revision = typeof item.revision === "string" ? item.revision : undefined;
     if (id && revision && IDENTIFIER_PATTERN.test(id) && IDENTIFIER_PATTERN.test(revision)) {
@@ -297,9 +298,9 @@ function extractAllowanceId(payload: unknown): string | undefined {
       : isRecord(payload) && Array.isArray(payload.allowances)
         ? payload.allowances
         : [];
+  if (items.length !== 1 || (isRecord(payload) && payload.nextCursor)) return undefined;
   for (const item of items) {
-    if (!isRecord(item)) continue;
-    if (item.status !== undefined && item.status !== "active") continue;
+    if (!isRecord(item) || item.status !== "active") continue;
     if (typeof item.id === "string" && IDENTIFIER_PATTERN.test(item.id)) {
       return item.id;
     }
@@ -374,7 +375,7 @@ export function createTakoformEphemeralRunnerManager(
       throw new OpenTofuControllerError(
         "failed_precondition",
         "Takoserver discovery endpoint is unavailable.",
-        { reason: "runner_connection_unavailable" },
+        { reason: "runner_host_unavailable" },
       );
     }
     const payload = await readJsonSafe(response);
@@ -382,18 +383,80 @@ export function createTakoformEphemeralRunnerManager(
       throw new OpenTofuControllerError(
         "failed_precondition",
         "Takoserver discovery payload is invalid.",
-        { reason: "runner_connection_unavailable" },
+        { reason: "runner_host_unavailable" },
       );
     }
     const parsed = new URL(payload.baseUrl.trim());
-    if (parsed.origin !== hostOrigin || parsed.search || parsed.hash) {
+    if (parsed.origin !== hostOrigin || parsed.username || parsed.password || parsed.search || parsed.hash) {
       throw new OpenTofuControllerError(
         "failed_precondition",
         "Takoserver discovery returned an unexpected API origin.",
-        { reason: "runner_connection_unavailable" },
+        { reason: "runner_host_unavailable" },
       );
     }
     return parsed.toString().replace(/\/+$/u, "");
+  }
+
+  // A missing Container offering cannot be fixed by adding a card. Never
+  // recover a failed admission check by choosing an unrelated allowance.
+  async function prepareDestination(
+    origin: string, token: string, savedAllowance: string | undefined, accountUrl: string, signal: AbortSignal,
+  ) {
+    const unavailable = () => new OpenTofuControllerError("failed_precondition",
+      "The execution Host is not accepting this workload. Check the destination and try again.",
+      { reason: "runner_host_unavailable" });
+    try {
+      const baseUrl = await discoverBaseUrl(origin, signal);
+      async function read(path: string) {
+        const response = await fetcher(baseUrl + path, {
+          method: "GET", redirect: "manual", signal,
+          headers: { accept: "application/json", authorization: `Bearer ${token}` },
+        });
+        if (isRedirectResponse(response) || response.status !== 200) {
+          await response.body?.cancel().catch(() => {});
+          if (!isRedirectResponse(response) && response.status === 401) {
+            throw new OpenTofuControllerError("failed_precondition",
+              "Reconnect the execution Host before running.", { reason: "runner_connection_unverified" });
+          }
+          if (!isRedirectResponse(response) && response.status === 403) {
+            throw new OpenTofuControllerError("failed_precondition",
+              "This account cannot authorize the execution.", { reason: "runner_billing_permission_required" });
+          }
+          throw unavailable();
+        }
+        return readJsonSafe(response);
+      }
+      const containerOffering = extractContainerOffering(await read(
+        `/offerings?form=${encodeURIComponent(TAKOFORM_CONTAINER_FORM_URL)}`,
+      ));
+      if (!containerOffering) throw unavailable();
+      const billing = await read("/billing/status");
+      if (!isRecord(billing) || typeof billing.paymentMethodReady !== "boolean" ||
+          typeof billing.allowanceReady !== "boolean") throw unavailable();
+      if (!billing.paymentMethodReady) {
+        throw new OpenTofuControllerError("failed_precondition",
+          `A payment method is required for this execution destination. Check ${accountUrl}/payment-method before retrying.`,
+          { reason: "runner_payment_method_required" });
+      }
+      if (!billing.allowanceReady) throw paymentRequiredError(
+        `Confirm the execution contract and spending limit at ${accountUrl} before retrying.`,
+      );
+      // Independent Hosts may omit the ID. Only accept one explicitly active
+      // result in that case. Managed Hosts return the exact current grant.
+      const allowanceId = billing.allowanceId === undefined && !runnerHost
+        ? extractAllowanceId(await read("/allowances?status=active")) : billing.allowanceId;
+      if (typeof allowanceId !== "string" || !IDENTIFIER_PATTERN.test(allowanceId)) throw unavailable();
+      if (savedAllowance && savedAllowance !== allowanceId) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The approved allowance for the connection changed. Reconnect it before running.",
+          { reason: "runner_connection_unverified" });
+      }
+      return { baseUrl, containerOffering, allowanceId };
+    } catch (error) {
+      if (signal.aborted) throw signal.reason ?? error;
+      if (error instanceof OpenTofuControllerError) throw error;
+      throw unavailable();
+    }
   }
 
   async function waitOperation(
@@ -561,9 +624,8 @@ export function createTakoformEphemeralRunnerManager(
         workspaceId = (await options.store.getCapsule(input.capsuleId))?.workspaceId;
       }
       if (!workspaceId) {
-        throw paymentRequiredError(
-          "Connect Takoserver and activate billing before running this operation.",
-        );
+        throw new OpenTofuControllerError("failed_precondition",
+          "Select the workspace for this execution before running.", { reason: "runner_profile_unavailable" });
       }
 
       const isCompatibility = input.action === "compatibility_check" ||
@@ -624,7 +686,7 @@ export function createTakoformEphemeralRunnerManager(
       if (runnerHost && hostOrigin !== runnerHost.endpoint) {
         throw new OpenTofuControllerError(
           "failed_precondition", "The Runner connection points to another Host.",
-          { reason: "runner_connection_unavailable" },
+          { reason: "runner_connection_host_mismatch" },
         );
       }
       const accountUrl = billingUrlFor(
@@ -637,88 +699,10 @@ export function createTakoformEphemeralRunnerManager(
           ? Math.min(createTimeoutMs, Math.max(5_000, input.deadlineAt - now()))
           : createTimeoutMs;
       const createSignal = boundedSignal(input.signal, remainingCreate);
-      const baseUrl = await discoverBaseUrl(hostOrigin, createSignal);
-
-      // Fast pre-flight billing check BEFORE creating any Fly Machine container.
-      let statusAllowanceId: string | undefined;
-      try {
-        const billingRes = await fetcher(`${baseUrl}/billing/status`, {
-          method: "GET",
-          redirect: "manual",
-          signal: createSignal,
-          headers: { accept: "application/json", authorization: `Bearer ${token}` },
-        });
-        if (!isRedirectResponse(billingRes) && billingRes.ok) {
-          const billingBody = await readJsonSafe(billingRes);
-          if (isRecord(billingBody)) {
-            if (billingBody.paymentMethodReady === false) {
-              throw paymentRequiredError(
-                `A payment method is required on Takoserver before preparing apps. Set up billing at ${accountUrl}/payment-method and retry.`,
-              );
-            }
-            if (billingBody.allowanceReady === false) {
-              throw paymentRequiredError(
-                `Activate Runtime billing on Takoserver at ${accountUrl} before preparing apps.`,
-              );
-            }
-            if (typeof billingBody.allowanceId === "string" && IDENTIFIER_PATTERN.test(billingBody.allowanceId)) {
-              statusAllowanceId = billingBody.allowanceId;
-            }
-          }
-        } else {
-          await billingRes.body?.cancel().catch(() => {});
-        }
-      } catch (error) {
-        if (error instanceof OpenTofuControllerError) throw error;
-      }
-
-      let allowanceId = (allowanceIdEnv ? minted.env[allowanceIdEnv]?.trim() : undefined) || statusAllowanceId;
-      if (!allowanceId) {
-        const allowRes = await fetcher(`${baseUrl}/allowances?status=active`, {
-          method: "GET",
-          redirect: "manual",
-          signal: createSignal,
-          headers: { accept: "application/json", authorization: `Bearer ${token}` },
-        });
-        if (isRedirectResponse(allowRes) || !allowRes.ok) {
-          await allowRes.body?.cancel().catch(() => {});
-          throw paymentRequiredError(
-            `Activate Runtime billing on Takoserver at ${accountUrl} before preparing apps.`,
-          );
-        }
-        allowanceId = extractAllowanceId(await readJsonSafe(allowRes));
-      }
-      if (!allowanceId) {
-        throw paymentRequiredError(
-          `Activate Runtime billing on Takoserver at ${accountUrl} before preparing apps.`,
-        );
-      }
-
-      const offeringsRes = await fetcher(
-        `${baseUrl}/offerings?form=${encodeURIComponent(TAKOFORM_CONTAINER_FORM_URL)}`,
-        {
-          method: "GET",
-          redirect: "manual",
-          signal: createSignal,
-          headers: { accept: "application/json", authorization: `Bearer ${token}` },
-        },
+      const savedAllowance = allowanceIdEnv ? minted.env[allowanceIdEnv]?.trim() : undefined;
+      const { baseUrl, containerOffering, allowanceId } = await prepareDestination(
+        hostOrigin, token, savedAllowance, accountUrl, createSignal,
       );
-      if (isRedirectResponse(offeringsRes) || !offeringsRes.ok) {
-        await offeringsRes.body?.cancel().catch(() => {});
-        throw new OpenTofuControllerError(
-          "failed_precondition",
-          "Takoserver offerings catalog is unavailable.",
-          { reason: "runner_connection_unavailable" },
-        );
-      }
-      const containerOffering = extractContainerOffering(await readJsonSafe(offeringsRes));
-      if (!containerOffering) {
-        throw new OpenTofuControllerError(
-          "failed_precondition",
-          "Takoserver does not advertise a Container/2.0.0 offering.",
-          { reason: "runner_connection_unavailable" },
-        );
-      }
 
       const runnerAuthToken = randomBearerToken();
       if (runnerAuthToken === token) {
@@ -777,13 +761,15 @@ export function createTakoformEphemeralRunnerManager(
         }),
       });
 
-      if (createRes.status === 402) {
+      if (!isRedirectResponse(createRes) && createRes.status === 402) {
         const problem = await readJsonSafe(createRes);
-        const detail =
-          isRecord(problem) && typeof problem.detail === "string" && problem.detail.trim()
-            ? problem.detail.trim()
-            : `A payment method and active Runtime billing allowance are required on Takoserver at ${accountUrl}.`;
-        throw paymentRequiredError(detail);
+        if (isRecord(problem) && (problem.code === "allowance_exhausted" ||
+            problem.code === "monthly_spending_limit" || problem.code === "insufficient_allowance")) {
+          throw new OpenTofuControllerError("failed_precondition", "The approved execution spending limit was reached.",
+            { reason: "runner_spending_limit_reached" });
+        }
+        // The Host response may contain private identifiers or an untrusted URL.
+        throw paymentRequiredError("Confirm the execution contract and spending limit before retrying.");
       }
       if (isRedirectResponse(createRes) || (createRes.status !== 200 && createRes.status !== 201 && createRes.status !== 202)) {
         await createRes.body?.cancel().catch(() => {});

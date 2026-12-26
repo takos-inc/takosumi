@@ -43,7 +43,7 @@ import {
 import { capsuleNameFromUrl } from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
-import { billingSetupUrlForRunFailure, isBillingOrPaymentFailure } from "../../lib/run-errors.ts";
+import { billingSetupUrlForRunFailure, executionProblem, isBillingOrPaymentFailure } from "../../lib/run-errors.ts";
 import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
@@ -705,7 +705,7 @@ function AttemptProblem(props: {
       <div class="iv-section-head" role="alert">
         <h2 data-stage-heading tabindex="-1">{title()}</h2>
         <p>{readOnlyPayment() ? t("installStore.runnerReadOnly") : props.attempt.error() || text()}</p>
-        <Show when={!props.attempt.error() && attemptProblemKey(code()) === "installStore.problem.generic" && diagnostic()?.message}>
+        <Show when={!readOnlyPayment() && !props.attempt.error() && attemptProblemKey(code()) === "installStore.problem.generic" && diagnostic()?.message}>
           {(message) => (
             <details class="iv-disclosure">
               <summary>
@@ -717,12 +717,12 @@ function AttemptProblem(props: {
           )}
         </Show>
       </div>
-      <Show when={code() === "takoserver_connection_required"}>
-        <Button href="/connections" variant="primary">
+      <Show when={executionProblem(code())?.action === "connections"}>
+        <Button href="/connections" variant="primary" target="_blank" rel="noopener noreferrer">
           {t("nav.connections")}
         </Button>
       </Show>
-      <Show when={billingSetupUrlForRunFailure(code(), billingDiagnostics(), runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly(), compute: props.attempt.response()?.installPlan.runnerComputeProvider })}>
+      <Show when={billingSetupUrlForRunFailure(code(), runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly(), compute: props.attempt.response()?.installPlan.runnerComputeProvider })}>
         {(setupUrl) => (
           <Button
             href={setupUrl()}
@@ -735,7 +735,7 @@ function AttemptProblem(props: {
           </Button>
         )}
       </Show>
-      <Show when={attemptProblemKey(code()) === "installStore.runnerProfileUnavailable" || code() === "source_sync_runner_rejected"}>
+      <Show when={executionProblem(code())?.action === "settings" || attemptProblemKey(code()) === "installStore.runnerProfileUnavailable" || code() === "source_sync_runner_rejected"}>
         <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
           {t("installStore.runnerSettings")}
         </Button>

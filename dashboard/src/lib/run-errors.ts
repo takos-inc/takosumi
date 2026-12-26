@@ -28,6 +28,28 @@ export function isPlanBillingDenial(code: string | undefined): boolean {
   return code !== undefined && Object.hasOwn(PLAN_BILLING_DENIAL_HINTS, code);
 }
 
+const EXECUTION_PROBLEMS = {
+  takoserver_connection_required: ["runnerMissing", "connections"],
+  runner_connection_missing: ["runnerMissing", "connections"],
+  runner_connection_unavailable: ["runnerUnavailable", "connections"],
+  runner_connection_expired: ["runnerExpired", "connections"],
+  runner_connection_invalid: ["runnerUnverified", "connections"],
+  runner_connection_unverified: ["runnerUnverified", "connections"],
+  runner_connection_ambiguous: ["runnerAmbiguous", "connections"],
+  runner_connection_host_mismatch: ["runnerHostMismatch", "connections"],
+  runner_host_unavailable: ["runnerHostUnavailable", "settings"],
+  runner_payment_method_required: ["runnerCard", "payment-method"],
+  runner_spending_limit_reached: ["runnerLimit", "account"],
+  runner_billing_permission_required: ["runnerPermission", "owner"],
+} as const;
+
+export function executionProblem(code: string | undefined) {
+  if (!code || !Object.hasOwn(EXECUTION_PROBLEMS, code)) return undefined;
+  const [name, action] = EXECUTION_PROBLEMS[code as keyof typeof EXECUTION_PROBLEMS];
+  const key: MessageKey = `runError.${name}`;
+  return { key, action };
+}
+
 const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   ...PLAN_BILLING_DENIAL_HINTS,
   source_sync_failed: "runError.sourceSyncFailed",
@@ -124,13 +146,12 @@ export function runFailureShowsHealthyStillRunning(
 const ALLOWANCE_DIAGNOSTIC_PATTERN =
   /\b(?:402\s+payment\s+required|payment[_ -]required|payment[_ -]failed|payment\s+method\s+(?:is\s+)?required|requires\s+an\s+allowance|settlement_allowance_id|allowance_exhausted|insufficient_allowance|credit_limit_exceeded|allowance\s+(?:exhausted|exceeded|limit))\b/iu;
 
-const DIAGNOSTIC_HTTPS_URL_PATTERN =
-  /https:\/\/[a-z0-9.-]+(?::\d+)?\/account\/payment-method\b/iu;
-
 export function isBillingOrPaymentFailure(
   errorCode: string | undefined,
   diagnostics?: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[],
 ): boolean {
+  const action = executionProblem(errorCode)?.action;
+  if (action) return action === "payment-method" || action === "account" || action === "owner";
   if (errorCode && isPlanBillingDenial(errorCode)) return true;
   if (errorCode && KNOWN_RUN_ERROR_HINTS[errorCode] === "runError.allowanceExhausted") return true;
   if (diagnostics?.length) {
@@ -145,14 +166,9 @@ export function isBillingOrPaymentFailure(
   return false;
 }
 
-/**
- * Returns a validated HTTPS payment-method setup URL when a run failed because
- * of billing / payment / allowance limits. Prefers a matching standalone account
- * origin when configured, and never follows arbitrary URLs from diagnostics.
- */
+/** Only a trusted reason and the configured billing origin can select an action. */
 export function billingSetupUrlForRunFailure(
   errorCode: string | undefined,
-  diagnostics: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[] | undefined,
   standaloneAccountOrigin: string | undefined,
   context: { readonly readOnly: boolean; readonly compute?: "operator" | "customer" },
 ): string | undefined {
@@ -160,30 +176,17 @@ export function billingSetupUrlForRunFailure(
     errorCode === "plan_billing_sales_paused" || errorCode === "plan_billing_billing_permission_required") return undefined;
   // A provider error, an arbitrary repository message, or an HTTP status alone
   // never establishes that this account is responsible for the cost.
-  if (!isPlanBillingDenial(errorCode) &&
-    (context.compute !== "operator" || errorCode !== "payment_required")) return undefined;
+  const action = executionProblem(errorCode)?.action;
+  const computeBilling = action === "account" || action === "payment-method" || errorCode === "payment_required";
+  if (!isPlanBillingDenial(errorCode) && (context.compute !== "operator" || !computeBilling)) return undefined;
   const normalizedOrigin = standaloneAccountOrigin?.trim().replace(/\/$/u, "");
   if (!normalizedOrigin) return undefined;
   try {
     const url = new URL(normalizedOrigin);
     if (url.protocol !== "https:" || url.origin !== normalizedOrigin) return undefined;
   } catch { return undefined; }
-  if (errorCode === "plan_billing_payment_method_required") return normalizedOrigin + "/account/payment-method";
-  if (errorCode === "payment_required" && diagnostics?.length) {
-    for (const diag of diagnostics) {
-      const text = `${diag.message ?? ""} ${diag.detail ?? ""}`;
-      const match = DIAGNOSTIC_HTTPS_URL_PATTERN.exec(text);
-      if (match) {
-        try {
-          const parsed = new URL(match[0]);
-          if (parsed.protocol === "https:" && parsed.origin === normalizedOrigin) {
-            return `${parsed.origin}/account/payment-method`;
-          }
-        } catch {
-          /* fall back to configured origin */
-        }
-      }
-    }
+  if (errorCode === "plan_billing_payment_method_required" || action === "payment-method") {
+    return normalizedOrigin + "/account/payment-method";
   }
   return `${normalizedOrigin}/account`;
 }
@@ -199,7 +202,8 @@ export function runFailureHint(
   errorCode: string | undefined,
   diagnostics?: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[],
 ): string {
-  const key = errorCode ? KNOWN_RUN_ERROR_HINTS[errorCode] : undefined;
+  const key = executionProblem(errorCode)?.key ??
+    (errorCode && Object.hasOwn(KNOWN_RUN_ERROR_HINTS, errorCode) ? KNOWN_RUN_ERROR_HINTS[errorCode] : undefined);
   if (key && key !== "runError.applyFailed" && key !== "runError.planFailed" && key !== "runError.runFailed") {
     return translateRunHint(key);
   }
