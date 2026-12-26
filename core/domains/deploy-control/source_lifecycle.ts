@@ -62,6 +62,7 @@ import {
   structuredErrorReason,
 } from "./errors.ts";
 import { errorMessage } from "./projection.ts";
+import { sourceSyncPublicErrorCode, sourceSyncPublicErrorMessage } from "../sources/source_sync_diagnostics.ts";
 
 /**
  * Ports the controller injects into {@link SourceLifecycleService}. `store` /
@@ -621,14 +622,15 @@ export class SourceLifecycleService {
   ): Promise<void> {
     const finishedAtMs = this.#now();
     const finishedAtIso = new Date(finishedAtMs).toISOString();
+    const publicCode = sourceSyncPublicErrorCode(error);
     const failed: SourceSyncRun = {
       ...running,
       status: "failed",
       heartbeatAt: finishedAtMs,
       finishedAt: finishedAtIso,
       updatedAt: finishedAtIso,
-      error: errorMessage(error),
-      errorCode: sourceSyncErrorCode(error),
+      error: sourceSyncPublicErrorMessage(publicCode),
+      errorCode: publicCode,
     };
     await this.#persistTerminalSourceSyncRun(failed, leaseToken);
   }
@@ -815,14 +817,6 @@ function isTransientSourceSyncDispatchError(error: unknown): boolean {
   return /capacity[_\s-]?exhausted|container[_\s-]?unavailable|temporarily unavailable|service unavailable|bad gateway|gateway timeout|too many requests|rate limit|\b(?:429|500|502|503|504)\b|econnreset|econnrefused|etimedout|eai_again|socket hang up|fetch failed/iu.test(
     error.message,
   );
-}
-
-function sourceSyncErrorCode(error: unknown): string {
-  const reason = structuredErrorReason(error);
-  if (reason && /^[a-z][a-z0-9_]{2,63}$/u.test(reason)) {
-    return reason;
-  }
-  return "source_sync_failed";
 }
 
 function sourceSnapshotMatchesRun(

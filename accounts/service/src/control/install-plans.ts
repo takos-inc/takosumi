@@ -67,6 +67,7 @@ import {
   type GitInstallPlanDiscardFailure,
 } from "../../../../core/domains/install-plans/discard.ts";
 import { boundedDiagnostic } from "../../../../core/domains/install-plans/diagnostics.ts";
+import { isSourceSyncGuidanceReason, type SourceSyncGuidanceReason } from "../../../../core/domains/sources/source_sync_diagnostics.ts";
 import {
   attemptCanExpire,
   attemptInputFacts,
@@ -1912,6 +1913,9 @@ async function advanceSource(
 // Only fixed public diagnostics cross this boundary. A Runner rejection
 // does not establish a Git permission problem, even if its text mentions Git.
 function sourceSyncFailure(code: SourceSyncRun["errorCode"]): GitInstallPlanDiagnostic {
+  if (isSourceSyncGuidanceReason(code)) {
+    return { code, message: sourceSyncGuidanceMessage(code) };
+  }
   switch (code) {
     case "runner_rejected":
       return { code: "source_sync_runner_rejected", message: "The Runner rejected the Source sync request." };
@@ -1922,12 +1926,52 @@ function sourceSyncFailure(code: SourceSyncRun["errorCode"]): GitInstallPlanDiag
     case "container_unavailable":
     case "substrate_reset":
     case "runner_artifact_relay_ambiguous":
+    case "credential_service_unavailable":
       return { code: "source_sync_runner_unavailable", message: "The Runner could not complete Source sync." };
     case "source_ref_not_found":
     case "source_revision_mismatch":
       return { code: "source_sync_revision_unavailable", message: "The requested Git revision could not be resolved." };
     default:
       return { code: "source_sync_failed", message: "The canonical Source sync failed before producing a snapshot." };
+  }
+}
+
+function sourceSyncGuidanceMessage(code: SourceSyncGuidanceReason): string {
+  switch (code) {
+    case "runner_payment_method_required":
+      return "Add a payment method to the selected execution Host before retrying.";
+    case "runner_billing_permission_required":
+      return "Review the selected execution Host contract and billing permission before retrying.";
+    case "runner_spending_limit_reached":
+    case "allowance_exhausted":
+    case "host_allowance_exhausted":
+    case "insufficient_allowance":
+    case "credit_limit_exceeded":
+      return "Review the selected execution Host allowance or spending limit before retrying.";
+    case "payment_required":
+    case "provider_payment_required":
+      return "Approve billing for the selected execution Host before preparing this app.";
+    case "takoserver_connection_required":
+    case "runner_connection_missing":
+      return "Connect the selected execution Host before preparing this app.";
+    case "runner_connection_invalid":
+      return "Reconnect the invalid execution Host connection before retrying.";
+    case "runner_connection_expired":
+      return "Reconnect the expired execution Host connection before retrying.";
+    case "runner_connection_unverified":
+      return "Verify the execution Host connection before retrying.";
+    case "runner_connection_ambiguous":
+      return "Resolve duplicate execution Host connections before retrying.";
+    case "runner_connection_host_mismatch":
+      return "The saved execution connection points to another Host. Reconnect the selected Host.";
+    case "runner_connection_unavailable":
+      return "Reconnect or verify the selected execution Host connection before retrying.";
+    case "runner_host_unavailable":
+      return "The selected execution Host is unavailable. Retry after it recovers.";
+    case "runner_profile_unavailable":
+    case "runner_settings_unavailable":
+    case "runner_capability_missing":
+      return "Choose a supported execution destination in Settings before retrying.";
   }
 }
 

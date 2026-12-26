@@ -5,6 +5,7 @@ import { connectionRequirements, userActionFor } from "../../../../accounts/serv
 import { handleAuthenticatedControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { defaultCapsuleInstallConfig } from "../../../../core/domains/capsules/default_install_config.ts";
+import { SOURCE_SYNC_GUIDANCE_REASONS } from "../../../../core/domains/sources/source_sync_diagnostics.ts";
 import {
   AUTO_SYNC_DISABLED_REASON,
   OpenTofuControllerError,
@@ -2417,6 +2418,7 @@ async function startAttempt(
 
 test("install attempts distinguish Runner failures from Git revisions without exposing sync diagnostics", async () => {
   for (const [errorCode, code] of [
+    ...SOURCE_SYNC_GUIDANCE_REASONS.map((reason) => [reason, reason] as const),
     ["runner_rejected", "source_sync_runner_rejected"],
     ["runner_transport_failed", "source_sync_runner_unavailable"],
     ["capacity_exhausted", "source_sync_runner_unavailable"],
@@ -2435,6 +2437,12 @@ test("install attempts distinguish Runner failures from Git revisions without ex
     expect(failed.userAction).toMatchObject({ kind: "retry", code });
     expect(JSON.stringify(failed)).not.toContain("private-sync-detail");
     expect(JSON.stringify(failed)).not.toContain("private_unknown_reason");
+    if (errorCode && SOURCE_SYNC_GUIDANCE_REASONS.includes(errorCode as typeof SOURCE_SYNC_GUIDANCE_REASONS[number])) {
+      expect(failed.installPlan.diagnostic.message).toContain("execution");
+    }
+    const replay = await (await fixture.reconcile(id)).json();
+    expect(replay.installPlan.diagnostic).toEqual(failed.installPlan.diagnostic);
+    expect(replay.userAction).toEqual(failed.userAction);
   }
 });
 
