@@ -1,3 +1,4 @@
+import "../../runner/toolchain_fixture_preload.ts";
 import {
   chmod,
   mkdir,
