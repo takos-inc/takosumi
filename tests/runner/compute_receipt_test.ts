@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import {
   RUNNER_COMPUTE_ATTEMPT_NONCE_HEADER,
   RUNNER_COMPUTE_DURATION_MS_HEADER,
@@ -46,4 +47,38 @@ test("receipt refuses malformed identities and skipped or invalid intervals", ()
   ]) {
     expect(runnerComputeReceiptHeaders(input)).toBeUndefined();
   }
+});
+
+test("private receipt mode hides Runner environment from same-UID command children", () => {
+  // Root with CAP_SYS_PTRACE bypasses this procfs permission boundary; the
+  // same test runs inside the non-root OCI Runner image as the release proof.
+  if (process.platform !== "linux" || process.getuid?.() === 0) return;
+  const authToken = "non-secret-private-receipt-auth-fixture";
+  const result = Bun.spawnSync([
+    process.execPath,
+    join(import.meta.dir, "compute_receipt_private_child.ts"),
+  ], {
+    env: {
+      PATH: Bun.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+      HOME: Bun.env.HOME ?? "/root",
+      TMPDIR: Bun.env.TMPDIR ?? "/root/dev/tmp",
+      TAKOSUMI_RUNNER_PRIVATE_RECEIPTS: "required",
+      TAKOSUMI_RUNNER_AUTH_TOKEN: authToken,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(result.exitCode).toBe(0);
+  const receipt = JSON.parse(result.stdout.toString()) as Record<string, unknown>;
+  expect(receipt).toMatchObject({
+    status: 200,
+    healthStatus: 200,
+    attemptNonce: nonce,
+    phase: "plan",
+  });
+  expect(receipt.healthCapabilities).toContain("takosumi.runner.private-receipt-isolation@v1");
+  expect(typeof receipt.runId).toBe("string");
+  expect(receipt.durationMs).toMatch(/^(0|[1-9][0-9]*)$/u);
+  expect(result.stdout.toString()).not.toContain(authToken);
+  expect(result.stderr.toString()).toBe("");
 });

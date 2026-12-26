@@ -19,6 +19,7 @@ import {
   RUNNER_START_SERVER_ENV,
 } from "./lib/constants.ts";
 import { ensureCustodyDirectory } from "./lib/local_mutation_custody_files.ts";
+import { initializeRunnerPrivateReceiptIsolation } from "./lib/private_receipt_isolation.ts";
 import {
   acquireRunRootOwnership,
   adoptRunRootOwnershipFromStdin,
@@ -71,6 +72,7 @@ export async function startRunnerHttpServer(options: {
   /** Private composition hook for the supervised inherited-OFD child only. */
   readonly runRootOwnership?: RunRootOwnership;
 } = {}): Promise<{ server: ReturnType<typeof Bun.serve>; close(): Promise<void> }> {
+  await initializeRunnerPrivateReceiptIsolation();
   const custodyMode = runnerMutationCustodyMode();
   if (options.localPreparationV2 && custodyMode !== "local-http") {
     throw new Error("local preparation requires local HTTP custody");

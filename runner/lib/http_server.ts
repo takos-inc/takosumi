@@ -44,6 +44,11 @@ import {
   runnerComputeAttemptNonce,
   runnerComputeReceiptHeaders,
 } from "./compute_receipt.ts";
+import {
+  RUNNER_PRIVATE_RECEIPT_ISOLATION_CAPABILITY,
+  runnerPrivateReceiptIsolationReady,
+  runnerPrivateReceiptModeRequired,
+} from "./private_receipt_isolation.ts";
 import type { RuntimeSecretFileSystem } from "./runtime_secrets.ts";
 import {
   assertRunRootOwnershipFor,
@@ -160,6 +165,9 @@ async function handleRunnerRequestBody(
 ): Promise<Response> {
   {
     const url = new URL(request.url);
+    if (runnerPrivateReceiptModeRequired() && !runnerPrivateReceiptIsolationReady()) {
+      return Response.json({ errorCode: "runner_private_receipt_isolation_unavailable" }, { status: 503 });
+    }
     const indeterminate = () => Response.json(
       { errorCode: "runner_mutation_indeterminate", retryable: false },
       { status: 409 },
@@ -198,6 +206,8 @@ async function handleRunnerRequestBody(
           "takosumi.runner-credential-refresh@v1",
           PRIVATE_RUN_FILE_REFRESH_CAPABILITY,
           APP_SOURCE_ARCHIVE_ROOTS_CAPABILITY,
+          ...(runnerPrivateReceiptModeRequired() && runnerPrivateReceiptIsolationReady()
+            ? [RUNNER_PRIVATE_RECEIPT_ISOLATION_CAPABILITY] : []),
           ...(custodyMode === "local-http" && dependencies.localPreparationV2 === true
             ? ["takosumi.local-mutation-preparation@v2"] : []),
         ],
@@ -210,6 +220,9 @@ async function handleRunnerRequestBody(
       ""
     ).trim();
     const runnerAuthConfigured = expectedRunnerAuth.length > 0;
+    const runnerPrivateReceiptReady = runnerAuthConfigured &&
+      runnerPrivateReceiptModeRequired() &&
+      runnerPrivateReceiptIsolationReady();
     if (expectedRunnerAuth.length > 0) {
       const authHeader = request.headers.get("authorization") ?? "";
       const bearerMatch = /^Bearer\s+(\S+)$/iu.exec(authHeader.trim());
@@ -607,7 +620,7 @@ async function handleRunnerRequestBody(
       return await withRunDeadlineMarker(await guardedNonMutationPost(runId, async () => { try {
         const startedAt = performance.now();
         const result = await runSourceSync(runId, body.request, request.signal);
-        const attemptNonce = runnerAuthConfigured
+        const attemptNonce = runnerPrivateReceiptReady
           ? runnerComputeAttemptNonce(request.headers)
           : undefined;
         const headers = attemptNonce && !request.signal.aborted
@@ -739,7 +752,7 @@ async function handleRunnerRequestBody(
           (action === "apply" || action === "destroy")
           ? completeLocalMutation
           : undefined,
-        runnerAuthConfigured ? runnerComputeAttemptNonce(request.headers) : undefined,
+        runnerPrivateReceiptReady ? runnerComputeAttemptNonce(request.headers) : undefined,
       );
     return await withRunDeadlineMarker(
       action === "apply" || action === "destroy"
