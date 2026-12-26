@@ -2338,6 +2338,99 @@ export async function runPlatformWorkerCodeRelease(
   return runPlatformWorkerCodePublication(argv, environment, runtime);
 }
 
+/** Adds only the private staging execution Host and advances its reviewed OCI digest. */
+export async function runPlatformExecutionHostActivation(
+  argv: readonly string[],
+  environment: PlatformEnvironment = "staging",
+  runtime: PlatformWorkerCodeRuntime = {},
+): Promise<void> {
+  const invalid = () => new Error("platform_worker_execution_host_activation_arguments_invalid");
+  const action = argv[0];
+  if (environment !== "staging" || (action !== "plan" && action !== "apply") ||
+    argv.length !== (action === "plan" ? 11 : 17)) throw invalid();
+  const options = new Map<string, string>();
+  for (let index = 1; index < argv.length; index += 2) {
+    const key = argv[index], value = argv[index + 1];
+    if (!key || !value || options.has(key) || value.startsWith("--")) throw invalid();
+    options.set(key, value);
+  }
+  const keys = ["--config", "--previous-config", "--predecessor", "--control-version", "--runner-image",
+    ...(action === "apply" ? ["--entry-digest", "--dashboard-digest", "--reviewer"] : [])];
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+  if (options.size !== keys.length || [...options.keys()].some(key => !keys.includes(key)) ||
+    !isAbsolute(options.get("--config") ?? "") || !isAbsolute(options.get("--previous-config") ?? "") ||
+    options.get("--config") === options.get("--previous-config") ||
+    !uuid.test(options.get("--predecessor") ?? "") || !uuid.test(options.get("--control-version") ?? "") ||
+    !ghcrRunnerImage.test(options.get("--runner-image") ?? "") ||
+    (action === "apply" && (!SHA256.test(options.get("--entry-digest") ?? "") ||
+      !SHA256.test(options.get("--dashboard-digest") ?? "") ||
+      !/^operator:[A-Za-z0-9._@-]{3,128}$/u.test(options.get("--reviewer") ?? "")))) throw invalid();
+  if (action === "plan") return planPlatformExecutionHostActivation(options, runtime);
+  return runPlatformWorkerCodePublication(["apply", "--config", options.get("--config")!], environment, runtime, {
+    kind: "execution-host",
+    priorConfig: options.get("--previous-config")!,
+    reviewedImage: options.get("--runner-image")!,
+    predecessor: options.get("--predecessor")!,
+    dependencyVersion: options.get("--control-version")!,
+    entryDigest: options.get("--entry-digest")!,
+    dashboardDigest: options.get("--dashboard-digest")!,
+    reviewer: options.get("--reviewer")!,
+  });
+}
+
+async function planPlatformExecutionHostActivation(
+  options: ReadonlyMap<string, string>,
+  runtime: PlatformWorkerCodeRuntime,
+): Promise<void> {
+  const config = options.get("--config")!;
+  const previous = options.get("--previous-config")!;
+  const root = runtime.repositoryRoot ?? ROOT;
+  const command = runtime.command ?? requiredCommand;
+  const configBytes = readStablePhysicalBytes(config, "platform_worker_execution_host_config_invalid");
+  const source = new TextDecoder("utf-8", { fatal: true }).decode(configBytes);
+  const prior = new TextDecoder("utf-8", { fatal: true }).decode(
+    readStablePhysicalBytes(previous, "platform_worker_execution_host_predecessor_invalid"));
+  executionHostPredecessorSource(source, prior, options.get("--runner-image")!);
+  if (!runtime.assertSelectedSource) {
+    assertPinnedSourceRoot(readPlatformReleaseSourcePin(config));
+    if (!cleanStagingCodeSource(root, config, digest(configBytes))) {
+      throw new Error("platform_worker_execution_host_source_drift");
+    }
+  } else runtime.assertSelectedSource(config);
+  const projected = createPlatformDryRunConfig(platformWorkerCodeWithoutMigrations(source), config, root);
+  let output: string | undefined;
+  let checkOutput: string | undefined;
+  try {
+    await (runtime.runScopedGate ?? (() => runPlatformWorkerCodeGate(command, root)))();
+    const dashboard = await (runtime.buildDashboard ??
+      ((selected) => buildPlatformDashboardOnce(selected, command, root)))("staging");
+    output = createGlobalTransientDirectory("takosumi-execution-host-plan-");
+    const first = await buildPlatformWorkerCodeDryRunSeal(projected.path, output, command, root);
+    const entryDigest = digest(readStablePhysicalBytes(platformWorkerCodeEntrypoint(first, output),
+      "platform_worker_execution_host_bundle_invalid"));
+    checkOutput = createGlobalTransientDirectory("takosumi-execution-host-plan-check-");
+    const second = await buildPlatformWorkerCodeDryRunSeal(projected.path, checkOutput, command, root);
+    if (!samePlatformWorkerUpload(first, second, source) ||
+      entryDigest !== digest(readStablePhysicalBytes(platformWorkerCodeEntrypoint(second, checkOutput),
+        "platform_worker_execution_host_bundle_invalid"))) {
+      throw new Error("platform_worker_execution_host_bundle_not_reproducible");
+    }
+    assertPlatformWorkerCodeInputUnchanged(config, configBytes);
+    projected.assertUnchanged();
+    process.stdout.write(`${JSON.stringify({
+      kind: "takosumi.platform-execution-host-artifact-pins@v1", status: "local-artifact-pins",
+      predecessorVersionId: options.get("--predecessor"),
+      controlVersionId: options.get("--control-version"),
+      reviewedRunnerImage: options.get("--runner-image"),
+      configSha256: digest(configBytes), entryDigest, dashboardDigest: dashboard.digest,
+    })}\n`);
+  } finally {
+    projected.dispose();
+    if (output) rmSync(output, { recursive: true, force: true });
+    if (checkOutput) rmSync(checkOutput, { recursive: true, force: true });
+  }
+}
+
 /** Explicit two-binding authority transition; normal code-only keeps exact preservation. */
 export async function runPlatformWorkerLoginAdmissionRelease(
   argv: readonly string[],
@@ -2421,7 +2514,7 @@ function withStagingHandlers(
 }
 
 type PinnedPlatformActivation = Readonly<{
-  kind: "api-key" | "hosted-auth-maintenance" | "next-account" | "checkout-origin" | "host-preset" | "runner-billing" | "capsule-owner-subject" | "federated-assertion-issuer";
+  kind: "api-key" | "hosted-auth-maintenance" | "next-account" | "checkout-origin" | "host-preset" | "runner-billing" | "capsule-owner-subject" | "federated-assertion-issuer" | "execution-host";
   runnerWorkspaceId?: string;
   reviewedOrigin?: string;
   hostPreset?: Readonly<{ id: string; label: string }>;
@@ -2429,6 +2522,9 @@ type PinnedPlatformActivation = Readonly<{
   dependencyVersion: string;
   entryDigest: string;
   dashboardDigest: string;
+  priorConfig?: string;
+  reviewedImage?: string;
+  reviewer?: string;
 }>;
 
 type InstallLimitsActivation = Pick<PinnedPlatformActivation, "predecessor" | "entryDigest" | "dashboardDigest"> & {
@@ -2488,6 +2584,62 @@ export function nativeProviderPredecessorSource(target: string, previous: string
   const priorVars = { ...vars, TAKOSUMI_ALLOWED_PROVIDERS: allowed,
     TAKOSUMI_TAKOFORM_RUNNER_IMAGE: old.TAKOSUMI_TAKOFORM_RUNNER_IMAGE };
   if (!platformWorkerCodeEqual(before, { ...next, vars: priorVars })) throw invalid();
+  return previous;
+}
+
+const executionHostService = {
+  binding: "TAKOSUMI_EXECUTION_HOST",
+  service: "takoserver-control-staging",
+  entrypoint: "TakosumiExecutionHost",
+} as const;
+const executionHostPriorImage =
+  "ghcr.io/takos-inc/takosumi-runner@sha256:0e69447790555c8cae35fc2cd0d979395dabb38caeae60539da0ab6558b216a4";
+const ghcrRunnerImage = /^ghcr\.io\/takos-inc\/takosumi-runner@sha256:[0-9a-f]{64}$/u;
+
+function isExecutionHostBinding(entry: unknown): boolean {
+  return record(entry) && (entry.binding === executionHostService.binding ||
+    entry.name === executionHostService.binding || entry.entrypoint === executionHostService.entrypoint ||
+    entry.service === executionHostService.service);
+}
+
+function executionHostConfigured(config: Record<string, unknown>, environment: PlatformEnvironment): boolean {
+  const services = Array.isArray(config.services) ? config.services : [];
+  const matches = services.filter(isExecutionHostBinding);
+  const vars = record(config.vars) ? config.vars : {};
+  if (matches.length === 0 && !(executionHostService.binding in vars)) return false;
+  if (environment !== "staging" || vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
+    executionHostService.binding in vars || !platformWorkerCodeEqual(matches, [executionHostService])) {
+    throw new Error("platform_worker_execution_host_config_invalid");
+  }
+  return true;
+}
+
+/** One staging transition: the private Service Binding and reviewed GHCR digest only. */
+export function executionHostPredecessorSource(target: string, previous: string, reviewedImage: string): string {
+  const invalid = () => new Error("platform_worker_execution_host_transition_invalid");
+  assertConfigTargetsSource(target, "staging");
+  assertConfigTargetsSource(previous, "staging");
+  const before = Bun.TOML.parse(previous);
+  const after = Bun.TOML.parse(target);
+  if (!record(before) || !record(after) || !record(before.vars) || !record(after.vars) ||
+    !Array.isArray(before.services) || !Array.isArray(after.services) ||
+    before.containers !== undefined || after.containers !== undefined ||
+    before.workers_dev !== false || after.workers_dev !== false ||
+    before.preview_urls !== false || after.preview_urls !== false ||
+    before.vars.TAKOSUMI_TAKOFORM_RUNNER_MODE !== "required" ||
+    before.vars.TAKOSUMI_FORBID_LOCAL_EXEC !== "true" ||
+    typeof before.vars.TAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST !== "string" ||
+    !before.vars.TAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST.trim() ||
+    ["TAKOSUMI_ALLOWED_PROVIDERS", "TAKOSUMI_PROVIDER_MIRROR_ONLY",
+      "TAKOSUMI_RUN_QUOTA_MAX_PER_DAY", "TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH"].some(name =>
+        Object.hasOwn(before.vars as object, name) || Object.hasOwn(after.vars as object, name)) ||
+    before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== executionHostPriorImage ||
+    !ghcrRunnerImage.test(reviewedImage) || reviewedImage === executionHostPriorImage ||
+    after.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== reviewedImage ||
+    executionHostConfigured(before, "staging") || !executionHostConfigured(after, "staging")) throw invalid();
+  const services = after.services.filter((entry) => !isExecutionHostBinding(entry));
+  const vars = { ...after.vars, TAKOSUMI_TAKOFORM_RUNNER_IMAGE: executionHostPriorImage };
+  if (!platformWorkerCodeEqual(before, { ...after, services, vars })) throw invalid();
   return previous;
 }
 
@@ -2811,6 +2963,16 @@ function hasCapsuleOwnerHandler(version: unknown, expected: string): boolean {
   return matches.length === 1 && record(handler) && platformWorkerCodeEqual(handler.handlers, ["ownerSubject"]);
 }
 
+export function hasExecutionHostEntrypoint(version: unknown, expected: string): boolean {
+  if (!record(version) || version.id !== expected || !record(version.resources) ||
+      !record(version.resources.script) || !Array.isArray(version.resources.script.named_handlers)) return false;
+  const matches = version.resources.script.named_handlers.filter(entry =>
+    record(entry) && entry.name === executionHostService.entrypoint);
+  const handler = matches[0];
+  return matches.length === 1 && record(handler) &&
+    platformWorkerCodeEqual(handler.handlers, ["fetch"]);
+}
+
 const runnerBillingService = {
   binding: "TAKOSUMI_BILLING",
   service: "takosumi-hosted-staging",
@@ -3019,6 +3181,7 @@ async function verifyPlatformApiKeyIssuer(version: string): Promise<void> {
 
 const apiKeyIssuerDeployments = `/workers/scripts/${AUTH_STAGING_WORKER}/deployments`;
 const hostedAuthMaintenanceDeployments = "/workers/scripts/takosumi-hosted-staging/deployments";
+const executionHostDeployments = `/workers/scripts/${executionHostService.service}/deployments`;
 const pinnedPlatformActivationVersions = "/workers/scripts/takosumi-staging/versions?page=1&per_page=2";
 
 function parseStagingCodeVersionArgs(args: readonly string[], action: "resume" | "confirm") {
@@ -3214,9 +3377,11 @@ async function runPlatformWorkerCodePublication(
   const capsuleOwner = activation?.kind === "capsule-owner-subject";
   const federatedAssertion = activation?.kind === "federated-assertion-issuer";
   const runnerBilling = activation?.kind === "runner-billing";
+  const executionHost = activation?.kind === "execution-host";
   const hostedDependency = hostedMaintenance || nextAccount || checkoutOrigin || hostPreset || runnerBilling;
-  const sealThroughHistory = capsuleOwner || federatedAssertion || hostedDependency || installLimits || !!handlerChange;
+  const sealThroughHistory = capsuleOwner || federatedAssertion || hostedDependency || installLimits || executionHost || !!handlerChange;
   const resultKind = installLimits ? "takosumi.platform-worker-staging-install-limits@v1"
+    : executionHost ? "takosumi.platform-worker-staging-execution-host@v1"
     : handlerChange ? `takosumi.platform-worker-staging-${handlerChange.kind}@v1`
     : capsuleOwner ? "takosumi.platform-worker-staging-capsule-owner-subject@v1"
     : federatedAssertion ? "takosumi.platform-worker-staging-federated-assertion@v1"
@@ -3228,7 +3393,7 @@ async function runPlatformWorkerCodePublication(
     : activation ? "takosumi.platform-worker-staging-api-keys@v1"
     : addLoginAdmission ? "takosumi.platform-worker-staging-login-admission@v1" : "takosumi.platform-worker-staging-code@v1";
   const activationError = (reason: string) => handlerChange ? `platform_${handlerChange.kind.replace("-", "_")}_${reason}` : `platform_worker_${
-    installLimits ? "install_limits" : capsuleOwner ? "capsule_owner_subject" : federatedAssertion ? "federated_assertion" : runnerBilling ? "runner_billing" : hostPreset ? "host_preset" : checkoutOrigin ? "checkout_origin" : nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
+    installLimits ? "install_limits" : executionHost ? "execution_host" : capsuleOwner ? "capsule_owner_subject" : federatedAssertion ? "federated_assertion" : runnerBilling ? "runner_billing" : hostPreset ? "host_preset" : checkoutOrigin ? "checkout_origin" : nextAccount ? "next_account" : hostedMaintenance ? "hosted_auth_maintenance" : "api_key"
   }_activation_${reason}`;
   if (environment !== "staging" ||
     (argv[0] !== "apply" && (argv[0] !== "resume" || transition))) {
@@ -3257,6 +3422,8 @@ async function runPlatformWorkerCodePublication(
     : capsuleOwner ? capsuleOwnerPredecessor(configSource)
     : federatedAssertion ? federatedAssertionPredecessor(configSource)
     : runnerBilling ? runnerBillingPredecessor(configSource, activation.runnerWorkspaceId!)
+    : executionHost ? executionHostPredecessorSource(configSource, new TextDecoder("utf-8", { fatal: true }).decode(
+      readStablePhysicalBytes(activation.priorConfig!, "platform_worker_execution_host_predecessor_invalid")), activation.reviewedImage!)
     : installLimits && activation.change === "use-native-providers"
     ? nativeProviderPredecessorSource(configSource, new TextDecoder("utf-8", { fatal: true }).decode(
       readStablePhysicalBytes(activation.priorConfig!, "platform_worker_native_providers_predecessor_invalid")))
@@ -3307,8 +3474,8 @@ async function runPlatformWorkerCodePublication(
   try {
     const runnerImage = runnerImageForExecutionEvidence(configSource);
     const workerName = platformTargetForEnvironment(environment).workerName;
-    const issuerVersionPath = capsuleOwner || federatedAssertion
-      ? "/workers/scripts/" + AUTH_STAGING_WORKER + "/versions/" + activation.dependencyVersion
+    const issuerVersionPath = capsuleOwner || federatedAssertion || executionHost
+      ? `/workers/scripts/${executionHost ? executionHostService.service : AUTH_STAGING_WORKER}/versions/${activation.dependencyVersion}`
       : undefined;
     const nativeRead =
       runtime.nativeRead ??
@@ -3327,17 +3494,19 @@ async function runPlatformWorkerCodePublication(
       }
       if (issuerVersionPath) {
         const issuer = (await nativeRead(issuerVersionPath)).result;
-        if (!(federatedAssertion
+        if (!(executionHost
+          ? hasExecutionHostEntrypoint(issuer, activation.dependencyVersion)
+          : federatedAssertion
           ? hasFederatedAssertionHandler(issuer, activation.dependencyVersion)
           : hasCapsuleOwnerHandler(issuer, activation.dependencyVersion))) {
           throw new Error(activationError("issuer_handler_invalid"));
         }
       }
-      const { result: live } = await nativeRead(hostedDependency ? hostedAuthMaintenanceDeployments : apiKeyIssuerDeployments);
+      const { result: live } = await nativeRead(executionHost ? executionHostDeployments : hostedDependency ? hostedAuthMaintenanceDeployments : apiKeyIssuerDeployments);
       if (!record(live) || !Array.isArray(live.deployments) ||
         !record(live.deployments[0]) ||
         parseServingVersion(JSON.stringify(live.deployments[0])) !== activation.dependencyVersion) {
-        throw new Error(activationError(hostedDependency ? "hosted_changed" : "issuer_changed"));
+        throw new Error(activationError(executionHost ? "control_changed" : hostedDependency ? "hosted_changed" : "issuer_changed"));
       }
     };
     const readAuthority = (
@@ -3389,6 +3558,7 @@ async function runPlatformWorkerCodePublication(
     if (activation && (predecessorVersionId !== activation.predecessor ||
       (capsuleOwner && baseline.secrets.includes(capsuleOwnerService.binding)) ||
       (federatedAssertion && baseline.secrets.includes(federatedAssertionService.binding)) ||
+      (executionHost && baseline.secrets.includes(executionHostService.binding)) ||
       (runnerBilling && (baseline.secrets.some(name => runnerBillingNames.has(name) ||
         name === "TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION" || name === "TAKOSUMI_BILLING_EXTENSION_FACTORY") ||
         !hasRunnerBillingHandlers(baseline.version.namedHandlers))) ||
@@ -3452,7 +3622,7 @@ async function runPlatformWorkerCodePublication(
       command,
       root,
     );
-    const bundleIdentity = hostedDependency || installLimits ? physicalTreeIdentitySeal(bundleOutput) : undefined;
+    const bundleIdentity = hostedDependency || installLimits || executionHost ? physicalTreeIdentitySeal(bundleOutput) : undefined;
     const assertBundleUnchanged = () => {
       if (bundleIdentity && !platformWorkerCodeEqual(bundleIdentity, physicalTreeIdentitySeal(bundleOutput))) {
         throw new Error(activationError("artifact_changed"));
@@ -3658,6 +3828,7 @@ async function runPlatformWorkerCodePublication(
         dashboardDigest: dashboard.digest,
         ...(capsuleOwner || federatedAssertion ? { issuerVersionId: activation.dependencyVersion } : {}),
         ...(hostedDependency ? { hostedVersionId: activation.dependencyVersion } : {}),
+        ...(executionHost ? { controlVersionId: activation.dependencyVersion, reviewedRunnerImage: activation.reviewedImage, reviewer: activation.reviewer } : {}),
         ...(sourceProvenance ? { sourceProvenance } : {}),
         ...(resume ? { resumedUpload: true } : {}),
         historicalRollbackOwner: "takosumi-platform-staging",
@@ -3675,6 +3846,7 @@ async function runPlatformWorkerCodePublication(
         ...artifacts,
         ...(capsuleOwner || federatedAssertion ? { expectedIssuerVersionId: activation.dependencyVersion } : {}),
         ...(hostedDependency ? { expectedHostedVersionId: activation.dependencyVersion } : {}),
+        ...(executionHost ? { expectedControlVersionId: activation.dependencyVersion, reviewedRunnerImage: activation.reviewedImage } : {}),
         candidateVersionId,
         observedServingVersionId,
         authorityDrift: error instanceof PlatformWorkerCodeAuthorityDriftError
@@ -7049,6 +7221,15 @@ export function assertPlatformWorkerStatusVersion(
       }
       names.push(federatedAssertionService.binding);
     } else if (actualAssertion.length) throw new Error("platform_worker_release_status_federated_assertion_mismatch");
+    const executionHost = executionHostConfigured(config, environment);
+    const actualExecutionHost = bindings.filter(isExecutionHostBinding);
+    if (executionHost) {
+      const expected = platformWorkerCodeExpectedBindings(config).get(executionHostService.binding);
+      if (!platformWorkerCodeEqual(actualExecutionHost, [expected])) {
+        throw new Error("platform_worker_release_status_execution_host_mismatch");
+      }
+      names.push(executionHostService.binding);
+    } else if (actualExecutionHost.length) throw new Error("platform_worker_release_status_execution_host_mismatch");
     const scope = runnerBillingScope(config, environment);
     const actual = bindings.filter(binding => record(binding) &&
       (runnerBillingNames.has(String(binding.name ?? binding.binding)) ||
@@ -8046,10 +8227,11 @@ async function platformWorkerCodeNativeReader(
     `/workers/domains?service=${encoded}&environment=production`,
   ]);
   if (activation) {
-    if ((activation === "capsule-owner-subject" || activation === "federated-assertion-issuer") && issuerVersionPath) paths.add(issuerVersionPath);
+    if ((activation === "capsule-owner-subject" || activation === "federated-assertion-issuer" || activation === "execution-host") && issuerVersionPath) paths.add(issuerVersionPath);
     if (activation !== "install-limits" && !Object.hasOwn(stagingHandlerSets, activation)) {
-      paths.add(activation === "api-key" || activation === "capsule-owner-subject" || activation === "federated-assertion-issuer"
-        ? apiKeyIssuerDeployments : hostedAuthMaintenanceDeployments);
+      paths.add(activation === "execution-host" ? executionHostDeployments :
+        activation === "api-key" || activation === "capsule-owner-subject" || activation === "federated-assertion-issuer"
+          ? apiKeyIssuerDeployments : hostedAuthMaintenanceDeployments);
     }
     paths.add(pinnedPlatformActivationVersions);
   }
@@ -8981,6 +9163,7 @@ export function assertConfigTargetsSource(
     const parsed = Bun.TOML.parse(source) as Record<string, unknown>;
     capsuleOwnerConfigured(parsed, environment);
     federatedAssertionConfigured(parsed, environment);
+    executionHostConfigured(parsed, environment);
     runnerBillingScope(parsed, environment);
     const compatibilityFlags = parsed.compatibility_flags;
     requestSignalEnabled =
@@ -8997,7 +9180,7 @@ export function assertConfigTargetsSource(
     if (externalOidcMode) {
       const declaredServices = Array.isArray(parsed.services) ? parsed.services : [];
       if (declaredServices.some((entry) =>
-        !isCapsuleOwnerBinding(entry) && !isFederatedAssertionBinding(entry))) {
+        !isCapsuleOwnerBinding(entry) && !isFederatedAssertionBinding(entry) && !isExecutionHostBinding(entry))) {
         throw new Error("platform_worker_release_config_source_invalid");
       }
     }

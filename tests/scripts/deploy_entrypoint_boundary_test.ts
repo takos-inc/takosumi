@@ -69,7 +69,7 @@ process.stdout.write = (...args) => {
         },
       }),
       expect.objectContaining({ surface: "takosumi-platform-staging-api-keys", target: "cloudflare-worker:takosumi-staging", triggers: ["authority"] }),
-      ...["install-limits", "next-account", "capsule-owner-subject", "federated-assertion", "runner-billing", "runner-reader", "next-handlers", "workspace-directory"].map((name) => expect.objectContaining({
+      ...["install-limits", "next-account", "capsule-owner-subject", "federated-assertion", "runner-billing", "execution-host", "runner-reader", "next-handlers", "workspace-directory"].map((name) => expect.objectContaining({
         surface: `takosumi-platform-staging-${name}`,
         target: "cloudflare-worker:takosumi-staging",
         lineage: "integration",

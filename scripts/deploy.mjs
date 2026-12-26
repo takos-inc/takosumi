@@ -13,6 +13,8 @@
 //   bun run deploy -- takosumi-platform-staging-code confirm --config <absolute> --version <uuid> --tag <tag> --entry-digest <sha256:hex>
 //   bun run deploy -- takosumi-platform-staging-federated-assertion plan --config <absolute> --predecessor <uuid> --issuer-version <uuid>
 //   bun run deploy -- takosumi-platform-staging-federated-assertion apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex>
+//   bun run deploy -- takosumi-platform-staging-execution-host plan --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --runner-image <ghcr-digest-ref>
+//   bun run deploy -- takosumi-platform-staging-execution-host apply --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --runner-image <ghcr-digest-ref> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex> --reviewer operator:<name>
 //   bun run deploy -- takosumi-platform-staging-topology plan --config <absolute> --predecessor <uuid> --issuer-version <uuid>
 //   bun run deploy -- takosumi-platform-staging-topology apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --confirmation <sha256:hex> --reviewer operator:<name>
 //   To reconcile a known staging upload, supply --resume-version <uuid> --resume-tag <tag> to both topology plan and apply.
@@ -81,6 +83,7 @@ const INSTALL_LIMITS = "takosumi-platform-staging-install-limits";
 const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
 const CAPSULE_OWNER_SUBJECT = "takosumi-platform-staging-capsule-owner-subject";
 const FEDERATED_ASSERTION_ISSUER = "takosumi-platform-staging-federated-assertion";
+const EXECUTION_HOST = "takosumi-platform-staging-execution-host";
 const RUNNER_BILLING = "takosumi-platform-staging-runner-billing";
 const RUNNER_READER = "takosumi-platform-staging-runner-reader";
 const NEXT_HANDLERS = "takosumi-platform-staging-next-handlers";
@@ -340,6 +343,19 @@ const CONTRACT = {
         "post-conditions": "verify the three exact variables and private HostedBillingEntrypoint binding with unchanged code and unrelated settings",
         reversal: "stop new work and reconcile all outstanding approvals and charges before restoring the preceding staging Worker and config",
         "failure-handling": "stop on drift or uncertain mutation and inspect serving history before any recovery",
+      },
+    },
+    {
+      surface: EXECUTION_HOST,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the exact serving Platform and private Control staging Versions, clean source, Worker and dashboard digests, and the reviewed GHCR image digest",
+        "independent-review": "review the one private TakosumiExecutionHost service binding, the exact prior and next runner image digest, and the operator's named approval",
+        "post-conditions": "read the uploaded and sole serving Versions back; preserve every other service, secret name, D1, DO, R2, route and nonversioned setting and require the pinned Control entrypoint still serving",
+        reversal: "restore the preceding staging Platform Version and prior config after stopping new execution requests; keep the Control entrypoint until callers are gone",
+        "failure-handling": "reject an unreviewed config delta, dependency or predecessor drift before upload; never retry an ambiguous upload or activation without provider history reconciliation",
       },
     },
     {
@@ -790,6 +806,12 @@ if (selected === CAPSULE_OWNER_SUBJECT) {
 if (selected === FEDERATED_ASSERTION_ISSUER) {
   const { runPlatformFederatedAssertionActivation } = await import("./platform-worker-release.ts");
   await runPlatformFederatedAssertionActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === EXECUTION_HOST) {
+  const { runPlatformExecutionHostActivation } = await import("./platform-worker-release.ts");
+  await runPlatformExecutionHostActivation(process.argv.slice(3), "staging");
   process.exit(0);
 }
 
