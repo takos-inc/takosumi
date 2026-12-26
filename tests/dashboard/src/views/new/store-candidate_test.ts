@@ -14,9 +14,11 @@ test("only the reviewed staging modules offer their immutable Edge v2 candidates
     ["tako/takos", "https://github.com/takos-inc/takos", "deploy/takoform-edge-v2", "c6351cf835c579cc8f86a26cdf2536b8816a7f21"],
     ["tako/takos-storage", "https://github.com/takos-inc/takos-storage", "deploy/takoform-edge-v2", "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba"],
     ["tako/takos-office", "https://github.com/takos-inc/takos-office", "deploy/takoform-edge-v2", "c2bc849a34ef87fa91158ab7123ac66c1021201e"],
+    ["tako/yurucommu", "https://github.com/takos-inc/yurucommu", "deploy/takoform-edge-v2", "0759af35530e8a671d946649a43c3f523a979773"],
+    ["tako/yurumeet", "https://github.com/takos-inc/yurumeet", "deploy/takoform-edge-v2", "b43fe5321125abbc062dd59b0c842af258323ef8"],
     ["tako/takos-git", "https://github.com/takos-inc/takos-git", "deploy/takoform-edge-v2", "be2ce965cdcbccccecfa0cafb3295ae95ecdb755"],
-    ["tako/homer", "https://github.com/takos-inc/homer", "deploy/takoform-edge-v2", "97d52639a196c3d0766a851a23fdc34feacb505b"],
-    ["tako/vyline", "https://github.com/takos-inc/vyline", "deploy/takoform-edge-v2", "b86573d2ad56f5d1bce20e6de908c43130291632"],
+    ["tako/homer", "https://github.com/takos-inc/homer", "deploy/takoform-edge-v2", "9f26a5a0d7d6f9d5deedc956d0710134727f3df6"],
+    ["tako/vyline", "https://github.com/takos-inc/vyline", "deploy/takoform-edge-v2", "b3c5da779f6b7d21302c170e9b2e0fb4b103cfad"],
     ["tako/edge-starter", "https://github.com/takos-inc/takosumi-store", "examples/edge-starter", "a5e643479775ab54378c6f2960d72c0279cd0740"],
   ] as const;
   expect(JSON.parse(config!).candidates).toHaveLength(approved.length);
