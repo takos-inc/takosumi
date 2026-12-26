@@ -24,3 +24,18 @@ test("the external RP forwards only its verified subject and grant to the fixed 
   ]) expect(federatedAssertionForExternalOidcSession({ identity, environment: "staging",
     issuer: "https://auth-staging.takos.jp", port, ...change })).toBeUndefined();
 });
+
+test("production external RP selects only the production issuer and Host audience", async () => {
+  const calls: unknown[] = [];
+  const identity = { kind: "authenticated" as const, accountId: "tsub_production_user", sid: `hsid_${"p".repeat(43)}` };
+  const port = { async issueForHostedSession(input: unknown) { calls.push(input); return "issuer-signed-production-jwt"; } };
+  const issue = federatedAssertionForExternalOidcSession({ identity, environment: "production",
+    issuer: "https://auth.takos.jp", port });
+  expect(issue).toBeDefined();
+  const claims = { iss: "https://auth.takos.jp", aud: "https://api.takoserver.com", sub: identity.accountId, sid: identity.sid };
+  expect(await issue!(claims)).toBe("issuer-signed-production-jwt");
+  expect(calls).toEqual([{ subject: identity.accountId, sid: identity.sid, audience: "https://api.takoserver.com" }]);
+  expect(await issue!({ ...claims, aud: "https://api-staging.takoserver.com" })).toBe("");
+  expect(await issue!({ ...claims, iss: "https://auth-staging.takos.jp" })).toBe("");
+  expect(calls).toHaveLength(1);
+});
