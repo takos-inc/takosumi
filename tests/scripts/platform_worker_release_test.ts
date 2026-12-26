@@ -2491,6 +2491,13 @@ test("offline production accepts only the exact inactive execution Host target",
     target.replace('[vars]\n', '[vars]\nUNREVIEWED = "true"\n'),
     target + service,
   ]) expect(() => productionExecutionHostPredecessorSource(invalid, previous, reviewedImage)).toThrow();
+  for (const unsafe of [
+    target.replace('workers_dev = false', 'workers_dev = true'),
+    target.replace('preview_urls = false', 'preview_urls = true'),
+    target.replace('TAKOSUMI_FORBID_LOCAL_EXEC = "true"', 'TAKOSUMI_FORBID_LOCAL_EXEC = "false"'),
+    target.replace('TAKOSUMI_TAKOFORM_RUNNER_MODE = "required"', 'TAKOSUMI_TAKOFORM_RUNNER_MODE = "optional"'),
+    target.replace(reviewedImage, 'ghcr.io/takos-inc/takosumi-runner:latest'),
+  ]) expect(() => assertConfigTargetsSource(unsafe, "production")).toThrow();
   expect(() => productionExecutionHostPredecessorSource(target, target, reviewedImage)).toThrow();
   expect(() => executionHostPredecessorSource(target, previous, reviewedImage)).toThrow();
   expect(() => assertConfigTargetsSource(target, "staging")).toThrow();

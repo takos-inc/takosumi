@@ -2626,6 +2626,17 @@ function executionHostConfigured(config: Record<string, unknown>, environment: P
     executionHostService.binding in vars || !platformWorkerCodeEqual(matches, [expected])) {
     throw new Error("platform_worker_execution_host_config_invalid");
   }
+  if (environment === "production" &&
+    (config.workers_dev !== false || config.preview_urls !== false ||
+      config.containers !== undefined ||
+      vars.TAKOSUMI_SHARED_AUTH_ISSUER !== AUTH_PRODUCTION_ISSUER ||
+      vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== TARGETS.production.origin ||
+      vars.TAKOSUMI_TAKOFORM_RUNNER_MODE !== "required" ||
+      vars.TAKOSUMI_FORBID_LOCAL_EXEC !== "true" ||
+      typeof vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== "string" ||
+      !ghcrRunnerImage.test(vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE))) {
+    throw new Error("platform_worker_execution_host_config_invalid");
+  }
   return true;
 }
 
