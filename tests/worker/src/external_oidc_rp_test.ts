@@ -179,7 +179,15 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
       config,
       { now: () => nowMs },
     ))!;
+    expect(tamperedHealth.status).toBe(401);
     expect(await tamperedHealth.json()).toEqual({ authenticated: false });
+    const signedOutHealth = (await handleExternalOidcRoute(
+      new Request(`${PROD_ORIGIN}/auth/oidc/session`),
+      config,
+      { now: () => nowMs },
+    ))!;
+    expect(signedOutHealth.status).toBe(401);
+    expect(await signedOutHealth.json()).toEqual({ authenticated: false });
     expect(
       await authenticateExternalOidcRequest(
         new Request(`${PROD_ORIGIN}/api/v1/apps`, { headers: { cookie: tampered } }),

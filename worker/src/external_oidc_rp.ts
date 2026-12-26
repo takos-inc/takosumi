@@ -328,7 +328,7 @@ export async function handleExternalOidcRoute(
     if (request.method !== "GET") return methodNotAllowed("GET");
     const session = await readVerifiedExternalOidcSession(request, config, now());
     if (!session) {
-      return noStoreJson({ authenticated: false }, 200);
+      return noStoreJson({ authenticated: false }, 401);
     }
     // This is only an RP availability check. The dashboard deliberately
     // accepts one boolean field and obtains identity from its separate
