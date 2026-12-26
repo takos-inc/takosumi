@@ -744,7 +744,6 @@ export function createTakoformEphemeralRunnerManager(
               PORT: "8080",
               TAKOSUMI_RUNNER_START_SERVER: "1",
               TAKOSUMI_OPENTOFU_RUNNER: "takoform-container",
-              TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR: "/tmp/takosumi-provider-cache",
             },
             requiredSecrets: [RUNNER_AUTH_SECRET_NAME],
           },

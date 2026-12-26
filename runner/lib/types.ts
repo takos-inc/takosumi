@@ -247,7 +247,7 @@ export interface PlanResponseOptions {
   readonly refreshOnly?: boolean;
   readonly commandContext: CommandContext;
   readonly requiredProviders: readonly string[];
-  /** Exact selected/reachable provider graph sealed before credentialed init. */
+  /** Exact selected/reachable provider graph sealed before credential-free init. */
   readonly providerScan: TerraformTreeProviderScan;
   /**
    * Explicit output projection requested by the control plane. The runner uses
@@ -343,7 +343,7 @@ export interface StrictProviderMirrorAttestation {
   readonly cliConfigDigest: string;
 }
 
-export interface ProviderMirrorInit {
+export interface ProviderInit {
   readonly commandContext: CommandContext;
   /** Absent in strict mirror mode: those runs install only from the mirror. */
   readonly providerCacheDir?: string;

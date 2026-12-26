@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commandContextFromRequest, prepareProviderCredentialFiles } from "../../runner/lib/credentials.ts";
@@ -47,6 +47,12 @@ test("private Run file grant env reaches only explicit OpenTofu invocation", asy
       artifactDir: join(root, "artifacts"),
     }, runId);
     try {
+      const init = await runOpenTofuCommand(["tofu", "init"], {
+        cwd: root,
+        context: prepared.context,
+      });
+      expect(init.exitCode).toBe(0);
+      expect(init.stdout).toBe("");
       const tofu = await runOpenTofuCommand(["tofu", "plan"], {
         cwd: root,
         context: prepared.context,
@@ -101,6 +107,36 @@ test("source-build subprocesses do not inherit private Run file grant env", asyn
     else Bun.env.TAKOSUMI_PRIVATE_RUN_FILES = previousGrant;
     if (previousFile === undefined) delete Bun.env.TAKOSUMI_PRIVATE_RUN_FILES_FILE;
     else Bun.env.TAKOSUMI_PRIVATE_RUN_FILES_FILE = previousFile;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("native init keeps the configured toolchain but drops provider env, registry overrides and user home", async () => {
+  const root = await mkdtemp(join(tmpdir(), "takosumi-native-init-"));
+  try {
+    const tofu = join(root, "tofu");
+    await writeFile(tofu, [
+      "#!/bin/sh",
+      "test -z \"$CLOUDFLARE_API_TOKEN$TF_TOKEN_example_com$TF_VAR_secret$TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE\" || exit 4",
+      "test \"$HOME\" != \"$PWD\" && test \"$XDG_CONFIG_HOME\" != \"$PWD\" || exit 5",
+      "test \"$TF_CLI_CONFIG_FILE\" = \"$PWD/tofu.rc\" || exit 6",
+      "test -d \"$HOME\" || exit 7",
+      "printf %s \"$HOME\"",
+      "",
+    ].join("\n"), { mode: 0o700 });
+    const context = { env: {
+      PATH: root + ":/usr/bin:/bin", HOME: root, XDG_CONFIG_HOME: root,
+      TF_CLI_CONFIG_FILE: join(root, "tofu.rc"), TF_TOKEN_example_com: "unrelated",
+      CLOUDFLARE_API_TOKEN: "provider-fixture", TF_VAR_secret: "private",
+      TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE: "1",
+    } };
+    const init = await runOpenTofuCommand(["tofu", "init"], { cwd: root, context });
+    expect(init.exitCode).toBe(0);
+    expect(init.stdout).not.toBe(root);
+    expect(init.stdout).toContain("takosumi-phase-home-");
+    await expect(lstat(init.stdout)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(context.env.CLOUDFLARE_API_TOKEN).toBe("provider-fixture");
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

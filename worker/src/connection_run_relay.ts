@@ -813,10 +813,8 @@ export const createOpenTofuRunnerRelayClass = (
       PORT: "8080",
       TAKOSUMI_OPENTOFU_RUNNER: "cloudflare-container",
       TAKOSUMI_RUNNER_START_SERVER: "1",
-      TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR:
-        optionalStringEnv(env.TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR) ??
-        "/tmp/takosumi-provider-cache",
       ...optionalEnvVars({
+        TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR: env.TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR,
         TAKOSUMI_SOURCE_ARCHIVE_ZSTD_LEVEL:
           env.TAKOSUMI_SOURCE_ARCHIVE_ZSTD_LEVEL,
       }),

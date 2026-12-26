@@ -23,6 +23,7 @@ import {
   baseCommandEnv,
   openTofuCommandContext,
 } from "./credentials.ts";
+import { createPhaseHome } from "./phase_home.ts";
 import { noteRunDeadlineReached, remainingRunBudgetMs } from "./run_deadline.ts";
 
 export type { SpawnedCommand } from "./types.ts";
@@ -403,6 +404,32 @@ export async function runOpenTofuCommand(
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   if (command[0] !== "tofu") {
     throw new Error("OpenTofu invocation must use the trusted tofu executable");
+  }
+  if (command[1] === "init") {
+    // Registry discovery and package download do not need cloud authority.
+    // Use a fresh HOME and a fresh context: no provider env, refresh tokens,
+    // private-file descriptors, source Git keys, or runtime variables.
+    const home = await createPhaseHome([options.cwd]);
+    try {
+      const { signal, timeoutMs, redactionValues } = options.context ?? {};
+      const config = options.context?.env.TF_CLI_CONFIG_FILE;
+      const env: Record<string, string> = { ...baseCommandEnv(), ...home.env };
+      // Keep the toolchain selected by the trusted command builder. PATH
+      // and the CLI config are reserved and cannot be credential bindings.
+      if (options.context?.env.PATH) env.PATH = options.context.env.PATH;
+      if (config) env.TF_CLI_CONFIG_FILE = config;
+      return await runCommand(command, {
+        ...options,
+        context: {
+          env,
+          ...(signal ? { signal } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          ...(redactionValues ? { redactionValues } : {}),
+        },
+      });
+    } finally {
+      await home.cleanup();
+    }
   }
   return await runCommand(command, {
     ...options,

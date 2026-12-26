@@ -1,3 +1,4 @@
+import { projectModuleLock } from "../../runner/lib/generated_root_workspace.ts";
 import {
   chmod,
   mkdir,
@@ -643,7 +644,7 @@ if [ "$1" = init ]; then
   rm -f .terraform.lock.hcl
   mkfifo .terraform.lock.hcl
   # The parent starts its FIFO-operation watchdog after init setup is done.
-  : > "\${FIFO_READY_PATH:?}"
+  : > provider-lock-fifo.ready
   exit 0
 fi
 echo "unexpected tofu command: $*" >&2
@@ -772,7 +773,8 @@ test("provider-free plans retain exact present lockfile bytes, including empty f
 set -euo pipefail
 case "$1" in
   init)
-    cp "$LOCK_SOURCE" .terraform.lock.hcl
+    test -z "\${LOCK_SOURCE:-}"
+    cp lockfile.fixture .terraform.lock.hcl
     ;;
   plan)
     out=""
@@ -845,7 +847,8 @@ test("provider lockfile capture rejects files over the configured cap", async ()
     const fake = await fakeTofu(`#!/usr/bin/env bash
 set -euo pipefail
 if [ "$1" = init ]; then
-  cp "$LOCK_SOURCE" .terraform.lock.hcl
+  test -z "\${LOCK_SOURCE:-}"
+  cp oversized-lockfile.fixture .terraform.lock.hcl
   exit 0
 fi
 exit 2
@@ -902,5 +905,24 @@ test("the generated root and reachable JSON ranges constrain post-init provider 
     await writeRange(">= 5.0");
     const changed = await requiredProviderSourcesFromTerraformTree(root);
     expect(() => assertProviderSetStableAfterInit(before, changed, lock("5.3.2"))).toThrow(/constraints changed/);
+  });
+});
+
+test("the selected child pins a new generated root without replacing a distinct lock", async () => {
+  await withRoot(async (root) => {
+    const workspace = pipelineWorkspace(root);
+    const moduleLock = join(workspace.childModuleDir, ".terraform.lock.hcl");
+    const rootLock = join(workspace.generatedRootDir, ".terraform.lock.hcl");
+    await mkdir(workspace.childModuleDir, { recursive: true });
+    await projectModuleLock(workspace);
+    await expect(readFile(rootLock)).rejects.toMatchObject({ code: "ENOENT" });
+    const reviewed = 'provider "registry.example.test:8443/team/demo" { version = "2.0.4" }\n';
+    await writeFile(moduleLock, reviewed);
+    await projectModuleLock(workspace);
+    expect(await readFile(rootLock, "utf8")).toBe(reviewed);
+    await projectModuleLock(workspace);
+    await writeFile(moduleLock, reviewed.replace("2.0.4", "2.0.5"));
+    await expect(projectModuleLock(workspace)).rejects.toThrow("conflicts with the app provider lockfile");
+    expect(await readFile(rootLock, "utf8")).toBe(reviewed);
   });
 });

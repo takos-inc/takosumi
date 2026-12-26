@@ -49,6 +49,7 @@ import {
   materializeGeneratedRootFromFiles,
   materializeGeneratedRootFromModule,
   prepareGeneratedRootWorkspace,
+  projectModuleLock,
 } from "./generated_root_workspace.ts";
 import {
   assertRuntimeInputVariablesDeclared,
@@ -95,7 +96,7 @@ import {
   providersFromPlanJson,
   normalizedProviderList,
   providerInstallationEvidence,
-  prepareStrictProviderMirrorInit,
+  prepareProviderInit,
   withProviderPluginCacheInitLock,
 } from "./providers.ts";
 import {
@@ -212,6 +213,9 @@ export async function runGeneratedRootPlan(
       generatedRoot,
     );
   }
+  // Only a new Plan imports the app's lock. Apply restores the exact
+  // reviewed root, including Plans prepared by earlier Runner versions.
+  await projectModuleLock(workspace);
   await restoreUploadedState(workspace, workspace.generatedRootDir, request);
   const preparedCredentials = await prepareProviderCredentialFiles(
     commandContext,
@@ -409,14 +413,14 @@ async function initPlanAndBuildResponseInner(
   if (options.refreshOnly && operation === "destroy") {
     throw new Error("refreshOnly cannot be combined with destroy");
   }
-  const strictMirrorInit = await prepareStrictProviderMirrorInit(
+  const providerInit = await prepareProviderInit(
     workspace,
     options.commandContext,
     options.requiredProviders,
     options.providerInstallationPolicy,
   );
   const commandContext =
-    strictMirrorInit?.commandContext ?? options.commandContext;
+    providerInit?.commandContext ?? options.commandContext;
   const onProgressLine = (_stream: "stdout" | "stderr", line: string) =>
     recordRunLiveProgressLine(runId, line, commandContext.redactionValues);
   const attachProgress = (payload: JsonRecord): JsonRecord => {
@@ -429,9 +433,13 @@ async function initPlanAndBuildResponseInner(
     pathExists(resolve(moduleDir, tfDataDir)),
   ]);
   recordRunLiveProgressPhase(runId, "Initializing OpenTofu providers...");
+  const sourceLock = await readDependencyLockIfPresent(moduleDir);
   const init = await timer.measure("tofu_init", () =>
-    withProviderPluginCacheInitLock(strictMirrorInit, () =>
-      runOpenTofuCommand(["tofu", "init", "-input=false", "-no-color"], {
+    withProviderPluginCacheInitLock(providerInit, () =>
+      runOpenTofuCommand([
+        "tofu", "init", "-input=false", "-no-color",
+        ...(sourceLock ? ["-lockfile=readonly"] : []),
+      ], {
         cwd: moduleDir,
         context: commandContext,
         onLine: onProgressLine,
@@ -459,6 +467,9 @@ async function initPlanAndBuildResponseInner(
   // over these exact raw bytes; the runner-local copy is the sole source for
   // the private relay route after the module workspace is torn down.
   const providerLockfile = await captureProviderLockfile(workspace, moduleDir);
+  if (sourceLock && sourceLock.digest !== providerLockfile?.digest) {
+    throw new Error("OpenTofu changed the selected module's dependency lock during readonly init");
+  }
   assertProviderSetStableAfterInit(
     options.providerScan,
     postInitProviderScan,
@@ -579,7 +590,7 @@ async function initPlanAndBuildResponseInner(
   const providerInstallation = await providerInstallationEvidence(
     moduleDir,
     requiredProviders,
-    strictMirrorInit?.attestation,
+    providerInit?.attestation,
   );
   const plannedOutputs = planJson
     ? plannedOutputsFromPlanJson(planJson, options.outputAllowlist)
@@ -755,14 +766,14 @@ export async function runReviewedPlanApply(
         preparedCredentials,
       },
     );
-    const strictMirrorInit = await prepareStrictProviderMirrorInit(
+    const providerInit = await prepareProviderInit(
       workspace,
       preparedCredentials.context,
       requiredProviders,
       parseProviderInstallationPolicy(request),
     );
     const applyContext =
-      strictMirrorInit?.commandContext ?? preparedCredentials.context;
+      providerInit?.commandContext ?? preparedCredentials.context;
     const onProgressLine = (_stream: "stdout" | "stderr", line: string) =>
       recordRunLiveProgressLine(runId, line, applyContext.redactionValues);
 
@@ -773,7 +784,7 @@ export async function runReviewedPlanApply(
     ]);
     recordRunLiveProgressPhase(runId, "Initializing OpenTofu providers...");
     const init = await timer.measure("tofu_init", () =>
-      withProviderPluginCacheInitLock(strictMirrorInit, () =>
+      withProviderPluginCacheInitLock(providerInit, () =>
         runOpenTofuCommand(
           [
             "tofu",
@@ -813,7 +824,7 @@ export async function runReviewedPlanApply(
     const providerInstallation = await providerInstallationEvidence(
       moduleDir,
       parseRequiredProviders(request),
-      strictMirrorInit?.attestation,
+      providerInit?.attestation,
     );
     // A saved plan carries no ephemeral variable value, so apply re-supplies the
     // map here, through the same run-private FIFO the plan used.

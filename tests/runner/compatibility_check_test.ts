@@ -14,7 +14,7 @@ import { handleRunnerRequestWithDependencies, safeRunId } from "../../runner/ent
 import { analyzeOpenTofuCapsuleFiles } from "../../core/domains/sources/capsule_compatibility.ts";
 import type { SourceSnapshot } from "../../contract/sources.ts";
 import {
-  prepareStrictProviderMirrorInit,
+  prepareProviderInit,
   providerInstallationEvidence,
   providerPluginCacheForWorkspace,
   providersFromPlanJson,
@@ -232,7 +232,7 @@ esac
   }
 });
 
-test("mirror-only compatibility confines reachable child providers while ordinary compatibility keeps direct fallback", async () => {
+test("mirror-only compatibility confines reachable child providers while ordinary compatibility uses native registry resolution only", async () => {
   const fakeBin = await mkdtemp(join(tmpdir(), "takosumi-compat-mirror-bin-"));
   const mirrorRoot = await mkdtemp(join(tmpdir(), "takosumi-compat-mirror-"));
   const previousPath = Bun.env.PATH;
@@ -301,6 +301,8 @@ printf 'provider "registry.opentofu.org/cloudflare/cloudflare" {}\\n' > .terrafo
         expect(config).not.toContain("plugin_cache_dir");
       } else {
         expect(config).toContain("direct {}");
+        expect(config).not.toContain("filesystem_mirror");
+        expect(config).not.toContain("plugin_cache_may_break_dependency_lock_file");
         expect(config).toContain("plugin_cache_dir");
       }
     }
@@ -1114,7 +1116,7 @@ test("plan JSON, strict mirror, and installation evidence omit OpenTofu builtins
     });
     expect(providersFromPlanJson(planJson)).toEqual([external]);
 
-    const init = await prepareStrictProviderMirrorInit(
+    const init = await prepareProviderInit(
       workspace,
       { env: {} },
       [builtin, external],
@@ -1149,7 +1151,9 @@ test("direct provider installation evidence is attested from the installed artif
   try {
     await mkdir(installedPath, { recursive: true });
     await writeFile(join(installedPath, "terraform-provider-local_v2.0.0"), "provider");
-    Bun.env.OPENTOFU_PROVIDER_MIRROR = join(root, "empty-mirror");
+    // A copy left in a separate offline mirror does not attest a registry install.
+    Bun.env.OPENTOFU_PROVIDER_MIRROR = join(root, "other-mirror");
+    await mkdir(join(root, "other-mirror", provider), { recursive: true });
 
     const evidence = await providerInstallationEvidence(moduleDir, [provider]);
     expect(evidence).toHaveLength(1);
@@ -1184,7 +1188,7 @@ test("provider plugin cache can be shared by runner container env", async () => 
     });
 
     Bun.env.TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR = sharedCache;
-    const init = await prepareStrictProviderMirrorInit(
+    const init = await prepareProviderInit(
       workspace,
       { env: {} },
       ["registry.opentofu.org/cloudflare/cloudflare"],
@@ -1200,7 +1204,7 @@ test("provider plugin cache can be shared by runner container env", async () => 
 
     // A strict mirror run never joins the container-wide cache: another
     // Workspace's run could otherwise seed the provider binaries it installs.
-    const strict = await prepareStrictProviderMirrorInit(
+    const strict = await prepareProviderInit(
       testWorkspace(join(root, "strict-run")),
       { env: {} },
       ["registry.opentofu.org/cloudflare/cloudflare"],
@@ -1215,7 +1219,7 @@ test("provider plugin cache can be shared by runner container env", async () => 
       ),
     ).not.toContain("plugin_cache_dir");
 
-    const strictProviderFree = await prepareStrictProviderMirrorInit(
+    const strictProviderFree = await prepareProviderInit(
       testWorkspace(join(root, "strict-provider-free-run")),
       { env: {} },
       [],
@@ -1257,7 +1261,7 @@ test("shared provider cache locks only when provider initialization may write it
     expect(providerFreeScan.complete).toBe(true);
     expect(providerFreeScan.providers).toEqual([]);
 
-    const providerFreeInit = await prepareStrictProviderMirrorInit(
+    const providerFreeInit = await prepareProviderInit(
       providerFreeWorkspace,
       { env: {} },
       providerFreeScan.providers,
@@ -1315,7 +1319,7 @@ test("shared provider cache locks only when provider initialization may write it
         join(localBackendWorkspace.moduleDir, ".terraform", "terraform.tfstate"),
       ).exists(),
     ).toBe(true);
-    const localBackendInit = await prepareStrictProviderMirrorInit(
+    const localBackendInit = await prepareProviderInit(
       localBackendWorkspace,
       { env: {} },
       localBackendScan.providers,
@@ -1342,7 +1346,7 @@ test("shared provider cache locks only when provider initialization may write it
     expect(providerScan.providers).toEqual([
       "registry.opentofu.org/cloudflare/cloudflare",
     ]);
-    const providerInit = await prepareStrictProviderMirrorInit(
+    const providerInit = await prepareProviderInit(
       providerWorkspace,
       { env: {} },
       providerScan.providers,
@@ -1360,7 +1364,7 @@ test("shared provider cache locks only when provider initialization may write it
     expect(incompleteScan.complete).toBe(false);
     expect(incompleteScan.diagnostics.map((diagnostic) => diagnostic.code))
       .toContain("remote_module_source_unresolved");
-    const incompleteInit = await prepareStrictProviderMirrorInit(
+    const incompleteInit = await prepareProviderInit(
       incompleteWorkspace,
       { env: {} },
       incompleteScan.providers,

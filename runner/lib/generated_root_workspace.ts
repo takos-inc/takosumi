@@ -3,7 +3,25 @@ import { dirname, join, resolve } from "node:path";
 import type { GeneratedRoot, OperatorModule, RunWorkspace } from "./types.ts";
 import { assertDirectory, assertRealPathInsideSourceRoot } from "./util.ts";
 import { assertSafeRelativePath } from "./policy.ts";
+import { readProviderLockfileBytes } from "./provider_lockfile.ts";
 import { workspaceForRun, writeModuleInfo } from "./artifacts.ts";
+
+// OpenTofu only considers the root lock. When an app is wrapped by a
+// generated root, the selected module's lock must still govern installation.
+export async function projectModuleLock(workspace: RunWorkspace): Promise<void> {
+  const name = ".terraform.lock.hcl";
+  const lock = await readProviderLockfileBytes(join(workspace.childModuleDir, name));
+  if (!lock) return;
+  const target = join(workspace.generatedRootDir, name);
+  const existing = await readProviderLockfileBytes(target);
+  if (existing) {
+    if (existing.length !== lock.length || existing.some((byte, index) => byte !== lock[index])) {
+      throw new Error("generated root conflicts with the app provider lockfile");
+    }
+    return;
+  }
+  await writeFile(target, lock, { flag: "wx", mode: 0o600 });
+}
 
 // Fresh per-run workspace for a generated-root plan. Preserve a SourceSnapshot
 // archive already restored by the DO under /work/source; only the

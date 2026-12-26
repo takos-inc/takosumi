@@ -25,7 +25,7 @@ import { buildPhaseEnv, assertCommandEnvHasNoProviderCredentials } from "./crede
 import { readDependencyLockIfPresent, workspaceForRun } from "./artifacts.ts";
 import {
   assertProviderSetStableAfterInit,
-  prepareStrictProviderMirrorInit,
+  prepareProviderInit,
   requiredProviderSourcesFromTerraformTree,
   withProviderPluginCacheInitLock,
 } from "./providers.ts";
@@ -90,7 +90,7 @@ async function runCompatibilityCheckInPhase(
     }
   }
   const timer = new RunnerPhaseTimer();
-  const providerInit = await prepareStrictProviderMirrorInit(
+  const providerInit = await prepareProviderInit(
     workspace,
     context,
     mirrorOnly ? preInitProviderScan.providers : [],
@@ -102,9 +102,13 @@ async function runCompatibilityCheckInPhase(
     pathExists(join(moduleRoot, "terraform.tfstate")),
     pathExists(resolve(moduleRoot, tfDataDir)),
   ]);
+  const sourceLock = await readDependencyLockIfPresent(moduleRoot);
   const init = await timer.measure("tofu_init", () =>
     withProviderPluginCacheInitLock(providerInit, () =>
-      runOpenTofuCommand(["tofu", "init", "-input=false", "-no-color"], {
+      runOpenTofuCommand([
+        "tofu", "init", "-input=false", "-no-color",
+        ...(sourceLock ? ["-lockfile=readonly"] : []),
+      ], {
         cwd: moduleRoot,
         context: commandContext,
       }),
@@ -128,6 +132,9 @@ async function runCompatibilityCheckInPhase(
   const postInitProviderScan =
     await requiredProviderSourcesFromTerraformTree(moduleRoot);
   const lock = await readDependencyLockIfPresent(moduleRoot);
+  if (sourceLock && sourceLock.digest !== lock?.digest) {
+    throw new Error("OpenTofu changed the selected module's dependency lock during readonly init");
+  }
   assertProviderSetStableAfterInit(
     preInitProviderScan,
     postInitProviderScan,
