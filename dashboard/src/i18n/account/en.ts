@@ -2,6 +2,14 @@ import type { jaAccount } from "./ja.ts";
 
 // Account profile, compact quota summary, API keys, sign-in methods, and devices.
 export const enAccount: Record<keyof typeof jaAccount, string> = {
+  "account.customerCompute.title": "Commands on your execution destination",
+  "account.customerCompute.hint": "These options apply to future runs only on your verified execution destination in this Workspace. Shared or operator compute stays protected. Registration and spending approval are separate. Commands can read connection credentials; enable them only for apps you trust.",
+  "account.customerCompute.localExec": "Allow OpenTofu local-exec",
+  "account.customerCompute.external": "Allow OpenTofu external data sources",
+  "account.customerCompute.save": "Save settings",
+  "account.customerCompute.saved": "Settings saved",
+  "account.customerCompute.saveFailed": "Could not confirm the saved settings. Check the current settings.",
+  "account.customerCompute.loadFailed": "Could not load settings.",
   "account.apiKeys.apiHelp": "To call the API directly, send the same key in an Authorization: Bearer header to /api/v1.",
   "account.apiKeys.copyFailed": "Could not copy the key. Save the visible value manually.",
   "account.apiKeys.create": "Create key",

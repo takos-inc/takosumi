@@ -27,7 +27,7 @@ import {
   OpenTofuControllerError,
   requireNonEmptyString,
 } from "../deploy-control/errors.ts";
-import { policyContainsForbiddenLocalExec } from "../deploy-control/provider_policy.ts";
+import { policyContainsForbiddenLocalExec, validCustomerComputeCommands } from "../deploy-control/provider_policy.ts";
 import type { Capsule } from "@takosumi/internal/deploy-control-api";
 import type { BackupRecord } from "takosumi-contract/backups";
 import type { UsageEvent } from "takosumi-contract/billing";
@@ -290,6 +290,10 @@ export class WorkspacesService {
         "invalid_argument",
         "policy must be an object",
       );
+    }
+    if (patch.policy?.customerComputeCommands !== undefined &&
+      !validCustomerComputeCommands(patch.policy.customerComputeCommands)) {
+      throw new OpenTofuControllerError("invalid_argument", "customerComputeCommands must contain only boolean localExec and externalDataSource settings");
     }
     if (
       this.#forbidLocalExec &&

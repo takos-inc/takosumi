@@ -60,6 +60,109 @@ export interface OperatorProviderPolicyCeiling {
   readonly allowedProviders?: readonly string[];
   readonly requireMirror?: boolean;
   readonly forbidLocalExec?: boolean;
+  /** Per-execution restrictions derived from a trusted customer runner and
+   * Workspace consent. Never set these from a caller-supplied policy. */
+  readonly forbidLocalExecProvisioner?: boolean;
+  readonly forbidExternalDataSource?: boolean;
+}
+
+function localExecForbidden(ceiling: OperatorProviderPolicyCeiling | undefined): boolean {
+  return ceiling?.forbidLocalExecProvisioner ?? ceiling?.forbidLocalExec ?? false;
+}
+
+function externalDataSourceForbidden(ceiling: OperatorProviderPolicyCeiling | undefined): boolean {
+  return ceiling?.forbidExternalDataSource ?? ceiling?.forbidLocalExec ?? false;
+}
+
+// Runtime-only proof. Persisted policy JSON, InstallConfig fields, and public
+// runner labels cannot manufacture this mark. Verification layers reapply the
+// operator ceiling to the exact policy object resolved for each execution.
+const customerComputeScope = new WeakMap<object, {
+  readonly localExec: boolean;
+  readonly externalDataSource: boolean;
+}>();
+
+function scopedCeilingForPolicy(
+  ceiling: OperatorProviderPolicyCeiling | undefined,
+  policy: PolicyConfig | undefined,
+): OperatorProviderPolicyCeiling | undefined {
+  const scope = policy && customerComputeScope.get(policy);
+  if (!scope || !ceiling?.forbidLocalExec) return ceiling;
+  return {
+    ...ceiling,
+    forbidLocalExecProvisioner: ceiling.forbidLocalExecProvisioner === true || !scope.localExec,
+    forbidExternalDataSource: ceiling.forbidExternalDataSource === true || !scope.externalDataSource,
+  };
+}
+
+/** The caller must revalidate the host-owned executor assignment against the
+ * app owner and current connection before setting trustedCustomerCompute. */
+export function customerComputeExecutionCeiling(
+  ceiling: OperatorProviderPolicyCeiling | undefined,
+  workspacePolicy: PolicyConfig | undefined,
+  trustedCustomerCompute: boolean,
+): OperatorProviderPolicyCeiling | undefined {
+  if (!ceiling?.forbidLocalExec || !trustedCustomerCompute) return ceiling;
+  const consent = workspacePolicy?.customerComputeCommands;
+  if (!consent || !validCustomerComputeCommands(consent)) return ceiling;
+  return {
+    ...ceiling,
+    forbidLocalExecProvisioner: ceiling.forbidLocalExecProvisioner === true || consent.localExec !== true,
+    forbidExternalDataSource: ceiling.forbidExternalDataSource === true || consent.externalDataSource !== true,
+  };
+}
+
+export function validCustomerComputeCommands(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return Object.keys(record).every((key) => key === "localExec" || key === "externalDataSource") &&
+    Object.values(record).every((entry) => typeof entry === "boolean");
+}
+
+/** Workspace consent fills the otherwise deny-by-default provisioner list;
+ * an explicit InstallConfig/Workspace allowlist can still narrow it. */
+export function grantCustomerComputeCommands(
+  policy: PolicyConfig | undefined,
+  workspacePolicy: PolicyConfig | undefined,
+  ceiling: OperatorProviderPolicyCeiling | undefined,
+  trustedCustomerCompute: boolean,
+): PolicyConfig | undefined {
+  if (!trustedCustomerCompute ||
+    !validCustomerComputeCommands(workspacePolicy?.customerComputeCommands)) return policy;
+  const grantLocal = !localExecForbidden(ceiling) &&
+    workspacePolicy?.customerComputeCommands?.localExec === true &&
+    policy?.allowedProvisionerTypes === undefined;
+  const grantExternal = !externalDataSourceForbidden(ceiling) &&
+    workspacePolicy?.customerComputeCommands?.externalDataSource === true &&
+    policy?.allowedDataSourceTypes === undefined;
+  if (!grantLocal && !grantExternal) return policy;
+  return {
+    ...(policy ?? {}),
+    ...(grantLocal ? { allowedProvisionerTypes: ["local-exec"] } : {}),
+    // A missing data-source list previously allowed all ordinary provider
+    // sources; preserve that meaning while explicitly permitting external.
+    ...(grantExternal ? { allowedDataSourceTypes: ["*"] } : {}),
+  };
+}
+
+export function policyForTrustedCustomerCompute(
+  policy: PolicyConfig | undefined,
+  workspacePolicy: PolicyConfig | undefined,
+  operatorCeiling: OperatorProviderPolicyCeiling | undefined,
+  trustedCustomerCompute: boolean,
+): PolicyConfig | undefined {
+  const scopedCeiling = customerComputeExecutionCeiling(
+    operatorCeiling, workspacePolicy, trustedCustomerCompute,
+  );
+  const applied = applyOperatorProviderPolicyCeiling(policy, scopedCeiling);
+  const granted = grantCustomerComputeCommands(applied, workspacePolicy, scopedCeiling, trustedCustomerCompute);
+  if (granted && scopedCeiling !== operatorCeiling) {
+    customerComputeScope.set(granted, {
+      localExec: !localExecForbidden(scopedCeiling),
+      externalDataSource: !externalDataSourceForbidden(scopedCeiling),
+    });
+  }
+  return granted;
 }
 
 const PROVIDER_TOKEN_RE =
@@ -198,6 +301,7 @@ export function applyOperatorProviderPolicyCeiling(
   policy: PolicyConfig | undefined,
   ceiling: OperatorProviderPolicyCeiling | undefined,
 ): PolicyConfig | undefined {
+  ceiling = scopedCeilingForPolicy(ceiling, policy);
   if (!ceiling) return policy;
   const allowedProviders = intersectAllowedProvidersWithCeiling(
     ceiling.allowedProviders,
@@ -208,20 +312,20 @@ export function applyOperatorProviderPolicyCeiling(
       ? { requireMirror: true }
       : policy?.providerInstallation;
   const allowedProvisionerTypes =
-    ceiling.forbidLocalExec === true &&
+    localExecForbidden(ceiling) &&
     policy?.allowedProvisionerTypes !== undefined
       ? policy.allowedProvisionerTypes.filter(
           (entry) => !isForbiddenLocalExecProvisioner(entry),
         )
       : policy?.allowedProvisionerTypes;
   const allowedDataSourceTypes =
-    ceiling.forbidLocalExec === true &&
+    externalDataSourceForbidden(ceiling) &&
     policy?.allowedDataSourceTypes !== undefined
       ? policy.allowedDataSourceTypes.filter(
           (entry) => !isForbiddenExternalDataSource(entry),
         )
       : policy?.allowedDataSourceTypes;
-  return {
+  const narrowed: PolicyConfig = {
     ...(policy ?? {}),
     ...(allowedProviders !== undefined ? { allowedProviders } : {}),
     ...(providerInstallation !== undefined ? { providerInstallation } : {}),
@@ -230,6 +334,9 @@ export function applyOperatorProviderPolicyCeiling(
       : {}),
     ...(allowedDataSourceTypes !== undefined ? { allowedDataSourceTypes } : {}),
   };
+  const scope = policy && customerComputeScope.get(policy);
+  if (scope) customerComputeScope.set(narrowed, scope);
+  return narrowed;
 }
 
 export function applyOperatorAllowedProvidersToProfile(
@@ -666,10 +773,12 @@ export function evaluateCompatibilityReportAgainstPolicy(
   policy: PolicyConfig | undefined,
   ceiling?: OperatorProviderPolicyCeiling,
 ): { readonly runnable: boolean; readonly reasons: readonly string[] } {
+  ceiling = scopedCeilingForPolicy(ceiling, policy);
   const effectivePolicy = ceiling
     ? applyOperatorProviderPolicyCeiling(policy, ceiling)
     : policy;
-  const forbidLocalExec = ceiling?.forbidLocalExec === true;
+  const forbidLocalExec = localExecForbidden(ceiling);
+  const forbidExternalDataSource = externalDataSourceForbidden(ceiling);
   const reasons: string[] = [];
   const providerReasons = compatibilityProviderPolicyReasons(
     report,
@@ -682,7 +791,7 @@ export function evaluateCompatibilityReportAgainstPolicy(
   const dataSourceReasons = compatibilityDataSourcePolicyReasons(
     report,
     effectivePolicy,
-    forbidLocalExec,
+    forbidExternalDataSource,
   );
   const provisionerReasons = compatibilityProvisionerPolicyReasons(
     report,
@@ -808,7 +917,7 @@ function compatibilityDataSourcePolicyReasons(
       return true;
     }
     if (allowed === undefined) return !dataSource.allowed;
-    return !allowed.includes(dataSource.type);
+    return !allowed.includes("*") && !allowed.includes(dataSource.type);
   });
   return denied.map((dataSource) =>
     forbidLocalExec && isForbiddenExternalDataSource(dataSource.type)
@@ -828,7 +937,7 @@ function compatibilityProvisionerPolicyReasons(
       return true;
     }
     if (allowed === undefined) return !provisioner.allowed;
-    return !allowed.includes(provisioner.type);
+    return !allowed.includes("*") && !allowed.includes(provisioner.type);
   });
   return denied.map((provisioner) =>
     forbidLocalExec && isForbiddenLocalExecProvisioner(provisioner.type)

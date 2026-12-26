@@ -53,7 +53,7 @@ import type { ActivityEvent } from "takosumi-contract/activity";
 import type { Page, PageParams } from "takosumi-contract/pagination";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import { clampRunListLimit, type WorkspaceManagementAuthority } from "../../../../core/domains/deploy-control/store.ts";
-import { policyContainsForbiddenLocalExec } from "../../../../core/domains/deploy-control/provider_policy.ts";
+import { policyContainsForbiddenLocalExec, validCustomerComputeCommands } from "../../../../core/domains/deploy-control/provider_policy.ts";
 import type {
   ProviderResolution,
   PublicProviderResolution,
@@ -759,6 +759,10 @@ async function updateWorkspace(
           400,
         );
       }
+    }
+    if (body.policy.customerComputeCommands !== undefined &&
+      !validCustomerComputeCommands(body.policy.customerComputeCommands)) {
+      return errorJson("invalid_argument", "customerComputeCommands must contain only boolean localExec and externalDataSource settings", 400);
     }
     if (
       operations.forbidLocalExec === true &&

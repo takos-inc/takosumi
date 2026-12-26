@@ -1,5 +1,13 @@
 // Account profile, compact quota summary, API keys, sign-in methods, and devices.
 export const jaAccount = {
+  "account.customerCompute.title": "自分の実行先でのコマンド実行",
+  "account.customerCompute.hint": "今後の実行に、このワークスペースの検証済みの自分の実行先でのみ有効です。共有・運営側の実行先では許可されません。実行先の登録と費用の承認は別に必要です。コマンドは接続先の認証情報を読み取れるため、信頼できるアプリでのみ有効にしてください。",
+  "account.customerCompute.localExec": "OpenTofu の local-exec を許可",
+  "account.customerCompute.external": "OpenTofu の external データソースを許可",
+  "account.customerCompute.save": "設定を保存",
+  "account.customerCompute.saved": "設定を保存しました",
+  "account.customerCompute.saveFailed": "設定の保存を確認できませんでした。現在の設定を確認してください。",
+  "account.customerCompute.loadFailed": "設定を読み込めませんでした。",
   "account.apiKeys.apiHelp": "API を直接呼ぶときは、同じキーを Authorization: Bearer ヘッダーに入れて /api/v1 に送ります。",
   "account.apiKeys.copyFailed": "コピーできませんでした。表示されている値を手動で保存してください。",
   "account.apiKeys.create": "キーを作成",

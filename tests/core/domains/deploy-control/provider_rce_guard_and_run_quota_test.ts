@@ -551,6 +551,28 @@ describe("P0 Runner arbitrary provider RCE guard", () => {
     });
     expect(patchRes?.status).toBe(403);
 
+    const consentUrl = new URL(`https://app.example.test/api/v1/workspaces/${ws.id}`);
+    const consentRes = await handleAuthenticatedControlRoute({
+      request: new Request(consentUrl, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ policy: {
+          customerComputeCommands: { localExec: true, externalDataSource: true },
+        } }),
+      }),
+      url: consentUrl, store: accountsStore,
+      operations: service.operations as never, subject, credential: "session",
+    });
+    expect(consentRes?.status).toBe(200);
+    const malformedConsent = await handleAuthenticatedControlRoute({
+      request: new Request(consentUrl, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ policy: { customerComputeCommands: { localExec: "true" } } }),
+      }),
+      url: consentUrl, store: accountsStore,
+      operations: service.operations as never, subject, credential: "session",
+    });
+    expect(malformedConsent?.status).toBe(400);
+
     // Direct WorkspacesService mutation also rejects forbidden policy.
     await expect(
       service.operations.workspaces.updateWorkspace(ws.id, {

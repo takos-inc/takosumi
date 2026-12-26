@@ -75,8 +75,10 @@ import {
 import { evaluateSourceUrl } from "./url-policy.ts";
 import {
   applyOperatorProviderPolicyCeiling,
+  customerComputeExecutionCeiling,
   effectiveProviderPolicy,
   intersectAllowedProvidersWithCeiling,
+  policyForTrustedCustomerCompute,
   type OperatorProviderPolicyCeiling,
 } from "../deploy-control/provider_policy.ts";
 import {
@@ -190,6 +192,12 @@ export interface SourcesServiceDependencies {
   readonly appOwnership?: Pick<AppOwnershipStore, "getOwnership">;
   readonly store: OpenTofuControlStore;
   readonly plans?: Pick<GitInstallPlanStore, "get">;
+  /** Host-owned executor/connection registry check. Missing means no grant. */
+  readonly trustedCustomerCompute?: (input: {
+    readonly runnerProfileId: string;
+    readonly ownerAccountId: string;
+    readonly workspaceId: string;
+  }) => Promise<boolean>;
   /** Host authority for opaque durable source-archive references. */
   readonly artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly enqueueSourceSync?: EnqueueSourceSync;
@@ -221,6 +229,7 @@ export class SourcesService {
   readonly #appOwnership?: Pick<AppOwnershipStore, "getOwnership">;
   readonly #store: OpenTofuControlStore;
   readonly #plans?: Pick<GitInstallPlanStore, "get">;
+  readonly #trustedCustomerCompute?: SourcesServiceDependencies["trustedCustomerCompute"];
   readonly #artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly #enqueue: EnqueueSourceSync;
   readonly #compatibilityAnalyzer: CapsuleCompatibilityAnalyzer;
@@ -243,6 +252,7 @@ export class SourcesService {
     this.#appOwnership = deps.appOwnership ?? (deps.store instanceof InMemoryOpenTofuControlStore
       ? new InMemoryAppOwnershipStore(deps.store) : undefined);
     this.#plans = deps.plans;
+    this.#trustedCustomerCompute = deps.trustedCustomerCompute;
     this.#artifactReferenceAllocator = deps.artifactReferenceAllocator;
     this.#enqueue = deps.enqueueSourceSync ?? (() => Promise.resolve());
     this.#compatibilityAnalyzer =
@@ -1407,6 +1417,8 @@ export class SourcesService {
       : await this.#compatibilityContextForInstallConfig(
           stored.workspaceId,
           request.installConfigId,
+          stored,
+          installPlanIdentity,
         );
     // Module path precedence mirrors policy precedence: an existing Capsule
     // executes its own InstallConfig path, so a caller-supplied path must not
@@ -1422,6 +1434,7 @@ export class SourcesService {
       ...(capsuleId ? { capsuleId } : {}),
       ...(modulePath ? { modulePath } : {}),
       ...(context.policy ? { policy: context.policy } : {}),
+      ...(context.commandCeiling ? { commandCeiling: context.commandCeiling } : {}),
       ...(installPlanIdentity ? { installPlanIdentity } : {}),
       authority,
       allowRunningRecovery: managementContext.kind === "captured" && installPlanIdentity !== undefined,
@@ -1527,6 +1540,7 @@ export class SourcesService {
     readonly capsuleId?: string;
     readonly modulePath?: string;
     readonly policy?: PolicyConfig;
+    readonly commandCeiling?: OperatorProviderPolicyCeiling;
     readonly installPlanIdentity?: InstallPlanCompatibilityIdentity;
     readonly authority: WorkspaceManagementAuthority | undefined;
     readonly allowRunningRecovery: boolean;
@@ -1610,9 +1624,12 @@ export class SourcesService {
             files,
             ...(input.modulePath ? { modulePath: input.modulePath } : {}),
             ...(input.policy ? { policy: input.policy } : {}),
-            ...(this.#operatorProviderPolicy?.forbidLocalExec === true
-              ? { forbidLocalExec: true }
-              : {}),
+            forbidLocalExecProvisioner:
+              (input.commandCeiling ?? this.#operatorProviderPolicy)?.forbidLocalExecProvisioner ??
+              (input.commandCeiling ?? this.#operatorProviderPolicy)?.forbidLocalExec ?? false,
+            forbidExternalDataSource:
+              (input.commandCeiling ?? this.#operatorProviderPolicy)?.forbidExternalDataSource ??
+              (input.commandCeiling ?? this.#operatorProviderPolicy)?.forbidLocalExec ?? false,
           }),
       );
     const analysis = analysisAttempt.analysis;
@@ -1826,6 +1843,7 @@ export class SourcesService {
   ): Promise<{
     readonly policy?: PolicyConfig;
     readonly modulePath?: string;
+    readonly commandCeiling?: OperatorProviderPolicyCeiling;
   }> {
     if (!capsuleId) return {};
     const capsule = await this.#store.getCapsule(capsuleId);
@@ -1847,15 +1865,42 @@ export class SourcesService {
         `capsule ${capsuleId} does not use source ${source.id}`,
       );
     }
-    const [workspace, config] = await Promise.all([
+    const [workspace, config, ownership] = await Promise.all([
       this.#store.getWorkspace(capsule.workspaceId),
       this.#store.getInstallConfig(capsule.installConfigId),
+      this.#appOwnership?.getOwnership(capsule.id),
     ]);
+    const bindingSet = await this.#store.getProviderBindingSetByCapsule(capsule.id, capsule.environment);
+    let bindingsSafe = !bindingSet ||
+      (bindingSet.workspaceId === capsule.workspaceId && bindingSet.capsuleId === capsule.id &&
+        bindingSet.environment === capsule.environment);
+    for (const binding of bindingSet?.bindings ?? []) {
+      const connection = await this.#store.getConnection(binding.connectionId);
+      if (!connection || connection.status !== "verified" || connection.scope === "operator" ||
+        (connection.scope === "personal" && connection.ownerAccountId !== ownership?.ownerAccountId) ||
+        (connection.scope === "workspace" && connection.workspaceId !== capsule.workspaceId)) {
+        bindingsSafe = false;
+        break;
+      }
+    }
+    const trusted = Boolean(bindingsSafe && config?.runnerId && ownership?.managementState === "active" &&
+      ownership.ownerAccountId && this.#trustedCustomerCompute &&
+      await this.#trustedCustomerCompute({
+        runnerProfileId: config.runnerId,
+        ownerAccountId: ownership.ownerAccountId,
+        workspaceId: capsule.workspaceId,
+      }));
+    const commandCeiling = customerComputeExecutionCeiling(
+      this.#operatorProviderPolicy, workspace?.policy, trusted,
+    );
     return {
-      policy: applyOperatorProviderPolicyCeiling(
+      policy: policyForTrustedCustomerCompute(
         effectiveProviderPolicy(workspace?.policy, config?.policy),
+        workspace?.policy,
         this.#operatorProviderPolicy,
+        trusted,
       ),
+      ...(commandCeiling ? { commandCeiling } : {}),
       ...(config?.modulePath ? { modulePath: config.modulePath } : {}),
     };
   }
@@ -1887,9 +1932,12 @@ export class SourcesService {
   async #compatibilityContextForInstallConfig(
     workspaceId: string,
     installConfigId: string | undefined,
+    source?: StoredSource,
+    installPlanIdentity?: InstallPlanCompatibilityIdentity,
   ): Promise<{
     readonly policy?: PolicyConfig;
     readonly modulePath?: string;
+    readonly commandCeiling?: OperatorProviderPolicyCeiling;
   }> {
     if (!installConfigId) {
       const workspace = await this.#store.getWorkspace(workspaceId);
@@ -1920,11 +1968,28 @@ export class SourcesService {
       );
     }
     const workspace = await this.#store.getWorkspace(workspaceId);
+    const creator = source?.createdByInstallPlanId && installPlanIdentity
+      ? await this.#plans?.get(source.createdByInstallPlanId) : undefined;
+    const trusted = Boolean(creator && source &&
+      creator.options.runnerProfileId && creator.actorSubject &&
+      sourceCreatorPlanMatchesSource(source, creator) &&
+      this.#trustedCustomerCompute &&
+      await this.#trustedCustomerCompute({
+        runnerProfileId: creator.options.runnerProfileId,
+        ownerAccountId: creator.actorSubject,
+        workspaceId,
+      }));
+    const commandCeiling = customerComputeExecutionCeiling(
+      this.#operatorProviderPolicy, workspace?.policy, trusted,
+    );
     return {
-      policy: applyOperatorProviderPolicyCeiling(
+      policy: policyForTrustedCustomerCompute(
         effectiveProviderPolicy(workspace?.policy, config.policy),
+        workspace?.policy,
         this.#operatorProviderPolicy,
+        trusted,
       ),
+      ...(commandCeiling ? { commandCeiling } : {}),
       ...(config.modulePath ? { modulePath: config.modulePath } : {}),
     };
   }

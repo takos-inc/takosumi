@@ -170,6 +170,12 @@ export type InstallConfigLifecycleAction =
  * quota) without breaking the stored shape.
  */
 export interface PolicyConfig {
+  /** Workspace-only consent for commands on verified customer compute.
+   * InstallConfig values never grant this authority. */
+  readonly customerComputeCommands?: {
+    readonly localExec?: boolean;
+    readonly externalDataSource?: boolean;
+  };
   readonly allowedProviders?: readonly string[];
   readonly allowedResourceTypes?: readonly string[];
   readonly allowedDataSourceTypes?: readonly string[];

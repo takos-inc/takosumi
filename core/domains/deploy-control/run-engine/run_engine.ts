@@ -212,6 +212,7 @@ import { planRunAwaitsApproval, projectApplyRun, projectPlanRun, projectSourceSy
 import {
   applyOperatorAllowedProvidersToProfile,
   applyOperatorProviderPolicyCeiling,
+  policyForTrustedCustomerCompute,
   canonicalProviderAddress,
   compactLayeredPolicy,
   effectiveProviderPolicy,
@@ -3355,12 +3356,25 @@ export class RunEngine {
       input.installConfig.runnerId ?? this.#defaultRunnerProfileId,
     );
     const workspace = await this.#store.getWorkspace(input.capsule.workspaceId);
-    const policy = applyOperatorProviderPolicyCeiling(
-      effectiveProviderPolicy(
-        workspace?.policy,
-        input.installConfig.policy,
-      ),
+    const owner = await this.#appOwnership?.getOwnership(input.capsule.id);
+    let proposedBindingsSafe = Boolean(owner?.managementState === "active");
+    for (const binding of input.providerBindings) {
+      const connection = await this.#store.getConnection(binding.connectionId);
+      if (!connection || connection.status !== "verified" || connection.scope === "operator" ||
+        (connection.scope === "personal" && connection.ownerAccountId !== owner?.ownerAccountId) ||
+        (connection.scope === "workspace" && connection.workspaceId !== input.capsule.workspaceId)) {
+        proposedBindingsSafe = false;
+        break;
+      }
+    }
+    const policy = policyForTrustedCustomerCompute(
+      effectiveProviderPolicy(workspace?.policy, input.installConfig.policy),
+      workspace?.policy,
       this.#operatorProviderPolicy,
+      proposedBindingsSafe && await this.#trustedCustomerComputeForCapsule(
+        input.capsule,
+        input.installConfig.runnerId ?? this.#defaultRunnerProfileId,
+      ),
     );
     const compatibilityPolicy = evaluateCompatibilityReportAgainstPolicy(
       input.compatibilityReport,
@@ -9796,10 +9810,54 @@ export class RunEngine {
         this.#operatorProviderPolicy,
       );
     }
-    return await this.#policyForCapsule(capsule);
+    if (capsule.workspaceId !== planRun.workspaceId ||
+      planRun.runnerAssignment?.runnerProfileId !== planRun.runnerProfileId) {
+      return applyOperatorProviderPolicyCeiling(undefined, this.#operatorProviderPolicy);
+    }
+    return await this.#policyForCapsule(capsule, planRun.runnerAssignment, true);
   }
 
-  async #policyForCapsule(capsule: Capsule): Promise<PolicyConfig | undefined> {
+  async #trustedCustomerComputeForCapsule(
+    capsule: Capsule,
+    runnerProfileId: string,
+    assignment?: PlanRun["runnerAssignment"],
+  ): Promise<boolean> {
+    const profile = this.#runnerProfilesById.get(runnerProfileId);
+    if (!profile || profile.lifecycle.state !== "active" ||
+      profile.availability.state !== "available") return false;
+    const runner = this.#runnerExecutors.get(profile.executorId);
+    if (!runner?.customerOwnerAccountId || runner.computeProvider !== "customer") return false;
+    if (assignment && (assignment.runnerProfileId !== profile.id ||
+      assignment.executorId !== profile.executorId || assignment.selfManaged !== true ||
+      (assignment.connectionBacked === true) !== Boolean(runner.connectionTarget))) return false;
+    const ownership = await this.#appOwnership?.getOwnership(capsule.id);
+    if (!ownership || ownership.managementState !== "active" ||
+      ownership.ownerAccountId !== runner.customerOwnerAccountId) return false;
+    // Commands may read all provider env/file material delivered to this Run.
+    // Never expose operator or another account's connection to a command-capable
+    // customer image, including a previously persisted legacy binding.
+    const bindings = await this.#store.getProviderBindingSetByCapsule(capsule.id, capsule.environment);
+    if (bindings && (bindings.workspaceId !== capsule.workspaceId ||
+      bindings.capsuleId !== capsule.id || bindings.environment !== capsule.environment)) return false;
+    for (const binding of bindings?.bindings ?? []) {
+      const connection = await this.#store.getConnection(binding.connectionId);
+      if (!connection || connection.status !== "verified" ||
+        connection.scope === "operator" ||
+        (connection.scope === "personal" && connection.ownerAccountId !== ownership.ownerAccountId) ||
+        (connection.scope === "workspace" && connection.workspaceId !== capsule.workspaceId)) return false;
+    }
+    if (runner.connectionTarget) {
+      try { await runner.connectionTarget(profile, capsule.workspaceId); }
+      catch { return false; }
+    }
+    return true;
+  }
+
+  async #policyForCapsule(
+    capsule: Capsule,
+    assignment?: PlanRun["runnerAssignment"],
+    requireAssignment = false,
+  ): Promise<PolicyConfig | undefined> {
     const [workspace, installConfig] = await Promise.all([
       this.#store.getWorkspace(capsule.workspaceId),
       this.#store.getInstallConfig(capsule.installConfigId),
@@ -9807,15 +9865,21 @@ export class RunEngine {
     // Provider identity eligibility and installation source are independent.
     // A finite RunnerProfile allowlist does not imply that its packages exist
     // in a filesystem mirror; mirror-only is an explicit operator/install rule.
-    return withDefaultProviderSupplyChainPolicy(
-      applyOperatorProviderPolicyCeiling(
-        effectiveProviderPolicy(workspace?.policy, installConfig?.policy),
-        this.#operatorProviderPolicy,
-      ),
+    const base = withDefaultProviderSupplyChainPolicy(
+      effectiveProviderPolicy(workspace?.policy, installConfig?.policy),
       {
         providerInstallationRequireMirror:
           this.#operatorProviderPolicy?.requireMirror === true,
       },
+    );
+    const runnerProfileId = assignment?.runnerProfileId ??
+      installConfig?.runnerId ?? this.#defaultRunnerProfileId;
+    return policyForTrustedCustomerCompute(
+      base,
+      workspace?.policy,
+      this.#operatorProviderPolicy,
+      installConfig !== undefined && (!requireAssignment || assignment !== undefined) &&
+        await this.#trustedCustomerComputeForCapsule(capsule, runnerProfileId, assignment),
     );
   }
 

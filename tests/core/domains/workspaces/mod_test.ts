@@ -275,6 +275,25 @@ test("updateWorkspace persists displayName and Workspace policy", async () => {
   expect(updated.updatedAt).toBe("2026-06-06T00:00:00.000Z");
 });
 
+test("Workspace command consent is validated and can be saved without granting shared execution", async () => {
+  const { store } = build();
+  const service = new WorkspacesService({ store, forbidLocalExec: true });
+  const workspace = await service.createWorkspace({
+    handle: "customer-commands", displayName: "Customer commands",
+    type: "personal", ownerUserId: "owner_1",
+  });
+  await expect(service.updateWorkspace(workspace.id, {
+    policy: { customerComputeCommands: { localExec: "true" as never } },
+  })).rejects.toMatchObject({ code: "invalid_argument" });
+  const saved = await service.updateWorkspace(workspace.id, {
+    policy: { customerComputeCommands: { localExec: true, externalDataSource: false } },
+  });
+  expect(saved.policy?.customerComputeCommands).toEqual({ localExec: true, externalDataSource: false });
+  await expect(service.updateWorkspace(workspace.id, {
+    policy: { customerComputeCommands: { localExec: true }, allowedProvisionerTypes: ["local-exec"] },
+  })).rejects.toMatchObject({ code: "permission_denied" });
+});
+
 test("draining Workspace rejects metadata mutations while retaining read access", async () => {
   const { store, service } = build();
   const workspace = await service.createWorkspace({

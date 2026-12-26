@@ -37,6 +37,8 @@ export interface CapsuleCompatibilityAnalysisInput {
   readonly policy?: PolicyConfig;
   readonly modulePath?: string;
   readonly forbidLocalExec?: boolean;
+  readonly forbidLocalExecProvisioner?: boolean;
+  readonly forbidExternalDataSource?: boolean;
 }
 
 export interface CapsuleCompatibilityAnalysis {
@@ -208,9 +210,10 @@ export function analyzeOpenTofuCapsuleFiles(
   const resourceAllowlist = explicitAllowlist(
     input.policy?.allowedResourceTypes,
   );
-  const forbidLocalExec = input.forbidLocalExec === true;
+  const forbidLocalExec = input.forbidLocalExecProvisioner ?? input.forbidLocalExec ?? false;
+  const forbidExternalDataSource = input.forbidExternalDataSource ?? input.forbidLocalExec ?? false;
   const dataSourceAllowlist = explicitAllowlist(
-    forbidLocalExec && input.policy?.allowedDataSourceTypes !== undefined
+    forbidExternalDataSource && input.policy?.allowedDataSourceTypes !== undefined
       ? input.policy.allowedDataSourceTypes.filter((entry) => {
           const normalized = entry.trim().toLowerCase();
           return normalized !== "external" && normalized !== "*";
@@ -265,7 +268,7 @@ export function analyzeOpenTofuCapsuleFiles(
   const dataSources = collectDataSources(
     hclFiles,
     dataSourceAllowlist,
-    forbidLocalExec,
+    forbidExternalDataSource,
   );
   const provisioners = collectProvisioners(
     hclFiles,

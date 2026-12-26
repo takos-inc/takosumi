@@ -42,6 +42,7 @@ import {
   runQuotaDurationLabel,
 } from "../lib/run-quota.ts";
 import RunnerSettings from "../components/RunnerSettings.tsx";
+import CustomerComputePolicySettings from "../components/CustomerComputePolicySettings.tsx";
 import { ACCOUNT_SECTIONS, preloadAccountSection } from "../AccountView.tsx";
 
 // A shared issuer owns sign-in settings. Keep local password and passkey
@@ -417,6 +418,7 @@ export default function ProfileSection(props: {
       </section>
 
       <RunnerSettings session={props.session} />
+      <CustomerComputePolicySettings session={props.session} />
 
       <section class="tg-settings-section" aria-label={t("account.installTarget.title")}>
         <div class="tg-settings-group">
