@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-control/connection_runner.ts";
 import type { DockerCommand } from "./docker-isolated-task.ts";
-import { initializeEgress, type RunnerEgress } from "./docker-runner-egress.ts";
+import { initializeEgress, runnerEgressHostnames, type RunnerEgress } from "./docker-runner-egress.ts";
 import { createRunnerHttpsServer } from "./runner-https.ts";
 import {
   createRunnerTaskApprovalStore,
@@ -21,8 +21,6 @@ const certPinPattern = /^[a-f0-9]{64}$/;
 const runIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const targetIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 const decimalIntPattern = /^\d+$/;
-const egressHostPattern =
-  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 const MAX_APPROVAL_TTL_SECONDS = 86_400;
 const MAX_APPROVAL_TTL_MS = MAX_APPROVAL_TTL_SECONDS * 1000;
 
@@ -176,7 +174,8 @@ function validateHostConfig(config: RunnerTaskHostConfig): void {
     throw new TypeError("Invalid clientCertificateSha256 (expected 64 lowercase hex)");
   }
   if (config.egress !== undefined) {
-    if (!egressHostPattern.test(config.egress.hostname) || !digestPattern.test(config.egress.gatewayImage)) {
+    try { runnerEgressHostnames(config.egress); }
+    catch {
       throw new TypeError("Invalid runner egress policy");
     }
   }
@@ -461,9 +460,11 @@ export function parseRunnerTaskHostServeConfig(
   const capacityText = pick("capacity", "TAKOSUMI_RUNNER_HOST_CAPACITY");
   const capacity =
     capacityText !== undefined ? parseStrictInteger(capacityText, "--capacity", 1, 64) : 1;
-  const egressHost = pick("egress-host", "TAKOSUMI_RUNNER_HOST_EGRESS_HOST");
+  const egressHostFlags = flags.get("egress-host");
+  const egressHosts = egressHostFlags?.length ? [...egressHostFlags] :
+    env.TAKOSUMI_RUNNER_HOST_EGRESS_HOST?.split(",");
   const egressGatewayImage = pick("egress-gateway-image", "TAKOSUMI_RUNNER_HOST_EGRESS_GATEWAY_IMAGE");
-  if ((egressHost !== undefined) !== (egressGatewayImage !== undefined)) {
+  if ((egressHosts !== undefined) !== (egressGatewayImage !== undefined)) {
     throw new TypeError("Both --egress-host and --egress-gateway-image must be provided together");
   }
   const enrollFlag = singleFlag(flags, "enroll");
@@ -493,6 +494,15 @@ export function parseRunnerTaskHostServeConfig(
       delegated && fields.some(value => !value || value === "true")) {
     throw new TypeError("Delegated approval requires an explicit exact customer target");
   }
+  const egress: RunnerEgress | undefined = egressHosts !== undefined && egressGatewayImage !== undefined
+    ? egressHosts.length === 1
+      ? { hostname: egressHosts[0]!, gatewayImage: egressGatewayImage }
+      : { hostnames: egressHosts, gatewayImage: egressGatewayImage }
+    : undefined;
+  if (egress) {
+    try { runnerEgressHostnames(egress); }
+    catch { throw new TypeError("Invalid runner egress policy"); }
+  }
   return {
     origin,
     listenHost: pick("listen-host", "TAKOSUMI_RUNNER_HOST_LISTEN_HOST") ?? "127.0.0.1",
@@ -505,9 +515,7 @@ export function parseRunnerTaskHostServeConfig(
     keyPath: req("key", "TAKOSUMI_RUNNER_HOST_TLS_KEY"),
     caPath: req("ca", "TAKOSUMI_RUNNER_HOST_TLS_CA"),
     clientCertificateSha256: req("client-cert-sha256", "TAKOSUMI_RUNNER_HOST_CLIENT_CERT_SHA256"),
-    ...(egressHost !== undefined && egressGatewayImage !== undefined
-      ? { egress: { hostname: egressHost, gatewayImage: egressGatewayImage } }
-      : {}),
+    ...(egress ? { egress } : {}),
     enroll,
     ...(delegated ? { delegatedApproval: {
       ownerAccountId: fields[0]!, workspaceId: fields[1]!, connectionId: fields[2]!,

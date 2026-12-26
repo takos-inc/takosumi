@@ -223,6 +223,40 @@ must already have permission to use the local Docker daemon. The adapter
 never pulls images, publishes ports or mounts host directories. The guest
 has no external network. This adapter is for offline jobs with trusted
 images. Cloud deployments need their own authorized transport and egress.
+
+The separate customer-owned `runner-task-host-cli.ts serve` stays offline by
+default. Its mTLS owner can opt into exact per-Run Control consent with
+`--delegate-control-approvals` plus the owner account, Workspace, Connection ID
+and revision, and executor ID. The matching Takosumi remote pin uses
+`approvalMode: "control-consent"`; without both opt-ins the Host requires its
+existing local `approve` command. Withdrawal revokes pending approvals, including
+after re-enrollment. Neither registration nor choosing a Runner starts a task.
+
+For a repository and installable Providers, the Host owner may supply a finite
+HTTPS set with repeated `--egress-host` values and one pinned
+`--egress-gateway-image`. Include the exact Git, Registry, issuer and download
+hosts actually required; redirects cannot add hosts. The set is configured on
+the Host, never inferred from repository content. Each task resolves every host
+to public IPs before allocating Docker resources, then uses one isolated SNI
+gateway pinned to those answers. Local, IP-literal and internal names are
+refused. The old single `--egress-host` form remains supported. The optional
+local HAProxy syntax proof sets `TAKOSUMI_EGRESS_GATEWAY_PROOF_IMAGE` to an
+already-present digest when running `docker-runner-egress_test.ts`. The separate
+`tests/runner/prove-docker-multihost-egress.ts` performs real HTTPS HEAD and
+unapproved-SNI checks only when supplied explicit public hosts and both local
+image digests; it is not part of the portable gate.
+
+```sh
+TMPDIR="$PRIVATE_SCRATCH" \
+TAKOSUMI_EGRESS_PROOF_RUNNER_IMAGE="$LOCAL_RUNNER_SHA256" \
+TAKOSUMI_EGRESS_PROOF_GATEWAY_IMAGE="$LOCAL_GATEWAY_SHA256" \
+TAKOSUMI_EGRESS_PROOF_HOSTS="github.com,registry.opentofu.org,releases.hashicorp.com" \
+  bun tests/runner/prove-docker-multihost-egress.ts
+```
+
+This optional proof makes outbound HEAD requests to exactly those hosts. Keep
+its scratch directory and Docker resources for inspection if cleanup is not
+confirmed; it never removes a foreign container or network.
 The host's `connect` prepares an OpenTofuRunner transport to the exact
 container ID. Submit jobs only through the returned executor. It must save
 the Plan, State and other required artifacts outside the guest before it

@@ -83,7 +83,10 @@ function valid(t: Ticket, policy: Policy) {
 /** This handler is only for the dedicated, mutually authenticated listener.
  * SQLite retains small admission records, never job, credential or State bytes. */
 export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTask) {
-  const policy = Object.freeze({ ...input, egress: input.egress && Object.freeze({ ...input.egress }) });
+  const egress = input.egress && (input.egress.hostnames !== undefined
+    ? Object.freeze({ hostnames: Object.freeze([...input.egress.hostnames]), gatewayImage: input.egress.gatewayImage })
+    : Object.freeze({ hostname: input.egress.hostname!, gatewayImage: input.egress.gatewayImage }));
+  const policy = Object.freeze({ ...input, egress });
   if (!/^oci-[a-f0-9]{64}$/.test(policy.profileId) || !digest.test(policy.imageDigest) ||
       !Number.isSafeInteger(policy.capacity) || policy.capacity < 1) throw Error("Invalid Runner task policy");
   if (policy.lookupApproval !== undefined && (typeof policy.lookupApproval !== "function" ||

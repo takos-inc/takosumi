@@ -238,6 +238,16 @@ async function runAll(dir: string) {
       ["delegate-control-approvals", ["true"]]]), {}), /exact customer target/);
     assert.throws(() => parseRunnerTaskHostServeConfig(new Map([...baseServeFlags,
       ["owner-account-id", ["owner"]]]), {}), /exact customer target/);
+    const multiEgress = parseRunnerTaskHostServeConfig(new Map([...baseServeFlags,
+      ["egress-host", ["github.com","registry.opentofu.org","releases.hashicorp.com"]],
+      ["egress-gateway-image", [imageDigest]],
+    ]), {});
+    assert.deepEqual(multiEgress.egress, { hostnames:["github.com","registry.opentofu.org","releases.hashicorp.com"],
+      gatewayImage:imageDigest });
+    assert.throws(() => parseRunnerTaskHostServeConfig(new Map([...baseServeFlags,
+      ["egress-host", ["github.com","metadata.internal"]],
+      ["egress-gateway-image", [imageDigest]],
+    ]), {}), /egress/);
 
     // Invalid runId characters (like ':' or '/') rejected by approval store to match runner-task-host.
     {
