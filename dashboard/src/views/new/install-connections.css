@@ -14,3 +14,9 @@
 .iv-inline-connect .wc-guided:not(:first-child) { margin-top: var(--tg-s-3); }
 .iv-inline-connect .tg-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .iv-inline-connect .wc-form, .iv-inline-connect .wc-form-actions, .iv-inline-connect .wc-guided { min-width: 0; }
+@container dashboard-shell (width <= max(880px, 55rem)) {
+  .iv-inline-connect :is(input, textarea, select, button) {
+    scroll-margin-block-start: calc(var(--tg-topbar-h) + var(--tg-s-2));
+    scroll-margin-block-end: calc(var(--tg-mobile-tab-h) + var(--tg-s-3) + env(safe-area-inset-bottom, 0px));
+  }
+}

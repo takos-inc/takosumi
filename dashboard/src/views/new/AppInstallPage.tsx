@@ -1424,6 +1424,27 @@ export default function AppInstallPage(props: {
     return items;
   });
 
+  const keepInlineConnectionFocusVisible = (event: FocusEvent) => {
+    const field = event.target;
+    if (!(field instanceof HTMLElement) || !field.closest(".iv-inline-connect")) return;
+    requestAnimationFrame(() => {
+      if (!field.isConnected) return;
+      const tabs = document.querySelector<HTMLElement>(".mobile-tabs");
+      const header = document.querySelector<HTMLElement>(".topbar");
+      if (!tabs || getComputedStyle(tabs).display === "none") return;
+      const top = (header?.getBoundingClientRect().bottom ?? 0) + 8;
+      const visualBottom = window.visualViewport
+        ? window.visualViewport.offsetTop + window.visualViewport.height : window.innerHeight;
+      const bottom = Math.min(tabs.getBoundingClientRect().top, visualBottom) - 8;
+      const rect = field.getBoundingClientRect();
+      if (bottom <= top) return;
+      const delta = rect.height > bottom - top || rect.top < top
+        ? rect.top - top
+        : rect.bottom > bottom ? rect.bottom - bottom : 0;
+      if (delta) window.scrollBy(0, delta);
+    });
+  };
+
   return (
     <HomeLinkInInstallHeader.Provider value={() => activityReturn(location) === "/"}>
       <div class="iv-page iv-configure-page" data-install-state={stage()}>
@@ -1440,6 +1461,7 @@ export default function AppInstallPage(props: {
         class="iv-app-surface"
         aria-labelledby="iv-app-title"
         data-route-pending={holdInitialStoreDetail() ? "" : undefined}
+        onFocusIn={keepInlineConnectionFocusVisible}
       >
         <Show when={holdInitialStoreDetail()}>
           <section class="iv-workbench iv-start-progress">
@@ -1685,7 +1707,7 @@ export default function AppInstallPage(props: {
                   )}
                 </Show>
                 <Show when={missingRunner()}>
-                  <section class="install-status-notice" data-testid="runner-settings-required">
+                  <section class="install-status-notice iv-runner-settings-required" data-testid="runner-settings-required">
                     <p role="alert">{t(preference.value() === null
                       ? "installStore.runnerStorageUnavailable" : "installStore.runnerProfileUnavailable")}</p>
                     <Show when={runnerRetryFailed()}>
@@ -1704,7 +1726,7 @@ export default function AppInstallPage(props: {
                   <p role="status" class="iv-setup-note">{t("installStore.executionChecking")}</p>
                 </Show>
                 <Show when={!missingRunner() && !runnerSettingsLoading() && runnerBlockReason()}>
-                  {(reason) => <section data-testid="install-execution-blocked">
+                  {(reason) => <section class="iv-execution-blocked" data-testid="install-execution-blocked">
                     <ExecutionRecovery reason={reason()} busy={verifyingInstalled()}
                       operator={candidateRunnerSettings()?.profiles.some((item) =>
                         item.id === runnerProfile() && item.operatorCompute === true &&
@@ -1731,7 +1753,7 @@ export default function AppInstallPage(props: {
                   </p>}
                 </Show>
                 <Show when={activeExecutionOffer()}>
-                  {(offer) => <section class="install-status-notice" data-testid="install-execution-consent">
+                  {(offer) => <section class="install-status-notice iv-execution-consent" data-testid="install-execution-consent">
                     <h3>{t("installStore.executionConsentTitle")}</h3>
                     <p>{t("installStore.runnerProfile")} · <bdi>{offer().label}</bdi></p>
                     <p>{t("installStore.runnerOperatorCost")}</p>

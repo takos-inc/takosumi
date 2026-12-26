@@ -347,6 +347,37 @@
   .iv-meta-strip-item dd { font-size: var(--tg-fs-xs); }
 }
 
+/* Large text and short mobile viewports cannot fit the full execution-cost
+   explanation and the next action above navigation. Keep the complete
+   explanation in normal reading order and pin only the action above the tabs;
+   the extra scroll room lets every line of the explanation clear the action. */
+@container dashboard-shell (width <= max(880px, 55rem)) {
+  .iv-app-surface:has(> .iv-start) {
+    padding-bottom: calc(5rem + var(--tg-s-4));
+  }
+  .iv-app-surface > .iv-start:not(:has(> .iv-execution-consent, > .iv-execution-blocked, > .iv-runner-settings-required)) .iv-decision .iv-action-row,
+  .iv-app-surface > .iv-start > .iv-execution-consent > .tg-btn-primary,
+  .iv-app-surface > .iv-start > .iv-execution-blocked .install-recovery > .tg-btn-primary {
+    position: fixed;
+    z-index: calc(var(--tg-z-nav) - 1);
+    inset-block-end: calc(var(--tg-mobile-tab-h) + env(safe-area-inset-bottom, 0px) + var(--tg-s-2));
+    inset-inline-start: 50%;
+    width: min(calc(100vw - 2 * var(--tg-content-pad)), 46rem);
+    transform: translateX(-50%);
+    margin: 0;
+    padding: var(--tg-s-2);
+    border: 1px solid var(--tg-line);
+    border-radius: var(--tg-r-lg);
+    background: var(--tg-bg-elev);
+    box-shadow: var(--tg-shadow-md);
+  }
+  .iv-app-surface > .iv-start .iv-decision .iv-action-row > .tg-btn-primary,
+  .iv-app-surface > .iv-start > .iv-execution-consent > .tg-btn-primary,
+  .iv-app-surface > .iv-start > .iv-execution-blocked .install-recovery > .tg-btn-primary {
+    width: 100%;
+  }
+}
+
 /* Reserve room for the actual name when text grows relative to the screen. */
 @container dashboard-shell (width < 18rem) {
   .iv-app-source { line-height: 1.32; }
