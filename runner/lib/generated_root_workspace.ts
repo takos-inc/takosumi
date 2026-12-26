@@ -5,6 +5,7 @@ import { assertDirectory, assertRealPathInsideSourceRoot } from "./util.ts";
 import { assertSafeRelativePath } from "./policy.ts";
 import { readProviderLockfileBytes } from "./provider_lockfile.ts";
 import { workspaceForRun, writeModuleInfo } from "./artifacts.ts";
+import { projectMaterializedRemoteModules } from "./remote_modules.ts";
 
 // OpenTofu only considers the root lock. When an app is wrapped by a
 // generated root, the selected module's lock must still govern installation.
@@ -51,6 +52,10 @@ export async function materializeGeneratedRootFromModule(
   await cp(moduleDir, workspace.childModuleDir, {
     recursive: true,
   });
+  // A generated root changes the native module call path from the selected
+  // source root to ./module. Project only the source's verified, sealed remote
+  // packages so init -get=false never resolves a different child revision.
+  await projectMaterializedRemoteModules(moduleDir, workspace.generatedRootDir);
   for (const [name, content] of Object.entries(generatedRoot.files)) {
     await writeFile(join(workspace.generatedRootDir, name), content);
   }

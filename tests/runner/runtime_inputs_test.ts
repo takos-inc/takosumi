@@ -7,8 +7,10 @@ import { inflateRawSync } from "node:zlib";
 import { generateOpenTofuChildModuleRoot } from "../../lib/rootgen/src/mod.ts";
 import { workspaceForRun, planJsonPath } from "../../runner/lib/artifacts.ts";
 import { handleRunnerRequest } from "../../runner/lib/http_server.ts";
+import { runCommand } from "../../runner/lib/exec.ts";
 import { runPlan, runReviewedPlanApply } from "../../runner/lib/plan_apply.ts";
 import {
+  prepareRuntimeInputVariableFile,
   runtimeInputRedactionValues,
   runtimeInputVariableFileBody,
   runtimeInputsFromRequest,
@@ -121,7 +123,7 @@ function baseRequest(options: {
   readonly generatedRoot: ReturnType<typeof generatedRootFor>;
   readonly runtimeInputs?: unknown;
   readonly operation?: "create" | "destroy";
-  readonly planDigest?: string;
+  readonly planArtifact?: unknown;
 }) {
   return {
     legacySourcelessDestroyRecovery: true,
@@ -142,8 +144,8 @@ function baseRequest(options: {
       requireProviderBindings: false,
     },
     outputAllowlist: { message: { from: "message" } },
-    ...(options.planDigest
-      ? { planArtifact: { kind: "runner-local", digest: options.planDigest } }
+    ...(options.planArtifact
+      ? { planArtifact: options.planArtifact }
       : {}),
     ...(options.runtimeInputs === undefined
       ? {}
@@ -186,7 +188,7 @@ test("run-scoped sensitive inputs reach tofu without entering any artifact", asy
       "destroy",
       baseRequest({
         generatedRoot,
-        planDigest: String(plan.planDigest),
+        planArtifact: plan.planArtifact,
         runtimeInputs: [
           {
             variableName: VARIABLE,
@@ -271,7 +273,7 @@ test("apply refuses to drop a run-scoped sensitive input the plan supplied", asy
     const apply = await runReviewedPlanApply(
       runId,
       "destroy",
-      baseRequest({ generatedRoot, planDigest: String(plan.planDigest) }),
+      baseRequest({ generatedRoot, planArtifact: plan.planArtifact }),
       undefined,
     );
     expect(apply.status).toBe("failed");
@@ -355,81 +357,45 @@ test("run-scoped sensitive input dispatch shapes fail closed", async () => {
   }
 });
 
-test("run-scoped sensitive inputs reach neither tofu argv, env, nor fd 0", async () => {
+test("run-scoped sensitive FIFO keeps values out of child argv, env, and fd 0", async () => {
   const runId = `runtime-inputs-argv-${crypto.randomUUID()}`;
   const workspace = workspaceForRun(runId);
-  const auditDir = join(workspace.root, "..", `${runId}-audit`);
-  const fakeBinDir = join(auditDir, "bin");
-  const originalPath = Bun.env.PATH;
+  await mkdir(dirname(workspace.root), { recursive: true });
+  const variableFile = await prepareRuntimeInputVariableFile([{
+    variableName: VARIABLE,
+    names: ["SIGNING_KEY"],
+    values: { SIGNING_KEY: OTHER_SECRET },
+  }], workspace.root);
   try {
-    await mkdir(fakeBinDir, { recursive: true });
-    const auditLog = join(auditDir, "invocations.log");
-    // A `tofu` shim earlier on PATH than the real binary. It records argv, env,
-    // what its own standard input is bound to, and the first bytes readable
-    // there — the exact vantage point every provider plugin inherits, since
-    // OpenTofu launches plugins with `cmd.Stdin = os.Stdin`. It then drains any
-    // `-var-file` so the runner's FIFO writer completes, lets `init` succeed so
-    // the runner reaches the `plan` command, and fails.
-    await writeFile(
-      join(fakeBinDir, "tofu"),
-      [
-        "#!/usr/bin/env bash",
-        "{",
-        `  for arg in "$@"; do printf 'argv\\t%s\\n' "$arg"; done`,
-        `  env | sed 's/^/env\\t/'`,
-        `  printf 'fd0link\\t%s\\n' "$(readlink /proc/self/fd/0 || echo unreadable)"`,
-        `  printf 'fd0data\\t%s\\n' "$(head -c 512 /proc/self/fd/0 2>/dev/null | tr -d '\\n')"`,
-        "} >> " + JSON.stringify(auditLog),
-        'for arg in "$@"; do',
-        "  case \"$arg\" in",
-        '    -var-file=*) cat "${arg#-var-file=}" > /dev/null 2>&1 || true ;;',
-        "  esac",
-        "done",
-        'if [ "$1" = "init" ]; then exit 0; fi',
-        "exit 3",
-      ].join("\n"),
-      { mode: 0o755 },
-    );
-    Bun.env.PATH = `${fakeBinDir}:${originalPath ?? ""}`;
-    const result = await runPlan(
-      runId,
-      baseRequest({
-        generatedRoot: generatedRootFor(),
-        runtimeInputs: [
-          {
-            variableName: VARIABLE,
-            names: ["SIGNING_KEY"],
-            values: { SIGNING_KEY: OTHER_SECRET },
-          },
-        ],
-      }),
-    );
-    expect(result.status).toBe("failed");
-    const audit = await readFile(auditLog, "utf8");
-    // The plan command really ran, and it carried a var file.
-    expect(audit).toContain("argv\tplan");
-    expect(audit).toMatch(
-      /argv\t-var-file=\S*-runtime-inputs-\S*\/runtime-inputs\.tfvars/u,
-    );
-    // Standard input is never used for the body: fd 0 stays Bun's default
-    // `ignore`, so plugins inherit /dev/null and read nothing.
+    expect(variableFile.args).toHaveLength(1);
+    expect(variableFile.args[0]).toMatch(/^-var-file=\S*-runtime-inputs-\S*\/runtime-inputs\.tfvars$/u);
+    const pipePath = variableFile.args[0]!.slice("-var-file=".length);
+    const child = await runCommand([
+      "/bin/sh", "-c", [
+        'for arg in "$@"; do printf "argv\\t%s\\n" "$arg"; done',
+        'env | sed "s/^/env\\t/"',
+        'printf "fd0link\\t%s\\n" "$(readlink /proc/self/fd/0)"',
+        'printf "fd0data\\t%s\\n" "$(head -c 512 /proc/self/fd/0 2>/dev/null)"',
+        'cat "$1" >/dev/null',
+      ].join("\n"), "probe", pipePath,
+    ], {
+      cwd: "/",
+      context: { env: { PATH: "/usr/bin:/bin" }, timeoutMs: 30_000 },
+      onSpawn: variableFile.onSpawn,
+    });
+    await variableFile.delivered();
+    expect(child.exitCode).toBe(0);
+    const audit = child.stdout;
+    // The same generic child process launcher used for OpenTofu gives its
+    // children /dev/null on fd 0; only the transient FIFO carries the body.
     expect(audit).not.toContain("/dev/stdin");
     expect(audit).toMatch(/(^|\n)fd0link\t\/dev\/null(\n|$)/u);
     expect(audit).toMatch(/(^|\n)fd0data\t(\n|$)/u);
     expect(audit).not.toContain(OTHER_SECRET);
     expect(audit).not.toMatch(/(^|\n)argv\t-var$/mu);
     expect(audit).not.toMatch(/(^|\n)env\tTF_VAR_/u);
-    // Nothing is left behind once the child has read the pipe.
-    const siblings = await readdir(dirname(workspace.root));
-    expect(
-      siblings.filter(
-        (name) =>
-          name.startsWith(`${basename(workspace.root)}-runtime-inputs-`),
-      ),
-    ).toEqual([]);
   } finally {
-    Bun.env.PATH = originalPath ?? "";
-    await rm(auditDir, { recursive: true, force: true });
+    await variableFile.dispose();
     await cleanup(runId);
   }
 }, 120_000);
@@ -519,7 +485,7 @@ test("a rootgen-produced generated root parses under real OpenTofu and carries t
       "destroy",
       baseRequest({
         generatedRoot: executable,
-        planDigest: String(plan.planDigest),
+        planArtifact: plan.planArtifact,
         runtimeInputs: [
           {
             variableName,

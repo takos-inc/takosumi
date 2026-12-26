@@ -32,6 +32,7 @@ test("partial state plans the missing resource without implicit import and appli
         TF_CLI_CONFIG_FILE: "/dev/null",
         TF_IN_AUTOMATION: "1",
         TF_INPUT: "0",
+        CHECKPOINT_DISABLE: "1",
       },
       timeoutMs: 30_000,
     }, selected);

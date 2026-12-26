@@ -31,9 +31,12 @@ export async function runProviderLockfileFifoChild(options: {
   readonly fakeTofuBin?: string;
 }): Promise<ProviderLockfileFifoChildResult> {
   const helperPath = fileURLToPath(import.meta.url);
+  const preloadPath = fileURLToPath(new URL("./toolchain_fixture_preload.ts", import.meta.url));
   await rm(options.readyPath, { force: true });
   const child = Bun.spawn(
-    [process.execPath, helperPath, CHILD_FLAG, options.mode],
+    [process.execPath,
+      ...(options.fakeTofuBin ? ["--preload", preloadPath] : []),
+      helperPath, CHILD_FLAG, options.mode],
     {
       cwd: options.root,
       env: {

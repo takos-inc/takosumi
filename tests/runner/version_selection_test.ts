@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runOpenTofuCommand } from "../../runner/lib/exec.ts";
 import { requiredProviderSourcesFromTerraformTree } from "../../runner/lib/providers.ts";
+import { materializeRemoteModules } from "../../runner/lib/remote_modules.ts";
+import { materializeGeneratedRootFromModule } from "../../runner/lib/generated_root_workspace.ts";
+import type { RunWorkspace } from "../../runner/lib/types.ts";
 import {
   approvedOpenTofuToolchains,
   selectOpenTofuToolchain,
@@ -99,5 +102,116 @@ describe("reviewed OpenTofu CLI selection", () => {
     const output = await run(["output", "-json"]);
     expect(output.exitCode).toBe(0);
     expect(output.stdout).toContain("same-cli");
+  }, 30_000);
+
+  test("locked remote child constraints participate in selection and init cannot refetch", async () => {
+    const installed = await selectOpenTofuToolchain({ requirements: [] });
+    const dir = await mkdtemp(join(tmpdir(), "takosumi-tofu-locked-child-"));
+    scratch.push(dir);
+    const commit = "a".repeat(40);
+    await writeFile(join(dir, "main.tf"), [
+      `module "remote" { source = "git::https://example.test/child.git?ref=${commit}" }`,
+      'output "selected" { value = module.remote.selected }',
+      "",
+    ].join("\n"));
+    await materializeRemoteModules({
+      snapshotRoot: dir,
+      cloneGit: async ({ ref, destination }) => {
+        expect(ref).toBe(commit);
+        await mkdir(destination, { recursive: true });
+        await writeFile(join(destination, "main.tf"), [
+          `terraform { required_version = "= ${installed.version}" }`,
+          'output "selected" { value = "locked-child" }',
+          "",
+        ].join("\n"));
+        return { resolvedCommit: commit };
+      },
+    });
+    const scan = await requiredProviderSourcesFromTerraformTree(dir);
+    expect(scan.complete).toBe(true);
+    expect(scan.remoteModulesLocked).toBe(true);
+    expect(scan.requiredVersions).toEqual([{
+      path: ".terraform/modules/remote/main.tf",
+      constraint: `= ${installed.version}`,
+    }]);
+    const selected = await selectOpenTofuToolchain({ requirements: scan.requiredVersions });
+    const context = withSelectedOpenTofu({
+      env: {
+        PATH: "/usr/bin:/bin",
+        TF_CLI_CONFIG_FILE: "/dev/null",
+        TF_IN_AUTOMATION: "1",
+        TF_INPUT: "0",
+      },
+      timeoutMs: 30_000,
+    }, selected);
+    const run = (args: string[]) => runOpenTofuCommand(["tofu", ...args], { cwd: dir, context });
+    expect((await run(["init", "-get=false", "-backend=false", "-input=false", "-no-color"])).exitCode).toBe(0);
+    expect((await requiredProviderSourcesFromTerraformTree(dir)).requiredVersions).toEqual(scan.requiredVersions);
+    expect((await run(["plan", "-input=false", "-no-color", "-out=tfplan"])).exitCode).toBe(0);
+    expect((await run(["apply", "-input=false", "-no-color", "tfplan"])).exitCode).toBe(0);
+  }, 30_000);
+
+  test("generated root projects a sealed remote child and keeps its required version", async () => {
+    const installed = await selectOpenTofuToolchain({ requirements: [] });
+    const dir = await mkdtemp(join(tmpdir(), "takosumi-tofu-wrapper-child-"));
+    scratch.push(dir);
+    const sourceModule = join(dir, "source");
+    await mkdir(sourceModule);
+    const commit = "b".repeat(40);
+    await writeFile(join(sourceModule, "main.tf"), [
+      `module "remote" { source = "git::https://example.test/child.git?ref=${commit}" }`,
+      'output "selected" { value = module.remote.selected }',
+      "",
+    ].join("\n"));
+    await materializeRemoteModules({
+      snapshotRoot: sourceModule,
+      cloneGit: async ({ destination }) => {
+        await mkdir(destination, { recursive: true });
+        await writeFile(join(destination, "main.tf"), [
+          `terraform { required_version = "= ${installed.version}" }`,
+          'output "selected" { value = "wrapped-child" }',
+          "",
+        ].join("\n"));
+        return { resolvedCommit: commit };
+      },
+    });
+    const generatedRootDir = join(dir, "generated-root");
+    const workspace: RunWorkspace = {
+      root: dir,
+      sourceRoot: sourceModule,
+      moduleDir: generatedRootDir,
+      planPath: join(dir, "tfplan"),
+      providerLockfilePath: join(dir, "provider-lockfile.hcl"),
+      restoredStatePath: join(dir, "restored.tfstate"),
+      moduleInfoPath: join(dir, "module-info.json"),
+      generatedRootDir,
+      childModuleDir: join(generatedRootDir, "module"),
+      artifactDir: join(dir, "artifacts"),
+    };
+    await materializeGeneratedRootFromModule(workspace, sourceModule, {
+      files: { "main.tf": [
+        'module "module" { source = "./module" }',
+        'output "selected" { value = module.module.selected }',
+        "",
+      ].join("\n") },
+    });
+    const scan = await requiredProviderSourcesFromTerraformTree(generatedRootDir);
+    expect(scan.complete).toBe(true);
+    expect(scan.remoteModulesLocked).toBe(true);
+    expect(scan.requiredVersions).toEqual([{
+      path: ".terraform/modules/module.remote/main.tf",
+      constraint: `= ${installed.version}`,
+    }]);
+    const selected = await selectOpenTofuToolchain({ requirements: scan.requiredVersions });
+    const context = withSelectedOpenTofu({
+      env: { PATH: "/usr/bin:/bin", TF_CLI_CONFIG_FILE: "/dev/null", TF_IN_AUTOMATION: "1", TF_INPUT: "0" },
+      timeoutMs: 30_000,
+    }, selected);
+    const run = (args: string[]) => runOpenTofuCommand(["tofu", ...args], { cwd: generatedRootDir, context });
+    expect((await run(["init", "-get=false", "-backend=false", "-input=false", "-no-color"])).exitCode).toBe(0);
+    expect((await requiredProviderSourcesFromTerraformTree(generatedRootDir)).requiredVersions)
+      .toEqual(scan.requiredVersions);
+    expect((await run(["plan", "-input=false", "-no-color", "-out=tfplan"])).exitCode).toBe(0);
+    expect((await run(["apply", "-input=false", "-no-color", "tfplan"])).exitCode).toBe(0);
   }, 30_000);
 });

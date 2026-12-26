@@ -1,3 +1,4 @@
+import "./toolchain_fixture_preload.ts";
 import { expect, test } from "bun:test";
 import {
   chmod,

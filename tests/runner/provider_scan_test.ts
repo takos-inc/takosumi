@@ -1,3 +1,4 @@
+import "./toolchain_fixture_preload.ts";
 import { projectModuleLock } from "../../runner/lib/generated_root_workspace.ts";
 import {
   chmod,
@@ -79,9 +80,13 @@ async function fakeTofu(
   const tofu = join(bin, "tofu");
   await writeFile(tofu, script);
   await chmod(tofu, 0o755);
+  const previousPath = Bun.env.PATH;
+  Bun.env.PATH = `${bin}:${previousPath ?? ""}`;
   return {
     bin,
     cleanup: async () => {
+      if (previousPath === undefined) delete Bun.env.PATH;
+      else Bun.env.PATH = previousPath;
       await rm(bin, { recursive: true, force: true });
     },
   };

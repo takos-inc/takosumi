@@ -456,6 +456,7 @@ async function initPlanAndBuildResponseInner(
     withProviderPluginCacheInitLock(providerInit, () =>
       runOpenTofuCommand([
         "tofu", "init", "-input=false", "-no-color",
+        ...(options.providerScan.remoteModulesLocked ? ["-get=false"] : []),
         ...(sourceLock ? ["-lockfile=readonly"] : []),
       ], {
         cwd: moduleDir,
@@ -837,6 +838,7 @@ export async function runReviewedPlanApply(
             "init",
             "-input=false",
             "-no-color",
+            ...(providerScan.remoteModulesLocked ? ["-get=false"] : []),
             ...(reviewedProviderLock.readonlyInit ? ["-lockfile=readonly"] : []),
           ],
           {

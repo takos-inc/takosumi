@@ -18,6 +18,7 @@ import {
   type LocalOpenTofuStateArtifact,
 } from "../../deploy/node-postgres/src/local-opentofu-runner.ts";
 import { digestBytes } from "../../runner/lib/util.ts";
+import { selectOpenTofuToolchain } from "../../runner/lib/version_selection.ts";
 import {
   acquireRunRootOwnership,
   adoptRunRootOwnershipFromStdin,
@@ -143,6 +144,7 @@ if (
       const planRunId = `${runId}_plan`;
       const planBytes = savedPlanFixture();
       const planDigest = await digestBytes(planBytes);
+      const selectedTofu = await selectOpenTofuToolchain({ requirements: [] });
       const env = {
         PATH: `${fakeBin}:/usr/bin:/bin`,
         HOME: fixtureRoot,
@@ -339,6 +341,8 @@ if (
             ref: `runner-local://${planRunId}/tfplan`,
             digest: planDigest,
             sizeBytes: planBytes.byteLength,
+            tofuVersion: selectedTofu.version,
+            tofuSha256: await digestBytes(await readFile(join(fakeBin, "tofu"))),
           },
           runnerProfile: createLocalOpenTofuRunnerProfile(),
           executionEvidenceAuthority: {
@@ -556,6 +560,7 @@ async function runSupervisorFixture(
       process.execPath,
       [
         "--no-env-file",
+        "--preload", join(import.meta.dir, "toolchain_fixture_preload.ts"),
         import.meta.path,
         "--pre-dispatch-resume-http-child",
         runRoot,

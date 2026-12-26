@@ -319,6 +319,7 @@ export interface PreparedRuntimeSecretFiles {
 export interface TerraformTreeProviderScan {
   readonly versionConstraints: readonly import("../../lib/opentofu-configuration/src/mod.ts").ProviderVersionConstraint[];
   readonly requiredVersions: readonly { readonly path: string; readonly constraint: string }[];
+  readonly remoteModulesLocked: boolean;
   readonly providers: readonly string[];
   readonly requirements: readonly import("../../lib/opentofu-configuration/src/mod.ts").OpenTofuRootProviderRequirement[];
   readonly files: readonly import("../../lib/opentofu-configuration/src/mod.ts").OpenTofuSourceFile[];

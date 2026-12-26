@@ -1,3 +1,4 @@
+import "./toolchain_fixture_preload.ts";
 import { expect, test } from "bun:test";
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -566,7 +567,7 @@ test("refresh received during blocked source-build is promoted into the later Pl
     releaseSourceBuild();
     const runResponse = await runPromise;
     expect(runResponse.status).toBe(200);
-    const planResult = await runResponse.json() as { status: string; planDigest?: string };
+    const planResult = await runResponse.json() as { status: string; planArtifact?: unknown };
     expect(planResult.status).toBe("succeeded");
     expect(await readFile(markerPath, "utf8")).toBe("latest");
     const sourceObservation = await readFile(join(sourceRoot, "dist", "source-build-safe.txt"), "utf8");
@@ -576,7 +577,7 @@ test("refresh received during blocked source-build is promoted into the later Pl
     const applyRequestPayload = {
       ...requestPayload,
       applyRun: { id: APPLY_RUN_ID },
-      planArtifact: { kind: "runner-local", digest: planResult.planDigest },
+      planArtifact: planResult.planArtifact,
       credentials: {
         env: { PROBE_TOKEN: NEXT_TOKEN },
         manifest,

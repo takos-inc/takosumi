@@ -1,3 +1,4 @@
+import "./toolchain_fixture_preload.ts";
 import {
   chmod,
   mkdir,
@@ -23,6 +24,7 @@ import {
   withProviderPluginCacheInitLock,
 } from "../../runner/lib/providers.ts";
 import type { RunWorkspace } from "../../runner/lib/types.ts";
+import { selectOpenTofuToolchain } from "../../runner/lib/version_selection.ts";
 
 // The runner's own run root, frozen when its constants module first loads.
 // Re-reading the environment here diverges whenever an earlier test file in
@@ -1782,6 +1784,7 @@ esac
     );
     await chmod(tofuPath, 0o755);
     Bun.env.PATH = `${fakeBin}:${previousPath ?? ""}`;
+    const selectedTofu = await selectOpenTofuToolchain({ requirements: [] });
 
     const mutationRequest = {
       applyRun: { id: runId },
@@ -1794,6 +1797,8 @@ esac
         kind: "runner-local",
         ref: `runner-local://${runId}/tfplan`,
         digest: planDigest,
+        tofuVersion: selectedTofu.version,
+        tofuSha256: selectedTofu.sha256,
       },
       runnerProfile: {
         allowedProviders: [],
@@ -1902,6 +1907,7 @@ esac
     );
     await chmod(tofuPath, 0o755);
     Bun.env.PATH = `${fakeBin}:${previousPath ?? ""}`;
+    const selectedTofu = await selectOpenTofuToolchain({ requirements: [] });
 
     const mutationRequest = {
       applyRun: { id: runId },
@@ -1914,6 +1920,8 @@ esac
         kind: "runner-local",
         ref: `runner-local://${runId}/tfplan`,
         digest: planDigest,
+        tofuVersion: selectedTofu.version,
+        tofuSha256: selectedTofu.sha256,
       },
       runnerProfile: { allowedProviders: [] },
       generatedRoot: {
@@ -2025,6 +2033,7 @@ esac
     );
     await chmod(tofuPath, 0o755);
     Bun.env.PATH = `${fakeBin}:${previousPath ?? ""}`;
+    const selectedTofu = await selectOpenTofuToolchain({ requirements: [] });
 
     const mutationRequest = {
       applyRun: { id: runId },
@@ -2038,6 +2047,8 @@ esac
         kind: "runner-local",
         ref: `runner-local://${runId}/tfplan`,
         digest: planDigest,
+        tofuVersion: selectedTofu.version,
+        tofuSha256: selectedTofu.sha256,
       },
       runnerProfile: { allowedProviders: [] },
       generatedRoot: {
