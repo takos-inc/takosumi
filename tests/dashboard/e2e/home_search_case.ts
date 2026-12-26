@@ -664,6 +664,7 @@ export function registerHomeSearchCases(mode: string): void {
     test("a stored install pointer cannot interrupt existing Home apps or search", async ({ page }) => {
       const attemptId = "gip_0000000000000000";
       let statusReads = 0;
+      let appReads = 0;
       const writes: string[] = [];
       const start = Date.now();
       await page.clock.install({ time: start - 60_000 });
@@ -678,6 +679,7 @@ export function registerHomeSearchCases(mode: string): void {
         if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
       });
       await page.route(url => url.pathname === "/api/v1/apps", route => {
+        appReads++;
         const projection = new URL(route.request().url()).searchParams.get("projection");
         const sharedRead = "x-takosumi-shared-auth-read";
         const headers = route.request().headers()[sharedRead] === "1" ? { [sharedRead]: "1" } : undefined;
@@ -698,8 +700,11 @@ export function registerHomeSearchCases(mode: string): void {
       await expect(existing.getByRole("link")).toHaveAttribute("href", "/apps/existing_home_app");
       await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
       const originalTop = await existing.evaluate(tile => tile.getBoundingClientRect().top);
+      const readsBeforePointerNotice = appReads;
+      await page.evaluate(key => window.dispatchEvent(new StorageEvent("storage", { key })), activityKey());
       await page.clock.fastForward(2_000);
       expect(statusReads).toBe(0);
+      expect(appReads).toBe(readsBeforePointerNotice);
       await expect(home.getByTestId("home-install-activity")).toHaveCount(0);
       await expect(home.getByRole("alert")).toHaveCount(0);
       expect(await existing.evaluate(tile => tile.getBoundingClientRect().top)).toBe(originalTop);

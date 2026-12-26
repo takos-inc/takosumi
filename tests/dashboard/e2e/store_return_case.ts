@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 const PAGE_SIZE = 24;
 const listPath = (server: "alpha" | "beta") => `/tcs-fixture/${server}/tcs/v2/listings`;
 
-function portableActivityKey() {
+function portableActivityKey(workspaceId = "ws_alpha") {
   return "takosumi.installActivity.v1." + createHash("sha256").update(JSON.stringify([
-    "sub_portable_e2e", "sub_portable_e2e", "ws_alpha",
+    "sub_portable_e2e", "sub_portable_e2e", workspaceId,
   ])).digest("hex");
 }
 
@@ -215,16 +215,21 @@ export function registerStoreReturnCases(mode: string): void {
         posts.push(route.request().postDataJSON());
         return route.fulfill({ status: 422, json: { error: { code: "fixture_stop", message: "No install was accepted." } } });
       });
-      await page.goto("/", { waitUntil: "domcontentloaded" });
-      await expect(page.getByTestId("home-install-activity")).toContainText(ids.map(() => "Preparing"));
-      expect([...reads].sort()).toEqual(ids);
+      // The Store checks only remembered, owner-scoped attempts. Home no
+      // longer mounts receipt tiles or reads local install pointers.
+      await page.goto("/new", { waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("searchbox", { name: "Search apps…" })).toBeVisible();
+      await expect.poll(() => [...reads].sort()).toEqual(ids);
+      await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
       failKnown = true;
       await page.evaluate(() => { document.documentElement.dataset.sameInstallDocument = "yes"; });
       if (variant === "unknown") await page.evaluate(({ key, unknownId }) => {
         const entries = JSON.parse(localStorage.getItem(key) ?? "[]");
         localStorage.setItem(key, JSON.stringify([{ attemptId: unknownId, at: Date.now() }, ...entries]));
       }, { key: portableActivityKey(), unknownId });
-      await page.locator('a.av-home-browse[href="/new"]').click();
+      await page.locator('a.iv-git-link[href="/new?entry=git"]').click();
+      await expect(page).toHaveURL(/\/new\?entry=git$/u);
+      await page.getByRole("link", { name: "Back to Store" }).click();
       await expect(page).toHaveURL(/\/new$/u);
       if (variant === "reload") await page.reload({ waitUntil: "domcontentloaded" });
       else expect(await page.locator("html").getAttribute("data-same-install-document")).toBe("yes");
@@ -242,6 +247,8 @@ export function registerStoreReturnCases(mode: string): void {
       expect(posts).toEqual([]);
       await page.getByRole("link", { name: "Back to Store" }).click();
       await other.getByRole("button", { name: "Install Needle alpha app 02" }).click();
+      expect(posts).toEqual([]);
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
       await expect.poll(() => posts.length).toBe(1);
       expect(posts[0]).toMatchObject({
         mode: "attempt", source: { url: "https://github.com/store-return-alpha/app-02" },
@@ -260,6 +267,8 @@ export function registerStoreReturnCases(mode: string): void {
         const install = next.getByRole("button", { name: "Install Needle alpha app 02" });
         await expect(install).toBeVisible();
         await install.click();
+        expect(posts).toEqual([]);
+        await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
         await expect.poll(() => posts.length).toBe(1);
         expect(posts[0]).toMatchObject({ source: { url: "https://github.com/store-return-alpha/app-02" } });
         expect(writes).toEqual(["POST /api/v1/install-plans"]);
@@ -303,8 +312,12 @@ export function registerStoreReturnCases(mode: string): void {
       });
     }
 
-    test("reader chunk 503 recovers without another install action", async ({ page }) => {
+    test("Store reader chunk 503 recovers without another install action", async ({ page, baseURL }) => {
       const id = "gip_0000000000000075";
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4513").origin;
+      await storeFixture(page, origin);
+      await page.addInitScript((store) => localStorage.setItem("tcs.stores", JSON.stringify([store])),
+        `${origin}/tcs-fixture/alpha`);
       await page.addInitScript(({ key, id }) => {
         localStorage.setItem("tg_lang", "en");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
@@ -320,15 +333,22 @@ export function registerStoreReturnCases(mode: string): void {
         chunkReads++;
         return chunkReads === 1 ? route.fulfill({ status: 503, contentType: "text/javascript", body: "" }) : route.continue();
       });
-      await page.route("**/api/v1/apps**", route => route.fulfill({ json: { projection: "home", apps: [] } }));
+      await page.route("**/api/v1/apps**", route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        return route.fulfill({ json: projection === "installed"
+          ? { projection: "installed", installedApps: [], complete: true }
+          : { projection: "home", apps: [] } });
+      });
       await page.route("**/api/v1/install-plans/*", route => {
         planReads++;
-        return route.fulfill({ json: installStatus(id, "Recovered", "preparing") });
+        return route.fulfill({ json: catalogInstallStatus(id) });
       });
-      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await page.goto("/new", { waitUntil: "domcontentloaded" });
       await expect.poll(() => chunkReads).toBe(1);
-      await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
-      await expect(page.getByTestId("home-install-activity")).toContainText("Preparing", { timeout: 6_000 });
+      await expect.poll(() => chunkReads).toBe(2);
+      await expect.poll(() => planReads).toBe(1);
+      const card = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
+      await expect(card.getByRole("link", { name: "Preparing: Needle alpha app 01" })).toBeVisible();
       expect(chunkReads).toBe(2);
       expect(planReads).toBe(1);
       expect(writes).toEqual([]);
@@ -471,174 +491,137 @@ export function registerStoreReturnCases(mode: string): void {
       await expect.poll(fixture.detailReads).toBe(3);
     });
 
-    for (const pending of [false, true]) test(pending
-      ? "an install completing in another tab before its first status read still refreshes Home"
-      : "a slow install and another tab finishing keep the other Home icon usable",
-    async ({ page, context }) => {
-      await page.setViewportSize({ width: 375, height: 812 });
-      const start = Date.now();
-      await page.clock.install({ time: start - 60_000 });
-      await page.clock.pauseAt(start);
-      const finished = "gip_0000000000000005";
-      const active = "gip_0000000000000006";
-      const receiptKey = portableActivityKey();
-      const sibling = await context.newPage();
-      await sibling.goto("/__e2e/ready");
-      await sibling.evaluate(({ receiptKey, ids }) => {
+    test("a stalled Store status leaves another card usable and lets its progress advance", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4513").origin;
+      await storeFixture(page, origin);
+      const firstId = "gip_0000000000000005";
+      const secondId = "gip_0000000000000006";
+      await page.clock.install();
+      await page.addInitScript(({ key, ids, store }) => {
         localStorage.setItem("tg_lang", "en");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
-        localStorage.setItem(receiptKey, JSON.stringify(ids.map((attemptId) => ({ attemptId, at: Date.now() - 1_000 }))));
-      }, { receiptKey, ids: [finished, active] });
-      await page.bringToFront();
-      const slow = Promise.withResolvers<void>();
-      const updated = Promise.withResolvers<void>();
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+        localStorage.setItem(key, JSON.stringify(ids.map(attemptId => ({ attemptId, at: Date.now() - 1_000 }))));
+      }, { key: portableActivityKey(), ids: [firstId, secondId], store: `${origin}/tcs-fixture/alpha` });
+      const held = Promise.withResolvers<void>();
+      let firstReads = 0;
+      let secondReads = 0;
       const writes: string[] = [];
-      let completed = false;
-      let gardenReads = 0;
-      let notesReads = 0;
       page.on("request", (request) => {
-        if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
+        if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET") writes.push(request.method());
       });
-      await page.route("**/api/v1/apps**", (route) => route.fulfill({ json: {
-        projection: "home",
-        apps: completed ? [{
-          capsuleId: "cap_garden", name: "Garden", role: "owner", state: "installed", applied: true, screens: [],
-        }] : [],
-      } }));
+      await page.route("**/api/v1/apps**", (route) => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        return route.fulfill({ json: projection === "installed"
+          ? { projection: "installed", installedApps: [], complete: true }
+          : { projection: "home", apps: [] } });
+      });
       await page.route("**/api/v1/install-plans/*", async (route) => {
         const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
-        if (id === finished) {
-          gardenReads++;
-          await slow.promise;
-          return route.fulfill({ json: installStatus(id, "Garden", "preparing") });
-        }
-        notesReads++;
-        if (completed) await updated.promise;
-        return route.fulfill({ json: installStatus(id, "Notes", notesReads === 1 ? "preparing" : "installing") });
+        if (id === firstId) {
+          firstReads++;
+          await held.promise;
+        } else secondReads++;
+        const result = installStatus(id, id === firstId ? "First" : "Second",
+          id === firstId || secondReads === 1 ? "preparing" : "installing");
+        result.installPlan.source.url = `https://github.com/store-return-alpha/app-0${id === firstId ? "1" : "2"}.git`;
+        return route.fulfill({ json: result });
       });
-
-      const tiles = page.getByTestId("home-install-activity");
-      const notes = tiles.locator('a[href="/new?installPlan=' + active + '"]');
       try {
-        await page.goto("/", { waitUntil: "domcontentloaded" });
-        // Both the first result and later polls are independent of the stalled GET.
-        await expect(notes).toContainText("Preparing");
+        await page.goto("/new", { waitUntil: "domcontentloaded" });
+        const other = page.locator('[data-tcs-listing-id="fixture/app-02"]').first();
+        await expect(other.getByRole("link", { name: "Preparing: Needle alpha app 02" })).toBeVisible();
+        expect(firstReads).toBe(1);
         await page.clock.fastForward(8_100);
-        await expect(notes).toContainText("Installing");
-        expect(gardenReads).toBe(1);
-        expect(notesReads).toBe(2);
-        if (!pending) {
-          slow.resolve();
-          await expect(tiles).toHaveCount(2);
-        }
-        await notes.focus();
-        completed = true;
-        await sibling.evaluate(({ receiptKey, active }) => {
-          localStorage.setItem(receiptKey, JSON.stringify([{ attemptId: active, at: Date.now() - 1_000 }]));
-        }, { receiptKey, active });
-        // No timer or resize is required to fill an existing spare cell.
-        await expect(page.getByTestId("home-app")).toContainText("Garden");
-        await expect(tiles).toHaveCount(1);
-        await expect(notes).toBeFocused();
-        await expect.poll(() => notesReads).toBe(3);
-        updated.resolve();
-        slow.resolve();
-        await page.clock.fastForward(8_100);
-        await expect(notes).toBeFocused();
-        await expect(tiles).toHaveCount(1);
-        expect(gardenReads).toBe(1);
+        await expect(other.getByRole("link", { name: "Installing: Needle alpha app 02" })).toBeVisible();
+        expect(firstReads).toBe(1);
+        expect(secondReads).toBe(2);
+        held.resolve();
+        await expect(page.locator('[data-tcs-listing-id="fixture/app-01"]').first()
+          .getByRole("link", { name: "Preparing: Needle alpha app 01" })).toBeVisible();
         expect(writes).toEqual([]);
       } finally {
-        slow.resolve();
-        updated.resolve();
-        await sibling.close();
+        held.resolve();
       }
     });
 
     for (const alreadyFinished of [true, false]) test(alreadyFinished
-      ? "first install already finished on return keeps Home usable through the inventory read"
-      : "first install keeps its status link until the launcher can take over",
-    async ({ page }) => {
-      const start = Date.now();
-      await page.clock.install({ time: start - 60_000 });
-      await page.clock.pauseAt(start);
+      ? "a completed Store attempt waits for its installed inventory before showing Manage"
+      : "Store replaces an installing status with Manage only after installed inventory",
+    async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4513").origin;
+      await storeFixture(page, origin);
       const id = "gip_0000000000000007";
-      await page.addInitScript(({ key, id }) => {
+      await page.clock.install();
+      await page.addInitScript(({ key, id, store }) => {
         localStorage.setItem("tg_lang", "en");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
         localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
-      }, { key: portableActivityKey(), id });
-      let complete = false;
+      }, { key: portableActivityKey(), id, store: `${origin}/tcs-fixture/alpha` });
+      let complete = alreadyFinished;
       let inventoryReads = 0;
+      const firstInventory = Promise.withResolvers<void>();
       const inventory = Promise.withResolvers<void>();
-      await page.route("**/api/v1/apps**", async (route) => {
-        inventoryReads++;
-        if (complete) await inventory.promise;
-        return route.fulfill({ json: {
-          projection: "home",
-          apps: complete ? [{
-            capsuleId: "cap_notes", name: "Notes", role: "owner", state: "installed", applied: true, screens: [],
-          }] : [],
-        } });
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET") writes.push(request.method());
       });
-      await page.route("**/api/v1/install-plans/*", (route) => {
-        if (alreadyFinished) complete = true;
-        return route.fulfill({ json: installStatus(id, "Notes", complete ? "complete" : "installing") });
+      await page.route("**/api/v1/apps**", async (route) => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        if (projection !== "installed") return route.fulfill({ json: { projection: "home", apps: [] } });
+        inventoryReads++;
+        if (inventoryReads === 1) {
+          firstInventory.resolve();
+          return route.fulfill({ json: { projection: "installed", installedApps: [], complete: true } });
+        }
+        await inventory.promise;
+        return route.fulfill({ json: { projection: "installed", installedApps: [{
+          capsuleId: "cap_notes", name: "Needle alpha app 01", state: "installed",
+          installedFrom: { url: "https://github.com/store-return-alpha/app-01.git", path: "." },
+        }], complete: true } });
+      });
+      await page.route("**/api/v1/install-plans/*", async (route) => {
+        await firstInventory.promise;
+        const result = installStatus(id, "Notes", complete ? "complete" : "installing");
+        result.installPlan.source.url = "https://github.com/store-return-alpha/app-01.git";
+        return route.fulfill({ json: result });
       });
       try {
-        await page.goto("/", { waitUntil: "domcontentloaded" });
-        const status = page.getByTestId("home-install-activity").getByRole("link");
-        const home = page.getByTestId("home-apps");
-        const browse = home.getByRole("link", { name: "Find apps" });
+        await page.goto("/new", { waitUntil: "domcontentloaded" });
+        const card = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
         if (!alreadyFinished) {
-          await expect(status).toContainText("Installing");
-          await status.focus();
+          await expect(card.getByRole("link", { name: "Installing: Needle alpha app 01" })).toBeVisible();
           complete = true;
           await page.clock.fastForward(8_100);
         }
         await expect.poll(() => inventoryReads).toBe(2);
-        if (alreadyFinished) {
-          await expect(home.getByText("Checking installs…", { exact: true })).toBeVisible();
-          await expect(browse).toBeVisible();
-          await browse.focus();
-          await expect(status).toHaveCount(0);
-        } else {
-          await expect(status).toHaveAttribute("href", "/new?installPlan=" + id);
-          await expect(status).toContainText("Refreshing");
-          await expect(status).toBeFocused();
-        }
-        await expect(home.locator(".av-tile-skel")).toHaveCount(0);
-        await expect(page.getByRole("heading", { name: "No apps yet" })).toHaveCount(0);
-        await expect(page.getByTestId("home-app")).toHaveCount(0);
+        await expect(card.getByRole("button", { name: "Install Needle alpha app 01" })).toHaveCount(0);
         inventory.resolve();
-        const tile = page.getByTestId("home-app").locator(".av-tile");
-        await expect(tile).toHaveAttribute("href", "/apps/cap_notes");
-        await expect(alreadyFinished ? browse : tile).toBeFocused();
-        await expect(home.getByText("Checking installs…", { exact: true })).toHaveCount(0);
-        await expect(status).toHaveCount(0);
+        await expect(card.getByRole("link", { name: "Manage Needle alpha app 01" }))
+          .toHaveAttribute("href", "/apps/cap_notes");
+        await expect(card.locator("a.tcs-install-activity")).toHaveCount(0);
+        expect(writes).toEqual([]);
       } finally {
+        firstInventory.resolve();
         inventory.resolve();
       }
     });
 
-    for (const scenario of [
-      "Home", "Store", "early Home return", "browser Back", "completed app", "new focus", "other app",
-    ] as const) {
+    for (const scenario of ["Store", "early Store return", "new focus", "other app"] as const) {
       test("saved progress opened from " + scenario + " uses only its own presentation and return", async ({ page, baseURL }) => {
         const id = "gip_00000000000000a1";
         const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
         const iconUrl = "https://example.test/icons/morning-notes.svg";
-        const store = scenario === "Store";
-        const title = store ? "Needle alpha app 01" : "Morning Notes";
-        const query = store ? "Needle" : "morning";
+        const title = "Needle alpha app 01";
+        const query = "Needle";
         const writes: string[] = [];
         let planReads = 0;
         let sawDetails = false;
-        let completed = false;
         const release = Promise.withResolvers<void>();
-        const fixture = store ? await storeFixture(page, origin, (rows) => {
+        const fixture = await storeFixture(page, origin, (rows) => {
           Object.assign(rows.alpha[0]!, { iconUrl });
-        }) : undefined;
+        });
         page.on("request", (request) => {
           if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
         });
@@ -671,11 +654,7 @@ export function registerStoreReturnCases(mode: string): void {
             return route.fulfill({ json: { projection: "installed", installedApps: [], complete: true } });
           }
           if (url.searchParams.get("projection") !== "home") return route.fallback();
-          return route.fulfill({ json: { projection: "home", appliedQuery: url.searchParams.get("q") ?? "",
-            apps: store ? [] : [{ capsuleId: "cap_notes", name: "Notes", role: "owner",
-              state: completed ? "installed" : "installing", applied: completed,
-              displayName: { en: title, ja: "朝のノート" }, iconUrl, screens: [] }],
-          } });
+          return route.fulfill({ json: { projection: "home", appliedQuery: url.searchParams.get("q") ?? "", apps: [] } });
         });
         await page.route("**/api/v1/install-plans/*", async (route) => {
           if (new URL(route.request().url()).pathname !== "/api/v1/install-plans/" + id) return route.fallback();
@@ -683,66 +662,59 @@ export function registerStoreReturnCases(mode: string): void {
           const details = new URL(route.request().url()).searchParams.get("summary") !== "0";
           if (details) {
             sawDetails = true;
-            if (scenario === "early Home return") await release.promise;
+            if (scenario === "early Store return") await release.promise;
           } else if (sawDetails && scenario === "new focus") {
             await release.promise;
           }
-          const data = installStatus(id, details && scenario === "other app" ? "Other" : "Notes",
-            completed ? "complete" : "preparing");
-          if (store) data.installPlan.source.url = "https://github.com/store-return-alpha/app-01.git";
+          const data = installStatus(id, details && scenario === "other app" ? "Other" : "Notes", "preparing");
+          data.installPlan.source.url = "https://github.com/store-return-alpha/app-01.git";
           return route.fulfill({ json: data });
         });
         await page.setViewportSize({ width: 375, height: 812 });
-        await page.goto(store ? "/new" : "/", { waitUntil: "domcontentloaded" });
+        await page.goto("/new", { waitUntil: "domcontentloaded" });
         await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
-        const search = store ? page.getByRole("searchbox", { name: "Search apps…" }) : page.locator('input[name="homeSearch"]');
+        const search = page.getByRole("searchbox", { name: "Search apps…" });
         await search.fill(query);
         const receipt = page.locator('main a[href="/new?installPlan=' + id + '"]').first();
         await expect(receipt).toBeVisible();
-        await expect(receipt).toHaveAccessibleName(store ? "Preparing: " + title : title + " · Preparing");
+        await expect(receipt).toHaveAccessibleName("Preparing: " + title);
         const before = planReads;
-        const catalogue = Array.from(fixture?.listReads ?? []);
+        const catalogue = Array.from(fixture.listReads);
         try {
           await receipt.click();
           await expect(page).toHaveURL("/new?installPlan=" + id);
           await expect.poll(() => planReads).toBeGreaterThan(before);
           const main = page.locator("main");
           await expect(main.getByRole("link", { name: "Back to Git" })).toHaveCount(0);
-          const back = main.locator(store ? 'a[href="/new"]' : 'a[href="/"]');
+          const back = main.locator('a[href="/new"]');
           await expect(back).toHaveCount(1);
-          await expect(back).toHaveAccessibleName(store ? "Back to Store" : "Back to Home");
-          if (scenario === "early Home return") {
+          await expect(back).toHaveAccessibleName("Back to Store");
+          if (scenario === "early Store return") {
             await expect.poll(() => sawDetails).toBe(true);
             await expect(main.getByTestId("install-starting-progress")).toBeVisible();
           } else {
             await expect(main.getByTestId("background-install-progress")).toBeVisible();
-            await expect(main.locator("h1")).toHaveText(scenario === "other app" ? "Other" : title);
+            await expect(main.locator("h1")).toHaveText(scenario === "other app" ? "app-01" : title);
+            if (scenario === "other app") await expect(main.locator("h1")).not.toContainText(title);
             await expect(main.locator(".iv-app-icon img")).toHaveCount(scenario === "other app" ? 0 : 1);
             if (scenario !== "other app") await expect(main.locator(".iv-app-icon img")).toHaveAttribute("src", iconUrl);
             await expect(back).toHaveCount(1);
           }
           if (scenario !== "other app") {
-            completed = scenario === "completed app";
-            if (scenario === "browser Back") await page.goBack();
-            else await back.click();
-            await expect(page).toHaveURL(store ? "/new" : "/");
+            await back.click();
+            await expect(page).toHaveURL("/new");
             await expect(search).toHaveValue(query);
             if (scenario === "new focus") {
               await search.click();
               release.resolve();
             }
-            if (completed) {
-              await expect(receipt).toHaveCount(0);
-              await expect(page.getByTestId("home-app").locator(".av-tile")).toBeFocused();
-            } else if (scenario === "new focus") {
+            if (scenario === "new focus") {
               await expect(receipt).toBeVisible();
               await expect(search).toBeFocused();
-            } else if (store) {
+            } else {
               await expect(receipt).toBeVisible();
               await expect(page.getByRole("button", { name: title, exact: true })).toBeFocused();
-              expect(Array.from(fixture!.listReads)).toEqual(catalogue);
-            } else {
-              await expect(receipt).toBeFocused();
+              expect(Array.from(fixture.listReads)).toEqual(catalogue);
             }
           }
         } finally { release.resolve(); }
@@ -755,128 +727,118 @@ export function registerStoreReturnCases(mode: string): void {
       });
     }
 
-    test("Home keeps the authorized app name and icon before and after installation without enabling early launch", async ({ page }) => {
-      const start = Date.now();
-      await page.clock.install({ time: start - 60_000 });
-      await page.clock.pauseAt(start);
+    test("Home shows an authorized app icon only after an explicit installed-app refresh", async ({ page }) => {
       const id = "gip_000000000000000d";
-      const key = portableActivityKey();
+      await page.clock.install();
       await page.addInitScript(({ key, id }) => {
         localStorage.setItem("tg_lang", "ja");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
         localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
-      }, { key, id });
+      }, { key: portableActivityKey(), id });
       const face = "https://icons.example.test/notes.svg";
       const icons: string[] = [];
       const writes: string[] = [];
       let complete = false;
       let reads = 0;
-      page.on("request", (request) => {
+      let planReads = 0;
+      page.on("request", request => {
         if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
       });
-      await page.route("https://icons.example.test/**", async (route) => {
-        const request = route.request();
-        icons.push(request.url());
-        expect(request.headers().referer).toBeUndefined();
-        await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle fill="teal" cx="32" cy="32" r="32"/></svg>' });
+      await page.route("https://icons.example.test/**", async route => {
+        icons.push(route.request().url());
+        expect(route.request().headers().referer).toBeUndefined();
+        await route.fulfill({ contentType: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle fill="teal" cx="32" cy="32" r="32"/></svg>' });
       });
-      await page.route("**/api/v1/apps**", (route) => {
+      await page.route("**/api/v1/apps**", route => {
         reads++;
         return route.fulfill({ json: { projection: "home", apps: [
-          { capsuleId: "cap_other", name: "Notes", role: "owner", state: "installing", applied: false,
-            displayName: { ja: "別のアプリ", en: "Different app" }, iconUrl: "https://icons.example.test/other.svg" },
-          { capsuleId: "cap_notes", name: "Notes", role: "owner", state: complete ? "installed" : "installing",
-            applied: complete, displayName: { ja: "朝のノート", en: "Morning notes" }, iconUrl: face,
-            screens: complete ? [] : [{ interfaceId: "pending", url: "https://unready.example.test/" }] },
+          { capsuleId: "cap_other", name: "Other", role: "owner", state: "installed", applied: true,
+            displayName: { ja: "別のアプリ", en: "Different app" }, screens: [] },
+          ...(complete ? [{ capsuleId: "cap_notes", name: "Notes", role: "owner", state: "installed",
+            applied: true, displayName: { ja: "朝のノート", en: "Morning notes" }, iconUrl: face, screens: [] }] : []),
         ] } });
       });
-      await page.route("**/api/v1/install-plans/*", (route) =>
-        route.fulfill({ json: installStatus(id, "Notes", complete ? "complete" : "preparing") }));
+      await page.route("**/api/v1/install-plans/*", route => {
+        planReads++;
+        return route.fulfill({ json: installStatus(id, "Notes", "complete") });
+      });
       await page.goto("/", { waitUntil: "domcontentloaded" });
-      const pending = page.getByTestId("home-install-activity");
-      await expect(pending).toHaveCount(1);
-      await expect(pending.getByRole("link")).toHaveAccessibleName("朝のノート · 準備中");
-      await expect(pending.getByRole("link")).toHaveAttribute("href", "/new?installPlan=" + id);
-      await expect(pending.locator("img")).toHaveAttribute("src", face);
-      await expect(pending.locator("img")).toHaveAttribute("referrerpolicy", "no-referrer");
-      await expect(pending.locator(".av-tile-icon-image")).toHaveCount(1);
-      const iconY = await pending.locator(".av-tile-face").evaluate((face) => face.getBoundingClientRect().top);
-      await expect(page.getByTestId("home-app")).toHaveCount(0);
-      expect(reads).toBe(1);
-      expect(await page.evaluate((key) => Object.keys(JSON.parse(localStorage.getItem(key)!)[0]).sort(), key))
-        .toEqual(["at", "attemptId"]);
+      const home = page.getByTestId("home-apps");
+      await expect(home.getByTestId("home-app")).toContainText("別のアプリ");
+      await expect(home.getByText("朝のノート")).toHaveCount(0);
+      const initialReads = reads;
       complete = true;
+      await page.evaluate(key => window.dispatchEvent(new StorageEvent("storage", { key })), portableActivityKey());
       await page.clock.fastForward(8_100);
-      await expect(pending).toHaveCount(0);
-      const installed = page.getByTestId("home-app");
-      await expect(installed).toHaveCount(1);
-      await expect(installed).toContainText("朝のノート");
+      expect(reads).toBe(initialReads);
+      expect(planReads).toBe(0);
+      await expect(home.getByText("朝のノート")).toHaveCount(0);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const installed = home.getByTestId("home-app").filter({ hasText: "朝のノート" });
+      await expect(installed).toBeVisible();
       await expect(installed.locator("img")).toHaveAttribute("src", face);
-      expect(await installed.locator(".av-tile-face").evaluate((face) => face.getBoundingClientRect().top)).toBeCloseTo(iconY, 0);
-      expect(reads).toBe(2);
-      expect(icons.length).toBeGreaterThan(0);
       expect(new Set(icons)).toEqual(new Set([face]));
       expect(writes).toEqual([]);
     });
 
-    test("Home continues low-frequency status checks after the fast install polling budget", async ({ page }) => {
-      const start = Date.now();
-      await page.clock.install({ time: start - 60_000 });
-      await page.clock.pauseAt(start);
+    test("Store keeps bounded slow status checks after the fast polling budget", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4513").origin;
+      await storeFixture(page, origin);
       const id = "gip_0000000000000010";
       const finished = completedPlanReads(page, id);
-      await page.addInitScript(({ key, id }) => {
+      await page.clock.install();
+      await page.addInitScript(({ key, id, store }) => {
         localStorage.setItem("tg_lang", "en");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
         localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
-      }, { key: portableActivityKey(), id });
+      }, { key: portableActivityKey(), id, store: `${origin}/tcs-fixture/alpha` });
       let stage: "preparing" | "installing" | "complete" = "preparing";
       let planReads = 0;
-      let homeReads = 0;
+      let installedReads = 0;
       const writes: string[] = [];
-      page.on("request", (request) => {
+      page.on("request", request => {
         if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
       });
-      await page.route("**/api/v1/apps**", (route) => {
-        homeReads++;
-        return route.fulfill({ json: { projection: "home", apps: stage === "complete" ? [{
-          capsuleId: "cap_long_wait", name: "Long Wait", role: "owner", state: "installed", applied: true, screens: [],
+      await page.route("**/api/v1/apps**", route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        if (projection !== "installed") return route.fulfill({ json: { projection: "home", apps: [] } });
+        installedReads++;
+        return route.fulfill({ json: { projection: "installed", complete: true, installedApps: stage === "complete" ? [{
+          capsuleId: "cap_long_wait", name: "Needle alpha app 01", state: "installed",
+          installedFrom: { url: "https://github.com/store-return-alpha/app-01.git", path: "." },
         }] : [] } });
       });
-      await page.route("**/api/v1/install-plans/*", (route) => {
+      await page.route("**/api/v1/install-plans/*", route => {
         planReads++;
-        return route.fulfill({ json: installStatus(id, "Long Wait", stage) });
+        const result = installStatus(id, "Long Wait", stage);
+        result.installPlan.source.url = "https://github.com/store-return-alpha/app-01.git";
+        return route.fulfill({ json: result });
       });
 
-      await page.goto("/", { waitUntil: "domcontentloaded" });
-      const receipt = page.getByTestId("home-install-activity");
+      await page.goto("/new", { waitUntil: "domcontentloaded" });
+      const card = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
+      const receipt = card.locator("a.tcs-install-activity");
       await expect(receipt).toContainText("Preparing");
       await expect.poll(finished).toBe(1);
       expect(planReads).toBe(1);
       for (let expected = 2; expected <= 31; expected++) {
-        // Leave enough simulated time for each bounded-backoff interval, then
-        // let the request settle before advancing the next interval.
         await page.clock.fastForward(31_000);
         await expect.poll(finished).toBe(expected);
         expect(planReads).toBe(expected);
       }
       await expect(receipt).toContainText("Preparing");
-      expect(homeReads).toBe(1);
+      expect(installedReads).toBe(1);
 
-      // The thirty fast/backoff refreshes are bounded. A pending attempt then
-      // keeps one slow timer while this same Home page remains visible.
       await page.clock.runFor(59_000);
       expect(planReads).toBe(31);
       await page.clock.runFor(2_000);
       await expect.poll(finished).toBe(32);
-      expect(planReads).toBe(32);
       await page.evaluate(() => window.dispatchEvent(new Event("online")));
       await expect.poll(finished).toBe(33);
-      expect(planReads).toBe(33);
       await page.clock.runFor(59_000);
       expect(planReads).toBe(33);
-      // A storage notification rebuilds the readers. The current attempt
-      // is checked again, but must not start another fast polling period.
       stage = "installing";
       await page.evaluate(key => window.dispatchEvent(new StorageEvent("storage", { key })), portableActivityKey());
       await expect(receipt).toContainText("Installing");
@@ -886,23 +848,27 @@ export function registerStoreReturnCases(mode: string): void {
       stage = "complete";
       await page.clock.runFor(2_000);
       await expect.poll(() => planReads).toBe(35);
+      await expect(card.getByRole("link", { name: "Manage Needle alpha app 01" }))
+        .toHaveAttribute("href", "/apps/cap_long_wait");
       await expect(receipt).toHaveCount(0);
-      await expect(page.locator('[data-capsule-id="cap_long_wait"] .av-tile')).toBeAttached();
-      await expect.poll(() => homeReads).toBe(2);
+      await expect.poll(() => installedReads).toBe(2);
       expect(writes).toEqual([]);
     });
 
-    test("unverified install attempts do not enter low-frequency polling after repeated read failures", async ({ page }) => {
+    test("unverified Store attempts do not enter slow polling after repeated read failures", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4513").origin;
+      await storeFixture(page, origin);
       const start = Date.now();
       await page.clock.install({ time: start - 60_000 });
       await page.clock.pauseAt(start);
       const id = "gip_0000000000000011";
       const finished = completedPlanReads(page, id);
-      await page.addInitScript(({ key, id }) => {
+      await page.addInitScript(({ key, id, store }) => {
         localStorage.setItem("tg_lang", "en");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
         localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
-      }, { key: portableActivityKey(), id });
+      }, { key: portableActivityKey(), id, store: `${origin}/tcs-fixture/alpha` });
       let planReads = 0;
       const writes: string[] = [];
       page.on("request", (request) => {
@@ -915,8 +881,14 @@ export function registerStoreReturnCases(mode: string): void {
         else planReads++;
         return route.fulfill({ status: 503, json: { error: "temporary_failure" } });
       });
+      await page.route("**/api/v1/apps**", route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        return route.fulfill({ json: projection === "installed"
+          ? { projection: "installed", installedApps: [], complete: true }
+          : { projection: "home", apps: [] } });
+      });
 
-      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await page.goto("/new", { waitUntil: "domcontentloaded" });
       await expect.poll(finished).toBe(1);
       expect(planReads).toBe(1);
       for (let expected = 2; expected <= 31; expected++) {
@@ -938,82 +910,60 @@ export function registerStoreReturnCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
-    for (const sameWorkspace of [true, false]) test(sameWorkspace
-      ? "a receipt beyond the first Home page reads only its own appearance once"
-      : "a receipt rejects a later-page appearance from another workspace",
-    async ({ page }) => {
-      const start = Date.now();
-      await page.clock.install({ time: start - 60_000 });
-      await page.clock.pauseAt(start);
-      const id = "gip_000000000000000f";
-      await page.addInitScript(({ key, id }) => {
-        localStorage.setItem("tg_lang", "en");
-        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
-        localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
-      }, { key: portableActivityKey(), id });
-      let reads = 0;
-      let polls = 0;
-      const details: string[] = [];
-      const writes: string[] = [];
-      page.on("request", (request) => {
-        if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
-      });
-      const finding = Promise.withResolvers<void>();
-      await page.route("**/api/v1/apps**", async (route) => {
-        reads++;
-        if (new URL(route.request().url()).searchParams.get("q") === "morning") {
-          await finding.promise;
-          return route.fulfill({ json: { projection: "home", appliedQuery: "morning", apps: [{
-            capsuleId: "cap_notes", name: "Notes", role: "owner", state: "installing", applied: false,
-            displayName: { en: "Morning Notes", ja: "朝のノート" },
-          }] } });
+    for (const scenario of ["own", "other workspace", "other actor", "revoked"] as const) {
+      test(`Store status links require the exact owner scope: ${scenario}`, async ({ page, baseURL }) => {
+        const origin = new URL(baseURL ?? "http://127.0.0.1:4513").origin;
+        await storeFixture(page, origin);
+        const id = "gip_000000000000000f";
+        const key = portableActivityKey(scenario === "other workspace" ? "ws_beta" : "ws_alpha");
+        await page.addInitScript(({ key, id, store }) => {
+          localStorage.setItem("tg_lang", "en");
+          localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+          localStorage.setItem("tcs.stores", JSON.stringify([store]));
+          localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+        }, { key, id, store: `${origin}/tcs-fixture/alpha` });
+        let planReads = 0;
+        let appDetailReads = 0;
+        const writes: string[] = [];
+        page.on("request", request => {
+          if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET") writes.push(request.method());
+        });
+        await page.route("**/api/v1/apps**", route => {
+          const projection = new URL(route.request().url()).searchParams.get("projection");
+          return route.fulfill({ json: projection === "installed"
+            ? { projection: "installed", installedApps: [], complete: true }
+            : { projection: "home", apps: [] } });
+        });
+        await page.route("**/api/v1/capsules/*/app", route => {
+          appDetailReads++;
+          return route.fulfill({ status: 403, json: { error: { code: "forbidden" } } });
+        });
+        await page.route("**/api/v1/install-plans/*", route => {
+          planReads++;
+          if (scenario === "revoked") return route.fulfill({ status: 403, json: { error: { code: "forbidden" } } });
+          const result = catalogInstallStatus(id);
+          if (scenario === "other actor") result.installPlan.createdBy = "other_actor";
+          return route.fulfill({ json: result });
+        });
+        await page.goto("/new", { waitUntil: "domcontentloaded" });
+        const card = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
+        const authorized = card.getByRole("link", { name: "Preparing: Needle alpha app 01" });
+        if (scenario === "own") {
+          await expect(authorized).toHaveAttribute("href", "/new?installPlan=" + id);
+          expect(planReads).toBe(1);
+        } else {
+          await expect(authorized).toHaveCount(0);
+          await expect(card.getByRole("button", { name: "Install Needle alpha app 01" })).toBeVisible();
+          expect(planReads).toBe(scenario === "other workspace" ? 0 : 1);
         }
-        return route.fulfill({ json: { projection: "home", nextCursor: "later", apps: Array.from({ length: 50 }, (_, i) => ({
-          capsuleId: "cap_" + i, name: "Example " + i, state: "installed", role: "owner", applied: true, screens: [],
-        })) } });
+        expect(appDetailReads).toBe(0);
+        expect(writes).toEqual([]);
       });
-      await page.route("**/api/v1/install-plans/*", (route) =>
-        route.fulfill({ json: installStatus(id, "Notes", ++polls === 1 ? "preparing" : "installing") }));
-      await page.route("**/api/v1/capsules/*/app", (route) => {
-        details.push(new URL(route.request().url()).pathname);
-        return route.fulfill({ json: { app: {
-          kind: "takosumi.capsule-app@v1", capsuleId: "cap_notes", viewerRole: "owner",
-          workspaceId: sameWorkspace ? "ws_alpha" : "ws_other", applied: false,
-          name: "Notes", displayName: { en: "Morning Notes", ja: "朝のノート" },
-          state: "installing", primaryAction: "none", problems: [], version: {}, progress: {}, uninstall: {},
-          screens: [{ interfaceId: "pending", url: "https://unready.example.test/" }],
-        } } });
-      });
-      await page.setViewportSize({ width: 375, height: 812 });
-      await page.goto("/", { waitUntil: "domcontentloaded" });
-      const receipt = page.getByTestId("home-install-activity").getByRole("link");
-      await expect(receipt).toBeVisible();
-      await expect.poll(() => details).toEqual(["/api/v1/capsules/cap_notes/app"]);
-      const name = sameWorkspace ? "Morning Notes" : "Notes";
-      await expect(receipt).toHaveAccessibleName(name + " · Preparing");
-      await page.clock.fastForward(8_100);
-      await expect(receipt).toHaveAccessibleName(name + " · Installing");
-      await expect(receipt).toHaveAttribute("href", "/new?installPlan=" + id);
-      expect(reads).toBe(1);
-      if (sameWorkspace) {
-        const search = page.locator('input[name="homeSearch"]');
-        try {
-          await search.fill("morning");
-          await page.clock.fastForward(300);
-          await expect.poll(() => reads).toBe(2);
-          await expect(receipt).toHaveAccessibleName("Morning Notes · Installing");
-        } finally { finding.resolve(); }
-        await expect(page.getByTestId("home-app")).toHaveCount(0);
-        await expect(receipt).toHaveAccessibleName("Morning Notes · Installing");
-        await search.press("Escape");
-        await expect(page.getByTestId("home-app").first()).toBeVisible();
-        await expect(receipt).toHaveAccessibleName("Morning Notes · Installing");
-      }
-      expect(details).toHaveLength(1);
-      expect(writes).toEqual([]);
-    });
+    }
 
-    test("a legacy saved review ignores another Plan then follows its own Apply without a revisit", async ({ page }) => {
+    test("a legacy Store review ignores another Plan then follows only its own Apply", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4513").origin;
+      await storeFixture(page, origin);
       const start = Date.now();
       await page.clock.install({ time: start - 60_000 });
       await page.clock.pauseAt(start);
@@ -1022,12 +972,13 @@ export function registerStoreReturnCases(mode: string): void {
       const otherKey = "takosumi.installActivity.v1." + createHash("sha256").update(JSON.stringify([
         "sub_other_actor", "sub_other_actor", "ws_alpha",
       ])).digest("hex");
-      await page.addInitScript(({ key, id, otherKey, otherId }) => {
+      await page.addInitScript(({ key, id, otherKey, otherId, store }) => {
         localStorage.setItem("tg_lang", "en");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
         localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
         localStorage.setItem(otherKey, JSON.stringify([{ attemptId: otherId, at: Date.now() - 1_000 }]));
-      }, { key: portableActivityKey(), id, otherKey, otherId });
+      }, { key: portableActivityKey(), id, otherKey, otherId, store: `${origin}/tcs-fixture/alpha` });
       let phase: "foreign_workspace" | "separate_review" | "own_apply" = "foreign_workspace";
       const planReads: string[] = [];
       const runReads: string[] = [];
@@ -1036,12 +987,19 @@ export function registerStoreReturnCases(mode: string): void {
         const path = new URL(request.url()).pathname;
         if (path.startsWith("/api/v1/") && request.method() !== "GET") writes.push(`${request.method()} ${path}`);
       });
-      await page.route("**/api/v1/apps**", route => route.fulfill({ json: { projection: "home", apps: [] } }));
+      await page.route("**/api/v1/apps**", route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        return route.fulfill({ json: projection === "installed"
+          ? { projection: "installed", installedApps: [], complete: true }
+          : { projection: "home", apps: [] } });
+      });
       await page.route("**/api/v1/install-plans/*", route => {
         const attemptId = new URL(route.request().url()).pathname.split("/").at(-1)!;
         planReads.push(attemptId);
         if (attemptId !== id) return route.fulfill({ status: 404, json: { error: "not_found" } });
-        const { backgroundInstall: _unused, ...legacy } = installStatus(id, "Notes", "preparing");
+        const status = installStatus(id, "Notes", "preparing");
+        status.installPlan.source.url = "https://github.com/store-return-alpha/app-01.git";
+        const { backgroundInstall: _unused, ...legacy } = status;
         return route.fulfill({ json: legacy });
       });
       await page.route("**/api/v1/capsules/cap_notes/app", route => {
@@ -1067,226 +1025,201 @@ export function registerStoreReturnCases(mode: string): void {
         } } });
       });
 
-      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await page.goto("/new", { waitUntil: "domcontentloaded" });
+      const card = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
       await expect.poll(() => runReads.length).toBe(1);
-      await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
+      await expect(card.locator("a.tcs-install-activity")).toHaveCount(0);
       expect(runReads).toEqual(["plan_other"]);
       expect(planReads).toEqual([id]);
 
       phase = "separate_review";
       await page.clock.fastForward(8_100);
       await expect.poll(() => runReads.length).toBe(2);
-      await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
+      await expect(card.locator("a.tcs-install-activity")).toHaveCount(0);
       expect(runReads).toEqual(["plan_other", "plan_other"]);
 
       phase = "own_apply";
       await page.clock.fastForward(8_100);
-      const receipt = page.getByTestId("home-install-activity").getByRole("link");
-      await expect(receipt).toHaveAccessibleName("Notes · Installing");
+      const receipt = card.locator("a.tcs-install-activity");
+      await expect(receipt).toHaveAccessibleName("Installing: Needle alpha app 01");
       await expect(receipt).toHaveAttribute("href", "/new?installPlan=" + id);
       expect(runReads).toEqual(["plan_other", "plan_other", "apply_notes"]);
       expect(planReads).toEqual([id, id, id]);
       expect(writes).toEqual([]);
     });
 
-    test("a first install stays searchable by its displayed name and never exposes other drafts", async ({ page }) => {
+    test("Store search keeps only the matching submitted app and never exposes another draft", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4513").origin;
+      await storeFixture(page, origin);
       const id = "gip_000000000000000e";
-      await page.addInitScript(({ key, id }) => {
-        localStorage.setItem("tg_lang", "ja");
-        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
-        localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
-      }, { key: portableActivityKey(), id });
-      const queries: string[] = [];
-      await page.route("**/api/v1/apps**", (route) => {
-        const q = new URL(route.request().url()).searchParams.get("q");
-        queries.push(q ?? "");
-        const apps = [
-          { capsuleId: "cap_notes", role: "owner", applied: false, state: "installing",
-            name: "Notes", displayName: { ja: "朝のノート", en: "Morning Notes" } },
-          { capsuleId: "cap_silent", role: "owner", applied: false, state: "installing", name: "Unsubmitted" },
-        ];
-        return route.fulfill({ json: { projection: "home", ...(q ? { appliedQuery: q } : {}),
-          apps: q ? apps.filter((app) => app.name.toLowerCase().includes(q) || app.displayName?.ja.includes(q)) : apps } });
-      });
-      await page.route("**/api/v1/install-plans/*", (route) =>
-        route.fulfill({ json: installStatus(id, "Notes", "preparing") }));
-      await page.goto("/");
-      const pending = page.getByTestId("home-install-activity");
-      await expect(pending).toContainText("朝のノート");
-      const search = page.locator('input[name="homeSearch"]');
-      await expect(search).toBeVisible();
-      await search.fill("朝");
-      await expect.poll(() => queries).toContain("朝");
-      await expect(pending.getByRole("link")).toHaveAttribute("href", "/new?installPlan=" + id);
-      await expect(page.locator(".av-search-empty")).toHaveCount(0);
-      await search.fill("unsubmitted");
-      await expect(page.locator(".av-search-empty")).toBeVisible();
-      await expect(pending).toHaveCount(0);
-      await expect(page.getByTestId("home-app")).toHaveCount(0);
-      await search.press("Escape");
-      await expect(pending).toContainText("朝のノート");
-      await expect(search).toBeFocused();
-    });
-
-    for (const scenario of ["focused", "desktop", "other-control", "scrolled"] as const) test(scenario === "focused" || scenario === "desktop"
-      ? "a focused install transfers focus to its offscreen app after a large reorder on " + (scenario === "desktop" ? "desktop" : "mobile")
-      : scenario === "other-control"
-        ? "a completed offscreen app does not take focus from the search field"
-        : "a completed offscreen app preserves the scroll position after the person scrolls",
-    async ({ page }) => {
-      const start = Date.now();
-      await page.clock.install({ time: start - 60_000 });
-      await page.clock.pauseAt(start);
-      const id = "gip_000000000000000b";
-      const appId = "cap_zzztarget";
-      await page.addInitScript(({ key, id }) => {
+      const otherKey = portableActivityKey("ws_other");
+      await page.addInitScript(({ key, otherKey, id, store }) => {
         localStorage.setItem("tg_lang", "en");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
         localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
-      }, { key: portableActivityKey(), id });
-      let complete = false;
-      let homeReads = 0;
-      const baseline = Array.from({ length: 32 }, (_, index) => ({
-        capsuleId: `cap_existing_${String(index).padStart(2, "0")}`,
-        name: `A Existing App ${String(index).padStart(2, "0")}`,
-        role: "owner", state: "installed", applied: true, screens: [],
-      }));
-      const reordered = [
-        ...Array.from({ length: 60 }, (_, index) => ({
-          capsuleId: `cap_app_${String(index).padStart(2, "0")}`,
-          name: `App ${String(index).padStart(2, "0")}`,
-          role: "owner", state: "installed", applied: true, screens: [],
-        })),
-        { capsuleId: appId, name: "ZzzTarget", role: "owner", state: "installed", applied: true, screens: [] },
-      ];
-      await page.route("**/api/v1/apps**", (route) => {
-        homeReads++;
-        return route.fulfill({ json: { projection: "home", apps: complete ? reordered : baseline } });
+        localStorage.setItem(otherKey, JSON.stringify([{ attemptId: "gip_foreign_draft", at: Date.now() - 1_000 }]));
+      }, { key: portableActivityKey(), otherKey, id, store: `${origin}/tcs-fixture/alpha` });
+      const reads: string[] = [];
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET") writes.push(request.method());
       });
-      await page.route("**/api/v1/install-plans/*", (route) =>
-        route.fulfill({ json: installStatus(id, "ZzzTarget", complete ? "complete" : "installing") }));
-
-      await page.setViewportSize(scenario === "desktop" ? { width: 1280, height: 720 } : { width: 375, height: 812 });
-      await page.goto("/", { waitUntil: "domcontentloaded" });
-      const receipt = page.getByTestId("home-install-activity").getByRole("link");
-      await expect(receipt).toContainText("Installing");
-      await receipt.focus();
-      const search = page.locator('input[name="homeSearch"]');
-      if (scenario === "other-control") {
-        await search.focus();
-        await expect(search).toBeFocused();
-      } else if (scenario === "scrolled") {
-        await page.evaluate(() => window.scrollTo({ top: 160, behavior: "instant" }));
-        expect(await page.evaluate(() => window.scrollY)).toBe(160);
-      }
-      const scrollBeforeCompletion = await page.evaluate(() => window.scrollY);
-
-      complete = true;
-      await page.clock.fastForward(8_100);
-      const installedTile = page.locator(`[data-capsule-id="${appId}"] .av-tile`);
-      await expect(receipt).toHaveCount(0);
-      await expect.poll(() => homeReads).toBe(2);
-      if (scenario === "other-control") {
-        await expect(search).toBeFocused();
-        await expect(installedTile).toHaveCount(0);
-      } else if (scenario === "scrolled") {
-        expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeCompletion);
-        await expect(installedTile).toHaveCount(0);
-      } else {
-        await expect(installedTile).toBeAttached();
-        await expect(installedTile).toBeFocused();
-        const withinFixedChrome = await installedTile.evaluate((tile) => {
-          const rect = tile.getBoundingClientRect();
-          const header = document.querySelector(".topbar")!.getBoundingClientRect().bottom;
-          const tabs = document.querySelector(".mobile-tabs")?.getBoundingClientRect();
-          return rect.top >= header && rect.bottom <= (tabs?.height ? tabs.top : innerHeight);
-        });
-        expect(withinFixedChrome).toBe(true);
-      }
-      expect(await page.getByTestId("home-app").count()).toBeLessThan(reordered.length);
-      expect(homeReads).toBe(2);
+      await page.route("**/api/v1/apps**", route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        return route.fulfill({ json: projection === "installed"
+          ? { projection: "installed", installedApps: [], complete: true }
+          : { projection: "home", apps: [] } });
+      });
+      await page.route("**/api/v1/install-plans/*", route => {
+        const attemptId = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        reads.push(attemptId);
+        const result = catalogInstallStatus(attemptId);
+        return route.fulfill({ json: result });
+      });
+      await page.goto("/new");
+      const search = page.getByRole("searchbox", { name: "Search apps…" });
+      const saved = page.locator('[data-tcs-listing-id="fixture/app-01"]').first()
+        .getByRole("link", { name: "Preparing: Needle alpha app 01" });
+      await expect(saved).toHaveAttribute("href", "/new?installPlan=" + id);
+      await search.fill("Needle alpha app 01");
+      await expect(saved).toBeVisible();
+      await search.fill("unsubmitted");
+      await expect(page.locator('[data-tcs-listing-id="fixture/app-01"]')).toHaveCount(0);
+      await expect(page.getByText("gip_foreign_draft")).toHaveCount(0);
+      await search.fill("");
+      await expect(saved).toBeVisible();
+      expect(reads).toEqual([id]);
+      expect(writes).toEqual([]);
     });
+
+    for (const scenario of ["focused", "search", "scrolled"] as const) {
+      test(`a completed pointer does not steal Home focus or scroll: ${scenario}`, async ({ page }) => {
+        const id = "gip_000000000000000b";
+        await page.clock.install();
+        await page.addInitScript(({ key, id }) => {
+          localStorage.setItem("tg_lang", "en");
+          localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+          localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+        }, { key: portableActivityKey(), id });
+        let complete = false;
+        let homeReads = 0;
+        let planReads = 0;
+        const baseline = Array.from({ length: 32 }, (_, index) => ({
+          capsuleId: `cap_existing_${String(index).padStart(2, "0")}`,
+          name: `A Existing App ${String(index).padStart(2, "0")}`,
+          role: "owner", state: "installed", applied: true, screens: [],
+        }));
+        const reordered = [
+          ...Array.from({ length: 60 }, (_, index) => ({
+            capsuleId: `cap_app_${String(index).padStart(2, "0")}`,
+            name: `App ${String(index).padStart(2, "0")}`,
+            role: "owner", state: "installed", applied: true, screens: [],
+          })),
+          { capsuleId: "cap_zzztarget", name: "ZzzTarget", role: "owner", state: "installed", applied: true, screens: [] },
+        ];
+        await page.route("**/api/v1/apps**", route => {
+          homeReads++;
+          return route.fulfill({ json: { projection: "home", apps: complete ? reordered : baseline } });
+        });
+        await page.route("**/api/v1/install-plans/*", route => {
+          planReads++;
+          return route.fulfill({ json: installStatus(id, "ZzzTarget", "complete") });
+        });
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const tile = page.locator('[data-capsule-id="cap_existing_00"] .av-tile');
+        const search = page.getByRole("searchbox", { name: "Search your apps" });
+        await expect(tile).toBeVisible();
+        if (scenario === "focused") await tile.focus();
+        if (scenario === "search") await search.focus();
+        if (scenario === "scrolled") await page.evaluate(() => window.scrollTo({ top: 160, behavior: "instant" }));
+        const scrollBefore = await page.evaluate(() => window.scrollY);
+        const readsBefore = homeReads;
+        complete = true;
+        await page.evaluate(key => window.dispatchEvent(new StorageEvent("storage", { key })), portableActivityKey());
+        await page.clock.fastForward(8_100);
+        expect(homeReads).toBe(readsBefore);
+        expect(planReads).toBe(0);
+        await expect(page.locator('[data-capsule-id="cap_zzztarget"]')).toHaveCount(0);
+        if (scenario === "focused") await expect(tile).toBeFocused();
+        if (scenario === "search") await expect(search).toBeFocused();
+        if (scenario === "scrolled") expect(await page.evaluate(() => window.scrollY)).toBe(scrollBefore);
+      });
+    }
 
     for (const staggered of [false, true]) test(staggered
-      ? "two completions recheck only an app missing from the in-flight inventory"
-      : "two completions share one inventory refresh without dropping an icon",
-    async ({ page }) => {
-      const start = Date.now();
-      await page.clock.install({ time: start - 60_000 });
-      await page.clock.pauseAt(start);
+      ? "two Store completions recheck only the app absent from the first inventory"
+      : "two Store completions share an installed-inventory refresh without duplicate Install",
+    async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4513").origin;
+      await storeFixture(page, origin);
       const ids = ["gip_0000000000000008", "gip_0000000000000009"];
-      const otherId = "gip_000000000000000a";
-      const startOther = Promise.withResolvers<void>();
-      await page.addInitScript(({ key, ids }) => {
+      await page.clock.install();
+      await page.addInitScript(({ key, ids, store }) => {
         localStorage.setItem("tg_lang", "en");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
-        localStorage.setItem(key, JSON.stringify(ids.map((attemptId) => ({ attemptId, at: Date.now() - 1_000 }))));
-      }, { key: portableActivityKey(), ids: [...ids, otherId] });
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+        localStorage.setItem(key, JSON.stringify(ids.map(attemptId => ({ attemptId, at: Date.now() - 1_000 }))));
+      }, { key: portableActivityKey(), ids, store: `${origin}/tcs-fixture/alpha` });
       let complete = false;
       let inventories = 0;
-      const listingStarted = Promise.withResolvers<void>();
       const first = Promise.withResolvers<void>();
       const second = Promise.withResolvers<void>();
-      const names = ["Garden", "Notes"];
-      await page.route("**/api/v1/apps**", async (route) => {
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route("**/api/v1/apps**", async route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        if (projection !== "installed") return route.fulfill({ json: { projection: "home", apps: [] } });
         const read = ++inventories;
-        if (read === 2) {
-          listingStarted.resolve();
-          await first.promise;
-        }
+        if (read === 2) await first.promise;
         if (read === 3) await second.promise;
         const count = read === 1 ? 0 : read === 2 && staggered ? 1 : 2;
-        return route.fulfill({ json: {
-          projection: "home",
-          apps: names.slice(0, count).map((name) => ({
-            capsuleId: "cap_" + name.toLowerCase(), name, role: "owner", state: "installed", applied: true, screens: [],
+        return route.fulfill({ json: { projection: "installed", complete: true,
+          installedApps: Array.from({ length: count }, (_, i) => ({
+            capsuleId: i === 0 ? "cap_first" : "cap_second", name: `Needle alpha app 0${i + 1}`,
+            state: "installed", installedFrom: {
+              url: `https://github.com/store-return-alpha/app-0${i + 1}.git`, path: ".",
+            },
           })),
         } });
       });
-      await page.route("**/api/v1/install-plans/*", async (route) => {
+      await page.route("**/api/v1/install-plans/*", route => {
         const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
-        if (id === otherId) {
-          await startOther.promise;
-          return route.fulfill({ json: installStatus(id, "Sketch", complete ? "installing" : "preparing") });
-        }
-        // Status responses can arrive in the opposite order to the list.
-        if (complete && staggered && id === ids[0]) await listingStarted.promise;
-        return route.fulfill({ json: installStatus(id, names[ids.indexOf(id)]!, complete ? "complete" : "installing") });
+        const index = ids.indexOf(id);
+        const status = installStatus(id, index === 0 ? "First" : "Second", complete ? "complete" : "installing");
+        status.installPlan.source.url = `https://github.com/store-return-alpha/app-0${index + 1}.git`;
+        return route.fulfill({ json: status });
       });
       try {
-        await page.goto("/", { waitUntil: "domcontentloaded" });
-        const statuses = page.getByTestId("home-install-activity");
-        await expect(statuses).toHaveCount(2);
-        // Offset the next status read so it lands during the inventory refresh.
-        await page.clock.fastForward(2_000);
-        startOther.resolve();
-        const sketch = statuses.getByRole("link", { name: /Sketch/ });
-        await expect(sketch).toContainText("Preparing");
-        const notes = statuses.getByRole("link", { name: /Notes/ });
-        await notes.focus();
+        await page.goto("/new", { waitUntil: "domcontentloaded" });
+        const cards = [1, 2].map(i => page.locator(`[data-tcs-listing-id="fixture/app-0${i}"]`).first());
+        for (const [i, card] of cards.entries()) {
+          await expect(card.getByRole("link", { name: `Installing: Needle alpha app 0${i + 1}` })).toBeVisible();
+        }
+        const search = page.getByRole("searchbox", { name: "Search apps…" });
+        await search.focus();
         complete = true;
-        await page.clock.fastForward(6_100);
-        await expect(statuses.getByText("Refreshing")).toHaveCount(2);
-        await expect(notes).toBeFocused();
+        await page.clock.fastForward(8_100);
         await expect.poll(() => inventories).toBe(2);
-        await page.clock.fastForward(2_100);
-        await expect(sketch).toContainText("Installing");
+        for (const [i, card] of cards.entries()) {
+          await expect(card.getByRole("button", { name: `Install Needle alpha app 0${i + 1}` })).toHaveCount(0);
+        }
         first.resolve();
         if (staggered) {
           await expect.poll(() => inventories).toBe(3);
-          await expect(page.getByTestId("home-app")).toHaveCount(1);
-          await expect(notes).toBeFocused();
           second.resolve();
         }
-        await expect(page.getByTestId("home-app")).toHaveCount(2);
-        await expect(statuses).toHaveCount(1);
-        await expect(sketch).toBeVisible();
-        await expect(page.locator('[data-capsule-id="cap_notes"] .av-tile')).toBeFocused();
-        await page.clock.fastForward(60_000);
+        for (const [i, card] of cards.entries()) {
+          await expect(card.getByRole("link", { name: `Manage Needle alpha app 0${i + 1}` }))
+            .toHaveAttribute("href", i === 0 ? "/apps/cap_first" : "/apps/cap_second");
+        }
+        await expect(search).toBeFocused();
         expect(inventories).toBe(staggered ? 3 : 2);
+        expect(writes).toEqual([]);
       } finally {
-        listingStarted.resolve();
-        startOther.resolve();
         first.resolve();
         second.resolve();
       }
