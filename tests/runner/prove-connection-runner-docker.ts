@@ -148,7 +148,16 @@ async function post(containerId: string, job: OpenTofuPlanJob | OpenTofuApplyJob
       requestedAt: new Date().toISOString(), request: job,
     },
   }), runId, action);
-  assert(response.status === 200, `${action} HTTP ${response.status}`);
+  let failureCode: string | undefined;
+  if (response.status !== 200) {
+    try {
+      const failure = JSON.parse(response.body) as RecordValue;
+      if (typeof failure.errorCode === "string" && /^[a-z0-9_]{1,80}$/u.test(failure.errorCode)) {
+        failureCode = failure.errorCode;
+      }
+    } catch { /* Keep the HTTP status without copying guest output. */ }
+  }
+  assert(response.status === 200, `${action} HTTP ${response.status} ${failureCode ?? "guest-error"}`);
   const body = JSON.parse(response.body) as RecordValue;
   assert(body.status === "succeeded", `${action} failed: ${String(body.status)} ${String(body.stderr ?? "").slice(0, 500)}`);
   return body;
@@ -185,9 +194,18 @@ async function main() {
   let state: Uint8Array | undefined;
   try {
     await assertImage(image);
-    const descriptor = parseLocalRunnerImageIdentity(await runText(["docker", "image", "inspect", image,
-      "--format", '{"Id":{{json .Id}},"Os":{{json .Os}},"Architecture":{{json .Architecture}},"Descriptor":{{json .Descriptor}}}']));
-    assert(descriptor.localImageId === image, "image identity changed");
+    const localIdentity = await runText(["docker", "image", "inspect", image,
+      "--format", '{"Id":{{json .Id}},"Os":{{json .Os}},"Architecture":{{json .Architecture}},"Descriptor":{{json .Descriptor}}}']);
+    const top = JSON.parse(localIdentity) as { Id?: string; Os?: string; Architecture?: string;
+      Descriptor?: { digest?: string; mediaType?: string } };
+    assert(top.Id === image && top.Descriptor?.digest === image && top.Os === "linux" &&
+      top.Architecture === "amd64", "pinned local image identity changed");
+    const descriptor = top.Descriptor.mediaType === "application/vnd.oci.image.index.v1+json"
+      ? parseLocalRunnerImageIdentity(await runText(["docker", "image", "inspect", "--platform", "linux/amd64", image,
+        "--format", '{"Id":{{json .Id}},"Os":{{json .Os}},"Architecture":{{json .Architecture}},"Descriptor":{{json .Descriptor}}}']))
+      : parseLocalRunnerImageIdentity(localIdentity);
+    assert(descriptor.localImageId === descriptor.descriptorDigest,
+      "pinned local platform manifest identity changed");
     const connection: ProviderConnection = {
       id: CONNECTION, ownerAccountId: OWNER, workspaceId: WORKSPACE, scope: "workspace",
       provider: "proof/local", providerSource: "registry.example/proof/local", displayName: "Local proof connection",
@@ -225,6 +243,9 @@ async function main() {
           const result = await post(id, job);
           const artifactInfo = result.planArtifact as RecordValue | undefined;
           assert(typeof result.planDigest === "string" && artifactInfo?.kind === "runner-local", "Plan artifact receipt absent");
+          assert(typeof artifactInfo.tofuVersion === "string" && /^\d+\.\d+\.\d+$/.test(artifactInfo.tofuVersion) &&
+            typeof artifactInfo.tofuSha256 === "string" && /^sha256:[a-f0-9]{64}$/.test(artifactInfo.tofuSha256),
+            "Reviewed Plan OpenTofu executable identity absent");
           const output = (result.plannedOutputs as RecordValue | undefined)?.proof_value as RecordValue | undefined;
           if (runId === PLAN_ID) assert(output?.value === "connection-backed-runner-ok", "Plan output projection mismatch");
           planDigest = result.planDigest;
@@ -235,7 +256,8 @@ async function main() {
           const ref = `runner-local://${runId}/tfplan`;
           assert(artifactInfo.ref === ref && artifactInfo.digest === planDigest &&
             artifactInfo.sizeBytes === planBytes.length, "Plan receipt does not match the saved artifact");
-          return { planDigest, planArtifact: { kind: "runner-local", ref, digest: planDigest, sizeBytes: planBytes.length } };
+          return { planDigest, planArtifact: { kind: "runner-local", ref, digest: planDigest, sizeBytes: planBytes.length,
+            tofuVersion: artifactInfo.tofuVersion, tofuSha256: artifactInfo.tofuSha256 } };
         },
         apply: async (job) => {
           const result = await post(id, job);
