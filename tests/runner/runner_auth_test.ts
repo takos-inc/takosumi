@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { handleRunnerRequestWithDependencies } from "../../runner/entrypoint.ts";
 import { RUNNER_COMPUTE_ATTEMPT_NONCE_HEADER } from "../../runner/lib/compute_receipt.ts";
 
@@ -8,6 +8,13 @@ const ORIGINAL_BUN_ENV = Bun.env[ENV_KEY];
 const ORIGINAL_PROCESS_ENV = process.env[ENV_KEY];
 const ORIGINAL_PRIVATE_RECEIPT_BUN_ENV = Bun.env[PRIVATE_RECEIPT_ENV_KEY];
 const ORIGINAL_PRIVATE_RECEIPT_PROCESS_ENV = process.env[PRIVATE_RECEIPT_ENV_KEY];
+
+beforeEach(() => {
+  delete Bun.env[ENV_KEY];
+  delete process.env[ENV_KEY];
+  delete Bun.env[PRIVATE_RECEIPT_ENV_KEY];
+  delete process.env[PRIVATE_RECEIPT_ENV_KEY];
+});
 
 afterEach(() => {
   if (ORIGINAL_BUN_ENV === undefined) delete Bun.env[ENV_KEY];

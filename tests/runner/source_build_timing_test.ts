@@ -30,7 +30,11 @@ test("Plan reports sourceBuild separately from OpenTofu init and plan", async ()
   const workspace = workspaceForRun(runId);
   const bin = await mkdtemp(join(tmpdir(), "takosumi-source-build-timing-"));
   const oldPath = Bun.env.PATH;
+  const oldAuth = Bun.env.TAKOSUMI_RUNNER_AUTH_TOKEN;
+  const oldPrivateReceiptMode = Bun.env.TAKOSUMI_RUNNER_PRIVATE_RECEIPTS;
   try {
+    delete Bun.env.TAKOSUMI_RUNNER_AUTH_TOKEN;
+    delete Bun.env.TAKOSUMI_RUNNER_PRIVATE_RECEIPTS;
     await mkdir(workspace.sourceRoot, { recursive: true });
     await writeFile(join(workspace.sourceRoot, "main.tf"), "terraform {}\n");
     await writeFile(
@@ -108,6 +112,10 @@ esac
   } finally {
     if (oldPath === undefined) delete Bun.env.PATH;
     else Bun.env.PATH = oldPath;
+    if (oldAuth === undefined) delete Bun.env.TAKOSUMI_RUNNER_AUTH_TOKEN;
+    else Bun.env.TAKOSUMI_RUNNER_AUTH_TOKEN = oldAuth;
+    if (oldPrivateReceiptMode === undefined) delete Bun.env.TAKOSUMI_RUNNER_PRIVATE_RECEIPTS;
+    else Bun.env.TAKOSUMI_RUNNER_PRIVATE_RECEIPTS = oldPrivateReceiptMode;
     await rm(workspace.root, { recursive: true, force: true });
     await rm(bin, { recursive: true, force: true });
   }

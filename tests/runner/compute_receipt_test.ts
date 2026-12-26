@@ -68,7 +68,9 @@ test("private receipt mode hides Runner environment from same-UID command childr
     stdout: "pipe",
     stderr: "pipe",
   });
-  expect(result.exitCode).toBe(0);
+  if (result.exitCode !== 0) {
+    throw new Error(`private receipt OCI probe failed: ${result.stderr.toString()}`);
+  }
   const receipt = JSON.parse(result.stdout.toString()) as Record<string, unknown>;
   expect(receipt).toMatchObject({
     status: 200,
