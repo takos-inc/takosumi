@@ -4443,10 +4443,16 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
     test("unavailable, connection and payer refusals stop before Source work", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "operator" });
       let status = "unavailable";
+      await page.route(url => url.pathname === "/.well-known/takosumi", async (route) => {
+        const res = await route.fetch();
+        const discovery = await res.json();
+        discovery.endpoints.extensions = { "takosumi.standalone-account.v1": "https://billing.example.test/" };
+        await route.fulfill({ response: res, json: discovery });
+      });
       await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
           operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 3, runnerProfileId: "paid" },
-          runnerExecutionReviews: { paid: { status } } } }));
+          runnerExecutionReviews: { paid: status === "ready" ? { status, priceReviewId: "review-return" } : { status } } } }));
       for (const [next, text] of [
         ["unavailable", "destination is unavailable"],
         ["connection_expired", "connection expired"],
@@ -4457,10 +4463,32 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       ] as const) {
         status = next;
         await page.goto(sourceUrl);
-        await expect(page.getByTestId("install-execution-blocked")).toContainText(text);
+        const blocked = page.getByTestId("install-execution-blocked");
+        await expect(blocked).toContainText(text);
+        const link = blocked.getByRole("link");
+        if (next === "billing_permission_required") {
+          await expect(link).toHaveCount(0);
+        } else {
+          const href = next === "payment_method_required" ? "https://billing.example.test/account/payment-method" :
+            next === "spending_limit_reached" ? "https://billing.example.test/account" :
+            next.startsWith("connection_") ? "/connections" : "/account#runner-settings";
+          await expect(link).toHaveAttribute("href", href);
+          await expect(link).toHaveAttribute("target", "_blank");
+          await expect(link).toHaveAttribute("rel", /noopener/);
+        }
         await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeDisabled();
         await expect(page.getByTestId("install-execution-consent")).toHaveCount(0);
         expect(f.attempts.log.creates).toHaveLength(0);
+        if (next === "payment_method_required") {
+          const original = page.url();
+          status = "ready";
+          await blocked.getByRole("button", { name: "Reload approval status" }).click();
+          await expect(blocked).toHaveCount(0);
+          await expect(page).toHaveURL(original);
+          await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+          await expect(page.getByTestId("install-execution-consent")).toHaveCount(0);
+          expect(f.attempts.log.creates).toHaveLength(0);
+        }
       }
     });
 

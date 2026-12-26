@@ -28,3 +28,17 @@ export function checkoutReturnUrl(
   url.searchParams.set("checkout", result);
   return url;
 }
+
+/** Only an exact HTTPS origin from discovery may open the standalone account. */
+export function standaloneBillingUrl(
+  accountOrigin: string | undefined,
+  destination: "payment-method" | "account",
+): string | undefined {
+  const origin = accountOrigin?.trim().replace(/\/$/u, "");
+  if (!origin) return undefined;
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== "https:" || url.origin !== origin) return undefined;
+  } catch { return undefined; }
+  return origin + (destination === "payment-method" ? "/account/payment-method" : "/account");
+}

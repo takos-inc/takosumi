@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { executionRecoveryLink } from "../../../../../dashboard/src/views/new/execution-recovery-link.ts";
 import { jaInstall } from "../../../../../dashboard/src/i18n/install/ja.ts";
 import { enInstall } from "../../../../../dashboard/src/i18n/install/en.ts";
 import { jaConnections } from "../../../../../dashboard/src/i18n/connections/ja.ts";
@@ -84,4 +85,29 @@ test("execution costs describe the selected cloud without selling a separate Run
     }
     expect(install["installStore.runnerCustomerCost"]).not.toContain("Takoserver");
   }
+});
+
+test("offer the next action only for the authenticated execution provider and platform", () => {
+  const origin = "https://account.example.test";
+  const link = (reason: string, operator = true, mobile = false) =>
+    executionRecoveryLink(reason, operator, mobile, origin);
+  expect(link("payment_method_required")).toEqual({
+    label: "installStore.setupPaymentMethod", href: origin + "/account/payment-method",
+  });
+  for (const reason of ["spending_limit_reached", "payment_required"]) {
+    expect(link(reason)?.href).toBe(origin + "/account");
+  }
+  for (const reason of ["payment_method_required", "spending_limit_reached", "payment_required"]) {
+    expect(link(reason, true, true)).toBeUndefined();
+    expect(link(reason, false)).toBeUndefined();
+    for (const raw of [undefined, origin + "/?next=other", "http://example.test", "https://user@example.test"])
+      expect(executionRecoveryLink(reason, true, false, raw)).toBeUndefined();
+  }
+  for (const reason of ["connection_expired", "connection_unverified", "connection_required",
+    "connection_ambiguous", "connection_host_mismatch"]) {
+    expect(link(reason)?.href).toBe("/connections");
+  }
+  expect(link("billing_permission_required")).toBeUndefined();
+  expect(link("review_changed")).toBeUndefined();
+  expect(link("unavailable")?.href).toBe("/account#runner-settings");
 });

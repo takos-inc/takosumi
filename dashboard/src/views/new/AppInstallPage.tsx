@@ -86,7 +86,8 @@ import { createRunnerPreference } from "../../lib/runner-preference.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { failedRouteModule } from "../../lib/route-module.ts";
 import { customerRunnerConsent, runnerSelectionMatches } from "./install-destination.ts";
-import { executionReviewProblemKey, installExecutionDecision, type InstallExecutionDecision } from "./install-destination.ts";
+import { ExecutionRecovery } from "./ExecutionRecovery.tsx";
+import { installExecutionDecision, type InstallExecutionDecision } from "./install-destination.ts";
 import type { InstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
 import { InstallScreen } from "./install-screen.ts";
 import { ensureStoreMeta, ensureTcsDetail, peekStoreMeta } from "./install-store-loaders.ts";
@@ -621,14 +622,18 @@ export default function AppInstallPage(props: {
     const localId = preference.value();
     const key = preference.key();
     const localRevision = preference.revision();
-    const current = () => !disposed && sameSession() && preference.key() === key &&
+    const workspaceId = currentWorkspaceId();
+    const current = () => !disposed && sameSession() && stage() === "candidate" &&
+      currentWorkspaceId() === workspaceId && preference.key() === key &&
       preference.revision() === localRevision && preference.current() === localId;
     setVerifyingInstalled(true);
     try {
-      const settings = await verifyRunner(currentWorkspaceId(), current);
+      const settings = await verifyRunner(workspaceId, current);
       if (!current()) return;
       if (!settings) return setRunnerRetryFailed(true);
       setCandidateRunnerSettings(settings);
+      setRunnerReviewProblem(undefined);
+      setExecutionOffer(undefined);
       const saved = settings.preference;
       const id = saved?.revision ? saved.runnerProfileId : localId;
       const profile = settings.profiles.find(item => item.id === id);
@@ -1699,13 +1704,13 @@ export default function AppInstallPage(props: {
                   <p role="status" class="iv-setup-note">{t("installStore.executionChecking")}</p>
                 </Show>
                 <Show when={!missingRunner() && !runnerSettingsLoading() && runnerBlockReason()}>
-                  {(reason) => <section class="install-status-notice" data-testid="install-execution-blocked">
-                    <p role="alert">{t(executionReviewProblemKey(reason()))}</p>
-                    <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
-                      {t("installStore.runnerSettings")}<ExternalLink size={16} aria-hidden="true" />
-                    </Button>
-                    <Button type="button" variant="secondary" busy={verifyingInstalled()} disabled={verifyingInstalled()}
-                      onClick={() => void retryRunner()}>{t("common.retry")}</Button>
+                  {(reason) => <section data-testid="install-execution-blocked">
+                    <ExecutionRecovery reason={reason()} busy={verifyingInstalled()}
+                      operator={candidateRunnerSettings()?.profiles.some((item) =>
+                        item.id === runnerProfile() && item.operatorCompute === true &&
+                        candidateRunnerSettings()?.preference?.runnerProfileId === item.id &&
+                        candidateRunnerSettings()?.executionReviews?.[item.id]?.status === reason()) === true}
+                      recheck={() => void retryRunner()} />
                   </section>}
                 </Show>
                 <Show when={!missingRunner() && restoredRunner()}>

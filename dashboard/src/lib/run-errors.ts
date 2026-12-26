@@ -12,6 +12,7 @@
  * this shared client never infers behavior from an extension error-code prefix.
  */
 import { t } from "../i18n/index.ts";
+import { standaloneBillingUrl } from "./billing-return-url.ts";
 import type { MessageKey } from "../i18n/index.ts";
 
 const PLAN_BILLING_DENIAL_HINTS = {
@@ -178,16 +179,9 @@ export function billingSetupUrlForRunFailure(
   const action = executionProblem(errorCode)?.action;
   const computeBilling = action === "account" || action === "payment-method" || errorCode === "payment_required";
   if (!isPlanBillingDenial(errorCode) && (context.compute !== "operator" || !computeBilling)) return undefined;
-  const normalizedOrigin = standaloneAccountOrigin?.trim().replace(/\/$/u, "");
-  if (!normalizedOrigin) return undefined;
-  try {
-    const url = new URL(normalizedOrigin);
-    if (url.protocol !== "https:" || url.origin !== normalizedOrigin) return undefined;
-  } catch { return undefined; }
-  if (errorCode === "plan_billing_payment_method_required" || action === "payment-method") {
-    return normalizedOrigin + "/account/payment-method";
-  }
-  return `${normalizedOrigin}/account`;
+  return standaloneBillingUrl(standaloneAccountOrigin,
+    errorCode === "plan_billing_payment_method_required" || action === "payment-method"
+      ? "payment-method" : "account");
 }
 
 /** Translate a run-error key, falling back to `run.summary.failedHint` if unloaded. */

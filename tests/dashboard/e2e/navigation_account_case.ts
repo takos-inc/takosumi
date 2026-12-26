@@ -743,7 +743,7 @@ export function registerNavigationAccountCases(mode: string): void {
         });
         await page.goto("/connections", { waitUntil: "domcontentloaded" });
         await page.getByRole("button", { name: "Add a connection" }).click();
-        await page.getByLabel("Cloud to connect").selectOption("takoform-v1");
+        await page.getByRole("combobox", { name: "Provider to connect" }).selectOption("takoform-v1");
         const form = page.getByTestId("takoform-v1-direct-login");
         const connectHost = form.getByRole("button", { name: "Connect to Workspace Host" });
         const notice = form.getByText(/Connecting does not start a subscription/u);
@@ -865,7 +865,7 @@ export function registerNavigationAccountCases(mode: string): void {
 
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: "Add a connection" }).click();
-      const providerSelect = page.getByLabel("Cloud to connect");
+      const providerSelect = page.getByRole("combobox", { name: "Provider to connect" });
       await expect(providerSelect).toHaveValue(/.+/u);
       await expect(providerSelect).not.toHaveValue("takoform-v1");
       await providerSelect.selectOption("takoform-v1");

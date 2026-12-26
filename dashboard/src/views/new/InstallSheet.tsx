@@ -48,7 +48,8 @@ import { providerConnectionStatusLabel } from "../../lib/labels.ts";
 import { useInstallRunnerReview, runnerReviewMessage } from "./install-runner-review.ts";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { listConnections } from "../../lib/control-api-connections-read.ts";
-import { customerRunnerConsent, executionReviewProblemKey, installDestination, installExecutionDecision } from "./install-destination.ts";
+import { ExecutionRecovery } from "./ExecutionRecovery.tsx";
+import { customerRunnerConsent, installDestination, installExecutionDecision } from "./install-destination.ts";
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
 import { readRunnerRegistrations } from "../../lib/control-api-runner-registrations.ts";
 import { installConnectionLabel, installDestinations, readableProviderSourceLabel } from "../../lib/provider-labels.ts";
@@ -480,7 +481,9 @@ function PlanPreview(props: {
                 <div class="iv-setup-note" data-testid="install-paid-plan-review">
                   <p>{t("installStore.planExecutionConsentCap")}</p>
                   <Show when={props.attempt.response()?.planExecutionReview?.status !== "ready"}>
-                    <p role="alert">{t(executionReviewProblemKey(props.attempt.response()?.planExecutionReview?.status ?? "unavailable"))}</p>
+                    <ExecutionRecovery operator reason={props.attempt.response()?.planExecutionReview?.status ?? "unavailable"}
+                      busy={props.attempt.loading() || Boolean(props.attempt.mutating()) || props.attempt.submitPending()}
+                      recheck={() => void props.attempt.reload()} />
                   </Show>
                   <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
                 </div>
