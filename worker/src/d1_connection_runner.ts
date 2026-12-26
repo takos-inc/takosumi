@@ -96,6 +96,7 @@ async function claimD1ConnectionSourceLaunch(
   connectionJson: string,
 ): Promise<() => Promise<void>> {
   if (input.computeProvider === "operator" || !input.sourceId ||
+    !input.sourceUrl || !input.sourceRef || !input.sourcePath || !input.sourceArchiveRef ||
     input.planRunId !== input.runId || input.requestedBy !== input.ownerAccountId ||
     !input.capsuleId ||
     (input.ownershipEpoch === undefined) !== (input.appManagementEpoch === undefined)) refused();
@@ -159,6 +160,10 @@ async function claimD1ConnectionSourceLaunch(
       and json_extract(s.record_json,'$.workspaceId')=r.space_id
       and json_extract(s.record_json,'$.ownerCapsuleId')=?16
       and json_extract(s.record_json,'$.url')=json_extract(r.run_json,'$.url')
+      and json_extract(r.run_json,'$.url')=?21
+      and json_extract(r.run_json,'$.ref')=?22
+      and json_extract(r.run_json,'$.path')=?23
+      and json_extract(r.run_json,'$.archiveRef')=?24
       and k.connection_json=?7 and k.status='verified'
       and (k.space_id is null or k.space_id=r.space_id)
       and json_extract(r.run_json,'$.id')=r.id
@@ -200,7 +205,8 @@ async function claimD1ConnectionSourceLaunch(
     "true", Math.floor(deadline),
     RUN_HEARTBEAT_STALE_MS, sourceRow.record_json, input.capsuleId,
     planId, planJson,
-    ...(appOwned ? [input.ownershipEpoch, input.appManagementEpoch] : [])];
+    ...(appOwned ? [input.ownershipEpoch, input.appManagementEpoch] : [null, null]),
+    input.sourceUrl, input.sourceRef, input.sourcePath, input.sourceArchiveRef];
   const claimed = await db.prepare(`insert into connection_runner_launches(run_id, approval_digest, invocation_digest)
     select r.id, ?1, ?2 ${eligible} on conflict do nothing returning run_id`)
     .bind(...params).first<{ run_id: string }>();

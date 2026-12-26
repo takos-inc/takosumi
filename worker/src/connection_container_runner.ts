@@ -165,6 +165,10 @@ export function connectionContainerRunner(
       check();
       if (used || phase !== "source_sync" || !job.runnerProfile ||
         job.runId !== runId || job.sourceId !== invocation.sourceId ||
+        job.source.url !== invocation.sourceUrl ||
+        job.source.ref !== invocation.sourceRef ||
+        job.source.path !== invocation.sourcePath ||
+        job.archiveRef !== invocation.sourceArchiveRef ||
         job.workspaceId !== workspaceId || job.ownerCapsuleId !== capsuleId ||
         job.actorAccountId !== invocation.requestedBy ||
         job.runnerProfileId !== profileId || job.runnerProfile.id !== profileId ||

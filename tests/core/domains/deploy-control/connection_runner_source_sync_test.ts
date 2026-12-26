@@ -67,6 +67,8 @@ test("customer SourceSync uses its pinned connection, approval and one OCI dispa
   if (!sourceSync) throw new Error("SourceSync capability missing");
   expect((await sourceSync(job, control)).archiveSizeBytes).toBe(1);
   expect(invocation).toMatchObject({ phase: "source_sync", sourceId: job.sourceId,
+    sourceUrl: job.source.url, sourceRef: job.source.ref,
+    sourcePath: job.source.path, sourceArchiveRef: job.archiveRef,
     capsuleId: job.ownerCapsuleId, planRunId: job.runId,
     requestedBy: ownerAccountId, profileId: profile.id });
   expect(calls).toBe(1);

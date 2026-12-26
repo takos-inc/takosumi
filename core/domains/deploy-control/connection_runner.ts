@@ -23,6 +23,10 @@ export interface ConnectionRunnerInvocation extends ConnectionRunnerTarget {
   readonly capsuleId: string;
   readonly planRunId: string;
   readonly sourceId?: string;
+  readonly sourceUrl?: string;
+  readonly sourceRef?: string;
+  readonly sourcePath?: string;
+  readonly sourceArchiveRef?: string;
   readonly ownershipEpoch?: number;
   readonly appManagementEpoch?: number;
   readonly requestedBy: string;
@@ -238,6 +242,10 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
       capsuleId,
       planRunId: job.runId,
       sourceId: job.sourceId,
+      sourceUrl: job.source.url,
+      sourceRef: job.source.ref,
+      sourcePath: job.source.path,
+      sourceArchiveRef: job.archiveRef,
       runId: job.runId,
       phase: "source_sync",
       requestedBy: actor,

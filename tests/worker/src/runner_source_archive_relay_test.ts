@@ -774,6 +774,8 @@ test("connection-backed SourceSync uses one claimed OCI relay and persists its a
   const profile = { ...createDefaultRunnerProfiles(1)[0]!, id: profileId,
     executorId, executionEvidenceAuthority: authority };
   const invocation = { runId, planRunId: runId, sourceId: "src_1",
+    sourceUrl: "https://example.test/repo.git", sourceRef: "main", sourcePath: ".",
+    sourceArchiveRef: archiveKey,
     phase: "source_sync" as const, workspaceId: "spc_1", capsuleId: "cap_1",
     profileId, executorId, requestedBy: "owner", ownerAccountId: "owner",
     connectionId: "conn_1", connectionRevision: "revision",

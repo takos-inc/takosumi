@@ -204,12 +204,16 @@ test("pre-app SourceSync consumes one customer connection approval without a Cap
     values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId, "source_sync",
       "running", "lease_sync", Date.now(), JSON.stringify(run)).run();
   const invocation = { ...target, phase: "source_sync" as const, sourceId,
+    sourceUrl: url, sourceRef: "main", sourcePath: ".",
+    sourceArchiveRef: "sources/customer/archive",
     capsuleId: ownerCapsuleId, planRunId: runId, runId, requestedBy: ownerAccountId,
     profileId, connectionRevision: await stableJsonDigest(connection) };
   const control = { runLease: { runId, leaseToken: "lease_sync" } };
   for (const change of [
     { sourceId: "other" }, { capsuleId: "cap_other" }, { profileId: "other" },
     { requestedBy: "other" }, { connectionRevision: "changed" },
+    { sourceUrl: "https://example.test/other.git" }, { sourceRef: "other" },
+    { sourcePath: "subtree" }, { sourceArchiveRef: "sources/other/archive" },
     { computeProvider: "operator" as const },
   ]) {
     await expect(claimD1ConnectionLaunch(db, { ...invocation, ...change }, control, approval()))
@@ -264,6 +268,8 @@ test("app-owned SourceSync claim fences live owner and management epochs", async
     values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId,
       "source_sync", "running", "lease_owned", Date.now(), JSON.stringify(run)).run();
   const invocation = { ...target, phase: "source_sync" as const,
+    sourceUrl: url, sourceRef: "main", sourcePath: ".",
+    sourceArchiveRef: "sources/owned/archive",
     sourceId, capsuleId: capsule.id, planRunId: runId, runId,
     requestedBy: ownerAccountId, profileId, ownershipEpoch: 1, appManagementEpoch: 0,
     connectionRevision: await stableJsonDigest(connection) };
