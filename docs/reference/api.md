@@ -416,7 +416,7 @@ well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
 The authoritative session-route inventory is
-`accounts/service/src/control-route-inventory.ts`; it currently contains 127
+`accounts/service/src/control-route-inventory.ts`; it currently contains 130
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
@@ -897,6 +897,9 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | GET | `/api/v1/workspaces/{workspaceId}/install-plans` | List the caller's unfinished installs (`open=1`) |
 | PUT | `/api/v1/install-plans/runner-preference` | Save the signed-in account's Runner choice |
 | PUT | `/api/v1/workspaces/{workspaceId}/install-plans/runner-preference` | Save the signed-in user's Runner choice in this Workspace |
+| GET | `/api/v1/runner-registrations?workspaceId=…` | List the caller's registrations and host-approved options for verified existing connections |
+| POST | `/api/v1/runner-registrations` | Register one approved execution destination without starting a Run |
+| DELETE | `/api/v1/runner-registrations/{registrationId}` | Remove a registration with its current revision |
 | GET | `/api/v1/install-plans/{installPlanId}` | Read an install plan without advancing it |
 | PATCH | `/api/v1/install-plans/{installPlanId}` | Answer an install attempt that is waiting for input (generation CAS) |
 | DELETE | `/api/v1/install-plans/{installPlanId}` | Discard an install attempt, or an install plan before it recorded its app |
@@ -926,6 +929,17 @@ the same account session identity. The legacy Workspace route keeps a
 separate choice per account and Workspace. The installation screen links to
 settings when a profile is unavailable. No credential or spending approval
 is stored in the preference.
+
+Runner registration uses an existing Provider Connection only when the operator
+has published a compatible launch option with a pinned OCI image. A Provider
+entry by itself does not imply it can start containers. POST supplies the exact
+`connectionId`, `hostOptionId`, current `expectedConnectionRevision`, optional
+`workspaceId`, and `acceptedCustomerComputeCost: true`. It cannot submit a URL,
+image or executor ID. The server rechecks ownership, current Workspace access,
+Connection verification and the host option before recording an execution
+profile. Registration does not select it for an app, start a Run, or approve
+that Run's expenditure. If no trusted registration port is installed, the
+route returns 503 rather than inventing an available Runner.
 
 A signed-in session requesting `open=1&runnerProfiles=1` receives
 `runnerPreference: {revision, runnerProfileId}` on D1 v80 or PostgreSQL v126.

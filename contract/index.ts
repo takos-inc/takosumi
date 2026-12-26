@@ -42,6 +42,7 @@ export {
 export * from "./native-client-identity.ts";
 export * from "./sources.ts";
 export * from "./install-plans.ts";
+export * from "./runner-registrations.ts";
 export * from "./installed-apps.ts";
 export * from "./repository-manifest.ts";
 export * from "./redaction.ts";

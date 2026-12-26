@@ -70,6 +70,7 @@ import { handleAppOwnership } from "./control/app-ownership.ts";
 import { handleSourceRefResolutions } from "./control/source-ref-resolutions.ts";
 import { handleUsage } from "./control/usage.ts";
 import { handleInstallPlans } from "./control/install-plans.ts";
+import { handleRunnerRegistrations } from "./control/runner-registrations.ts";
 import {
   handleAccountInstallPlanList,
   handleAccountProviderConnections,
@@ -174,6 +175,7 @@ const RESOURCE_HANDLERS: Partial<Record<string, ControlResourceHandler>> = {
   runs: handleRuns,
   "run-groups": handleRunGroups,
   connections: handleConnections,
+  "runner-registrations": handleRunnerRegistrations,
   dashboard: handleDashboard,
   views: handleAccountWorkspaceViews,
 };

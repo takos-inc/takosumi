@@ -1,10 +1,12 @@
 import { createResource, createSignal, For, Show, onMount } from "solid-js";
+import type { RunnerHostOption, RunnerRegistration } from "takosumi-contract";
 import type { InstallRunnerSettings } from "../../../lib/control-api-install-profiles.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import { t } from "../../../i18n/index.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
 import { createRunnerPreference } from "../../../lib/runner-preference.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
+import { readRunnerRegistrations, registerRunnerDestination, removeRunnerDestination } from "../../../lib/control-api-runner-registrations.ts";
 import { currentSessionCheck, type SessionRecord } from "../lib/session.ts";
 
 export default function RunnerSettings(props: { readonly session: SessionRecord }) {
@@ -15,6 +17,18 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const [expanded, setExpanded] = createSignal(window.location.hash === "#runner-settings");
   const [failed, setFailed] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  const [enrolling, setEnrolling] = createSignal<string | null>(null);
+  const [enrollmentFailed, setEnrollmentFailed] = createSignal(false);
+  const [acceptedCost, setAcceptedCost] = createSignal(false);
+  const [enrollments, { refetch: refetchEnrollments }] = createResource(
+    () => expanded() && preference.key(),
+    async (key) => {
+      const sameSession = currentSessionCheck();
+      const isCurrent = () => sameSession() && preference.key() === key;
+      if (!isCurrent()) return { options: [], registrations: [] } as const;
+      return readRunnerRegistrations(currentWorkspaceId() || undefined, { isCurrent });
+    },
+  );
   const [runners, { refetch, mutate }] = createResource(
     () => expanded() && preference.key(),
     async (key): Promise<InstallRunnerSettings> => {
@@ -27,6 +41,11 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     },
   );
   const catalog = () => readyOrUndefined(runners);
+  const enrollmentCatalog = () => readyOrUndefined(enrollments);
+  const availableOptions = () => (enrollmentCatalog()?.options ?? []).filter((option) =>
+    !enrollmentCatalog()?.registrations.some((registration) =>
+      registration.connectionId === option.connectionId &&
+      registration.hostOptionId === option.hostOptionId));
   const options = () => catalog()?.profiles ?? [];
   const selected = () => {
     const remote = catalog()?.preference;
@@ -42,6 +61,41 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const needsChoice = () => noDefault() && selected() === "" && destinations().length > 0;
   const missing = () => selected() === null ||
     Boolean(selected() && !options().some((item) => item.id === selected()));
+  const enroll = async (option: RunnerHostOption) => {
+    if (enrolling() || !acceptedCost()) return;
+    const key = preference.key();
+    const sameSession = currentSessionCheck();
+    const isCurrent = () => sameSession() && key === preference.key();
+    setEnrollmentFailed(false);
+    setEnrolling(option.hostOptionId);
+    try {
+      await registerRunnerDestination({
+        connectionId: option.connectionId,
+        hostOptionId: option.hostOptionId,
+        expectedConnectionRevision: option.expectedConnectionRevision,
+        ...(currentWorkspaceId() ? { workspaceId: currentWorkspaceId() } : {}),
+        acceptedCustomerComputeCost: true,
+      }, { isCurrent });
+      if (!isCurrent()) return;
+      setAcceptedCost(false);
+      await Promise.all([refetchEnrollments(), refetch()]);
+    } catch { if (isCurrent()) setEnrollmentFailed(true); }
+    finally { setEnrolling(null); }
+  };
+  const unenroll = async (registration: RunnerRegistration) => {
+    if (enrolling()) return;
+    const key = preference.key();
+    const sameSession = currentSessionCheck();
+    const isCurrent = () => sameSession() && key === preference.key();
+    setEnrollmentFailed(false);
+    setEnrolling(registration.id);
+    try {
+      await removeRunnerDestination(registration.id, registration.revision, { isCurrent });
+      if (!isCurrent()) return;
+      await Promise.all([refetchEnrollments(), refetch()]);
+    } catch { if (isCurrent()) setEnrollmentFailed(true); }
+    finally { setEnrolling(null); }
+  };
   const save = async (next: string, clear = false) => {
     const settings = catalog();
     if (!settings || saving() || (!next && noDefault() && !clear) || (next && !settings.profiles.some((item) => item.id === next))) return;
@@ -115,6 +169,47 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       <Show when={noDestinations()}>
         <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
       </Show>
+      <section class="tg-settings-section" aria-label={t("account.runner.registerTitle")}>
+        <h3 class="tg-settings-heading">{t("account.runner.registerTitle")}</h3>
+        <p class="tg-settings-note">{t("account.runner.registerHint")}</p>
+        <Show when={enrollments.error}>
+          <p class="tg-settings-note" role="alert">{t("account.runner.registrationUnavailable")}</p>
+          <Button type="button" variant="secondary" size="sm" onClick={() => void refetchEnrollments()}>{t("common.retry")}</Button>
+        </Show>
+        <Show when={enrollmentCatalog() && !enrollments.error}>
+          <Show when={availableOptions().length > 0} fallback={
+            <Show when={(enrollmentCatalog()?.registrations.length ?? 0) === 0}>
+              <p class="tg-settings-note">{t(currentWorkspaceId()
+                ? "account.runner.noApprovedOptions" : "account.runner.chooseWorkspace")}</p>
+            </Show>
+          }>
+            <label class="tg-settings-row tg-settings-row-wrap">
+              <input type="checkbox" checked={acceptedCost()}
+                onChange={(event) => setAcceptedCost(event.currentTarget.checked)} />
+              <span>{t("account.runner.acceptExternalCost")}</span>
+            </label>
+            <For each={availableOptions()}>{(option) => (
+              <div class="tg-settings-row tg-settings-row-wrap">
+                <span>{option.destinationLabel} · {option.connectionName}</span>
+                <Button type="button" variant="secondary" size="sm"
+                  disabled={!acceptedCost() || Boolean(enrolling())}
+                  onClick={() => void enroll(option)}>{t("account.runner.register")}</Button>
+              </div>
+            )}</For>
+          </Show>
+          <For each={enrollmentCatalog()?.registrations ?? []}>{(registration) => (
+            <div class="tg-settings-row tg-settings-row-wrap">
+              <span>{registration.destinationLabel} · {t(registration.status === "active"
+                ? "account.runner.registered" : "account.runner.registrationInactive")}</span>
+              <Button type="button" variant="secondary" size="sm" disabled={Boolean(enrolling())}
+                onClick={() => void unenroll(registration)}>{t("account.runner.removeRegistration")}</Button>
+            </div>
+          )}</For>
+        </Show>
+        <Show when={enrollmentFailed()}>
+          <p class="tg-settings-note" role="alert">{t("account.runner.registrationFailed")}</p>
+        </Show>
+      </section>
       <Show when={active()?.image}>
         <details class="tg-settings-section" data-testid="runner-image-settings">
           <summary class="tg-settings-heading">{t("account.runner.advanced")}</summary>
