@@ -2433,7 +2433,8 @@ type PinnedPlatformActivation = Readonly<{
 
 type InstallLimitsActivation = Pick<PinnedPlatformActivation, "predecessor" | "entryDigest" | "dashboardDigest"> & {
   kind: "install-limits";
-  change: "apply" | "apply-daily-runs" | "remove-run-counts" | "apply-tls-provider";
+  change: "apply" | "apply-daily-runs" | "remove-run-counts" | "apply-tls-provider" | "use-native-providers";
+  priorConfig?: string;
 };
 
 export async function runPlatformInstallLimitsActivation(
@@ -2441,8 +2442,12 @@ export async function runPlatformInstallLimitsActivation(
   environment: PlatformEnvironment = "staging",
   runtime: PlatformWorkerCodeRuntime = {},
 ): Promise<void> {
-  const [action, configFlag, config, priorFlag, predecessor, entryFlag, entryDigest, dashboardFlag, dashboardDigest] = argv;
-  if (environment !== "staging" || argv.length !== 9 || (action !== "apply" && action !== "apply-daily-runs" && action !== "remove-run-counts" && action !== "apply-tls-provider") ||
+  const [action, configFlag, config, priorFlag, predecessor, entryFlag, entryDigest, dashboardFlag, dashboardDigest,
+    previousFlag, previous] = argv;
+  const native = action === "use-native-providers";
+  if (environment !== "staging" || (native
+    ? argv.length !== 11 || previousFlag !== "--previous-config" || !previous || !isAbsolute(previous) || previous === config
+    : argv.length !== 9 || (action !== "apply" && action !== "apply-daily-runs" && action !== "remove-run-counts" && action !== "apply-tls-provider")) ||
     configFlag !== "--config" || !config || !isAbsolute(config) ||
     priorFlag !== "--predecessor" || !predecessor || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(predecessor) ||
     entryFlag !== "--entry-digest" || !entryDigest || !SHA256.test(entryDigest) ||
@@ -2450,7 +2455,40 @@ export async function runPlatformInstallLimitsActivation(
     throw new Error("platform_worker_install_limits_arguments_invalid");
   }
   return runPlatformWorkerCodePublication(["apply", "--config", config], environment, runtime,
-    { kind: "install-limits", change: action, predecessor, entryDigest, dashboardDigest });
+    { kind: "install-limits", change: action, predecessor, entryDigest, dashboardDigest,
+      ...(native ? { priorConfig: previous } : {}) });
+}
+
+/** For the dedicated staging Runner, replace only the pinned OCI image and
+ * the old provider ceiling. No network, identity, approval or resource
+ * binding can be changed by this operation. The standard activation lane
+ * compares this predecessor to the serving Version before any upload. */
+export function nativeProviderPredecessorSource(target: string, previous: string): string {
+  const invalid = () => new Error("platform_worker_native_providers_transition_invalid");
+  assertConfigTargetsSource(target, "staging");
+  assertConfigTargetsSource(previous, "staging");
+  const before = Bun.TOML.parse(previous);
+  const next = Bun.TOML.parse(target);
+  if (!record(before) || !record(next) || !record(before.vars) || !record(next.vars)) throw invalid();
+  const vars = next.vars;
+  const old = before.vars;
+  const image = /^ghcr\.io\/takos-inc\/takosumi-runner@sha256:[0-9a-f]{64}$/u;
+  const allowed = old.TAKOSUMI_ALLOWED_PROVIDERS;
+  if (typeof allowed !== "string" || !allowed.trim() || allowed.includes("*") ||
+      typeof old.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== "string" || !image.test(old.TAKOSUMI_TAKOFORM_RUNNER_IMAGE) ||
+      typeof vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== "string" || !image.test(vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE) ||
+      old.TAKOSUMI_TAKOFORM_RUNNER_IMAGE === vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE ||
+      Object.hasOwn(vars, "TAKOSUMI_ALLOWED_PROVIDERS") || Object.hasOwn(vars, "TAKOSUMI_PROVIDER_MIRROR_ONLY") ||
+      vars.TAKOSUMI_FORBID_LOCAL_EXEC !== "true" || vars.TAKOSUMI_TAKOFORM_RUNNER_MODE !== "required" ||
+      vars.TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT !== "1" || vars.TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS !== "600000" ||
+      vars.TAKOSUMI_SHARED_AUTH_ISSUER !== AUTH_STAGING_ISSUER || next.containers !== undefined ||
+      next.workers_dev !== false || next.preview_urls !== false || !federatedAssertionConfigured(next, "staging")) {
+    throw invalid();
+  }
+  const priorVars = { ...vars, TAKOSUMI_ALLOWED_PROVIDERS: allowed,
+    TAKOSUMI_TAKOFORM_RUNNER_IMAGE: old.TAKOSUMI_TAKOFORM_RUNNER_IMAGE };
+  if (!platformWorkerCodeEqual(before, { ...next, vars: priorVars })) throw invalid();
+  return previous;
 }
 
 function installLimitsPredecessorSource(source: string, change: InstallLimitsActivation["change"]): string {
@@ -3219,6 +3257,9 @@ async function runPlatformWorkerCodePublication(
     : capsuleOwner ? capsuleOwnerPredecessor(configSource)
     : federatedAssertion ? federatedAssertionPredecessor(configSource)
     : runnerBilling ? runnerBillingPredecessor(configSource, activation.runnerWorkspaceId!)
+    : installLimits && activation.change === "use-native-providers"
+    ? nativeProviderPredecessorSource(configSource, new TextDecoder("utf-8", { fatal: true }).decode(
+      readStablePhysicalBytes(activation.priorConfig!, "platform_worker_native_providers_predecessor_invalid")))
     : installLimits ? installLimitsPredecessorSource(configSource, activation.change)
     : activation
     ? platformPinnedActivationPredecessorSource(configSource, activation.kind, activationError("config_invalid"), activation.reviewedOrigin, activation.hostPreset)

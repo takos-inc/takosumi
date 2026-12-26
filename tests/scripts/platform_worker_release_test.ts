@@ -29,6 +29,7 @@ import {
   readPlatformContainer,
   remoteBranchContainsCommit,
   runPlatformInstallLimitsActivation,
+  nativeProviderPredecessorSource,
   runPlatformWorkerApiKeyActivation,
   runPlatformWorkerHostedAuthMaintenanceActivation,
   runPlatformWorkerCodeRelease,
@@ -2362,6 +2363,49 @@ test("shared staging daily runs only change 30 to 60 under the existing monthly 
     expect(rejected.error).toBeDefined();
     expect(rejected).toMatchObject({ uploadCount: 0, activationCount: 0 });
   }
+});
+
+test("native staging changes only the reviewed image and provider ceiling", async () => {
+  const image = "ghcr.io/takos-inc/takosumi-runner@sha256:";
+  const oldDigest = "a".repeat(64);
+  const nextDigest = "b".repeat(64);
+  const source = [
+    'name = "takosumi-staging"',
+    "workers_dev = false", "preview_urls = false",
+    'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
+    "[version_metadata]",
+    'binding = "TAKOSUMI_VERSION_METADATA"',
+    "[vars]",
+    'TAKOSUMI_ENVIRONMENT = "staging"',
+    'TAKOSUMI_SHARED_AUTH_ISSUER = "https://auth-staging.takos.jp"',
+    'TAKOSUMI_SHARED_AUTH_ORIGIN = "https://app-staging.takosumi.com"',
+    'TAKOSUMI_PLATFORM_EXTENSIONS = "[]"',
+    'TAKOSUMI_FORBID_LOCAL_EXEC = "true"',
+    'TAKOSUMI_TAKOFORM_RUNNER_MODE = "required"',
+    'TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT = "1"',
+    'TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS = "600000"',
+    `TAKOSUMI_TAKOFORM_RUNNER_IMAGE = "${image}${nextDigest}"`,
+    "[[services]]",
+    'binding = "TAKOSUMI_FEDERATED_ASSERTION_ISSUER"',
+    'service = "takosumi-auth-staging"',
+    'entrypoint = "AccountsFederatedAssertion"',
+  ].join("\n");
+  const previous = source.replace(nextDigest, oldDigest)
+    .replace("[vars]", '[vars]\nTAKOSUMI_ALLOWED_PROVIDERS = "example/aws"');
+  expect(nativeProviderPredecessorSource(source, previous)).toBe(previous);
+  for (const target of [
+    source.replace(nextDigest, oldDigest), source.replace(image + nextDigest, "example.test/image:latest"),
+    source.replace("_LOCAL_EXEC = \"true\"", "_LOCAL_EXEC = \"false\""),
+    source.replace("600000", "700000"), source.replace("staging", "production"),
+    source.replace("[vars]", '[vars]\nTAKOSUMI_ALLOWED_PROVIDERS = "*"'),
+    source.replace("preview_urls = false", "preview_urls = true"),
+    source.replace("[vars]", '[vars]\nTAKOSUMI_PROVIDER_MIRROR_ONLY = "true"'),
+    source.replace("[vars]", '[vars]\nOTHER = "extra"'),
+  ]) {
+    expect(() => nativeProviderPredecessorSource(target, previous)).toThrow();
+  }
+  expect(() => nativeProviderPredecessorSource(source, source)).toThrow();
+  await expect(runPlatformInstallLimitsActivation(["use-native-providers"], "production")).rejects.toThrow("arguments_invalid");
 });
 
 test("shared staging can remove only the two exact rolling Run counts", async () => {
