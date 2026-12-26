@@ -38,7 +38,7 @@ import {
   platformRateLimitBindings,
   verifyPlatformLoginStart,
 } from "./platform-login-admission.ts";
-import { AUTH_PRODUCTION_WORKER, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../deploy/accounts-cloudflare/src/staging-target.ts";
+import { AUTH_PRODUCTION_ISSUER, AUTH_PRODUCTION_WORKER, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../deploy/accounts-cloudflare/src/staging-target.ts";
 import {
   assertPlatformReleaseConfigPathless,
   assertPlatformReleaseSourcePinMatchesCheckout,
@@ -2679,10 +2679,15 @@ function federatedAssertionConfigured(config: Record<string, unknown>, environme
   const vars = record(config.vars) ? config.vars : {};
   const matches = Array.isArray(config.services) ? config.services.filter(isFederatedAssertionBinding) : [];
   if (!matches.length && !(federatedAssertionService.binding in vars)) return false;
-  if (environment !== "staging" || vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
-      vars.TAKOSUMI_SHARED_AUTH_ISSUER !== AUTH_STAGING_ISSUER ||
+  const production = environment === "production";
+  const expected = production
+    ? { ...federatedAssertionService, service: AUTH_PRODUCTION_WORKER }
+    : federatedAssertionService;
+  if (vars.TAKOSUMI_ENVIRONMENT !== environment ||
+      vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== platformTargetForEnvironment(environment).origin ||
+      vars.TAKOSUMI_SHARED_AUTH_ISSUER !== (production ? AUTH_PRODUCTION_ISSUER : AUTH_STAGING_ISSUER) ||
       federatedAssertionService.binding in vars ||
-      !platformWorkerCodeEqual(matches, [federatedAssertionService])) {
+      !platformWorkerCodeEqual(matches, [expected])) {
     throw new Error("platform_worker_federated_assertion_config_invalid");
   }
   return true;
@@ -2735,7 +2740,7 @@ function capsuleOwnerConfigured(config: Record<string, unknown>, environment: Pl
   if (!matches.length && !(capsuleOwnerService.binding in vars)) return false;
   const expectedService = environment === "production" ? productionCapsuleOwnerService : capsuleOwnerService;
   const expectedOrigin = platformTargetForEnvironment(environment).origin;
-  const directOidc = vars.TAKOSUMI_SHARED_AUTH_ISSUER === (environment === "staging" ? AUTH_STAGING_ISSUER : "https://auth.takos.jp") &&
+  const directOidc = vars.TAKOSUMI_SHARED_AUTH_ISSUER === (environment === "staging" ? AUTH_STAGING_ISSUER : AUTH_PRODUCTION_ISSUER) &&
     vars.TAKOSUMI_SHARED_AUTH_ORIGIN === expectedOrigin;
   const legacyShared = vars.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
     vars.TAKOSUMI_SHARED_AUTH_ORIGIN === expectedOrigin;
@@ -8948,7 +8953,7 @@ export function assertConfigTargetsSource(
     externalOidcMode =
       typeof vars?.TAKOSUMI_SHARED_AUTH_ISSUER === "string" &&
       vars.TAKOSUMI_SHARED_AUTH_ISSUER.trim().length > 0;
-    if (environment === "staging" && externalOidcMode) {
+    if (externalOidcMode) {
       const declaredServices = Array.isArray(parsed.services) ? parsed.services : [];
       if (declaredServices.some((entry) =>
         !isCapsuleOwnerBinding(entry) && !isFederatedAssertionBinding(entry))) {

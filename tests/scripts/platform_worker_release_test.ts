@@ -1800,6 +1800,41 @@ test("external OIDC staging Version and status do not claim a Runner Container",
   }
 });
 
+test("production accepts only its own assertion service and direct issuer", async () => {
+  const binding = [
+    "[[services]]",
+    'binding = "TAKOSUMI_FEDERATED_ASSERTION_ISSUER"',
+    'service = "takosumi-auth"',
+    'entrypoint = "AccountsFederatedAssertion"',
+  ].join("\n");
+  const source = [
+    'name = "takosumi"',
+    'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
+    "[version_metadata]",
+    'binding = "TAKOSUMI_VERSION_METADATA"',
+    "[vars]",
+    'TAKOSUMI_ENVIRONMENT = "production"',
+    'TAKOSUMI_SHARED_AUTH_ISSUER = "https://auth.takos.jp"',
+    'TAKOSUMI_SHARED_AUTH_ORIGIN = "https://app.takosumi.com"',
+    'TAKOSUMI_PLATFORM_EXTENSIONS = "[]"',
+    binding,
+  ].join("\n");
+  assertConfigTargetsSource(source, "production");
+  for (const wrong of [
+    source.replace("takosumi-auth", "takosumi-auth-staging"),
+    source.replace("https://auth.", "https://auth-staging."),
+    source.replace("https://app.", "https://app-staging."),
+    source.replace("AccountsFederatedAssertion", "AccountsFederatedGrantStatus"),
+    source + "\n" + binding,
+    source + '\n[[services]]\nbinding = "UNREVIEWED"\nservice = "another-worker"',
+  ]) {
+    expect(() => assertConfigTargetsSource(wrong, "production")).toThrow("platform_worker_release_config_source_invalid");
+  }
+  await expect(runPlatformFederatedAssertionActivation(["plan"], "production")).rejects.toThrow(
+    "platform_worker_federated_assertion_plan_arguments_invalid",
+  );
+});
+
 test("federated assertion activation adds one private Auth binding to an already converted staging Version", async () => {
   const directory = mkdtempSync(join(tmpdir(), "takosumi-federated-service-"));
   const configPath = join(directory, "wrangler.staging.toml");
