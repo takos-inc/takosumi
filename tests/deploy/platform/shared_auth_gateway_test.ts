@@ -840,6 +840,10 @@ test("unfunded dashboard and connection discovery cannot auto-connect a third-pa
     officialManagementAuthorization: async () => { grants++; return false; },
   } as ControlDispatchContext;
   expect(await ensureAutoConnectedTakoformPresets(ctx)).toBe(false);
+  expect(grants).toBe(0);
+  expect(writes).toBe(0);
+  const linked = { ...ctx, session: { ...ctx.session, federatedGrantSid: `hsid_${"a".repeat(43)}` } };
+  expect(await ensureAutoConnectedTakoformPresets(linked)).toBe(false);
   expect(grants).toBe(1);
   expect(writes).toBe(0);
 });
