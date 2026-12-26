@@ -11,6 +11,8 @@
 //   bun run deploy -- takosumi-platform-staging-code apply --config <absolute>
 //   bun run deploy -- takosumi-platform-staging-code resume --config <absolute> --version <uuid> --tag <tag> --predecessor <uuid>
 //   bun run deploy -- takosumi-platform-staging-code confirm --config <absolute> --version <uuid> --tag <tag> --entry-digest <sha256:hex>
+//   bun run deploy -- takosumi-platform-staging-topology plan --config <absolute> --predecessor <uuid> --issuer-version <uuid>
+//   bun run deploy -- takosumi-platform-staging-topology apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --confirmation <sha256:hex> --reviewer operator:<name>
 //   bun run deploy -- takosumi-platform plan ...
 //   bun run deploy -- takosumi-platform-staging restore ...
 //   bun run deploy -- takosumi-platform restore ...
@@ -62,6 +64,12 @@ const PLATFORM_STAGING = {
 
 const PLATFORM_STAGING_CODE = {
   surface: "takosumi-platform-staging-code",
+  environment: "staging",
+  target: "cloudflare-worker:takosumi-staging",
+};
+
+const PLATFORM_STAGING_TOPOLOGY = {
+  surface: "takosumi-platform-staging-topology",
   environment: "staging",
   target: "cloudflare-worker:takosumi-staging",
 };
@@ -175,6 +183,20 @@ const platformContract = ({ surface, target, environment }) => ({
 const CONTRACT = {
   kind: "takos.deploy-contract@v2",
   surfaces: [
+    {
+      surface: PLATFORM_STAGING_TOPOLOGY.surface,
+      target: PLATFORM_STAGING_TOPOLOGY.target,
+      lineage: "integration",
+      triggers: ["irreversible", "authority"],
+      obligations: {
+        provenance: "requires a clean pushed staging source matching the private source pin, exact existing 100-percent predecessor and Auth issuer Version, a twice checked dry-run entry digest, Dashboard asset digest, current binding and secret-name closure, and a reviewed confirmation bound to those values",
+        "pre-mutation-proof": "reads the exact predecessor Version and v9 migration tag, live topology, D1, Durable Object namespace and R2 identities, staging login allowlist, and already provisioned external OIDC RP secrets; refuses any missing or changed identity before upload",
+        "independent-review": "requires a named operator reviewer and the exact plan confirmation for removal of HOSTED, billing Service and local Container, while retaining staging data, routes, schedules and login restriction",
+        "post-conditions": "checks the immutable uploaded Version, sole 100-percent serving Version, exact D1/DO/R2 identities and allowlist, one Auth ownerSubject Service, no Container or legacy billing/throttles, unchanged non-versioned topology, and public discovery and login start",
+        reversal: "records the exact predecessor Version for a separately reviewed historical restore only while its data and Auth contracts remain compatible; never rewrites D1, DO or R2 state",
+        "failure-handling": "an ambiguous upload or activation prints incomplete with known Version and tag; no automatic retry or rollback, and provider history must be reconciled before a new attempt",
+      },
+    },
     {
       surface: "takosumi-runner-next-staging",
       target: "cloudflare-worker:takosumi-runner-next-staging",
@@ -804,6 +826,12 @@ if (
     process.argv.slice(3),
     PLATFORM_STAGING_CODE.environment,
   );
+  process.exit(0);
+}
+
+if (selected === PLATFORM_STAGING_TOPOLOGY.surface) {
+  const { runPlatformStageTopologyRelease } = await import("./platform-worker-release.ts");
+  await runPlatformStageTopologyRelease(process.argv.slice(3));
   process.exit(0);
 }
 

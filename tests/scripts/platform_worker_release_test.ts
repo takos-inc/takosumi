@@ -1758,6 +1758,41 @@ test("routine code publishes once and refuses production", async () => {
   ).rejects.toThrow("platform_worker_code_action_invalid");
 });
 
+test("external OIDC staging Version and status do not claim a Runner Container", async () => {
+  const source = codeConfigSource()
+    .replace('[[services]]\nbinding = "HOSTED"\nservice = "takosumi-hosted-staging"',
+      '[[services]]\nbinding = "TAKOSUMI_CAPSULE_OWNER_SUBJECT"\nservice = "takosumi-auth-staging"\nentrypoint = "CapsuleOwnerSubject"')
+    .replace(/^TAKOSUMI_PLATFORM_EXTENSIONS = .*$/mu, 'TAKOSUMI_PLATFORM_EXTENSIONS = "[]"')
+    .replace(/^\[\[containers\]\]\nclass_name = "OpenTofuRunnerObject"\nimage = "[^"]+"\n/mu, "")
+    .replace('[vars]\n', '[vars]\nTAKOSUMI_SHARED_AUTH_PROFILE = "shared-account"\nTAKOSUMI_SHARED_AUTH_ORIGIN = "https://app-staging.takosumi.com"\nTAKOSUMI_SHARED_AUTH_ISSUER = "https://auth-staging.takos.jp"\nTAKOSUMI_TAKOFORM_RUNNER_MODE = "required"\n');
+  assertConfigTargetsSource(source, "staging");
+  const version = JSON.parse(codeVersionSource(source, STATUS_VERSION_ID, { tag: "fixture", message: "fixture" }));
+  version.resources.script_runtime.containers = [];
+  version.resources.bindings = version.resources.bindings.filter((binding: { name: string }) =>
+    !["TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", "TAKOSUMI_RUNNER_ARTIFACT_DIGEST", "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST"].includes(binding.name));
+  const encoded = JSON.stringify(version);
+  expect(assertPlatformWorkerCodeVersionMatchesConfig(encoded, source, "takosumi-hosted-staging", CODE_SECRETS)).toMatchObject({ handlers: ["fetch", "scheduled"] });
+  const directory = mkdtempSync(join(tmpdir(), "takosumi-no-container-status-"));
+  const path = join(directory, "wrangler.staging.toml");
+  try {
+    writeFileSync(path, source);
+    const operations: string[] = [];
+    const status = await inspectPlatformWorkerStatus(path, "staging", {
+      command: async (argv) => {
+        operations.push(argv.slice(1, 3).join(" "));
+        if (argv[1] === "deployments") return { exitCode: 0, stdout: JSON.stringify({ versions: [{ version_id: STATUS_VERSION_ID, percentage: 100 }] }), stderr: "" };
+        if (argv[1] === "versions") return { exitCode: 0, stdout: encoded, stderr: "" };
+        throw new Error("unexpected provider operation");
+      },
+    });
+    expect(status).not.toHaveProperty("container");
+    expect(status).not.toHaveProperty("runnerImage");
+    expect(operations).toEqual(["deployments status", "versions view", "deployments status"]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("routine code reports the source provenance of a clean checkout", async () => {
   const result = await exerciseCodeLane({ codeSource: "clean" });
   expect(result).toMatchObject({ error: undefined, uploadCount: 1, activationCount: 1 });

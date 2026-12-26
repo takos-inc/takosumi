@@ -60,6 +60,10 @@ import {
   runnerImageRuntimeInputPlanProofFromBuildRecord,
   type RunnerImageRuntimeInputPlanProof,
 } from "./runner-image-release-contract.ts";
+import {
+  assertStageTopologyProtectedBindings,
+  assertStageTopologyTarget,
+} from "./platform-stage-topology.ts";
 
 export {
   injectPlatformSourcePaths,
@@ -2011,8 +2015,8 @@ export type PlatformWorkerStatusReport = Readonly<{
   fetchHandler: true;
   bindings: readonly Readonly<{ name: string; type: string }>[];
   configSha256: string;
-  runnerImage: string;
-  container: Readonly<{
+  runnerImage?: string;
+  container?: Readonly<{
     id: string;
     name: string;
     state: string;
@@ -2106,7 +2110,7 @@ type PlatformWorkerCodeAuthority = Readonly<{
   versionId: string;
   version: PlatformWorkerCodeVersionAuthority;
   secrets: readonly string[];
-  container: PlatformContainerState;
+  container: PlatformContainerState | null;
   topology: PlatformWorkerCodeTopology;
 }>;
 
@@ -2118,6 +2122,183 @@ class PlatformWorkerCodeAuthorityDriftError extends Error {
     readonly containerFields?: readonly string[],
   ) {
     super("platform_worker_code_authority_drift");
+  }
+}
+
+/**
+ * One staging-only ADR 0045 transition. The old serving Version is the source
+ * of truth because its historic operator config no longer describes it. This
+ * lane never plans against production and never changes a D1, R2 or DO ID.
+ */
+export async function runPlatformStageTopologyRelease(
+  argv: readonly string[],
+  runtime: PlatformWorkerCodeRuntime = {},
+): Promise<void> {
+  const action = argv[0];
+  if (action !== "plan" && action !== "apply") throw new Error("platform_stage_topology_action_invalid");
+  const args = new Map<string, string>();
+  for (let index = 1; index < argv.length; index += 2) {
+    const key = argv[index], value = argv[index + 1];
+    if (!key || !value || args.has(key) || !["--config", "--predecessor", "--issuer-version", "--confirmation", "--reviewer"].includes(key)) {
+      throw new Error("platform_stage_topology_arguments_invalid");
+    }
+    args.set(key, value);
+  }
+  const configPath = args.get("--config");
+  const predecessor = args.get("--predecessor");
+  const issuerVersion = args.get("--issuer-version");
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+  if (!configPath || !isAbsolute(configPath) || !predecessor || !uuid.test(predecessor) ||
+    !issuerVersion || !uuid.test(issuerVersion) ||
+    (action === "plan" && args.size !== 3) ||
+    (action === "apply" && (args.size !== 5 || !SHA256.test(args.get("--confirmation") ?? "") ||
+      !/^operator:[A-Za-z0-9._@-]{3,128}$/u.test(args.get("--reviewer") ?? "")))) {
+    throw new Error("platform_stage_topology_arguments_invalid");
+  }
+  const root = runtime.repositoryRoot ?? ROOT;
+  const command = runtime.command ?? requiredCommand;
+  const configBytes = readStablePhysicalBytes(configPath, "platform_stage_topology_config_invalid");
+  const source = new TextDecoder("utf-8", { fatal: true }).decode(configBytes);
+  assertConfigTargetsSource(source, "staging");
+  assertStageTopologyTarget(source);
+  const pin = readPlatformReleaseSourcePin(configPath);
+  if (!runtime.assertSelectedSource) {
+    assertPinnedSourceRoot(pin);
+    await assertCleanAndPushed(root, "staging");
+  }
+  else runtime.assertSelectedSource(configPath);
+  const projection = createPlatformDryRunConfig(source, configPath, root);
+  let output: string | undefined;
+  let secondOutput: string | undefined;
+  let activationConfig: PlatformDryRunConfig | undefined;
+  let mutation: "none" | "upload" | "activate" = "none";
+  let tag: string | undefined;
+  let candidateVersionId: string | undefined;
+  try {
+    const accountId = platformContainerAccountIdFromConfig(projection.path);
+    const workerName = platformTargetForEnvironment("staging").workerName;
+    const issuerPath = `/workers/scripts/${AUTH_STAGING_WORKER}/versions/${issuerVersion}`;
+    const nativeRead = runtime.nativeRead ?? await platformWorkerCodeNativeReader(
+      projection.path, accountId, workerName, command, "capsule-owner-subject", issuerPath,
+    );
+    const readTopologyFence = async () => {
+      const encoded = encodeURIComponent(workerName);
+      const [scripts, settings, subdomain, schedules, domains] = await Promise.all([
+        nativeRead("/workers/scripts"),
+        nativeRead(`/workers/scripts/${encoded}/script-settings`),
+        nativeRead(`/workers/scripts/${encoded}/subdomain`),
+        nativeRead(`/workers/scripts/${encoded}/schedules`),
+        nativeRead(`/workers/domains?service=${encoded}&environment=production`),
+      ]);
+      const entries = scripts.result;
+      if (!Array.isArray(entries) || entries.filter((item) => record(item) && item.id === workerName).length !== 1) {
+        throw new Error("platform_stage_topology_provider_shape_invalid");
+      }
+      const script = entries.find((item) => record(item) && item.id === workerName);
+      if (!record(script) || !Array.isArray(script.routes)) throw new Error("platform_stage_topology_provider_shape_invalid");
+      return { routes: script.routes, settings: settings.result, subdomain: subdomain.result,
+        schedules: schedules.result, domains: domains.result };
+    };
+    const assertIssuer = async () => {
+      const deployments = (await nativeRead(apiKeyIssuerDeployments)).result;
+      if (!hasCapsuleOwnerHandler((await nativeRead(issuerPath)).result, issuerVersion) ||
+        !record(deployments) || !Array.isArray(deployments.deployments) ||
+        !record(deployments.deployments[0]) ||
+        parseServingVersion(JSON.stringify(deployments.deployments[0])) !== issuerVersion) {
+        throw new Error("platform_stage_topology_issuer_changed");
+      }
+    };
+    await assertIssuer();
+    const serving = await readServingVersion(projection.path, command);
+    if (serving !== predecessor) throw new Error("platform_stage_topology_predecessor_changed");
+    const beforeSource = await readPlatformWorkerCodeVersion(projection.path, serving, command);
+    const before = JSON.parse(beforeSource) as unknown;
+    const topologyFence = await readTopologyFence();
+    assertPublishedVersion(beforeSource, platformTargetForEnvironment("staging").hostedService);
+    if (!record(before) || before.id !== predecessor) throw new Error("platform_stage_topology_predecessor_invalid");
+    const expectedMigrationTag = (Bun.TOML.parse(source) as Record<string, any>).migrations?.at(-1)?.tag;
+    if (!record(before) || !record(before.resources) || !record(before.resources.script_runtime) ||
+      before.resources.script_runtime.migration_tag !== expectedMigrationTag ||
+      !Array.isArray(before.resources.script_runtime.containers) ||
+      before.resources.script_runtime.containers.length !== 1) {
+      throw new Error("platform_stage_topology_migration_predecessor_invalid");
+    }
+    const secrets = await readSecretNames(projection.path, command);
+    if (!secrets.includes("TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET") ||
+      !secrets.includes("TAKOSUMI_SHARED_AUTH_SESSION_SECRET")) {
+      throw new Error("platform_stage_topology_rp_secrets_missing");
+    }
+    await (runtime.runScopedGate ?? (() => runPlatformWorkerCodeGate(command, root)))();
+    const dashboard = await (runtime.buildDashboard ?? ((selected) => buildPlatformDashboardOnce(selected, command, root)))("staging");
+    output = createGlobalTransientDirectory("takosumi-stage-topology-");
+    const dryRun = await buildPlatformWorkerCodeDryRunSeal(projection.path, output, command, root);
+    const entryPath = platformWorkerCodeEntrypoint(dryRun, output);
+    const entryDigest = digest(readStablePhysicalBytes(entryPath, "platform_stage_topology_bundle_invalid"));
+    secondOutput = createGlobalTransientDirectory("takosumi-stage-topology-check-");
+    const secondDryRun = await buildPlatformWorkerCodeDryRunSeal(projection.path, secondOutput, command, root);
+    const secondEntry = platformWorkerCodeEntrypoint(secondDryRun, secondOutput);
+    if (!platformWorkerCodeEqual(dryRun, secondDryRun) ||
+      entryDigest !== digest(readStablePhysicalBytes(secondEntry, "platform_stage_topology_bundle_invalid"))) {
+      throw new Error("platform_stage_topology_bundle_not_reproducible");
+    }
+    const confirmation = digest(new TextEncoder().encode(JSON.stringify({
+      kind: "takosumi.platform-stage-topology@v1", configSha256: digest(configBytes),
+      sourceAuthoritySha256: platformReleaseSourceAuthorityDigest(pin),
+      predecessor, issuerVersion, entryDigest, dashboardDigest: dashboard.digest,
+      predecessorBindingsSha256: digest(new TextEncoder().encode(JSON.stringify((before as any).resources.bindings))),
+      secretNamesSha256: digest(new TextEncoder().encode(JSON.stringify(secrets))),
+    })));
+    if (action === "plan") {
+      process.stdout.write(`${JSON.stringify({ kind: "takosumi.platform-stage-topology-plan@v1", status: "planned", confirmation, predecessorVersionId: predecessor, issuerVersionId: issuerVersion, entryDigest, dashboardDigest: dashboard.digest, configSha256: digest(configBytes) })}\n`);
+      return;
+    }
+    if (args.get("--confirmation") !== confirmation) throw new Error("platform_stage_topology_confirmation_mismatch");
+    if (await readServingVersion(projection.path, command) !== predecessor ||
+      JSON.stringify(secrets) !== JSON.stringify(await readSecretNames(projection.path, command)) ||
+      !platformWorkerCodeEqual(topologyFence, await readTopologyFence()) ||
+      JSON.stringify(before) !== JSON.stringify(JSON.parse(await readPlatformWorkerCodeVersion(projection.path, predecessor, command)))) {
+      throw new Error("platform_stage_topology_predecessor_changed");
+    }
+    await assertIssuer();
+    assertPlatformWorkerCodeInputUnchanged(configPath, configBytes);
+    projection.assertUnchanged();
+    if (!platformWorkerCodeEqual(dryRun, dashboardAssetTreeSeal(output))) throw new Error("platform_stage_topology_bundle_drift");
+    if (!platformWorkerCodeEqual(dashboard, dashboardAssetTreeSeal(resolve(root, "dashboard/dist")))) {
+      throw new Error("platform_stage_topology_dashboard_drift");
+    }
+    tag = `tks-stg-topology-${randomBytes(16).toString("hex")}`;
+    mutation = "upload";
+    const uploaded = await command([WRANGLER, "versions", "upload", entryPath, "--no-bundle", "--config", projection.path, "--tag", tag, "--message", `takosumi-stage-topology ${entryDigest}`, "--strict"], undefined, root);
+    candidateVersionId = parseUploadedVersion(`${uploaded.stdout}\n${uploaded.stderr}`);
+    const candidateSource = await readPlatformWorkerCodeVersion(projection.path, candidateVersionId, command);
+    assertPublishedVersion(candidateSource, platformTargetForEnvironment("staging").hostedService, candidateVersionId, tag, `takosumi-stage-topology ${entryDigest}`);
+    assertPlatformWorkerCodeVersionMatchesConfig(candidateSource, source, platformTargetForEnvironment("staging").hostedService, secrets);
+    assertStageTopologyProtectedBindings(before, JSON.parse(candidateSource));
+    if (await readServingVersion(projection.path, command) !== predecessor ||
+      !platformWorkerCodeEqual(topologyFence, await readTopologyFence())) throw new Error("platform_stage_topology_predecessor_changed");
+    await assertIssuer();
+    activationConfig = createPlatformWorkerCodeActivationConfig(workerName, accountId);
+    mutation = "activate";
+    await command([WRANGLER, "versions", "deploy", `${candidateVersionId}@100%`, "--config", activationConfig.path, "--message", `takosumi-stage-topology ${entryDigest}`, "--yes"], undefined, root);
+    if (await readServingVersion(projection.path, command) !== candidateVersionId) throw new Error("platform_stage_topology_activation_readback_mismatch");
+    const activeSource = await readPlatformWorkerCodeVersion(projection.path, candidateVersionId, command);
+    assertStageTopologyProtectedBindings(before, JSON.parse(activeSource));
+    assertPlatformWorkerCodeVersionMatchesConfig(activeSource, source, platformTargetForEnvironment("staging").hostedService, secrets);
+    await readPlatformWorkerCodeTopology(source, workerName, nativeRead);
+    if (!platformWorkerCodeEqual(topologyFence, await readTopologyFence())) throw new Error("platform_stage_topology_nonversioned_drift");
+    await readPlatformWorkerCodePublicEndpoints("staging", candidateVersionId, true, runtime, false);
+    await assertIssuer();
+    if (await readServingVersion(projection.path, command) !== candidateVersionId) throw new Error("platform_stage_topology_activation_readback_mismatch");
+    process.stdout.write(`${JSON.stringify({ kind: "takosumi.platform-stage-topology-result@v1", status: "ready", predecessorVersionId: predecessor, deployedVersionId: candidateVersionId, releaseTag: tag, entryDigest, dashboardDigest: dashboard.digest, reviewer: args.get("--reviewer") })}\n`);
+  } catch (error) {
+    if (mutation === "none") throw error;
+    process.stdout.write(`${JSON.stringify({ kind: "takosumi.platform-stage-topology-result@v1", status: "incomplete", mutation, predecessorVersionId: predecessor, candidateVersionId, releaseTag: tag, recovery: "inspect immutable Version and deployment history; do not retry upload or activation" })}\n`);
+    throw new Error("platform_stage_topology_incomplete", { cause: error });
+  } finally {
+    activationConfig?.dispose();
+    projection.dispose();
+    if (output) rmSync(output, { recursive: true, force: true });
+    if (secondOutput) rmSync(secondOutput, { recursive: true, force: true });
   }
 }
 
@@ -2414,9 +2595,12 @@ function capsuleOwnerConfigured(config: Record<string, unknown>, environment: Pl
   if (!matches.length && !(capsuleOwnerService.binding in vars)) return false;
   const expectedService = environment === "production" ? productionCapsuleOwnerService : capsuleOwnerService;
   const expectedOrigin = platformTargetForEnvironment(environment).origin;
+  const directOidc = vars.TAKOSUMI_SHARED_AUTH_ISSUER === (environment === "staging" ? AUTH_STAGING_ISSUER : "https://auth.takos.jp") &&
+    vars.TAKOSUMI_SHARED_AUTH_ORIGIN === expectedOrigin;
+  const legacyShared = vars.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
+    vars.TAKOSUMI_SHARED_AUTH_ORIGIN === expectedOrigin;
   if (vars.TAKOSUMI_ENVIRONMENT !== environment ||
-      vars.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account" ||
-      vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== expectedOrigin ||
+      !(directOidc || legacyShared) ||
       capsuleOwnerService.binding in vars || !platformWorkerCodeEqual(matches, [expectedService])) {
     throw new Error("platform_worker_capsule_owner_subject_config_invalid");
   }
@@ -2700,19 +2884,19 @@ async function confirmPlatformWorkerCode(args: readonly string[], runtime: Platf
     await assertServing();
     const versionSource = await readPlatformWorkerCodeVersion(projection.path, version, command);
     assertPublishedVersion(versionSource, target.hostedService, version, tag, `takosumi-platform-staging-code ${entryDigest}`);
-    const runnerImage = configuredRunnerImage(projection.path);
-    const expectedSource = injectPlatformExecutionEvidencePins(source, {
+    const runnerImage = runnerImageForExecutionEvidence(source);
+    const expectedSource = runnerImage ? injectPlatformExecutionEvidencePins(source, {
       controllerArtifactDigest: entryDigest,
       runnerArtifactDigest: entryDigest,
       executorArtifactDigest: runnerImage.slice(runnerImage.lastIndexOf("@") + 1) as `sha256:${string}`,
-    });
+    }) : source;
     const nativeRead = runtime.nativeRead ?? await platformWorkerCodeNativeReader(
       projection.path, platformContainerAccountIdFromConfig(projection.path), target.workerName, command,
     );
     const authority = await readPlatformWorkerCodeAuthority(
       projection.path, expectedSource, environment, false, command, nativeRead, { id: version, source: versionSource },
     );
-    assertPlatformContainerComplete(authority.container, runnerImage);
+    if (runnerImage && authority.container) assertPlatformContainerComplete(authority.container, runnerImage);
     await readPlatformWorkerCodePublicEndpoints(
       environment,
       version,
@@ -2932,7 +3116,7 @@ async function runPlatformWorkerCodePublication(
   let candidateVersionId: string | undefined;
   let observedServingVersionId: string | undefined;
   try {
-    const runnerImage = configuredRunnerImage(initialConfig.path);
+    const runnerImage = runnerImageForExecutionEvidence(configSource);
     const workerName = platformTargetForEnvironment(environment).workerName;
     const issuerVersionPath = capsuleOwner
       ? "/workers/scripts/" + AUTH_STAGING_WORKER + "/versions/" + activation.dependencyVersion
@@ -2976,7 +3160,7 @@ async function runPlatformWorkerCodePublication(
         command,
         nativeRead,
         servingVersion,
-        priorPins && activation
+        priorPins && activation && runnerImage
           ? [activation.entryDigest, activation.entryDigest, runnerImage.slice(runnerImage.lastIndexOf("@") + 1)]
           : undefined,
       );
@@ -2991,7 +3175,7 @@ async function runPlatformWorkerCodePublication(
         !baseline.version.namedHandlers.some(item => record(item) && item.name === workspaceDirectoryName)))) {
       throw new Error(activationError("predecessor_invalid"));
     }
-    if (!transition && !resume && isPlatformCodeRunnerStarting(baseline.container, runnerImage)) {
+    if (!transition && !resume && baseline.container && runnerImage && isPlatformCodeRunnerStarting(baseline.container, runnerImage)) {
       const ready = await waitForPlatformCodeRunnerStartup(
         initialConfig.path,
         baseline.container,
@@ -3019,7 +3203,8 @@ async function runPlatformWorkerCodePublication(
       throw new Error(activationError("predecessor_changed"));
     }
     await assertActivationDependency();
-    assertPlatformContainerComplete(baseline.container, runnerImage);
+    if (runnerImage && baseline.container) assertPlatformContainerComplete(baseline.container, runnerImage);
+    if (Boolean(runnerImage) !== Boolean(baseline.container)) throw new Error("platform_worker_code_container_mismatch");
 
     await (runtime.runScopedGate ??
       (() => runPlatformWorkerCodeGate(command, root)))();
@@ -3055,14 +3240,9 @@ async function runPlatformWorkerCodePublication(
       initialSeal,
       initialOutput,
     );
-    const pins = platformExecutionEvidenceReleasePins(
-      readStablePhysicalBytes(
-        initialEntry,
-        "platform_worker_code_bundle_invalid",
-      ),
-      runnerImage,
-    );
-    const finalSource = injectPlatformExecutionEvidencePins(configSource, pins);
+    const initialBytes = readStablePhysicalBytes(initialEntry, "platform_worker_code_bundle_invalid");
+    const pins = runnerImage ? platformExecutionEvidenceReleasePins(initialBytes, runnerImage) : undefined;
+    const finalSource = pins ? injectPlatformExecutionEvidencePins(configSource, pins) : configSource;
     finalConfig = createPlatformDryRunConfigForPaths(
       platformWorkerCodeWithoutMigrations(finalSource),
       parsed.config,
@@ -3089,7 +3269,10 @@ async function runPlatformWorkerCodePublication(
       "platform_worker_code_bundle_invalid",
     );
     const entryDigest = digest(finalBytes);
-    if (entryDigest !== pins.controllerArtifactDigest) {
+    if (pins && entryDigest !== pins.controllerArtifactDigest) {
+      throw new Error("platform_worker_code_bundle_digest_drift");
+    }
+    if (!pins && !platformWorkerCodeEqual(initialSeal, finalSeal)) {
       throw new Error("platform_worker_code_bundle_digest_drift");
     }
     if (activation && entryDigest !== activation.entryDigest) {
@@ -3359,7 +3542,9 @@ async function readPlatformWorkerCodeAuthority(
   const [versionSource, secrets, container] = await Promise.all([
     servingVersion?.source ?? readPlatformWorkerCodeVersion(configPath, versionId, command),
     readSecretNames(configPath, command),
-    readPlatformContainer(configPath, environment, command),
+    runnerImageForExecutionEvidence(source)
+      ? readPlatformContainer(configPath, environment, command)
+      : Promise.resolve(null),
   ]);
   return {
     versionId,
@@ -3368,7 +3553,7 @@ async function readPlatformWorkerCodeAuthority(
       source,
       platformTargetForEnvironment(environment).hostedService,
       secrets,
-      { allowPriorPins, expectedPriorPins },
+      { allowPriorPins: allowPriorPins && container !== null, expectedPriorPins },
     ),
     secrets,
     container,
@@ -3447,7 +3632,7 @@ function assertPlatformWorkerCodeAuthorityUnchanged(
     }
   }
   if (sections.length > 0) {
-    const containerFields = sections.includes("container")
+    const containerFields = sections.includes("container") && baseline.container && current.container
       ? platformContainerDriftFields(baseline.container, current.container)
       : undefined;
     throw new PlatformWorkerCodeAuthorityDriftError(sections, containerFields);
@@ -3921,7 +4106,7 @@ export async function inspectPlatformWorkerStatus(
     runtime.repositoryRoot ?? ROOT,
   );
   try {
-    const runnerImage = configuredRunnerImage(projection.path);
+    const runnerImage = runnerImageForExecutionEvidence(configSource);
     const servingVersionId = await readServingVersion(
       projection.path,
       runtime.command,
@@ -3941,12 +4126,10 @@ export async function inspectPlatformWorkerStatus(
       servingVersionId,
       configSource,
     );
-    const container = await readPlatformContainer(
-      projection.path,
-      environment,
-      runtime.command,
-    );
-    assertPlatformContainerComplete(container, runnerImage);
+    const container = runnerImage
+      ? await readPlatformContainer(projection.path, environment, runtime.command)
+      : null;
+    if (container && runnerImage) assertPlatformContainerComplete(container, runnerImage);
     const finalServingVersionId = await readServingVersion(
       projection.path,
       runtime.command,
@@ -3974,8 +4157,8 @@ export async function inspectPlatformWorkerStatus(
       fetchHandler: true,
       bindings,
       configSha256: digest(configBytes),
-      runnerImage,
-      container: {
+      ...(runnerImage ? { runnerImage } : {}),
+      ...(container ? { container: {
         id: container.id,
         name: container.name,
         state: container.state,
@@ -3989,7 +4172,7 @@ export async function inspectPlatformWorkerStatus(
           scheduling: 0,
           errorCount: 0,
         },
-      },
+      } } : {}),
       ...(sourcePin === undefined ? {} : { sourcePin }),
     };
   } finally {
@@ -6635,7 +6818,8 @@ export function assertPlatformWorkerStatusVersion(
     throw new Error("platform_worker_release_status_version_invalid");
   }
   const bindings: unknown[] = resources.bindings;
-  const names = [...REQUIRED_BINDINGS] as string[];
+  const directOidc = bindings.some((entry) => record(entry) && entry.name === "TAKOSUMI_SHARED_AUTH_ISSUER" && entry.type === "plain_text");
+  const names = REQUIRED_BINDINGS.filter((name) => !(name === "HOSTED" && directOidc)) as string[];
   if (configSource !== undefined) {
     const config = Bun.TOML.parse(configSource) as Record<string, unknown>;
     const environment = expectedHostedService === runnerBillingService.service ? "staging" : "production";
@@ -6754,7 +6938,7 @@ export function assertPlatformWorkerCodeVersionMatchesConfig(
   ]);
   const assets = config.assets;
   const migrations = platformWorkerCodeRecords(config.migrations);
-  const containers = platformWorkerCodeRecords(config.containers);
+  const containers = config.containers === undefined ? [] : platformWorkerCodeRecords(config.containers);
   const ephemeralRunnerRequired =
     record(config.vars) && config.vars.TAKOSUMI_TAKOFORM_RUNNER_MODE === "required";
   const runtimeContainers = runtime.containers === undefined ? [] : runtime.containers;
@@ -7579,7 +7763,6 @@ type PlatformContainerRolloutProof = Readonly<{
 
 function platformContainerAccountIdFromConfig(configPath: string): string {
   let source: string;
-  let image: string;
   try {
     source = new TextDecoder("utf-8", { fatal: true }).decode(
       readStablePhysicalBytes(
@@ -7587,13 +7770,15 @@ function platformContainerAccountIdFromConfig(configPath: string): string {
         "platform_worker_release_config_source_invalid",
       ),
     );
-    image = platformRunnerImageRange(source).image;
   } catch {
     throw new Error("platform_worker_release_config_source_invalid");
   }
+  const image = runnerImageForExecutionEvidence(source);
   const registryPrefix = "registry.cloudflare.com/";
-  const accountId = image.slice(registryPrefix.length).split("/", 1)[0];
-  if (!/^[0-9a-f]{32}$/u.test(accountId)) {
+  const imageAccountId = image?.slice(registryPrefix.length).split("/", 1)[0];
+  const parsed = Bun.TOML.parse(source) as Record<string, unknown>;
+  const accountId = imageAccountId ?? parsed.account_id ?? process.env.CLOUDFLARE_ACCOUNT_ID;
+  if (typeof accountId !== "string" || !/^[0-9a-f]{32}$/u.test(accountId)) {
     throw new Error("platform_worker_release_container_account_invalid");
   }
   for (const line of source.split(/\r?\n/u)) {
