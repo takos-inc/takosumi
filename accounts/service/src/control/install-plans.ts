@@ -3,6 +3,7 @@ import type {
   CreateGitInstallPlanRequest,
   GitInstallPlan,
   GitInstallPlanDiagnostic,
+  GitInstallExecutionReviewAcknowledgment,
   GitInstallPlanInvalidation,
   GitInstallPlanInterfaceLinkRequest,
   GitInstallPlanInterfaceRequirement,
@@ -11,6 +12,7 @@ import type {
   GitInstallPlanSourceRequest,
   JsonValue,
   ListOpenGitInstallPlansResponse,
+  OperatorInstallExecutionReview,
   PatchGitInstallPlanRequest,
 } from "takosumi-contract";
 import {
@@ -142,6 +144,7 @@ const CONNECTION_REFERENCE_PATTERN = /^conn_[0-9A-Za-z]{8,64}$/u;
 const PROVIDER_SOURCE_PATTERN =
   /^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?\/[a-z0-9_-]+\/[a-z0-9_-]+$/u;
 const MAX_PROVIDER_BINDINGS = 32;
+const PRICE_REVIEW_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
 /**
  * POST/GET /api/v1/workspaces/:workspaceId/install-plans (Workspace auth is
@@ -282,12 +285,17 @@ export async function handleWorkspaceInstallPlans(
       : ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject) === false) {
       return errorJson("runner_profile_unavailable", "Choose an available Runner profile in settings.", 400, ctx.request);
     }
+    const paidReview = await paidPreparationReviewAtCreate(
+      ctx, workspaceId, options.accountInstall === true, selected, catalog, attempt.executionReview,
+    );
+    if (paidReview instanceof Response) return paidReview;
     // Preserve the accepted connection's provider for display on replay.
     // The Run assignment and spending approval are still verified separately.
     const compute = delegateCapsuleId ? undefined
       : installComputeProvider(ctx, workspaceId, selected, catalog);
     const attemptPlan: StoredGitInstallPlan = {
       ...(compute ? { runnerComputeProvider: compute } : {}),
+      ...(paidReview ? { operatorExecutionReview: paidReview } : {}),
       id: installPlanId(),
       workspaceId,
       createdBy: ctx.session.subject,
@@ -326,6 +334,19 @@ export async function handleWorkspaceInstallPlans(
     );
   }
   const request = parsed!;
+  // The older one-shot plan has no pre-install paid review. It must not start
+  // paid Source sync or compatibility through the implicit default/profile.
+  const legacySelected = request.initialConfiguration?.runnerProfileId;
+  if (!request.preflight && legacySelected) {
+    const catalog = await selectableRunners(ctx, workspaceId);
+    if (!catalog.ids.includes(legacySelected)) {
+      return errorJson("runner_profile_unavailable", "Choose an available Runner profile in settings.", 400, ctx.request);
+    }
+    if (catalog.operatorIds?.includes(legacySelected)) return paidPreparationRequired(ctx);
+  } else if (!request.preflight &&
+    ctx.operations.defaultInstallComputeProvider?.(ctx.session.subject, workspaceId) === "operator") {
+    return paidPreparationRequired(ctx);
+  }
   let preflightAuthority:
     | {
         readonly installConfigDigest: string;
@@ -477,7 +498,13 @@ export async function handleInstallPlans(
     return saveInstallRunnerPreference(ctx, method);
   }
   if (segments[0] === "install-plans" && segments.length === 1) {
-    if (method !== "POST") return methodNotAllowed("POST");
+    if (method === "GET") {
+      if (!canUseRunnerPreference(ctx)) {
+        return errorJson("forbidden", "An account session is required to list personal installs.", 403, ctx.request);
+      }
+      return await listOpenInstallAttempts(ctx, undefined);
+    }
+    if (method !== "POST") return methodNotAllowed("GET, POST");
     // An account credential installs for its account. The one other credential
     // is an operator-designated delegate app's own token (Takos), which
     // installs for its user exactly as the user's session would: the new app
@@ -670,11 +697,19 @@ export async function listOpenInstallAttempts(
   }
   // The store applies the open filter (including never-applied Capsules)
   // before its limit. A read-only listing never settles anything.
-  const candidates = await ctx.operations.gitInstallPlans.listOpenAttempts({
-    ...(workspaceId === undefined ? {} : { workspaceId }),
-    actorSubject: ctx.session.subject,
-    limit: GIT_INSTALL_ATTEMPT_LIST_LIMIT,
-  });
+  const candidates = workspaceId !== undefined
+    ? await ctx.operations.gitInstallPlans.listOpenAttempts({
+        workspaceId, actorSubject: ctx.session.subject, limit: GIT_INSTALL_ATTEMPT_LIST_LIMIT,
+      })
+    : (await Promise.all((await ctx.operations.workspaces.listWorkspacesByOwner(ctx.session.subject))
+        .filter((workspace) => workspace.type === "personal" &&
+          workspace.ownerUserId === ctx.session.subject)
+        .map((workspace) => ctx.operations.gitInstallPlans.listOpenAttempts({
+          workspaceId: workspace.id, actorSubject: ctx.session.subject,
+          limit: GIT_INSTALL_ATTEMPT_LIST_LIMIT,
+        })))).flat()
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+      .slice(0, GIT_INSTALL_ATTEMPT_LIST_LIMIT);
   const installPlans: GitInstallPlanResponse[] = [];
   for (const plan of candidates) {
     // Defense in depth for a store without a co-located Capsule reader.
@@ -691,12 +726,16 @@ export async function listOpenInstallAttempts(
     : { ids: [], names: undefined, images: undefined, operatorIds: undefined };
   let preference;
   let defaultRunnerAvailable;
+  let runnerExecutionReviews: Readonly<Record<string, OperatorInstallExecutionReview>> | undefined;
   if (ctx.url.searchParams.get("runnerProfiles") === "1" && canUseRunnerPreference(ctx)) {
     try {
       preference = await readRunnerPreference(ctx, workspaceId);
       defaultRunnerAvailable = ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject);
       const denied = await recheckRunnerSettingsAccess(ctx, workspaceId);
       if (denied) return denied;
+      runnerExecutionReviews = await operatorExecutionReviews(ctx, workspaceId, operatorIds ?? []);
+      const stale = await recheckRunnerSettingsAccess(ctx, workspaceId);
+      if (stale) return stale;
     } catch {
       return runnerSettingsUnavailable(ctx);
     }
@@ -709,6 +748,7 @@ export async function listOpenInstallAttempts(
     ...(names ? { runnerConnectionNames: names } : {}),
     ...(images ? { runnerImages: images } : {}),
     ...(operatorIds?.length ? { operatorRunnerProfileIds: operatorIds } : {}),
+    ...(runnerExecutionReviews ? { runnerExecutionReviews } : {}),
   };
   return json(body, 200, { "cache-control": "no-store" });
 }
@@ -747,9 +787,30 @@ export async function saveInstallRunnerPreference(
   method: string,
   workspaceId?: string,
 ): Promise<Response> {
-  if (method !== "PUT") return methodNotAllowed("PUT");
+  if (method !== "PUT" && method !== "GET") return methodNotAllowed("GET, PUT");
   if (!canUseRunnerPreference(ctx)) {
     return errorJson("forbidden", "An account session is required to update Runner settings.", 403, ctx.request);
+  }
+  if (method === "GET") {
+    try {
+      const preference = await readRunnerPreference(ctx, workspaceId);
+      if (!preference) return runnerSettingsUnavailable(ctx);
+      const catalog = await selectableRunners(ctx, workspaceId);
+      const denied = await recheckRunnerSettingsAccess(ctx, workspaceId);
+      if (denied) return denied;
+      const reviews = await operatorExecutionReviews(ctx, workspaceId, catalog.operatorIds ?? []);
+      const stale = await recheckRunnerSettingsAccess(ctx, workspaceId);
+      if (stale) return stale;
+      return json({ runnerPreference: preference, installPlans: [],
+        ...(catalog.ids.length ? { runnerProfileIds: catalog.ids } : {}),
+        ...(catalog.names ? { runnerConnectionNames: catalog.names } : {}),
+        ...(catalog.images ? { runnerImages: catalog.images } : {}),
+        ...(catalog.operatorIds?.length ? { operatorRunnerProfileIds: catalog.operatorIds } : {}),
+        ...(reviews ? { runnerExecutionReviews: reviews } : {}),
+      } satisfies ListOpenGitInstallPlansResponse, 200, { "cache-control": "no-store" });
+    } catch {
+      return runnerSettingsUnavailable(ctx);
+    }
   }
   const body = await readJsonObject(ctx.request);
   const id = body?.runnerProfileId;
@@ -777,6 +838,37 @@ export async function saveInstallRunnerPreference(
   }
 }
 
+async function currentOperatorExecutionReview(
+  ctx: ControlDispatchContext, workspaceId: string | undefined, runnerProfileId: string,
+): Promise<OperatorInstallExecutionReview> {
+  try {
+    const review = await ctx.operations.readOperatorInstallExecutionReview?.({
+      accountId: ctx.session.subject,
+      ...(workspaceId ? { workspaceId } : {}),
+      runnerProfileId,
+    });
+    if (review?.status === "ready") {
+      return PRICE_REVIEW_ID.test(review.priceReviewId)
+        ? { status: "ready", priceReviewId: review.priceReviewId }
+        : { status: "unavailable" };
+    }
+    if (review && ["unavailable", "connection_required", "connection_expired", "connection_unverified",
+      "connection_ambiguous", "connection_host_mismatch", "payment_required", "payment_method_required",
+      "billing_permission_required", "spending_limit_reached"].includes(review.status)) return { status: review.status };
+  } catch {
+    // No remote diagnostic is public authority or a payment prompt.
+  }
+  return { status: "unavailable" };
+}
+
+async function operatorExecutionReviews(
+  ctx: ControlDispatchContext, workspaceId: string | undefined, ids: readonly string[],
+): Promise<Readonly<Record<string, OperatorInstallExecutionReview>> | undefined> {
+  if (ids.length === 0) return undefined;
+  return Object.fromEntries(await Promise.all(ids.map(async (id) =>
+    [id, await currentOperatorExecutionReview(ctx, workspaceId, id)] as const)));
+}
+
 // Keep the internal profile, backend and credential policy server-side.
 // A catalog outage must not prevent recovery of an existing attempt.
 function installComputeProvider(
@@ -786,8 +878,138 @@ function installComputeProvider(
   catalog: Awaited<ReturnType<typeof selectableRunners>> | undefined,
 ) {
   if (selected === undefined) return ctx.operations.defaultInstallComputeProvider?.(ctx.session.subject, workspaceId);
-  if (!catalog?.names || !Object.hasOwn(catalog.names, selected)) return undefined;
+  if (!catalog?.ids.includes(selected)) return undefined;
   return catalog.operatorIds?.includes(selected) ? "operator" as const : "customer" as const;
+}
+
+function paidPreparationRequired(ctx: ControlDispatchContext): Response {
+  return errorJson("paid_execution_review_required",
+    "Review the selected execution price and payer before starting Source preparation.", 409, ctx.request);
+}
+
+function paidPreparationStatusError(ctx: ControlDispatchContext, review: OperatorInstallExecutionReview): Response {
+  const codes = {
+    unavailable: "runner_host_unavailable",
+    connection_required: "runner_connection_missing",
+    connection_expired: "runner_connection_expired",
+    connection_unverified: "runner_connection_unverified",
+    connection_ambiguous: "runner_connection_ambiguous",
+    connection_host_mismatch: "runner_connection_host_mismatch",
+    payment_required: "payment_required",
+    payment_method_required: "runner_payment_method_required",
+    billing_permission_required: "runner_billing_permission_required",
+    spending_limit_reached: "runner_spending_limit_reached",
+  } as const;
+  const code = review.status === "ready" ? "paid_execution_review_changed" : codes[review.status];
+  return errorJson(code, "The selected execution destination is not ready for reviewed preparation.",
+    review.status === "unavailable" ? 503 : 409, ctx.request);
+}
+
+async function personalReviewWorkspaceIsOwned(
+  ctx: ControlDispatchContext, workspaceId: string,
+): Promise<boolean> {
+  try {
+    const workspace = await ctx.operations.workspaces.getWorkspace(workspaceId);
+    return workspace.type === "personal" && workspace.ownerUserId === ctx.session.subject &&
+      !workspace.archivedAt;
+  } catch {
+    return false;
+  }
+}
+
+async function paidPreparationReviewAtCreate(
+  ctx: ControlDispatchContext,
+  workspaceId: string,
+  accountInstall: boolean,
+  selected: string | undefined,
+  catalog: Awaited<ReturnType<typeof selectableRunners>> | undefined,
+  acknowledged: GitInstallExecutionReviewAcknowledgment | undefined,
+): Promise<StoredGitInstallPlan["operatorExecutionReview"] | Response> {
+  const operator = selected !== undefined && catalog?.operatorIds?.includes(selected) === true;
+  if (!operator) {
+    if (acknowledged) return errorJson("paid_execution_review_not_applicable",
+      "The reviewed paid execution does not match this selection.", 409, ctx.request);
+    if (!selected && ctx.operations.defaultInstallComputeProvider?.(ctx.session.subject, workspaceId) === "operator") {
+      return paidPreparationRequired(ctx);
+    }
+    return undefined;
+  }
+  if (!acknowledged || acknowledged.runnerProfileId !== selected || !canUseRunnerPreference(ctx)) {
+    return paidPreparationRequired(ctx);
+  }
+  if (accountInstall && !await personalReviewWorkspaceIsOwned(ctx, workspaceId)) {
+    return errorJson("forbidden", "The personal install namespace changed.", 403, ctx.request);
+  }
+  const reviewWorkspaceId = accountInstall ? undefined : workspaceId;
+  let preference;
+  try {
+    preference = await readRunnerPreference(ctx, reviewWorkspaceId);
+  } catch {
+    return runnerSettingsUnavailable(ctx);
+  }
+  if (!preference || preference.revision !== acknowledged.runnerPreferenceRevision ||
+    preference.runnerProfileId !== selected) {
+    return errorJson("runner_preference_conflict", "Reload Runner settings and review the execution again.", 409, ctx.request);
+  }
+  const review = await currentOperatorExecutionReview(ctx, reviewWorkspaceId, selected);
+  if (review.status !== "ready") return paidPreparationStatusError(ctx, review);
+  if (review.priceReviewId !== acknowledged.priceReviewId) {
+    return errorJson("paid_execution_review_changed", "Review the current execution price again.", 409, ctx.request);
+  }
+  const denied = await recheckRunnerSettingsAccess(ctx, reviewWorkspaceId);
+  if (denied) return denied;
+  return {
+    scope: accountInstall ? "account" : "workspace",
+    runnerProfileId: selected,
+    runnerPreferenceRevision: preference.revision,
+    priceReviewId: review.priceReviewId,
+  };
+}
+
+/** Recheck the accepted paid preparation before every pre-app execution phase. */
+async function assertPreinstallExecutionReview(
+  ctx: ControlDispatchContext, plan: StoredGitInstallPlan,
+): Promise<void> {
+  const selected = plan.options.runnerProfileId ?? plan.initialConfiguration?.runnerProfileId;
+  if (!selected) {
+    if (plan.runnerComputeProvider === "operator" ||
+      ctx.operations.defaultInstallComputeProvider?.(plan.actorSubject, plan.workspaceId) === "operator") {
+      throw permanent("paid_execution_review_required", "Review paid execution before preparing this app.");
+    }
+    return;
+  }
+  const catalog = await selectableRunners(ctx, plan.workspaceId);
+  if (!catalog.ids.includes(selected)) throw new Error("The selected execution profile is unavailable.");
+  const operator = catalog.operatorIds?.includes(selected) === true;
+  const accepted = plan.operatorExecutionReview;
+  if (!operator) {
+    if (accepted || plan.runnerComputeProvider === "operator") {
+      throw permanent("paid_execution_review_changed", "The reviewed execution payer changed.");
+    }
+    return;
+  }
+  if (plan.mode !== "attempt" || !accepted || accepted.runnerProfileId !== selected ||
+    plan.actorSubject !== plan.createdBy || !canUseRunnerPreference(ctx) ||
+    ctx.session.subject !== plan.actorSubject) {
+    throw permanent("paid_execution_review_required", "Review paid execution before preparing this app.");
+  }
+  const accountScope = accepted.scope === "account";
+  if (accountScope && !await personalReviewWorkspaceIsOwned(ctx, plan.workspaceId)) {
+    throw permanent("paid_execution_review_changed", "The personal execution scope changed.");
+  }
+  const reviewWorkspaceId = accountScope ? undefined : plan.workspaceId;
+  const preference = await readRunnerPreference(ctx, reviewWorkspaceId);
+  if (!preference || preference.revision !== accepted.runnerPreferenceRevision ||
+    preference.runnerProfileId !== selected) {
+    throw permanent("runner_preference_conflict", "Runner settings changed after the paid execution review.");
+  }
+  const review = await currentOperatorExecutionReview(ctx, reviewWorkspaceId, selected);
+  if (review.status === "unavailable") throw new Error("The execution offer is temporarily unavailable.");
+  if (review.status !== "ready" || review.priceReviewId !== accepted.priceReviewId) {
+    throw permanent("paid_execution_review_changed", "The paid execution review is no longer current.");
+  }
+  const denied = await recheckRunnerSettingsAccess(ctx, reviewWorkspaceId);
+  if (denied) throw permanent("forbidden", "Execution access changed after review.");
 }
 
 /** Match the app's saved execution target, never the user's next-install preference. */
@@ -1815,6 +2037,10 @@ async function advanceInstallPlan(
   plan: StoredGitInstallPlan,
   ctx: ControlDispatchContext,
 ): Promise<AdvanceOutcome> {
+  if (plan.phase === "syncing_source" || plan.phase === "compiling_install" ||
+    plan.phase === "analyzing_compatibility") {
+    await assertPreinstallExecutionReview(ctx, plan);
+  }
   switch (plan.phase) {
     case "syncing_source":
       return {
@@ -3608,7 +3834,7 @@ function parseCreateAttemptRequest(
   | undefined {
   if (
     body.mode !== "attempt" ||
-    !hasOnlyKeys(body, ["mode", "source", "capsule", "options"]) ||
+    !hasOnlyKeys(body, ["mode", "source", "capsule", "options", "executionReview"]) ||
     !isRecord(body.source) ||
     !hasOnlyKeys(body.source, ["name", "url", "ref", "path", "authConnectionId"]) ||
     (body.capsule !== undefined &&
@@ -3643,7 +3869,10 @@ function parseCreateAttemptRequest(
     return undefined;
   }
   const options = optionsValue(body.options);
-  if (!options) return undefined;
+  const executionReview = body.executionReview === undefined
+    ? undefined
+    : executionReviewValue(body.executionReview);
+  if (!options || (body.executionReview !== undefined && !executionReview)) return undefined;
   return {
     mode: "attempt",
     source: {
@@ -3655,6 +3884,24 @@ function parseCreateAttemptRequest(
     },
     capsule: { ...(capsuleName ? { name: capsuleName } : {}), environment },
     options,
+    ...(executionReview ? { executionReview } : {}),
+  };
+}
+
+function executionReviewValue(value: unknown): GitInstallExecutionReviewAcknowledgment | undefined {
+  if (!isRecord(value) || !hasOnlyKeys(value, [
+    "runnerProfileId", "runnerPreferenceRevision", "payer", "priceReviewId", "acknowledged",
+  ]) || typeof value.runnerProfileId !== "string" || !RUNNER_CHOICE.test(value.runnerProfileId) ||
+    typeof value.runnerPreferenceRevision !== "number" ||
+    !Number.isSafeInteger(value.runnerPreferenceRevision) || value.runnerPreferenceRevision < 0 ||
+    value.payer !== "operator" || value.acknowledged !== true ||
+    typeof value.priceReviewId !== "string" || !PRICE_REVIEW_ID.test(value.priceReviewId)) return undefined;
+  return {
+    runnerProfileId: value.runnerProfileId,
+    runnerPreferenceRevision: value.runnerPreferenceRevision,
+    payer: "operator",
+    priceReviewId: value.priceReviewId,
+    acknowledged: true,
   };
 }
 

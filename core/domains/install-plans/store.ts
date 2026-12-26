@@ -76,6 +76,13 @@ export interface GitInstallAttemptFacts {
 export interface StoredGitInstallPlan extends GitInstallPlan {
   /** Exact actor boundary used for idempotency; not projected separately. */
   readonly actorSubject: string;
+  /** Private, value-free proof of the creator's reviewed paid pre-install choice. */
+  readonly operatorExecutionReview?: {
+    readonly scope: "account" | "workspace";
+    readonly runnerProfileId: string;
+    readonly runnerPreferenceRevision: number;
+    readonly priceReviewId: string;
+  };
   /**
    * Private: the operator-designated delegate app (Takos) whose own token
    * created this plan for its user (TASK-0118 P9.1-b). Copied to the Capsule.
@@ -934,6 +941,7 @@ export function isReconcileableGitInstallPlanPhase(
 export function publicGitInstallPlan(plan: StoredGitInstallPlan): GitInstallPlan {
   const {
     actorSubject: _actorSubject,
+    operatorExecutionReview: _operatorExecutionReview,
     delegateCapsuleId: _delegateCapsuleId,
     idempotencyKeyHash: _idempotencyKeyHash,
     workspaceManagementAuthority: _workspaceManagementAuthority,
@@ -988,6 +996,7 @@ export function assertImmutableScope(
     canonicalJson(current.capsule) !== canonicalJson(next.capsule) ||
     canonicalJson(current.options) !== canonicalJson(next.options) ||
     current.runnerComputeProvider !== next.runnerComputeProvider ||
+    canonicalJson(current.operatorExecutionReview) !== canonicalJson(next.operatorExecutionReview) ||
     canonicalJson(current.preflight) !== canonicalJson(next.preflight) ||
     canonicalJson(current.revision) !== canonicalJson(next.revision) ||
     (current.preflight !== undefined &&

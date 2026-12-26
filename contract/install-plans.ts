@@ -172,7 +172,27 @@ export interface CreateGitInstallAttemptRequest {
     readonly environment?: string;
   };
   readonly options?: GitInstallAttemptOptions;
+  /** Explicit consent for paid pre-install execution, checked against current server review. */
+  readonly executionReview?: GitInstallExecutionReviewAcknowledgment;
 }
+
+/** Value-free confirmation. The server alone decides the payer and current offer. */
+export interface GitInstallExecutionReviewAcknowledgment {
+  readonly runnerProfileId: string;
+  readonly runnerPreferenceRevision: number;
+  readonly payer: "operator";
+  readonly priceReviewId: string;
+  readonly acknowledged: true;
+}
+
+/** Current read-only execution offer for one eligible operator-backed profile. */
+export type OperatorInstallExecutionReview =
+  | { readonly status: "ready"; readonly priceReviewId: string }
+  | { readonly status:
+      | "unavailable" | "connection_required" | "connection_expired"
+      | "connection_unverified" | "connection_ambiguous" | "connection_host_mismatch"
+      | "payment_required" | "payment_method_required" | "billing_permission_required"
+      | "spending_limit_reached" };
 
 /** Only a configured ID. Never accepts a URL or executor configuration. */
 export interface GitInstallAttemptOptions extends GitInstallPlanOptions {
@@ -619,6 +639,8 @@ export interface ListOpenGitInstallPlansResponse {
   readonly runnerConnectionNames?: Readonly<Record<string, string>>;
   /** Account-scoped connections using operator compute. Display only. */
   readonly operatorRunnerProfileIds?: readonly string[];
+  /** Current, read-only review keyed by an eligible operator-backed profile. */
+  readonly runnerExecutionReviews?: Readonly<Record<string, OperatorInstallExecutionReview>>;
   /** Reviewed images only, keyed by the opaque profile used for saving a choice. */
   readonly runnerImages?: Readonly<Record<string, {
     readonly standardProfileId: string;

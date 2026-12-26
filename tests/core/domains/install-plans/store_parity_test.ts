@@ -3,11 +3,13 @@ import { expect, test } from "bun:test";
 import { D1GitInstallPlanStore } from "../../../../core/domains/install-plans/d1_store.ts";
 import { SqlGitInstallPlanStore } from "../../../../core/domains/install-plans/sql_store.ts";
 import {
+  assertImmutableScope,
   InMemoryGitInstallPlanStore,
   publicGitInstallPlan,
   type GitInstallPlanStore,
   type StoredGitInstallPlan,
 } from "../../../../core/domains/install-plans/store.ts";
+
 import type {
   SqlClient,
   SqlTransaction,
@@ -26,6 +28,25 @@ import {
 import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control/store_sql.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
+
+test("paid pre-install review evidence is private and immutable across coordinator transitions", () => {
+  const accepted: StoredGitInstallPlan = {
+    ...plan("ip_paid_review", "digest_paid_review"),
+    mode: "attempt",
+    options: { runnerProfileId: "opentofu-default" },
+    operatorExecutionReview: {
+      scope: "account", runnerProfileId: "opentofu-default",
+      runnerPreferenceRevision: 3, priceReviewId: "review-current-01",
+    },
+  };
+  expect(publicGitInstallPlan(accepted)).not.toHaveProperty("operatorExecutionReview");
+  expect(() => assertImmutableScope(accepted, { ...accepted,
+    operatorExecutionReview: { ...accepted.operatorExecutionReview!, priceReviewId: "review-other" },
+  })).toThrow("immutable request scope changed");
+  expect(() => assertImmutableScope(accepted, { ...accepted,
+    operatorExecutionReview: undefined,
+  })).toThrow("immutable request scope changed");
+});
 
 test("Git install-plan store has idempotency and CAS parity", async () => {
   const postgres = await PGliteSqlClient.create();

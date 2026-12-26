@@ -131,6 +131,7 @@ import type {
   Interface,
 } from "takosumi-contract/interfaces";
 import type { GitInstallPlanStore } from "../../../core/domains/install-plans/store.ts";
+import type { OperatorInstallExecutionReview } from "takosumi-contract";
 import type {
   CapsuleInterfaceMaterializationFailure,
   CapsuleInterfaceMaterializationRetryReceipt,
@@ -957,6 +958,12 @@ export interface ControlPlaneOperations {
   defaultInstallRunnerAvailable?(accountId: string): boolean;
   installSourceSyncRunnerAvailable?(profileId: string): Promise<boolean>;
   defaultInstallComputeProvider?(accountId: string, workspaceId: string): "operator" | "customer" | undefined;
+  /** Read-only current offer; omitted workspaceId means the actor's personal Host grant. */
+  readOperatorInstallExecutionReview?(input: {
+    readonly accountId: string;
+    readonly workspaceId?: string;
+    readonly runnerProfileId: string;
+  }): Promise<OperatorInstallExecutionReview>;
   listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
 }
 

@@ -942,16 +942,20 @@ test("Runner settings sync per account and Workspace and stay pinned across a re
   expect(fixture.applyCalls).toBe(0);
 });
 
-test("a new default assignment records the compute hint once without running the plan", async () => {
+test("an operator-funded default cannot create a pre-install attempt without review", async () => {
   const fixture = installFixture();
   const endpoint = "/api/v1/workspaces/ws_install/install-plans";
   const body = attemptBody();
   fixture.operations.defaultInstallComputeProvider = (_, workspaceId) => workspaceId === "ws_install" ? "operator" : undefined;
   const start = () => fixture.request(endpoint, "POST", body, { "idempotency-key": "default-compute" });
-  const first = (await (await start()).json()).installPlan;
-  expect(first.runnerComputeProvider).toBe("operator");
+  const denied = await start();
+  expect(denied.status).toBe(409);
+  expect((await denied.json()).error.code).toBe("paid_execution_review_required");
+  expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
   fixture.operations.defaultInstallComputeProvider = () => "customer";
-  expect((await (await start()).json()).installPlan).toMatchObject({ id: first.id, runnerComputeProvider: "operator" });
+  const free = await start();
+  expect(free.status).toBe(201);
+  expect((await free.json()).installPlan.runnerComputeProvider).toBe("customer");
   expect(fixture.applyCalls).toBe(0);
 });
 
@@ -1031,7 +1035,7 @@ test("install settings refuse a Runner that cannot prepare a Git Source", async 
   expect((await rejected.json()).error.code).toBe("runner_profile_unavailable");
 });
 
-test("selected paid default Host records operator payer once and replays without relabeling", async () => {
+test("selected paid Host requires exact reviewed profile, preference and payer before Source sync", async () => {
   const fixture = installFixture();
   const endpoint = "/api/v1/workspaces/ws_install/install-plans";
   fixture.operations.defaultInstallRunnerAvailable = () => false;
@@ -1042,20 +1046,201 @@ test("selected paid default Host records operator payer once and replays without
     runnerConnectionNames: { "opentofu-default": "Takoserver staging" },
     operatorRunnerProfileIds: ["opentofu-default"],
   } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  fixture.operations.readOperatorInstallExecutionReview = async () => ({
+    status: "ready", priceReviewId: "review-current-01",
+  });
+  expect((await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
+    expectedRevision: 0, runnerProfileId: "opentofu-default",
+  })).status).toBe(200);
   const settings = await fixture.requestAsSession(endpoint + "?open=1&runnerProfiles=1", "GET");
   expect(await settings.json()).toMatchObject({ defaultRunnerAvailable: false,
     runnerProfileIds: ["opentofu-default"],
     runnerConnectionNames: { "opentofu-default": "Takoserver staging" },
-    operatorRunnerProfileIds: ["opentofu-default"] });
-  const body = { ...attemptBody(), options: { runnerProfileId: "opentofu-default" } };
-  const accepted = await fixture.request(endpoint, "POST", body, { "idempotency-key": "paid-default" });
+    operatorRunnerProfileIds: ["opentofu-default"],
+    runnerExecutionReviews: { "opentofu-default": { status: "ready", priceReviewId: "review-current-01" } } });
+  const base = { ...attemptBody(), options: { runnerProfileId: "opentofu-default" } };
+  const send = (body: unknown) => fixture.requestAsSession(endpoint, "POST", body,
+    undefined, undefined, "paid-default");
+  const missing = await send(base);
+  expect(missing.status).toBe(409);
+  expect((await missing.json()).error.code).toBe("paid_execution_review_required");
+  expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
+  const body = { ...base, executionReview: { runnerProfileId: "opentofu-default",
+    runnerPreferenceRevision: 1, payer: "operator", priceReviewId: "review-current-01", acknowledged: true } };
+  const stale = await send({ ...body, executionReview: { ...body.executionReview, priceReviewId: "review-old" } });
+  expect(stale.status).toBe(409);
+  expect((await stale.json()).error.code).toBe("paid_execution_review_changed");
+  const wrongPreference = await send({ ...body, executionReview: { ...body.executionReview,
+    runnerPreferenceRevision: 0 } });
+  expect(wrongPreference.status).toBe(409);
+  expect((await wrongPreference.json()).error.code).toBe("runner_preference_conflict");
+  const forgedPayer = await send({ ...body, executionReview: { ...body.executionReview, payer: "customer" } });
+  expect(forgedPayer.status).toBe(400);
+  for (const [status, code, httpStatus] of [
+    ["payment_required", "payment_required", 409],
+    ["payment_method_required", "runner_payment_method_required", 409],
+    ["unavailable", "runner_host_unavailable", 503],
+  ] as const) {
+    fixture.operations.readOperatorInstallExecutionReview = async () => ({ status });
+    const denied = await send(body);
+    expect(denied.status).toBe(httpStatus);
+    expect((await denied.json()).error.code).toBe(code);
+  }
+  fixture.operations.readOperatorInstallExecutionReview = async () => ({
+    status: "ready", priceReviewId: "review-current-01",
+  });
+  expect(fixture.counts.source).toBe(0);
+  const accepted = await send(body);
   expect(accepted.status).toBe(201);
   const plan = (await accepted.json()).installPlan;
   expect(plan.runnerComputeProvider).toBe("operator");
+  const changedAck = await send({ ...body, executionReview: {
+    ...body.executionReview, priceReviewId: "review-other",
+  } });
+  expect(changedAck.status).toBe(409);
+  expect((await changedAck.json()).error.code).toBe("idempotency_conflict");
+  expect(plan.operatorExecutionReview).toBeUndefined();
+  expect((await fixture.planStore.get(plan.id))?.operatorExecutionReview).toMatchObject({
+    scope: "workspace", runnerProfileId: "opentofu-default", runnerPreferenceRevision: 1,
+    priceReviewId: "review-current-01",
+  });
+  const source = await fixture.requestAsSession(`/api/v1/install-plans/${plan.id}/reconcile`, "POST");
+  expect(source.status).toBe(200);
+  expect(fixture.counts).toEqual({ source: 1, sync: 0, capsule: 0, plan: 0 });
+  fixture.operations.readOperatorInstallExecutionReview = async () => ({ status: "payment_required" });
+  const blocked = await fixture.requestAsSession(`/api/v1/install-plans/${plan.id}/reconcile`, "POST");
+  expect((await blocked.json()).installPlan).toMatchObject({
+    phase: "failed", diagnostic: { code: "paid_execution_review_changed" },
+  });
+  expect(fixture.counts.sync).toBe(0);
+  fixture.operations.readOperatorInstallExecutionReview = async () => ({
+    status: "ready", priceReviewId: "review-current-01",
+  });
+  const second = await fixture.requestAsSession(endpoint, "POST", body,
+    undefined, undefined, "paid-second");
+  const secondId = (await second.json()).installPlan.id as string;
+  const reconcile = () => fixture.requestAsSession(`/api/v1/install-plans/${secondId}/reconcile`, "POST");
+  await reconcile(); // Source
+  await reconcile(); // Source sync
+  expect(fixture.counts.sync).toBe(1);
+  fixture.succeedSourceSync();
+  await reconcile(); // snapshot -> compiling
+  fixture.operations.readOperatorInstallExecutionReview = async () => ({ status: "payment_required" });
+  const compatibilityBlocked = await reconcile();
+  expect((await compatibilityBlocked.json()).installPlan).toMatchObject({
+    phase: "failed", diagnostic: { code: "paid_execution_review_changed" },
+  });
+  expect(fixture.compatibilityMutationCount).toBe(0);
   fixture.operations.listRunnerProfiles = async () => { throw new Error("catalog unavailable"); };
-  const replay = await fixture.request(endpoint, "POST", body, { "idempotency-key": "paid-default" });
+  const replay = await send(body);
   expect((await replay.json()).installPlan).toMatchObject({ id: plan.id, runnerComputeProvider: "operator" });
   expect((await fixture.planStore.get(plan.id))?.runnerComputeProvider).toBe("operator");
+});
+
+test("personal paid review stays account scoped and cannot approve a shared Workspace attempt", async () => {
+  const fixture = installFixture();
+  fixture.operations.workspaces.listWorkspacesByOwner = async (accountId) =>
+    accountId === WORKSPACE.ownerUserId
+      ? [WORKSPACE, { ...WORKSPACE, id: "ws_shared", type: "organization" }]
+      : [];
+  const listedScopes: Array<string | undefined> = [];
+  const originalList = fixture.operations.gitInstallPlans.listOpenAttempts.bind(fixture.operations.gitInstallPlans);
+  fixture.operations.gitInstallPlans.listOpenAttempts = async (input) => {
+    listedScopes.push(input.workspaceId);
+    return originalList(input);
+  };
+  const profile = "opentofu-default";
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: [profile], runnerConnectionNames: { [profile]: "Selected execution Host" },
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  const reviewedScopes: Array<string | undefined> = [];
+  fixture.operations.readOperatorInstallExecutionReview = async ({ workspaceId }) => {
+    reviewedScopes.push(workspaceId);
+    return { status: "ready", priceReviewId: "review-personal-01" };
+  };
+  expect((await fixture.requestAsSession("/api/v1/install-plans/runner-preference", "PUT", {
+    expectedRevision: 0, runnerProfileId: profile,
+  })).status).toBe(200);
+  const settings = await fixture.requestAsSession("/api/v1/install-plans?open=1&runnerProfiles=1", "GET");
+  expect((await settings.json()).runnerExecutionReviews).toEqual({
+    [profile]: { status: "ready", priceReviewId: "review-personal-01" },
+  });
+  expect(reviewedScopes).toEqual([undefined]);
+  expect(listedScopes).toEqual([WORKSPACE.id]);
+  const body = { ...attemptBody(), options: { runnerProfileId: profile }, executionReview: {
+    runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+    priceReviewId: "review-personal-01", acknowledged: true,
+  } };
+  const personal = await fixture.requestAsSession("/api/v1/install-plans", "POST", body,
+    undefined, undefined, "personal-paid-review");
+  expect(personal.status).toBe(201);
+  const accepted = (await personal.json()).installPlan;
+  expect((await fixture.planStore.get(accepted.id))?.operatorExecutionReview?.scope).toBe("account");
+  expect(reviewedScopes).toEqual([undefined, undefined]);
+  const reopened = await fixture.requestAsSession("/api/v1/install-plans?open=1&runnerProfiles=1", "GET");
+  expect((await reopened.json()).installPlans).toContainEqual(
+    expect.objectContaining({ installPlan: expect.objectContaining({ id: accepted.id }) }),
+  );
+  expect(listedScopes).toEqual([WORKSPACE.id, WORKSPACE.id]);
+  const shared = await fixture.requestAsSession("/api/v1/workspaces/ws_install/install-plans", "POST", body,
+    undefined, undefined, "shared-paid-review");
+  expect(shared.status).toBe(409);
+  expect((await shared.json()).error.code).toBe("runner_preference_conflict");
+  expect(fixture.counts.source).toBe(0);
+});
+
+test("an older unreviewed attempt cannot queue after its execution profile becomes operator-funded", async () => {
+  const fixture = installFixture();
+  const profile = "opentofu-default";
+  let operator = false;
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: operator ? [profile] : [],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  const created = await fixture.requestAsSession("/api/v1/workspaces/ws_install/install-plans", "POST", {
+    ...attemptBody(), options: { runnerProfileId: profile },
+  }, undefined, undefined, "before-operator-switch");
+  expect(created.status).toBe(201);
+  const id = (await created.json()).installPlan.id as string;
+  operator = true;
+  const blocked = await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST");
+  expect((await blocked.json()).installPlan).toMatchObject({
+    phase: "failed", diagnostic: { code: "paid_execution_review_required" },
+  });
+  expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
+});
+
+test("a changed Runner preference revokes paid preparation before the first Source", async () => {
+  const fixture = installFixture();
+  const profile = "opentofu-default";
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: [profile],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  fixture.operations.readOperatorInstallExecutionReview = async () => ({
+    status: "ready", priceReviewId: "review-current-01",
+  });
+  const preference = "/api/v1/workspaces/ws_install/install-plans/runner-preference";
+  expect((await fixture.requestAsSession(preference, "PUT", {
+    expectedRevision: 0, runnerProfileId: profile,
+  })).status).toBe(200);
+  const created = await fixture.requestAsSession("/api/v1/workspaces/ws_install/install-plans", "POST", {
+    ...attemptBody(), options: { runnerProfileId: profile }, executionReview: {
+      runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+      priceReviewId: "review-current-01", acknowledged: true,
+    },
+  }, undefined, undefined, "review-before-settings-change");
+  expect(created.status).toBe(201);
+  const id = (await created.json()).installPlan.id as string;
+  expect((await fixture.requestAsSession(preference, "PUT", {
+    expectedRevision: 1, runnerProfileId: null,
+  })).status).toBe(200);
+  const blocked = await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST");
+  expect((await blocked.json()).installPlan).toMatchObject({
+    phase: "failed", diagnostic: { code: "runner_preference_conflict" },
+  });
+  expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
 });
 
 test("unlisted module keeps the ordinary attempt input and confirmation flow", async () => {
@@ -7106,19 +7291,18 @@ test("Runner image settings expose reviewed choices only with their available st
       id, lifecycle: { state: "active" }, availability: { state: id === "base" && !available ? "unavailable" : "available" },
     })),
     runnerConnectionNames: { base: "My cloud", custom: "My cloud", unrelated: "Other" },
-    operatorRunnerProfileIds: ["base", "custom", "missing"],
+    operatorRunnerProfileIds: [],
     runnerImages: { base: standard, custom: { ...custom, internal: "private" }, unrelated: custom },
   } as unknown as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
   const list = async () => (await fixture.request(endpoint + "?open=1&runnerProfiles=1", "GET")).json();
   expect(await list()).toEqual({ installPlans: [], runnerProfileIds: ["base", "custom"],
-    operatorRunnerProfileIds: ["base", "custom"],
     runnerConnectionNames: { base: "My cloud", custom: "My cloud" }, runnerImages: { base: standard, custom } });
   const start = () => fixture.request(endpoint, "POST", { ...attemptBody(), options: { runnerProfileId: "custom" } },
     { "idempotency-key": "accepted-service-compute" });
   const accepted = (await (await start()).json()).installPlan;
-  expect(accepted.runnerComputeProvider).toBe("operator");
+  expect(accepted.runnerComputeProvider).toBe("customer");
   available = false;
-  expect((await (await start()).json()).installPlan).toMatchObject({ id: accepted.id, runnerComputeProvider: "operator" });
+  expect((await (await start()).json()).installPlan).toMatchObject({ id: accepted.id, runnerComputeProvider: "customer" });
   expect(await list()).toEqual({ installPlans: [expect.objectContaining({ installPlan: expect.objectContaining({ id: accepted.id }) })] });
   const refused = await fixture.request(endpoint, "POST", { ...attemptBody(), options: { runnerProfileId: "custom" } },
     { "idempotency-key": "no-base" });
