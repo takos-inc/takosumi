@@ -33,14 +33,15 @@ async function issuerEnv(controlSecrets: boolean) {
   return {
     TAKOSUMI_ENVIRONMENT: "staging", TAKOSUMI_AUTH_WORKER_NAME: AUTH_STAGING_WORKER, TAKOSUMI_ACCOUNTS_ISSUER: AUTH_STAGING_ISSUER,
     TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE: "predeployed", TAKOSUMI_CONTROL_D1_SCHEMA_MODE: "predeployed", TAKOSUMI_ACCOUNTS_HOSTED_SESSION_POLICY: "true", TAKOSUMI_ACCOUNTS_WORKSPACE_BILLING_AUTHORITY: "takoserver.hosted.staging-test.v1",
-    TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify(AUTH_STAGING_CLIENTS.map((client) => ({ ...client, allowedScopes: ["openid", "email", "offline_access"], tokenEndpointAuthMethod: "client_secret_basic", enabled: true, profile: "shared-account" }))),
+    TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify(AUTH_STAGING_CLIENTS.map((client) => "clientSecretEnv" in client
+      ? { ...client, allowedScopes: ["openid", "email", "offline_access"], tokenEndpointAuthMethod: "client_secret_basic", enabled: true, profile: "shared-account" }
+      : { ...client, tokenEndpointAuthMethod: "none", enabled: true })),
     TAKOSUMI_ACCOUNTS_DB: accounts, TAKOSUMI_CONTROL_DB: control,
     TAKOSUMI_ACCOUNT_SESSION_HASH_SALT: Buffer.alloc(32, 1).toString("base64url"),
     TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET: Buffer.alloc(32, 2).toString("base64url"),
     TAKOSUMI_ACCOUNTS_SUBJECT_SECRET: Buffer.alloc(32, 3).toString("base64url"),
     ...(controlSecrets ? Object.fromEntries(AUTH_STAGING_CONTROL_SECRETS.map((name, index) => [name, Buffer.alloc(32, 10 + index).toString("base64url")])) : {}),
     TAKOSUMI_VERSION_METADATA: { id: "control-operations-test" },
-    R2_ARTIFACTS: {}, R2_SOURCE: {}, R2_STATE: {}, R2_BACKUPS: {}, COORDINATION: {}, RUN_OWNER: {}, RUNNER: {},
   };
 }
 

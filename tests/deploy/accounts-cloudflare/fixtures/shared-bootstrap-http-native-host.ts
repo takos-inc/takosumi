@@ -71,8 +71,8 @@ try {
   // issuer session -> real consent/code exchange -> persisted current grant.
   // Redirects stay manual and no external issuer/provider request is made.
   const clients = JSON.parse(String(bindings.TAKOSUMI_ACCOUNTS_CLIENTS)) as {clientId:string;redirectUris:string[];clientSecretEnv:string}[];
-  const client = clients.find((item) => item.clientId === "takoserver-console-staging-v1")!;
-  const redirectUri = client.redirectUris[1]!;
+  const client = clients.find((item) => item.clientId === "takosumi-hosted-staging-v1")!;
+  const redirectUri = client.redirectUris[0]!;
   const verifier = "v".repeat(43);
   const challenge = Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))).toString("base64url");
   const authorizeUrl = new URL(`${issuer}/oauth/authorize`);

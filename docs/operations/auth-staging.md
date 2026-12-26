@@ -10,8 +10,9 @@ The entry serves identity/OIDC, the Accounts account facade and the narrow
 issuer sign-in and context-confirmation portals. It does not mount the dashboard, product Core APIs,
 internal runner APIs or static assets. Accounts uses the existing protected
 Accounts D1. The lazy `createInProcessDeployControlSeam(env).operations()` port
-uses the same physical canonical Control D1, R2 resources and remote Durable
-Object namespaces as the existing staging app Worker. It does not create a
+uses the same physical canonical Control D1 as the existing staging app Worker.
+The issuer binds only Accounts D1, Control D1 and Version metadata; it does not
+receive the app's R2 buckets or execution Durable Objects. It does not create a
 second Workspace, membership or billing directory. Owner billing and merge ACK
 adapters remain separately configured authority; absence fails closed.
 
@@ -27,18 +28,11 @@ database is disposable simply because its environment is staging.
 2. Apply and verify the additive Accounts transition using the sole Accounts
    catalog/CLI. Run Control's own reviewed migration lane separately. The
    dedicated issuer accepts only exact checksummed Accounts v5 and the current
-   canonical predeployed Control v75 catalog, including its physical Financial
-   source hooks. The profile-disabled ordinary bridge supports exact Accounts
-   v4/v5 and Control v71/v72/v73/v74/v75 before and after the additive transition.
-   Ordinary Control readiness has a v71 floor; billing-binding ports require
-   v72, identity reconciliation v73, and indexed Backup reads v74 with exact
-   index shapes. Financial source operations require current v75 and its hooks.
-   The v74 Backup indexes do not change identity authority or add a PostgreSQL
-   migration. The corresponding protected Control expansions are PostgreSQL
-   119/120 and Financial source 121; Accounts 045 is a separate lineage. Keep
-   request/cold-start DDL disabled. Publish the profile-disabled compatible
-   bridge on the existing catalog before applying any new schema; ordinary
-   startup must not require v75 or the dedicated issuer's Accounts v5 transition.
+   predeployed Control catalog. Use the current source catalog and live ledger
+   readback for the exact Control head; historical version numbers in prior
+   records are not an activation target. Keep request/cold-start DDL disabled.
+   Publish a profile-disabled compatible bridge before any protected schema
+   change and verify both schemas before enabling the dedicated issuer.
 3. Create the inert dedicated Worker slot. It has no stores, secrets, issuer or
    cookies, no routes, and disabled workers.dev/previews. Existing Workers are
    never overwritten by bootstrap.
@@ -117,6 +111,34 @@ arguments, source overrides and environment overrides are refused. All input fil
 outside Git repositories. Keep them in operator-private mode-0700 custody;
 do not commit realized IDs, credentials, config or release evidence.
 
+When the served secret values cannot be retrieved from their sealed custody,
+the authority surface also has `adopt-plan` and `adopt-apply`. They read the
+currently serving issuer Version, inherit each unchanged secret binding from
+that exact immutable UUID through the Worker Version API, and never use the
+provider's `latest` upload as an implicit source. The four identity secrets
+must already be present. Only the Hosted RP client secret may be supplied as a
+new stage-only value with `--new-secrets`; coordinate that value with the RP
+before a login journey. The plan names every removed binding and carries a
+digest of the served binding metadata. Delegated app sources, password mode,
+workspace/app ownership switches and request diagnostics are kept exactly as
+served even when absent from the projected template; an attempted override of
+one of those values is refused. R2, execution DO bindings and the obsolete
+integration-console client secret are the only allowed removals. A reviewed
+confirmation and independent reviewer are required to apply. After a single
+upload, any failed Version or public readback is incomplete and requires
+provider history inspection, never a blind retry.
+
+Run this mode only from a clean reviewed source whose HEAD is exactly the
+remote `main` or `feature/task0150-*` branch tip, as verified by `git
+ls-remote`. The legacy full-bundle path still requires merged-main ancestry.
+The projected private auth config must contain the two D1 IDs proven equal to
+the current platform Version and the exact current issuer key ID. Its upstream
+client IDs are stage-only operator inputs. Plan and apply take
+`--config`, `--canonical-config`, `--canonical-version`, `--predecessor`,
+`--zone-id` and `--jwks-sha256`; `adopt-apply` adds `--confirm` and `--reviewer`.
+Use `CLOUDFLARE_ACCOUNT_ID` for the existing account and the saved Wrangler
+authorization. No raw Wrangler deployment is part of this mode.
+
 If Cloudflare Access protects the staging issuer, supply its service token
 through `TAKOSUMI_AUTH_STAGING_ACCESS_CLIENT_ID` and
 `TAKOSUMI_AUTH_STAGING_ACCESS_CLIENT_SECRET` in the operator environment.
@@ -130,9 +152,20 @@ The target is the closed `takosumi.auth-staging-target@v1` JSON shape defined
 in `scripts/auth-staging-release.ts`. It pins the merged source, account/zone,
 current canonical staging Version, exact original canonical config digest,
 private secret bundle digest, expected public JWKS digest and plain variables.
-Resource IDs are derived from that config and compared with the **currently
+The non-secret shape is tracked at `takosumi-private/auth/wrangler.staging.toml`;
+the operator projects the existing staging Accounts and Control D1 IDs and
+upstream OAuth client IDs into a private reviewed copy. Placeholders in Git
+cannot be uploaded. Keep the issuer's existing D1 identities and signing,
+subject and session secrets; an unknown value is never replaced with a guess.
+Resource IDs are derived from the qualified platform config and compared with the **currently
 serving** canonical staging Worker's immutable Version. Hashing two mutually
 consistent caller files is not a substitute for that provider identity proof.
+After the first switch, a full-bundle target may set
+`canonicalStageWorker: "takosumi-auth-staging"` and pin the currently serving
+issuer Version and its projected minimal config instead. That direct mode
+accepts only the staging issuer, two D1 bindings and no R2/DO or product
+bindings. Omitting the property retains the historical platform predecessor
+proof for the first switch.
 
 The issuer's lazy Control operations port (shared-Workspace directory and
 identity reconciliation) constructs the canonical Control service, which refuses
@@ -161,17 +194,22 @@ custody for later releases. Private P-256 signing JWKs are imported and verified
 locally before mutation; the public readback must match the expected public key
 set. Downstream stage client secrets are separate random 32-byte base64url values.
 
-The two registrations are fixed:
+The four registrations are fixed:
 
 | Client | Exact callback |
 | --- | --- |
 | `takosumi-hosted-staging-v1` | `https://app-staging.takosumi.com/auth/oidc/callback` |
-| `takoserver-console-staging-v1` | `https://integration-money-8732b77a789fd563406269261bf09e71.shoutatomiyama0614.workers.dev/auth/oidc/callback`, `https://integration-root-ga-573f46e4.shoutatomiyama0614.workers.dev/auth/oidc/callback` and `https://integration-root-ga-9d9c84f4281649c884e0579d93e5c926.shoutatomiyama0614.workers.dev/auth/oidc/callback` |
+| `toc_takoserver_account_staging` | `https://account-staging.takoserver.com/account/callback` |
+| `toc_takosumi_store_staging` | `https://store-staging.takosumi.com/account/callback` |
+| `takos-workspace-staging` | `takos://oauth/callback` |
 
-Both use enabled `shared-account`, Basic, S256 and only
-`openid email offline_access`. Metadata references independent secret bindings.
-The Server callback belongs to the API Worker that owns the host-only RP session;
-the static Console origin is a post-login navigation target, not the callback.
+The Hosted registration remains an enabled confidential `shared-account`
+client with Basic, S256 and `openid email offline_access`; its existing secret
+binding is retained. The three dedicated public clients use code plus S256
+PKCE with `tokenEndpointAuthMethod: none`, no client secret, and the same scopes
+as their production counterparts. The old integration console callbacks are
+not registered. The Server callback belongs to the Account RP; Store and
+Takos each use their own callback and client ID.
 The upstream Google/GitHub descriptors explicitly pin their protocol and
 verification profile and `https://auth-staging.takos.jp/oauth/upstream/callback`.
 Each upstream secret is an explicit, distinct `clientSecretEnv` reference in the
@@ -383,28 +421,18 @@ is retried. Restoring the predecessor Version re-serves the exposed key or
 salt, and sessions created after a salt rotation end again. After an exposure,
 repair forward with another reviewed rotation instead.
 
-The staging platform Worker `takosumi-staging` binds the same Accounts D1. On
-handler-owned extension routes it refuses issuer bearer credentials, hashing
-them with its own `TAKOSUMI_ACCOUNT_SESSION_HASH_SALT`. Its canonical config
-also names its own issuer, `https://app-staging.takosumi.com`. If that Worker
-holds the same exposed signing key or salt, this rotation does not change them.
-Rotate them through that Worker's owner lane. Until then, its handler-route
-refusal stops recognizing new issuer sessions; access tokens and personal
-access tokens are unaffected.
-
-Production has no separate auth Worker. The production platform Worker serves
-Accounts OIDC itself and composes the same `deploy/accounts-cloudflare/src/handler.ts`.
-So the runtime JWKS overlap (`TAKOSUMI_ACCOUNTS_ES256_KEY_ID` plus
-`TAKOSUMI_ACCOUNTS_ES256_PREVIOUS_PUBLIC_JWKS`) and the session-salt effects are
-the same code path there. This lane's rotation mode, continuity digest and
-retirement step are not: the production platform release pins only secret
-names, and the operator sets the values. Production issuer rotation is out of
-scope here and needs its own reviewed procedure.
+The staging platform Worker `takosumi-staging` binds the same Accounts D1, but
+it is a separate RP and release surface. Changing the auth Worker's key or
+session salt does not automatically change any corresponding platform binding.
+Coordinate its account boundary with the serving platform Version before
+rotating issuer identity. The production issuer is separately served at
+`auth.takos.jp` by `takosumi-auth` under ADR 0045; its rotation and custody
+are outside this staging lane.
 
 ## Readback and recovery
 
 An upload and its activation are attempted once. Before activation, immutable
-Version metadata must match the exact resources, remote DO namespace IDs,
+Version metadata must match the exact two D1 resources,
 runtime compatibility settings, exact `fetch`/`scheduled` handlers, plain
 variables and secret names. The same cached per-environment retry service is
 used by consent admission and the scheduled handler; absent actual owner

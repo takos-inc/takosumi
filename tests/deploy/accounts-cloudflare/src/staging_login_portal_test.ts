@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { handleStagingLoginPortal } from "../../../../deploy/accounts-cloudflare/src/staging-login-portal.ts";
+import { AUTH_STAGING_PUBLIC_CLIENTS } from "../../../../deploy/accounts-cloudflare/src/auth-target.ts";
 import { createEphemeralAccountsHandler, type UpstreamOAuthOptions } from "../../../../accounts/service/src/mod.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { verifiedSocialOAuthProvider } from "../../../../accounts/service/src/upstream-verification.ts";
@@ -63,6 +64,27 @@ test("the portal names the registered product and TAKOS INC. using the client an
   continuation.searchParams.set("redirect_uri", "https://unregistered.test/auth/oidc/callback");
   const unregistered = await render(signInUrl(continuation.pathname + continuation.search));
   expect(await unregistered!.text()).toContain("<h1>Sign in</h1>");
+});
+
+test("the stage portal labels each dedicated public PKCE client and refuses retired integration callbacks", async () => {
+  for (const [clientId, expected] of [
+    ["toc_takoserver_account_staging", "Sign in to Takoserver"],
+    ["toc_takosumi_store_staging", "Sign in to Takosumi Store"],
+    ["takos-workspace-staging", "Sign in to Takos"],
+  ] as const) {
+    const client = AUTH_STAGING_PUBLIC_CLIENTS.find((item) => item.clientId === clientId)!;
+    const authorize = new URL(returnTo, issuer);
+    authorize.searchParams.set("client_id", clientId);
+    authorize.searchParams.set("redirect_uri", client.redirectUris[0]);
+    const response = await render(signInUrl(authorize.pathname + authorize.search));
+    expect(response?.status).toBe(200);
+    expect(await response!.text()).toContain(`<h1>${expected}</h1>`);
+  }
+  const retired = new URL(returnTo, issuer);
+  retired.searchParams.set("client_id", "takoserver-console-staging-v1");
+  retired.searchParams.set("redirect_uri", "https://integration-root-ga-573f46e4.shoutatomiyama0614.workers.dev/auth/oidc/callback");
+  const response = await render(signInUrl(retired.pathname + retired.search));
+  expect(await response!.text()).toContain("<h1>Sign in</h1>");
 });
 
 test("Japanese browser preferences localize the portal and failed sign-in without changing the continuation", async () => {

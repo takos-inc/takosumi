@@ -19,22 +19,32 @@ export const AUTH_STAGING_COMPATIBILITY_DATE = "2026-04-01";
  * entrypoints, and is a hint for where Cloudflare runs the Worker, not a pin.
  */
 export const AUTH_STAGING_PLACEMENT = { mode: "targeted", region: "aws:ap-southeast-1" } as const;
-export const AUTH_STAGING_CLIENTS = [
+export const AUTH_STAGING_HOSTED_CLIENT = {
+  clientId: "takosumi-hosted-staging-v1",
+  redirectUris: ["https://app-staging.takosumi.com/auth/oidc/callback"],
+  clientSecretEnv: "TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET",
+} as const;
+
+/** Dedicated public clients use authorization-code PKCE without a shared secret. */
+export const AUTH_STAGING_PUBLIC_CLIENTS = [
   {
-    clientId: "takosumi-hosted-staging-v1",
-    redirectUris: ["https://app-staging.takosumi.com/auth/oidc/callback"],
-    clientSecretEnv: "TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET",
+    clientId: "toc_takoserver_account_staging",
+    redirectUris: ["https://account-staging.takoserver.com/account/callback"],
+    allowedScopes: ["email", "openid", "profile"],
   },
   {
-    clientId: "takoserver-console-staging-v1",
-    redirectUris: [
-      "https://integration-money-8732b77a789fd563406269261bf09e71.shoutatomiyama0614.workers.dev/auth/oidc/callback",
-      "https://integration-root-ga-573f46e4.shoutatomiyama0614.workers.dev/auth/oidc/callback",
-      "https://integration-root-ga-9d9c84f4281649c884e0579d93e5c926.shoutatomiyama0614.workers.dev/auth/oidc/callback",
-    ],
-    clientSecretEnv: "TAKOSUMI_ACCOUNTS_SERVER_STAGE_CLIENT_SECRET",
+    clientId: "toc_takosumi_store_staging",
+    redirectUris: ["https://store-staging.takosumi.com/account/callback"],
+    allowedScopes: ["email", "openid", "profile"],
+  },
+  {
+    clientId: "takos-workspace-staging",
+    redirectUris: ["takos://oauth/callback"],
+    allowedScopes: ["capsules:read", "capsules:write", "offline_access", "openid", "profile"],
   },
 ] as const;
+
+export const AUTH_STAGING_CLIENTS = [AUTH_STAGING_HOSTED_CLIENT, ...AUTH_STAGING_PUBLIC_CLIENTS] as const;
 
 export const AUTH_PRODUCTION_HOSTED_CLIENT = {
   clientId: "takosumi-hosted-production-v1",
@@ -107,9 +117,9 @@ export function resolveAuthTarget(env: Readonly<Record<string, unknown>>): AuthT
     issuer: AUTH_STAGING_ISSUER,
     host: AUTH_STAGING_HOST,
     workspaceBillingAuthority: AUTH_STAGING_WORKSPACE_BILLING_AUTHORITY,
-    hostedClient: AUTH_STAGING_CLIENTS[0],
+    hostedClient: AUTH_STAGING_HOSTED_CLIENT,
     clients: AUTH_STAGING_CLIENTS,
-    requiredClientSecrets: AUTH_STAGING_CLIENTS.map((client) => client.clientSecretEnv),
+    requiredClientSecrets: [AUTH_STAGING_HOSTED_CLIENT.clientSecretEnv],
   };
 }
 
@@ -317,18 +327,28 @@ export function assertAuthStagingClients(value: unknown): void {
   if (!Array.isArray(clients) || clients.length !== AUTH_STAGING_CLIENTS.length) {
     throw new Error("auth_staging_clients_invalid");
   }
-  for (const expected of AUTH_STAGING_CLIENTS) {
+  const hostedMatches = clients.filter((client) => record(client) && client.clientId === AUTH_STAGING_HOSTED_CLIENT.clientId);
+  const hosted = hostedMatches[0];
+  if (
+    hostedMatches.length !== 1 || !record(hosted) ||
+    Object.keys(hosted).sort().join(",") !== "allowedScopes,clientId,clientSecretEnv,enabled,profile,redirectUris,tokenEndpointAuthMethod" ||
+    hosted.profile !== "shared-account" || hosted.enabled !== true ||
+    hosted.tokenEndpointAuthMethod !== "client_secret_basic" ||
+    hosted.clientSecretEnv !== AUTH_STAGING_HOSTED_CLIENT.clientSecretEnv ||
+    JSON.stringify(hosted.redirectUris) !== JSON.stringify(AUTH_STAGING_HOSTED_CLIENT.redirectUris) ||
+    !Array.isArray(hosted.allowedScopes) ||
+    JSON.stringify([...hosted.allowedScopes].sort()) !== JSON.stringify(["email", "offline_access", "openid"])
+  ) throw new Error("auth_staging_clients_invalid");
+  for (const expected of AUTH_STAGING_PUBLIC_CLIENTS) {
     const matches = clients.filter((client) => record(client) && client.clientId === expected.clientId);
     const client = matches[0];
     if (
       matches.length !== 1 || !record(client) ||
-      Object.keys(client).sort().join(",") !== "allowedScopes,clientId,clientSecretEnv,enabled,profile,redirectUris,tokenEndpointAuthMethod" ||
-      client.profile !== "shared-account" || client.enabled !== true ||
-      client.tokenEndpointAuthMethod !== "client_secret_basic" ||
-      client.clientSecretEnv !== expected.clientSecretEnv ||
+      Object.keys(client).sort().join(",") !== "allowedScopes,clientId,enabled,redirectUris,tokenEndpointAuthMethod" ||
+      client.enabled !== true || client.tokenEndpointAuthMethod !== "none" ||
       JSON.stringify(client.redirectUris) !== JSON.stringify(expected.redirectUris) ||
       !Array.isArray(client.allowedScopes) ||
-      JSON.stringify([...client.allowedScopes].sort()) !== JSON.stringify(["email", "offline_access", "openid"])
+      JSON.stringify([...client.allowedScopes].sort()) !== JSON.stringify([...expected.allowedScopes].sort())
     ) throw new Error("auth_staging_clients_invalid");
   }
 }

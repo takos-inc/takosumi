@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { sameGitRemote } from "./lib/platform-release-source.ts";
-import { AUTH_STAGING_CLIENTS, AUTH_STAGING_COMPATIBILITY_DATE, AUTH_STAGING_CONTROL_SECRETS, AUTH_STAGING_HOST, AUTH_STAGING_ISSUER, AUTH_STAGING_PLACEMENT, AUTH_STAGING_RETRY_CRON, AUTH_STAGING_WORKER, assertAuthStagingVariables, assertAuthStagingUpstreams } from "../deploy/accounts-cloudflare/src/staging-target.ts";
+import { AUTH_STAGING_HOSTED_CLIENT, AUTH_STAGING_COMPATIBILITY_DATE, AUTH_STAGING_CONTROL_SECRETS, AUTH_STAGING_HOST, AUTH_STAGING_ISSUER, AUTH_STAGING_PLACEMENT, AUTH_STAGING_RETRY_CRON, AUTH_STAGING_WORKER, assertAuthStagingVariables, assertAuthStagingUpstreams } from "../deploy/accounts-cloudflare/src/staging-target.ts";
 import { CloudflareD1RestTransport } from "../deploy/cloudflare/d1-rest-transport.ts";
 import { ensureAccountsD1WorkerSchema } from "../deploy/accounts-cloudflare/src/d1-schema-gate.ts";
 import { verifyD1OpenTofuLedgerSchemaPredeployed } from "../core/adapters/storage/control-d1/store.ts";
@@ -26,7 +26,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 const ID = /^[a-f0-9]{32}$/u;
 const ACCESS_CLIENT_ID = "TAKOSUMI_AUTH_STAGING_ACCESS_CLIENT_ID";
 const ACCESS_CLIENT_SECRET = "TAKOSUMI_AUTH_STAGING_ACCESS_CLIENT_SECRET";
-const BASE_SECRETS = ["TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK", "TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET", "TAKOSUMI_ACCOUNT_SESSION_HASH_SALT", ...AUTH_STAGING_CLIENTS.map((client) => client.clientSecretEnv), ...AUTH_STAGING_CONTROL_SECRETS];
+const BASE_SECRETS = ["TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK", "TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET", "TAKOSUMI_ACCOUNT_SESSION_HASH_SALT", AUTH_STAGING_HOSTED_CLIENT.clientSecretEnv, ...AUTH_STAGING_CONTROL_SECRETS];
 
 /** Secrets whose replacement silently changes every RP subject, session or
  * signature. A served issuer's authority change must keep all of them. */
@@ -146,6 +146,8 @@ export type AuthStagingTarget = Readonly<{
   zoneId: string;
   repository: string;
   sourceCommit: string;
+  /** After the first switch the issuer itself can be the canonical D1 owner. */
+  canonicalStageWorker?: typeof AUTH_STAGING_WORKER;
   canonicalStageConfigSha256: string;
   canonicalStageVersionId: string;
   jwksSha256: string;
@@ -168,13 +170,17 @@ export type AuthStagingPlan = Readonly<{
 }>;
 
 export function parseAuthStagingTarget(value: unknown): AuthStagingTarget {
-  if (!record(value) || Object.keys(value).sort().join(",") !== "accountId,canonicalStageConfigSha256,canonicalStageVersionId,environment,issuer,jwksSha256,kind,repository,requiredSecrets,secretsSha256,sourceCommit,vars,worker,zoneId" ||
+  if (!record(value) || ![
+    "accountId,canonicalStageConfigSha256,canonicalStageVersionId,environment,issuer,jwksSha256,kind,repository,requiredSecrets,secretsSha256,sourceCommit,vars,worker,zoneId",
+    "accountId,canonicalStageConfigSha256,canonicalStageVersionId,canonicalStageWorker,environment,issuer,jwksSha256,kind,repository,requiredSecrets,secretsSha256,sourceCommit,vars,worker,zoneId",
+  ].includes(Object.keys(value).sort().join(",")) ||
       value.kind !== "takosumi.auth-staging-target@v1" || value.environment !== "staging" ||
       value.worker !== AUTH_STAGING_WORKER || value.issuer !== AUTH_STAGING_ISSUER ||
+      (value.canonicalStageWorker !== undefined && value.canonicalStageWorker !== AUTH_STAGING_WORKER) ||
       typeof value.accountId !== "string" || !ID.test(value.accountId) ||
       typeof value.zoneId !== "string" || !ID.test(value.zoneId) ||
       typeof value.sourceCommit !== "string" || !/^[a-f0-9]{40}$/u.test(value.sourceCommit) ||
-      typeof value.repository !== "string" || !sameGitRemote(value.repository, "https://github.com/tako0614/takosumi") ||
+      typeof value.repository !== "string" || !sameGitRemote(value.repository, "https://github.com/takos-inc/takosumi") ||
       typeof value.canonicalStageVersionId !== "string" || !UUID.test(value.canonicalStageVersionId) ||
       typeof value.canonicalStageConfigSha256 !== "string" || !SHA.test(value.canonicalStageConfigSha256) ||
       typeof value.secretsSha256 !== "string" || !SHA.test(value.secretsSha256) ||
@@ -202,6 +208,7 @@ export function parseAuthStagingTarget(value: unknown): AuthStagingTarget {
   return {
     kind: "takosumi.auth-staging-target@v1", environment: "staging", worker: AUTH_STAGING_WORKER, issuer: AUTH_STAGING_ISSUER,
     accountId: value.accountId, zoneId: value.zoneId, repository: value.repository, sourceCommit: value.sourceCommit,
+    ...(value.canonicalStageWorker ? { canonicalStageWorker: AUTH_STAGING_WORKER } : {}),
     canonicalStageConfigSha256: value.canonicalStageConfigSha256, canonicalStageVersionId: value.canonicalStageVersionId,
     secretsSha256: value.secretsSha256, jwksSha256: value.jwksSha256,
     vars, requiredSecrets: requiredSecrets.map((name: unknown) => { if (typeof name !== "string") throw new Error("auth_staging_secrets_invalid"); return name; }),
@@ -220,17 +227,20 @@ function canonicalAppOwnershipMutationsSwitch(text: string): boolean {
   catch { return false; }
 }
 
-/** Derive resources from the already-qualified platform config, never caller substitutions. */
+/** Derive the issuer's existing D1 identities from the qualified staging platform. */
 export function authStagingResourceBindings(canonicalConfig: string, target: AuthStagingTarget): readonly NativeBinding[] {
   if (digest(canonicalConfig) !== target.canonicalStageConfigSha256) throw new Error("auth_staging_canonical_config_digest_mismatch");
   let config: unknown;
   try { config = Bun.TOML.parse(canonicalConfig); }
   catch { throw new Error("auth_staging_canonical_config_invalid"); }
-  if (!record(config) || config.name !== "takosumi-staging" || !record(config.vars) ||
+  const canonicalWorker = target.canonicalStageWorker ?? "takosumi-staging";
+  const canonicalIssuer = target.canonicalStageWorker ? AUTH_STAGING_ISSUER : "https://app-staging.takosumi.com";
+  if (!record(config) || config.name !== canonicalWorker || !record(config.vars) ||
       config.vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
-      config.vars.TAKOSUMI_ACCOUNTS_ISSUER !== "https://app-staging.takosumi.com" ||
+      config.vars.TAKOSUMI_ACCOUNTS_ISSUER !== canonicalIssuer ||
       config.vars.TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE !== "predeployed" ||
       config.vars.TAKOSUMI_CONTROL_D1_SCHEMA_MODE !== "predeployed") throw new Error("auth_staging_canonical_config_invalid");
+  if (target.canonicalStageWorker && ["r2_buckets", "durable_objects", "kv_namespaces", "queues", "containers", "services", "assets"].some((name) => config[name] !== undefined)) throw new Error("auth_staging_canonical_config_invalid");
   const bindings: NativeBinding[] = [];
   for (const name of ["TAKOSUMI_ACCOUNTS_DB", "TAKOSUMI_CONTROL_DB"]) {
     const resource = exactNamed(config.d1_databases, "binding", name);
@@ -238,17 +248,6 @@ export function authStagingResourceBindings(canonicalConfig: string, target: Aut
     bindings.push({ name, type: "d1", id: resource.database_id });
   }
   if (bindings[0]?.id === bindings[1]?.id) throw new Error("auth_staging_database_alias_invalid");
-  for (const name of ["R2_ARTIFACTS", "R2_SOURCE", "R2_STATE", "R2_BACKUPS"]) {
-    const resource = exactNamed(config.r2_buckets, "binding", name);
-    if (typeof resource.bucket_name !== "string" || !resource.bucket_name.includes("staging")) throw new Error("auth_staging_bucket_invalid");
-    bindings.push({ name, type: "r2_bucket", bucket_name: resource.bucket_name });
-  }
-  if (!record(config.durable_objects)) throw new Error("auth_staging_durable_objects_invalid");
-  for (const [name, className] of [["COORDINATION", "CoordinationObject"], ["RUN_OWNER", "OpenTofuRunOwnerObject"], ["RUNNER", "OpenTofuRunnerObject"]]) {
-    const resource = exactNamed(config.durable_objects.bindings, "name", name!);
-    if (resource.class_name !== className || resource.script_name !== undefined) throw new Error("auth_staging_durable_objects_invalid");
-    bindings.push({ name: name!, type: "durable_object_namespace", class_name: className, script_name: "takosumi-staging" });
-  }
   return bindings;
 }
 
@@ -556,8 +555,9 @@ function assertCodeAuthority(value: unknown, plan: AuthStagingPlan, target: Auth
 }
 
 async function assertCanonicalBindings(provider: AuthStagingProvider, target: AuthStagingTarget, plan: Pick<AuthStagingPlan, "bindings">): Promise<Readonly<Record<string, string>>> {
-  const value = await provider.request("GET", `/workers/scripts/takosumi-staging/versions/${target.canonicalStageVersionId}`);
-  if (servingVersion(await provider.request("GET", "/workers/scripts/takosumi-staging/deployments")) !== target.canonicalStageVersionId) throw new Error("auth_staging_canonical_version_not_current");
+  const canonicalWorker = target.canonicalStageWorker ?? "takosumi-staging";
+  const value = await provider.request("GET", `/workers/scripts/${canonicalWorker}/versions/${target.canonicalStageVersionId}`);
+  if (servingVersion(await provider.request("GET", `/workers/scripts/${canonicalWorker}/deployments`)) !== target.canonicalStageVersionId) throw new Error("auth_staging_canonical_version_not_current");
   // The Workers versions API returns `resources.bindings` as the binding array itself.
   if (!record(value) || !record(value.resources) || !Array.isArray(value.resources.bindings)) throw new Error("auth_staging_canonical_version_invalid");
   const namespaces: Record<string, string> = {};
@@ -764,11 +764,8 @@ function servingVersion(value: unknown): string {
 function validateSecrets(secrets: Readonly<Record<string, string>>, target: AuthStagingTarget): void {
   if (JSON.stringify(Object.keys(secrets).sort()) !== JSON.stringify(target.requiredSecrets.slice().sort()) ||
       Object.values(secrets).some((text) => typeof text !== "string" || !text.trim() || text.length > 16_384)) throw new Error("auth_staging_secret_bundle_invalid");
-  for (const client of AUTH_STAGING_CLIENTS) {
-    const secret = secrets[client.clientSecretEnv]!;
-    if (!/^[A-Za-z0-9_-]{43}$/u.test(secret) || Buffer.from(secret, "base64url").length !== 32 || Buffer.from(secret, "base64url").toString("base64url") !== secret) throw new Error("auth_staging_client_secret_invalid");
-  }
-  if (secrets[AUTH_STAGING_CLIENTS[0].clientSecretEnv] === secrets[AUTH_STAGING_CLIENTS[1].clientSecretEnv]) throw new Error("auth_staging_client_secrets_not_separate");
+  const clientSecret = secrets[AUTH_STAGING_HOSTED_CLIENT.clientSecretEnv]!;
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(clientSecret) || Buffer.from(clientSecret, "base64url").length !== 32 || Buffer.from(clientSecret, "base64url").toString("base64url") !== clientSecret) throw new Error("auth_staging_client_secret_invalid");
   for (const name of AUTH_STAGING_CONTROL_SECRETS) {
     if (Object.entries(secrets).some(([other, value]) => other !== name && value === secrets[name])) throw new Error("auth_staging_control_secrets_not_separate");
   }
@@ -860,6 +857,10 @@ function privateFile(path: string): Uint8Array {
 export async function runAuthStagingRelease(surface: string, argv: readonly string[]): Promise<void> {
   const action = argv[0];
   const actions: Record<string, string> = { "takosumi-auth-staging-bootstrap": "bootstrap", "takosumi-auth-staging-authority": "authority", "takosumi-auth-staging-code": "code", "takosumi-auth-staging-topology": "topology" };
+  if (surface === "takosumi-auth-staging-authority" && (action === "adopt-plan" || action === "adopt-apply")) {
+    await runAuthStagingInheritedRelease(action, argv.slice(1));
+    return;
+  }
   if (!actions[surface] || (action !== "plan" && action !== "apply")) throw new Error("auth_staging_action_invalid");
   const options: Record<string, string> = {};
   let acknowledgeSessionInvalidation = false;
@@ -986,6 +987,266 @@ export async function verifyAuthStagingSchemaTarget(provider: AuthStagingProvide
   await assertCanonicalBindings(provider, target, { bindings });
 }
 
+/** The tracked operator template is projected into a private, pathless copy.
+ * It is never handed to raw Wrangler; this parser closes its authority before
+ * the owner Version API sees any input. */
+export function parseAuthStagingProjectedConfig(source: string): {
+  vars: Readonly<Record<string, string>>;
+  bindings: readonly NativeBinding[];
+  requiredSecrets: readonly string[];
+} {
+  if (/^\s*(?:account_id|main)\s*=/mu.test(source) || /\/(?:root|home|Users)\//u.test(source)) throw new Error("auth_staging_projected_config_invalid");
+  let value: unknown;
+  try { value = Bun.TOML.parse(source); } catch { throw new Error("auth_staging_projected_config_invalid"); }
+  if (!record(value) || value.name !== AUTH_STAGING_WORKER || value.compatibility_date !== AUTH_STAGING_COMPATIBILITY_DATE ||
+      JSON.stringify(value.compatibility_flags) !== JSON.stringify(["nodejs_compat"]) ||
+      value.workers_dev !== false || value.preview_urls !== false ||
+      !Array.isArray(value.routes) || value.routes.length !== 1 || !record(value.routes[0]) ||
+      value.routes[0].pattern !== AUTH_STAGING_HOST || value.routes[0].custom_domain !== true ||
+      !record(value.triggers) || JSON.stringify(value.triggers.crons) !== JSON.stringify([AUTH_STAGING_RETRY_CRON]) ||
+      !record(value.placement) || value.placement.mode !== AUTH_STAGING_PLACEMENT.mode || value.placement.region !== AUTH_STAGING_PLACEMENT.region ||
+      !record(value.version_metadata) || value.version_metadata.binding !== "TAKOSUMI_VERSION_METADATA" ||
+      ["r2_buckets", "durable_objects", "kv_namespaces", "queues", "containers", "services", "assets"].some((name) => value[name] !== undefined)) throw new Error("auth_staging_projected_config_invalid");
+  if (!Array.isArray(value.d1_databases) || value.d1_databases.length !== 2) throw new Error("auth_staging_projected_d1_invalid");
+  const bindings: NativeBinding[] = [];
+  for (const name of ["TAKOSUMI_ACCOUNTS_DB", "TAKOSUMI_CONTROL_DB"]) {
+    const resource = exactNamed(value.d1_databases, "binding", name);
+    if (typeof resource.database_id !== "string" || !UUID.test(resource.database_id) ||
+        typeof resource.database_name !== "string" || !resource.database_name.includes("staging")) throw new Error("auth_staging_projected_d1_invalid");
+    bindings.push({ name, type: "d1", id: resource.database_id });
+  }
+  if (bindings[0]?.id === bindings[1]?.id) throw new Error("auth_staging_database_alias_invalid");
+  if (!record(value.vars) || Object.entries(value.vars).some(([name, text]) =>
+    !/^(?:TAKOSUMI_ACCOUNTS_[A-Z0-9_]+|TAKOSUMI_ENVIRONMENT|TAKOSUMI_AUTH_WORKER_NAME|TAKOSUMI_CONTROL_D1_SCHEMA_MODE|TAKOSUMI_REQUEST_PHASE_DIAGNOSTICS|TAKOSUMI_APP_OWNERSHIP_MUTATIONS)$/u.test(name) ||
+    typeof text !== "string" || text.includes("replace-with-") || /(?:SECRET|PRIVATE_JWK|TOKEN)$/u.test(name))) throw new Error("auth_staging_projected_vars_invalid");
+  const vars = value.vars as Record<string, string>;
+  if (!vars.TAKOSUMI_ACCOUNTS_ES256_KEY_ID || !/^[A-Za-z0-9._-]{3,128}$/u.test(vars.TAKOSUMI_ACCOUNTS_ES256_KEY_ID)) throw new Error("auth_staging_projected_key_invalid");
+  assertAuthStagingVariables(vars);
+  const requiredSecrets = [...new Set([...BASE_SECRETS, ...assertAuthStagingUpstreams(vars.TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS)])].sort();
+  try { upstreamOAuthOptionsFromEnvironment({ ...vars, ...Object.fromEntries(requiredSecrets.map((name) => [name, "stage-shape-validation-only"])) }); }
+  catch { throw new Error("auth_staging_projected_upstreams_invalid"); }
+  return { vars, bindings, requiredSecrets };
+}
+
+export type AuthStagingInheritedPlan = Readonly<{
+  kind: "takosumi.auth-staging-inherited-plan@v1";
+  worker: typeof AUTH_STAGING_WORKER;
+  issuer: typeof AUTH_STAGING_ISSUER;
+  sourceCommit: string;
+  canonicalVersion: string;
+  predecessor: string;
+  predecessorBindingsDigest: string;
+  continuityDigest: string;
+  configDigest: string;
+  artifactDigest: string;
+  authorityDigest: string;
+  jwksSha256: string;
+  bindings: readonly NativeBinding[];
+  vars: Readonly<Record<string, string>>;
+  requiredSecrets: readonly string[];
+  inheritedSecrets: readonly string[];
+  replacedSecrets: readonly string[];
+  removedBindings: readonly string[];
+  confirmation: string;
+}>;
+
+export type AuthStagingInheritanceInput = Readonly<{
+  accountId: string;
+  zoneId: string;
+  sourceCommit: string;
+  canonicalVersion: string;
+  predecessor: string;
+  canonicalConfig: string;
+  config: string;
+  artifact: Uint8Array;
+  jwksSha256: string;
+  /** Only the Hosted RP secret may be replaced. The four identity keys inherit. */
+  newSecrets: Readonly<Record<string, string>>;
+}>;
+
+function checkAuthStagingNewSecrets(secrets: Readonly<Record<string, string>>): void {
+  const keys = Object.keys(secrets);
+  if (keys.some((name) => name !== AUTH_STAGING_HOSTED_CLIENT.clientSecretEnv)) throw new Error("auth_staging_inherit_new_secret_invalid");
+  for (const value of Object.values(secrets)) {
+    if (!/^[A-Za-z0-9_-]{43}$/u.test(value) || Buffer.from(value, "base64url").length !== 32 || Buffer.from(value, "base64url").toString("base64url") !== value) throw new Error("auth_staging_inherit_new_secret_invalid");
+  }
+}
+
+/** Read-only closure. Secret values never leave the served immutable Version;
+ * the plan commits to its exact binding metadata and the selected replacement
+ * digest without exposing either value. */
+export async function createAuthStagingInheritedPlan(input: AuthStagingInheritanceInput, runtime: Pick<AuthStagingReleaseRuntime, "provider" | "verifySchema">): Promise<AuthStagingInheritedPlan> {
+  if (!ID.test(input.accountId) || !ID.test(input.zoneId) || !UUID.test(input.canonicalVersion) || !UUID.test(input.predecessor) ||
+      !/^[a-f0-9]{40}$/u.test(input.sourceCommit) || !SHA.test(input.jwksSha256)) throw new Error("auth_staging_inherit_target_invalid");
+  checkAuthStagingNewSecrets(input.newSecrets);
+  const projected = parseAuthStagingProjectedConfig(input.config);
+  const canonicalTarget = { canonicalStageConfigSha256: digest(input.canonicalConfig), canonicalStageVersionId: input.canonicalVersion, zoneId: input.zoneId } as AuthStagingTarget;
+  const canonicalBindings = authStagingResourceBindings(input.canonicalConfig, canonicalTarget);
+  if (JSON.stringify(canonicalBindings) !== JSON.stringify(projected.bindings)) throw new Error("auth_staging_inherit_d1_mismatch");
+  await assertCanonicalBindings(runtime.provider, canonicalTarget, { bindings: canonicalBindings });
+  await runtime.verifySchema(canonicalTarget, canonicalBindings);
+  const script = `/workers/scripts/${AUTH_STAGING_WORKER}`;
+  if (servingVersion(await runtime.provider.request("GET", `${script}/deployments`)) !== input.predecessor) throw new Error("auth_staging_inherit_predecessor_not_serving");
+  await assertTopology(runtime.provider, canonicalTarget, true);
+  const version = await runtime.provider.request("GET", `${script}/versions/${input.predecessor}`);
+  const bindings = predecessorBindings(version);
+  const names = bindings.map((binding) => record(binding) ? binding.name : undefined);
+  if (names.some((name) => typeof name !== "string") || new Set(names).size !== names.length) throw new Error("auth_staging_inherit_predecessor_invalid");
+  const vars: Record<string, string> = { ...projected.vars };
+  for (const name of ["TAKOSUMI_ACCOUNTS_DELEGATED_APP_SOURCES", "TAKOSUMI_ACCOUNTS_PASSWORD_AUTH", "TAKOSUMI_ACCOUNTS_WORKSPACE_MUTATIONS_FROZEN", "TAKOSUMI_APP_OWNERSHIP_MUTATIONS", "TAKOSUMI_REQUEST_PHASE_DIAGNOSTICS"]) {
+    const prior = bindings.find((binding) => record(binding) && binding.name === name);
+    if (!prior) continue;
+    if (!record(prior) || prior.type !== "plain_text" || typeof prior.text !== "string" ||
+        (vars[name] !== undefined && vars[name] !== prior.text)) throw new Error("auth_staging_inherit_control_drift");
+    vars[name] = prior.text;
+  }
+  assertAuthStagingVariables(vars);
+  const text = (name: string) => {
+    const binding = exactNamed(bindings, "name", name);
+    if (binding.type !== "plain_text" || typeof binding.text !== "string") throw new Error("auth_staging_inherit_predecessor_invalid");
+    return binding.text;
+  };
+  if (text("TAKOSUMI_ENVIRONMENT") !== "staging" || text("TAKOSUMI_AUTH_WORKER_NAME") !== AUTH_STAGING_WORKER ||
+      text("TAKOSUMI_ACCOUNTS_ISSUER") !== AUTH_STAGING_ISSUER ||
+      text(KEY_ID_VAR) !== vars[KEY_ID_VAR] ||
+      plainText(bindings, PREVIOUS_JWKS_VAR) !== vars[PREVIOUS_JWKS_VAR]) throw new Error("auth_staging_inherit_identity_mismatch");
+  const continuityDigest = text(IDENTITY_CONTINUITY_BINDING);
+  if (!SHA.test(continuityDigest)) throw new Error("auth_staging_inherit_continuity_unrecorded");
+  const inheritedSecrets: string[] = [];
+  for (const name of projected.requiredSecrets) {
+    if (Object.hasOwn(input.newSecrets, name)) continue;
+    const binding = exactNamed(bindings, "name", name);
+    if (binding.type !== "secret_text") throw new Error("auth_staging_inherit_secret_missing");
+    inheritedSecrets.push(name);
+  }
+  const replacedSecrets = Object.keys(input.newSecrets).sort();
+  const retainedNames = new Set([...projected.bindings.map((binding) => binding.name), ...Object.keys(vars),
+    ...projected.requiredSecrets, "TAKOSUMI_AUTH_ARTIFACT_DIGEST", "TAKOSUMI_AUTH_AUTHORITY_DIGEST", "TAKOSUMI_AUTH_SOURCE_COMMIT", IDENTITY_CONTINUITY_BINDING, "TAKOSUMI_VERSION_METADATA"]);
+  const removedBindings = names.filter((name): name is string => typeof name === "string" && !retainedNames.has(name)).sort();
+  const removable = new Set(["R2_ARTIFACTS", "R2_SOURCE", "R2_STATE", "R2_BACKUPS", "COORDINATION", "RUN_OWNER", "RUNNER", "TAKOSUMI_ACCOUNTS_SERVER_STAGE_CLIENT_SECRET"]);
+  if (removedBindings.some((name) => !removable.has(name))) throw new Error("auth_staging_inherit_unreviewed_removal");
+  const predecessorBindingsDigest = digest(JSON.stringify([...bindings].sort((a, b) => String((a as {name:string}).name).localeCompare(String((b as {name:string}).name)))));
+  const configDigest = stageConfigDigest(projected.bindings, vars, projected.requiredSecrets, input.jwksSha256);
+  const artifactDigest = digest(input.artifact);
+  const authorityDigest = digest(JSON.stringify({ kind: "takosumi.auth-staging-inherited-authority@v1", predecessor: input.predecessor,
+    predecessorBindingsDigest, configDigest, continuityDigest, inheritedSecrets, replacedSecrets,
+    replacementDigest: digest(JSON.stringify(Object.entries(input.newSecrets).sort())) }));
+  const body = { kind: "takosumi.auth-staging-inherited-plan@v1" as const, worker: AUTH_STAGING_WORKER, issuer: AUTH_STAGING_ISSUER,
+    sourceCommit: input.sourceCommit, canonicalVersion: input.canonicalVersion, predecessor: input.predecessor,
+    predecessorBindingsDigest, continuityDigest, configDigest, artifactDigest, authorityDigest, jwksSha256: input.jwksSha256,
+    bindings: projected.bindings, vars, requiredSecrets: projected.requiredSecrets,
+    inheritedSecrets, replacedSecrets, removedBindings };
+  return { ...body, confirmation: digest(JSON.stringify(body)) };
+}
+
+export async function executeAuthStagingInheritedRelease(input: AuthStagingInheritanceInput, confirmation: string, reviewer: string,
+  runtime: AuthStagingReleaseRuntime): Promise<Readonly<Record<string, unknown>>> {
+  if (!/^[^\r\n]{3,128}$/u.test(reviewer)) throw new Error("auth_staging_independent_review_required");
+  const plan = await createAuthStagingInheritedPlan(input, runtime);
+  if (plan.confirmation !== confirmation) throw new Error("auth_staging_confirmation_mismatch");
+  const releaseTag = `auth-stage-inherit-${randomUUID()}`;
+  const metadata = {
+    main_module: "auth.mjs", compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"],
+    modules: [{ name: "auth.mjs", content_type: "application/javascript+module", content_base64: Buffer.from(input.artifact).toString("base64") }],
+    annotations: { "workers/commit_sha": input.sourceCommit, "workers/tag": releaseTag },
+    bindings: [...plan.bindings, ...Object.entries(plan.vars).map(([name, text]) => ({ name, type: "plain_text", text })),
+      { name: "TAKOSUMI_AUTH_ARTIFACT_DIGEST", type: "plain_text", text: plan.artifactDigest },
+      { name: "TAKOSUMI_AUTH_AUTHORITY_DIGEST", type: "plain_text", text: plan.authorityDigest },
+      { name: "TAKOSUMI_AUTH_SOURCE_COMMIT", type: "plain_text", text: plan.sourceCommit },
+      { name: IDENTITY_CONTINUITY_BINDING, type: "plain_text", text: plan.continuityDigest },
+      { name: "TAKOSUMI_VERSION_METADATA", type: "version_metadata" },
+      ...plan.inheritedSecrets.map((name) => ({ name, type: "inherit", version_id: plan.predecessor })),
+      ...plan.replacedSecrets.map((name) => ({ name, type: "secret_text", text: input.newSecrets[name] }))],
+    observability: { enabled: true, head_sampling_rate: 1 }, placement: AUTH_STAGING_PLACEMENT,
+  };
+  const script = `/workers/scripts/${AUTH_STAGING_WORKER}`;
+  let uploadedVersion: string | undefined;
+  try {
+    // The beta Worker Version API alone accepts a specific immutable source
+    // UUID for inherited secret bindings. The legacy script endpoint silently
+    // follows latest uploaded Version and is forbidden for this mode.
+    const uploaded = await runtime.provider.request("POST", `/workers/workers/${AUTH_STAGING_WORKER}/versions`, JSON.stringify(metadata));
+    if (!record(uploaded) || typeof uploaded.id !== "string" || !UUID.test(uploaded.id)) throw new Error("auth_staging_upload_identity_invalid");
+    uploadedVersion = uploaded.id;
+    const version = await runtime.provider.request("GET", `${script}/versions/${uploadedVersion}`);
+    assertAuthStagingVersion(version,
+      { bindings: plan.bindings, artifactDigest: plan.artifactDigest, authorityDigest: plan.authorityDigest } as AuthStagingPlan,
+      { vars: plan.vars, sourceCommit: plan.sourceCommit, requiredSecrets: plan.requiredSecrets } as AuthStagingTarget);
+    if (plainText(predecessorBindings(version), IDENTITY_CONTINUITY_BINDING) !== plan.continuityDigest) throw new Error("auth_staging_inherit_continuity_changed");
+    const placementTarget = uploadedPlacementTarget(version);
+    if (servingVersion(await runtime.provider.request("GET", `${script}/deployments`)) !== plan.predecessor) throw new Error("auth_staging_concurrent_deployment");
+    await runtime.provider.request("POST", `${script}/deployments`, JSON.stringify({ strategy: "percentage", versions: [{ version_id: uploadedVersion, percentage: 100 }] }));
+    if (servingVersion(await runtime.provider.request("GET", `${script}/deployments`)) !== uploadedVersion) throw new Error("auth_staging_activation_readback_mismatch");
+    assertAuthStagingPlacement(await runtime.provider.request("GET", `${script}/settings`), placementTarget);
+    await assertTopology(runtime.provider, { zoneId: input.zoneId } as AuthStagingTarget, true);
+    await runtime.publicReadback(uploadedVersion, { artifactDigest: plan.artifactDigest } as AuthStagingPlan);
+    return { status: "authority-ready-served", sourceCommit: plan.sourceCommit, artifactDigest: plan.artifactDigest,
+      authorityDigest: plan.authorityDigest, predecessor: plan.predecessor, version: uploadedVersion,
+      inheritedSecrets: plan.inheritedSecrets, replacedSecrets: plan.replacedSecrets, removedBindings: plan.removedBindings,
+      reversal: "restore the recorded predecessor Version only while its schema remains compatible" };
+  } catch (error) {
+    const reason = error instanceof Error && /^auth_staging_[a-z0-9_]+$/u.test(error.message) ? error.message : "dependency_failed";
+    throw new AuthStagingIncompleteError({ action: "inherit-authority", predecessor: plan.predecessor, uploadedVersion, releaseTag, reason });
+  }
+}
+
+async function runAuthStagingInheritedRelease(action: "adopt-plan" | "adopt-apply", argv: readonly string[]): Promise<void> {
+  const options: Record<string, string> = {};
+  const allowed = ["--config", "--canonical-config", "--canonical-version", "--predecessor", "--zone-id", "--jwks-sha256", "--new-secrets", "--confirm", "--reviewer"];
+  for (let index = 0; index < argv.length; index += 2) {
+    const flag = argv[index], value = argv[index + 1];
+    if (!flag || !allowed.includes(flag) || !value || options[flag]) throw new Error("auth_staging_inherit_arguments_invalid");
+    options[flag] = value;
+  }
+  for (const name of ["--config", "--canonical-config", "--canonical-version", "--predecessor", "--zone-id", "--jwks-sha256"]) {
+    if (!options[name]) throw new Error("auth_staging_inherit_arguments_invalid");
+  }
+  if (action === "adopt-plan" && (options["--confirm"] || options["--reviewer"])) throw new Error("auth_staging_inherit_arguments_invalid");
+  if (action === "adopt-apply" && (!options["--confirm"] || !options["--reviewer"])) throw new Error("auth_staging_inherit_arguments_invalid");
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  if (!accountId || !ID.test(accountId)) throw new Error("auth_staging_account_credential_mismatch");
+  const sourceCommit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  await assertAuthStagingIntegrationSource(sourceCommit);
+  const build = await buildAuthStagingWorker(ROOT, AUTH_STAGING_WORKER_ENTRY);
+  assertAuthStagingWorkerOutput(build, "auth_staging_build_failed");
+  const artifact = new Uint8Array(await build.outputs[0]!.arrayBuffer());
+  await assertAuthStagingIntegrationSource(sourceCommit);
+  const newSecrets = options["--new-secrets"] ? secretBundle(options["--new-secrets"]).secrets : {};
+  const input: AuthStagingInheritanceInput = {
+    accountId, zoneId: options["--zone-id"]!, sourceCommit,
+    canonicalVersion: options["--canonical-version"]!, predecessor: options["--predecessor"]!,
+    canonicalConfig: new TextDecoder().decode(privateFile(options["--canonical-config"]!)),
+    config: new TextDecoder().decode(privateFile(options["--config"]!)), artifact,
+    jwksSha256: options["--jwks-sha256"]!, newSecrets,
+  };
+  const token = await authToken(accountId);
+  const provider = nativeProvider({ accountId, zoneId: input.zoneId }, token);
+  const runtime: AuthStagingReleaseRuntime = {
+    provider,
+    verifySchema: async (_, bindings) => {
+      const boundedFetch: typeof fetch = Object.assign((url: RequestInfo | URL, init?: RequestInit) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000), redirect: "error" }), { preconnect: fetch.preconnect });
+      const database = (name: string) => new CloudflareD1RestTransport({ accountId, databaseId: String(exactNamed(bindings, "name", name).id), apiToken: token, fetch: boundedFetch });
+      const evidence = await ensureAccountsD1WorkerSchema(database("TAKOSUMI_ACCOUNTS_DB"));
+      if (Number(evidence.headVersion) !== 5) throw new Error("auth_staging_accounts_v5_required");
+      const control = database("TAKOSUMI_CONTROL_DB");
+      await verifyD1OpenTofuLedgerSchemaPredeployed(control);
+      await assertControlD1MaintenanceInactive(control);
+    },
+    bootstrap: async () => { throw new Error("auth_staging_inherit_bootstrap_refused"); },
+    publicReadback: createAuthStagingPublicReadback(input.jwksSha256),
+  };
+  if (action === "adopt-plan") {
+    process.stdout.write(`${JSON.stringify(await createAuthStagingInheritedPlan(input, runtime))}\n`);
+    return;
+  }
+  try {
+    process.stdout.write(`${JSON.stringify(await executeAuthStagingInheritedRelease(input, options["--confirm"]!, options["--reviewer"]!, runtime))}\n`);
+  } catch (error) {
+    if (error instanceof AuthStagingIncompleteError) process.stdout.write(`${JSON.stringify({ status: "incomplete", ...error.recovery, next: "Read exact provider version/deployment/domain history; no mutation retried." })}\n`);
+    throw error;
+  }
+}
+
 async function assertSelectedSource(target: AuthStagingTarget): Promise<void> {
   const { inspectAccountsD1SourceCheckout } = await import("../cli/src/cli-accounts-commands.ts");
   const source = await inspectAccountsD1SourceCheckout({ sourceRoot: ROOT });
@@ -996,6 +1257,25 @@ async function assertSelectedSource(target: AuthStagingTarget): Promise<void> {
   if (source.commit !== target.sourceCommit || source.status || !sameGitRemote(git("remote", "get-url", "origin"), target.repository)) throw new Error("auth_staging_source_mismatch");
   try { git("merge-base", "--is-ancestor", target.sourceCommit, "origin/main"); }
   catch { throw new Error("auth_staging_source_not_merged"); }
+}
+
+/** Staging-only immutable branch pin. The production and legacy migration
+ * release paths keep their merged-main ancestry requirement. */
+async function assertAuthStagingIntegrationSource(sourceCommit: string): Promise<void> {
+  const { inspectAccountsD1SourceCheckout } = await import("../cli/src/cli-accounts-commands.ts");
+  const source = await inspectAccountsD1SourceCheckout({ sourceRoot: ROOT });
+  if (source.commit !== sourceCommit || source.status) throw new Error("auth_staging_source_mismatch");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null", "-C", ROOT, ...args], {
+    cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 20_000,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", LANG: "C" },
+  }).trim();
+  if (!sameGitRemote(git("remote", "get-url", "origin"), "https://github.com/takos-inc/takosumi")) throw new Error("auth_staging_source_mismatch");
+  const branch = git("symbolic-ref", "--quiet", "HEAD");
+  if (!/^refs\/heads\/(?:main|feature\/task0150-[A-Za-z0-9._/-]+)$/u.test(branch)) throw new Error("auth_staging_source_ref_invalid");
+  let remote: string;
+  try { remote = git("ls-remote", "--exit-code", "origin", branch); }
+  catch { throw new Error("auth_staging_source_ref_unavailable"); }
+  if (remote !== `${sourceCommit}\t${branch}`) throw new Error("auth_staging_source_ref_mismatch");
 }
 
 /** A private secret bundle: values are never printed; only its digest leaves. */

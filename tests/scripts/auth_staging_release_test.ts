@@ -19,6 +19,9 @@ import {
   uploadedPlacementTarget,
   assertAuthStagingVersion,
   authStagingResourceBindings,
+  createAuthStagingInheritedPlan,
+  executeAuthStagingInheritedRelease,
+  parseAuthStagingProjectedConfig,
   createAuthStagingPlan,
   createAuthStagingPublicReadback,
   executeAuthStagingRelease,
@@ -45,10 +48,10 @@ TAKOSUMI_ACCOUNTS_ISSUER = "https://app-staging.takosumi.com"
 TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE = "predeployed"
 TAKOSUMI_CONTROL_D1_SCHEMA_MODE = "predeployed"
 ${["TAKOSUMI_ACCOUNTS_DB", "TAKOSUMI_CONTROL_DB"].map((name, index) => `[[d1_databases]]\nbinding = "${name}"\ndatabase_id = "${uuid(String(index + 4))}"`).join("\n")}
-${["R2_ARTIFACTS", "R2_SOURCE", "R2_STATE", "R2_BACKUPS"].map((name) => `[[r2_buckets]]\nbinding = "${name}"\nbucket_name = "${name.toLowerCase()}-staging"`).join("\n")}
-${[["COORDINATION", "CoordinationObject"], ["RUN_OWNER", "OpenTofuRunOwnerObject"], ["RUNNER", "OpenTofuRunnerObject"]].map(([name, className]) => `[[durable_objects.bindings]]\nname = "${name}"\nclass_name = "${className}"`).join("\n")}
 `;
-const clientMetadata = AUTH_STAGING_CLIENTS.map((client) => ({ ...client, allowedScopes: ["openid", "email", "offline_access"], tokenEndpointAuthMethod: "client_secret_basic", profile: "shared-account", enabled: true }));
+const clientMetadata = AUTH_STAGING_CLIENTS.map((client) => "clientSecretEnv" in client
+  ? { ...client, allowedScopes: ["openid", "email", "offline_access"], tokenEndpointAuthMethod: "client_secret_basic", profile: "shared-account", enabled: true }
+  : { ...client, tokenEndpointAuthMethod: "none", enabled: true });
 const upstreamMetadata = [
   { providerId: "google", protocol: "oidc", verificationProfile: "google-oidc", issuer: "https://accounts.google.com", authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth", tokenEndpoint: "https://oauth2.googleapis.com/token", userInfoEndpoint: "https://openidconnect.googleapis.com/v1/userinfo", clientId: "fixture-google-client", clientSecretEnv: "TAKOSUMI_ACCOUNTS_UPSTREAM_GOOGLE_CLIENT_SECRET", redirectUri: `${AUTH_STAGING_ISSUER}/oauth/upstream/callback` },
   { providerId: "github", protocol: "oauth2", verificationProfile: "github-oauth", issuer: "https://github.com", authorizationEndpoint: "https://github.com/login/oauth/authorize", tokenEndpoint: "https://github.com/login/oauth/access_token", userInfoEndpoint: "https://api.github.com/user", clientId: "fixture-github-client", clientSecretEnv: "TAKOSUMI_ACCOUNTS_UPSTREAM_GITHUB_CLIENT_SECRET", redirectUri: `${AUTH_STAGING_ISSUER}/oauth/upstream/callback` },
@@ -62,7 +65,6 @@ const secrets = {
   TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET: Buffer.alloc(32, 21).toString("base64url"),
   TAKOSUMI_ACCOUNT_SESSION_HASH_SALT: Buffer.alloc(32, 22).toString("base64url"),
   TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET: Buffer.alloc(32, 11).toString("base64url"),
-  TAKOSUMI_ACCOUNTS_SERVER_STAGE_CLIENT_SECRET: Buffer.alloc(32, 12).toString("base64url"),
   TAKOSUMI_ACCOUNTS_SUBJECT_SECRET: Buffer.alloc(32, 23).toString("base64url"),
   TAKOSUMI_ACCOUNTS_UPSTREAM_GOOGLE_CLIENT_SECRET: "fixture-google-secret",
   TAKOSUMI_ACCOUNTS_UPSTREAM_GITHUB_CLIENT_SECRET: "fixture-github-secret",
@@ -75,7 +77,7 @@ const continuityBinding = { name: "TAKOSUMI_AUTH_IDENTITY_CONTINUITY_DIGEST", ty
 function fixtureTarget() {
   return parseAuthStagingTarget({
     kind: "takosumi.auth-staging-target@v1", environment: "staging", worker: AUTH_STAGING_WORKER, issuer: AUTH_STAGING_ISSUER,
-    accountId: "a".repeat(32), zoneId: "b".repeat(32), repository: "https://github.com/tako0614/takosumi", sourceCommit: "c".repeat(40),
+    accountId: "a".repeat(32), zoneId: "b".repeat(32), repository: "https://github.com/takos-inc/takosumi", sourceCommit: "c".repeat(40),
     canonicalStageConfigSha256: sha(config), canonicalStageVersionId: canonicalVersion, secretsSha256: sha(JSON.stringify(secrets)), jwksSha256: sha(JSON.stringify({ keys: [publicJwk] })), requiredSecrets: Object.keys(secrets),
     vars: { TAKOSUMI_ENVIRONMENT: "staging", TAKOSUMI_AUTH_WORKER_NAME: AUTH_STAGING_WORKER, TAKOSUMI_ACCOUNTS_ISSUER: AUTH_STAGING_ISSUER, TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE: "predeployed", TAKOSUMI_CONTROL_D1_SCHEMA_MODE: "predeployed", TAKOSUMI_ACCOUNTS_HOSTED_SESSION_POLICY: "true", TAKOSUMI_ACCOUNTS_WORKSPACE_BILLING_AUTHORITY: "takoserver.hosted.staging-test.v1", TAKOSUMI_ACCOUNTS_ES256_KEY_ID: keyId, TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify(clientMetadata), TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS: JSON.stringify(upstreamMetadata) },
   });
@@ -113,6 +115,15 @@ function harness(options: { exists?: boolean; active?: boolean; schemaError?: bo
       if (path.endsWith("/deployments")) {
         if (method === "POST") { current = uploadedVersion; servedSince = Date.now(); }
         return { deployments: [{ ...(servedSince === null ? {} : { created_on: new Date(servedSince).toISOString() }), versions: [{ version_id: current, percentage: 100 }] }] };
+      }
+      if (method === "POST" && path === `/workers/workers/${AUTH_STAGING_WORKER}/versions`) {
+        const metadata = JSON.parse(String(body));
+        settings = { placement: { mode: metadata.placement.mode, target: [30] } };
+        const bindings = metadata.bindings.map((binding: Record<string, unknown>) =>
+          binding.type === "inherit" || binding.type === "secret_text" ? { name: binding.name, type: "secret_text" }
+            : options.badBinding && binding.name === "TAKOSUMI_ACCOUNTS_DB" ? { ...binding, id: uuid("f") } : binding);
+        version = { resources: { script: { placement: { mode: "targeted", target: [{ id: 30, region: metadata.placement.region, type: "region" }] }, handlers: ["scheduled", "fetch"], named_handlers: [{ name: "AccountsFinancialProof", handlers: ["fetch", "prove", "loadFinancialIdentityProof", "verifyCurrentFinancialIdentityProof"] }, { name: "AccountsOwnerAdmission", handlers: ["readOwnerOperation"] }, { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] }] }, script_runtime: { compatibility_date: AUTH_STAGING_COMPATIBILITY_DATE, compatibility_flags: ["nodejs_compat"] }, bindings } };
+        return { id: uploadedVersion };
       }
       if (method === "POST" && path.endsWith("/versions")) {
         const form = body as FormData;
@@ -303,31 +314,33 @@ test("version readback accepts only the exact provider-reported handler surface 
 test("target rejects production Worker/environment/issuer, unregistered callbacks, inline secrets and client disable", () => {
   const target = fixtureTarget();
   for (const patch of [{ worker: "takosumi" }, { issuer: "https://auth.takos.jp" }, { environment: "production" }, { clientId: "extra" }]) expect(() => parseAuthStagingTarget({ ...target, ...patch })).toThrow();
-  for (const patch of [{ redirectUris: ["https://app.takosumi.com/auth/oidc/callback"] }, { clientSecret: "inline" }, { enabled: false }, { allowedScopes: ["openid", "admin"] }, { tokenEndpointAuthMethod: "none" }]) expect(() => parseAuthStagingTarget({ ...target, vars: { ...target.vars, TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify([{ ...clientMetadata[0], ...patch }, clientMetadata[1]]) } })).toThrow();
-  expect(() => parseAuthStagingTarget({ ...target, vars: { ...target.vars, TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify([clientMetadata[0], { ...clientMetadata[1], redirectUris: ["https://takoserver-console-integration.shoutatomiyama0614.workers.dev/auth/oidc/callback"] }]) } })).toThrow();
+  for (const patch of [{ redirectUris: ["https://app.takosumi.com/auth/oidc/callback"] }, { clientSecret: "inline" }, { enabled: false }, { allowedScopes: ["openid", "admin"] }, { tokenEndpointAuthMethod: "none" }]) expect(() => parseAuthStagingTarget({ ...target, vars: { ...target.vars, TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify([{ ...clientMetadata[0], ...patch }, ...clientMetadata.slice(1)]) } })).toThrow();
+  expect(() => parseAuthStagingTarget({ ...target, vars: { ...target.vars, TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify(clientMetadata.map((entry) => entry.clientId === "toc_takoserver_account_staging" ? { ...entry, redirectUris: ["https://account.takoserver.com/account/callback"] } : entry)) } })).toThrow();
 });
 
-test("staging console accepts exactly the existing callbacks and the new 9d Root callback", () => {
-  const previous = "https://integration-money-8732b77a789fd563406269261bf09e71.shoutatomiyama0614.workers.dev/auth/oidc/callback";
-  const existingRoot = "https://integration-root-ga-573f46e4.shoutatomiyama0614.workers.dev/auth/oidc/callback";
-  const freshRoot = "https://integration-root-ga-9d9c84f4281649c884e0579d93e5c926.shoutatomiyama0614.workers.dev/auth/oidc/callback";
-  const client = AUTH_STAGING_CLIENTS.find((entry) => entry.clientId === "takoserver-console-staging-v1");
-  expect(client?.redirectUris).toEqual([previous, existingRoot, freshRoot]);
+test("staging public clients accept only their dedicated callbacks and production-equivalent scopes", () => {
   const target = fixtureTarget();
   expect(() => parseAuthStagingTarget(target)).not.toThrow();
-  for (const redirectUris of [
-    [previous],
-    [previous, existingRoot],
-    [previous, freshRoot],
-    [previous, existingRoot, `${freshRoot}/`],
-    [previous, existingRoot, `${freshRoot}?next=/`],
-    [previous, existingRoot, freshRoot.replace("9d9c84f4281649c884e0579d93e5c926", "9d9c84f4281649c884e0579d93e5c927")],
-    [previous, existingRoot, freshRoot, freshRoot],
-    [previous, existingRoot, freshRoot, "https://integration-root-ga-unregistered.shoutatomiyama0614.workers.dev/auth/oidc/callback"],
-    [previous, "https://takoserver.takos.jp/auth/oidc/callback"],
-  ]) {
-    expect(() => parseAuthStagingTarget({ ...target, vars: { ...target.vars, TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify(clientMetadata.map((entry) => entry.clientId === "takoserver-console-staging-v1" ? { ...entry, redirectUris } : entry)) } })).toThrow("auth_staging_clients_invalid");
+  for (const [clientId, callback, scopes] of [
+    ["toc_takoserver_account_staging", "https://account-staging.takoserver.com/account/callback", ["email", "openid", "profile"]],
+    ["toc_takosumi_store_staging", "https://store-staging.takosumi.com/account/callback", ["email", "openid", "profile"]],
+    ["takos-workspace-staging", "takos://oauth/callback", ["capsules:read", "capsules:write", "offline_access", "openid", "profile"]],
+  ] as const) {
+    const client = clientMetadata.find((entry) => entry.clientId === clientId);
+    expect(client).toMatchObject({ redirectUris: [callback], allowedScopes: scopes, tokenEndpointAuthMethod: "none" });
+    for (const patch of [
+      { redirectUris: [callback.includes("-staging") ? callback.replace("-staging", "") : "https://app.takosumi.com/account/callback"] },
+      { redirectUris: [callback, `${callback}/`] },
+      { allowedScopes: ["openid", "admin"] },
+      { tokenEndpointAuthMethod: "client_secret_basic" },
+      { clientSecretEnv: "TAKOSUMI_ACCOUNTS_SERVER_STAGE_CLIENT_SECRET" },
+    ]) {
+      const changed = clientMetadata.map((entry) => entry.clientId === clientId ? { ...entry, ...patch } : entry);
+      expect(() => parseAuthStagingTarget({ ...target, vars: { ...target.vars, TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify(changed) } })).toThrow("auth_staging_clients_invalid");
+    }
   }
+  const legacy = { ...clientMetadata[1], clientId: "takoserver-console-staging-v1", redirectUris: ["https://integration-root-ga-573f46e4.shoutatomiyama0614.workers.dev/auth/oidc/callback"] };
+  expect(() => parseAuthStagingTarget({ ...target, vars: { ...target.vars, TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify([clientMetadata[0], legacy, ...clientMetadata.slice(2)]) } })).toThrow("auth_staging_clients_invalid");
 });
 
 test("the staging target pins Financial's Workspace billing authority", () => {
@@ -345,11 +358,115 @@ test("upstream and passkey cannot cross to production and all secret refs must b
   expect(() => parseAuthStagingTarget({ ...target, requiredSecrets: target.requiredSecrets.filter((name) => name !== "TAKOSUMI_ACCOUNTS_UPSTREAM_GITHUB_CLIENT_SECRET") })).toThrow();
 });
 
-test("canonical config hash and database separation are checked", () => {
+test("canonical config hash and database separation are checked", async () => {
   const target = fixtureTarget();
   expect(() => authStagingResourceBindings(`${config}\n`, target)).toThrow("digest_mismatch");
   const alias = config.replaceAll(uuid("5"), uuid("4"));
   expect(() => authStagingResourceBindings(alias, { ...target, canonicalStageConfigSha256: sha(alias) })).toThrow("database_alias");
+  const direct = config.replace('name = "takosumi-staging"', `name = "${AUTH_STAGING_WORKER}"`).replace("https://app-staging.takosumi.com", AUTH_STAGING_ISSUER);
+  const directTarget = parseAuthStagingTarget({ ...target, canonicalStageWorker: AUTH_STAGING_WORKER, canonicalStageConfigSha256: sha(direct) });
+  expect(authStagingResourceBindings(direct, directTarget)).toEqual(authStagingResourceBindings(config, target));
+  expect(() => authStagingResourceBindings(config, { ...directTarget, canonicalStageConfigSha256: sha(config) })).toThrow("canonical_config_invalid");
+  const paths: string[] = [];
+  await verifyAuthStagingSchemaTarget({ request: async (_method, path) => {
+    paths.push(path);
+    if (path.endsWith("/deployments")) return { deployments: [{ versions: [{ version_id: canonicalVersion, percentage: 100 }] }] };
+    return { resources: { bindings: authStagingResourceBindings(direct, directTarget) } };
+  } }, directTarget, authStagingResourceBindings(direct, directTarget));
+  expect(paths).toEqual([`/workers/scripts/${AUTH_STAGING_WORKER}/versions/${canonicalVersion}`, `/workers/scripts/${AUTH_STAGING_WORKER}/deployments`]);
+});
+
+function inheritedInput(newSecrets: Record<string, string> = {}) {
+  const target = fixtureTarget();
+  const issuerConfig = `name = "${AUTH_STAGING_WORKER}"
+compatibility_date = "${AUTH_STAGING_COMPATIBILITY_DATE}"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+[[routes]]
+pattern = "${AUTH_STAGING_HOST}"
+custom_domain = true
+[version_metadata]
+binding = "TAKOSUMI_VERSION_METADATA"
+[triggers]
+crons = ["*/1 * * * *"]
+[placement]
+mode = "targeted"
+region = "aws:ap-southeast-1"
+${["TAKOSUMI_ACCOUNTS_DB", "TAKOSUMI_CONTROL_DB"].map((name, index) => `[[d1_databases]]\nbinding = "${name}"\ndatabase_name = "fixture-${name.toLowerCase()}-staging"\ndatabase_id = "${uuid(String(index + 4))}"`).join("\n")}
+[vars]
+${Object.entries(target.vars).map(([name, value]) => `${name} = ${JSON.stringify(value)}`).join("\n")}
+`;
+  return { accountId: target.accountId, zoneId: target.zoneId, sourceCommit: target.sourceCommit,
+    canonicalVersion, predecessor: previousVersion, canonicalConfig: config, config: issuerConfig,
+    artifact: bytes, jwksSha256: target.jwksSha256, newSecrets };
+}
+
+test("staging inherited authority pins the serving Version and never re-supplies identity secrets", async () => {
+  const h = harness({ active: true });
+  const input = inheritedInput();
+  const projected = parseAuthStagingProjectedConfig(input.config);
+  expect(projected.bindings).toHaveLength(2);
+  expect(projected.requiredSecrets).toContain("TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET");
+  const plan = await createAuthStagingInheritedPlan(input, h.runtime);
+  expect(plan.inheritedSecrets).toContain("TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK");
+  expect(plan.replacedSecrets).toEqual([]);
+  expect(h.requests.every((request) => request.method === "GET")).toBe(true);
+  const result = await executeAuthStagingInheritedRelease(input, plan.confirmation, "fixture independent reviewer", h.runtime);
+  expect(result).toMatchObject({ status: "authority-ready-served", predecessor: previousVersion, version: uploadedVersion });
+  const writes = h.requests.filter((request) => request.method === "POST");
+  expect(writes.map((request) => request.path)).toEqual([`/workers/workers/${AUTH_STAGING_WORKER}/versions`, `/workers/scripts/${AUTH_STAGING_WORKER}/deployments`]);
+  const upload = JSON.parse(String(writes[0]!.body));
+  const inherited = upload.bindings.filter((binding: { type: string }) => binding.type === "inherit");
+  expect(inherited.map((binding: { version_id: string }) => binding.version_id)).toEqual(Array.from({ length: plan.inheritedSecrets.length }, () => previousVersion));
+  expect(upload.bindings.filter((binding: { type: string }) => binding.type === "secret_text")).toEqual([]);
+  expect(JSON.stringify(upload)).not.toContain(secrets.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT);
+});
+
+test("staging inherited authority closes missing keys, replacements and cross-environment config before upload", async () => {
+  const h = harness({ active: true, predecessor: (bindings) => bindings.filter((binding) => binding.name !== "TAKOSUMI_ACCOUNTS_SUBJECT_SECRET") });
+  await expect(createAuthStagingInheritedPlan(inheritedInput(), h.runtime)).rejects.toThrow("auth_staging_binding_invalid");
+  expect(h.requests.every((request) => request.method === "GET")).toBe(true);
+  const healthy = harness({ active: true });
+  const input = inheritedInput();
+  const plan = await createAuthStagingInheritedPlan(input, healthy.runtime);
+  await expect(executeAuthStagingInheritedRelease(input, sha("wrong"), "fixture reviewer", healthy.runtime)).rejects.toThrow("auth_staging_confirmation_mismatch");
+  expect(healthy.requests.every((request) => request.method === "GET")).toBe(true);
+  expect(() => parseAuthStagingProjectedConfig(input.config.replace("auth-staging.takos.jp", "auth.takos.jp"))).toThrow();
+  const replacement = inheritedInput({ TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET: Buffer.alloc(32, 29).toString("base64url") });
+  const adopted = await createAuthStagingInheritedPlan(replacement, healthy.runtime);
+  expect(adopted.replacedSecrets).toEqual(["TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET"]);
+  await expect(createAuthStagingInheritedPlan(inheritedInput({ TAKOSUMI_ACCOUNTS_SUBJECT_SECRET: "fixture" }), healthy.runtime)).rejects.toThrow("auth_staging_inherit_new_secret_invalid");
+});
+
+test("staging inherited authority retains served delegation and ownership controls while stripping only reviewed old resources", async () => {
+  const retained = {
+    TAKOSUMI_ACCOUNTS_DELEGATED_APP_SOURCES: "[]",
+    TAKOSUMI_ACCOUNTS_PASSWORD_AUTH: "login",
+    TAKOSUMI_ACCOUNTS_WORKSPACE_MUTATIONS_FROZEN: "true",
+    TAKOSUMI_APP_OWNERSHIP_MUTATIONS: "frozen",
+    TAKOSUMI_REQUEST_PHASE_DIAGNOSTICS: "true",
+  };
+  const h = harness({ active: true, predecessor: (bindings) => [
+    ...bindings, ...Object.entries(retained).map(([name, text]) => ({ name, type: "plain_text", text })),
+    { name: "TAKOSUMI_ACCOUNTS_SERVER_STAGE_CLIENT_SECRET", type: "secret_text" },
+    { name: "R2_STATE", type: "r2_bucket", bucket_name: "old-staging-state" },
+  ] });
+  const plan = await createAuthStagingInheritedPlan(inheritedInput(), h.runtime);
+  expect(plan.vars).toMatchObject(retained);
+  expect(plan.removedBindings).toEqual(["R2_STATE", "TAKOSUMI_ACCOUNTS_SERVER_STAGE_CLIENT_SECRET"]);
+  const drifted = inheritedInput();
+  await expect(createAuthStagingInheritedPlan({ ...drifted, config: drifted.config.replace("[vars]\n", "[vars]\nTAKOSUMI_APP_OWNERSHIP_MUTATIONS = \"enabled\"\n") }, h.runtime)).rejects.toThrow("auth_staging_inherit_control_drift");
+  const unknown = harness({ active: true, predecessor: (bindings) => [...bindings, { name: "FOREIGN_SECRET", type: "secret_text" }] });
+  await expect(createAuthStagingInheritedPlan(inheritedInput(), unknown.runtime)).rejects.toThrow("auth_staging_inherit_unreviewed_removal");
+});
+
+test("inherited upload readback failure stops before serving the new Version", async () => {
+  const h = harness({ active: true, badBinding: true });
+  const input = inheritedInput();
+  const plan = await createAuthStagingInheritedPlan(input, h.runtime);
+  await expect(executeAuthStagingInheritedRelease(input, plan.confirmation, "fixture reviewer", h.runtime)).rejects.toBeInstanceOf(AuthStagingIncompleteError);
+  expect(h.requests.filter((request) => request.method === "POST").map((request) => request.path)).toEqual([`/workers/workers/${AUTH_STAGING_WORKER}/versions`]);
 });
 
 test("malformed plan or source/artifact confirmation does not touch provider", async () => {
@@ -422,8 +539,8 @@ test("control-operation secrets are required and must be distinct from every oth
   expect(h.requests.filter((request) => request.method !== "GET")).toHaveLength(0);
 });
 
-test("wrong uploaded DB or DO namespace prevents activation after a single upload", async () => {
-  for (const options of [{ badBinding: true }, { badNamespace: true }]) {
+test("wrong uploaded DB prevents activation after a single upload", async () => {
+  for (const options of [{ badBinding: true }]) {
     const h = harness(options);
     await expect(h.execute("authority")).rejects.toBeInstanceOf(AuthStagingIncompleteError);
     expect(h.requests.filter((request) => request.method !== "GET").map((request) => request.path)).toEqual([`/workers/scripts/${AUTH_STAGING_WORKER}/versions`]);
@@ -496,7 +613,7 @@ test("ambient Git checkout/config overrides cannot attest dirty build source", a
     writeFileSync(join(fakeRoot, "README.md"), "Synthetic source fixture\n");
     git("add", "README.md");
     git("commit", "-m", "synthetic source fixture");
-    git("remote", "add", "origin", "https://github.com/tako0614/takosumi");
+    git("remote", "add", "origin", "https://github.com/takos-inc/takosumi");
     const fakeCommit = git("rev-parse", "HEAD");
     git("update-ref", "refs/remotes/origin/main", fakeCommit);
     const targetPath = join(directory, "target.json");
@@ -870,8 +987,8 @@ test("a rotation is identity-only against the served Version", async () => {
       return rotate(h, ["signing-key"], { ...next, plan }, {}, { artifact });
     } },
     { name: "a served bundle with other non-identity secrets", error: "auth_staging_identity_only_authority_changed", run: async (h) => {
-      const previous = { ...secrets, TAKOSUMI_ACCOUNTS_SERVER_STAGE_CLIENT_SECRET: otherClient };
-      const next = rotated(["signing-key"], { secrets: { TAKOSUMI_ACCOUNTS_SERVER_STAGE_CLIENT_SECRET: otherClient } });
+      const previous = { ...secrets, TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET: otherClient };
+      const next = rotated(["signing-key"], { secrets: { TAKOSUMI_ACCOUNTS_HOSTED_STAGE_CLIENT_SECRET: otherClient } });
       const rotation = await createAuthStagingIdentityRotation(next.target, next.secrets, previous, ["signing-key"]);
       return h.execute("authority", { target: next.target, plan: next.plan, confirmation: next.plan.confirmation, secrets: next.secrets,
         identityRotation: { ...rotationInput(rotation), previousSecrets: previous, previousSecretsSha256: sha(JSON.stringify(previous)) } });
