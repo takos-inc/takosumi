@@ -571,8 +571,9 @@ export interface OpenTofuSourceSyncJob {
   readonly archiveRef: string;
   /**
    * Previous immutable SourceSnapshot for the same Source/ref/path. The runner
-   * still clones the exact commit and recomputes repository observations; when
-   * the commit matches, only these immutable archive bytes may be reused.
+   * still clones the exact commit. A remote module archive reuses its validated
+   * module observation so mutable Registry locations and Git tags are not
+   * resolved again; the host verifies the exact immutable archive bytes.
    */
   readonly reuseSnapshot?: {
     readonly id: string;
@@ -580,6 +581,7 @@ export interface OpenTofuSourceSyncJob {
    readonly archiveRef: string;
    readonly archiveDigest: string;
    readonly archiveSizeBytes: number;
+   readonly repositoryModules?: RepositoryModulesSnapshot;
   };
   readonly credentials?: {
     readonly env: Readonly<Record<string, string>>;

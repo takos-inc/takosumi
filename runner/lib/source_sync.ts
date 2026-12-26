@@ -12,10 +12,11 @@ import {
   opendir,
   readFile,
   readdir,
+  realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isIP } from "node:net";
 import type {
   JsonRecord,
@@ -86,13 +87,17 @@ import {
 } from "../../contract/repository-manifest.ts";
 import {
   DEFAULT_OPENTOFU_CONFIGURATION_LIMITS,
+  discoverOpenTofuCandidateDirectories,
   discoverOpenTofuModules,
+  discoverOpenTofuModulesFromMaterializedSnapshot,
   openTofuConfigurationFileKind,
+  readOpenTofuModuleCalls,
   type OpenTofuSourceFile,
 } from "../../lib/opentofu-configuration/src/mod.ts";
 import { resolveHighestStableSemverTag } from "../../core/shared/git_semver_tags.ts";
 import { expandPinnedSubmodules } from "./pinned_submodules.ts";
 import { materializeSourceSnapshotTree } from "./snapshot_materialize.ts";
+import { materializeRemoteModules, verifyMaterializedRemoteModules } from "./remote_modules.ts";
 export { resolveHighestStableSemverTag } from "../../core/shared/git_semver_tags.ts";
 
 const REPOSITORY_INSTALL_METADATA_PATH = ".well-known/tcs.json";
@@ -244,6 +249,7 @@ interface ReusableSourceSnapshot {
   readonly archiveRef: string;
   readonly archiveDigest: string;
   readonly archiveSizeBytes: number;
+  readonly repositoryModules?: RepositoryModulesSnapshot;
 }
 
 function parseReusableSourceSnapshot(
@@ -256,6 +262,12 @@ function parseReusableSourceSnapshot(
   const archiveRef = requiredStringField(snapshot, "archiveRef");
   const archiveDigest = requiredStringField(snapshot, "archiveDigest");
   const archiveSizeBytes = snapshot.archiveSizeBytes;
+  const repositoryModules = snapshot.repositoryModules === undefined
+    ? undefined
+    : parseRepositoryModulesSnapshot(snapshot.repositoryModules);
+  if (snapshot.repositoryModules !== undefined && !repositoryModules) {
+    throw new Error("reuseSnapshot.repositoryModules is invalid");
+  }
   assertSafeArchiveObjectKey(archiveRef);
   if (!/^[0-9a-f]{7,64}$/iu.test(resolvedCommit)) {
     throw new Error(
@@ -280,6 +292,7 @@ function parseReusableSourceSnapshot(
     archiveRef,
     archiveDigest: archiveDigest.toLowerCase(),
     archiveSizeBytes,
+    ...(repositoryModules ? { repositoryModules } : {}),
   };
 }
 
@@ -341,6 +354,36 @@ async function runSourceSyncInPhase(
     const gitContext = await timer.measure("source_git_credentials", () =>
       prepareSourceGitContext(source, credentials, credentialDir, signal, phase.home.env, addresses),
     );
+    const nestedGitContext = async (url: string): Promise<SourceGitContext> => {
+      assertSourceUrlPolicy(url);
+      if (sameSourceCredentialOrigin(source.url, url)) return gitContext;
+      return prepareSourceGitContext(
+        { url, ref: "HEAD", path: "." }, { env: {}, files: [] },
+        join(workspace.root, "anonymous-nested-git"), signal, phase.home.env,
+        await assertResolvedHostNotBlocked(sourceUrlHost(url), "nested Git URL host"),
+      );
+    };
+    const cloneNestedGitAtRef = async (input: {
+      readonly url: string;
+      readonly ref: string;
+      readonly destination: string;
+    }): Promise<{ readonly resolvedCommit: string }> => {
+      assertSourceUrlPolicy(input.url);
+      assertSafeGitSelector(input.ref, "nested Git ref");
+      const destination = resolve(input.destination);
+      const relativeDestination = relative(workspace.root, destination);
+      if (!isAbsolute(input.destination) || !relativeDestination ||
+        relativeDestination === ".." || relativeDestination.startsWith("../") ||
+        isAbsolute(relativeDestination) ||
+        !((await realpath(dirname(destination))).startsWith(`${workspace.root}/`))) {
+        throw new Error("nested Git destination leaves the run workspace");
+      }
+      const childSource: SourceSyncSource = { url: input.url, ref: input.ref, path: "." };
+      const childGit = await nestedGitContext(input.url);
+      const resolved = await resolveSourceRef(childSource, childGit);
+      await shallowCloneAtCommit(childSource, resolved.commit, destination, childGit);
+      return { resolvedCommit: resolved.commit };
+    };
     const { commit: resolvedCommit, resolvedRef } = await timer.measure("source_ref_resolve", () =>
       resolveSourceRef(source, gitContext),
     );
@@ -368,15 +411,8 @@ async function runSourceSyncInPhase(
         sourceCommit: resolvedCommit,
         git: gitContext,
         clone: async (url, commit, destination) => {
-          assertSourceUrlPolicy(url);
           const childSource: SourceSyncSource = { url, ref: commit, path: "." };
-          const childGit = sameSourceCredentialOrigin(source.url, url)
-            ? gitContext
-            : await prepareSourceGitContext(
-              childSource, { env: {}, files: [] }, join(workspace.root, "anonymous-submodule"),
-              signal, phase.home.env,
-              await assertResolvedHostNotBlocked(sourceUrlHost(url), "submodule URL host"),
-            );
+          const childGit = await nestedGitContext(url);
           await shallowCloneAtCommit(childSource, commit, destination, childGit);
           return childGit;
         },
@@ -413,21 +449,26 @@ async function runSourceSyncInPhase(
       });
       return { subtree: destination, materialized: true };
     });
-    // Archive bytes may be reused for an exact commit, but module discovery is
-    // a derived observation whose scanner semantics can change independently.
-    // Until snapshots carry an explicit scanner-version identity, recompute it
-    // from the freshly cloned tracked tree on every sync.
-    const repositoryModules = await timer.measure(
+    // Ordinary module discovery is recomputed from the pinned tree. A remote
+    // module archive instead retains its prior validated observation when the
+    // exact commit and sealed archive are reused: resolving its Registry
+    // location or tag again could select different package bytes.
+    const { repositoryModules, reuseArchive } = await timer.measure(
       "source_repository_modules",
       () =>
-        selected.materialized ? readMaterializedRepositoryModules(selected.subtree, source.path, signal) : readRepositoryModules({
+        observeSourceModules({
           repositoryRoot: workspace.sourceRoot,
           subtree: selected.subtree,
           scopePath: source.path,
           git: gitContext,
+          materialized: selected.materialized,
+          reuseSnapshot,
+          resolvedCommit,
+          cloneGit: cloneNestedGitAtRef,
+          ...(signal ? { signal } : {}),
         }),
     );
-    if (reuseSnapshot?.resolvedCommit === resolvedCommit) {
+    if (reuseArchive && reuseSnapshot) {
       await timer.measure("source_snapshot_reuse", () =>
         assertArchiveTreeFitsBudget(selected.subtree, maxDecompressedBytes, gitContext.context.signal),
       );
@@ -640,12 +681,10 @@ export async function readRepositoryModules(input: {
 }
 
 /** The normalized tree contains only cloned tracked files and resolved links. */
-async function readMaterializedRepositoryModules(
+async function materializedOpenTofuSourceFiles(
   subtree: string,
-  scopePath: string,
   signal?: AbortSignal,
-): Promise<RepositoryModulesSnapshot> {
-  try {
+): Promise<readonly OpenTofuSourceFile[]> {
     const limits = DEFAULT_OPENTOFU_CONFIGURATION_LIMITS;
     const files: OpenTofuSourceFile[] = [];
     let totalBytes = 0;
@@ -685,6 +724,14 @@ async function readMaterializedRepositoryModules(
       }
     };
     await visit(subtree, "", 0);
+    return files;
+}
+
+async function readMaterializedRepositoryModules(
+  subtree: string, scopePath: string, signal?: AbortSignal,
+): Promise<RepositoryModulesSnapshot> {
+  try {
+    const files = await materializedOpenTofuSourceFiles(subtree, signal);
     const discovery = discoverOpenTofuModules({ files, maxModules: TAKOSUMI_SOURCE_SNAPSHOT_MAX_MODULES });
     if (!discovery.complete) return {
       status: "invalid", scopePath, reason: repositoryModuleDiscoveryReason(discovery.diagnostics),
@@ -696,6 +743,85 @@ async function readMaterializedRepositoryModules(
     return { status: "invalid", scopePath,
       reason: error instanceof RepositoryModuleScanError ? error.reason : "scan_failed" };
   }
+}
+
+/** Lock remote modules inside each installable root before archiving any bytes. */
+async function observeSourceModules(input: {
+  readonly repositoryRoot: string;
+  readonly subtree: string;
+  readonly scopePath: string;
+  readonly git: SourceGitContext;
+  readonly materialized: boolean;
+  readonly resolvedCommit: string;
+  readonly reuseSnapshot?: ReusableSourceSnapshot;
+  readonly cloneGit: (request: { readonly url: string; readonly ref: string;
+    readonly destination: string; readonly signal?: AbortSignal }) => Promise<{ readonly resolvedCommit: string }>;
+  readonly signal?: AbortSignal;
+}): Promise<{ readonly repositoryModules: RepositoryModulesSnapshot; readonly reuseArchive: boolean }> {
+  const reuseExact = input.reuseSnapshot?.resolvedCommit === input.resolvedCommit;
+  let trackedFiles: readonly OpenTofuSourceFile[];
+  try {
+    trackedFiles = input.materialized
+      ? await materializedOpenTofuSourceFiles(input.subtree, input.signal)
+      : await trackedOpenTofuSourceFiles(input);
+  } catch (error) {
+    return { repositoryModules: { status: "invalid", scopePath: input.scopePath,
+      reason: error instanceof RepositoryModuleScanError ? error.reason : "scan_failed" },
+      reuseArchive: reuseExact };
+  }
+  const groups = new Map<string, OpenTofuSourceFile[]>();
+  for (const file of trackedFiles) {
+    const directory = dirname(file.path);
+    const group = groups.get(directory) ?? [];
+    group.push(file);
+    groups.set(directory, group);
+  }
+  const hasRemote = [...groups.values()].some(group => readOpenTofuModuleCalls(group).calls.some(call =>
+    !call.source.startsWith("./") && !call.source.startsWith("../")));
+  if (!hasRemote) {
+    return { repositoryModules: input.materialized
+      ? await readMaterializedRepositoryModules(input.subtree, input.scopePath, input.signal)
+      : await readRepositoryModules(input), reuseArchive: reuseExact };
+  }
+  const candidates = discoverOpenTofuCandidateDirectories(trackedFiles,
+    TAKOSUMI_SOURCE_SNAPSHOT_MAX_MODULES);
+  if (!candidates.complete) {
+    return { repositoryModules: { status: "invalid", scopePath: input.scopePath,
+      reason: repositoryModuleDiscoveryReason(candidates.diagnostics) }, reuseArchive: reuseExact };
+  }
+  // A prior ready observation was stored with this exact immutable archive.
+  // Reusing it avoids resolving a mutable Registry location or Git tag again.
+  const prior = input.reuseSnapshot?.repositoryModules;
+  if (reuseExact && prior?.status === "ready" && prior.scopePath === input.scopePath) {
+    return { repositoryModules: prior, reuseArchive: true };
+  }
+  const installedFiles: OpenTofuSourceFile[] = [];
+  const remoteModuleDirectoriesByRoot: Record<string, Readonly<Record<string, string>>> = {};
+  for (const root of candidates.roots) {
+    input.signal?.throwIfAborted();
+    await materializeRemoteModules({ snapshotRoot: input.subtree,
+      selectedModuleDirectory: root, cloneGit: input.cloneGit,
+      ...(input.signal ? { signal: input.signal } : {}) });
+    const verified = await verifyMaterializedRemoteModules(input.subtree, root);
+    if (verified) {
+      remoteModuleDirectoriesByRoot[root] = verified.remoteModuleDirectories;
+      const prefix = root === "." ? ".terraform/modules" : `${root}/.terraform/modules`;
+      const physical = resolve(input.subtree, prefix);
+      for (const file of await materializedOpenTofuSourceFiles(physical, input.signal)) {
+        installedFiles.push({ path: `${prefix}/${file.path}`, text: file.text });
+      }
+    }
+  }
+  const discovery = discoverOpenTofuModulesFromMaterializedSnapshot({
+    trackedFiles, installedFiles, remoteModuleDirectoriesByRoot,
+    maxModules: TAKOSUMI_SOURCE_SNAPSHOT_MAX_MODULES,
+  });
+  const repositoryModules = discovery.complete
+    ? parseRepositoryModulesSnapshot({ status: "ready", scopePath: input.scopePath,
+      modules: discovery.modules })
+    : undefined;
+  return { repositoryModules: repositoryModules ?? { status: "invalid", scopePath: input.scopePath,
+    reason: repositoryModuleDiscoveryReason(discovery.diagnostics) }, reuseArchive: false };
 }
 
 async function trackedOpenTofuSourceFiles(input: {

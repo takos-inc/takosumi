@@ -312,6 +312,11 @@ export class SourceLifecycleService {
                           archiveRef: reuseSnapshot.archiveRef,
                           archiveDigest: reuseSnapshot.archiveDigest,
                           archiveSizeBytes: reuseSnapshot.archiveSizeBytes,
+                          // This advisory observation belongs to the same
+                          // already sealed archive, not a new registry read.
+                          ...(reuseSnapshot.repositoryModules
+                            ? { repositoryModules: reuseSnapshot.repositoryModules }
+                            : {}),
                         },
                       }
                     : {}),
@@ -419,7 +424,10 @@ export class SourceLifecycleService {
       (reuseSnapshot && archiveRef === reuseSnapshot.archiveRef
         ? reuseSnapshot.repositoryManifest
         : undefined);
-    const repositoryModules = result.repositoryModules;
+    const repositoryModules = result.repositoryModules ??
+      (reuseSnapshot && archiveRef === reuseSnapshot.archiveRef
+        ? reuseSnapshot.repositoryModules
+        : undefined);
     if (!repositoryInstallMetadata) {
       throw new OpenTofuControllerError(
         "failed_precondition",

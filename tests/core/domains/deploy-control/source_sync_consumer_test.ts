@@ -1215,6 +1215,7 @@ test("source_sync consumer reuses an unchanged SourceSnapshot archive", async ()
       archiveRef: previousArchiveKey,
       archiveDigest: previousDigest,
       archiveSizeBytes: 2048,
+      repositoryModules: { status: "ready", scopePath: ".", modules: [] },
     });
     runner.result = {
       resolvedCommit: job.reuseSnapshot!.resolvedCommit,
@@ -1561,6 +1562,7 @@ test("source_sync consumer recomputes modules before reusing a same-Source pinne
       archiveRef: previousArchiveKey,
       archiveDigest: previousDigest,
       archiveSizeBytes: 2048,
+      repositoryModules: { status: "invalid", scopePath: ".", reason: "scan_failed" },
     });
     runner.result = {
       resolvedCommit: pinnedCommit,
@@ -1674,6 +1676,7 @@ test("source_sync consumer refreshes invalid manifest metadata before same-Sourc
       archiveRef: previousArchiveKey,
       archiveDigest: previousDigest,
       archiveSizeBytes: 2048,
+      repositoryModules: { status: "ready", scopePath: ".", modules: [] },
     });
     runner.result = {
       resolvedCommit: pinnedCommit,
