@@ -4,6 +4,7 @@ import { canonicalProviderSource } from "../../../contract/provider-env-rules.ts
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
 import {
   createInstallAttemptFixture,
+  PORTABLE_CUSTOMER_EXECUTION,
   fixtureAttemptName,
   PORTABLE_CAPSULES,
   PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS,
@@ -70,12 +71,7 @@ async function detailFixture(
       { name: "custom_domain", type: "string", required: false, sensitive: false, label: { en: "Custom domain", ja: "カスタムドメイン" } },
       { name: "service_name", type: "string", required: false, sensitive: false, label: { en: "Service name", ja: "サービス名" }, derivedDefault: "capsule_name" },
     ],
-    ...(!attemptOptions.runnerProfileIds ? {
-      runnerProfileIds: () => ["portable-customer"],
-      runnerConnectionNames: { "portable-customer": "Portable cloud" },
-      runnerPreference: () => ({ revision: 1, runnerProfileId: "portable-customer" }),
-      runnerComputeProvider: "customer" as const,
-    } : {}),
+    ...(!attemptOptions.runnerProfileIds ? PORTABLE_CUSTOMER_EXECUTION : {}),
     ...attemptOptions,
   });
   const planResources = attemptOptions.resources?.length === 0 ? [] : [

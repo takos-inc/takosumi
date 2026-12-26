@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { INSTALLED_APP_PROJECTION, installedAppSourceUrl, type InstalledAppSummary } from "../../../contract/installed-apps.ts";
 import { normalizeInstallConfigSourcePath } from "../../../contract/install-configs.ts";
 import { normalizeInstallConfigSourceUrl } from "../../../contract/install-configs.ts";
-import { createInstallAttemptFixture, PORTABLE_SOURCE_COMMIT } from "./fixture-data.ts";
+import { createInstallAttemptFixture, PORTABLE_CUSTOMER_EXECUTION, PORTABLE_SOURCE_COMMIT } from "./fixture-data.ts";
 import type { DashboardE2EMode } from "./traffic-policy.ts";
 
 const repository = "https://github.com/example/repository-office";
@@ -73,7 +73,7 @@ async function fixture(page: Page, apps: readonly InstalledAppSummary[], complet
   });
   // Each case owns its attempt ledger; creating another app cannot leave an
   // unfinished attempt in the next case's Store or screenshots.
-  const attempts = createInstallAttemptFixture({ workspaceId: "ws_alpha" });
+  const attempts = createInstallAttemptFixture({ ...PORTABLE_CUSTOMER_EXECUTION, workspaceId: "ws_alpha" });
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());

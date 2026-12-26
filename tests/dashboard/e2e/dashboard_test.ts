@@ -20,6 +20,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   createInstallAttemptFixture,
+  PORTABLE_CUSTOMER_EXECUTION,
   PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS,
   PORTABLE_EXPECTATIONS,
   PORTABLE_SOURCE_COMMIT,
@@ -399,6 +400,7 @@ async function stubProviderDestinationFixture(
 ): Promise<ProviderDestinationFixtureState> {
   const planRunId = "run_provider_plan_e2e";
   const attempts = createInstallAttemptFixture({
+    ...PORTABLE_CUSTOMER_EXECUTION,
     capsuleId: "cap_provider_destination_e2e",
     planRunId,
     resources: coordinates.resources ?? [],

@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { GitInstallPlanReviewSummary } from "takosumi-contract";
 import {
   createInstallAttemptFixture,
+  PORTABLE_CUSTOMER_EXECUTION,
   PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS,
   PORTABLE_SOURCE_COMMIT,
 } from "./fixture-data.ts";
@@ -32,6 +33,7 @@ const binding = (connectionId: string) => ({ provider, moduleLocalName: "cloudfl
 async function publicUrlFixture(page: Page, options: { alsoOfferConnectionB?: boolean; marker?: boolean } = {}) {
   const connections = options.alsoOfferConnectionB ? [connectionA, connectionB] : [connectionA];
   const attempts = createInstallAttemptFixture({
+    ...PORTABLE_CUSTOMER_EXECUTION,
     capsuleId, planRunId: planId,
     requirements: [{ provider, moduleLocalName: "cloudflare" }],
     connections: () => connections,

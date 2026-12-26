@@ -545,6 +545,15 @@ function offerable(connection: InstallAttemptFixtureConnection, provider: string
     (connection.scope === "workspace" && (connection.workspaceId === undefined || connection.workspaceId === workspaceId));
 }
 
+/** Explicitly selected customer compute for fixtures testing other steps.
+ * The generic coordinator still starts with no default or spending authority. */
+export const PORTABLE_CUSTOMER_EXECUTION = {
+  runnerProfileIds: () => ["portable-customer"],
+  runnerConnectionNames: { "portable-customer": "Portable cloud" },
+  runnerPreference: () => ({ revision: 1, runnerProfileId: "portable-customer" }),
+  runnerComputeProvider: "customer",
+} as const satisfies InstallAttemptFixtureOptions;
+
 /** One scripted coordinator. Each test (or the fixture server) owns its own. */
 export function createInstallAttemptFixture(options: InstallAttemptFixtureOptions = {}) {
   const workspaceId = options.workspaceId ?? "ws_alpha";

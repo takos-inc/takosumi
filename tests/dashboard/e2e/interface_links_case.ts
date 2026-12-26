@@ -5,6 +5,7 @@ import { INSTALLED_APP_PROJECTION } from "../../../contract/installed-apps.ts";
 import type { InterfaceLink } from "../../../contract/interfaces.ts";
 import {
   createInstallAttemptFixture,
+  PORTABLE_CUSTOMER_EXECUTION,
   PORTABLE_SOURCE_COMMIT,
   type InstallAttemptFixtureOptions,
 } from "./fixture-data.ts";
@@ -159,7 +160,7 @@ async function appFixture(page: Page, initialUses: readonly CapsuleAppLink[] = [
 }
 
 async function installFixture(page: Page, interfaces: InstallAttemptFixtureOptions["interfaces"]) {
-  const attempts = createInstallAttemptFixture({ capsuleId: ID, planRunId: PLAN, interfaces });
+  const attempts = createInstallAttemptFixture({ ...PORTABLE_CUSTOMER_EXECUTION, capsuleId: ID, planRunId: PLAN, interfaces });
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
