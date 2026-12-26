@@ -67,7 +67,7 @@ import {
   type GitInstallPlanDiscardFailure,
 } from "../../../../core/domains/install-plans/discard.ts";
 import { boundedDiagnostic } from "../../../../core/domains/install-plans/diagnostics.ts";
-import { isSourceSyncGuidanceReason, type SourceSyncGuidanceReason } from "../../../../core/domains/sources/source_sync_diagnostics.ts";
+import { isSourceSyncGuidanceReason, sourceSyncPublicErrorMessage, type SourceSyncGuidanceReason } from "../../../../core/domains/sources/source_sync_diagnostics.ts";
 import {
   attemptCanExpire,
   attemptInputFacts,
@@ -1912,8 +1912,11 @@ async function advanceSource(
 
 // Only fixed public diagnostics cross this boundary. A Runner rejection
 // does not establish a Git permission problem, even if its text mentions Git.
-function sourceSyncFailure(code: SourceSyncRun["errorCode"]): GitInstallPlanDiagnostic {
-  if (isSourceSyncGuidanceReason(code)) {
+function sourceSyncFailure(sync: SourceSyncRun): GitInstallPlanDiagnostic {
+  const code = sync.errorCode;
+  // Older terminal Runs could persist a guest-supplied reason. Only the new
+  // fixed control diagnostic pair is eligible for connection/billing guidance.
+  if (isSourceSyncGuidanceReason(code) && sync.error === sourceSyncPublicErrorMessage(code)) {
     return { code, message: sourceSyncGuidanceMessage(code) };
   }
   switch (code) {
@@ -2020,7 +2023,7 @@ async function sourceSyncProgress(
     return progressed(plan, { sourceSyncRunId: sync.id });
   }
   if (sync.status === "failed") {
-    return failedPlan(plan, sourceSyncFailure(sync.errorCode));
+    return failedPlan(plan, sourceSyncFailure(sync));
   }
   if (!sync.snapshotId) {
     throw permanent(

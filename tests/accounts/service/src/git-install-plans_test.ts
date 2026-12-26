@@ -5,7 +5,7 @@ import { connectionRequirements, userActionFor } from "../../../../accounts/serv
 import { handleAuthenticatedControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { defaultCapsuleInstallConfig } from "../../../../core/domains/capsules/default_install_config.ts";
-import { SOURCE_SYNC_GUIDANCE_REASONS } from "../../../../core/domains/sources/source_sync_diagnostics.ts";
+import { SOURCE_SYNC_GUIDANCE_REASONS, sourceSyncPublicErrorMessage } from "../../../../core/domains/sources/source_sync_diagnostics.ts";
 import {
   AUTO_SYNC_DISABLED_REASON,
   OpenTofuControllerError,
@@ -2431,7 +2431,10 @@ test("install attempts distinguish Runner failures from Git revisions without ex
     await fixture.reconcile(id);
     const pending = await (await fixture.reconcile(id)).json();
     const sync = fixture.syncRuns.get(pending.installPlan.sourceSyncRunId)!;
-    fixture.syncRuns.set(sync.id, { ...sync, status: "failed", errorCode, error: "runner_rejected private-sync-detail" });
+    fixture.syncRuns.set(sync.id, { ...sync, status: "failed", errorCode,
+      error: errorCode && SOURCE_SYNC_GUIDANCE_REASONS.includes(errorCode as typeof SOURCE_SYNC_GUIDANCE_REASONS[number])
+        ? sourceSyncPublicErrorMessage(errorCode)
+        : "runner_rejected private-sync-detail" });
     const failed = await (await fixture.reconcile(id)).json();
     expect(failed.installPlan).toMatchObject({ phase: "failed", diagnostic: { code } });
     expect(failed.userAction).toMatchObject({ kind: "retry", code });
@@ -2444,6 +2447,20 @@ test("install attempts distinguish Runner failures from Git revisions without ex
     expect(replay.installPlan.diagnostic).toEqual(failed.installPlan.diagnostic);
     expect(replay.userAction).toEqual(failed.userAction);
   }
+});
+
+test("legacy guest-shaped source sync failure cannot become billing guidance", async () => {
+  const fixture = installFixture();
+  const id = await startAttempt(fixture);
+  await fixture.reconcile(id);
+  const pending = await (await fixture.reconcile(id)).json();
+  const sync = fixture.syncRuns.get(pending.installPlan.sourceSyncRunId)!;
+  fixture.syncRuns.set(sync.id, { ...sync, status: "failed", errorCode: "payment_required",
+    error: "runner request failed (payment_required): guest-controlled-detail" });
+  const failed = await (await fixture.reconcile(id)).json();
+  expect(failed.installPlan.diagnostic.code).toBe("source_sync_failed");
+  expect(failed.userAction.code).toBe("source_sync_failed");
+  expect(JSON.stringify(failed)).not.toContain("guest-controlled-detail");
 });
 
 async function reconcileUntilIdle(
