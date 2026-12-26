@@ -170,6 +170,7 @@ export async function requiredProviderSourcesFromTerraformTree(
     ),
     requirements: graph.rootProviderRequirements,
     versionConstraints: graph.versionConstraints,
+    requiredVersions: graph.requiredVersions,
     files: graph.files,
     diagnostics: graph.diagnostics,
     complete: graph.complete,
@@ -273,6 +274,7 @@ function incompleteProviderScan(
     providers: [],
     requirements: [],
     versionConstraints: [],
+    requiredVersions: [],
     files: [],
     diagnostics: [
       {

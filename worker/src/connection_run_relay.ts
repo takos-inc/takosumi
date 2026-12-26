@@ -4972,6 +4972,16 @@ export const createOpenTofuRunnerRelayClass = (
         runnerResponse.status,
       );
     }
+    const tofuVersion = stringField(artifact, "tofuVersion");
+    const tofuSha256 = stringField(artifact, "tofuSha256");
+    if (
+      (tofuVersion === undefined) !== (tofuSha256 === undefined) ||
+      (tofuVersion !== undefined &&
+        !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(tofuVersion)) ||
+      (tofuSha256 !== undefined && !/^sha256:[0-9a-f]{64}$/u.test(tofuSha256))
+    ) {
+      throw new Error("container plan artifact OpenTofu executable identity is invalid");
+    }
     const artifactResponse = await this.#containerFetch(
       new Request(artifactUrl(baseUrl, runId), { method: "GET" }),
     );
@@ -5040,6 +5050,7 @@ export const createOpenTofuRunnerRelayClass = (
           kind: "object-storage",
           ref: planArtifactRef(bucket, key),
           digest,
+          ...(tofuVersion && tofuSha256 ? { tofuVersion, tofuSha256 } : {}),
           contentType: PLAN_ARTIFACT_CONTENT_TYPE,
           // Plaintext length: the domain of `digest` and of the restore check.
           // The sealed R2 object is larger by the encryption envelope.

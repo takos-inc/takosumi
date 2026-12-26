@@ -490,6 +490,9 @@ export interface OpenTofuPlanArtifact {
     | string;
   readonly ref: string;
   readonly digest: string;
+  /** Reviewed OpenTofu executable identity selected before Plan init. */
+  readonly tofuVersion?: string;
+  readonly tofuSha256?: `sha256:${string}`;
   readonly contentType?: string;
   /**
    * Plaintext byte length of the saved Plan, the domain of `digest`. Rows

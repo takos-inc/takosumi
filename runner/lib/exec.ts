@@ -25,6 +25,7 @@ import {
 } from "./credentials.ts";
 import { createPhaseHome } from "./phase_home.ts";
 import { noteRunDeadlineReached, remainingRunBudgetMs } from "./run_deadline.ts";
+import { assertSelectedOpenTofuUnchanged, selectedOpenTofu } from "./version_selection.ts";
 
 export type { SpawnedCommand } from "./types.ts";
 export { readResponseBytesWithCap } from "./transport.ts";
@@ -75,7 +76,7 @@ export async function readOpenTofuPlanJson(
       };
     }
 > {
-  const result = await runCommand(
+  const result = await runOpenTofuCommand(
     ["tofu", "show", "-json", workspace.planPath],
     { cwd: moduleDir, context },
   );
@@ -100,7 +101,7 @@ export async function readOpenTofuOutputsIn(
   moduleDir: string,
   context: CommandContext,
 ): Promise<Record<string, unknown> | undefined> {
-  const result = await runCommand(["tofu", "output", "-json"], {
+  const result = await runOpenTofuCommand(["tofu", "output", "-json"], {
     cwd: moduleDir,
     context,
   });
@@ -405,6 +406,9 @@ export async function runOpenTofuCommand(
   if (command[0] !== "tofu") {
     throw new Error("OpenTofu invocation must use the trusted tofu executable");
   }
+  const selected = selectedOpenTofu(options.context);
+  if (selected) await assertSelectedOpenTofuUnchanged(selected);
+  const trustedCommand = selected ? [selected.path, ...command.slice(1)] : command;
   if (command[1] === "init") {
     // Registry discovery and package download do not need cloud authority.
     // Use a fresh HOME and a fresh context: no provider env, refresh tokens,
@@ -418,7 +422,7 @@ export async function runOpenTofuCommand(
       // and the CLI config are reserved and cannot be credential bindings.
       if (options.context?.env.PATH) env.PATH = options.context.env.PATH;
       if (config) env.TF_CLI_CONFIG_FILE = config;
-      return await runCommand(command, {
+      return await runCommand(trustedCommand, {
         ...options,
         context: {
           env,
@@ -431,7 +435,7 @@ export async function runOpenTofuCommand(
       await home.cleanup();
     }
   }
-  return await runCommand(command, {
+  return await runCommand(trustedCommand, {
     ...options,
     ...(options.context
       ? { context: openTofuCommandContext(options.context) }

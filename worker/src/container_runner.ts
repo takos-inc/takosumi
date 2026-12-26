@@ -1941,10 +1941,23 @@ function planArtifactFromContainerResult(
   if (digest !== planDigest) {
     throw new Error("runner plan artifact digest does not match planDigest");
   }
+  const tofuVersion = stringFromRecord(artifact, "tofuVersion");
+  const tofuSha256 = stringFromRecord(artifact, "tofuSha256");
+  if (
+    (tofuVersion === undefined) !== (tofuSha256 === undefined) ||
+    (tofuVersion !== undefined &&
+      !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(tofuVersion)) ||
+    (tofuSha256 !== undefined && !/^sha256:[0-9a-f]{64}$/u.test(tofuSha256))
+  ) {
+    throw new Error("runner plan artifact OpenTofu executable identity is invalid");
+  }
   return {
     kind,
     ref,
     digest,
+    ...(tofuVersion && tofuSha256
+      ? { tofuVersion, tofuSha256: tofuSha256 as `sha256:${string}` }
+      : {}),
     ...(stringFromRecord(artifact, "contentType")
       ? { contentType: stringFromRecord(artifact, "contentType") }
       : {}),

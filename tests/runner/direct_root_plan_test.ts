@@ -276,7 +276,7 @@ test("restored Git SourceSnapshot modules plan directly as the OpenTofu root", a
     const apply = await runReviewedPlanApply(
       runId,
       "apply",
-      { ...request, planArtifact: { digest: result.planDigest } },
+      { ...request, planArtifact: result.planArtifact },
     );
     expect(apply.status).toBe("succeeded");
     expect(
@@ -360,7 +360,7 @@ test("direct-root failed and destroy plans do not expose successful-plan-only ti
       "destroy",
       {
         ...destroyRequest,
-        planArtifact: { digest: destroyPlan.planDigest },
+        planArtifact: destroyPlan.planArtifact,
       },
     );
     expect(destroy.status).toBe("succeeded");
