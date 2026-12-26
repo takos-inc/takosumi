@@ -2237,7 +2237,7 @@ export async function runPlatformStageTopologyRelease(
     secondOutput = createGlobalTransientDirectory("takosumi-stage-topology-check-");
     const secondDryRun = await buildPlatformWorkerCodeDryRunSeal(projection.path, secondOutput, command, root);
     const secondEntry = platformWorkerCodeEntrypoint(secondDryRun, secondOutput);
-    if (!platformWorkerCodeEqual(dryRun, secondDryRun) ||
+    if (!samePlatformWorkerUpload(dryRun, secondDryRun, source) ||
       entryDigest !== digest(readStablePhysicalBytes(secondEntry, "platform_stage_topology_bundle_invalid"))) {
       throw new Error("platform_stage_topology_bundle_not_reproducible");
     }
@@ -3272,7 +3272,7 @@ async function runPlatformWorkerCodePublication(
     if (pins && entryDigest !== pins.controllerArtifactDigest) {
       throw new Error("platform_worker_code_bundle_digest_drift");
     }
-    if (!pins && !platformWorkerCodeEqual(initialSeal, finalSeal)) {
+    if (!pins && !samePlatformWorkerUpload(initialSeal, finalSeal, finalSource)) {
       throw new Error("platform_worker_code_bundle_digest_drift");
     }
     if (activation && entryDigest !== activation.entryDigest) {
@@ -3800,6 +3800,19 @@ async function buildPlatformWorkerCodeDryRunSeal(
     root,
   );
   return dashboardAssetTreeSeal(output);
+}
+
+// Wrangler writes a timestamped README and a source map containing transient
+// paths. Neither is sent by a single-entry --no-bundle upload unless maps are
+// requested. Keep the entire original seal for the pre-upload drift check.
+export function samePlatformWorkerUpload(left: DashboardAssetSeal, right: DashboardAssetSeal, source: string): boolean {
+  const config = Bun.TOML.parse(source);
+  const entry = left.entries.filter((item) => !item.path.includes("/") && item.path.endsWith(".js"));
+  if (entry.length !== 1 || !platformWorkerCodeEqual(left.entries.map((item) => item.path), right.entries.map((item) => item.path))) return false;
+  const map = entry[0]!.path + ".map";
+  const included = (item: DashboardAssetSeal["entries"][number]) =>
+    item.path !== "README.md" && (item.path !== map || config.upload_source_maps !== undefined && config.upload_source_maps !== false);
+  return platformWorkerCodeEqual(left.entries.filter(included), right.entries.filter(included));
 }
 
 function platformWorkerCodeEntrypoint(

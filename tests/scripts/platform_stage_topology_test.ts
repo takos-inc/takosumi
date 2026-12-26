@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { samePlatformWorkerUpload } from "../../scripts/platform-worker-release.ts";
 import { assertStageTopologyProtectedBindings, assertStageTopologyTarget } from "../../scripts/platform-stage-topology.ts";
 
 const storage = [
@@ -59,4 +60,25 @@ test("target requires external issuer, no Container, one owner service and no ru
   expect(() => assertStageTopologyTarget(config)).not.toThrow();
   expect(() => assertStageTopologyTarget(config + `TAKOSUMI_RUN_QUOTA_MAX_PER_DAY = "60"\n`)).toThrow("platform_stage_topology_target_invalid");
   expect(() => assertStageTopologyTarget(config + `[[containers]]\nclass_name = "OpenTofuRunnerObject"\n`)).toThrow("platform_stage_topology_target_invalid");
+});
+
+test("staging upload compares executable bytes while isolating local Wrangler diagnostics", () => {
+  const seal = (code: string, diagnostic: string) => ({
+    digest: diagnostic,
+    entries: [
+      { path: "README.md", sha256: diagnostic, size: 23 },
+      { path: "entry-worker.js", sha256: code, size: 8 },
+      { path: "entry-worker.js.map", sha256: diagnostic, size: 58 },
+      { path: "extra.wasm", sha256: "module", size: 5 },
+    ],
+  });
+  const left = seal("entry", "first");
+  const right = seal("entry", "second");
+  expect(samePlatformWorkerUpload(left, right, "")).toBe(true);
+  expect(samePlatformWorkerUpload(left, right, "upload_source_maps = true")).toBe(false);
+  expect(samePlatformWorkerUpload(left, seal("change", "first"), "")).toBe(false);
+  right.entries[3]!.sha256 = "drift";
+  expect(samePlatformWorkerUpload(left, right, "")).toBe(false);
+  right.entries.pop();
+  expect(samePlatformWorkerUpload(left, right, "")).toBe(false);
 });
