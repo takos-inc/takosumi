@@ -122,6 +122,7 @@ import {
   booleanValue,
   connectionCredentialFiles,
   connectionScopeHints,
+  FEDERATED_LEASE_PROVENANCE,
   hasReservedAutoConnectProviderSettings,
   isJsonValue,
   isPlainJsonObject,
@@ -2214,6 +2215,9 @@ async function autoConnectSidDigest(sid: string): Promise<string> {
 function autoConnectNeedsRenewal(connection: ProviderConnection, currentSidDigest: string): boolean {
   if (connection.status === "revoked") return false;
   if (connection.status === "expired" || connection.status === "error") return true;
+  // Rows written before the request-boundary fence had no server issuance
+  // marker. Revalidate their grant with Host before exposing a trusted UI tag.
+  if (connection.scopeHints?.providerSettings?.federatedLeaseProvenance !== FEDERATED_LEASE_PROVENANCE) return true;
   if (connection.scopeHints?.providerSettings?.federatedSidDigest !== currentSidDigest) return true;
   const expiresAt = connection.expiresAt && Date.parse(connection.expiresAt);
   return !expiresAt || !Number.isFinite(expiresAt) ||
@@ -2778,6 +2782,7 @@ export async function ensureAutoConnectedTakoformPresets(
                     federatedGrantVersion: parsedResponse.version,
                     federatedAudience: preset.federatedAudience ?? origin,
                     federatedSidDigest: currentSidDigest,
+                    federatedLeaseProvenance: FEDERATED_LEASE_PROVENANCE,
                   },
                 },
                 expiresAt: parsedResponse.expiresAt,

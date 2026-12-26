@@ -6,7 +6,7 @@
  * cross-cutting helpers from one place.
  */
 import type { LegacyWorkspaceUseRecorder } from "../legacy-workspace-telemetry.ts";
-import { isReservedAutoConnectProviderSettingKey } from "./parse.ts";
+import { FEDERATED_LEASE_PROVENANCE, isReservedAutoConnectProviderSettingKey } from "./parse.ts";
 import type {
   ApplyExpectedGuard,
   ApplyRunResponse,
@@ -313,6 +313,7 @@ function trustedAutoConnectOrigin(connection: ProviderConnection): boolean {
   if (connection.scope !== "personal" || !connection.ownerAccountId ||
     connection.credentialRecipe?.id !== TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID ||
     settings?.autoConnectOrigin !== "federated-preset-v1" ||
+    settings.federatedLeaseProvenance !== FEDERATED_LEASE_PROVENANCE ||
     typeof settings.endpoint !== "string" || typeof settings.presetId !== "string" ||
     !settings.presetId || typeof settings.federatedAudience !== "string" ||
     typeof settings.federatedGrantId !== "string" || !settings.federatedGrantId ||

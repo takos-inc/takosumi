@@ -238,7 +238,7 @@ describe("Operator preset autoConnect federated login hook", () => {
       store, presetsJson: "[]",
     });
     for (const key of ["autoConnectOrigin", "federatedGrantId", "federatedGrantVersion",
-      "federatedSidDigest", "federatedAudience", "FEDERATEDGRANTID"]) {
+      "federatedSidDigest", "federatedAudience", "federatedLeaseProvenance", "FEDERATEDGRANTID"]) {
       const request = new Request(`${ISSUER}/api/v1/connections`, {
         method: "POST", headers: { "content-type": "application/json",
           cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
@@ -263,8 +263,8 @@ describe("Operator preset autoConnect federated login hook", () => {
       status: "verified", materialization: "secret", envNames: [],
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
       scopeHints: { providerSettings: { endpoint: PRESET_HOST, presetId: "historical",
-        autoConnectOrigin: "user-forged", federatedGrantId: "leak", federatedGrantVersion: 9,
-        federatedSidDigest: "leak", federatedAudience: "https://aud.example.test",
+        autoConnectOrigin: "federated-preset-v1", federatedGrantId: "leak", federatedGrantVersion: 9,
+        federatedSidDigest: `sha256:${"a".repeat(64)}`, federatedAudience: "https://aud.example.test",
         extraSetting: "visible" } },
     } as ProviderConnection;
     const projected = publicProviderConnection(historical);
@@ -472,7 +472,8 @@ describe("Operator preset autoConnect federated login hook", () => {
       expect(publicSettings).toMatchObject({
         endpoint: PRESET_HOST, presetId: "hosted-default", autoConnectOrigin: "federated-preset-v1",
       });
-      for (const key of ["federatedGrantId", "federatedGrantVersion", "federatedSidDigest", "federatedAudience"]) {
+      for (const key of ["federatedGrantId", "federatedGrantVersion", "federatedSidDigest", "federatedAudience",
+        "federatedLeaseProvenance"]) {
         expect(Object.hasOwn(publicSettings ?? {}, key)).toBe(false);
       }
       const accountProjection = (await res2!.json()) as { providerConnections: Array<{
@@ -1511,24 +1512,36 @@ describe("Operator preset autoConnect federated login hook", () => {
     expect(requests[1]?.previousVersion).toBe(1);
     expect((await get())?.status).toBe(200);
     expect(requests).toHaveLength(2);
+    const preFence = (await controlStore.getConnection(before.id))!;
+    const { federatedLeaseProvenance: _oldMarker, ...oldSettings } = preFence.scopeHints!.providerSettings!;
+    await controlStore.putConnection({ ...preFence, scopeHints: {
+      ...preFence.scopeHints, providerSettings: oldSettings,
+    } });
+    expect(publicProviderConnection((await controlStore.getConnection(before.id))!)
+      .scopeHints?.providerSettings?.autoConnectOrigin).toBeUndefined();
+    expect((await get())?.status).toBe(200);
+    expect(requests).toHaveLength(3);
+    expect(requests[2]?.previousVersion).toBe(2);
+    expect(publicProviderConnection((await controlStore.getConnection(before.id))!)
+      .scopeHints?.providerSettings?.autoConnectOrigin).toBe("federated-preset-v1");
     const reloggedSid = `hsid_${"b".repeat(43)}`;
     expect((await get(reloggedSid))?.status).toBe(200);
-    expect(requests).toHaveLength(3);
-    expect(requests[2]?.previousGrantId).toBe("grant_renew_stable");
-    expect(requests[2]?.previousVersion).toBe(2);
-    expect((await signer.verifyJwt(String(requests[2]?.assertion))).claims.sid).toBe(reloggedSid);
+    expect(requests).toHaveLength(4);
+    expect(requests[3]?.previousGrantId).toBe("grant_renew_stable");
+    expect(requests[3]?.previousVersion).toBe(3);
+    expect((await signer.verifyJwt(String(requests[3]?.assertion))).claims.sid).toBe(reloggedSid);
     expect((await controlStore.listOwnedConnections(subject))[0]?.id).toBe(before.id);
     expect((await get(reloggedSid))?.status).toBe(200);
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(4);
     const pending = (await controlStore.getConnection(before.id))!;
     await controlStore.putConnection({ ...pending, status: "pending" });
     expect((await get(reloggedSid))?.status).toBe(200);
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(4);
     expect((await controlStore.getConnection(before.id))?.status).toBe("verified");
     const minted = await vault.mintForCapsuleProviderBindings("ws_renew", [{
       provider: "registry.opentofu.org/takos-inc/edge", connectionId: before.id,
     }], { phase: "plan", capsuleOwnerAccountId: subject });
-    expect(minted.env.TAKOFORM_TOKEN).toBe("tf1_renew_3");
+    expect(minted.env.TAKOFORM_TOKEN).toBe("tf1_renew_4");
 
     const manualStore = new InMemoryAccountsStore();
     const manual = await createHarness({ store: manualStore, presetsJson: JSON.stringify([

@@ -882,12 +882,14 @@ export function connectionScopeHints(
 }
 
 /** Internal federated lease metadata is written only by the trusted preset flow. */
+export const FEDERATED_LEASE_PROVENANCE = "issuer-exchange-v2";
 const RESERVED_AUTO_CONNECT_PROVIDER_SETTINGS = new Set([
   "autoconnectorigin",
   "federatedgrantid",
   "federatedgrantversion",
   "federatedsiddigest",
   "federatedaudience",
+  "federatedleaseprovenance",
 ]);
 
 export function isReservedAutoConnectProviderSettingKey(key: string): boolean {
