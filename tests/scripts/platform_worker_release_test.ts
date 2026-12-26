@@ -32,6 +32,7 @@ import {
   runPlatformInstallLimitsActivation,
   nativeProviderPredecessorSource,
   executionHostPredecessorSource,
+  productionExecutionHostPredecessorSource,
   runPlatformWorkerApiKeyActivation,
   runPlatformWorkerHostedAuthMaintenanceActivation,
   runPlatformWorkerCodeRelease,
@@ -2448,6 +2449,99 @@ test("execution Host staging proposal permits only one private service and one n
     named_handlers: [{ name: "TakosumiExecutionHost", handlers: ["other"] }],
   } } }, STATUS_VERSION_ID)).toBe(false);
   await expect(runPlatformExecutionHostActivation(["apply"], "production")).rejects.toThrow("arguments_invalid");
+});
+
+function productionExecutionHostFixture() {
+  const reviewedImage = `ghcr.io/takos-inc/takosumi-runner@sha256:${"b".repeat(64)}`;
+  const previous = [
+    'name = "takosumi"', 'workers_dev = false', 'preview_urls = false',
+    'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
+    '[assets]', 'binding = "ASSETS"',
+    '[version_metadata]', 'binding = "TAKOSUMI_VERSION_METADATA"',
+    '[vars]', 'TAKOSUMI_ENVIRONMENT = "production"',
+    'TAKOSUMI_SHARED_AUTH_ISSUER = "https://auth.takos.jp"',
+    'TAKOSUMI_SHARED_AUTH_ORIGIN = "https://app.takosumi.com"',
+    'TAKOSUMI_TAKOFORM_RUNNER_MODE = "required"',
+    'TAKOSUMI_FORBID_LOCAL_EXEC = "true"',
+    'TAKOSUMI_PLATFORM_EXTENSIONS = "[]"',
+    `TAKOSUMI_TAKOFORM_RUNNER_IMAGE = "ghcr.io/takos-inc/takosumi-runner@sha256:${"a".repeat(64)}"`,
+    '[[services]]', 'binding = "TAKOSUMI_FEDERATED_ASSERTION_ISSUER"',
+    'service = "takosumi-auth"', 'entrypoint = "AccountsFederatedAssertion"',
+    '[[migrations]]', 'tag = "v1"', 'new_sqlite_classes = ["OpenTofuRunOwnerObject"]',
+  ].join("\n") + "\n";
+  const service = '\n[[services]]\nbinding = "TAKOSUMI_EXECUTION_HOST"\nservice = "takoserver-control"\nentrypoint = "TakosumiExecutionHost"\n';
+  const target = previous.replace(/TAKOSUMI_TAKOFORM_RUNNER_IMAGE = "[^"]+"/u,
+    `TAKOSUMI_TAKOFORM_RUNNER_IMAGE = "${reviewedImage}"`) + service;
+  return { previous, target, reviewedImage, service };
+}
+
+test("offline production accepts only the exact inactive execution Host target", async () => {
+  const { previous, target, reviewedImage, service } = productionExecutionHostFixture();
+  assertConfigTargetsSource(previous, "production");
+  assertConfigTargetsSource(target, "production");
+  expect(productionExecutionHostPredecessorSource(target, previous, reviewedImage)).toBe(previous);
+  for (const invalid of [
+    target.replace('service = "takoserver-control"', 'service = "takoserver-control-staging"'),
+    target.replace('entrypoint = "TakosumiExecutionHost"', 'entrypoint = "Other"'),
+    target.replace(reviewedImage, 'ghcr.io/takos-inc/takosumi-runner:latest'),
+    target.replace('workers_dev = false', 'workers_dev = true'),
+    target.replace('TAKOSUMI_ENVIRONMENT = "production"', 'TAKOSUMI_ENVIRONMENT = "staging"'),
+    target.replace('https://auth.takos.jp', 'https://auth-staging.takos.jp'),
+    target.replace('https://app.takosumi.com', 'https://app-staging.takosumi.com'),
+    target.replace('[vars]\n', '[vars]\nUNREVIEWED = "true"\n'),
+    target + service,
+  ]) expect(() => productionExecutionHostPredecessorSource(invalid, previous, reviewedImage)).toThrow();
+  expect(() => productionExecutionHostPredecessorSource(target, target, reviewedImage)).toThrow();
+  expect(() => executionHostPredecessorSource(target, previous, reviewedImage)).toThrow();
+  expect(() => assertConfigTargetsSource(target, "staging")).toThrow();
+  await expect(runPlatformExecutionHostActivation(["apply"], "production"))
+    .rejects.toThrow("arguments_invalid");
+});
+
+test("production execution Host plan packages twice offline without upload or activation", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "takosumi-prod-execution-host-"));
+  const config = join(directory, "wrangler.production.toml");
+  const previousConfig = join(directory, "wrangler.previous.toml");
+  const dashboardPath = join(directory, "dashboard/dist");
+  const fixture = productionExecutionHostFixture();
+  mkdirSync(dashboardPath, { recursive: true });
+  writeFileSync(join(dashboardPath, "index.html"), "production dashboard");
+  writeFileSync(config, fixture.target, { mode: 0o600 });
+  writeFileSync(previousConfig, fixture.previous, { mode: 0o600 });
+  let dryRuns = 0;
+  let dashboardEnvironment: string | undefined;
+  const command: PlatformReleaseCommand = async (argv) => {
+    if (argv[1] !== "versions" || argv[2] !== "upload" || !argv.includes("--dry-run")) {
+      throw new Error("offline plan attempted a provider mutation");
+    }
+    dryRuns++;
+    writeFileSync(join(argv[argv.indexOf("--outdir") + 1]!, "index.js"), CODE_BUNDLE);
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  const args = ["--config", config, "--previous-config", previousConfig,
+    "--predecessor", CODE_PREDECESSOR_ID, "--control-version", STATUS_VERSION_ID,
+    "--runner-image", fixture.reviewedImage];
+  try {
+    await runPlatformExecutionHostActivation(["plan", ...args], "production", {
+      repositoryRoot: directory,
+      command,
+      assertSelectedSource: () => {},
+      runScopedGate: async () => {},
+      buildDashboard: async (environment) => {
+        dashboardEnvironment = environment;
+        return dashboardAssetTreeSeal(dashboardPath);
+      },
+      nativeRead: async () => { throw new Error("offline plan attempted provider read"); },
+    });
+    expect(dryRuns).toBe(2);
+    expect(dashboardEnvironment).toBe("production");
+    await expect(runPlatformExecutionHostActivation(["apply", ...args], "production", {
+      command,
+    })).rejects.toThrow("arguments_invalid");
+    expect(dryRuns).toBe(2);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("execution Host activation reads the pinned private Control entrypoint and preserves staging authority", async () => {

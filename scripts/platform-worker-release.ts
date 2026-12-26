@@ -2340,7 +2340,8 @@ export async function runPlatformWorkerCodeRelease(
   return runPlatformWorkerCodePublication(argv, environment, runtime);
 }
 
-/** Adds only the private staging execution Host and advances its reviewed OCI digest. */
+/** Staging may plan/apply its pinned transition. Production may package only
+ * local artifact pins for a separately authorized release; apply is rejected. */
 export async function runPlatformExecutionHostActivation(
   argv: readonly string[],
   environment: PlatformEnvironment = "staging",
@@ -2348,7 +2349,9 @@ export async function runPlatformExecutionHostActivation(
 ): Promise<void> {
   const invalid = () => new Error("platform_worker_execution_host_activation_arguments_invalid");
   const action = argv[0];
-  if (environment !== "staging" || (action !== "plan" && action !== "apply") ||
+  if ((environment !== "staging" && environment !== "production") ||
+    (action !== "plan" && action !== "apply") ||
+    (environment === "production" && action !== "plan") ||
     argv.length !== (action === "plan" ? 11 : 17)) throw invalid();
   const options = new Map<string, string>();
   for (let index = 1; index < argv.length; index += 2) {
@@ -2367,7 +2370,7 @@ export async function runPlatformExecutionHostActivation(
     (action === "apply" && (!SHA256.test(options.get("--entry-digest") ?? "") ||
       !SHA256.test(options.get("--dashboard-digest") ?? "") ||
       !/^operator:[A-Za-z0-9._@-]{3,128}$/u.test(options.get("--reviewer") ?? "")))) throw invalid();
-  if (action === "plan") return planPlatformExecutionHostActivation(options, runtime);
+  if (action === "plan") return planPlatformExecutionHostActivation(options, environment, runtime);
   return runPlatformWorkerCodePublication(["apply", "--config", options.get("--config")!], environment, runtime, {
     kind: "execution-host",
     priorConfig: options.get("--previous-config")!,
@@ -2382,6 +2385,7 @@ export async function runPlatformExecutionHostActivation(
 
 async function planPlatformExecutionHostActivation(
   options: ReadonlyMap<string, string>,
+  environment: PlatformEnvironment,
   runtime: PlatformWorkerCodeRuntime,
 ): Promise<void> {
   const config = options.get("--config")!;
@@ -2392,7 +2396,8 @@ async function planPlatformExecutionHostActivation(
   const source = new TextDecoder("utf-8", { fatal: true }).decode(configBytes);
   const prior = new TextDecoder("utf-8", { fatal: true }).decode(
     readStablePhysicalBytes(previous, "platform_worker_execution_host_predecessor_invalid"));
-  executionHostPredecessorSource(source, prior, options.get("--runner-image")!);
+  if (environment === "staging") executionHostPredecessorSource(source, prior, options.get("--runner-image")!);
+  else productionExecutionHostPredecessorSource(source, prior, options.get("--runner-image")!);
   if (!runtime.assertSelectedSource) {
     assertPinnedSourceRoot(readPlatformReleaseSourcePin(config));
     if (!cleanStagingCodeSource(root, config, digest(configBytes))) {
@@ -2405,7 +2410,7 @@ async function planPlatformExecutionHostActivation(
   try {
     await (runtime.runScopedGate ?? (() => runPlatformWorkerCodeGate(command, root)))();
     const dashboard = await (runtime.buildDashboard ??
-      ((selected) => buildPlatformDashboardOnce(selected, command, root)))("staging");
+      ((selected) => buildPlatformDashboardOnce(selected, command, root)))(environment);
     output = createGlobalTransientDirectory("takosumi-execution-host-plan-");
     const first = await buildPlatformWorkerCodeDryRunSeal(projected.path, output, command, root);
     const entryDigest = digest(readStablePhysicalBytes(platformWorkerCodeEntrypoint(first, output),
@@ -2421,6 +2426,7 @@ async function planPlatformExecutionHostActivation(
     projected.assertUnchanged();
     process.stdout.write(`${JSON.stringify({
       kind: "takosumi.platform-execution-host-artifact-pins@v1", status: "local-artifact-pins",
+      environment,
       predecessorVersionId: options.get("--predecessor"),
       controlVersionId: options.get("--control-version"),
       reviewedRunnerImage: options.get("--runner-image"),
@@ -2594,6 +2600,11 @@ const executionHostService = {
   service: "takoserver-control-staging",
   entrypoint: "TakosumiExecutionHost",
 } as const;
+const productionExecutionHostService = {
+  binding: "TAKOSUMI_EXECUTION_HOST",
+  service: "takoserver-control",
+  entrypoint: "TakosumiExecutionHost",
+} as const;
 const executionHostPriorImage =
   "ghcr.io/takos-inc/takosumi-runner@sha256:0e69447790555c8cae35fc2cd0d979395dabb38caeae60539da0ab6558b216a4";
 const ghcrRunnerImage = /^ghcr\.io\/takos-inc\/takosumi-runner@sha256:[0-9a-f]{64}$/u;
@@ -2601,7 +2612,8 @@ const ghcrRunnerImage = /^ghcr\.io\/takos-inc\/takosumi-runner@sha256:[0-9a-f]{6
 function isExecutionHostBinding(entry: unknown): boolean {
   return record(entry) && (entry.binding === executionHostService.binding ||
     entry.name === executionHostService.binding || entry.entrypoint === executionHostService.entrypoint ||
-    entry.service === executionHostService.service);
+    entry.service === executionHostService.service ||
+    entry.service === productionExecutionHostService.service);
 }
 
 function executionHostConfigured(config: Record<string, unknown>, environment: PlatformEnvironment): boolean {
@@ -2609,8 +2621,9 @@ function executionHostConfigured(config: Record<string, unknown>, environment: P
   const matches = services.filter(isExecutionHostBinding);
   const vars = record(config.vars) ? config.vars : {};
   if (matches.length === 0 && !(executionHostService.binding in vars)) return false;
-  if (environment !== "staging" || vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
-    executionHostService.binding in vars || !platformWorkerCodeEqual(matches, [executionHostService])) {
+  const expected = environment === "production" ? productionExecutionHostService : executionHostService;
+  if (vars.TAKOSUMI_ENVIRONMENT !== environment ||
+    executionHostService.binding in vars || !platformWorkerCodeEqual(matches, [expected])) {
     throw new Error("platform_worker_execution_host_config_invalid");
   }
   return true;
@@ -2641,6 +2654,48 @@ export function executionHostPredecessorSource(target: string, previous: string,
     executionHostConfigured(before, "staging") || !executionHostConfigured(after, "staging")) throw invalid();
   const services = after.services.filter((entry) => !isExecutionHostBinding(entry));
   const vars = { ...after.vars, TAKOSUMI_TAKOFORM_RUNNER_IMAGE: executionHostPriorImage };
+  if (!platformWorkerCodeEqual(before, { ...after, services, vars })) throw invalid();
+  return previous;
+}
+
+/** Offline production packaging only. This proves a one-binding transition
+ * against the production predecessor; it grants no upload or activation. */
+export function productionExecutionHostPredecessorSource(
+  target: string, previous: string, reviewedImage: string,
+): string {
+  const invalid = () => new Error("platform_worker_production_execution_host_transition_invalid");
+  assertConfigTargetsSource(target, "production");
+  assertConfigTargetsSource(previous, "production");
+  const before = Bun.TOML.parse(previous);
+  const after = Bun.TOML.parse(target);
+  if (!record(before) || !record(after) || !record(before.vars) || !record(after.vars) ||
+    !Array.isArray(before.services) || !Array.isArray(after.services) ||
+    before.containers !== undefined || after.containers !== undefined ||
+    before.workers_dev !== false || after.workers_dev !== false ||
+    before.preview_urls !== false || after.preview_urls !== false ||
+    before.vars.TAKOSUMI_ENVIRONMENT !== "production" ||
+    after.vars.TAKOSUMI_ENVIRONMENT !== "production" ||
+    before.vars.TAKOSUMI_SHARED_AUTH_ISSUER !== AUTH_PRODUCTION_ISSUER ||
+    after.vars.TAKOSUMI_SHARED_AUTH_ISSUER !== AUTH_PRODUCTION_ISSUER ||
+    before.vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== TARGETS.production.origin ||
+    after.vars.TAKOSUMI_SHARED_AUTH_ORIGIN !== TARGETS.production.origin ||
+    before.vars.TAKOSUMI_TAKOFORM_RUNNER_MODE !== "required" ||
+    before.vars.TAKOSUMI_FORBID_LOCAL_EXEC !== "true" ||
+    ["TAKOSUMI_ALLOWED_PROVIDERS", "TAKOSUMI_PROVIDER_MIRROR_ONLY",
+      "TAKOSUMI_RUN_QUOTA_MAX_PER_DAY", "TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH"].some(name =>
+        Object.hasOwn(before.vars as object, name) || Object.hasOwn(after.vars as object, name)) ||
+    !ghcrRunnerImage.test(reviewedImage) ||
+    after.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== reviewedImage ||
+    (before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== undefined &&
+      (typeof before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== "string" ||
+        !ghcrRunnerImage.test(before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE))) ||
+    executionHostConfigured(before, "production") ||
+    !executionHostConfigured(after, "production")) throw invalid();
+  const services = after.services.filter((entry) => !isExecutionHostBinding(entry));
+  const vars = { ...after.vars };
+  if (before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE === undefined)
+    delete vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE;
+  else vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE = before.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE;
   if (!platformWorkerCodeEqual(before, { ...after, services, vars })) throw invalid();
   return previous;
 }
