@@ -1771,8 +1771,13 @@ export function platformDashboardBuildEnvironment(
       VITE_TAKOSUMI_STORE_CANDIDATES: JSON.stringify({
         origin: TARGETS.staging.origin, store: DASHBOARD_STORE_ORIGINS.staging,
         candidates: [
-          { listing: "tako/takos", git: "https://github.com/takos-inc/takos", path: "deploy/takoform-edge-v1", commit: "925907b72604e98e22ca4b0f95829f2dbab2f930" },
-          { listing: "tako/takos-storage", git: "https://github.com/takos-inc/takos-storage", path: "deploy/takoform-edge-v1", commit: "7c9c1c4328b29c724b6b67573ff7c80909fa459f" },
+          { listing: "tako/takos", git: "https://github.com/takos-inc/takos", path: "deploy/takoform-edge-v2", commit: "c6351cf835c579cc8f86a26cdf2536b8816a7f21" },
+          { listing: "tako/takos-storage", git: "https://github.com/takos-inc/takos-storage", path: "deploy/takoform-edge-v2", commit: "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba" },
+          { listing: "tako/takos-office", git: "https://github.com/takos-inc/takos-office", path: "deploy/takoform-edge-v2", commit: "c2bc849a34ef87fa91158ab7123ac66c1021201e" },
+          { listing: "tako/takos-git", git: "https://github.com/takos-inc/takos-git", path: "deploy/takoform-edge-v2", commit: "be2ce965cdcbccccecfa0cafb3295ae95ecdb755" },
+          { listing: "tako/homer", git: "https://github.com/takos-inc/homer", path: "deploy/takoform-edge-v2", commit: "97d52639a196c3d0766a851a23fdc34feacb505b" },
+          { listing: "tako/vyline", git: "https://github.com/takos-inc/vyline", path: "deploy/takoform-edge-v2", commit: "b86573d2ad56f5d1bce20e6de908c43130291632" },
+          { listing: "tako/edge-starter", git: "https://github.com/takos-inc/takosumi-store", path: "examples/edge-starter", commit: "a5e643479775ab54378c6f2960d72c0279cd0740" },
         ],
       }),
     } : {}),

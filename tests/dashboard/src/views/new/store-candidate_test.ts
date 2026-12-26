@@ -5,14 +5,25 @@ import { platformDashboardBuildEnvironment } from "../../../../../scripts/platfo
 const origin = "https://app-staging.takosumi.com";
 const base = "https://store-staging.takosumi.com";
 const config = platformDashboardBuildEnvironment("staging").VITE_TAKOSUMI_STORE_CANDIDATES;
-const path = "deploy/takoform-edge-v1";
+const path = "deploy/takoform-edge-v2";
 const git = "https://github.com/takos-inc/takos";
 const listing = { base, listingId: "tako/takos" };
 
-test("the staging build offers only the two exact reviewed Edge sources", () => {
-  expect(storeCandidate(config, origin, listing, git, path, ".")).toBe("925907b72604e98e22ca4b0f95829f2dbab2f930");
-  expect(storeCandidate(config, origin, { base, listingId: "tako/takos-storage" }, git + "-storage", path, "."))
-    .toBe("7c9c1c4328b29c724b6b67573ff7c80909fa459f");
+test("only the reviewed staging modules offer their immutable Edge v2 candidates", () => {
+  const approved = [
+    ["tako/takos", "https://github.com/takos-inc/takos", "deploy/takoform-edge-v2", "c6351cf835c579cc8f86a26cdf2536b8816a7f21"],
+    ["tako/takos-storage", "https://github.com/takos-inc/takos-storage", "deploy/takoform-edge-v2", "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba"],
+    ["tako/takos-office", "https://github.com/takos-inc/takos-office", "deploy/takoform-edge-v2", "c2bc849a34ef87fa91158ab7123ac66c1021201e"],
+    ["tako/takos-git", "https://github.com/takos-inc/takos-git", "deploy/takoform-edge-v2", "be2ce965cdcbccccecfa0cafb3295ae95ecdb755"],
+    ["tako/homer", "https://github.com/takos-inc/homer", "deploy/takoform-edge-v2", "97d52639a196c3d0766a851a23fdc34feacb505b"],
+    ["tako/vyline", "https://github.com/takos-inc/vyline", "deploy/takoform-edge-v2", "b86573d2ad56f5d1bce20e6de908c43130291632"],
+    ["tako/edge-starter", "https://github.com/takos-inc/takosumi-store", "examples/edge-starter", "a5e643479775ab54378c6f2960d72c0279cd0740"],
+  ] as const;
+  expect(JSON.parse(config!).candidates).toHaveLength(approved.length);
+  for (const [listingId, repository, root, commit] of approved) {
+    expect(storeCandidate(config, origin, { base, listingId }, repository, root, ".")).toBe(commit);
+    expect(storeCandidate(config, origin, { base, listingId }, repository, "deploy/takoform-edge-v1", ".")).toBeUndefined();
+  }
   expect(platformDashboardBuildEnvironment("production").VITE_TAKOSUMI_STORE_CANDIDATES).toBeUndefined();
 });
 
