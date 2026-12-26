@@ -6,6 +6,7 @@
  * cross-cutting helpers from one place.
  */
 import type { LegacyWorkspaceUseRecorder } from "../legacy-workspace-telemetry.ts";
+import { isReservedAutoConnectProviderSettingKey } from "./parse.ts";
 import type {
   ApplyExpectedGuard,
   ApplyRunResponse,
@@ -93,7 +94,7 @@ import type {
 import type { JsonValue } from "takosumi-contract";
 import { appActionAllowed, type AppAccess, type AppAction } from "takosumi-contract/app-access";
 import type { AccountsStore } from "../store.ts";
-import type { TakoformV1ApprovedAllowance } from "../../../../core/api/takoform_v1_direct_login.ts";
+import { TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID, type TakoformV1ApprovedAllowance } from "../../../../core/api/takoform_v1_direct_login.ts";
 import {
   installedAppRevisionDelegates,
   installedAppSourceIsDesignated,
@@ -303,13 +304,47 @@ export function publicStateVersion(
   };
 }
 
-export type PublicProviderConnection = ProviderConnection;
+export type PublicProviderConnection = Omit<ProviderConnection, "scopeHints"> & {
+  readonly scopeHints?: ConnectionScopeHints;
+};
+
+function trustedAutoConnectOrigin(connection: ProviderConnection): boolean {
+  const settings = connection.scopeHints?.providerSettings;
+  if (connection.scope !== "personal" || !connection.ownerAccountId ||
+    connection.credentialRecipe?.id !== TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID ||
+    settings?.autoConnectOrigin !== "federated-preset-v1" ||
+    typeof settings.endpoint !== "string" || typeof settings.presetId !== "string" ||
+    !settings.presetId || typeof settings.federatedAudience !== "string" ||
+    typeof settings.federatedGrantId !== "string" || !settings.federatedGrantId ||
+    typeof settings.federatedGrantVersion !== "number" ||
+    !Number.isSafeInteger(settings.federatedGrantVersion) || settings.federatedGrantVersion < 1 ||
+    typeof settings.federatedSidDigest !== "string" ||
+    !/^sha256:[0-9a-f]{64}$/u.test(settings.federatedSidDigest)) return false;
+  try {
+    const endpoint = new URL(settings.endpoint);
+    const audience = new URL(settings.federatedAudience);
+    return endpoint.protocol === "https:" && endpoint.origin === settings.endpoint &&
+      audience.protocol === "https:";
+  } catch { return false; }
+}
 
 /** Canonical account-plane Provider Connection view. */
 export function publicProviderConnection(
   connection: ProviderConnection,
 ): PublicProviderConnection {
-  return connection;
+  const { scopeHints, ...publicConnection } = connection;
+  if (!scopeHints) return publicConnection;
+  const { providerSettings, ...publicHints } = scopeHints;
+  if (!providerSettings) return { ...publicConnection, scopeHints: publicHints };
+  const visibleSettings = Object.fromEntries(Object.entries(providerSettings).filter(([key]) =>
+    !isReservedAutoConnectProviderSettingKey(key))) as Record<string, JsonValue>;
+  if (trustedAutoConnectOrigin(connection)) {
+    visibleSettings.autoConnectOrigin = "federated-preset-v1";
+  }
+  return { ...publicConnection, scopeHints: {
+    ...publicHints,
+    ...(Object.keys(visibleSettings).length ? { providerSettings: visibleSettings } : {}),
+  } };
 }
 
 export async function publicRun(

@@ -122,6 +122,7 @@ import {
   booleanValue,
   connectionCredentialFiles,
   connectionScopeHints,
+  hasReservedAutoConnectProviderSettings,
   isJsonValue,
   isPlainJsonObject,
   jsonRecordValue,
@@ -668,6 +669,9 @@ async function createControlConnection(
       );
     }
   }
+  if (hasReservedAutoConnectProviderSettings(body.scopeHints)) {
+    return errorJson("invalid_request", "scopeHints.providerSettings contains reserved fields.", 400);
+  }
   const scopeHints = connectionScopeHints(body.scopeHints);
   // The display hint is optional. If supplied, compare it with the recipe's
   // non-secret endpoint before saving. Never project values from the vault.
@@ -1153,6 +1157,9 @@ async function startConnectionOAuth(
     return errorJson("feature_unavailable", "Connections are temporarily unavailable.", 503);
   }
   const body = (await readJsonObject(request)) ?? {};
+  if (hasReservedAutoConnectProviderSettings(body.scopeHints)) {
+    return errorJson("invalid_request", "scopeHints.providerSettings contains reserved fields.", 400);
+  }
   // Legacy-route telemetry: the request still named a Workspace.
   if (body.workspaceId !== undefined) markWorkspaceBody?.();
   if (session.workspaceId !== undefined) return errorJson("app_access_denied", "An account credential is required.", 403);
@@ -1339,6 +1346,9 @@ export async function completeConnectionOAuth(
     return redirectToConnections(url, { error: "oauth_failed" });
   }
   const createRequest = completed.request;
+  if (hasReservedAutoConnectProviderSettings(createRequest.scopeHints)) {
+    return redirectToConnections(url, { error: "oauth_failed" });
+  }
   const workspaceId = createRequest.workspaceId;
   // The subject is the account that initiated `start` (signed into the state).
   // Its absence means an unsigned/legacy state we will not trust for a mint.
@@ -1753,6 +1763,9 @@ async function pollTakoformV1DirectLogin(
       result.request.scope !== stateMeta.scope ||
       (result.request.workspaceId !== undefined && result.request.workspaceId !== workspaceId))) {
     return errorJson("invalid_request", "The Direct Login result changed its account or Workspace.", 400, request);
+  }
+  if (hasReservedAutoConnectProviderSettings(result.request.scopeHints)) {
+    return errorJson("invalid_request", "Direct Login returned reserved connection settings.", 400);
   }
   const paidWorkspaceId = pendingReconnect?.workspaceId ?? workspaceId;
   const paidFailure = await officialConnectionManagementFailure({
@@ -2181,13 +2194,15 @@ function autoConnectedGrant(connection: ProviderConnection, subject: string):
   const presetId = settings?.presetId;
   const grantId = settings?.federatedGrantId;
   const version = settings?.federatedGrantVersion;
+  const sidDigest = settings?.federatedSidDigest;
   if (connection.scope !== "personal" || connection.ownerAccountId !== subject ||
     connection.credentialRecipe?.id !== TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID ||
     settings?.autoConnectOrigin !== AUTO_CONNECT_ORIGIN || !endpoint ||
     typeof audience !== "string" || !audience ||
     typeof presetId !== "string" || !presetId ||
     typeof grantId !== "string" || !grantId || grantId.length > 256 ||
-    typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) return undefined;
+    typeof version !== "number" || !Number.isSafeInteger(version) || version < 1 ||
+    typeof sidDigest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(sidDigest)) return undefined;
   return { endpoint, audience, presetId, grantId, version };
 }
 
@@ -2256,8 +2271,15 @@ async function revokeRemoteAutoConnectGrant(
       { method: "POST", headers: { accept: "application/json", "content-type": "application/json" },
         body: JSON.stringify({ assertion, grantId }), redirect: "manual", signal: controller.signal },
     );
-    await response.body?.cancel().catch(() => undefined);
-    return response.ok && response.status < 300;
+    if (response.status !== 200 ||
+      !response.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
+      await response.body?.cancel().catch(() => undefined);
+      return false;
+    }
+    const body = await readBoundedResponseText(response, 1_024);
+    if (!body) return false;
+    const parsed: unknown = JSON.parse(body);
+    return isRecord(parsed) && parsed.revoked === true;
   } catch { return false; }
   finally { clearTimeout(timer); }
 }
@@ -2284,7 +2306,13 @@ async function withdrawAutoConnectedPreset(ctx: ControlDispatchContext, connecti
   } catch {
     return errorJson("feature_unavailable", "Connection changed during withdrawal; retry.", 503);
   }
-  const assertion = await issueAutoConnectAssertion(ctx, grant.audience)
+  const currentPreset = ctx.operations.takoformV1DirectLogin?.autoConnectPresets?.().find((preset) =>
+    preset.id === grant.presetId && preset.endpoint === grant.endpoint &&
+    (preset.federatedAudience ?? preset.endpoint) === grant.audience);
+  if (!currentPreset) {
+    return errorJson("feature_unavailable", "Remote connection withdrawal is pending an operator preset check.", 503);
+  }
+  const assertion = await issueAutoConnectAssertion(ctx, currentPreset.federatedAudience ?? currentPreset.endpoint)
     .catch(() => undefined);
   if (!assertion || !await revokeRemoteAutoConnectGrant(ctx, grant.endpoint, grant.grantId, assertion))
     return errorJson("feature_unavailable", "Remote connection withdrawal is pending; retry after signing in.", 503);
@@ -2468,7 +2496,8 @@ export async function ensureAutoConnectedTakoformPresets(
       // A manual Direct Login or a legacy row lacks this explicit origin and
       // must never be silently converted into a federated credential.
       const grant = autoConnectedGrant(existing, session.subject);
-      if (!grant || grant.presetId !== preset.id || grant.endpoint !== preset.endpoint) continue;
+      if (!grant || grant.presetId !== preset.id || grant.endpoint !== preset.endpoint ||
+        grant.audience !== (preset.federatedAudience ?? preset.endpoint)) continue;
       if (!autoConnectNeedsRenewal(existing, currentSidDigest)) {
         if (existing.status === "pending") {
           try {
@@ -2645,7 +2674,7 @@ export async function ensureAutoConnectedTakoformPresets(
               const isRedirect =
                 response.type === "opaqueredirect" ||
                 (response.status >= 300 && response.status < 400);
-              if (isRedirect || !response.ok) {
+              if (isRedirect || response.status !== 200) {
                 await response.body?.cancel().catch(() => undefined);
                 cooldownMs = FEDERATED_AUTO_CONNECT_COOLDOWN_MS;
                 logAutoConnectPresetFailure(
@@ -2698,7 +2727,16 @@ export async function ensureAutoConnectedTakoformPresets(
                 preset.id,
               ))
             ) {
-              await revokeRemoteAutoConnectGrant(ctx, origin, parsedResponse.grantId, assertion);
+              // The login assertion's jti was consumed by the successful
+              // exchange. Revoke must use a fresh issuer assertion.
+              const currentPreset = operations.takoformV1DirectLogin?.autoConnectPresets?.().find((entry) =>
+                entry.id === preset.id && entry.endpoint === origin &&
+                (entry.federatedAudience ?? entry.endpoint) === (preset.federatedAudience ?? origin));
+              if (currentPreset) {
+                const revokeAssertion = await issueAutoConnectAssertion(ctx, currentPreset.federatedAudience ?? origin)
+                  .catch(() => undefined);
+                if (revokeAssertion) await revokeRemoteAutoConnectGrant(ctx, origin, parsedResponse.grantId, revokeAssertion);
+              }
               return false;
             }
             const latestOwned = await readOwnedConnectionsForAutoConnect(

@@ -881,6 +881,25 @@ export function connectionScopeHints(
     : undefined;
 }
 
+/** Internal federated lease metadata is written only by the trusted preset flow. */
+const RESERVED_AUTO_CONNECT_PROVIDER_SETTINGS = new Set([
+  "autoconnectorigin",
+  "federatedgrantid",
+  "federatedgrantversion",
+  "federatedsiddigest",
+  "federatedaudience",
+]);
+
+export function isReservedAutoConnectProviderSettingKey(key: string): boolean {
+  return RESERVED_AUTO_CONNECT_PROVIDER_SETTINGS.has(key.toLowerCase());
+}
+
+export function hasReservedAutoConnectProviderSettings(scopeHints: unknown): boolean {
+  if (!isPlainJsonObject(scopeHints) || !isPlainJsonObject(scopeHints.providerSettings)) return false;
+  return Object.keys(scopeHints.providerSettings).some((key) =>
+    isReservedAutoConnectProviderSettingKey(key));
+}
+
 export function workspaceTypeValue(value: unknown): WorkspaceType | undefined {
   return value === "personal" || value === "organization" ? value : undefined;
 }

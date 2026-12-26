@@ -12,6 +12,7 @@ import {
   FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS,
   FEDERATED_AUTO_CONNECT_TIMEOUT_MS,
 } from "../../../../accounts/service/src/control/connections.ts";
+import { publicProviderConnection } from "../../../../accounts/service/src/control/shared.ts";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { D1AccountsStore } from "../../../../accounts/service/src/d1-store.ts";
@@ -231,6 +232,47 @@ async function createHarness(options: {
 }
 
 describe("Operator preset autoConnect federated login hook", () => {
+  test("rejects caller-supplied federated lease settings and masks historical metadata", async () => {
+    const store = new InMemoryAccountsStore();
+    const { subject, sessionId, operations, controlStore } = await createHarness({
+      store, presetsJson: "[]",
+    });
+    for (const key of ["autoConnectOrigin", "federatedGrantId", "federatedGrantVersion",
+      "federatedSidDigest", "federatedAudience", "FEDERATEDGRANTID"]) {
+      const request = new Request(`${ISSUER}/api/v1/connections`, {
+        method: "POST", headers: { "content-type": "application/json",
+          cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
+        body: JSON.stringify({
+          provider: "registry.opentofu.org/takos-inc/edge",
+          credentialRecipe: { id: TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
+            authMode: TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE, secretPartition: "takoform-v1-direct-login" },
+          values: { TAKOFORM_ENDPOINT: PRESET_HOST, TAKOFORM_TOKEN: "tf1_manual_fixture" },
+          scopeHints: { providerSettings: { endpoint: PRESET_HOST, [key]: "forged" } },
+        }),
+      });
+      const response = await handleHostedSessionRoute({ request, url: new URL(request.url),
+        store, operations, issuer: ISSUER });
+      expect(response?.status).toBe(400);
+    }
+    expect(await controlStore.listOwnedConnections(subject)).toHaveLength(0);
+
+    const historical = {
+      id: "conn_historical", ownerAccountId: subject, scope: "personal",
+      provider: "edge", providerSource: "registry.opentofu.org/takos-inc/edge",
+      credentialRecipe: { id: TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID, authMode: TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE },
+      status: "verified", materialization: "secret", envNames: [],
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      scopeHints: { providerSettings: { endpoint: PRESET_HOST, presetId: "historical",
+        autoConnectOrigin: "user-forged", federatedGrantId: "leak", federatedGrantVersion: 9,
+        federatedSidDigest: "leak", federatedAudience: "https://aud.example.test",
+        extraSetting: "visible" } },
+    } as ProviderConnection;
+    const projected = publicProviderConnection(historical);
+    expect(projected.scopeHints?.providerSettings).toEqual({ endpoint: PRESET_HOST,
+      presetId: "historical", extraSetting: "visible" });
+    expect((historical.scopeHints?.providerSettings as Record<string, unknown>).federatedGrantId).toBe("leak");
+  });
+
   test("a stale saved Host cannot suppress a same-name or same-id preset", () => {
     const preset = { id: "current", label: "Takoserver Rehearsal", endpoint: PRESET_HOST };
     const connection = {
@@ -245,6 +287,44 @@ describe("Operator preset autoConnect federated login hook", () => {
     expect(connectionMatchesAutoConnectPreset({ ...connection,
       scopeHints: { providerSettings: { presetId: preset.id, endpoint: "not-a-url" } },
     }, preset)).toBe(false);
+  });
+
+  test("dismissal during issuance revokes with a fresh jti and stores no Connection", async () => {
+    const store = new InMemoryAccountsStore();
+    const { subject, sessionId, operations, controlStore } = await createHarness({
+      store, presetsJson: JSON.stringify([{ id: "race", label: "Race Host", endpoint: PRESET_HOST,
+        autoConnect: true }]),
+    });
+    const signer = await createEs256Signer();
+    const loginStarted = Promise.withResolvers<void>();
+    const releaseLogin = Promise.withResolvers<void>();
+    const jtis: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const claims = (await signer.verifyJwt(String(JSON.parse(String(init?.body)).assertion))).claims;
+      jtis.push(String(claims.jti));
+      if (String(input).endsWith("/revoke")) {
+        expect(JSON.parse(String(init?.body)).grantId).toBe("grant_race");
+        return new Response(JSON.stringify({ revoked: true }),
+          { status: 200, headers: { "content-type": "application/json" } });
+      }
+      loginStarted.resolve();
+      await releaseLogin.promise;
+      const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      return new Response(JSON.stringify({ credential: { scheme: "Bearer", token: "tf1_race", expiresAt },
+        session: { grantId: "grant_race", version: 1, expiresAt } }), { status: 200 });
+    };
+    const request = new Request(`${ISSUER}/api/v1/connections`, { headers: {
+      cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` } });
+    const pending = handleHostedSessionRoute({ request, url: new URL(request.url), store,
+      operations, issuer: ISSUER, issueFederatedAssertion: signer.issueFederatedAssertion,
+      federatedLoginFetch: fetchImpl });
+    await loginStarted.promise;
+    await store.markAutoConnectPresetDismissed(subject, "race", new Date().toISOString());
+    releaseLogin.resolve();
+    expect((await pending)?.status).toBe(200);
+    expect(jtis).toHaveLength(2);
+    expect(jtis[0]).not.toBe(jtis[1]);
+    expect(await controlStore.listOwnedConnections(subject)).toHaveLength(0);
   });
 
   test("auto-connects once with verifiable 60s ES256 JWT + jti, deduplicates concurrent requests, and stays dismissed after user revokes (InMemory & D1)", async () => {
@@ -292,7 +372,8 @@ describe("Operator preset autoConnect federated login hook", () => {
           redirect: init?.redirect,
           body,
         });
-        if (url.endsWith("/revoke")) return new Response(null, { status: 204 });
+        if (url.endsWith("/revoke")) return new Response(JSON.stringify({ revoked: true }),
+          { status: 200, headers: { "content-type": "application/json" } });
         firstFetchStarted.resolve();
         await firstFetchGate.promise;
         return new Response(
@@ -386,6 +467,17 @@ describe("Operator preset autoConnect federated login hook", () => {
       expect(saved.credentialRecipe?.authMode).toBe(
         TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
       );
+      const publicSettings = (saved as typeof saved & { scopeHints?: { providerSettings?: Record<string, unknown> } })
+        .scopeHints?.providerSettings;
+      expect(publicSettings).toMatchObject({
+        endpoint: PRESET_HOST, presetId: "hosted-default", autoConnectOrigin: "federated-preset-v1",
+      });
+      for (const key of ["federatedGrantId", "federatedGrantVersion", "federatedSidDigest", "federatedAudience"]) {
+        expect(Object.hasOwn(publicSettings ?? {}, key)).toBe(false);
+      }
+      const accountProjection = (await res2!.json()) as { providerConnections: Array<{
+        scopeHints?: { providerSettings?: Record<string, unknown> } }>; };
+      expect(accountProjection.providerConnections[0]?.scopeHints?.providerSettings).toEqual(publicSettings);
 
       // Verify stored scopeHints.providerSettings + decrypted execution env vars.
       const storedConnection = await operations.getConnection(saved.id);
@@ -1478,7 +1570,8 @@ describe("Operator preset autoConnect federated login hook", () => {
       if (url.endsWith("/revoke")) {
         revokeAttempts += 1;
         expect(JSON.parse(String(init?.body)).grantId).toBe("grant_withdraw_stable");
-        return new Response(null, { status: revokeAttempts === 1 ? 503 : 204 });
+        return new Response(JSON.stringify({ revoked: revokeAttempts !== 1 }),
+          { status: revokeAttempts === 1 ? 503 : 200, headers: { "content-type": "application/json" } });
       }
       const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
       return new Response(JSON.stringify({ credential: { scheme: "Bearer", token: "tf1_withdraw", expiresAt },
@@ -1492,6 +1585,21 @@ describe("Operator preset autoConnect federated login hook", () => {
     });
     expect((await route("/api/v1/connections"))?.status).toBe(200);
     const id = (await controlStore.listOwnedConnections(subject))[0]!.id;
+    const changedOperations = { ...operations, takoformV1DirectLogin: {
+      ...operations.takoformV1DirectLogin!,
+      autoConnectPresets: () => [{ id: "withdraw", label: "Withdraw Host",
+        endpoint: PRESET_HOST, autoConnect: true as const,
+        federatedAudience: "https://changed-audience.example.test" }],
+    } };
+    const changedRequest = new Request(`${ISSUER}/api/v1/connections/${id}/revoke`, {
+      method: "POST", headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
+    });
+    const changedResponse = await handleHostedSessionRoute({ request: changedRequest,
+      url: new URL(changedRequest.url), store, issuer: ISSUER, operations: changedOperations,
+      issueFederatedAssertion: signer.issueFederatedAssertion, federatedLoginFetch: fetchImpl });
+    expect(changedResponse?.status).toBe(503);
+    expect(revokeAttempts).toBe(0);
+    expect((await controlStore.getConnection(id))?.status).toBe("revoked");
     expect((await route(`/api/v1/connections/${id}/revoke`, "POST"))?.status).toBe(503);
     expect(await store.isAutoConnectPresetDismissed(subject, "withdraw")).toBe(true);
     expect((await controlStore.getConnection(id))?.status).toBe("revoked");
