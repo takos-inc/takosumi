@@ -136,7 +136,9 @@ export async function getCapsule(
   id: string,
   options: Pick<RequestOpts, "isCurrent" | "signal" | "cache" | "reuseRecentSharedAuthProbe"> = {},
 ): Promise<Capsule> {
-  const body = await controlFetch<{ capsule: Capsule }>(
+  const body = await controlFetch<{ capsule: Capsule;
+    customerApprovalRequired?: true | false | "unavailable";
+    operatorApprovalRequired?: true | false | "unavailable" }>(
     `${BASE}/capsules/${encodeURIComponent(id)}`,
     {
       isCurrent: options.isCurrent, signal: options.signal, cache: options.cache,
@@ -150,7 +152,20 @@ export async function getCapsule(
       "Capsule read returned an invalid response.",
     );
   }
-  return body.capsule;
+  if (body.customerApprovalRequired !== undefined &&
+    body.customerApprovalRequired !== true && body.customerApprovalRequired !== false &&
+    body.customerApprovalRequired !== "unavailable") {
+    throw new ControlApiError(502, "invalid_capsule_response", "Capsule Runner admission was invalid.");
+  }
+  if (body.operatorApprovalRequired !== undefined &&
+    body.operatorApprovalRequired !== true && body.operatorApprovalRequired !== false &&
+    body.operatorApprovalRequired !== "unavailable") {
+    throw new ControlApiError(502, "invalid_capsule_response", "Capsule operator admission was invalid.");
+  }
+  return { ...body.capsule, ...(body.customerApprovalRequired !== undefined
+    ? { customerApprovalRequired: body.customerApprovalRequired } : {}),
+    ...(body.operatorApprovalRequired !== undefined
+      ? { operatorApprovalRequired: body.operatorApprovalRequired } : {}) };
 }
 
 /**
@@ -169,6 +184,8 @@ export async function getCapsuleConfigurationContext(
   let responseStatus: number | undefined;
   const body = await withControlDeadline("App settings read", options, (scope) => controlFetch<{
     capsule: Capsule;
+    customerApprovalRequired?: true | false | "unavailable";
+    operatorApprovalRequired?: true | false | "unavailable";
     installConfigReAdoption: {
       readonly authorityGuard: string;
       readonly configurationPlanResumable?: true;
@@ -184,6 +201,10 @@ export async function getCapsuleConfigurationContext(
   });
   if (
     !isCapsuleResponse(body.capsule) ||
+    (body.customerApprovalRequired !== undefined && body.customerApprovalRequired !== true &&
+      body.customerApprovalRequired !== false && body.customerApprovalRequired !== "unavailable") ||
+    (body.operatorApprovalRequired !== undefined && body.operatorApprovalRequired !== true &&
+      body.operatorApprovalRequired !== false && body.operatorApprovalRequired !== "unavailable") ||
     typeof body.installConfigReAdoption?.authorityGuard !== "string" ||
     body.installConfigReAdoption.authorityGuard.length === 0
   ) {
@@ -194,7 +215,11 @@ export async function getCapsuleConfigurationContext(
     );
   }
   return {
-    capsule: body.capsule,
+    capsule: { ...body.capsule,
+      ...(body.customerApprovalRequired !== undefined
+        ? { customerApprovalRequired: body.customerApprovalRequired } : {}),
+      ...(body.operatorApprovalRequired !== undefined
+        ? { operatorApprovalRequired: body.operatorApprovalRequired } : {}) },
     authorityGuard: body.installConfigReAdoption.authorityGuard,
     ...(body.installConfigReAdoption.configurationPlanResumable === true
       ? { configurationPlanResumable: true }

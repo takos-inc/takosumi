@@ -16,6 +16,7 @@ import { versionLabel } from "../../lib/app-page.ts";
 import { repositoryLabel } from "../../lib/app-page-details.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { t } from "../../i18n/index.ts";
+import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
 
 const PREVIOUS_VERSIONS_SHOWN = 5;
@@ -37,6 +38,10 @@ export default function AppVersionSection(props: {
   /** Version applied by each StateVersion, where it is known. */
   readonly versionLabels: ReadonlyMap<string, string>;
   readonly revisionReady: boolean;
+  readonly customerRunnerDestination?: string;
+  readonly operatorApprovalRequired?: boolean;
+  readonly operatorReviewStatus?: string;
+  readonly runnerApprovalUnavailable?: boolean;
   readonly reviewBusy: boolean;
   readonly starting: boolean;
   readonly startingTarget?: string;
@@ -103,6 +108,21 @@ export default function AppVersionSection(props: {
     showAllPrevious() ? previous() : previous().slice(0, PREVIOUS_VERSIONS_SHOWN);
   createEffect(() => props.onShownVersions(shownPrevious().map((version) => version.id)));
   const review = props.review;
+  const operatorProblem = () => {
+    switch (props.operatorReviewStatus) {
+      case "ready": return undefined;
+      case "payment_required": return t("app.version.operatorContractRequired");
+      case "payment_method_required": return t("app.version.operatorCardRequired");
+      case "billing_permission_required": return t("app.version.operatorPermissionRequired");
+      case "spending_limit_reached": return t("app.version.operatorLimitReached");
+      case "connection_required":
+      case "connection_expired":
+      case "connection_unverified":
+      case "connection_ambiguous":
+      case "connection_host_mismatch": return t("app.version.operatorConnectionRequired");
+      default: return t("app.version.operatorUnavailable");
+    }
+  };
   createEffect(() => {
     if (props.autoUpdateError) setAutoUpdateOpen(true);
   });
@@ -175,6 +195,23 @@ export default function AppVersionSection(props: {
             </Show>
           </div>
         </Show>
+        <Show when={props.customerRunnerDestination}>
+          {(destination) => <p data-testid="app-customer-runner-consent">
+            {t("app.version.runnerDestination")} · <bdi>{destination()}</bdi><br />
+            {t("app.version.runnerCostApproval")}
+            <Show when={billingReadOnly()}><br />{t("app.version.customerReadOnly")}</Show>
+          </p>}
+        </Show>
+        <Show when={props.operatorApprovalRequired}>
+          <div data-testid="app-operator-revision-review">
+            <p>{t("app.version.operatorCostApproval")}</p>
+            <Show when={operatorProblem()}>{(problem) => <p role="alert">{problem()}</p>}</Show>
+            <Show when={billingReadOnly()}><p role="status">{t("app.version.operatorReadOnly")}</p></Show>
+          </div>
+        </Show>
+        <Show when={props.runnerApprovalUnavailable}>
+          <p role="alert">{t("app.version.runnerUnavailable")}</p>
+        </Show>
         <Button
           variant={saved() || updateAvailable() ? "primary" : "secondary"}
           type="button"
@@ -211,18 +248,18 @@ export default function AppVersionSection(props: {
         <Checkbox
           name="autoUpdate"
           checked={props.version.autoUpdate === true}
-          disabled={props.autoUpdateReadUnconfirmed}
-          aria-disabled={props.autoUpdateBusy || props.autoUpdateReadUnconfirmed ? "true" : undefined}
+          disabled={props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired}
+          aria-disabled={props.autoUpdateBusy || props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired ? "true" : undefined}
           aria-busy={props.autoUpdateBusy ? "true" : undefined}
           onClick={(event) => {
-            if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed) {
+            if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired) {
               event.preventDefault();
             }
           }}
           onChange={(event) => {
             const enabled = event.currentTarget.checked;
             event.currentTarget.checked = props.version.autoUpdate === true;
-            if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed) return;
+            if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired) return;
             props.onAutoUpdate(enabled);
           }}
           label={t("app.version.autoLabel")}
@@ -233,6 +270,9 @@ export default function AppVersionSection(props: {
           </p>
         </Show>
         <p class="ap-muted">{t("app.version.autoHint")}</p>
+        <Show when={props.operatorApprovalRequired}>
+          <p class="ap-muted">{t("app.version.operatorManualOnly")}</p>
+        </Show>
         <Show when={props.autoUpdateError}>
           {(message) => <p class="wa-error" role="alert">{message()}</p>}
         </Show>
@@ -344,41 +384,42 @@ export default function AppVersionSection(props: {
       </details>
 
       <details class="ap-subsection ap-version-disclosure">
-      <summary><strong>{t("app.version.pinTitle")}</strong></summary>
-      <form
-        class="ap-version-form"
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && isImeComposing(event)) event.preventDefault();
-        }}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (props.reviewBusy || !props.revisionReady) return;
-          const ref = requestedRef().trim();
-          if (ref) setRequestedAction("pin");
-          if (ref) props.onUpdate(ref);
-        }}
-      >
-        <FormField label={t("app.version.pinLabel")} hint={t("app.version.pinHint")}>
-          <Input
-            name="versionRef"
-            value={requestedRef()}
-            placeholder={props.version.current?.ref ?? props.version.repository?.defaultRef}
-            spellcheck={false}
-            autocomplete="off"
-            onInput={(event) => setRequestedRef(event.currentTarget.value)}
-          />
-        </FormField>
-        <div class="ap-row-actions">
-          <Button
-            variant="secondary"
-            type="submit"
-            busy={pinBusy()}
-            disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}
-          >
-            {t("app.version.pinReview")}
-          </Button>
-        </div>
-      </form>
+        <summary><strong>{t("app.version.pinTitle")}</strong></summary>
+        <p class="ap-muted" data-testid="app-manual-version-guidance">{t("app.version.manualSourceHint")}</p>
+        <form
+          class="ap-version-form"
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && isImeComposing(event)) event.preventDefault();
+          }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (props.reviewBusy || !props.revisionReady) return;
+            const ref = requestedRef().trim();
+            if (ref) setRequestedAction("pin");
+            if (ref) props.onUpdate(ref);
+          }}
+        >
+          <FormField label={t("app.version.pinLabel")} hint={t("app.version.pinHint")}>
+            <Input
+              name="versionRef"
+              value={requestedRef()}
+              placeholder={props.version.current?.ref ?? props.version.repository?.defaultRef}
+              spellcheck={false}
+              autocomplete="off"
+              onInput={(event) => setRequestedRef(event.currentTarget.value)}
+            />
+          </FormField>
+          <div class="ap-row-actions">
+            <Button
+              variant="secondary"
+              type="submit"
+              busy={pinBusy()}
+              disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}
+            >
+              {t("app.version.pinReview")}
+            </Button>
+          </div>
+        </form>
       </details>
     </AppSection>
   );

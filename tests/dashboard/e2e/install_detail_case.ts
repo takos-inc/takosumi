@@ -4320,6 +4320,77 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(page.getByTestId("install-management-review")).toHaveCount(0);
     });
 
+    test("registered customer destination needs the current connection consent at each Install action", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "customer", customerApprovalRequired: true,
+        connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+          id: "pc_customer_consent", displayName: "Cloudflare app destination", status: "verified" }],
+      });
+      const connectionRevision = `sha256:${"a".repeat(64)}`;
+      const imageDigest = `sha256:${"b".repeat(64)}`;
+      let registrationRevision = 3;
+      const posted: unknown[] = [];
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["mine"],
+          customerApprovalRequiredProfileIds: ["mine"], runnerConnectionNames: { mine: "My cloud" },
+          runnerPreference: { revision: 2, runnerProfileId: "mine" } } }));
+      await page.route(url => url.pathname === "/api/v1/runner-registrations", route => route.fulfill({ json: {
+        options: [{ hostOptionId: "cloud", connectionId: "conn", connectionName: "My cloud",
+          destinationLabel: "Containers", providerSource: "cloudflare/cloudflare",
+          standardImageDigest: imageDigest, expectedConnectionRevision: connectionRevision, costOwner: "customer" }],
+        registrations: [{ id: "reg", profileId: "mine", connectionId: "conn", hostOptionId: "cloud",
+          destinationLabel: "Containers", imageDigest, revision: registrationRevision, status: "active" }],
+      } }));
+      await page.route("**/api/v1/install-plans", route => {
+        if (route.request().method() !== "POST") return route.fallback();
+        posted.push(route.request().postDataJSON());
+        return route.fallback();
+      });
+      await page.goto(sourceUrl);
+      const consent = page.getByTestId("install-customer-execution-consent");
+      await expect(consent).toContainText("My cloud");
+      await expect(consent).toContainText("provider agreement");
+      expect(posted).toHaveLength(0);
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      await expect(start).toBeEnabled();
+      await start.click();
+      await expect.poll(() => posted.length).toBe(1);
+      expect(posted[0]).toMatchObject({ customerExecutionConsent: {
+        runnerProfileId: "mine", runnerPreferenceRevision: 2, registrationId: "reg",
+        registrationRevision: 3, connectionId: "conn", connectionRevision,
+        acceptedCustomerComputeCost: true,
+      } });
+      expect(posted[0]).not.toHaveProperty("executionReview");
+      const planConsent = page.getByTestId("install-customer-plan-consent");
+      await expect(planConsent).toContainText("My cloud");
+      await expect(planConsent).toContainText("provider agreement");
+      const finish = planConsent.locator("..").getByRole("button", { name: "Install", exact: true });
+      await expect(finish).toBeEnabled();
+      await finish.click();
+      await expect.poll(() => f.attempts.log.answers.some((answer) =>
+        (answer as { continue?: boolean }).continue === true)).toBe(true);
+      expect(f.attempts.log.answers.find((answer) => (answer as { continue?: boolean }).continue === true))
+        .toMatchObject({ customerExecutionConsent: { runnerProfileId: "mine",
+          runnerPreferenceRevision: 2, registrationId: "reg", registrationRevision: 3,
+          connectionId: "conn", connectionRevision, acceptedCustomerComputeCost: true } });
+      await expandDetails(page, "install-customization");
+      const domain = installSheet(page).getByRole("textbox", { name: domainField });
+      await domain.fill("new-customer.example.com");
+      await domain.press("Enter");
+      const replacement = page.getByTestId("install-customer-replacement-review");
+      await expect(replacement).toContainText("My cloud");
+      expect(posted).toHaveLength(1);
+      registrationRevision = 4;
+      await replacement.getByRole("button", { name: "Retry on this destination" }).click();
+      await expect(replacement).toContainText("changed");
+      expect(posted).toHaveLength(1);
+      await replacement.getByRole("button", { name: "Retry on this destination" }).click();
+      await expect.poll(() => posted.length).toBe(2);
+      expect(posted[1]).toMatchObject({ customerExecutionConsent: {
+        registrationRevision: 4, acceptedCustomerComputeCost: true,
+      } });
+    });
+
     test("editing a paid Plan keeps drafts and waits for a fresh replacement approval", async ({ page }) => {
       let planPriceReviewId = "plan-price-fixture";
       const f = await detailFixture(page, base, true, false, "estimated", {

@@ -2,6 +2,7 @@
 import type {
   CapsuleInstallConfigReAdoptionResponse,
   CreateCapsuleInstallConfigReAdoptionRequest,
+  CreateGitRevisionPlanRequest,
 } from "takosumi-contract";
 import {
   ControlApiError,
@@ -23,6 +24,8 @@ export function createReAdoptionPlanSubmission(
     readonly request: CreateCapsuleInstallConfigReAdoptionRequest;
   },
   isCurrent: () => boolean,
+  currentExecutionConsent?: () => Promise<Pick<CreateGitRevisionPlanRequest,
+    "customerExecutionConsent" | "operatorRevisionReview">>,
 ) {
   const capsuleId = selection.capsuleId;
   const sourceId = selection.sourceId;
@@ -32,6 +35,8 @@ export function createReAdoptionPlanSubmission(
   let acknowledged: CapsuleInstallConfigReAdoptionResponse | undefined;
   let planKey: string | undefined;
   let completed: string | undefined;
+  let executionConsent: Pick<CreateGitRevisionPlanRequest,
+    "customerExecutionConsent" | "operatorRevisionReview"> | undefined;
   let inFlight: Promise<string> | undefined;
   const assertCurrent = () => {
     if (!isCurrent()) throw new ControlApiError(409, "re_adoption_context_changed", "Read the app's inputs again before continuing.");
@@ -39,6 +44,8 @@ export function createReAdoptionPlanSubmission(
   const run = async (): Promise<string> => {
     assertCurrent();
     if (completed) return completed;
+    if (!executionConsent) executionConsent = currentExecutionConsent ? await currentExecutionConsent() : {};
+    assertCurrent();
     if (!acknowledged) {
       const response = await createCapsuleInstallConfigReAdoption(capsuleId, request, adoptionKey, { isCurrent });
       const receipt = response?.installConfigReAdoption;
@@ -52,7 +59,8 @@ export function createReAdoptionPlanSubmission(
     // A different person/app/selection must never inherit a pending answer.
     assertCurrent();
     planKey ??= randomUuid();
-    const result = await createReviewableGitRevisionPlan(capsuleId, { ref: targetRef }, { idempotencyKey: planKey, isCurrent });
+    const result = await createReviewableGitRevisionPlan(capsuleId,
+      { ref: targetRef, ...executionConsent }, { idempotencyKey: planKey, isCurrent });
     assertCurrent();
     const plan = result?.revisionPlan;
     if (result?.nextAction !== "review_run" || !plan?.planRunId || plan.capsuleId !== capsuleId || plan.sourceId !== sourceId ||

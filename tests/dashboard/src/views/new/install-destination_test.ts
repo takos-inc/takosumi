@@ -3,7 +3,7 @@ import { jaInstall } from "../../../../../dashboard/src/i18n/install/ja.ts";
 import { enInstall } from "../../../../../dashboard/src/i18n/install/en.ts";
 import { jaConnections } from "../../../../../dashboard/src/i18n/connections/ja.ts";
 import { enConnections } from "../../../../../dashboard/src/i18n/connections/en.ts";
-import { installDestination, installExecutionDecision, runnerSelectionMatches } from "../../../../../dashboard/src/views/new/install-destination.ts";
+import { customerRunnerConsent, installDestination, installExecutionDecision, runnerSelectionMatches } from "../../../../../dashboard/src/views/new/install-destination.ts";
 
 test("install guidance explains supported routes without assuming an official account", () => {
   for (const prefix of ["", "registry.opentofu.org/", "registry.terraform.io/"]) {
@@ -43,7 +43,32 @@ test("execution admission distinguishes exact customer, paid review and refusal"
     .toEqual({ kind: "blocked", reason: "selection_changed" });
   expect(installExecutionDecision("own", { profiles, executionReviews: {},
     preference: { revision: 4, runnerProfileId: "own" } }))
-    .toEqual({ kind: "customer", id: "own", revision: 4, label: "My cloud" });
+    .toEqual({ kind: "customer", id: "own", revision: 4, label: "My cloud", approvalRequired: false });
+  expect(installExecutionDecision("own", { profiles, executionReviews: {},
+    customerApprovalRequiredProfileIds: ["own"], preference: { revision: 4, runnerProfileId: "own" } }))
+    .toEqual({ kind: "customer", id: "own", revision: 4, label: "My cloud", approvalRequired: true });
+});
+
+test("registered customer approval binds the exact active destination and connection revision", () => {
+  const connectionRevision = `sha256:${"a".repeat(64)}` as const;
+  const imageDigest = `sha256:${"b".repeat(64)}` as const;
+  const catalog = {
+    options: [{ hostOptionId: "cloud", connectionId: "conn", connectionName: "My cloud",
+      destinationLabel: "Containers", providerSource: "cloudflare/cloudflare",
+      standardImageDigest: imageDigest, expectedConnectionRevision: connectionRevision, costOwner: "customer" as const }],
+    registrations: [{ id: "reg", profileId: "profile", connectionId: "conn", hostOptionId: "cloud",
+      workspaceId: "ws", destinationLabel: "Containers", imageDigest, revision: 7,
+      status: "active" as const }],
+  };
+  expect(customerRunnerConsent("profile", "ws", catalog)).toEqual({ runnerProfileId: "profile",
+    registrationId: "reg", registrationRevision: 7, connectionId: "conn",
+    connectionRevision, acceptedCustomerComputeCost: true });
+  expect(customerRunnerConsent("profile", undefined, catalog)).toBeUndefined();
+  expect(customerRunnerConsent("profile", "ws", { ...catalog,
+    options: [{ ...catalog.options[0]!, expectedConnectionRevision: connectionRevision,
+      standardImageDigest: `sha256:${"c".repeat(64)}` as const }] })).toBeUndefined();
+  expect(customerRunnerConsent("profile", "ws", { ...catalog,
+    registrations: [{ ...catalog.registrations[0]!, status: "unavailable" as const }] })).toBeUndefined();
 });
 
 test("execution costs describe the selected cloud without selling a separate Runner", () => {

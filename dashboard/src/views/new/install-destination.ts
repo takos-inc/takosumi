@@ -1,3 +1,4 @@
+import type { ListRunnerRegistrationsResponse } from "takosumi-contract";
 import type { InstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
 
 /** A synchronized choice must not silently replace the browser's explicit Runner. */
@@ -8,7 +9,8 @@ export function runnerSelectionMatches(id: string, settings: InstallRunnerSettin
 }
 
 export type InstallExecutionDecision =
-  | { readonly kind: "customer"; readonly id: string; readonly revision: number; readonly label: string }
+  | { readonly kind: "customer"; readonly id: string; readonly revision: number; readonly label: string;
+      readonly approvalRequired: boolean }
   | { readonly kind: "operator"; readonly id: string; readonly revision: number; readonly label: string;
       readonly priceReviewId: string }
   | { readonly kind: "blocked"; readonly reason: string };
@@ -27,7 +29,39 @@ export function installExecutionDecision(id: string, settings: InstallRunnerSett
     return { kind: "operator", id, revision, label, priceReviewId: review.priceReviewId };
   }
   if (!profile.connectionName) return { kind: "blocked", reason: "unavailable" };
-  return { kind: "customer", id, revision, label };
+  return { kind: "customer", id, revision, label,
+    approvalRequired: settings!.customerApprovalRequiredProfileIds?.includes(id) === true };
+}
+
+/** The browser only echoes a current, exact registration. The server rechecks it before work. */
+export function customerRunnerConsent(
+  profileId: string,
+  workspaceId: string | undefined,
+  catalog: ListRunnerRegistrationsResponse,
+): {
+  readonly runnerProfileId: string;
+  readonly registrationId: string;
+  readonly registrationRevision: number;
+  readonly connectionId: string;
+  readonly connectionRevision: `sha256:${string}`;
+  readonly acceptedCustomerComputeCost: true;
+} | undefined {
+  const registrations = catalog.registrations.filter((item) => item.profileId === profileId &&
+    item.workspaceId === workspaceId && item.status === "active");
+  if (registrations.length !== 1) return undefined;
+  const registration = registrations[0]!;
+  const options = catalog.options.filter((item) => item.hostOptionId === registration.hostOptionId &&
+    item.connectionId === registration.connectionId && item.standardImageDigest === registration.imageDigest &&
+    item.costOwner === "customer");
+  if (options.length !== 1) return undefined;
+  return {
+    runnerProfileId: profileId,
+    registrationId: registration.id,
+    registrationRevision: registration.revision,
+    connectionId: registration.connectionId,
+    connectionRevision: options[0]!.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true,
+  };
 }
 
 export function executionReviewProblemKey(reason: string) {

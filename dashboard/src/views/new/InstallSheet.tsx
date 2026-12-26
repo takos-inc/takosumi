@@ -48,7 +48,9 @@ import { providerConnectionStatusLabel } from "../../lib/labels.ts";
 import { useInstallRunnerReview, runnerReviewMessage } from "./install-runner-review.ts";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { listConnections } from "../../lib/control-api-connections-read.ts";
-import { executionReviewProblemKey, installDestination } from "./install-destination.ts";
+import { customerRunnerConsent, executionReviewProblemKey, installDestination, installExecutionDecision } from "./install-destination.ts";
+import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
+import { readRunnerRegistrations } from "../../lib/control-api-runner-registrations.ts";
 import { installConnectionLabel, installDestinations, readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
@@ -409,6 +411,31 @@ function PlanPreview(props: {
   const view = () => props.attempt.view();
   const block = () => view().applyBlock;
   const isWorking = () => isActivelyWorking(props.attempt);
+  const customerApprovalScope = createMemo(() => {
+    const plan = props.attempt.response()?.installPlan;
+    return plan?.customerApprovalRequired && plan.options.runnerProfileId
+      ? { id: plan.id, generation: plan.generation, profileId: plan.options.runnerProfileId,
+        workspaceId: plan.workspaceId || undefined }
+      : undefined;
+  }, undefined, { equals: (left, right) => left?.id === right?.id &&
+    left?.generation === right?.generation && left?.profileId === right?.profileId &&
+    left?.workspaceId === right?.workspaceId });
+  const session = currentSessionCheck();
+  const [customerApproval] = createResource(customerApprovalScope, async (scope) => {
+    try {
+      const isCurrent = () => session() && customerApprovalScope()?.id === scope.id &&
+        customerApprovalScope()?.generation === scope.generation;
+      const settings = await readInstallRunnerSettings(scope.workspaceId, { isCurrent });
+      const registrations = await readRunnerRegistrations(settings.registrationWorkspaceId, { isCurrent });
+      if (!isCurrent()) return undefined;
+      const decision = installExecutionDecision(scope.profileId, settings);
+      if (decision.kind !== "customer" || !decision.approvalRequired ||
+        !customerRunnerConsent(scope.profileId, settings.registrationWorkspaceId, registrations)) return undefined;
+      return { label: decision.label };
+    } catch {
+      return undefined;
+    }
+  });
   const showSubmitInstall = () =>
     view().stage === "provide_inputs" && !isWorking();
   const planned = () => (
@@ -438,6 +465,17 @@ function PlanPreview(props: {
           </Show>
           <div class="iv-action-row">
             <Show when={showSubmitInstall()}>
+              <Show when={customerApprovalScope()}>
+                <div class="iv-setup-note" data-testid="install-customer-plan-consent">
+                  <Show when={customerApproval()} fallback={<p role="alert">{t("installStore.executionUnavailable")}</p>}>
+                    {(approved) => <>
+                      <p>{t("installStore.runnerProfile")} · <bdi>{approved().label}</bdi></p>
+                      <p>{t("installStore.runnerCustomerPlanApproval")}</p>
+                    </>}
+                  </Show>
+                  <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
+                </div>
+              </Show>
               <Show when={props.attempt.response()?.installPlan.runnerComputeProvider === "operator"}>
                 <div class="iv-setup-note" data-testid="install-paid-plan-review">
                   <p>{t("installStore.planExecutionConsentCap")}</p>
@@ -457,6 +495,7 @@ function PlanPreview(props: {
                 disabled={
                   props.composing ||
                   !view().readyToConfirm ||
+                  (Boolean(customerApprovalScope()) && (!customerApproval() || billingReadOnly())) ||
                   (props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
                     (props.attempt.response()?.planExecutionReview?.status !== "ready" || billingReadOnly())) ||
                   (props.attempt.mutating() !== undefined &&

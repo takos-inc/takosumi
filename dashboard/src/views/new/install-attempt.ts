@@ -74,6 +74,8 @@ export interface InstallCandidate {
   readonly runnerProfileId?: string;
   /** One explicit operator execution approval for this attempt only. */
   readonly executionReview?: CreateGitInstallAttemptRequest["executionReview"];
+  /** One explicit customer execution approval for this attempt only. */
+  readonly customerExecutionConsent?: CreateGitInstallAttemptRequest["customerExecutionConsent"];
 }
 
 /** The value-free body that starts one attempt. */
@@ -110,6 +112,7 @@ export function attemptCreateRequest(
         } }
       : {}),
     ...(candidate.executionReview ? { executionReview: candidate.executionReview } : {}),
+    ...(candidate.customerExecutionConsent ? { customerExecutionConsent: candidate.customerExecutionConsent } : {}),
   };
 }
 

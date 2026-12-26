@@ -41,6 +41,7 @@ import {
 } from "./revision-plan-attempt.ts";
 import { runFailureHint, runApplyRequiresRecovery } from "./run-errors.ts";
 import { t } from "../i18n/index.ts";
+import type { GitInstallCustomerExecutionConsent, GitRevisionOperatorReviewAcknowledgment } from "takosumi-contract";
 
 /** The change "try again" plans for a failed run. */
 export type RetryChange =
@@ -75,7 +76,9 @@ export interface RetryPlanApi {
     },
   ) => Promise<unknown>;
   /** Plans a version change to `ref`; resolves to the new Plan's id. */
-  readonly planRevision: (capsuleId: string, ref: string, isCurrent?: () => boolean) => Promise<string | undefined>;
+  readonly planRevision: (capsuleId: string, ref: string, isCurrent?: () => boolean,
+    customerExecutionConsent?: GitInstallCustomerExecutionConsent,
+    operatorRevisionReview?: GitRevisionOperatorReviewAcknowledgment) => Promise<string | undefined>;
   readonly planRollback: (
     stateVersionId: string,
     isCurrent?: () => boolean,
@@ -291,9 +294,10 @@ export function defaultRetryPlanApi(
         throw cause;
       }
     },
-    planRevision: async (capsuleId, ref, isCurrent) => {
+    planRevision: async (capsuleId, ref, isCurrent, customerExecutionConsent, operatorRevisionReview) => {
       if (isCurrent && !isCurrent()) return;
-      const request = { ref };
+      const request = { ref, ...(customerExecutionConsent ? { customerExecutionConsent } : {}),
+        ...(operatorRevisionReview ? { operatorRevisionReview } : {}) };
       const requestJson = JSON.stringify(request);
       const scope = revisionViewScope?.(capsuleId);
       const attempt = getOrCreateRevisionPlanAttempt(attempts, capsuleId, requestJson, scope);

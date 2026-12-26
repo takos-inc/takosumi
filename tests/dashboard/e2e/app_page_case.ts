@@ -2436,6 +2436,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       let stale = false;
       let updateApplied = false;
       let autoUpdate = false;
+      let operatorMode = false;
       let failedLatest = false;
       let configReadUnavailable = true;
       let bindingsReadUnavailable = false;
@@ -2511,7 +2512,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         }
         if (path === `/api/v1/capsules/${CAPSULE_ID}`) {
           if (request.method() === "PATCH") autoUpdate = (request.postDataJSON() as { autoUpdate: boolean }).autoUpdate;
-          return route.fulfill({ json: { capsule: capsule(), installConfigReAdoption: {
+          return route.fulfill({ json: { capsule: capsule(),
+            customerApprovalRequired: false, operatorApprovalRequired: operatorMode,
+            installConfigReAdoption: {
             authorityGuard: changedConfiguration ? latestGuard : AUTHORITY_GUARD,
           } } });
         }
@@ -2596,6 +2599,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             snapshot("snap_main_1", PORTABLE_SOURCE_COMMIT, "2026-10-01T00:00:00.000Z"),
             ...(stale || updateApplied ? [snapshot("snap_main_new", NEW_COMMIT, "2026-10-19T00:00:00.000Z")] : []),
           ] } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/revision-plans` && request.method() === "GET") {
+          return route.fulfill({ json: { runnerProfileId: "takoserver", customerApprovalRequired: false,
+            operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+              capsuleId: CAPSULE_ID, priceReviewId: "revision-price-current" } } });
         }
         if (path === `/api/v1/capsules/${CAPSULE_ID}/revision-plans` && request.method() === "POST") {
           revisionPlanBodies.push(request.postDataJSON());
@@ -2772,12 +2780,24 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect.poll(() => autoUpdate).toBe(true);
       await expect(app.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeChecked();
 
+      // Operator-funded compute requires an explicit current quote; the saved
+      // automatic setting never becomes authority to start a charged update.
+      operatorMode = true;
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const operatorVersion = app.getByTestId("app-version");
+      await expect(operatorVersion.getByTestId("app-operator-revision-review")).toContainText("$0.20 total");
+      await operatorVersion.locator("details.ap-version-disclosure").first().locator("summary").click();
+      await expect(operatorVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeDisabled();
+      operatorMode = false;
+      await page.reload({ waitUntil: "domcontentloaded" });
+
       // A newer version: reviewed in place, applied only by Allow and update.
       stale = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-section", "version");
       const versionSection = app.getByTestId("app-version");
       await expect(versionSection.getByTestId("app-update")).toContainText("A newer version is available");
+      await expect(versionSection.getByTestId("app-manual-version-guidance")).toContainText("private Git");
       await expect(versionSection.getByTestId("app-new-version")).toHaveText("main · fedcba9");
       await showAppOverview(page);
       await openAppPane(page, "connections");

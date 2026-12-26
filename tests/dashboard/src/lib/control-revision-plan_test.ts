@@ -12,11 +12,39 @@ import {
 } from "../../../../dashboard/src/lib/revision-plan-attempt.ts";
 
 import { queuedRevisionQuery } from "../../../../dashboard/src/lib/git-revision-plan.ts";
+import { readRevisionRunnerDestination } from "../../../../dashboard/src/lib/control-api-revision-runner.ts";
+import { defaultRetryPlanApi } from "../../../../dashboard/src/lib/run-retry.ts";
 
 const realFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+});
+
+test("update destination read requires the app-saved current registered customer evidence", async () => {
+  const calls: string[] = [];
+  let body: unknown = { runnerProfileId: "local", customerApprovalRequired: false };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+    return json(body);
+  }) as typeof fetch;
+  expect(await readRevisionRunnerDestination("cap_1")).toEqual(body);
+  body = { runnerProfileId: "cloud", customerApprovalRequired: true,
+    customerExecutionDestination: { registrationId: "reg_1", registrationRevision: 3,
+      connectionId: "conn_1", connectionRevision: `sha256:${"a".repeat(64)}`,
+      destinationLabel: "My cloud Containers" } };
+  expect(await readRevisionRunnerDestination("cap_1")).toEqual(body);
+  body = { runnerProfileId: "takoserver", customerApprovalRequired: false,
+    operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+      capsuleId: "cap_1", priceReviewId: "review-update-1" } };
+  expect(await readRevisionRunnerDestination("cap_1")).toEqual(body);
+  expect(calls).toEqual([
+    "GET /api/v1/capsules/cap_1/revision-plans",
+    "GET /api/v1/capsules/cap_1/revision-plans",
+    "GET /api/v1/capsules/cap_1/revision-plans",
+  ]);
+  body = { runnerProfileId: "cloud", customerApprovalRequired: true };
+  expect(readRevisionRunnerDestination("cap_1")).rejects.toThrow();
 });
 
 function json(body: unknown, status = 200): Response {
@@ -49,6 +77,29 @@ function revisionResponse(
     },
   };
 }
+
+test("explicit revision action carries only its current execution consent", async () => {
+  const bodies: unknown[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) !== "/api/v1/capsules/cap_1/revision-plans" || init?.method !== "POST") {
+      throw new Error(`unexpected request: ${String(input)}`);
+    }
+    bodies.push(JSON.parse(String(init.body)));
+    return json(revisionResponse("review_run"), 201);
+  }) as typeof fetch;
+  const api = defaultRetryPlanApi();
+  const operatorRevisionReview = { runnerProfileId: "takoserver", capsuleId: "cap_1",
+    priceReviewId: "review-1", payer: "operator" as const, acknowledged: true as const };
+  expect(await api.planRevision("cap_1", "v2", () => true, undefined, operatorRevisionReview)).toBe("plan_run_1");
+  const customerExecutionConsent = { runnerProfileId: "customer", registrationId: "reg_1",
+    registrationRevision: 2, connectionId: "conn_1",
+    connectionRevision: `sha256:${"a".repeat(64)}` as const, acceptedCustomerComputeCost: true as const };
+  expect(await api.planRevision("cap_1", "v3", () => true, customerExecutionConsent)).toBe("plan_run_1");
+  expect(bodies).toEqual([
+    { ref: "v2", operatorRevisionReview },
+    { ref: "v3", customerExecutionConsent },
+  ]);
+});
 
 test("revision coordinator sends one ref, reconciles, and stops at review_run", async () => {
   const calls: Array<{

@@ -401,6 +401,10 @@ export interface Capsule {
   readonly slug: string;
   readonly sourceId?: string;
   readonly installConfigId: string;
+  /** Read-only admission hint from GET /capsules/:id; grants no execution. */
+  readonly customerApprovalRequired?: true | false | "unavailable";
+  /** Read-only operator execution hint; the revision review still grants no work. */
+  readonly operatorApprovalRequired?: true | false | "unavailable";
   /** Applied SourceSnapshot provenance; absent before the first successful Apply. */
   readonly adoptedSourceRevision?: NonNullable<
     ContractCapsule["adoptedSourceRevision"]

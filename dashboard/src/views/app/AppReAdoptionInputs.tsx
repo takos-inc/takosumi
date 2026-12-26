@@ -1,6 +1,6 @@
 /** Explicit, server-declared target inputs; applying the Plan remains separate. */
 import { createEffect, createSignal, For, on, onCleanup, Show, type JSX } from "solid-js";
-import type { CapsuleInstallConfigReAdoptionInputContext } from "takosumi-contract";
+import type { CapsuleInstallConfigReAdoptionInputContext, CreateGitRevisionPlanRequest } from "takosumi-contract";
 import { Button, FormField, Input, Select, Textarea } from "../../components/ui/index.ts";
 import { ControlApiError } from "../../lib/control-api-core.ts";
 import { getCapsuleInstallConfigReAdoptionContext } from "../../lib/control-api-apps.ts";
@@ -20,6 +20,8 @@ export default function AppReAdoptionInputs(props: {
   readonly principalId?: string;
   readonly busy: boolean;
   readonly onReview: (create: (isCurrent: () => boolean) => Promise<string>) => Promise<void>;
+  readonly currentExecutionConsent?: (isCurrent: () => boolean) => Promise<Pick<CreateGitRevisionPlanRequest,
+    "customerExecutionConsent" | "operatorRevisionReview">>;
   readonly onChanged: () => void;
 }): JSX.Element {
   const [context, setContext] = createSignal<CapsuleInstallConfigReAdoptionInputContext>();
@@ -134,7 +136,8 @@ export default function AppReAdoptionInputs(props: {
               reviewedUserVariables: answer.variables,
               expected: { authorityGuard: current.authorityGuard },
             },
-          }, isCurrentSubmit);
+          }, isCurrentSubmit, props.currentExecutionConsent
+            ? () => props.currentExecutionConsent!(isCurrentSubmit) : undefined);
           setOperation(pending);
         }
         try {

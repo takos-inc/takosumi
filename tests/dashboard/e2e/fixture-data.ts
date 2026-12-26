@@ -452,6 +452,7 @@ export interface InstallAttemptFixtureVariable {
 
 export interface InstallAttemptFixtureOptions {
   readonly runnerComputeProvider?: "customer" | "operator";
+  readonly customerApprovalRequired?: true;
   readonly runnerPreference?: () => { readonly revision: number; readonly runnerProfileId: string | null };
   readonly planExecutionReviewId?: () => string;
   readonly runnerConnectionNames?: Record<string, string>;
@@ -706,6 +707,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           capsule: attempt.capsule,
           options: attempt.options,
           ...(options.runnerComputeProvider ? {runnerComputeProvider: options.runnerComputeProvider} : {}),
+          ...(options.customerApprovalRequired ? { customerApprovalRequired: true as const } : {}),
           ...(attempt.awaitingInput ? { awaitingInput: attempt.awaitingInput } : {}),
           ...(attempt.capsuleId ? { capsuleId: attempt.capsuleId } : {}),
           ...(attempt.planRunId ? { planRunId: attempt.planRunId } : {}),

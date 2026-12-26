@@ -17,6 +17,8 @@ function checkedPreference(value: Preference | undefined): Preference {
 }
 
 export interface InstallRunnerSettings {
+  /** The namespace selected by the authenticated settings read. */
+  readonly registrationWorkspaceId?: string;
   readonly profiles: readonly {
     id: string;
     connectionName?: string;
@@ -25,6 +27,8 @@ export interface InstallRunnerSettings {
   }[];
   readonly defaultRunnerAvailable?: boolean;
   readonly executionReviews?: Readonly<Record<string, ExecutionReview>>;
+  /** Trusted IDs whose customer-funded compute requires a fresh registration consent. */
+  readonly customerApprovalRequiredProfileIds?: readonly string[];
   readonly preference?: Preference;
   readonly save?: (id: string | null, expectedRevision: number, scope: Scope) => Promise<Preference>;
 }
@@ -43,6 +47,10 @@ export async function readInstallRunnerSettings(
   );
   const ids = Array.isArray(body.runnerProfileIds) ? body.runnerProfileIds : [];
   const operator = new Set(body.operatorRunnerProfileIds);
+  const customerApprovalRequiredProfileIds = Array.isArray(body.customerApprovalRequiredProfileIds)
+    ? [...new Set(body.customerApprovalRequiredProfileIds.filter((value): value is string =>
+      typeof value === "string" && profileId.test(value) && ids.includes(value) && !operator.has(value)))]
+    : [];
   const reviews: Record<string, ExecutionReview> = {};
   const reviewStatuses = new Set(["unavailable", "connection_required", "connection_expired",
     "connection_unverified", "connection_ambiguous", "connection_host_mismatch", "payment_required",
@@ -79,8 +87,10 @@ export async function readInstallRunnerSettings(
   });
   const availability = body.defaultRunnerAvailable;
   if (availability !== undefined && typeof availability !== "boolean") throw new Error("Invalid Runner availability");
-  const catalog = availability === undefined ? { profiles, executionReviews: reviews } :
-    { profiles, executionReviews: reviews, defaultRunnerAvailable: availability };
+  const catalog = availability === undefined
+    ? { profiles, executionReviews: reviews, customerApprovalRequiredProfileIds, registrationWorkspaceId: legacyId }
+    : { profiles, executionReviews: reviews, customerApprovalRequiredProfileIds,
+      registrationWorkspaceId: legacyId, defaultRunnerAvailable: availability };
   if (body.runnerPreference === undefined) return catalog;
   return {
     ...catalog,

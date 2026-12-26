@@ -63,7 +63,9 @@ import {
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import { t } from "../../i18n/index.ts";
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
-import { executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
+import { customerRunnerConsent, executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
+import { readRunnerRegistrations } from "../../lib/control-api-runner-registrations.ts";
+import { billingReadOnly } from "../account/lib/billing-display.ts";
 import {
   installRestartReceiptKey,
   installStartReceiptKey,
@@ -387,6 +389,9 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const [driving, setDriving] = createSignal(false);
   const [mutating, setMutating] = createSignal<InstallMutation>();
   const [paidReplacementPending, setPaidReplacementPending] = createSignal<
+    { readonly kind: "replan" } | { readonly kind: "restart"; readonly scope: "original" | "module" | "billing" }
+  >();
+  const [customerReplacementPending, setCustomerReplacementPending] = createSignal<
     { readonly kind: "replan" } | { readonly kind: "restart"; readonly scope: "original" | "module" | "billing" }
   >();
   const [confirming, setConfirming] = createSignal(false);
@@ -1228,6 +1233,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       setStartedInSessionId(created.installPlan.id);
     }
     if (adoptOptions.autoApply && created.installPlan.runnerComputeProvider === "customer" &&
+      !created.installPlan.customerApprovalRequired &&
       created.userAction.kind !== "review_run") {
       setAutoApplyArmed(true);
     }
@@ -1346,7 +1352,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * that failed, or try a Plan that failed again with the same answers.
    */
   const resume = () => {
-    if (mutating() || reviewHeld() || paidReplacementPending()) return;
+    if (mutating() || reviewHeld() || paidReplacementPending() || customerReplacementPending()) return;
     setArmed(true);
     if (interfaceLinksToSend() !== undefined && response()?.userAction.kind === "provide_inputs") {
       setInterfaceSendBlocked(false);
@@ -1689,6 +1695,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const confirm = async (
     explicitInstall = false,
     planExecutionReview?: PatchGitInstallPlanRequest["planExecutionReview"],
+    customerExecutionConsent?: PatchGitInstallPlanRequest["customerExecutionConsent"],
   ): Promise<void> => {
     if (confirming() || locked()) return;
     const expected = epoch;
@@ -1700,6 +1707,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       const current = response();
       if (current?.userAction.kind !== "provide_inputs") return;
       if (current.installPlan.runnerComputeProvider === "operator" && !planExecutionReview) return;
+      if (current.installPlan.customerApprovalRequired && !customerExecutionConsent) return;
       if (!view().readyToConfirm || outdated()) return;
       const action = current.userAction;
       const values = continueVariables(action, drafts());
@@ -1740,6 +1748,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         {
           continue: true,
           ...(planExecutionReview ? { planExecutionReview } : {}),
+          ...(customerExecutionConsent ? { customerExecutionConsent } : {}),
           ...(handoff ? { installWhenReady: true as const } : {}),
           ...(endpointRow && endpointOrigin ? { providerBindings: bindingsWith(action.connections, endpointRow, endpointOrigin.connectionId) } : {}),
           ...(observedInterfaces.length > 0 ? { observedInterfaces } : {}),
@@ -1779,11 +1788,17 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const replan = async (
     reviewOnly = false,
     executionReview?: CreateGitInstallAttemptRequest["executionReview"],
+    customerExecutionConsent?: CreateGitInstallAttemptRequest["customerExecutionConsent"],
   ): Promise<boolean> => {
     const current = response();
     if (!current || mutating() || locked()) return false;
     if (current.installPlan.runnerComputeProvider === "operator" && !executionReview) {
       setPaidReplacementPending({ kind: "replan" });
+      setReplanStalled(true);
+      return false;
+    }
+    if (current.installPlan.customerApprovalRequired && !customerExecutionConsent) {
+      setCustomerReplacementPending({ kind: "replan" });
       setReplanStalled(true);
       return false;
     }
@@ -1828,7 +1843,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           forgetActivity();
           replanDiscarded = plan.id;
         }
-        const request = { ...prepared.request, ...(executionReview ? { executionReview } : {}) };
+        const request = { ...prepared.request, ...(executionReview ? { executionReview } : {}),
+          ...(customerExecutionConsent ? { customerExecutionConsent } : {}) };
         replacement = { workspaceId: planWorkspaceId, request, name, refText,
           latest: selectedLatest, keepAutomaticConnections: prepared.keepAutomaticConnections };
       }
@@ -1848,6 +1864,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       }
       pendingReplan = undefined;
       setPaidReplacementPending(undefined);
+      setCustomerReplacementPending(undefined);
       replanDiscarded = undefined;
       // A start sent again as it was may carry older connections than the
       // person chose meanwhile: the new sheet receives the current ones.
@@ -1962,7 +1979,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     const ready = view().readyToConfirm;
     const version = editVersion();
     if (current?.userAction.kind !== "provide_inputs" || !ready || locked()) return;
-    if (current.installPlan.runnerComputeProvider === "operator") return;
+    if (current.installPlan.runnerComputeProvider === "operator" || current.installPlan.customerApprovalRequired) return;
     if (!armed() || mutating() || confirming() || editing() || nameInvalid() || outdated()) return;
     if (bindingsToSend() !== undefined || interfaceLinksToSend() !== undefined) return;
     const key = `${current.installPlan.id}:${version}`;
@@ -2020,7 +2037,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
 
   // An out-of-date Plan is prepared again once edits settle, once per edit.
   createEffect(() => {
-    if (!outdated() || locked() || replanStalled() || paidReplacementPending()) return;
+    if (!outdated() || locked() || replanStalled() || paidReplacementPending() || customerReplacementPending()) return;
     const stage = view().stage;
     const version = editVersion();
     if ((!INSTALL_SCREEN_STAGES.has(stage) && stage !== "failed") || stage === "starting") return;
@@ -2110,11 +2127,16 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const restart = async (
     scope: "original" | "module" | "billing" = "original",
     executionReview?: CreateGitInstallAttemptRequest["executionReview"],
+    customerExecutionConsent?: CreateGitInstallAttemptRequest["customerExecutionConsent"],
   ): Promise<boolean> => {
     const current = response();
     if (!current || mutating() || reviewHeld()) return false;
     if (current.installPlan.runnerComputeProvider === "operator" && !executionReview) {
       setPaidReplacementPending({ kind: "restart", scope });
+      return false;
+    }
+    if (current.installPlan.customerApprovalRequired && !customerExecutionConsent) {
+      setCustomerReplacementPending({ kind: "restart", scope });
       return false;
     }
     const module = scope === "module" ? recoveryModule() : undefined;
@@ -2125,9 +2147,9 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (current.userAction.kind !== "review_run" || locked()) return false;
       setAutoApplyArmed(false);
       setArmed(false);
-      if (sheet()) return await replan(true, executionReview);
+      if (sheet()) return await replan(true, executionReview, customerExecutionConsent);
     }
-    if (sheet()) return await replan(false, executionReview);
+    if (sheet()) return await replan(false, executionReview, customerExecutionConsent);
     let expected = epoch;
     const isCurrent = () => !disposed && expected === epoch;
     setMutating("restart");
@@ -2159,7 +2181,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         authConnectionId: current.installPlan.source.authConnectionId,
         runnerProfileId: current.installPlan.options.runnerProfileId,
       }) : restartRequest(discarded.installPlan);
-      const reviewedRequest = { ...request, ...(executionReview ? { executionReview } : {}) };
+      const reviewedRequest = { ...request, ...(executionReview ? { executionReview } : {}),
+        ...(customerExecutionConsent ? { customerExecutionConsent } : {}) };
       const storageKey = restartReceiptKey(discarded.installPlan, reviewedRequest);
       const saved = readInstallStartReceipt(storageKey);
       expected = ++epoch;
@@ -2167,6 +2190,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         workspaceId, request: reviewedRequest, storageKey, retainedKey: saved?.key, latest: saved?.latest ?? latestVersion, expected, isCurrent, reviewOnly: scope === "billing",
       });
       if (started) setPaidReplacementPending(undefined);
+      if (started) setCustomerReplacementPending(undefined);
       return started;
     } catch (cause) {
       if (isCurrent()) setError(installErrorMessage(cause));
@@ -2183,6 +2207,17 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     return pending.kind === "replan"
       ? await replan(false, executionReview)
       : await restart(pending.scope, executionReview);
+  };
+
+  const confirmCustomerReplacement = async (
+    customerExecutionConsent: NonNullable<CreateGitInstallAttemptRequest["customerExecutionConsent"]>,
+  ) => {
+    const pending = customerReplacementPending();
+    if (!pending || mutating() || billingReadOnly()) return false;
+    setReplanStalled(false);
+    return pending.kind === "replan"
+      ? await replan(false, undefined, customerExecutionConsent)
+      : await restart(pending.scope, undefined, customerExecutionConsent);
   };
 
   const reload = async (): Promise<void> => {
@@ -2267,6 +2302,47 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           setArmed(true);
           setAutoApplyArmed(false);
           await confirm(true, acknowledgment);
+          return;
+        }
+        if (current.installPlan.customerApprovalRequired) {
+          if (billingReadOnly()) {
+            setError(t("installStore.runnerReadOnly"));
+            return;
+          }
+          const profileId = current.installPlan.options.runnerProfileId;
+          if (!profileId) {
+            setError(t("installStore.executionUnavailable"));
+            return;
+          }
+          const isCurrent = () => !disposed && expected === epoch && response()?.installPlan.id === current.installPlan.id;
+          const workspaceId = current.installPlan.workspaceId || undefined;
+          let fresh: GitInstallPlanResponse;
+          let settings: Awaited<ReturnType<typeof readInstallRunnerSettings>>;
+          let registrations: Awaited<ReturnType<typeof readRunnerRegistrations>>;
+          try {
+            [fresh, settings] = await Promise.all([
+              getGitInstallPlan(current.installPlan.id, { isCurrent }),
+              readInstallRunnerSettings(workspaceId, { isCurrent }),
+            ]);
+            registrations = await readRunnerRegistrations(settings.registrationWorkspaceId, { isCurrent });
+          } catch {
+            if (isCurrent()) setError(t("installStore.executionUnavailable"));
+            return;
+          }
+          if (!isCurrent()) return;
+          const decision = installExecutionDecision(profileId, settings);
+          const approved = customerRunnerConsent(profileId, settings.registrationWorkspaceId, registrations);
+          if (fresh.installPlan.generation !== current.installPlan.generation ||
+            fresh.userAction.kind !== "provide_inputs" || !fresh.installPlan.customerApprovalRequired ||
+            decision.kind !== "customer" || !decision.approvalRequired || !approved) {
+            setError(t(decision.kind === "blocked"
+              ? executionReviewProblemKey(decision.reason) : "installStore.executionReviewChanged"));
+            return;
+          }
+          autoSentFor = `${current.installPlan.id}:${editVersion()}`;
+          setArmed(true);
+          setAutoApplyArmed(true);
+          await confirm(true, undefined, { ...approved, runnerPreferenceRevision: decision.revision });
           return;
         }
         autoSentFor = `${current.installPlan.id}:${editVersion()}`;
@@ -2361,6 +2437,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     start,
     paidReplacementPending,
     confirmPaidReplacement,
+    customerReplacementPending,
+    confirmCustomerReplacement,
     resume,
     chooseModule,
     chooseConnection,
