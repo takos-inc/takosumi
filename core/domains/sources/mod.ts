@@ -1884,6 +1884,7 @@ export class SourcesService {
       }
     }
     const trusted = Boolean(bindingsSafe && config?.runnerId && ownership?.managementState === "active" &&
+      ownership.ownerAccountId === workspace?.ownerUserId &&
       ownership.ownerAccountId && this.#trustedCustomerCompute &&
       await this.#trustedCustomerCompute({
         runnerProfileId: config.runnerId,
@@ -1972,6 +1973,7 @@ export class SourcesService {
       ? await this.#plans?.get(source.createdByInstallPlanId) : undefined;
     const trusted = Boolean(creator && source &&
       creator.options.runnerProfileId && creator.actorSubject &&
+      creator.actorSubject === workspace?.ownerUserId &&
       sourceCreatorPlanMatchesSource(source, creator) &&
       this.#trustedCustomerCompute &&
       await this.#trustedCustomerCompute({

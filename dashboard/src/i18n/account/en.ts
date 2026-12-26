@@ -10,6 +10,7 @@ export const enAccount: Record<keyof typeof jaAccount, string> = {
   "account.customerCompute.saved": "Settings saved",
   "account.customerCompute.saveFailed": "Could not confirm the saved settings. Check the current settings.",
   "account.customerCompute.loadFailed": "Could not load settings.",
+  "account.customerCompute.ownerOnly": "Only the Workspace owner can enable these settings.",
   "account.apiKeys.apiHelp": "To call the API directly, send the same key in an Authorization: Bearer header to /api/v1.",
   "account.apiKeys.copyFailed": "Could not copy the key. Save the visible value manually.",
   "account.apiKeys.create": "Create key",

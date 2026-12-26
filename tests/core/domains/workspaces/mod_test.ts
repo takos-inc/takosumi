@@ -289,6 +289,17 @@ test("Workspace command consent is validated and can be saved without granting s
     policy: { customerComputeCommands: { localExec: true, externalDataSource: false } },
   });
   expect(saved.policy?.customerComputeCommands).toEqual({ localExec: true, externalDataSource: false });
+  await service.upsertWorkspaceMember({
+    workspaceId: workspace.id, accountId: "admin_1", roles: ["admin"],
+    status: "active", actorAccountId: workspace.ownerUserId,
+  });
+  await expect(service.updateWorkspaceForAccount(workspace.id, {
+    policy: { customerComputeCommands: { localExec: true, externalDataSource: true } },
+  }, "admin_1", undefined, { requireCurrentMembership: true })).rejects.toMatchObject({ code: "permission_denied" });
+  const ownerSaved = await service.updateWorkspaceForAccount(workspace.id, {
+    policy: { customerComputeCommands: { localExec: true, externalDataSource: true } },
+  }, workspace.ownerUserId, undefined, { requireCurrentMembership: true });
+  expect(ownerSaved.policy?.customerComputeCommands?.externalDataSource).toBe(true);
   await expect(service.updateWorkspace(workspace.id, {
     policy: { customerComputeCommands: { localExec: true }, allowedProvisionerTypes: ["local-exec"] },
   })).rejects.toMatchObject({ code: "permission_denied" });

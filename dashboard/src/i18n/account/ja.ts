@@ -8,6 +8,7 @@ export const jaAccount = {
   "account.customerCompute.saved": "設定を保存しました",
   "account.customerCompute.saveFailed": "設定の保存を確認できませんでした。現在の設定を確認してください。",
   "account.customerCompute.loadFailed": "設定を読み込めませんでした。",
+  "account.customerCompute.ownerOnly": "この設定を有効にできるのはワークスペースの所有者だけです。",
   "account.apiKeys.apiHelp": "API を直接呼ぶときは、同じキーを Authorization: Bearer ヘッダーに入れて /api/v1 に送ります。",
   "account.apiKeys.copyFailed": "コピーできませんでした。表示されている値を手動で保存してください。",
   "account.apiKeys.create": "キーを作成",

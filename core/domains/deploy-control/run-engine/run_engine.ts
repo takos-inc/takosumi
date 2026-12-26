@@ -3374,6 +3374,8 @@ export class RunEngine {
       proposedBindingsSafe && await this.#trustedCustomerComputeForCapsule(
         input.capsule,
         input.installConfig.runnerId ?? this.#defaultRunnerProfileId,
+        undefined,
+        workspace?.ownerUserId,
       ),
     );
     const compatibilityPolicy = evaluateCompatibilityReportAgainstPolicy(
@@ -9821,6 +9823,7 @@ export class RunEngine {
     capsule: Capsule,
     runnerProfileId: string,
     assignment?: PlanRun["runnerAssignment"],
+    workspaceOwnerAccountId?: string,
   ): Promise<boolean> {
     const profile = this.#runnerProfilesById.get(runnerProfileId);
     if (!profile || profile.lifecycle.state !== "active" ||
@@ -9832,7 +9835,8 @@ export class RunEngine {
       (assignment.connectionBacked === true) !== Boolean(runner.connectionTarget))) return false;
     const ownership = await this.#appOwnership?.getOwnership(capsule.id);
     if (!ownership || ownership.managementState !== "active" ||
-      ownership.ownerAccountId !== runner.customerOwnerAccountId) return false;
+      ownership.ownerAccountId !== runner.customerOwnerAccountId ||
+      ownership.ownerAccountId !== workspaceOwnerAccountId) return false;
     // Commands may read all provider env/file material delivered to this Run.
     // Never expose operator or another account's connection to a command-capable
     // customer image, including a previously persisted legacy binding.
@@ -9879,7 +9883,7 @@ export class RunEngine {
       workspace?.policy,
       this.#operatorProviderPolicy,
       installConfig !== undefined && (!requireAssignment || assignment !== undefined) &&
-        await this.#trustedCustomerComputeForCapsule(capsule, runnerProfileId, assignment),
+        await this.#trustedCustomerComputeForCapsule(capsule, runnerProfileId, assignment, workspace?.ownerUserId),
     );
   }
 

@@ -24,6 +24,7 @@ export default function CustomerComputePolicySettings(props: { readonly session:
   const [saving, setSaving] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
+  const owner = () => workspace()?.ownerUserId === (props.session.primaryAccountId ?? props.session.subject);
   createEffect(() => {
     const consent = workspace()?.policy?.customerComputeCommands;
     setLocalExec(consent?.localExec === true);
@@ -32,7 +33,7 @@ export default function CustomerComputePolicySettings(props: { readonly session:
   });
   const save = async () => {
     const key = scope();
-    if (!key.workspaceId || saving() || !workspace()) return;
+    if (!key.workspaceId || saving() || !workspace() || !owner()) return;
     const current = currentSessionCheck();
     const isCurrent = () => current() && scope().workspaceId === key.workspaceId &&
       scope().subject === key.subject;
@@ -82,14 +83,15 @@ export default function CustomerComputePolicySettings(props: { readonly session:
           <div class="tg-settings-group">
             <label class="tg-settings-row">
               <span class="tg-settings-label">{t("account.customerCompute.localExec")}</span>
-              <input type="checkbox" checked={localExec()} disabled={saving()} onChange={(event) => setLocalExec(event.currentTarget.checked)} />
+              <input type="checkbox" checked={localExec()} disabled={saving() || !owner()} onChange={(event) => setLocalExec(event.currentTarget.checked)} />
             </label>
             <label class="tg-settings-row">
               <span class="tg-settings-label">{t("account.customerCompute.external")}</span>
-              <input type="checkbox" checked={external()} disabled={saving()} onChange={(event) => setExternal(event.currentTarget.checked)} />
+              <input type="checkbox" checked={external()} disabled={saving() || !owner()} onChange={(event) => setExternal(event.currentTarget.checked)} />
             </label>
           </div>
-          <Button type="button" disabled={saving()} busy={saving()} onClick={save}>{t("account.customerCompute.save")}</Button>
+          <Show when={!owner()}><p class="tg-settings-note">{t("account.customerCompute.ownerOnly")}</p></Show>
+          <Button type="button" disabled={saving() || !owner()} busy={saving()} onClick={save}>{t("account.customerCompute.save")}</Button>
           <Show when={failed()}><p role="alert" class="tg-settings-note">{t("account.customerCompute.saveFailed")}</p></Show>
           <Show when={saved()}><p role="status" class="tg-settings-note">{t("account.customerCompute.saved")}</p></Show>
         </Show>

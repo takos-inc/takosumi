@@ -319,6 +319,13 @@ export class WorkspacesService {
     const expectedWorkspaceManagementAuthority = suppliedAuthority ?? await this.captureManagementAuthority(id)
       .catch((error: unknown) => { throw workspaceMutationError(error); });
     const workspace = await this.getWorkspace(id);
+    const requestedCommands = patch.policy?.customerComputeCommands;
+    const existingCommands = workspace.policy?.customerComputeCommands;
+    if (actorAccountId !== undefined && actorAccountId !== workspace.ownerUserId &&
+      ((requestedCommands?.localExec === true && existingCommands?.localExec !== true) ||
+        (requestedCommands?.externalDataSource === true && existingCommands?.externalDataSource !== true))) {
+      throw new OpenTofuControllerError("permission_denied", "Only the Workspace owner can enable commands on customer compute");
+    }
     const expectedActor = actorAccountId === undefined || (!requireCurrentMembership && workspace.ownerUserId === actorAccountId)
       ? undefined : await this.#store.getWorkspaceMember(id, actorAccountId);
     if (actorAccountId !== undefined && (requireCurrentMembership || workspace.ownerUserId !== actorAccountId) &&
