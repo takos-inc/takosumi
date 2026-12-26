@@ -70,3 +70,24 @@ test("Runner registration requires an approved exact Connection revision and sep
   expect(removed?.status).toBe(200);
   expect(writes[1]).toEqual({ subject: "owner", id: "runreg_one", expectedRevision: 1 });
 });
+
+test("Runner registration rechecks the original session after catalog discovery", async () => {
+  let checks = 0;
+  let writes = 0;
+  const port: RunnerRegistrationPort = {
+    async list() { return { options: [option], registrations: [] }; },
+    async register() { writes++; return { registration }; },
+    async remove() { writes++; return true; },
+  };
+  const base = context("POST", {
+    connectionId: option.connectionId, hostOptionId: option.hostOptionId,
+    expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true,
+  }, port);
+  const ctx = { ...base, session: { ...base.session,
+    reauthorizeBearer: async () => ++checks === 1 ? "current" as const : "denied" as const,
+  } } as ControlDispatchContext;
+  expect((await handleRunnerRegistrations(ctx, ["runner-registrations"], "POST"))?.status).toBe(403);
+  expect(writes).toBe(0);
+  expect(checks).toBe(2);
+});
