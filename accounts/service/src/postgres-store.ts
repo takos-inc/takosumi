@@ -141,6 +141,8 @@ export class PostgresAccountsStore implements AccountsStore {
   findHostedOidcGrant(sid: string): Promise<HostedOidcGrantRecord | undefined> { return this.#hosted.findHostedOidcGrant(sid); }
   findHostedOidcGrantForSession(input: {issuerSessionId: string; clientId: string; subject: TakosumiSubject}): Promise<HostedOidcGrantRecord | undefined> { return this.#hosted.findHostedOidcGrantForSession(input); }
   hasHostedOidcGrantHistoryForSession(input: {issuerSessionId: string; clientId: string; subject: TakosumiSubject}): Promise<boolean | undefined> { return this.#hosted.hasHostedOidcGrantHistoryForSession(input); }
+  hasHostedOidcFirstPartyDecline(input: {issuerSessionId: string; clientId: string; subject: TakosumiSubject}): Promise<boolean | undefined> { return this.#hosted.hasHostedOidcFirstPartyDecline(input); }
+  recordHostedOidcFirstPartyDecline(input: {issuerSessionId: string; clientId: string; subject: TakosumiSubject; declinedAt: number}): Promise<void> { return this.#hosted.recordHostedOidcFirstPartyDecline(input); }
   findHostedOidcGrantForCode(authorizationCodeHash: string): Promise<HostedOidcGrantRecord | undefined> { return this.#hosted.findHostedOidcGrantForCode(authorizationCodeHash); }
   revokeHostedOidcGrant(sid: string, now: number): Promise<void> { return this.#hosted.revokeHostedOidcGrant(sid, now); }
   revokeHostedOidcSessionGrants(issuerSessionId: string, now: number): Promise<void> { return this.#hosted.revokeHostedOidcSessionGrants(issuerSessionId, now); }

@@ -257,6 +257,110 @@ test("D1 grant withdrawal remains visible to first-party consent on another issu
   expect(await response.text()).toContain('name="consent_transaction"');
 });
 
+test("explicit first-party denial is a durable negative decision, not a grant", async () => {
+  const db = new SqliteFakeD1();
+  const store = new D1AccountsStore(db, {sessionHashSalt:"first-party-decline-fixture"});
+  const pin = {kind:"first-party-identity", issuer, clientId:"hosted", redirectUri:"https://hosted.example.test/auth/callback"} as const;
+  const f = await fixture(store, undefined, pin);
+  const explicit = f.authorizeUrl("hosted", "openid email");
+  explicit.searchParams.set("prompt", "consent");
+  const headers = {cookie:f.cookie,"sec-fetch-dest":"document"};
+  const page = await f.handler(new Request(explicit,{headers}));
+  expect(page.status).toBe(200);
+  const transaction = (await page.text()).match(/name="consent_transaction" value="([^"]+)"/u)![1]!;
+  const denied = await f.handler(new Request(explicit,{method:"POST",headers:{cookie:f.cookie,origin:issuer},
+    body:new URLSearchParams({consent_transaction:transaction,approve:"no"})}));
+  expect(new URL(denied.headers.get("location")!).searchParams.get("error")).toBe("access_denied");
+  const issuerSessionId = (await store.findAccountSession(f.session.sessionId))!.issuerSessionId!;
+  const replica = new D1AccountsStore(db, {sessionHashSalt:"first-party-decline-fixture"});
+  expect(await replica.hasHostedOidcFirstPartyDecline({issuerSessionId,clientId:"hosted",subject})).toBe(true);
+  expect(await replica.findHostedOidcGrantForSession({issuerSessionId,clientId:"hosted",subject})).toBeUndefined();
+  const other = await createEphemeralAccountsHandler({issuer,store:replica,clients:registrations(),
+    hostedSessionPolicy:true,firstPartyIdentityConsent:pin,allowEphemeralKeyOnHttpsIssuer:true});
+  const ordinary = await other(new Request(f.authorizeUrl("hosted","openid email"),{headers}));
+  expect(ordinary.status).toBe(200);
+  expect(await ordinary.text()).toContain('name="consent_transaction"');
+});
+
+test("denial racing a first-party automatic grant revokes the in-flight grant before issuing a code", async () => {
+  const pin = {kind:"first-party-identity", issuer, clientId:"hosted", redirectUri:"https://hosted.example.test/auth/callback"} as const;
+  const f = await fixture(undefined, undefined, pin);
+  const explicit = f.authorizeUrl("hosted", "openid email");
+  explicit.searchParams.set("prompt", "consent");
+  const page = await f.handler(new Request(explicit,{headers:{cookie:f.cookie,"sec-fetch-dest":"document"}}));
+  const transaction = (await page.text()).match(/name="consent_transaction" value="([^"]+)"/u)![1]!;
+  const save = f.store.saveHostedOidcGrant!.bind(f.store);
+  let entered!: () => void, release!: () => void;
+  const paused = new Promise<void>((resolve) => { entered = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let savedSid: string | undefined;
+  f.store.saveHostedOidcGrant = async (record) => { entered(); await gate; savedSid = record.sid; await save(record); };
+  const automatic = f.handler(new Request(f.authorizeUrl("hosted","openid email"),{
+    headers:{cookie:f.cookie,"sec-fetch-dest":"document"},
+  }));
+  await paused;
+  const denied = await f.handler(new Request(explicit,{method:"POST",headers:{cookie:f.cookie,origin:issuer},
+    body:new URLSearchParams({consent_transaction:transaction,approve:"no"})}));
+  expect(new URL(denied.headers.get("location")!).searchParams.get("error")).toBe("access_denied");
+  release();
+  const result = await automatic;
+  expect(result.status).toBe(503);
+  expect(result.headers.get("location")).toBeNull();
+  expect((await f.store.findHostedOidcGrant(savedSid!))?.revokedAt).toBeNumber();
+});
+
+test("denial after an automatic grant save prevents its pending redirect", async () => {
+  const pin = {kind:"first-party-identity", issuer, clientId:"hosted", redirectUri:"https://hosted.example.test/auth/callback"} as const;
+  const f = await fixture(undefined, undefined, pin);
+  const explicit = f.authorizeUrl("hosted", "openid email");
+  explicit.searchParams.set("prompt", "consent");
+  const page = await f.handler(new Request(explicit,{headers:{cookie:f.cookie,"sec-fetch-dest":"document"}}));
+  const transaction = (await page.text()).match(/name="consent_transaction" value="([^"]+)"/u)![1]!;
+  const read = f.store.hasHostedOidcFirstPartyDecline!.bind(f.store);
+  let entered!: () => void, release!: () => void;
+  const paused = new Promise<void>((resolve) => { entered = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let reads = 0;
+  f.store.hasHostedOidcFirstPartyDecline = async (input) => {
+    if (++reads === 2) { entered(); await gate; }
+    return read(input);
+  };
+  const automatic = f.handler(new Request(f.authorizeUrl("hosted","openid email"),{
+    headers:{cookie:f.cookie,"sec-fetch-dest":"document"},
+  }));
+  await paused;
+  const denied = await f.handler(new Request(explicit,{method:"POST",headers:{cookie:f.cookie,origin:issuer},
+    body:new URLSearchParams({consent_transaction:transaction,approve:"no"})}));
+  expect(new URL(denied.headers.get("location")!).searchParams.get("error")).toBe("access_denied");
+  release();
+  const result = await automatic;
+  expect(result.status).toBe(503);
+  expect(result.headers.get("location")).toBeNull();
+});
+
+test("first-party denial revokes only that RP and requires consent on retry", async () => {
+  const pin = {kind:"first-party-identity", issuer, clientId:"hosted", redirectUri:"https://hosted.example.test/auth/callback"} as const;
+  const f = await fixture(undefined, undefined, pin);
+  const hosted = await f.grant("hosted", "openid email");
+  const server = await f.grant("takoserver", "openid email");
+  const hostedSid = claims(hosted.id_token).sid as string;
+  const serverSid = claims(server.id_token).sid as string;
+  const explicit = f.authorizeUrl("hosted", "openid email");
+  explicit.searchParams.set("prompt", "consent");
+  const page = await f.handler(new Request(explicit,{headers:{cookie:f.cookie}}));
+  const transaction = (await page.text()).match(/name="consent_transaction" value="([^"]+)"/u)![1]!;
+  const denied = await f.handler(new Request(explicit,{method:"POST",headers:{cookie:f.cookie,origin:issuer},
+    body:new URLSearchParams({consent_transaction:transaction,approve:"no"})}));
+  expect(new URL(denied.headers.get("location")!).searchParams.get("error")).toBe("access_denied");
+  expect((await f.store.findHostedOidcGrant(hostedSid))?.revokedAt).toBeNumber();
+  expect((await f.store.findHostedOidcGrant(serverSid))?.revokedAt).toBeUndefined();
+  const retry = await f.handler(new Request(f.authorizeUrl("hosted","openid email"),{
+    headers:{cookie:f.cookie,"sec-fetch-dest":"document"},
+  }));
+  expect(retry.status).toBe(200);
+  expect(await retry.text()).toContain('name="consent_transaction"');
+});
+
 test("a shared consent submitted after sign-out never starts a new sign-in", async () => {
   for (const approve of ["no", "yes"]) {
     const f = await fixture();
@@ -1268,6 +1372,10 @@ CREATE TABLE accounts_v1.oauth_refresh_tokens(LIKE accounts_v1.oauth_access_toke
     const approved=await submitConsent(f,pending.url,pending.transaction,pending.cookie);expect(approved.status).toBe(302);
     const code=new URL(approved.headers.get("location")!).searchParams.get("code")!;const exchanged=await f.token({grant_type:"authorization_code",code,redirect_uri:"https://hosted.example.test/auth/callback",code_verifier:verifier});expect(exchanged.status).toBe(200);
     expect(claims((await exchanged.json() as {id_token:string}).id_token).auth_time).toBe((await store.findAccountSession(pending.session.sessionId))!.authTime);
+    const issuerSessionId = (await store.findAccountSession(pending.session.sessionId))!.issuerSessionId!;
+    await store.recordHostedOidcFirstPartyDecline({issuerSessionId,clientId:"hosted",subject,declinedAt:Date.now()});
+    const replica = new PostgresAccountsStore({queryObject:async<T>(sql:string,args:readonly unknown[]=[])=>({rows:(await db.query(sql,[...args])).rows as T[]})});
+    expect(await replica.hasHostedOidcFirstPartyDecline({issuerSessionId,clientId:"hosted",subject})).toBe(true);
   } finally {await db.close();}
 },20_000);
 

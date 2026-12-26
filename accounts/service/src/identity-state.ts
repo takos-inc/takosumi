@@ -700,6 +700,18 @@ export interface HostedIdentityStore {
     clientId: string;
     subject: TakosumiSubject;
   }): boolean | undefined | Promise<boolean | undefined>;
+  /** A refused first-party sign-in is not a grant. Keep its negative decision separately. */
+  hasHostedOidcFirstPartyDecline?(input: {
+    issuerSessionId: string;
+    clientId: string;
+    subject: TakosumiSubject;
+  }): boolean | undefined | Promise<boolean | undefined>;
+  recordHostedOidcFirstPartyDecline?(input: {
+    issuerSessionId: string;
+    clientId: string;
+    subject: TakosumiSubject;
+    declinedAt: number;
+  }): void | Promise<void>;
   findHostedOidcGrantForCode?(
     authorizationCodeHash: string,
   ):

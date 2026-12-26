@@ -684,11 +684,48 @@ export class HostedIdentityRecords implements HostedIdentityStore {
     clientId: string;
     subject: TakosumiSubject;
   }): Promise<boolean | undefined> {
+    const declined = await this.hasHostedOidcFirstPartyDecline(input);
+    if (declined !== false) return declined;
     const records = await this.repository.query<HostedOidcGrantRecord>(
       "hosted_oidc_grants", "issuerSessionId", input.issuerSessionId, 101,
     );
     if (records.length > 100) return undefined;
     return records.some((record) => record.clientId === input.clientId && record.subject === input.subject);
+  }
+  async hasHostedOidcFirstPartyDecline(input: {
+    issuerSessionId: string;
+    clientId: string;
+    subject: TakosumiSubject;
+  }): Promise<boolean | undefined> {
+    const key = await stableJsonDigest(["hosted_oidc_first_party_decline_v1", input.issuerSessionId, input.clientId, input.subject]);
+    const record = await this.repository.get<{issuerSessionId: string; clientId: string; subject: TakosumiSubject; declinedAt: number}>("hosted_oidc_first_party_declines_v1", key);
+    if (!record) return false;
+    return record.issuerSessionId === input.issuerSessionId && record.clientId === input.clientId &&
+      record.subject === input.subject && Number.isSafeInteger(record.declinedAt) && record.declinedAt > 0
+      ? true : undefined;
+  }
+  async recordHostedOidcFirstPartyDecline(input: {
+    issuerSessionId: string;
+    clientId: string;
+    subject: TakosumiSubject;
+    declinedAt: number;
+  }): Promise<void> {
+    if (!Number.isSafeInteger(input.declinedAt) || input.declinedAt <= 0) throw new TypeError("invalid_first_party_decline");
+    const key = await stableJsonDigest(["hosted_oidc_first_party_decline_v1", input.issuerSessionId, input.clientId, input.subject]);
+    const created = await this.repository.create("hosted_oidc_first_party_declines_v1", key, input);
+    if (!created && await this.hasHostedOidcFirstPartyDecline(input) !== true) throw new Error("first_party_decline_conflict");
+    // A concurrent automatic issuance can have passed its first absence check.
+    // Its own post-save check also reads this marker and revokes itself.
+    const records = await this.repository.query<HostedOidcGrantRecord>(
+      "hosted_oidc_grants", "issuerSessionId", input.issuerSessionId, 101,
+    );
+    if (records.length > 100) throw new Error("first_party_decline_grant_scan_overflow");
+    for (const record of records) {
+      if (record.clientId === input.clientId && record.subject === input.subject &&
+          record.revokedAt === undefined && record.absoluteExpiresAt > input.declinedAt) {
+        await this.revokeHostedOidcGrant(record.sid, input.declinedAt);
+      }
+    }
   }
   async findHostedOidcGrantForCode(
     authorizationCodeHash: string,

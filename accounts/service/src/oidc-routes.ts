@@ -481,22 +481,16 @@ export type CapsuleAuthorizeSessionResolver = (request: Request) => Promise<
 
 /** This opt-in is supplied only by the issuer composition. The static client,
  * public issuer and sole HTTPS callback must all match its exact pin. */
-function firstPartyIdentityConsentEligible(input: {
+function firstPartyIdentityClientPinned(input: {
   pin: FirstPartyIdentityConsentPin | undefined;
   issuer: string | undefined;
-  request: Request;
   clients: ReadonlyMap<string, OidcClientRegistration>;
   client: ResolvedOidcClient;
   clientId: string;
   redirectUri: string;
-  scope: string;
-  prompt: string | null;
 }): boolean {
-  const { pin, issuer, request, clients, client, clientId, redirectUri, scope, prompt } = input;
-  if (!pin || pin.kind !== "first-party-identity" || request.method !== "GET" ||
-      request.headers.get("sec-fetch-dest") !== "document" ||
-      prompt?.split(/\s+/u).some((part) => part === "none" || part === "consent") ||
-      scope !== "openid email" || issuer !== pin.issuer ||
+  const { pin, issuer, clients, client, clientId, redirectUri } = input;
+  if (!pin || pin.kind !== "first-party-identity" || issuer !== pin.issuer ||
       clientId !== pin.clientId || redirectUri !== pin.redirectUri ||
       client.profile !== "shared-account" || client.enabled !== true ||
       client.tokenEndpointAuthMethod !== "client_secret_basic" || !client.clientSecret ||
@@ -511,6 +505,24 @@ function firstPartyIdentityConsentEligible(input: {
       callback.protocol === "https:" && callback.href === pin.redirectUri &&
       !callback.username && !callback.password && !callback.hash;
   } catch { return false; }
+}
+
+function firstPartyIdentityConsentEligible(input: {
+  pin: FirstPartyIdentityConsentPin | undefined;
+  issuer: string | undefined;
+  request: Request;
+  clients: ReadonlyMap<string, OidcClientRegistration>;
+  client: ResolvedOidcClient;
+  clientId: string;
+  redirectUri: string;
+  scope: string;
+  prompt: string | null;
+}): boolean {
+  const { request, scope, prompt } = input;
+  return firstPartyIdentityClientPinned(input) && request.method === "GET" &&
+    request.headers.get("sec-fetch-dest") === "document" &&
+    !prompt?.split(/\s+/u).some((part) => part === "none" || part === "consent") &&
+    scope === "openid email";
 }
 
 export async function handleAuthorize(input: {
@@ -897,6 +909,18 @@ async function handleAuthorizeUncached(input: {
     // The redirect has already passed the normal exact registration check.
     const canDecline = input.clients.get(clientId)?.accessDeniedRedirectUris?.includes(redirectUri) === true;
     const alreadyConsented = existing && existing.revokedAt === undefined && existing.absoluteExpiresAt > now && scopeIsAllowed(scope, existing.scope.split(/\s+/u));
+    const pinnedIdentity = firstPartyIdentityClientPinned({
+      pin: input.firstPartyIdentityConsent, issuer: input.issuer, clients: input.clients,
+      client, clientId, redirectUri,
+    });
+    let declinedOrUnknown = false;
+    if (pinnedIdentity) {
+      try {
+        declinedOrUnknown = await input.store.hasHostedOidcFirstPartyDecline?.({
+          issuerSessionId, clientId, subject: session.subject,
+        }) !== false;
+      } catch { declinedOrUnknown = true; }
+    }
     const firstPartyIdentity = !alreadyConsented && firstPartyIdentityConsentEligible({
       pin: input.firstPartyIdentityConsent, issuer: input.issuer, request: input.request,
       clients: input.clients, client, clientId, redirectUri, scope,
@@ -912,7 +936,7 @@ async function handleAuthorizeUncached(input: {
         // An unavailable history cannot prove that consent was not withdrawn.
       }
     }
-    const consentRequired = (!alreadyConsented && !noPriorGrant) ||
+    const consentRequired = declinedOrUnknown || (!alreadyConsented && !noPriorGrant) ||
       (input.url.searchParams.get("prompt") ?? "").split(/\s+/u).includes("consent");
     if (consentRequired && input.request.method !== "POST") {
       if (input.url.searchParams.get("prompt") === "none") return hostedAuthorizeError(redirectUri,input.url.searchParams.get("state"),"consent_required");
@@ -954,6 +978,14 @@ async function handleAuthorizeUncached(input: {
         return json({error:"invalid_request"},400);
       }
       if (form.get("approve") === "no") {
+        if (pinnedIdentity) {
+          if (!input.store.recordHostedOidcFirstPartyDecline) return json({error:"temporarily_unavailable"},503);
+          try {
+            await input.store.recordHostedOidcFirstPartyDecline({
+              issuerSessionId, clientId, subject: session.subject, declinedAt: Date.now(),
+            });
+          } catch { return json({error:"temporarily_unavailable"},503); }
+        }
         return hostedAuthorizeError(redirectUri, input.url.searchParams.get("state"), "access_denied");
       }
     }
@@ -961,6 +993,18 @@ async function handleAuthorizeUncached(input: {
     const sid = hostedOpaqueId("hsid_");
     const authTime = sessionRecord!.authTime!;
     await input.store.saveHostedOidcGrant({issuer:input.issuer ?? input.url.origin,identityGeneration:sessionRecord!.identityGeneration ?? 0,sid,issuerSessionId,clientId,subject:session.subject,scope,authTime,createdAt:now,absoluteExpiresAt:now+HOSTED_REFRESH_ABSOLUTE_MS,authorizationCodeHash:await sha256Text(`takosumi-hosted-code:${code}`)});
+    if (noPriorGrant) {
+      let stillNoDecline = false;
+      try {
+        stillNoDecline = await input.store.hasHostedOidcFirstPartyDecline?.({
+          issuerSessionId, clientId, subject: session.subject,
+        }) === false;
+      } catch { /* Unavailable negative-decision authority cannot qualify automatic issuance. */ }
+      if (!stillNoDecline) {
+        await input.store.revokeHostedOidcGrant?.(sid, Date.now());
+        return json({error:"temporarily_unavailable"},503);
+      }
+    }
     hostedMetadata = {issuer:input.issuer ?? input.url.origin,identityGeneration:sessionRecord!.identityGeneration ?? 0,oidcProfile:"shared-account",sid,issuerSessionId,authTime,familyStartedAt:now,familyExpiresAt:now+HOSTED_REFRESH_ABSOLUTE_MS};
   }
   return await saveAuthorizeRedirect(input.store, input.url, code, {
