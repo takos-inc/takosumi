@@ -5,18 +5,16 @@ import type { DatabaseSync } from "node:sqlite";
 import { createDockerIsolatedTask, reconcileDockerRetirement, type DockerCommand } from "./docker-isolated-task.ts";
 import { initializeEgress, openRunnerEgress, closeRunnerEgress, type RunnerEgress } from "./docker-runner-egress.ts";
 import { createRunnerHttpsServer } from "./runner-https.ts";
+import {
+  runnerTaskJobMatches, runnerTaskRoute, sourceTaskPhase, validRunnerTaskSourceInvocation,
+  validRunnerTaskTicket,
+  verifiedCompatibilityAttachment,
+  type RunnerTaskTicket,
+} from "../../shared/runner-task-protocol.ts";
 
 const digest = /^sha256:[a-f0-9]{64}$/;
 const id = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-type Ticket = Readonly<{
-  profileId: string;
-  imageDigest: string;
-  runId: string;
-  planRunId: string;
-  phase: "plan" | "apply" | "destroy";
-  expiresAt: number;
-  approvalDigest: string;
-}>;
+type Ticket = RunnerTaskTicket;
 export type ApprovedTask = Readonly<{ invocation: ConnectionRunnerInvocation; approval: LaunchApproval }>;
 
 type Policy = {
@@ -43,6 +41,7 @@ async function approvedTask(policy: Policy, key: string) {
       invocation.imageDigest !== policy.imageDigest || approval.executionApproved !== true ||
       approval.spendingApproved !== true || typeof approval.approvalId !== "string" ||
       !id.test(approval.approvalId) || !Number.isSafeInteger(approval.expiresAt) ||
+      (sourceTaskPhase(invocation.phase) && !validRunnerTaskSourceInvocation(invocation)) ||
       await stableJsonDigest(invocation) !== key || approval.expiresAt <= Date.now()) return;
   return { invocation, approval };
 }
@@ -63,45 +62,7 @@ function empty(status: number) {
 }
 
 function valid(t: Ticket, policy: Policy) {
-  return t && Object.keys(t).sort().join() === "approvalDigest,expiresAt,imageDigest,phase,planRunId,profileId,runId" &&
-    t.profileId === policy.profileId && t.imageDigest === policy.imageDigest &&
-    typeof t.approvalDigest === "string" && digest.test(t.approvalDigest) &&
-    typeof t.runId === "string" && id.test(t.runId) && typeof t.planRunId === "string" && id.test(t.planRunId) &&
-    ["plan", "apply", "destroy"].includes(t.phase) && (t.phase === "plan") === (t.runId === t.planRunId) &&
-    Number.isSafeInteger(t.expiresAt) && t.expiresAt > Date.now() && t.expiresAt <= Date.now() + 900_000;
-}
-
-function route(ticket: Ticket, path: string, method: string) {
-  if (method === "GET" && path === "/healthz") return "ready";
-  const match = /^\/runs\/([^/]+)(\/.*)?$/.exec(path);
-  if (!match || (match[1] !== ticket.runId && match[1] !== ticket.planRunId)) return;
-  if (method === "POST" && !match[2]) return "submit";
-  if (method === "GET" && /^\/artifacts\/(tfplan|tfplan-json|tf-lockfile|tfstate)$/.test(match[2] ?? "")) return "read";
-  if (method === "PUT" && ["/source-archive/restore", "/artifacts/tfplan", "/artifacts/tfstate"].includes(match[2]!)) return "prepare";
-  if (method === "POST" && match[2] === "/plan-state-metadata" && ticket.phase !== "plan") return "prepare";
-  return undefined;
-}
-
-async function matchesJob(request: Request, path: string, ticket: Ticket) {
-  const envelope = await request.clone().json() as {
-    kind: string; action: string; runId: string;
-    request: {
-      planRun: { id: string; runnerProfileId: string; operation: string;
-        runnerAssignment: { selfManaged: boolean; connectionBacked: boolean } };
-      runnerProfile: { id: string; executionEvidenceAuthority: { executorArtifact: { digest: string } } };
-      applyRun?: { id: string; planRunId: string; runnerProfileId: string; operation: string };
-    };
-  };
-  const job = envelope?.request;
-  const plan = job?.planRun;
-  return envelope?.kind === "takosumi.opentofu-run@v1" && envelope.action === ticket.phase &&
-    path === "/runs/" + envelope.runId && plan?.id === ticket.planRunId &&
-    plan.runnerProfileId === ticket.profileId && job.runnerProfile?.id === ticket.profileId &&
-    plan.runnerAssignment?.selfManaged === true && plan.runnerAssignment.connectionBacked === true &&
-    job.runnerProfile.executionEvidenceAuthority?.executorArtifact?.digest === ticket.imageDigest &&
-    (ticket.phase === "plan" ? job.applyRun === undefined :
-      job.applyRun?.id === ticket.runId && job.applyRun.planRunId === ticket.planRunId &&
-      job.applyRun.runnerProfileId === ticket.profileId && job.applyRun.operation === plan.operation && (plan.operation === "destroy") === (ticket.phase === "destroy"));
+  return validRunnerTaskTicket(t, { profileId: policy.profileId, imageDigest: policy.imageDigest, now: Date.now() });
 }
 
 /** This handler is only for the dedicated, mutually authenticated listener.
@@ -114,7 +75,7 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
       typeof policy.enrolled !== "function" || policy.permitted !== undefined)) throw Error("Invalid Runner approval policy");
   const permitted = async (key: string, ticket: Ticket) => {
     if (policy.enrolled && await policy.enrolled() !== true) return false;
-    if (!policy.lookupApproval) return await policy.permitted(key, ticket) === true;
+    if (!policy.lookupApproval) return !sourceTaskPhase(ticket.phase) && await policy.permitted(key, ticket) === true;
     const record = await approvedTask(policy, key);
     return !!record && record.invocation.runId === ticket.runId && record.invocation.planRunId === ticket.planRunId &&
       record.invocation.phase === ticket.phase && record.approval.expiresAt >= ticket.expiresAt &&
@@ -133,10 +94,10 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
   const transition = db.prepare("update runner_tasks set state=? where invocation=? and state=? returning invocation");
   const active = new Map<string, Task>();
   async function retire(key: string, task: Task) {
-    if (task.busy || task.dispatched && !task.answered) return empty(409);
+    if (task.busy || task.dispatched && !task.answered && !sourceTaskPhase(task.ticket.phase)) return empty(409);
     task.busy = true;
     clearTimeout(task.timer);
-    const previous = task.answered ? "answered" : "ready";
+    const previous = task.answered ? "answered" : task.dispatched ? "dispatched" : "ready";
     if (!transition.get("retiring", key, previous)) return empty(409);
     await task.container.retire();
     if (!await closeRunnerEgress(db, key)) throw Error("Runner egress cleanup pending");
@@ -234,19 +195,36 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
     if (!task || task.busy) return empty(409);
     if (action === "retire") return request.method === "POST" ? retire(key, task) : empty(405);
     const path = action.slice("relay".length);
-    const op = route(task.ticket, path, request.method);
+    const op = runnerTaskRoute(task.ticket, path, request.method);
     if (!op || (op === "read" ? !task.answered : task.dispatched)) return empty(409);
     task.busy = true;
     try {
-      if (op === "submit" && !await matchesJob(request, path, task.ticket).catch(() => false)) return empty(400);
+      if (op === "submit") {
+        const approved = sourceTaskPhase(task.ticket.phase)
+          ? await approvedTask(policy, key) : undefined;
+        const envelope = await request.clone().json().catch(() => undefined);
+        if (!runnerTaskJobMatches(task.ticket, path, envelope, approved?.invocation)) return empty(400);
+      }
       if (op !== "read" && (!valid(task.ticket, policy) || !await permitted(key, task.ticket) ||
           !valid(task.ticket, policy))) return empty(403);
+      let archive: Uint8Array | undefined;
+      if (op === "prepare" && task.ticket.phase === "compatibility_check") {
+        const approved = await approvedTask(policy, key);
+        if (!approved?.invocation.sourceArchiveDigest) return empty(403);
+        archive = await verifiedCompatibilityAttachment(request, approved.invocation.sourceArchiveDigest);
+        if (!archive) return empty(400);
+        if (!valid(task.ticket, policy) || !await permitted(key, task.ticket)) return empty(403);
+      }
       request.signal.throwIfAborted();
       if (op === "submit") {
         if (!transition.get("dispatched", key, "ready")) return empty(409);
         task.dispatched = true;
       }
-      const response = await task.container.fetch(new Request("https://opentofu-runner.internal" + path, request));
+      const forwarded = archive
+        ? new Request("https://opentofu-runner.internal" + path, { method: "PUT", headers: request.headers,
+          body: new Uint8Array(archive).buffer, signal: request.signal })
+        : new Request("https://opentofu-runner.internal" + path, request);
+      const response = await task.container.fetch(forwarded);
       if (op === "submit") {
         if (!transition.get("answered", key, "dispatched")) return empty(409);
         task.answered = true;
@@ -281,8 +259,10 @@ export async function reconcileRunnerTasks(
     if (typeof invocation !== "string" || typeof run !== "string" || typeof image !== "string" ||
         !(typeof container === "string" || container === null) || typeof state !== "string" ||
         !["starting", "ready", "dispatched", "answered", "retiring"].includes(state) ||
-        (phase !== "plan" && phase !== "apply" && phase !== "destroy")) continue;
-    if ((state === "dispatched" || state === "answered") && phase !== "plan" &&
+        (phase !== "plan" && phase !== "apply" && phase !== "destroy" &&
+          phase !== "source_sync" && phase !== "compatibility_check")) continue;
+    if ((state === "dispatched" || state === "answered") &&
+        (phase === "apply" || phase === "destroy") &&
         !await settled(invocation, run, phase)) continue;
     if (!database.prepare("update runner_tasks set state='retiring' where invocation=? and state=? and container is ? returning invocation")
       .get(invocation, state, container)) continue;

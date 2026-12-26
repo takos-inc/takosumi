@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-control/connection_runner.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import type { ApprovedTask } from "./runner-task-host.ts";
+import { sourceTaskPhase, type RunnerTaskPhase } from "../../shared/runner-task-protocol.ts";
 
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const profilePattern = /^oci-[a-f0-9]{64}$/;
@@ -22,6 +23,11 @@ const invocationKeys = [
   "runId",
   "workspaceId",
 ] as const;
+const sourceKeys = ["sourceId", "sourceUrl", "sourceRef", "sourcePath", "sourceArchiveRef"] as const;
+const compatibilityKeys = ["sourceId", "sourceSnapshotId", "sourceArchiveRef", "sourceArchiveDigest",
+  "modulePath", "requireProviderMirror"] as const;
+const optionalSourceKeys = ["ownershipEpoch", "appManagementEpoch"] as const;
+const optionalCompatibilityKeys = ["allowedProviders", "installPlanId", ...optionalSourceKeys] as const;
 
 export type RunnerTaskApprovalStatus = "approved" | "revoked";
 
@@ -32,7 +38,7 @@ export interface RunnerTaskApprovalSummary {
   readonly imageDigest: string;
   readonly runId: string;
   readonly planRunId: string;
-  readonly phase: "plan" | "apply" | "destroy";
+  readonly phase: RunnerTaskPhase;
   readonly status: RunnerTaskApprovalStatus;
   readonly expiresAt: number;
   readonly expired: boolean;
@@ -81,12 +87,25 @@ function assertMatchedId(value: unknown, pattern: RegExp, label: string): string
   return value;
 }
 
+function boundedText(value: unknown, label: string, max = 2048): string {
+  if (typeof value !== "string" || !value || value !== value.trim() ||
+    value.length > max || /[\u0000-\u001f\u007f]/u.test(value)) throw new TypeError(`Invalid ${label}`);
+  return value;
+}
+
+function pinnedEpochs(value: Record<string, unknown>) {
+  if ((value.ownershipEpoch === undefined) !== (value.appManagementEpoch === undefined))
+    throw new TypeError("Runner ownership epochs must be paired");
+  if (value.ownershipEpoch === undefined) return {};
+  if (typeof value.ownershipEpoch !== "number" || !Number.isSafeInteger(value.ownershipEpoch) || value.ownershipEpoch < 1 ||
+    typeof value.appManagementEpoch !== "number" || !Number.isSafeInteger(value.appManagementEpoch) || value.appManagementEpoch < 0)
+    throw new TypeError("Invalid Runner ownership epochs");
+  return { ownershipEpoch: value.ownershipEpoch, appManagementEpoch: value.appManagementEpoch };
+}
+
 function validateInvocation(value: unknown): ConnectionRunnerInvocation {
   if (!isPlainRecord(value)) throw new TypeError("Invalid runner invocation");
   const keys = Object.keys(value).sort();
-  if (keys.length !== invocationKeys.length || keys.some((key, index) => key !== invocationKeys[index])) {
-    throw new TypeError("Runner invocation keys must match the closed schema");
-  }
   const profileId = value.profileId;
   const imageDigest = value.imageDigest;
   const connectionRevision = value.connectionRevision;
@@ -100,14 +119,51 @@ function validateInvocation(value: unknown): ConnectionRunnerInvocation {
   if (typeof connectionRevision !== "string" || !digestPattern.test(connectionRevision)) {
     throw new TypeError("Invalid runner invocation connectionRevision");
   }
-  if (phase !== "plan" && phase !== "apply" && phase !== "destroy") {
+  if (phase !== "plan" && phase !== "apply" && phase !== "destroy" &&
+      phase !== "source_sync" && phase !== "compatibility_check") {
     throw new TypeError("Invalid runner invocation phase");
+  }
+  const required: readonly string[] = [...invocationKeys,
+    ...(phase === "source_sync" ? sourceKeys : phase === "compatibility_check" ? compatibilityKeys : [])];
+  const optional: readonly string[] = phase === "source_sync" ? optionalSourceKeys :
+    phase === "compatibility_check" ? optionalCompatibilityKeys : [];
+  if (required.some(key => !keys.includes(key)) || keys.some(key => !required.includes(key) &&
+      !optional.includes(key))) {
+    throw new TypeError("Runner invocation keys must match the closed phase schema");
   }
   const runId = assertMatchedId(value.runId, runIdPattern, "runId");
   const planRunId = assertMatchedId(value.planRunId, runIdPattern, "planRunId");
-  if ((phase === "plan") !== (runId === planRunId)) {
+  if (["plan", "source_sync", "compatibility_check"].includes(phase) !== (runId === planRunId)) {
     throw new TypeError("Runner invocation phase conflicts with runId/planRunId");
   }
+  const source = phase === "source_sync" ? {
+    sourceId: assertMatchedId(value.sourceId, identifierPattern, "sourceId"),
+    sourceUrl: boundedText(value.sourceUrl, "sourceUrl"),
+    sourceRef: boundedText(value.sourceRef, "sourceRef", 512),
+    sourcePath: boundedText(value.sourcePath, "sourcePath", 1024),
+    sourceArchiveRef: boundedText(value.sourceArchiveRef, "sourceArchiveRef"),
+    ...pinnedEpochs(value),
+  } : {};
+  const compatibility = phase === "compatibility_check" ? {
+    sourceId: assertMatchedId(value.sourceId, identifierPattern, "sourceId"),
+    sourceSnapshotId: assertMatchedId(value.sourceSnapshotId, identifierPattern, "sourceSnapshotId"),
+    sourceArchiveRef: boundedText(value.sourceArchiveRef, "sourceArchiveRef"),
+    sourceArchiveDigest: assertMatchedId(value.sourceArchiveDigest, digestPattern, "sourceArchiveDigest"),
+    modulePath: boundedText(value.modulePath, "modulePath", 1024),
+    requireProviderMirror: value.requireProviderMirror === true,
+    ...(value.allowedProviders !== undefined ? { allowedProviders: value.allowedProviders } : {}),
+    ...(value.installPlanId !== undefined
+      ? { installPlanId: assertMatchedId(value.installPlanId, identifierPattern, "installPlanId") } : {}),
+    ...pinnedEpochs(value),
+  } : {};
+  if (phase === "compatibility_check" &&
+      (typeof value.requireProviderMirror !== "boolean" ||
+        (value.installPlanId === undefined) === (value.ownershipEpoch === undefined) ||
+        (value.allowedProviders !== undefined &&
+          (!Array.isArray(value.allowedProviders) || value.allowedProviders.length > 128 ||
+            value.allowedProviders.some(item => typeof item !== "string" || !item) ||
+            JSON.stringify(value.allowedProviders) !== JSON.stringify([...new Set(value.allowedProviders)].sort())))))
+    throw new TypeError("Invalid compatibility execution identity");
   return Object.freeze({
     capsuleId: assertMatchedId(value.capsuleId, identifierPattern, "capsuleId"),
     connectionId: assertMatchedId(value.connectionId, identifierPattern, "connectionId"),
@@ -121,6 +177,8 @@ function validateInvocation(value: unknown): ConnectionRunnerInvocation {
     requestedBy: assertMatchedId(value.requestedBy, identifierPattern, "requestedBy"),
     runId,
     workspaceId: assertMatchedId(value.workspaceId, identifierPattern, "workspaceId"),
+    ...source,
+    ...compatibility,
   });
 }
 
@@ -228,7 +286,7 @@ function toSummary(
     imageDigest: String(row.image_digest),
     runId: String(row.run_id),
     planRunId: String(row.plan_run_id),
-    phase: row.phase as "plan" | "apply" | "destroy",
+    phase: row.phase as RunnerTaskPhase,
     status: row.status as RunnerTaskApprovalStatus,
     expiresAt,
     expired: expiresAt <= nowMs,
