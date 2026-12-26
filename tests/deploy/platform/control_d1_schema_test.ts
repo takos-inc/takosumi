@@ -668,11 +668,21 @@ test("control D1 plan captures the full OSS schema and migration ledger", async 
   expect(plan.manifestDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
   expect(plan.schemaDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
   expect(plan.ledgerDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
-  expect(plan.migrations.at(-1)?.version).toBe(82);
-  expect(plan.migrations).toHaveLength(79);
-  expect(plan.migrations.at(-1)?.name).toBe(
-    "d1_connection_runner_launches",
+  expect(plan.migrations).toHaveLength(80);
+  expect(plan.migrations.at(-2)).toMatchObject({
+    version: 82, name: "d1_connection_runner_launches",
+  });
+  expect(plan.migrations.at(-1)).toMatchObject({
+    version: 83, name: "d1_customer_runner_registrations",
+  });
+  const registrations = plan.tables.find((table) => table.name === "customer_runner_registrations");
+  expect(registrations?.indexes.filter((index) => index.unique).map((index) => index.name)).toEqual(
+    expect.arrayContaining(["customer_runner_registrations_active_profile", "customer_runner_registrations_active_option"]),
   );
+  const approvals = plan.tables.find((table) => table.name === "customer_runner_task_approvals");
+  expect(approvals?.columns.map((column) => column.name)).toEqual(expect.arrayContaining([
+    "registration_id", "run_id", "invocation_digest", "consent_digest", "lease_digest", "expires_at",
+  ]));
   expect(plan.tables.some((table) => table.name === "target_pools")).toBe(false);
   expect(
     plan.tables.some((table) => table.name === "resource_identity_fences"),
@@ -799,7 +809,7 @@ test("control D1 verify is read-only and accepts host extension tables", async (
     const verification = await verifyControlD1Schema(database, plan);
     expect(verification.status).toBe("ready");
     expect(verification.issues).toEqual([]);
-    expect(verification.latestMigrationVersion).toBe(82);
+    expect(verification.latestMigrationVersion).toBe(83);
   } finally {
     database.close();
   }
@@ -2281,7 +2291,7 @@ test("control D1 CLI verify reports a ready remote ledger", async () => {
       mode: "verify",
       environment: "staging",
       status: "ready",
-      verification: { latestMigrationVersion: 82 },
+      verification: { latestMigrationVersion: 83 },
     });
   } finally {
     database.close();
@@ -3889,7 +3899,7 @@ test("control D1 CLI reports the exact predecessor fence transition on recovery"
   const database = new SqliteControlD1Database();
   try {
     await ensureD1OpenTofuLedgerSchema(database, {
-      throughMigrationVersion: 81,
+      throughMigrationVersion: 82,
     });
     const predecessorFence = await acquireControlD1MaintenanceFence(
       database,
@@ -3942,7 +3952,7 @@ test("control D1 CLI reports the exact predecessor fence transition on recovery"
     expect(code, JSON.stringify(transcript)).toBe(0);
     expect(transcript).toMatchObject({
       status: "ready",
-      appliedMigrationVersions: [82],
+      appliedMigrationVersions: [83],
       maintenanceFenceTransition: {
         predecessorSourceCommit: PREDECESSOR_SOURCE_COMMIT,
         predecessorManifestDigest: PREDECESSOR_MANIFEST_DIGEST,
@@ -3973,7 +3983,7 @@ test("control D1 CLI preserves the fence transition on post-apply schema mismatc
   const database = new SqliteControlD1Database();
   try {
     await ensureD1OpenTofuLedgerSchema(database, {
-      throughMigrationVersion: 81,
+      throughMigrationVersion: 82,
     });
     await database
       .prepare(
@@ -4059,7 +4069,7 @@ test("control D1 CLI preserves the fence transition on post-apply schema mismatc
       await database
         .prepare(`select max(version) as version from schema_migrations`)
         .first(),
-    ).toEqual({ version: 82 });
+    ).toEqual({ version: 83 });
     await expect(
       database
         .prepare(
