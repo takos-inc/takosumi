@@ -141,6 +141,12 @@ including attempts that fail before creating a Run. Never-attempted Sources come
 a default batch of 25. Sources outside active Workspaces and already observed commit pins are
 excluded. Permanently invalid Git coordinates or applied lineage mark the Source `error`; repair its configuration
 and restore `active` to resume automatic polling.
+Scheduled polling and webhooks defer a Source whose saved execution profile is unavailable or
+requires a separate spending or connection approval. They do not create a failed sync Run,
+change the selected Runner, or change `autoSync`; scheduled deferrals advance only the
+private fairness cursor. A person can repair the execution setting and start a reviewed
+manual update. Public stable-tag discovery does not establish the current commit of an
+arbitrary branch or private repository.
 An app-owned Source is eligible only while its owner in the same Workspace has applied
 state and remains enabled. Missing, uninstalled, destroyed, disabled, and never-applied owners are
 excluded. Ownerless preflight Sources are collected after 24 hours unless a non-terminal install plan references them.

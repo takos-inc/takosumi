@@ -95,7 +95,7 @@ import {
 } from "../../adapters/storage/artifact-references.ts";
 import { stableStringify } from "../../shared/runtime/digest.ts";
 import { CAPSULE_SOURCE_REVISION_LINEAGE_MISMATCH_REASON } from "../deploy-control/capsule_source_revision.ts";
-import { convergeOwnedSourceLane } from "../deploy-control/owned_source_lane.ts";
+import { convergeOwnedSourceLane, isLiveSourceLaneCapsule } from "../deploy-control/owned_source_lane.ts";
 import { createSourceReconciliationRuns, isImmutableSourceRevision } from "./source_reconciliation.ts";
 import type { AppListViewer } from "../app-ownership/list-visibility.ts";
 
@@ -199,6 +199,8 @@ export interface SourcesServiceDependencies {
     readonly ownerAccountId: string;
     readonly workspaceId: string;
   }) => Promise<boolean>;
+  /** Trusted runtime policy for background observation; no user spending grant. */
+  readonly scheduledSourceSyncProfileId?: (runnerProfileId: string | undefined) => Promise<string | undefined>;
   /** Host authority for opaque durable source-archive references. */
   readonly artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly enqueueSourceSync?: EnqueueSourceSync;
@@ -231,6 +233,7 @@ export class SourcesService {
   readonly #store: OpenTofuControlStore;
   readonly #plans?: Pick<GitInstallPlanStore, "get">;
   readonly #trustedCustomerCompute?: SourcesServiceDependencies["trustedCustomerCompute"];
+  readonly #scheduledSourceSyncProfileId?: SourcesServiceDependencies["scheduledSourceSyncProfileId"];
   readonly #artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly #enqueue: EnqueueSourceSync;
   readonly #compatibilityAnalyzer: CapsuleCompatibilityAnalyzer;
@@ -254,6 +257,7 @@ export class SourcesService {
       ? new InMemoryAppOwnershipStore(deps.store) : undefined);
     this.#plans = deps.plans;
     this.#trustedCustomerCompute = deps.trustedCustomerCompute;
+    this.#scheduledSourceSyncProfileId = deps.scheduledSourceSyncProfileId;
     this.#artifactReferenceAllocator = deps.artifactReferenceAllocator;
     this.#enqueue = deps.enqueueSourceSync ?? (() => Promise.resolve());
     this.#compatibilityAnalyzer =
@@ -998,6 +1002,10 @@ export class SourcesService {
     let stored = await this.#requireSource(sourceId);
     try {
       const authority = await this.#captureWorkspaceManagementAuthority(stored.workspaceId);
+      // Scheduled and webhook observations carry no customer spending
+      // confirmation. Check the saved Runner before touching lanes or
+      // allocating a Run. Only scheduled deferrals advance the fairness cursor.
+      const unattendedDeferred = !(await this.#canScheduleSourceSync(stored)).eligible;
       if (options.scheduled) {
         const result = await this.#store.writeSourceConfiguration({
           source: { ...stored, lastAutoSyncAttemptAt: this.#now().toISOString() },
@@ -1008,6 +1016,7 @@ export class SourcesService {
         // write wins; read once rather than failing observation for this tick.
         stored = result.status === "conflict" ? await this.#requireSource(sourceId) : result.source;
       }
+      if (unattendedDeferred) return [];
       stored = await convergeOwnedSourceLane(this.#store, sourceId, this.#now) ?? stored;
       return await createSourceReconciliationRuns(
         stored,
@@ -1022,6 +1031,7 @@ export class SourcesService {
             authority,
             actorAccountId,
             options.scheduled === true,
+            true,
           ),
       );
     } catch (error) {
@@ -1043,6 +1053,24 @@ export class SourcesService {
     }
   }
 
+  async #canScheduleSourceSync(source: StoredSource): Promise<{ readonly eligible: boolean; readonly runnerProfileId?: string }> {
+    if (!this.#scheduledSourceSyncProfileId) return { eligible: true };
+    try {
+      const capsule = source.ownerCapsuleId
+        ? await this.#store.getCapsule(source.ownerCapsuleId) : undefined;
+      if (source.ownerCapsuleId && (!capsule || capsule.sourceId !== source.id ||
+        capsule.workspaceId !== source.workspaceId || !isLiveSourceLaneCapsule(capsule) ||
+        !capsule.currentStateVersionId)) return { eligible: false };
+      const config = capsule ? await this.#store.getInstallConfig(capsule.installConfigId) : undefined;
+      if (capsule && (!config || config.id !== capsule.installConfigId || (config.workspaceId !== undefined &&
+        config.workspaceId !== source.workspaceId))) return { eligible: false };
+      const runnerProfileId = await this.#scheduledSourceSyncProfileId(config?.runnerId);
+      return runnerProfileId ? { eligible: true, runnerProfileId } : { eligible: false };
+    } catch {
+      return { eligible: false };
+    }
+  }
+
   async #createSync(
     sourceId: string,
     options: CreateSourceSyncRequest & { readonly dedupe?: boolean },
@@ -1050,11 +1078,18 @@ export class SourcesService {
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
     actorAccountId?: string,
     scheduled = false,
+    unattended = false,
   ): Promise<CreateSourceSyncResponse> {
     const stored = await this.#requireSource(sourceId);
     if (stored.status !== "active" || stored.retiringAt) {
       throw new OpenTofuControllerError("failed_precondition",
         `Source ${sourceId} is not active`, { reason: "source_not_active" });
+    }
+    const unattendedSelection = unattended ? await this.#canScheduleSourceSync(stored) : undefined;
+    if (unattended && !unattendedSelection?.eligible) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The saved execution destination cannot start an unattended Source sync.",
+        { reason: "runner_profile_unavailable" });
     }
     if (expectedWorkspaceManagementAuthority !== undefined) {
       assertWorkspaceManagementAuthorityInput(
@@ -1168,6 +1203,8 @@ export class SourcesService {
           );
         }
         if (
+          (!unattended || !this.#scheduledSourceSyncProfileId ||
+            existing.runnerProfileId === unattendedSelection?.runnerProfileId) &&
           await this.#canReenqueueExistingSourceSyncRun(
             existing,
             workspaceManagementAuthority,
@@ -1192,6 +1229,8 @@ export class SourcesService {
       );
       if (existing) {
         if (
+          (!unattended || !this.#scheduledSourceSyncProfileId ||
+            existing.runnerProfileId === unattendedSelection?.runnerProfileId) &&
           await this.#canReenqueueExistingSourceSyncRun(
             existing,
             workspaceManagementAuthority,
@@ -1292,6 +1331,16 @@ export class SourcesService {
           "The selected Runner is unavailable for Source sync.",
           { reason: "runner_profile_unavailable" });
       }
+    }
+    if (unattended && intent === "observe" && this.#scheduledSourceSyncProfileId) {
+      const currentProfileId = await this.#scheduledSourceSyncProfileId(runnerProfileId);
+      if (!currentProfileId || currentProfileId !== unattendedSelection?.runnerProfileId ||
+        (runnerProfileId && runnerProfileId !== currentProfileId)) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The saved execution destination changed before unattended Source sync.",
+          { reason: "runner_profile_unavailable" });
+      }
+      runnerProfileId = currentProfileId;
     }
     if (!this.#artifactReferenceAllocator) {
       throw new OpenTofuControllerError(

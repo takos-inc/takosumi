@@ -310,6 +310,7 @@ function makeService(
   overrides: {
     store?: InMemoryOpenTofuControlStore;
     plans?: Pick<GitInstallPlanStore, "get">;
+    scheduledSourceSyncProfileId?: (runnerProfileId: string | undefined) => Promise<string | undefined>;
     artifactReferenceAllocator?: ArtifactReferenceAllocator;
     compatibilityAnalyzer?: CapsuleCompatibilityAnalyzer;
     enqueueSourceSync?: (d: {
@@ -345,6 +346,8 @@ function makeService(
   const service = new SourcesService({
     store,
     ...(overrides.plans ? { plans: overrides.plans } : {}),
+    ...(overrides.scheduledSourceSyncProfileId
+      ? { scheduledSourceSyncProfileId: overrides.scheduledSourceSyncProfileId } : {}),
     artifactReferenceAllocator:
       overrides.artifactReferenceAllocator ??
       new ObjectKeyArtifactReferenceAllocator(),
@@ -1805,6 +1808,55 @@ test("reconciliation converges an ownerless Source with one live applied Capsule
   expect(created).toHaveLength(1);
   expect(created[0]?.run).toMatchObject({ ref: adopted.ref, path: adopted.path });
   expect(await store.listSourceSyncRuns(seeded.source.id)).toHaveLength(1);
+});
+
+test("scheduled polling defers an ineligible saved Runner without a failed Run or config rewrite", async () => {
+  const selected: (string | undefined)[] = [];
+  const { store, service } = makeService({
+    scheduledSourceSyncProfileId: async (id) => { selected.push(id); return undefined; },
+  });
+  const { source, capsule } = await seedCapsuleModel(store, {
+    workspaceId: "workspace_1", sourceId: "src_legacy_scheduled", capsuleId: "cap_legacy_scheduled",
+    installConfig: { runnerId: "unavailable-saved-profile" },
+  });
+  await store.putCapsule({ ...capsule, currentStateVersionId: "sv_legacy_applied" });
+  const before = await store.getSource(source.id);
+  expect(before?.ownerCapsuleId).toBe(capsule.id);
+  const result = await service.createReconciliationSyncs(source.id, { scheduled: true });
+  expect(result).toEqual([]);
+  expect(selected).toEqual(["unavailable-saved-profile"]);
+  expect(await store.listSourceSyncRuns(source.id)).toEqual([]);
+  expect(await store.getSource(source.id)).toMatchObject({
+    defaultRef: before?.defaultRef, defaultPath: before?.defaultPath,
+    autoSync: before?.autoSync, status: before?.status,
+    lastAutoSyncAttemptAt: "2026-06-06T00:00:00.000Z",
+  });
+  expect(await service.createReconciliationSyncs(source.id)).toEqual([]);
+  expect(await store.listSourceSyncRuns(source.id)).toEqual([]);
+});
+
+test("unattended observation pins the current free default and never requeues an unpinned legacy Run", async () => {
+  const dispatched: string[] = [];
+  const defaultProfileId = "opentofu-default";
+  const { store, service } = makeService({
+    scheduledSourceSyncProfileId: async (id) => id ?? defaultProfileId,
+    enqueueSourceSync: async ({ runId }) => { dispatched.push(runId); },
+  });
+  await store.putRunnerProfile(createDefaultRunnerProfiles(1_000)[0]!);
+  const { source } = await service.createSource({ workspaceId: "workspace_1", name: "free",
+    url: "https://github.com/example/free.git" });
+  const observed = await service.createReconciliationSyncs(source.id, { scheduled: true });
+  expect(observed[0]?.run.runnerProfileId).toBe(defaultProfileId);
+  expect(dispatched).toEqual([observed[0]?.run.id]);
+
+  const legacy = await service.createSource({ workspaceId: "workspace_1", name: "legacy",
+    url: "https://github.com/example/legacy.git" });
+  const older = await service.createSync(legacy.source.id, { intent: "observe" });
+  expect(older.run.runnerProfileId).toBeUndefined();
+  const before = dispatched.length;
+  const replay = await service.createReconciliationSyncs(legacy.source.id, { scheduled: true });
+  expect(replay[0]?.run.id).toBe(older.run.id);
+  expect(dispatched).toHaveLength(before);
 });
 
 test("reconciliation preserves the default and polls distinct applied lanes for shared ownerless Sources", async () => {

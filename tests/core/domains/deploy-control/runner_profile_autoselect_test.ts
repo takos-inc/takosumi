@@ -3,9 +3,11 @@ import {
   OpenTofuController,
   createDefaultRunnerProfiles,
   DEFAULT_OPENTOFU_RUNNER_PROFILE_ID,
+  DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID,
   resolveEnabledRunnerProfiles,
 } from "../../../../core/domains/deploy-control/mod.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
+import type { OpenTofuRunner } from "../../../../core/domains/deploy-control/runner_contract.ts";
 import {
   providerRequirementsForFixture,
   seedCapsuleModel,
@@ -96,4 +98,28 @@ test("an explicit capability profile remains explicit", async () => {
     requiredProviders: [VERCEL_PROVIDER],
   });
   expect(planRun.runnerProfileId).toBe("private-network");
+});
+
+test("scheduled Source sync admits only a configured unmetered executor", async () => {
+  for (const computeProvider of [undefined, "operator", "customer"] as const) {
+    const runner = { sourceSync: async () => { throw new Error("not dispatched"); },
+      ...(computeProvider ? { computeProvider } : {}),
+      ...(computeProvider === "customer" ? { customerOwnerAccountId: "user_1" } : {}) } as unknown as OpenTofuRunner;
+    const controller = new OpenTofuController({
+      store: new InMemoryOpenTofuControlStore(), runner,
+      runnerProfiles: createDefaultRunnerProfiles(1),
+    });
+    expect(await controller.scheduledSourceSyncProfileId()).toBe(
+      computeProvider === undefined ? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID : undefined);
+    expect(await controller.scheduledSourceSyncProfileId("missing-profile")).toBeUndefined();
+  }
+  const presented = new OpenTofuController({
+    store: new InMemoryOpenTofuControlStore(),
+    runner: { sourceSync: async () => { throw new Error("not dispatched"); } } as unknown as OpenTofuRunner,
+    runnerProfiles: createDefaultRunnerProfiles(1),
+    defaultRunnerPresentation: { profileId: DEFAULT_OPENTOFU_RUNNER_PROFILE_ID,
+      executorId: DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID, connectionName: "Operator execution",
+      computeProvider: "operator" },
+  });
+  expect(await presented.scheduledSourceSyncProfileId()).toBeUndefined();
 });

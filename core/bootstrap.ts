@@ -1431,6 +1431,8 @@ export async function createTakosumiService(
     appOwnership: appOwnershipStore,
     store: sharedOpenTofuStore,
     plans: gitInstallPlanStore,
+    scheduledSourceSyncProfileId: (profileId) =>
+      opentofuController.scheduledSourceSyncProfileId(profileId),
     // A Source report may relax the shared command ceiling only for the
     // selected, currently registered customer-owned execution target.
     trustedCustomerCompute: async ({ runnerProfileId, ownerAccountId, workspaceId }) => {

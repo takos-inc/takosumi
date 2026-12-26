@@ -1026,6 +1026,24 @@ export class OpenTofuController {
       runner.readCapsuleSourceFiles);
   }
 
+  /** Background polls have no per-action spending approval or connection grant. */
+  async scheduledSourceSyncProfileId(profileId?: string): Promise<string | undefined> {
+    await this.#seededProfiles;
+    const id = profileId ?? this.#defaultRunnerProfileId;
+    const profile = this.#configuredRunnerProfileIds.has(id)
+      ? await this.#store.getRunnerProfile(id) : undefined;
+    const runner = profile && this.#runnerExecutors.get(profile.executorId);
+    if (!profile || profile.lifecycle.state !== "active" ||
+      profile.availability.state !== "available" || !runner?.sourceSync ||
+      runner.computeProvider !== undefined || runner.customerOwnerAccountId !== undefined ||
+      runner.connectionTarget !== undefined) return undefined;
+    // A commercially presented or billing-scoped default cannot become free
+    // merely because the adapter left its generic computeProvider unset.
+    if (id === this.#defaultRunnerProfileId &&
+      (this.#defaultRunnerPresentation !== undefined || this.#billingRunnerWorkspaceId !== undefined)) return undefined;
+    return id;
+  }
+
   // Presentation only. An unlabelled OSS default has no implied commercial
   // provider. A restricted account may also run on operator-owned compute.
   defaultInstallComputeProvider(accountId: string, workspaceId: string) {
