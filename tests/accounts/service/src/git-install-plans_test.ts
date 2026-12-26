@@ -1281,6 +1281,21 @@ test("paid Plan and Apply need a distinct current confirmation before Capsule an
   expect(paused.planExecutionReview.priceReviewId).toBe("review-plan-01");
   expect(paused.planExecutionReview.capsuleId).toMatch(/^cap_[A-Za-z0-9]{16}$/u);
   expect(paused.planExecutionReview.planRunId).toMatch(/^plan_[A-Za-z0-9]{16}$/u);
+  const readOffer = fixture.operations.readOperatorInstallExecutionReview;
+  const listingReads: string[] = [];
+  fixture.operations.readOperatorInstallExecutionReview = async (request) => {
+    listingReads.push(request.stage ?? "source_preparation");
+    return await readOffer(request);
+  };
+  const history = await fixture.requestAsSession("/api/v1/install-plans?open=1", "GET");
+  expect(history.status).toBe(200);
+  const items = (await history.json()).installPlans;
+  expect(items).toContainEqual(expect.objectContaining({
+    installPlan: expect.objectContaining({ id }),
+  }));
+  expect(items[0].planExecutionReview).toBeUndefined();
+  expect(listingReads).toEqual([]);
+  fixture.operations.readOperatorInstallExecutionReview = readOffer;
   const patch = (review?: unknown) => fixture.requestAsSession(`/api/v1/install-plans/${id}`, "PATCH", {
     expectedGeneration: paused.installPlan.generation, continue: true, variables: { region: "east" },
     ...(review ? { planExecutionReview: review } : {}),

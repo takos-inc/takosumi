@@ -717,9 +717,13 @@ export async function listOpenInstallAttempts(
   }
   // The store applies the open filter (including never-applied Capsules)
   // before its limit. A read-only listing never settles anything.
-  const candidates = workspaceId !== undefined
+  // Account history follows the creator across namespaces. The execution
+  // settings sheet may quote only the selected funding scope.
+  const withProfiles = ctx.url.searchParams.get("runnerProfiles") === "1";
+  const candidates = workspaceId !== undefined || !withProfiles
     ? await ctx.operations.gitInstallPlans.listOpenAttempts({
-        workspaceId, actorSubject: ctx.session.subject, limit: GIT_INSTALL_ATTEMPT_LIST_LIMIT,
+        ...(workspaceId === undefined ? {} : { workspaceId }),
+        actorSubject: ctx.session.subject, limit: GIT_INSTALL_ATTEMPT_LIST_LIMIT,
       })
     : (await Promise.all((await ctx.operations.workspaces.listWorkspacesByOwner(ctx.session.subject))
         .filter((workspace) => workspace.type === "personal" &&
@@ -739,15 +743,15 @@ export async function listOpenInstallAttempts(
     ) {
       continue;
     }
-    installPlans.push(await installPlanResponseFor(ctx, plan));
+    installPlans.push(await installPlanResponseFor(ctx, plan, false, withProfiles));
   }
-  const { ids: runnerProfileIds, names, images, operatorIds, customerIds } = ctx.url.searchParams.get("runnerProfiles") === "1"
+  const { ids: runnerProfileIds, names, images, operatorIds, customerIds } = withProfiles
     ? await selectableRunners(ctx, workspaceId)
     : { ids: [], names: undefined, images: undefined, operatorIds: undefined, customerIds: undefined };
   let preference;
   let defaultRunnerAvailable;
   let runnerExecutionReviews: Readonly<Record<string, OperatorInstallExecutionReview>> | undefined;
-  if (ctx.url.searchParams.get("runnerProfiles") === "1" && canUseRunnerPreference(ctx)) {
+  if (withProfiles && canUseRunnerPreference(ctx)) {
     try {
       preference = await readRunnerPreference(ctx, workspaceId);
       defaultRunnerAvailable = ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject);
@@ -1034,9 +1038,10 @@ async function planApplyReviewForSheet(
   if (plan.mode !== "attempt" || plan.phase !== "awaiting_input" ||
     plan.awaitingInput !== "inputs" || !plan.operatorExecutionReview ||
     plan.actorSubject !== ctx.session.subject || !canUseRunnerPreference(ctx)) return undefined;
+  const scope = plan.operatorExecutionReview.scope === "account" ? undefined : plan.workspaceId;
+  if (await recheckRunnerSettingsAccess(ctx, scope)) return undefined;
   const review = await currentPlanApplyReview(ctx.operations, plan);
-  const denied = await recheckRunnerSettingsAccess(ctx,
-    plan.operatorExecutionReview.scope === "account" ? undefined : plan.workspaceId);
+  const denied = await recheckRunnerSettingsAccess(ctx, scope);
   if (denied) return undefined;
   return review.status === "ready"
     ? { ...review, capsuleId: deterministicInitialCapsuleId(plan.id), planRunId: deterministicPlanRunId(plan.id) }
@@ -5176,6 +5181,7 @@ async function installPlanResponseFor(
   ctx: ControlDispatchContext,
   stored: StoredGitInstallPlan,
   direct = false,
+  includePlanReview = true,
 ): Promise<GitInstallPlanResponse> {
   const invalidated = await attemptInvalidation(ctx, stored);
   const backgroundInstall = direct && !invalidated && stored.backgroundPlanAccepted &&
@@ -5198,7 +5204,7 @@ async function installPlanResponseFor(
     invalidated,
     reviewSummary,
   );
-  const planExecutionReview = await planApplyReviewForSheet(ctx, stored);
+  const planExecutionReview = includePlanReview ? await planApplyReviewForSheet(ctx, stored) : undefined;
   const reviewed = planExecutionReview ? { ...response, planExecutionReview } : response;
   if (backgroundInstall) return { ...reviewed, backgroundInstall };
   if (direct && !invalidated && canRequestBackgroundInstall(ctx, stored)) {

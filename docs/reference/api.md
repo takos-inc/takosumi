@@ -415,8 +415,7 @@ not a public API and known retired paths fail closed with 404. OIDC/OAuth,
 well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
-The authoritative session-route inventory is
-`accounts/service/src/control-route-inventory.ts`; it currently contains 130
+The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 131
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
@@ -906,7 +905,11 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | POST | `/api/v1/install-plans/{installPlanId}/reconcile` | Explicitly advance an install plan toward a reviewable Run |
 
 For an account credential, add `&runnerProfiles=1` to the open install
-plan listing to request `runnerProfileIds`. For a signed-in account session,
+plan listing to request `runnerProfileIds`. This settings view includes attempts
+from the caller's personal namespaces. Use the Workspace route for its own
+execution settings and price reviews. The ordinary account listing returns
+the creator's unfinished attempts across namespaces without requesting a quote.
+For a signed-in account session,
 `defaultRunnerAvailable: false` means that new installs cannot use the default.
 Keep the default disabled and let the user select an available profile or retry
 discovery. Omission makes no assertion. The server rechecks availability on
