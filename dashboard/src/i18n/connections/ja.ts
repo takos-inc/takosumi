@@ -18,6 +18,7 @@ export const jaConnections = {
   "conn.add.displayNamePlaceholder": "例: 本番用",
   "conn.add.genericEnvOption": "一覧にないクラウドをつなぐ",
   "conn.add.method": "接続方法",
+  "conn.host.linkedSession": "ログイン時に自動接続",
   "conn.host.add": "別のホストを接続",
   "conn.host.unknown": "接続先の記録がありません",
   "conn.host.changeHelp": "別の Host を使うには、Takoform v1 で新しい接続を追加し、アプリの設定で選び直してください。現在の接続は残ります。",

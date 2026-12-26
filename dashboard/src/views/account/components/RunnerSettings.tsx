@@ -39,6 +39,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     .sort((a, b) => Number(b.id === destination()) - Number(a.id === destination()));
   const noDefault = () => catalog()?.defaultRunnerAvailable === false;
   const noDestinations = () => noDefault() && destinations().length === 0;
+  const needsChoice = () => noDefault() && selected() === "" && destinations().length > 0;
   const missing = () => selected() === null ||
     Boolean(selected() && !options().some((item) => item.id === selected()));
   const save = async (next: string) => {
@@ -86,7 +87,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
             void save(next);
           }}>
           <option value="" disabled={noDefault()} selected={selected() === ""}>
-            {t(noDefault() ? "account.runner.defaultUnavailable" : "account.runner.default")}
+            {t(needsChoice() ? "account.runner.select" : noDefault() ? "account.runner.defaultUnavailable" : "account.runner.default")}
           </option>
           <Show when={missing()}>
             <option value={selected() ?? "!"} disabled selected>{t("account.runner.missing")}</option>
@@ -94,13 +95,19 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
           <For each={destinations()}>{(choice) => (
             <option value={choice.id} selected={destination() === choice.id}>
               {choice.connectionName
-                ? t("account.runner.connection", { name: choice.connectionName, ref: choice.id.slice(-8) })
+                ? choice.operatorCompute && !choice.image
+                  ? t("account.runner.paidHost", { name: choice.connectionName })
+                  : t("account.runner.connection", { name: choice.connectionName, ref: choice.id.slice(-8) })
                 : choice.id}
             </option>
           )}</For>
         </Select>
       </label>
-      <p class="tg-settings-note">{t("account.runner.costs")}</p>
+      <p class="tg-settings-note">{t(active()?.connectionName && !active()?.operatorCompute
+        ? "account.runner.externalCosts" : "account.runner.costs")}</p>
+      <Show when={noDestinations()}>
+        <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
+      </Show>
       <Show when={active()?.image}>
         <details class="tg-settings-section" data-testid="runner-image-settings">
           <summary class="tg-settings-heading">{t("account.runner.advanced")}</summary>

@@ -666,6 +666,8 @@ function PlanReview(props: {
           </dl>
         )}</Show>}
         planRunId={props.action.planRunId}
+        runnerComputeProvider={props.attempt.response()?.installPlan.planRunId === props.action.planRunId
+          ? props.attempt.response()?.installPlan.runnerComputeProvider : undefined}
         initialRunId={initialRunId}
         capsuleId={props.action.capsuleId}
         handoff={props.handoff}

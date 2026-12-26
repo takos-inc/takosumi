@@ -154,10 +154,22 @@ export function billingSetupUrlForRunFailure(
   errorCode: string | undefined,
   diagnostics: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[] | undefined,
   standaloneAccountOrigin: string | undefined,
+  context: { readonly readOnly: boolean; readonly compute?: "operator" | "customer" },
 ): string | undefined {
-  if (!isBillingOrPaymentFailure(errorCode, diagnostics)) return undefined;
+  if (context.readOnly || context.compute === "customer" ||
+    errorCode === "plan_billing_sales_paused" || errorCode === "plan_billing_billing_permission_required") return undefined;
+  // A provider error, an arbitrary repository message, or an HTTP status alone
+  // never establishes that this account is responsible for the cost.
+  if (!isPlanBillingDenial(errorCode) &&
+    (context.compute !== "operator" || errorCode !== "payment_required")) return undefined;
   const normalizedOrigin = standaloneAccountOrigin?.trim().replace(/\/$/u, "");
-  if (diagnostics?.length && normalizedOrigin) {
+  if (!normalizedOrigin) return undefined;
+  try {
+    const url = new URL(normalizedOrigin);
+    if (url.protocol !== "https:" || url.origin !== normalizedOrigin) return undefined;
+  } catch { return undefined; }
+  if (errorCode === "plan_billing_payment_method_required") return normalizedOrigin + "/account/payment-method";
+  if (errorCode === "payment_required" && diagnostics?.length) {
     for (const diag of diagnostics) {
       const text = `${diag.message ?? ""} ${diag.detail ?? ""}`;
       const match = DIAGNOSTIC_HTTPS_URL_PATTERN.exec(text);
@@ -173,7 +185,7 @@ export function billingSetupUrlForRunFailure(
       }
     }
   }
-  return normalizedOrigin ? `${normalizedOrigin}/account` : undefined;
+  return `${normalizedOrigin}/account`;
 }
 
 /** Translate a run-error key, falling back to `run.summary.failedHint` if unloaded. */

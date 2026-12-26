@@ -42,7 +42,8 @@ import {
 } from "../../lib/chunk-reload.ts";
 import { capsuleNameFromUrl } from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
-import { billingSetupUrlForRunFailure } from "../../lib/run-errors.ts";
+import { billingReadOnly } from "../account/lib/billing-display.ts";
+import { billingSetupUrlForRunFailure, isBillingOrPaymentFailure } from "../../lib/run-errors.ts";
 import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
@@ -677,6 +678,8 @@ function AttemptProblem(props: {
   const canShowDiscard = () => view().canDiscard || discarding();
   const diagnostic = () => props.attempt.response()?.installPlan.diagnostic;
   const code = () => view().invalidated ?? view().retryCode ?? diagnostic()?.code;
+  const billingDiagnostics = () => diagnostic() ? [diagnostic()!] : undefined;
+  const readOnlyPayment = () => billingReadOnly() && isBillingOrPaymentFailure(code(), billingDiagnostics());
   const title = () => {
     switch (view().stage) {
       case "retry":
@@ -701,7 +704,7 @@ function AttemptProblem(props: {
     <section class="iv-workbench" data-testid="install-attempt-problem" data-install-stage={view().stage}>
       <div class="iv-section-head" role="alert">
         <h2 data-stage-heading tabindex="-1">{title()}</h2>
-        <p>{props.attempt.error() || text()}</p>
+        <p>{readOnlyPayment() ? t("installStore.runnerReadOnly") : props.attempt.error() || text()}</p>
         <Show when={!props.attempt.error() && attemptProblemKey(code()) === "installStore.problem.generic" && diagnostic()?.message}>
           {(message) => (
             <details class="iv-disclosure">
@@ -719,7 +722,7 @@ function AttemptProblem(props: {
           {t("nav.connections")}
         </Button>
       </Show>
-      <Show when={billingSetupUrlForRunFailure(code(), diagnostic() ? [diagnostic()!] : undefined, runtimeStandaloneAccountOrigin())}>
+      <Show when={billingSetupUrlForRunFailure(code(), billingDiagnostics(), runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly(), compute: props.attempt.response()?.installPlan.runnerComputeProvider })}>
         {(setupUrl) => (
           <Button
             href={setupUrl()}
@@ -728,7 +731,7 @@ function AttemptProblem(props: {
             variant="primary"
             icon={<ExternalLink size={16} />}
           >
-            {t("runError.billingSetupCta")}
+            {t(setupUrl().endsWith("/payment-method") ? "runError.billingSetupCta" : "runError.billingReviewCta")}
           </Button>
         )}
       </Show>

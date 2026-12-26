@@ -52,7 +52,7 @@ import {
 import CostSummary from "../../components/run/CostSummary.tsx";
 import PlanResourceList from "../../components/run/PlanResourceList.tsx";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
-import { billingSetupUrlForRunFailure, isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
+import { billingSetupUrlForRunFailure, isBillingOrPaymentFailure, isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
 import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, retryPlanForRun } from "../../lib/run-retry.ts";
@@ -140,6 +140,7 @@ const REVIEW_COPY: Readonly<Record<ReviewPurpose, ReviewCopy>> = {
 
 interface Props {
   readonly planRunId: string;
+  readonly runnerComputeProvider?: "operator" | "customer";
   readonly initialRunId?: string;
   readonly onState?: (state: "installing" | "failed" | "ready") => void;
   readonly capsuleId: string;
@@ -1684,23 +1685,6 @@ export default function InstallExecution(props: Props) {
                   )}
                 </Show>
                 <Show when={current().status === "waiting_approval"}>
-                  <Show when={isInstall() && isReviewRun(current().type) && runtimeStandaloneAccountOrigin()}>
-                    {(origin) => (
-                      <aside class="iv-setup-note" data-testid="standalone-billing-review-note">
-                        <p>{t("runError.billingReviewNotice")}</p>
-                        <Button
-                          href={`${origin()}/account`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          variant="secondary"
-                          size="sm"
-                          icon={<ExternalLink size={16} />}
-                        >
-                          {t("runError.billingReviewCta")}
-                        </Button>
-                      </aside>
-                    )}
-                  </Show>
                   <div class="iv-action-row">
                     <Button
                       type="button"
@@ -1860,10 +1844,10 @@ export default function InstallExecution(props: Props) {
                 <Show when={!isInstall() && isReviewRun(current().type) && !applyRequiresRecovery() && current().errorCode !== "capsule_lifecycle_action_failed"}>
                   <p>{t("app.problem.healthyStillRunning")}</p>
                 </Show>
-                <p>{planBillingDenied() && current().errorCode === "plan_billing_denied" && billingReadOnly()
+                <p>{billingReadOnly() && isBillingOrPaymentFailure(current().errorCode, logLatest()?.logs.diagnostics)
                   ? t("installStore.runnerReadOnly") : runFailureHint(current().errorCode, logLatest()?.logs.diagnostics)}</p>
                 <div class="iv-action-row">
-                  <Show when={billingSetupUrlForRunFailure(current().errorCode, logLatest()?.logs.diagnostics, runtimeStandaloneAccountOrigin())}>
+                  <Show when={billingSetupUrlForRunFailure(current().errorCode, logLatest()?.logs.diagnostics, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly(), compute: props.runnerComputeProvider })}>
                     {(setupUrl) => (
                       <Button
                         href={setupUrl()}
@@ -1872,7 +1856,7 @@ export default function InstallExecution(props: Props) {
                         variant="primary"
                         icon={<ExternalLink size={16} />}
                       >
-                        {t("runError.billingSetupCta")}
+                        {t(setupUrl().endsWith("/payment-method") ? "runError.billingSetupCta" : "runError.billingReviewCta")}
                       </Button>
                     )}
                   </Show>

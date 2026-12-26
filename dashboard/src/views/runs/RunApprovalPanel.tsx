@@ -23,6 +23,7 @@ import type { RunCostDisplayState } from "../../lib/run-cost.ts";
 import type { CostSummaryProps } from "../../components/run/CostSummary.tsx";
 import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
+import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { billingSetupUrlForRunFailure } from "../../lib/run-errors.ts";
 import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import {
@@ -380,7 +381,7 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
           </Button>
         </Show>
 
-        <Show when={r().status === "failed" ? billingSetupUrlForRunFailure(r().errorCode, undefined, runtimeStandaloneAccountOrigin()) : undefined}>
+        <Show when={r().status === "failed" ? billingSetupUrlForRunFailure(r().errorCode, undefined, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly() }) : undefined}>
           {(setupUrl) => (
             <Button
               href={setupUrl()}
@@ -388,7 +389,7 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
               rel="noopener noreferrer"
               variant="primary"
             >
-              {t("runError.billingSetupCta")}
+              {t(setupUrl().endsWith("/payment-method") ? "runError.billingSetupCta" : "runError.billingReviewCta")}
             </Button>
           )}
         </Show>

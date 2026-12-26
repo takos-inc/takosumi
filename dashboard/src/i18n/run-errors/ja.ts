@@ -16,7 +16,7 @@ export const jaRunErrors = {
   "run.summary.failedHint": "診断ログで原因を確認できます。",
   "run.viewExecution": "実行の詳細を開く",
   "runError.allowanceExhausted": "接続先クラウドで支払い方法の登録または残高確認が必要です。支払い方法を登録するか不要なアプリを整理してから、もう一度お試しください。",
-  "runError.billingReviewCta": "支払い方法を登録・確認",
+  "runError.billingReviewCta": "契約と利用上限を確認する",
   "runError.billingReviewNotice": "リソースを作成・配置するには、接続先アカウントで支払い方法の登録が必要です。",
   "runError.billingSetupCta": "支払い方法を登録する",
   "runError.applyFailed": "一部の変更はすでに適用されている可能性があります。再試行の前に、ログと接続先のリソースを確認してください。",

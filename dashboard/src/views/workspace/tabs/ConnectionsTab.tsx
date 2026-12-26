@@ -187,6 +187,11 @@ function providerConnectionLabels(
     entry.id === binding.id && entry.secretPartition === binding.secretPartition &&
     (entry.terraformSource === "*" || entry.terraformSource.includes(connection.providerSource)));
   const provider = recipe?.displayName ?? readableProviderSourceLabel(connection.providerSource);
+  if (connection.scope === "personal" && binding?.id === "takoform-v1" &&
+    binding.authMode === "direct_login" &&
+    connection.scopeHints?.providerSettings?.autoConnectOrigin === "federated-preset-v1") {
+    return { provider, method: t("conn.host.linkedSession") };
+  }
   const method = credentialRecipePresentationText(
     binding ? recipe?.authModes[binding.authMode]?.presentation?.displayName : undefined,
     language,

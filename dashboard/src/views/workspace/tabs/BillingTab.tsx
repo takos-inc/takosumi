@@ -939,7 +939,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       </Show>
 
       <Show when={!aboveHistoryPending()}>
-        <Show when={!props.workspaceId && !commercialBillingEnabled() && runtimeStandaloneAccountOrigin()}>
+        <Show when={!readOnly && !props.workspaceId && !commercialBillingEnabled() && runtimeStandaloneAccountOrigin()}>
           {(origin) => (
             <Card class="usage-standalone-billing" data-testid="standalone-account-billing">
               <CardHeader

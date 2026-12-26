@@ -20,6 +20,7 @@ export const enConnections: Record<keyof typeof jaConnections, string> = {
   "conn.add.displayNamePlaceholder": "e.g. Production",
   "conn.add.genericEnvOption": "Connect a cloud that isn't listed",
   "conn.add.method": "Connection method",
+  "conn.host.linkedSession": "Connected at sign-in",
   "conn.host.add": "Connect another host",
   "conn.host.unknown": "Host URL unavailable",
   "conn.host.changeHelp": "To switch Hosts, add a new Takoform v1 connection and select it in the app settings. Your existing connection stays in place.",
