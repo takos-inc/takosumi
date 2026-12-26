@@ -228,6 +228,21 @@ function canonicalAppOwnershipMutationsSwitch(text: string): boolean {
 }
 
 /** Derive the issuer's existing D1 identities from the qualified staging platform. */
+// After the external issuer cutover, Platform still owns the canonical two
+// D1 identities. Accept only the reviewed staging relying party, never a mixed
+// issuer, client, or public origin from another environment.
+const stageRpIdentity = {
+  TAKOSUMI_ACCOUNTS_ISSUER: AUTH_STAGING_ISSUER,
+  TAKOSUMI_SHARED_AUTH_ISSUER: AUTH_STAGING_ISSUER,
+  TAKOSUMI_SHARED_AUTH_ORIGIN: "https://app-staging.takosumi.com",
+  TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
+  TAKOSUMI_SHARED_AUTH_CLIENT_ID: AUTH_STAGING_HOSTED_CLIENT.clientId,
+} as const;
+
+function isExternalStageRp(vars: Record<string, unknown>): boolean {
+  return Object.entries(stageRpIdentity).every(([name, value]) => vars[name] === value);
+}
+
 export function authStagingResourceBindings(canonicalConfig: string, target: AuthStagingTarget): readonly NativeBinding[] {
   if (digest(canonicalConfig) !== target.canonicalStageConfigSha256) throw new Error("auth_staging_canonical_config_digest_mismatch");
   let config: unknown;
@@ -237,7 +252,8 @@ export function authStagingResourceBindings(canonicalConfig: string, target: Aut
   const canonicalIssuer = target.canonicalStageWorker ? AUTH_STAGING_ISSUER : "https://app-staging.takosumi.com";
   if (!record(config) || config.name !== canonicalWorker || !record(config.vars) ||
       config.vars.TAKOSUMI_ENVIRONMENT !== "staging" ||
-      config.vars.TAKOSUMI_ACCOUNTS_ISSUER !== canonicalIssuer ||
+      (config.vars.TAKOSUMI_ACCOUNTS_ISSUER !== canonicalIssuer &&
+        (target.canonicalStageWorker !== undefined || !isExternalStageRp(config.vars))) ||
       config.vars.TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE !== "predeployed" ||
       config.vars.TAKOSUMI_CONTROL_D1_SCHEMA_MODE !== "predeployed") throw new Error("auth_staging_canonical_config_invalid");
   if (target.canonicalStageWorker && ["r2_buckets", "durable_objects", "kv_namespaces", "queues", "containers", "services", "assets"].some((name) => config[name] !== undefined)) throw new Error("auth_staging_canonical_config_invalid");
@@ -555,12 +571,18 @@ function assertCodeAuthority(value: unknown, plan: AuthStagingPlan, target: Auth
   assertAuthStagingVersion(value, { ...plan, artifactDigest: artifact.text }, { ...target, sourceCommit: source.text });
 }
 
-async function assertCanonicalBindings(provider: AuthStagingProvider, target: AuthStagingTarget, plan: Pick<AuthStagingPlan, "bindings">): Promise<Readonly<Record<string, string>>> {
+async function assertCanonicalBindings(provider: AuthStagingProvider, target: AuthStagingTarget, plan: Pick<AuthStagingPlan, "bindings">, externalRp = false): Promise<Readonly<Record<string, string>>> {
   const canonicalWorker = target.canonicalStageWorker ?? "takosumi-staging";
   const value = await provider.request("GET", `/workers/scripts/${canonicalWorker}/versions/${target.canonicalStageVersionId}`);
   if (servingVersion(await provider.request("GET", `/workers/scripts/${canonicalWorker}/deployments`)) !== target.canonicalStageVersionId) throw new Error("auth_staging_canonical_version_not_current");
   // The Workers versions API returns `resources.bindings` as the binding array itself.
   if (!record(value) || !record(value.resources) || !Array.isArray(value.resources.bindings)) throw new Error("auth_staging_canonical_version_invalid");
+  if (externalRp) {
+    for (const [name, expected] of Object.entries(stageRpIdentity)) {
+      const actual = exactNamed(value.resources.bindings, "name", name);
+      if (actual.type !== "plain_text" || actual.text !== expected) throw new Error("auth_staging_canonical_rp_mismatch");
+    }
+  }
   const namespaces: Record<string, string> = {};
   for (const binding of plan.bindings) {
     const actual = exactNamed(value.resources.bindings, "name", binding.name);
@@ -1084,7 +1106,8 @@ export async function createAuthStagingInheritedPlan(input: AuthStagingInheritan
   const canonicalTarget = { canonicalStageConfigSha256: digest(input.canonicalConfig), canonicalStageVersionId: input.canonicalVersion, zoneId: input.zoneId } as AuthStagingTarget;
   const canonicalBindings = authStagingResourceBindings(input.canonicalConfig, canonicalTarget);
   if (JSON.stringify(canonicalBindings) !== JSON.stringify(projected.bindings)) throw new Error("auth_staging_inherit_d1_mismatch");
-  await assertCanonicalBindings(runtime.provider, canonicalTarget, { bindings: canonicalBindings });
+  const config = Bun.TOML.parse(input.canonicalConfig) as { vars: Record<string, unknown> };
+  await assertCanonicalBindings(runtime.provider, canonicalTarget, { bindings: canonicalBindings }, isExternalStageRp(config.vars));
   await runtime.verifySchema(canonicalTarget, canonicalBindings);
   const script = `/workers/scripts/${AUTH_STAGING_WORKER}`;
   if (servingVersion(await runtime.provider.request("GET", `${script}/deployments`)) !== input.predecessor) throw new Error("auth_staging_inherit_predecessor_not_serving");

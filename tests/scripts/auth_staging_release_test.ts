@@ -377,6 +377,25 @@ test("canonical config hash and database separation are checked", async () => {
   expect(paths).toEqual([`/workers/scripts/${AUTH_STAGING_WORKER}/versions/${canonicalVersion}`, `/workers/scripts/${AUTH_STAGING_WORKER}/deployments`]);
 });
 
+test("external Platform keeps canonical D1 identities only with the staging issuer, client and origin", async () => {
+  const target = fixtureTarget();
+  const rp = config.replace('TAKOSUMI_ACCOUNTS_ISSUER = "https://app-staging.takosumi.com"', `TAKOSUMI_ACCOUNTS_ISSUER = "${AUTH_STAGING_ISSUER}"
+TAKOSUMI_SHARED_AUTH_ISSUER = "${AUTH_STAGING_ISSUER}"
+TAKOSUMI_SHARED_AUTH_ORIGIN = "https://app-staging.takosumi.com"
+TAKOSUMI_SHARED_AUTH_PROFILE = "shared-account"
+TAKOSUMI_SHARED_AUTH_CLIENT_ID = "takosumi-hosted-staging-v1"`);
+  const read = (text: string) => authStagingResourceBindings(text, { ...target, canonicalStageConfigSha256: sha(text) });
+  expect(read(rp)).toEqual(read(config));
+  for (const changed of [
+    rp.replace("SHARED_AUTH_ISSUER = \"https://auth-staging.", "SHARED_AUTH_ISSUER = \"https://auth."),
+    rp.replace("app-staging.takosumi.com", "app.takosumi.com"),
+    rp.replace("shared-account", "other"),
+    rp.replace("hosted-staging-v1", "hosted-production-v1"),
+  ]) expect(() => read(changed)).toThrow("canonical_config_invalid");
+  const h = harness({ active: true });
+  await expect(createAuthStagingInheritedPlan({ ...inheritedInput(), canonicalConfig: rp }, h.runtime)).rejects.toThrow("auth_staging_binding_invalid");
+});
+
 function inheritedInput(newSecrets: Record<string, string> = {}) {
   const target = fixtureTarget();
   const issuerConfig = `name = "${AUTH_STAGING_WORKER}"
