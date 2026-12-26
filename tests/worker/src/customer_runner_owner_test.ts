@@ -1,0 +1,197 @@
+import { expect, test } from "bun:test";
+import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
+import { ensureD1OpenTofuLedgerSchema, createCloudflareD1OpenTofuControlStore } from "../../../worker/src/d1_opentofu_store.ts";
+import { createCustomerRunnerOwnerHandler, type CustomerRunnerApprovedTask } from "../../../worker/src/customer_runner_owner.ts";
+import { createDefaultRunnerProfiles } from "../../../core/domains/deploy-control/runner_profiles.ts";
+import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
+import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../../core/domains/install-plans/source-reservation.ts";
+import { seedCapsuleModel, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority } from "../../helpers/deploy-control/model_fixture.ts";
+import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-control/connection_runner.ts";
+import { D1AppOwnershipStore } from "../../../core/domains/app-ownership/store.ts";
+import { readCurrentCustomerRunnerProfile, readCurrentCustomerRunnerTask } from "../../../deploy/cloudflare/customer-runner-owner.ts";
+
+const owner = "owner_1", workspaceId = "workspace_owner_1";
+const accountId = "a".repeat(32), subdomain = "customer";
+const time = "2026-12-17T00:00:00Z";
+const connection = {
+  id: "conn_cf_customer", ownerAccountId: owner, scope: "personal" as const,
+  provider: "cloudflare/cloudflare", providerSource: "registry.opentofu.org/cloudflare/cloudflare",
+  displayName: "Customer Cloudflare", status: "verified" as const, materialization: "secret" as const,
+  envNames: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"],
+  createdAt: time, updatedAt: time, verifiedAt: time,
+  scopeHints: { providerSettings: { accountId, workersSubdomain: subdomain },
+    moduleInputDefaults: { cloudflare_account_id: accountId, cloudflare_workers_subdomain: subdomain } },
+  credentialVerification: { kind: "takosumi.credential-verification@v1" as const,
+    verifierId: "cloudflare/containers-launch@v1",
+    capabilities: ["cloudflare.account-workers-subdomain.v1", "runner.oci.launch"] },
+};
+const target = { connectionId: connection.id, ownerAccountId: owner, workspaceId,
+  executorId: "cloudflare.customer", imageDigest: authority.executorArtifact.digest };
+
+async function fixture() {
+  const db = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(db);
+  const store = createCloudflareD1OpenTofuControlStore(db);
+  const seeded = await seedCapsuleModel(store, { workspaceId, requiredProviders: [] });
+  await store.putConnection(connection);
+  const revision = await stableJsonDigest(connection);
+  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
+  await store.putRunnerProfile({ ...createDefaultRunnerProfiles(1)[0]!, id: profileId,
+    executorId: target.executorId, executionEvidenceAuthority: authority });
+  const approvals = new Map<string, CustomerRunnerApprovedTask>();
+  const options = { db, target, profileId, accountId, imageName: "CustomerRunner",
+    instance: "lite" as const,
+    imagePolicy: { standardExecutorId: target.executorId,
+      standardImageDigest: target.imageDigest, label: "Customer Cloudflare",
+      verify: async () => ({ imageDigest: target.imageDigest, trusted: true, compatible: true }) },
+    canRunInWorkspace: async (account: string, workspace: string) => account === owner && workspace === workspaceId,
+    readApprovedTask: async (digest: string) => approvals.get(digest),
+  };
+  const query = (path: "profile" | "task", value: object, handle = createCustomerRunnerOwnerHandler(options)) =>
+    handle(new Request(`https://customer-runner-owner.internal/v1/runner-owner/${path}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value),
+    }));
+  return { db, store, seeded, profileId, approvals, options, query };
+}
+
+test("private customer owner reads a pre-approved SourceSync from current D1 authority", async () => {
+  const f = await fixture();
+  const planId = "gip_0123456789abcdef", runId = "ssr_owner_1";
+  const sourceId = deterministicInstallSourceId(planId);
+  const capsuleId = deterministicInitialCapsuleId(planId);
+  const url = "https://example.test/app.git", archiveRef = "apps/cap_1/sources/src_1/snapshots/snap_1/source.tar.zst";
+  const source = { id: sourceId, workspaceId, ownerCapsuleId: capsuleId,
+    createdByInstallPlanId: planId, status: "active", url };
+  const plan = { id: planId, workspaceId, actorSubject: owner, createdBy: owner,
+    operation: "install", mode: "attempt", phase: "syncing_source", sourceId,
+    source: { url, ref: "main", path: "." }, options: { runnerProfileId: f.profileId },
+    expiresAt: new Date(Date.now()+60_000).toISOString() };
+  const run = { id: runId, kind: "source_sync", status: "running", workspaceId, sourceId,
+    runnerProfileId: f.profileId, actorAccountId: owner, url, ref: "main", path: ".", archiveRef };
+  await f.db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await f.db.prepare(`insert into git_install_plans
+    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, owner, "hash", "digest", "syncing_source", 1,
+      JSON.stringify(plan), time, time).run();
+  await f.db.prepare(`insert into runs(id,space_id,source_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, workspaceId, sourceId, "source_sync", "running",
+      "lease_current", Date.now(), JSON.stringify(run)).run();
+  const invocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: await stableJsonDigest(connection), capsuleId, runId, planRunId: runId,
+    requestedBy: owner, phase: "source_sync", sourceId, sourceUrl: url,
+    sourceRef: "main", sourcePath: ".", sourceArchiveRef: archiveRef };
+  const approval = { executionApproved: true, spendingApproved: true,
+    approvalId: "approved_current", expiresAt: Date.now()+60_000 };
+  const digest = await stableJsonDigest(invocation);
+  f.approvals.set(digest, { invocation, approval, leaseToken: "lease_current" });
+  const nonce = crypto.randomUUID();
+  expect((await f.query("profile", { profileId: f.profileId, nonce })).status).toBe(200);
+  const response = await f.query("task", { invocationDigest: digest, nonce });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ nonce, leaseCurrent: true,
+    invocationDigest: digest, invocation, executionApproved: true, spendingApproved: true,
+    imageName: "CustomerRunner", instance: "lite" });
+  const binding = { fetch: createCustomerRunnerOwnerHandler(f.options) };
+  expect(await readCurrentCustomerRunnerProfile(binding, f.profileId)).toMatchObject({
+    profileId: f.profileId, enrollmentCurrent: true,
+  });
+  expect(await readCurrentCustomerRunnerTask(binding, digest)).toMatchObject({
+    invocationDigest: digest, invocation, leaseCurrent: true,
+  });
+  expect((await f.query("task", { invocationDigest: "sha256:"+"0".repeat(64), nonce })).status).toBe(403);
+  expect((await f.query("profile", { profileId: f.profileId, nonce },
+    createCustomerRunnerOwnerHandler({ ...f.options, readApprovedTask: undefined }))).status).toBe(503);
+  f.approvals.delete(digest);
+  expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(403);
+  f.approvals.set(digest, { invocation, approval: { ...approval, spendingApproved: false }, leaseToken: "lease_current" });
+  expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(403);
+  f.approvals.set(digest, { invocation, approval, leaseToken: "lease_current" });
+  await f.db.prepare("update runs set lease_token='successor' where id=?").bind(runId).run();
+  expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(403);
+  await f.db.prepare("update runs set lease_token='lease_current' where id=?").bind(runId).run();
+  await f.db.prepare("insert into connection_runner_launches(run_id,approval_digest,invocation_digest) values (?,?,?)")
+    .bind(runId, "sha256:"+"4".repeat(64), digest).run();
+  expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(403);
+  await f.db.prepare("update connections set status='revoked' where id=?").bind(connection.id).run();
+  expect((await f.query("profile", { profileId: f.profileId, nonce })).status).toBe(403);
+  expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(403);
+});
+
+test("private customer owner refuses an app Run after owner or lease change", async () => {
+  const f = await fixture();
+  const capsule = f.seeded.capsule;
+  const owners = new D1AppOwnershipStore(f.db, f.store);
+  await owners.initializeOwnershipIfMissing({ capsuleId: capsule.id, ownerAccountId: owner,
+    ownershipEpoch: 1, managementState: "active", managementEpoch: 0,
+    storageRoot: "apps/"+capsule.id });
+  const runId = "plan_owner_1";
+  const run = { id: runId, type: "plan", status: "running", workspaceId,
+    capsuleId: capsule.id, createdBy: owner, runnerProfileId: f.profileId,
+    ownershipEpoch: 1, appManagementEpoch: 0,
+    runnerAssignment: { runnerProfileId: f.profileId, executorId: target.executorId,
+      selfManaged: true, connectionBacked: true } };
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, workspaceId, capsule.id, "plan", "running",
+      "lease_plan", Date.now(), JSON.stringify(run)).run();
+  const invocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: await stableJsonDigest(connection), capsuleId: capsule.id,
+    runId, planRunId: runId, requestedBy: owner, phase: "plan" };
+  const approval = { executionApproved: true, spendingApproved: true,
+    approvalId: "approved_plan", expiresAt: Date.now()+60_000 };
+  const digest = await stableJsonDigest(invocation);
+  f.approvals.set(digest, { invocation, approval, leaseToken: "lease_plan" });
+  const nonce = crypto.randomUUID();
+  expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(200);
+  await f.db.prepare("update capsules set owner_account_id='different' where id=?").bind(capsule.id).run();
+  expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(403);
+  await f.db.prepare("update capsules set owner_account_id=? where id=?").bind(owner, capsule.id).run();
+  await f.db.prepare("update runs set heartbeat_at=1 where id=?").bind(runId).run();
+  expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(403);
+});
+
+test("private customer owner pins compatibility snapshot, mirror policy and installer", async () => {
+  const f = await fixture();
+  const planId = "gip_abcdef0123456789", runId = "ccr_owner_1";
+  const sourceId = deterministicInstallSourceId(planId), capsuleId = deterministicInitialCapsuleId(planId);
+  const snapshotId = "snap_owner_1", archiveRef = "apps/cap_1/sources/src_1/snapshots/snap_owner_1/source.tar.zst";
+  const archiveDigest = "sha256:"+"3".repeat(64);
+  const source = { id: sourceId, workspaceId, ownerCapsuleId: capsuleId,
+    createdByInstallPlanId: planId, status: "active", url: "https://example.test/repo.git" };
+  const plan = { id: planId, workspaceId, actorSubject: owner, createdBy: owner,
+    operation: "install", mode: "attempt", phase: "compiling_install", sourceId,
+    sourceSnapshotId: snapshotId,
+    source: { url: source.url, ref: "main", path: "." },
+    options: { runnerProfileId: f.profileId }, expiresAt: new Date(Date.now()+60_000).toISOString() };
+  const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
+    sourceId, sourceSnapshotId: snapshotId, runnerProfileId: f.profileId, actorAccountId: owner,
+    ownerCapsuleId: capsuleId, sourceArchiveRef: archiveRef, modulePath: ".",
+    requireProviderMirror: true, allowedProviders: ["registry.terraform.io/hashicorp/random"],
+    installPlanId: planId, createdBy: `git-install-plan:${planId}:${runId.slice(4)}` };
+  await f.db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await f.db.prepare(`insert into source_snapshots(id,source_id,record_json,fetched_at)
+    values (?,?,?,?)`).bind(snapshotId, sourceId,
+      JSON.stringify({ id: snapshotId, sourceId, workspaceId, archiveRef, archiveDigest }), time).run();
+  await f.db.prepare(`insert into git_install_plans
+    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, owner, "hash", "digest", "compiling_install", 1,
+      JSON.stringify(plan), time, time).run();
+  await f.db.prepare(`insert into runs(id,space_id,source_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, workspaceId, sourceId, "compatibility_check", "running",
+      "lease_compat", Date.now(), JSON.stringify(run)).run();
+  const invocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: await stableJsonDigest(connection), capsuleId, runId, planRunId: runId,
+    requestedBy: owner, phase: "compatibility_check", sourceId, sourceSnapshotId: snapshotId,
+    sourceArchiveRef: archiveRef, sourceArchiveDigest: archiveDigest, modulePath: ".",
+    requireProviderMirror: true, allowedProviders: ["registry.terraform.io/hashicorp/random"],
+    installPlanId: planId };
+  const approval = { executionApproved: true, spendingApproved: true,
+    approvalId: "approved_compat", expiresAt: Date.now()+60_000 };
+  const digest = await stableJsonDigest(invocation);
+  f.approvals.set(digest, { invocation, approval, leaseToken: "lease_compat" });
+  const nonce = crypto.randomUUID();
+  expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(200);
+  await f.db.prepare("update git_install_plans set phase='failed' where id=?").bind(planId).run();
+  expect((await f.query("task", { invocationDigest: digest, nonce })).status).toBe(403);
+});
