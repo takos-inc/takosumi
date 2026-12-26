@@ -2466,6 +2466,7 @@ export async function handlePlatformSharedAuthControlRequest(
       resolveOperations,
       subject: identity.accountId,
       credential: "session",
+      ...(externalIssuer && identity.sid ? { federatedGrantSid: identity.sid } : {}),
       ...(identity.email ? { email: identity.email } : {}),
       ...(identity.emailVerified !== undefined
         ? { emailVerified: identity.emailVerified }

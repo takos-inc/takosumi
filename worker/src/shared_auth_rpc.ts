@@ -579,6 +579,14 @@ export async function handleSharedAuthRouteRequest(
         status: 403, headers: { "cache-control": "no-store" },
       });
     }
+    if (selected.mode === "external-oidc" && request.method === "GET" && url.pathname === "/auth/oidc/session") {
+      const identity = await authenticateSharedAuthRequest(request, env);
+      if (identity?.kind === "unavailable") return sharedAuthUnavailableResponse();
+      return Response.json({ authenticated: identity?.kind === "authenticated" }, {
+        status: identity?.kind === "authenticated" ? 200 : 401,
+        headers: { "cache-control": "no-store" },
+      });
+    }
     let waitActive = true;
     const response = await boundedRpc(
       async () => {
@@ -593,7 +601,11 @@ export async function handleSharedAuthRouteRequest(
           });
         }
         return await (selected.mode === "external-oidc"
-          ? handleExternalOidcRoute(request, selected.oidc)
+          ? handleExternalOidcRoute(request, selected.oidc, {
+            ...(env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER
+              ? { revokeHostedGrant: (input) => env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER!.revokeHostedGrantForSession(input) }
+              : {}),
+          })
           : selected.rpc.fetchSharedAuth(requestForRpc(request, true)));
       }, BROWSER_AUTH_DEADLINE_MS,
     ).finally(() => { waitActive = false; });
@@ -633,7 +645,15 @@ export async function authenticateSharedAuthRequest(
       return { kind: "unauthenticated" };
     }
     if (selected.mode === "external-oidc") {
-      return await authenticateExternalOidcRequest(request, selected.oidc);
+      const identity = await authenticateExternalOidcRequest(request, selected.oidc);
+      if (identity.kind !== "authenticated") return identity;
+      if (!identity.sid) return { kind: "unauthenticated" };
+      const status = env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER;
+      if (!status || typeof status.isHostedGrantCurrent !== "function") return { kind: "unavailable" };
+      const timeoutMs = options?.timeoutMs ??
+        (options?.initialDashboardSession || options?.browserAuthDeadline ? BROWSER_AUTH_DEADLINE_MS : 5_000);
+      const current = await boundedRpc(() => status.isHostedGrantCurrent({ subject: identity.accountId, sid: identity.sid! }), timeoutMs);
+      return current === true ? identity : { kind: "unauthenticated" };
     }
     const timeoutMs = options?.timeoutMs ??
       (options?.initialDashboardSession || options?.browserAuthDeadline ? BROWSER_AUTH_DEADLINE_MS : 5_000);

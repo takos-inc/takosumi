@@ -22,7 +22,7 @@ export function federatedAssertionForExternalOidcSession(input: {
       !port || typeof port.issueForHostedSession !== "function") return undefined;
   const subject = identity.accountId, sid = identity.sid;
   return async (claims) => {
-    if (claims.iss !== target.issuer || claims.aud !== target.audience || claims.sub !== subject) return "";
+    if (claims.iss !== target.issuer || claims.aud !== target.audience || claims.sub !== subject || claims.sid !== sid) return "";
     return await port.issueForHostedSession({ subject, sid, audience: target.audience }) ?? "";
   };
 }

@@ -507,6 +507,8 @@ export async function handleAuthenticatedControlRoute(
      */
     readonly email?: string;
     readonly emailVerified?: boolean;
+    /** Never supplied from headers or a direct local Accounts session. */
+    readonly federatedGrantSid?: string;
     readonly workspaceId?: string;
     readonly requireCurrentMembership?: true;
     readonly reauthorizeBearer?: () => Promise<ControlCredentialRecheck>;
@@ -535,6 +537,7 @@ export async function handleAuthenticatedControlRoute(
       ...context,
       session: {
         subject: context.subject,
+        ...(context.federatedGrantSid ? { federatedGrantSid: context.federatedGrantSid } : {}),
         ...(context.credential ? { credential: context.credential } : {}),
         ...(typeof context.email === "string" && context.email.trim() !== ""
           ? { email: context.email.trim() }

@@ -134,6 +134,8 @@ export { controlPlaneUnavailable, controllerErrorCode, controllerErrorResponse }
  */
 export interface ControlSession {
   readonly subject: string;
+  /** Hosted grant ID from a verified sealed external-OIDC RP cookie only. */
+  readonly federatedGrantSid?: string;
   /** Exact credential kind resolved by the Accounts bearer dispatcher. */
   readonly credential?: "session" | "personal-access-token" | "oauth-access-token";
   /**

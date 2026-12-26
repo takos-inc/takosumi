@@ -9,11 +9,12 @@ test("the external RP forwards only its verified subject and grant to the fixed 
     issuer: "https://auth-staging.takos.jp", port });
   expect(issue).toBeDefined();
   const claims = { iss: "https://auth-staging.takos.jp", aud: "https://api-staging.takoserver.com", sub: identity.accountId,
+    sid: identity.sid,
     email: "caller-value@example.test", email_verified: true, exp: 9_999_999_999 };
   expect(await issue!(claims)).toBe("issuer-signed-jwt");
   expect(calls).toEqual([{ subject: identity.accountId, sid: identity.sid, audience: "https://api-staging.takoserver.com" }]);
   for (const patch of [
-    { iss: "https://auth.takos.jp" }, { aud: "https://api.takoserver.com" }, { sub: "tsub_other" },
+    { iss: "https://auth.takos.jp" }, { aud: "https://api.takoserver.com" }, { sub: "tsub_other" }, { sid: "hsid_other" },
   ]) expect(await issue!({ ...claims, ...patch })).toBe("");
   expect(calls).toHaveLength(1);
   for (const change of [

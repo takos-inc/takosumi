@@ -188,6 +188,7 @@ export function clearExternalOidcJwksCache(): void {
 export interface ExternalOidcDependencies {
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number;
+  readonly revokeHostedGrant?: (input: { subject: string; sid: string }) => Promise<boolean>;
 }
 
 export async function handleExternalOidcRoute(
@@ -315,6 +316,18 @@ export async function handleExternalOidcRoute(
 
   if (url.pathname === "/auth/oidc/logout") {
     if (request.method !== "POST") return methodNotAllowed("POST");
+    if (request.headers.get("origin") !== config.origin) return noStoreJson({ error: "csrf_failed" }, 403);
+    const session = await readVerifiedExternalOidcSession(request, config, now());
+    if (session?.sid) {
+      if (!deps.revokeHostedGrant) return noStoreJson({ error: "logout_unavailable" }, 503);
+      try {
+        if (!await deps.revokeHostedGrant({ subject: session.accountId, sid: session.sid })) {
+          return noStoreJson({ error: "logout_unavailable" }, 503);
+        }
+      } catch {
+        return noStoreJson({ error: "logout_unavailable" }, 503);
+      }
+    }
     const headers = new Headers({
       "cache-control": "no-store",
       "content-type": "application/json; charset=utf-8",

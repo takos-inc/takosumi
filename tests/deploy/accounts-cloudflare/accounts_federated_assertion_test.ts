@@ -3,7 +3,7 @@ import { D1AccountsStore } from "../../../accounts/service/src/d1-store.ts";
 import { applyD1AccountsMigrationBatch, loadD1AccountsMigrationCatalog } from "../../../accounts/service/src/d1-migrations.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 import { AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../../../deploy/accounts-cloudflare/src/auth-target.ts";
-import { issueHostedFederatedAssertion } from "../../../deploy/accounts-cloudflare/src/accounts-federated-assertion.ts";
+import { isHostedGrantCurrent, issueHostedFederatedAssertion, revokeHostedGrantForSession } from "../../../deploy/accounts-cloudflare/src/accounts-federated-assertion.ts";
 
 test("private issuer signs only a current Hosted RP grant for the fixed staging Host audience", async () => {
   const db = new SqliteFakeD1();
@@ -19,6 +19,10 @@ test("private issuer signs only a current Hosted RP grant for the fixed staging 
   const store = new D1AccountsStore(db, { schemaMode: "predeployed", sessionHashSalt: "fixture-session-salt" });
   await store.saveAccount({ subject, displayName: "Fixture", email: "fixture@example.test", createdAt: now, updatedAt: now });
   await store.saveHostedOidcGrant({ sid, issuer: AUTH_STAGING_ISSUER, clientId: hostedClientId, subject,
+    issuerSessionId: "sha256:" + "a".repeat(43), scope: "openid email offline_access", authTime: Math.floor(now / 1000),
+    createdAt: now, absoluteExpiresAt: now + 60_000, identityGeneration: 0 });
+  const otherSid = `hsid_${"b".repeat(43)}`;
+  await store.saveHostedOidcGrant({ sid: otherSid, issuer: AUTH_STAGING_ISSUER, clientId: hostedClientId, subject,
     issuerSessionId: "sha256:" + "a".repeat(43), scope: "openid email offline_access", authTime: Math.floor(now / 1000),
     createdAt: now, absoluteExpiresAt: now + 60_000, identityGeneration: 0 });
   const env = {
@@ -37,6 +41,7 @@ test("private issuer signs only a current Hosted RP grant for the fixed staging 
     TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(privateJwk), TAKOSUMI_ACCOUNTS_ES256_KEY_ID: "fixture-stage-key",
   } as Parameters<typeof issueHostedFederatedAssertion>[0];
   const input = { subject, sid, audience: "https://api-staging.takoserver.com" };
+  expect(await isHostedGrantCurrent(env, { subject, sid })).toBe(true);
   const assertion = await issueHostedFederatedAssertion(env, input);
   expect(typeof assertion).toBe("string");
   const parts = assertion!.split(".");
@@ -44,16 +49,20 @@ test("private issuer signs only a current Hosted RP grant for the fixed staging 
   const header = JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8"));
   const claims = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
   expect(header).toEqual({ alg: "ES256", typ: "JWT", kid: "fixture-stage-key" });
-  expect(Object.keys(claims).sort()).toEqual(["aud", "exp", "iat", "iss", "jti", "sub"]);
-  expect(claims).toMatchObject({ iss: AUTH_STAGING_ISSUER, aud: input.audience, sub: subject });
+  expect(Object.keys(claims).sort()).toEqual(["aud", "exp", "iat", "iss", "jti", "sid", "sub"]);
+  expect(claims).toMatchObject({ iss: AUTH_STAGING_ISSUER, aud: input.audience, sub: subject, sid });
   expect(claims.exp - claims.iat).toBe(60);
   expect(claims.jti).toMatch(/^[a-f0-9-]{36}$/u);
   expect(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pair.publicKey,
     Buffer.from(parts[2]!, "base64url"), new TextEncoder().encode(`${parts[0]}.${parts[1]}`))).toBe(true);
 
   for (const patch of [
-    { audience: "https://api.takoserver.com" }, { subject: "tsub_other" }, { sid: `hsid_${"b".repeat(43)}` },
+    { audience: "https://api.takoserver.com" }, { subject: "tsub_other" }, { sid: `hsid_${"c".repeat(43)}` },
   ]) expect(await issueHostedFederatedAssertion(env, { ...input, ...patch })).toBeUndefined();
-  await store.revokeHostedOidcGrant(sid, Date.now());
+  expect(await revokeHostedGrantForSession(env, { subject: "tsub_other", sid })).toBe(false);
+  expect(await revokeHostedGrantForSession(env, { subject, sid })).toBe(true);
+  expect(await revokeHostedGrantForSession(env, { subject, sid })).toBe(true);
+  expect(await isHostedGrantCurrent(env, { subject, sid })).toBe(false);
+  expect(await isHostedGrantCurrent(env, { subject, sid: otherSid })).toBe(true);
   expect(await issueHostedFederatedAssertion(env, input)).toBeUndefined();
 });

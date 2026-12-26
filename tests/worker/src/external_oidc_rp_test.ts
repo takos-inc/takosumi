@@ -8,6 +8,7 @@ import {
   resolveExternalOidcConfig,
 } from "../../../worker/src/external_oidc_rp.ts";
 import {
+  authenticateSharedAuthRequest,
   handleSharedAuthAccountBoundaryRequest,
   handleSharedAuthRouteRequest,
   sharedAuthRequestFailure,
@@ -86,7 +87,7 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
   });
 
   test("completes PKCE login -> callback -> verified __Host- session -> logout without env.HOSTED", async () => {
-    const nowMs = 1_766_600_000_000;
+    const nowMs = Date.now();
     const nowSec = Math.floor(nowMs / 1000);
     const { privateKey, publicJwk } = await generateSigningKeyPair("kid-1");
     const config = resolveExternalOidcConfig(baseEnv());
@@ -206,19 +207,89 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
       ),
     ).toEqual({ kind: "unauthenticated" });
 
-    // 4. Logout clears both cookies
+    // 4. A sealed RP session is current only while its issuer grant remains
+    // current. A missing private status binding is unavailable, not accepted.
+    const statusCalls: unknown[] = [];
+    let grantCurrent = true;
+    const binding = {
+      async isHostedGrantCurrent(input: unknown) { statusCalls.push(input); return grantCurrent; },
+      async revokeHostedGrantForSession(input: unknown) { statusCalls.push(input); grantCurrent = false; return true; },
+      async issueForHostedSession() { return undefined; },
+    };
+    const protectedRequest = new Request(`${PROD_ORIGIN}/api/v1/apps`, { headers: { cookie: sessionCookie } });
+    expect(await authenticateSharedAuthRequest(protectedRequest, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding }))).toMatchObject({ kind: "authenticated", accountId: "tsub_alice_01" });
+    expect(statusCalls).toEqual([{ subject: "tsub_alice_01", sid: `hsid_${"a".repeat(43)}` }]);
+    const sessionRequest = new Request(`${PROD_ORIGIN}/auth/oidc/session`, { headers: { cookie: sessionCookie } });
+    expect((await handleSharedAuthRouteRequest(sessionRequest, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding })))?.status).toBe(200);
+    expect(await authenticateSharedAuthRequest(protectedRequest, baseEnv())).toMatchObject({ kind: "unavailable" });
+    grantCurrent = false;
+    expect(await authenticateSharedAuthRequest(protectedRequest, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding }))).toEqual({ kind: "unauthenticated" });
+    expect((await handleSharedAuthRouteRequest(sessionRequest, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding })))?.status).toBe(401);
+    grantCurrent = true;
+
+    // 5. Logout revokes only the exact sealed grant before clearing cookies.
+    const wrongOrigin = await handleSharedAuthRouteRequest(new Request(`${PROD_ORIGIN}/auth/oidc/logout`, {
+      method: "POST", headers: { origin: "https://evil.example.test", cookie: sessionCookie },
+    }), baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding }));
+    expect(wrongOrigin?.status).toBe(403);
+    const noRevoke = await handleExternalOidcRoute(new Request(`${PROD_ORIGIN}/auth/oidc/logout`, {
+      method: "POST", headers: { origin: PROD_ORIGIN, cookie: sessionCookie },
+    }), config, { now: () => nowMs });
+    expect(noRevoke?.status).toBe(503);
+    expect(noRevoke?.headers.getSetCookie()).toEqual([]);
     const logoutRes = (await handleExternalOidcRoute(
       new Request(`${PROD_ORIGIN}/auth/oidc/logout`, {
         method: "POST",
         headers: { origin: PROD_ORIGIN, cookie: sessionCookie },
       }),
       config,
-      { now: () => nowMs },
+      { now: () => nowMs, revokeHostedGrant: binding.revokeHostedGrantForSession },
     ))!;
     expect(logoutRes.status).toBe(200);
     const setCookies = logoutRes.headers.getSetCookie();
     expect(setCookies.some((c) => c.startsWith(`${EXTERNAL_OIDC_SESSION_COOKIE}=;`) && c.includes("Max-Age=0"))).toBe(true);
     expect(setCookies.some((c) => c.startsWith(`${EXTERNAL_OIDC_TX_COOKIE}=;`) && c.includes("Max-Age=0"))).toBe(true);
+    expect(statusCalls.at(-1)).toEqual({ subject: "tsub_alice_01", sid: `hsid_${"a".repeat(43)}` });
+  });
+
+  test("an old sid-less sealed RP cookie cannot authorize management but can sign out locally", async () => {
+    const nowMs = Date.now(), nowSec = Math.floor(nowMs / 1000);
+    const { privateKey, publicJwk } = await generateSigningKeyPair("legacy-kid");
+    const config = resolveExternalOidcConfig(baseEnv());
+    const login = (await handleExternalOidcRoute(new Request(`${PROD_ORIGIN}/auth/oidc/login`), config, { now: () => nowMs }))!;
+    const authorize = new URL(login.headers.get("location")!);
+    const state = authorize.searchParams.get("state")!, nonce = authorize.searchParams.get("nonce")!;
+    const txCookie = extractCookie(login, EXTERNAL_OIDC_TX_COOKIE)!;
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === `${PROD_ISSUER}/oauth/jwks`) return Response.json({ keys: [publicJwk] });
+      if (url === `${PROD_ISSUER}/oauth/token`) return Response.json({ id_token: await signIdToken(privateKey,
+        { alg: "ES256", typ: "JWT", kid: "legacy-kid" },
+        { iss: PROD_ISSUER, aud: PROD_CLIENT_ID, sub: "tsub_legacy", nonce, iat: nowSec, exp: nowSec + 300 }) });
+      throw new Error("unexpected legacy issuer fetch");
+    };
+    const callback = (await handleExternalOidcRoute(new Request(`${PROD_ORIGIN}/auth/oidc/callback?code=legacy&state=${state}`, {
+      headers: { cookie: txCookie },
+    }), config, { now: () => nowMs, fetchImpl }))!;
+    expect(callback.status).toBe(302);
+    const sessionCookie = extractCookie(callback, EXTERNAL_OIDC_SESSION_COOKIE)!;
+    let statusCalls = 0, revokeCalls = 0;
+    const binding = {
+      async isHostedGrantCurrent() { statusCalls++; return true; },
+      async revokeHostedGrantForSession() { revokeCalls++; return true; },
+      async issueForHostedSession() { return undefined; },
+    };
+    const env = baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding });
+    expect(await authenticateSharedAuthRequest(new Request(`${PROD_ORIGIN}/api/v1/apps`, {
+      headers: { cookie: sessionCookie },
+    }), env)).toEqual({ kind: "unauthenticated" });
+    expect(statusCalls).toBe(0);
+    const logout = await handleSharedAuthRouteRequest(new Request(`${PROD_ORIGIN}/auth/oidc/logout`, {
+      method: "POST", headers: { origin: PROD_ORIGIN, cookie: sessionCookie },
+    }), env);
+    expect(logout?.status).toBe(200);
+    expect(revokeCalls).toBe(0);
+    expect(logout?.headers.getSetCookie().some((cookie) => cookie.startsWith(`${EXTERNAL_OIDC_SESSION_COOKIE}=;`))).toBe(true);
   });
 
   test("rejects wrong state, bad nonce, wrong aud/iss, and bad signature", async () => {
