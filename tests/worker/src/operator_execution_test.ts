@@ -18,7 +18,7 @@ const offer = {
 const settings = { accountId, runnerProfileId: profile };
 const run = { action: "source_sync", runId: "ssr_1", workspaceId: "ws_1" };
 
-async function fixture() {
+async function fixture(organizationScoped = false) {
   const store = new InMemoryOpenTofuControlStore();
   const vault = new StaticSecretConnectionVault({
     store, newId: () => "conn_1",
@@ -36,10 +36,11 @@ async function fixture() {
   const requests: Request[] = [];
   const state = {
     review: () => Response.json(offer),
+    job: async (req: Request) => Response.json(await req.clone().json()),
     approved: async (): Promise<ApprovedPreparation|undefined> => undefined,
   };
   const manager = operatorExecution({
-    profile, image: "ghcr.io/test/runner@" + digest, endpoint, vault,
+    profile, image: "ghcr.io/test/runner@" + digest, endpoint, vault, organizationScoped,
     endpointEnv: "TAKOFORM_ENDPOINT", tokenEnv: "TAKOFORM_TOKEN",
     select: async () => conn, approved: () => state.approved(),
     binding: { fetch: async (req: Request) => {
@@ -47,7 +48,7 @@ async function fixture() {
       const u = new URL(req.url);
       if (u.origin !== "https://execution.internal" || req.redirect !== "manual") throw new Error("Untrusted Host");
       if (u.pathname === "/v1/compute/review") return state.review();
-      if (u.pathname === "/v1/compute/jobs") return Response.json(await req.clone().json());
+      if (u.pathname === "/v1/compute/jobs") return await state.job(req);
       return new Response(null, { status: u.pathname.endsWith("retire") ? 204 : 200 });
     } },
   });
@@ -109,4 +110,60 @@ test("reject a changed offer, revoked approval, cross-account access, redirects 
   state.review = () => Response.json({detail:"payment_required"},{status:503});
   expect(await manager.review(settings)).toEqual({status:"unavailable"});
   expect(requests.every((r)=>r.method === "GET")).toBe(true);
+});
+
+const organization = "org_wb_" + "d".repeat(32);
+const other = "org_wb_" + "e".repeat(32);
+test("only the reviewed organization can start, reach and retire the private production job", async () => {
+  const { manager, requests, state } = await fixture(true);
+  state.review = () => Response.json({ ...offer, organization });
+  state.job = async req => Response.json({ ...await req.clone().json() as object, organization });
+  const read = await manager.review(settings);
+  if (read.status !== "ready") throw new Error("Expected review");
+  expect(Object.keys(read).sort()).toEqual(["priceReviewId", "status"]);
+  expect(JSON.stringify(read)).not.toContain(organization);
+  state.approved = async () => ({ ...settings, phase: "source_sync", workId: "install_1",
+    appId: "cap_1", priceReviewId: read.priceReviewId });
+  state.review = () => Response.json({ ...offer, organization: other });
+  expect(await manager.review(settings)).not.toEqual(read);
+  await expect(manager.provision(run, accountId)).rejects.toThrow();
+  expect(requests.every(request => request.method === "GET")).toBe(true);
+  state.review = () => Response.json({ ...offer, organization });
+  const lease = await manager.provision(run, accountId);
+  expect(lease.runnerUrl.startsWith("https://execution.internal/v1/organizations/" + organization + "/tasks/")).toBe(true);
+  await lease.cleanup();
+  const job = requests.find(request => request.url.endsWith("/jobs"));
+  expect(job?.headers.get("x-execution-organization")).toBe(organization);
+  expect(requests.filter(req => req !== job).every(req => !req.headers.has("x-execution-organization"))).toBe(true);
+  expect(requests.slice(-2).map(req => req.url)).toEqual([lease.runnerUrl + "/healthz",
+    lease.runnerUrl.replace(/\/relay$/u, "/retire")]);
+  expect(requests.slice(-2).every(req => req.headers.get("authorization") === "Bearer " + lease.runnerAuthToken)).toBe(true);
+});
+
+test("wrong-scope offers and replies never redirect a lease or leak the ephemeral token", async () => {
+  const staging = await fixture();
+  staging.state.review = () => Response.json({ ...offer, organization });
+  expect(await staging.manager.review(settings)).toEqual({ status: "unavailable" });
+  const { manager, state, requests } = await fixture(true);
+  for (const invalid of [undefined, null, "", 23, other.toUpperCase(), organization + "/tasks", [organization]]) {
+    state.review = () => Response.json({ ...offer, organization: invalid });
+    expect(await manager.review(settings)).toEqual({ status: "unavailable" });
+  }
+  state.review = () => Response.json({ ...offer, organization });
+  const read = await manager.review(settings);
+  if (read.status !== "ready") throw new Error("Expected review");
+  state.approved = async () => ({ ...settings, phase: "source_sync", workId: "install_1",
+    appId: "cap_1", priceReviewId: read.priceReviewId });
+  for (const invalid of [undefined, other, "lost"]) {
+    state.job = async req => {
+      if (invalid === "lost") throw Error("lost");
+      return Response.json({ ...await req.clone().json() as object, organization: invalid });
+    };
+    await expect(manager.provision(run, accountId)).rejects.toThrow();
+    const last = requests.slice(-3);
+    expect(last.map(req => req.method)).toEqual(["GET", "POST", "POST"]);
+    expect(last[2]?.url).toContain("/organizations/" + organization + "/tasks/");
+    expect(last[2]?.url.endsWith("/retire")).toBe(true);
+  }
+  expect(requests.some(req => req.url.includes(other) || req.url.endsWith("/healthz"))).toBe(false);
 });

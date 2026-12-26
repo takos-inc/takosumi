@@ -154,3 +154,27 @@ test("one private Run cannot reuse another Run's target during overlap or after 
   await expect(relay.containerFetch(new Request("https://opentofu-runner.internal/healthz")))
     .rejects.toThrow("Takoserver remote runner target is required");
 });
+
+test("only canonical production organization targets reach the private relay", async () => {
+  const org = "org_wb_" + "b".repeat(32);
+  const scoped = privateBase.replace("/v1/tasks/", "/v1/organizations/" + org + "/tasks/");
+  for (const malformed of [scoped.replace(org, org + "/../" + org), scoped.replace(org, "other"),
+    scoped.replace(org, org.toUpperCase()), scoped.replace(org, org + "%2Ffoo"),
+    scoped.replace("internal/", "internal:443/"), scoped + "?", scoped + "#"]) {
+    expect(() => parseRemoteRunnerTarget(malformed, token, ["run_1"])).toThrow();
+  }
+  const target = parseRemoteRunnerTarget(scoped, token, ["run_1"]);
+  const paths: string[] = [];
+  const binding = { async fetch(req: Request) { paths.push(req.url); return Response.json({ ok: true }); } };
+  const external = (async () => { throw Error("private relay cannot call public fetch"); }) as typeof fetch;
+  expect((await forwardRemoteRunnerRequest(target, runRequest("run_1", scoped), binding, external)).status).toBe(200);
+  expect(paths).toEqual([scoped + "/runs/run_1"]);
+  await expect(forwardRemoteRunnerRequest(target, runRequest("run_1", scoped), undefined, external)).rejects.toThrow();
+  const Relay = createOpenTofuRunnerRelayClass(LocalContainerRuntime, { containerRuntimeAvailable: false });
+  for (const [environment, wrong] of [["production", privateBase], ["staging", scoped]] as const) {
+    const relay = new Relay(context(), { TAKOSUMI_ENVIRONMENT: environment, TAKOSUMI_EXECUTION_HOST: binding,
+      TAKOSUMI_TAKOFORM_RUNNER_MODE: "required" } as CloudflareWorkerEnv);
+    expect((await relay.fetch(runRequest("run_1", wrong))).status).toBe(400);
+  }
+  expect(paths).toHaveLength(1);
+});

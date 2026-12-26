@@ -28,6 +28,7 @@ export type ApprovedPreparation = Review & {
 });
 type Options = {
   readonly binding?: Binding;
+  readonly organizationScoped?: boolean;
   readonly endpoint: string;
   readonly profile: string;
   readonly image: string;
@@ -38,7 +39,12 @@ type Options = {
   readonly approved: (input: TakoformEphemeralRunnerProvisionInput, actorId: string) => Promise<ApprovedPreparation | undefined>;
 };
 type Unavailable = Exclude<OperatorInstallExecutionReview, { status: "ready" }>["status"];
-type Ready = { readonly status: "ready"; readonly priceReviewId: string; readonly offer: string };
+type Ready = {
+  readonly status: "ready";
+  readonly priceReviewId: string;
+  readonly offer: string;
+  readonly organization?: string;
+};
 const REASONS = {
   unavailable: "runner_host_unavailable",
   connection_required: "takoserver_connection_required",
@@ -129,15 +135,24 @@ export function operatorExecution(options: Options) {
         data.unitMicros !== 10_000 || data.maximumSeconds !== 600 || data.maximumMicros !== 100_000 ||
         data.imageDigest !== digest || typeof data.priceReviewId !== "string" ||
         !/^cpr_[0-9a-f]{64}$/u.test(data.priceReviewId)) throw closed();
+      // Only the private Host selects a billing organization. Bind it to the
+      // approval without exposing that identifier in the public review.
+      const organization = data.organization;
+      if (options.organizationScoped
+        ? typeof organization !== "string" || !/^org_wb_[a-f0-9]{32}$/u.test(organization)
+        : organization !== undefined) throw closed();
+      const scope = typeof organization === "string" ? organization : undefined;
       const priceReviewId = "prep_" + await hash(JSON.stringify([
         input.accountId, input.workspaceId ?? null, input.runnerProfileId, conn.id, conn.updatedAt,
         options.endpoint, data.priceReviewId, input.stage ?? "source_preparation",
+        ...(scope ? [scope] : []),
         ...(input.stage === "revision" ? [input.capsuleId] : []),
         ...(input.stage === "plan_apply" ? [
           input.installPlanId, input.capsuleId, input.planRunId, input.runnerPreferenceRevision,
         ] : []),
       ]));
-      return await use({ status: "ready", priceReviewId, offer: data.priceReviewId }, host, headers);
+      return await use({ status: "ready", priceReviewId, offer: data.priceReviewId,
+        ...(scope ? { organization: scope } : {}) }, host, headers);
     });
   }
 
@@ -159,13 +174,14 @@ export function operatorExecution(options: Options) {
         throw closed();
       }
       try {
-        return await withOffer(approval, async ({ priceReviewId, offer }, host, headers) => {
+        return await withOffer(approval, async ({ priceReviewId, offer, organization }, host, headers) => {
           if (priceReviewId !== approval.priceReviewId) throw closed();
           const taskId = await hash(JSON.stringify([approval.workId, approval.phase, input.runId]));
           const attemptId = crypto.randomUUID();
           const token = hex(crypto.getRandomValues(new Uint8Array(32)));
           const relayTokenHash = await hash(token);
-          const prefix = ENDPOINT + "/v1/tasks/" + taskId + "/" + attemptId;
+          const scope = organization ? "/organizations/" + organization : "";
+          const prefix = ENDPOINT + "/v1" + scope + "/tasks/" + taskId + "/" + attemptId;
           const leaseHeaders = { authorization: "Bearer " + token };
           const cleanup = async () => {
             // Retirement is idempotent. A lost reply leaves the independent Host
@@ -195,7 +211,8 @@ export function operatorExecution(options: Options) {
           try {
             const result = await reply(await host.fetch(new Request(ENDPOINT + "/v1/compute/jobs", {
               method: "POST", redirect: "manual", signal,
-              headers: { ...headers, "content-type": "application/json" },
+              headers: { ...headers, "content-type": "application/json",
+                ...(organization ? { "x-execution-organization": organization } : {}) },
               body: JSON.stringify({ taskId, attemptId, relayTokenHash,
                 workId: approval.workId, appId: approval.appId, phase: approval.phase, runId: input.runId,
                 ...(approval.planRunId ? { planRunId: approval.planRunId } : {}),
@@ -203,7 +220,7 @@ export function operatorExecution(options: Options) {
                   ...(approval.savedSnapshotOnly ? { savedSnapshotOnly: true } : {}) } : {}),
                 priceReviewId: offer }),
             })));
-            if (result.taskId !== taskId || result.attemptId !== attemptId ||
+            if (result.organization !== organization || result.taskId !== taskId || result.attemptId !== attemptId ||
               result.runId !== input.runId || result.phase !== approval.phase || signal.aborted) throw closed();
             while (true) {
               const health = await host.fetch(new Request(prefix + "/relay/healthz", {

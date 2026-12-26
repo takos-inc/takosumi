@@ -100,7 +100,7 @@ const DEFAULT_PROVIDER_LOCKFILE_ARTIFACT_MAX_BYTES = 1 * 1024 * 1024;
 const ENCRYPTED_ARTIFACT_CONTENT_TYPE = "application/octet-stream";
 const RUNNER_REQUEST_HEADER_ALLOWLIST = new Set(["content-type"]);
 const PRIVATE_EXECUTION_ORIGIN = "https://execution.internal";
-const PRIVATE_EXECUTION_PATH = /^\/v1\/tasks\/([a-f0-9]{64})\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\/relay$/u;
+const PRIVATE_EXECUTION_PATH = /^\/v1\/(?:organizations\/org_wb_[a-f0-9]{32}\/)?tasks\/([a-f0-9]{64})\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\/relay$/u;
 const PRIVATE_EXECUTION_TOKEN = /^[a-f0-9]{64}$/u;
 const REMOTE_GUEST_PATH = /^\/runs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:\/(?:artifacts\/(?:tfplan|tfplan-json|tf-lockfile|tfstate|source-archive)|source-archive\/restore|plan-state-metadata|credentials|private-run-files|progress))?$/u;
 export type RemoteRunnerTarget = {
@@ -116,7 +116,10 @@ export function parseRemoteRunnerTarget(rawUrl: string, rawAuth: string, runIds:
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash ||
     !runIds.length || runIds.some(id => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(id))) throw Error("Invalid remote runner target");
   if (parsed.origin === PRIVATE_EXECUTION_ORIGIN) {
-    if (!PRIVATE_EXECUTION_PATH.test(parsed.pathname) || !PRIVATE_EXECUTION_TOKEN.test(rawAuth)) throw Error("Invalid private execution target");
+    if (parsed.href !== rawUrl || rawUrl !== PRIVATE_EXECUTION_ORIGIN + parsed.pathname ||
+      !PRIVATE_EXECUTION_PATH.test(parsed.pathname) || !PRIVATE_EXECUTION_TOKEN.test(rawAuth)) {
+      throw Error("Invalid private execution target");
+    }
     return { baseUrl: parsed, authToken: rawAuth, privateBinding: true, runIds: new Set(runIds) };
   }
   if (parsed.hostname === "localhost" || parsed.hostname.endsWith(".internal") ||
@@ -1315,6 +1318,10 @@ export const createOpenTofuRunnerRelayClass = (
         if (!rawRemoteUrl || !rawRemoteAuth) throw new Error("incomplete");
         nextRemoteTarget = parseRemoteRunnerTarget(rawRemoteUrl, rawRemoteAuth,
           await remoteDispatchRunIds(request));
+        if (nextRemoteTarget.privateBinding &&
+          nextRemoteTarget.baseUrl.pathname.startsWith("/v1/organizations/") !== (this.env.TAKOSUMI_ENVIRONMENT === "production")) {
+          throw Error("Private execution scope mismatch");
+        }
       } catch {
         return Response.json(
           { error: "Invalid remote runner target" },
