@@ -13,12 +13,13 @@ import {
   initializeRunnerTaskApprovalStore,
   type RunnerTaskApprovalStore,
 } from "./runner-task-approvals.ts";
-import { reconcileRunnerTasks, runnerTaskHandler } from "./runner-task-host.ts";
+import { reconcileRunnerTasks, runnerTaskHandler, type DelegatedApprovalTarget } from "./runner-task-host.ts";
 
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const profilePattern = /^oci-[a-f0-9]{64}$/;
 const certPinPattern = /^[a-f0-9]{64}$/;
 const runIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const targetIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 const decimalIntPattern = /^\d+$/;
 const egressHostPattern =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
@@ -42,6 +43,8 @@ const ALLOWED_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
     "egress-gateway-image",
     "enroll",
     "settle",
+    "delegate-control-approvals", "owner-account-id", "workspace-id",
+    "connection-id", "connection-revision", "executor-id",
   ]),
   enroll: new Set(["db", "profile-id", "image-digest"]),
   withdraw: new Set(["db", "profile-id"]),
@@ -74,6 +77,8 @@ export interface RunnerTaskHostConfig {
   /** Enrolls (profileId, imageDigest) on first boot if no enrollment exists yet.
    * Never overrides an explicitly withdrawn enrollment. */
   readonly enroll?: boolean;
+  /** Explicit host-owner delegation for one pinned customer Connection. */
+  readonly delegatedApproval?: DelegatedApprovalTarget;
   readonly settled?: (
     invocationDigest: string,
     runId: string,
@@ -175,6 +180,12 @@ function validateHostConfig(config: RunnerTaskHostConfig): void {
       throw new TypeError("Invalid runner egress policy");
     }
   }
+  const target = config.delegatedApproval;
+  if (target && (!targetIdPattern.test(target.ownerAccountId) ||
+      !targetIdPattern.test(target.workspaceId) || !targetIdPattern.test(target.connectionId) ||
+      !runIdPattern.test(target.executorId) || !digestPattern.test(target.connectionRevision))) {
+    throw new TypeError("Invalid delegated customer Runner target");
+  }
 }
 
 /**
@@ -242,6 +253,10 @@ export async function startRunnerTaskHost(
             profileId: config.profileId,
             imageDigest: config.imageDigest,
           }),
+        ...(config.delegatedApproval ? { delegatedApproval: {
+          target: config.delegatedApproval,
+          approve: (input) => approvalStore.approve(input),
+        } } : {}),
       },
       deps?.createTask,
     );
@@ -460,6 +475,24 @@ export function parseRunnerTaskHostServeConfig(
     throw new TypeError("Invalid TAKOSUMI_RUNNER_HOST_ENROLL (expected '0' or '1')");
   }
   const enroll = enrollFlag === "true" || enrollEnv === "1";
+  const delegateFlag = singleFlag(flags, "delegate-control-approvals");
+  const delegateEnv = env.TAKOSUMI_RUNNER_HOST_DELEGATE_CONTROL_APPROVALS;
+  if (delegateFlag !== undefined && delegateFlag !== "true" ||
+      delegateEnv !== undefined && delegateEnv !== "0" && delegateEnv !== "1") {
+    throw new TypeError("Invalid delegated approval switch");
+  }
+  const delegated = delegateFlag === "true" || delegateEnv === "1";
+  const fields = [
+    pick("owner-account-id", "TAKOSUMI_RUNNER_HOST_OWNER_ACCOUNT_ID"),
+    pick("workspace-id", "TAKOSUMI_RUNNER_HOST_WORKSPACE_ID"),
+    pick("connection-id", "TAKOSUMI_RUNNER_HOST_CONNECTION_ID"),
+    pick("connection-revision", "TAKOSUMI_RUNNER_HOST_CONNECTION_REVISION"),
+    pick("executor-id", "TAKOSUMI_RUNNER_HOST_EXECUTOR_ID"),
+  ] as const;
+  if (delegated !== fields.some(value => value !== undefined) ||
+      delegated && fields.some(value => !value || value === "true")) {
+    throw new TypeError("Delegated approval requires an explicit exact customer target");
+  }
   return {
     origin,
     listenHost: pick("listen-host", "TAKOSUMI_RUNNER_HOST_LISTEN_HOST") ?? "127.0.0.1",
@@ -476,6 +509,10 @@ export function parseRunnerTaskHostServeConfig(
       ? { egress: { hostname: egressHost, gatewayImage: egressGatewayImage } }
       : {}),
     enroll,
+    ...(delegated ? { delegatedApproval: {
+      ownerAccountId: fields[0]!, workspaceId: fields[1]!, connectionId: fields[2]!,
+      connectionRevision: fields[3]!, executorId: fields[4]!,
+    } } : {}),
     settled: parseSettlementEntries(flags.get("settle") ?? []),
   };
 }
@@ -515,6 +552,8 @@ function usage(): string {
     "",
     "Commands:",
     "  serve      Reconcile orphaned Docker tasks, then serve the mTLS runner host",
+    "             Optional --delegate-control-approvals pins owner-account-id, workspace-id,",
+    "             connection-id, connection-revision and executor-id; manual approve stays default",
     "  enroll     Persist active host enrollment for a pinned (profileId, imageDigest)",
     "  withdraw   Withdraw live host enrollment immediately",
     "  approve    Persist a single-use launch approval for an exact invocation JSON",

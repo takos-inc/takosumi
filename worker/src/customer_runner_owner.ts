@@ -39,6 +39,8 @@ export interface CustomerRunnerOwnerOptions {
   readonly readApprovedTask?: (invocationDigest: string) => Promise<CustomerRunnerApprovedTask | undefined>;
   readonly now?: () => number;
 }
+export type CustomerRunnerRunAuthority = Pick<CustomerRunnerOwnerOptions,
+  "db" | "target" | "profileId" | "canRunInWorkspace" | "now">;
 
 function deny(status = 403): Response {
   return new Response(null, { status, headers: { "cache-control": "no-store" } });
@@ -118,7 +120,7 @@ async function currentEnrollment(options: CustomerRunnerOwnerOptions) {
   return { profileId, imageDigest: target.imageDigest, imageName, instance } as const;
 }
 
-export async function currentCustomerRunnerRun(options: CustomerRunnerOwnerOptions, approved: CustomerRunnerApprovedTask): Promise<boolean> {
+export async function currentCustomerRunnerRun(options: CustomerRunnerRunAuthority, approved: CustomerRunnerApprovedTask): Promise<boolean> {
   const { invocation, leaseToken, approval } = approved;
   const now = options.now?.() ?? Date.now();
   if (!leaseToken || invocation.computeProvider !== undefined ||
@@ -150,7 +152,7 @@ export async function currentCustomerRunnerRun(options: CustomerRunnerOwnerOptio
 }
 
 async function currentSourceRun(
-  options: CustomerRunnerOwnerOptions, input: ConnectionRunnerInvocation,
+  options: CustomerRunnerRunAuthority, input: ConnectionRunnerInvocation,
   row: PhysicalRunRow, run: Record<string, unknown>, now: number,
 ): Promise<boolean> {
   if (!input.sourceId || row.source_id !== input.sourceId ||
@@ -199,7 +201,7 @@ async function currentSourceRun(
 }
 
 async function currentReservedInstaller(
-  options: CustomerRunnerOwnerOptions, input: ConnectionRunnerInvocation,
+  options: CustomerRunnerRunAuthority, input: ConnectionRunnerInvocation,
   row: PhysicalRunRow, run: Record<string, unknown>, source: Record<string, unknown>, now: number,
 ): Promise<boolean> {
   const planId = source.createdByInstallPlanId;
@@ -233,7 +235,7 @@ async function currentReservedInstaller(
 }
 
 async function currentAppRun(
-  options: CustomerRunnerOwnerOptions, input: ConnectionRunnerInvocation,
+  options: CustomerRunnerRunAuthority, input: ConnectionRunnerInvocation,
   row: PhysicalRunRow, run: Record<string, unknown>,
 ): Promise<boolean> {
   if (row.installation_id !== input.capsuleId || run.capsuleId !== input.capsuleId ||

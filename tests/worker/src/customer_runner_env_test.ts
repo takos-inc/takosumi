@@ -506,6 +506,24 @@ test("supports both mTLS Fetcher and Workers VPC Service { fetch } bindings pres
   }
 });
 
+test("remote Docker consent import requires an explicit mode and the primary Control D1", async () => {
+  const profileId = "oci-" + "1".repeat(64);
+  const pin = basePin(profileId, { approvalMode: "control-consent" });
+  const fetcher = { async fetch() { return new Response(null, { status: 503 }); } };
+  expect(() => customerRunnerRegistrationsFor({ ...releasePinEnv(),
+    TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([pin]), CUSTOMER_RUNNER_VPC: fetcher,
+  } as unknown as CloudflareWorkerEnv)).toThrow("Control D1");
+  const { db } = await seedD1();
+  const configured = customerRunnerRegistrationsFor({ ...releasePinEnv(), TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([pin]), CUSTOMER_RUNNER_VPC: fetcher,
+  } as unknown as CloudflareWorkerEnv);
+  expect(typeof configured[0]?.authorize).toBe("function");
+  expect(() => customerRunnerRegistrationsFor({ ...releasePinEnv(), TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...pin, approvalMode: "auto" }]),
+    CUSTOMER_RUNNER_VPC: fetcher,
+  } as unknown as CloudflareWorkerEnv)).toThrow("approvalMode");
+});
+
 test("live canRunInWorkspace rejects viewer role, suspended members, wrong accounts, and expired pins", async () => {
   const profileId = "oci-" + "e".repeat(64);
   const fetcher = { async fetch() { return new Response("ok"); } };

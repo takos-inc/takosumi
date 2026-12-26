@@ -18,6 +18,7 @@ import {
 } from "../../providers/takoform/container-launch.ts";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
 import type { OwnerRunnerRegistration } from "./customer_runner_registration.ts";
+import { remoteRunnerDelegatedApproval } from "./remote_runner_approval.ts";
 import type { D1LaunchControl } from "./d1_connection_runner.ts";
 import type { CustomerRunnerOwnerOptions } from "./customer_runner_owner.ts";
 import type { D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
@@ -62,6 +63,7 @@ const ALLOWED_REMOTE_ENTRY_KEYS = new Set([
   "standardImageDigest",
   "profileName",
   "expiresAt",
+  "approvalMode",
 ]);
 
 const ALLOWED_TAKOFORM_ENTRY_KEYS = new Set([
@@ -118,6 +120,8 @@ export interface CustomerRemoteRunnerEnvPin {
   readonly standardImageDigest?: string;
   readonly profileName?: string;
   readonly expiresAt?: number;
+  /** Host owner explicitly delegates exact per-Run consent import. */
+  readonly approvalMode?: "owner-cli" | "control-consent";
 }
 
 export interface CustomerTakoformRunnerEnvPin {
@@ -521,14 +525,24 @@ function parseRemoteEntry(
     substrate: "oci-remote",
     description: "Isolated single-run OCI task executed on an enrolled customer Runner host.",
   });
+  const mode = rawEntry.approvalMode ?? "owner-cli";
+  if (mode !== "owner-cli" && mode !== "control-consent") invalid("unsupported remote approvalMode");
+  const imagePolicy = buildImagePolicy(common);
+  const canRunInWorkspace = buildWorkspaceAuthorizer(env, common.ownerAccountId, common.workspaceId);
+  const remote = Object.freeze({ origin: remoteOrigin, client });
+  const controlDb = env.TAKOSUMI_CONTROL_DB;
+  if (mode === "control-consent" && !controlDb) invalid("control-consent requires the Control D1 binding");
+  const authorize = mode === "control-consent" && controlDb
+    ? remoteRunnerDelegatedApproval(remote,
+      { db: storedOwnerDatabase(controlDb), target, profileId: common.profileId, canRunInWorkspace },
+      { hostOptionId: common.profileId, destinationLabel: common.label, target,
+        profileId: common.profileId, imagePolicy, canRunInWorkspace })
+    : "task-owner" as const;
 
   return Object.freeze({
     approved: Object.freeze({ profileId: common.profileId, target }),
     profile,
-    remote: Object.freeze({ origin: remoteOrigin, client }),
-    imagePolicy: buildImagePolicy(common),
-    canRunInWorkspace: buildWorkspaceAuthorizer(env, common.ownerAccountId, common.workspaceId),
-    authorize: "task-owner" as const,
+    remote, imagePolicy, canRunInWorkspace, authorize,
   });
 }
 

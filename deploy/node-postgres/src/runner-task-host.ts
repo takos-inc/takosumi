@@ -14,8 +14,11 @@ import {
 
 const digest = /^sha256:[a-f0-9]{64}$/;
 const id = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const targetId = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 type Ticket = RunnerTaskTicket;
 export type ApprovedTask = Readonly<{ invocation: ConnectionRunnerInvocation; approval: LaunchApproval }>;
+export type DelegatedApprovalTarget = Pick<ConnectionRunnerInvocation,
+  "connectionId" | "connectionRevision" | "ownerAccountId" | "workspaceId" | "executorId">;
 
 type Policy = {
   readonly database: DatabaseSync;
@@ -28,7 +31,12 @@ type Policy = {
 } & (
   | { readonly permitted: (invocationDigest: string, ticket: Ticket) => Promise<boolean>; readonly lookupApproval?: never }
   | { readonly lookupApproval: (digest: string) => Promise<ApprovedTask | undefined>;
-      readonly enrolled: () => Promise<boolean>; readonly permitted?: never }
+      readonly enrolled: () => Promise<boolean>; readonly permitted?: never;
+      /** Host-owner opt-in to mTLS Control decisions for this one exact target. */
+      readonly delegatedApproval?: {
+        readonly target: DelegatedApprovalTarget;
+        approve(input: ApprovedTask): Promise<unknown>;
+      } }
 );
 
 // Only the task owner can supply an existing approval. Nothing sent over
@@ -37,6 +45,13 @@ async function approvedTask(policy: Policy, key: string) {
   const record = await policy.lookupApproval?.(key);
   if (!record) return;
   const { invocation, approval } = structuredClone(record);
+  const delegated = "delegatedApproval" in policy ? policy.delegatedApproval?.target : undefined;
+  if (delegated && (invocation.connectionId !== delegated.connectionId ||
+      invocation.connectionRevision !== delegated.connectionRevision ||
+      invocation.ownerAccountId !== delegated.ownerAccountId ||
+      invocation.requestedBy !== delegated.ownerAccountId ||
+      invocation.workspaceId !== delegated.workspaceId ||
+      invocation.executorId !== delegated.executorId)) return;
   if (invocation.computeProvider !== undefined || invocation.profileId !== policy.profileId ||
       invocation.imageDigest !== policy.imageDigest || approval.executionApproved !== true ||
       approval.spendingApproved !== true || typeof approval.approvalId !== "string" ||
@@ -73,6 +88,15 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
       !Number.isSafeInteger(policy.capacity) || policy.capacity < 1) throw Error("Invalid Runner task policy");
   if (policy.lookupApproval !== undefined && (typeof policy.lookupApproval !== "function" ||
       typeof policy.enrolled !== "function" || policy.permitted !== undefined)) throw Error("Invalid Runner approval policy");
+  const delegation = "delegatedApproval" in policy ? policy.delegatedApproval : undefined;
+  if (delegation && (typeof policy.lookupApproval !== "function" ||
+      typeof policy.enrolled !== "function" || typeof delegation.approve !== "function" ||
+      !delegation.target ||
+      ![delegation.target.connectionId,delegation.target.ownerAccountId,
+        delegation.target.workspaceId].every(value =>
+        typeof value === "string" && targetId.test(value)) ||
+      !id.test(delegation.target.executorId) ||
+      !digest.test(delegation.target.connectionRevision))) throw Error("Invalid delegated Runner approval policy");
   const permitted = async (key: string, ticket: Ticket) => {
     if (policy.enrolled && await policy.enrolled() !== true) return false;
     if (!policy.lookupApproval) return !sourceTaskPhase(ticket.phase) && await policy.permitted(key, ticket) === true;
@@ -108,10 +132,52 @@ export function runnerTaskHandler(input: Policy, create = createDockerIsolatedTa
 
   return async (request: Request) => {
     const url = new URL(request.url);
-    const match = /^\/v1\/tasks\/([a-f0-9]{64})\/(verify|approval|open|retire|relay\/.*)$/.exec(url.pathname);
+    const match = /^\/v1\/tasks\/([a-f0-9]{64})\/(verify|approval|approve|open|retire|relay\/.*)$/.exec(url.pathname);
     if (!match || url.search || url.hash) return empty(404);
     const key = "sha256:" + match[1];
     const action = match[2]!;
+    if (action === "approve") {
+      if (!delegation || request.method !== "POST" ||
+          request.headers.get("content-type") !== "application/json") return empty(403);
+      const body = await request.text();
+      if (body.length > 8192) return empty(413);
+      let value: { nonce?: unknown; invocation?: ConnectionRunnerInvocation; approval?: LaunchApproval };
+      try { value = JSON.parse(body); } catch { return empty(400); }
+      const nonce = value?.nonce;
+      const invocation = value?.invocation;
+      const approval = value?.approval;
+      const target = delegation.target;
+      if (!value || Object.keys(value).sort().join() !== "approval,invocation,nonce" ||
+          typeof nonce !== "string" ||
+          !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(nonce) ||
+          !invocation || invocation.computeProvider !== undefined ||
+          invocation.profileId !== policy.profileId || invocation.imageDigest !== policy.imageDigest ||
+          invocation.connectionId !== target.connectionId ||
+          invocation.connectionRevision !== target.connectionRevision ||
+          invocation.ownerAccountId !== target.ownerAccountId ||
+          invocation.requestedBy !== target.ownerAccountId ||
+          invocation.workspaceId !== target.workspaceId || invocation.executorId !== target.executorId ||
+          await stableJsonDigest(invocation) !== key ||
+          approval?.executionApproved !== true || approval.spendingApproved !== true ||
+          typeof approval.approvalId !== "string" || !id.test(approval.approvalId) ||
+          !Number.isSafeInteger(approval.expiresAt) || approval.expiresAt <= Date.now() ||
+          approval.expiresAt > Date.now()+120_000 || request.signal.aborted ||
+          await policy.enrolled?.() !== true) return empty(403);
+      const existing = await approvedTask(policy, key);
+      if (existing && (await stableJsonDigest(existing.invocation) !== key ||
+          existing.approval.approvalId !== approval.approvalId ||
+          existing.approval.expiresAt !== approval.expiresAt)) return empty(409);
+      if (!existing) {
+        try { await delegation.approve({ invocation, approval }); }
+        catch { return empty(409); }
+      }
+      const saved = await approvedTask(policy, key);
+      if (!saved || saved.approval.approvalId !== approval.approvalId ||
+          saved.approval.expiresAt !== approval.expiresAt ||
+          request.signal.aborted || await policy.enrolled?.() !== true) return empty(403);
+      return taskReply({ nonce, invocationDigest: key,
+        approvalId: approval.approvalId, expiresAt: approval.expiresAt }, existing ? 200 : 201);
+    }
     if (action === "approval") {
       if (!policy.lookupApproval || request.method !== "POST" ||
           request.headers.get("content-type") !== "application/json") return empty(403);

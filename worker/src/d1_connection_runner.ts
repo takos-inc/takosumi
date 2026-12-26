@@ -478,14 +478,36 @@ export async function d1ConnectionRunnerComposition(
       authorize: (invocation, control) => host.authorize(invocation, control),
       async withIsolatedRunner(invocation, control, dispatch, approval) {
         if (host.availabilityVerifier && await host.availabilityVerifier().catch(() => false) !== true) refused();
+        const checkCurrentApproval = async () => {
+          if (!host.enrollmentOptionId) return;
+          const primary = storedOwnerDatabase(db);
+          const native = await primary.prepare("select approval_id from customer_runner_task_approvals where run_id=?")
+            .bind(invocation.runId).first<{ approval_id: string }>();
+          if (!native) return; // The independently approved owner-CLI path remains separate.
+          if (!host.imagePolicy || native.approval_id !== approval.approvalId) refused();
+          const { readD1CustomerRunnerApprovedTask } = await import("./d1_customer_runner_approval.ts");
+          const reader = readD1CustomerRunnerApprovedTask({ db: primary, target,
+            profileId: invocation.profileId, canRunInWorkspace: host.canRunInWorkspace },
+          { hostOptionId: host.enrollmentOptionId, destinationLabel: host.imagePolicy.label,
+            target, profileId: invocation.profileId, imagePolicy: host.imagePolicy,
+            canRunInWorkspace: host.canRunInWorkspace });
+          const current = await reader(await stableJsonDigest(invocation));
+          if (!current || current.leaseToken !== control.runLease?.leaseToken ||
+              current.approval.approvalId !== approval.approvalId ||
+              current.approval.expiresAt !== approval.expiresAt) refused();
+        };
+        await checkCurrentApproval();
         const checkClaim = await claimD1ConnectionLaunch(db, invocation, control, approval, host.enrollmentOptionId);
+        await checkCurrentApproval();
         const launchControl = Object.freeze({
           ...control, checkClaim, approvalExpiresAt: approval.expiresAt,
         });
         return host.withIsolatedRunner(invocation, launchControl,
           async (executor, receipt, beforeSend) => {
             // Finish host readiness before Core refreshes access and image trust.
+            await checkCurrentApproval();
             if (beforeSend) await beforeSend();
+            await checkCurrentApproval();
             return dispatch(executor, receipt, checkClaim);
           }, approval);
       },

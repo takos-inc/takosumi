@@ -407,6 +407,12 @@ export function createRunnerTaskApprovalStore(
           }
         }
         const stamp = now();
+        if (existing && (existing.status === "withdrawn" ||
+            existing.profileId !== profileId || existing.imageDigest !== imageDigest)) {
+          database.prepare(`update runner_task_approvals set status='revoked',
+            revoked_at=coalesce(revoked_at, ?), updated_at=?
+            where status='approved' and consumed_at is null`).run(stamp, stamp);
+        }
         database
           .prepare(`insert into runner_host_enrollment(singleton, profile_id, image_digest, status, updated_at)
             values(1, ?, ?, 'active', ?)
@@ -428,6 +434,9 @@ export function createRunnerTaskApprovalStore(
           throw new Error("Enrollment profileId mismatch");
         }
         const stamp = now();
+        database.prepare(`update runner_task_approvals set status='revoked',
+          revoked_at=coalesce(revoked_at, ?), updated_at=?
+          where status='approved' and consumed_at is null`).run(stamp, stamp);
         database
           .prepare("update runner_host_enrollment set status='withdrawn', updated_at=? where singleton=1")
           .run(stamp);

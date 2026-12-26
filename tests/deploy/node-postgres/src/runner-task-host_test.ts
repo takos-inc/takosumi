@@ -356,3 +356,58 @@ test("private Docker host approves exact source and compatibility task identitie
     } finally { database.close(); }
   }
 });
+
+test("delegated mTLS owner approval is opt-in, exact-target and replay fenced", async () => {
+  const database = new DatabaseSync(":memory:");
+  try {
+    const approvals = createRunnerTaskApprovalStore(database);
+    approvals.enroll(profileId, imageDigest);
+    const target = { connectionId: "conn_owner", connectionRevision: "sha256:"+"2".repeat(64),
+      ownerAccountId: "owner", workspaceId: "workspace", executorId: "docker" };
+    const invocation: ConnectionRunnerInvocation = { ...target, profileId, imageDigest,
+      runId: "plan_delegated", planRunId: "plan_delegated", phase: "plan",
+      capsuleId: "cap_owner", requestedBy: "owner" };
+    const approval = { executionApproved: true, spendingApproved: true,
+      approvalId: "customer-approved-once", expiresAt: Date.now()+60_000 };
+    const hash = (await stableJsonDigest(invocation)).slice(7);
+    const policy = { database, profileId, imageDigest, capacity: 1,
+      enrolled: async () => approvals.isEnrolled(profileId,imageDigest),
+      lookupApproval: (digest: string) => approvals.lookupApproval(digest,{profileId,imageDigest}),
+      delegatedApproval: { target, approve: (input: { invocation: ConnectionRunnerInvocation; approval: typeof approval }) => approvals.approve(input) } };
+    const handle = runnerTaskHandler(policy, async (_image,_digest,_command,record) => {
+      record!(containerId);
+      return { imageDigest, containerId, async retire() {}, async fetch() { return Response.json({ok:true}); } };
+    });
+    const send = (path: string, body: object, fn = handle) => fn(new Request(
+      `https://runner.invalid/v1/tasks/${hash}/${path}`, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+    const nonce = crypto.randomUUID();
+    const body = { nonce, invocation, approval };
+    const manual = runnerTaskHandler({ database, profileId, imageDigest, capacity: 1,
+      enrolled: policy.enrolled, lookupApproval: policy.lookupApproval });
+    expect((await send("approve",body,manual)).status).toBe(403);
+    expect((await send("approve",{ ...body, invocation: { ...invocation, connectionId: "other" } })).status).toBe(403);
+    expect((await send("approve",{ ...body, invocation: { ...invocation, connectionRevision: "sha256:"+"3".repeat(64) } })).status).toBe(403);
+    expect((await send("approve",{ ...body, invocation: { ...invocation, requestedBy: "other" } })).status).toBe(403);
+    expect((await send("approve",body)).status).toBe(201);
+    expect((await send("approve",body)).status).toBe(200);
+    expect((await send("approve",{ ...body, approval: { ...approval, approvalId: "other" } })).status).toBe(409);
+    expect((await send("approval",{nonce})).status).toBe(200);
+    const ticket = { profileId,imageDigest,runId:invocation.runId,planRunId:invocation.planRunId,
+      phase:"plan",expiresAt:approval.expiresAt,approvalDigest:await stableJsonDigest(approval.approvalId) };
+    expect((await send("open",ticket)).status).toBe(201);
+    expect((await send("approve",body)).status).toBe(200);
+    expect((await send("retire",{})).status).toBe(204);
+    expect((await send("approve",body)).status).toBe(409);
+    const pending = { ...invocation,runId:"plan_pending",planRunId:"plan_pending" };
+    const pendingDigest = await stableJsonDigest(pending);
+    await approvals.approve({ invocation:pending, approval:{ ...approval,
+      approvalId:"pending-approval" } });
+    expect(await approvals.lookupApproval(pendingDigest,{profileId,imageDigest})).toBeDefined();
+    approvals.withdraw(profileId);
+    expect((await send("approval",{nonce})).status).toBe(403);
+    approvals.enroll(profileId,imageDigest);
+    expect(await approvals.lookupApproval(pendingDigest,{profileId,imageDigest})).toBeUndefined();
+    expect(approvals.inspect(pendingDigest)?.status).toBe("revoked");
+  } finally { database.close(); }
+});

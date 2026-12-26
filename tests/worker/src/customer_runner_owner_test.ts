@@ -17,7 +17,12 @@ import { currentD1CustomerRunnerEnrollment } from "../../../worker/src/d1_custom
 import { validateCloudflareContainerConnection } from "../../../providers/cloudflare/container-launch.ts";
 import { createD1CustomerRunnerRegistrationPort } from "../../../worker/src/d1_customer_runner_registrations.ts";
 import { readD1CustomerRunnerApprovedTask, writeD1CustomerRunnerApproval } from "../../../worker/src/d1_customer_runner_approval.ts";
-import { claimD1ConnectionLaunch } from "../../../worker/src/d1_connection_runner.ts";
+import { remoteRunnerDelegatedApproval } from "../../../worker/src/remote_runner_approval.ts";
+import { DatabaseSync } from "node:sqlite";
+import { runnerTaskHandler } from "../../../deploy/node-postgres/src/runner-task-host.ts";
+import { createRunnerTaskApprovalStore } from "../../../deploy/node-postgres/src/runner-task-approvals.ts";
+import { claimD1ConnectionLaunch, d1ConnectionRunnerComposition } from "../../../worker/src/d1_connection_runner.ts";
+import { withD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_runner_registrations.ts";
 import { revisionSourceEvidence } from "../../../core/domains/install-plans/revision-evidence.ts";
 import { acquireControlD1MaintenanceFence, releaseControlD1MaintenanceFence } from "../../../worker/src/d1_schema_maintenance.ts";
 
@@ -151,7 +156,8 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
     acceptedCustomerComputeCost: true })).registration;
   const planId = "gip_1122334455667788", runId = "ssr_approval_test";
   const sourceId = deterministicInstallSourceId(planId), capsuleId = deterministicInitialCapsuleId(planId);
-  const url = "https://example.test/app.git", archiveRef = "apps/source.tar.zst";
+  const url = "https://example.test/app.git";
+  const archiveRef = `apps/${capsuleId}/sources/${sourceId}/snapshots/${runId}/source.tar.zst`;
   const source = { id: sourceId, workspaceId, ownerCapsuleId: capsuleId,
     createdByInstallPlanId: planId, status: "active", url };
   const consent = { phase: "source_preparation", scope: "account", actorAccountId: owner,
@@ -214,6 +220,36 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
   expect((await reader(invocationDigest))?.approval.approvalId).toBe(issued.approvalId);
   const handler = createCustomerRunnerOwnerHandler({ ...f.options, readApprovedTask: reader });
   expect((await f.query("task", { invocationDigest, nonce: crypto.randomUUID() }, handler)).status).toBe(200);
+  const nodeDb = new DatabaseSync(":memory:");
+  try {
+    const local = createRunnerTaskApprovalStore(nodeDb);
+    local.enroll(f.profileId,target.imageDigest);
+    const nodeHost = runnerTaskHandler({ database: nodeDb, profileId: f.profileId,
+      imageDigest: target.imageDigest, capacity: 1,
+      enrolled: async () => local.isEnrolled(f.profileId,target.imageDigest),
+      lookupApproval: digest => local.lookupApproval(digest,{ profileId:f.profileId,imageDigest:target.imageDigest }),
+      delegatedApproval: { target: { connectionId: connection.id,
+        connectionRevision: option.expectedConnectionRevision, ownerAccountId: owner,
+        workspaceId, executorId: target.executorId }, approve: input => local.approve(input) },
+    });
+    let loseImportReply = true;
+    const authorize = remoteRunnerDelegatedApproval({ origin: "https://runner.invalid",
+      client: { async fetch(request) {
+        const result = await nodeHost(request);
+        if (loseImportReply && new URL(request.url).pathname.endsWith("/approve")) {
+          loseImportReply = false;
+          throw Error("lost import reply");
+        }
+        return result;
+      } } },f.options,host);
+    await expect(authorize(invocation,control)).rejects.toThrow("lost import reply");
+    expect((await authorize(invocation,control)).approvalId).toBe(issued.approvalId);
+    await f.db.prepare("update git_install_plans set record_json=? where id=?")
+      .bind(JSON.stringify({ ...plan, customerPreparationConsent: undefined }),planId).run();
+    await expect(authorize(invocation,control)).rejects.toThrow("approval unavailable");
+    await f.db.prepare("update git_install_plans set record_json=? where id=?")
+      .bind(JSON.stringify(plan),planId).run();
+  } finally { nodeDb.close(); }
   const authorityEnv = { TAKOSUMI_CONTROL_DB: f.db,
     TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(cloudflarePin) };
   const queryAuthority = () => customerRunnerAuthority.fetch(new Request(
@@ -338,6 +374,27 @@ test("customer app Plan needs the second explicit Plan/Apply consent", async () 
     .bind(JSON.stringify({ ...plan, customerPlanApplyConsent: consent }),planId).run();
   const approval = await writeD1CustomerRunnerApproval(f.options, host, invocation, control);
   expect(approval.spendingApproved).toBe(true);
+  let opened = false, authorized = false;
+  const candidate = withD1CustomerRunnerEnrollment(f.db,host,{
+    target, trustedProfileId:f.profileId,
+    profile: { ...createDefaultRunnerProfiles(1)[0]!, executionEvidenceAuthority:authority },
+    host: { imagePolicy:f.options.imagePolicy,canRunInWorkspace:f.options.canRunInWorkspace,
+      authorize: async () => {
+        authorized = true;
+        await f.db.prepare("update git_install_plans set record_json=? where id=?")
+          .bind(JSON.stringify(plan),planId).run();
+        return approval;
+      },
+      async withIsolatedRunner() { opened=true; throw Error("must not open"); } },
+  });
+  const composed = await d1ConnectionRunnerComposition(f.db,[candidate]);
+  const runner = composed.executors!.get(target.executorId)!;
+  await expect(runner.plan({ planRun:run, runnerProfile:composed.profiles[0]! } as never,control))
+    .rejects.toThrow("not admitted");
+  expect(authorized).toBe(true);
+  expect(opened).toBe(false);
+  await f.db.prepare("update git_install_plans set record_json=? where id=?")
+    .bind(JSON.stringify({ ...plan, customerPlanApplyConsent:consent }),planId).run();
   const checkClaim = await claimD1ConnectionLaunch(f.db, invocation, control, approval, host.hostOptionId);
   await checkClaim();
   await expect(claimD1ConnectionLaunch(f.db, invocation, control, approval, host.hostOptionId))

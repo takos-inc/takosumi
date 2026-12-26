@@ -8,7 +8,7 @@ import { deterministicPlanRunId, deterministicInstallSourceId } from "../../core
 import { revisionSourceEvidence, revisionCompatibilityEvidence } from "../../core/domains/install-plans/revision-evidence.ts";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { RUN_HEARTBEAT_STALE_MS } from "../../core/domains/deploy-control/run_lifecycle.ts";
-import { currentCustomerRunnerRun, type CustomerRunnerApprovedTask, type CustomerRunnerOwnerOptions } from "./customer_runner_owner.ts";
+import { currentCustomerRunnerRun, type CustomerRunnerApprovedTask, type CustomerRunnerRunAuthority } from "./customer_runner_owner.ts";
 import { currentD1CustomerRunnerEnrollment, type D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
 import { verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
 import type { D1Database } from "./bindings.ts";
@@ -159,7 +159,7 @@ async function currentConsent(
 
 /** Trusted host.authorize hook; registration consent alone never authorizes a Run. */
 export async function writeD1CustomerRunnerApproval(
-  options: CustomerRunnerOwnerOptions, host: D1CustomerRunnerHostOption,
+  options: CustomerRunnerRunAuthority, host: D1CustomerRunnerHostOption,
   invocation: ConnectionRunnerInvocation, control: RunExecutionControl,
 ): Promise<LaunchApproval> {
   const db = options.db;
@@ -240,7 +240,7 @@ export async function writeD1CustomerRunnerApproval(
 
 /** Private owner reader; a revoked registration/consent/lease never reopens a task. */
 export function readD1CustomerRunnerApprovedTask(
-  options: CustomerRunnerOwnerOptions, host: D1CustomerRunnerHostOption,
+  options: CustomerRunnerRunAuthority, host: D1CustomerRunnerHostOption,
 ): (invocationDigest: string) => Promise<CustomerRunnerApprovedTask | undefined> {
   return async (invocationDigest) => {
     try {

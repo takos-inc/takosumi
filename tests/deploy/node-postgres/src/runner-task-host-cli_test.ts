@@ -225,6 +225,19 @@ async function runAll(dir: string) {
       () => parseRunnerTaskHostServeConfig(new Map([...baseServeFlags, ["unknown-flag", ["1"]]]), {}),
       /Unknown flag --unknown-flag/,
     );
+    const delegated = new Map([...baseServeFlags,
+      ["delegate-control-approvals", ["true"]], ["owner-account-id", ["owner"]],
+      ["workspace-id", ["workspace"]], ["connection-id", ["conn_owner"]],
+      ["connection-revision", ["sha256:"+"2".repeat(64)]], ["executor-id", ["docker"]],
+    ] as [string, readonly string[]][]);
+    assert.deepEqual(parseRunnerTaskHostServeConfig(delegated, {}).delegatedApproval, {
+      ownerAccountId: "owner", workspaceId: "workspace", connectionId: "conn_owner",
+      connectionRevision: "sha256:"+"2".repeat(64), executorId: "docker",
+    });
+    assert.throws(() => parseRunnerTaskHostServeConfig(new Map([...baseServeFlags,
+      ["delegate-control-approvals", ["true"]]]), {}), /exact customer target/);
+    assert.throws(() => parseRunnerTaskHostServeConfig(new Map([...baseServeFlags,
+      ["owner-account-id", ["owner"]]]), {}), /exact customer target/);
 
     // Invalid runId characters (like ':' or '/') rejected by approval store to match runner-task-host.
     {
@@ -550,6 +563,27 @@ async function runAll(dir: string) {
   } finally {
     await restarted.close();
   }
+
+  const delegatedHost = await startRunnerTaskHost({
+    origin, listenHost:"127.0.0.1", listenPort:0,
+    dbPath:join(dir,"delegated.sqlite"), profileId,imageDigest,capacity:1,
+    certPath:serverCert.certPath,keyPath:serverCert.keyPath,caPath,
+    clientCertificateSha256:clientPin,enroll:true,
+    delegatedApproval:{ ownerAccountId:"acct-1",workspaceId:"ws-1",
+      connectionId:"conn-1",connectionRevision:"sha256:"+"1".repeat(64),
+      executorId:"docker-local" },
+  });
+  try {
+    const exact = { ...invocation,runId:"plan-delegated",planRunId:"plan-delegated" };
+    const hash = await stableJsonDigest(exact);
+    const approval = { executionApproved:true,spendingApproved:true,
+      approvalId:"delegated-once",expiresAt:Date.now()+60_000 };
+    const nonce = crypto.randomUUID();
+    const path = `/v1/tasks/${hash.slice(7)}/approve`;
+    assert.equal((await sendMtls(delegatedHost.address.port,path,{nonce,invocation:exact,approval},rogueCert)).status,403);
+    assert.equal((await sendMtls(delegatedHost.address.port,path,{nonce,invocation:exact,approval})).status,201);
+    assert.equal((await sendMtls(delegatedHost.address.port,`/v1/tasks/${hash.slice(7)}/approval`,{nonce})).status,200);
+  } finally { await delegatedHost.close(); }
 
   // 4. Standalone CLI subprocess `serve` handles SIGTERM gracefully and leaves no process behind.
   const cliBundle = process.env.RUNNER_HOST_CLI_BUNDLE;
