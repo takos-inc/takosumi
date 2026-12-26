@@ -2139,7 +2139,7 @@ export async function runPlatformStageTopologyRelease(
   const args = new Map<string, string>();
   for (let index = 1; index < argv.length; index += 2) {
     const key = argv[index], value = argv[index + 1];
-    if (!key || !value || args.has(key) || !["--config", "--predecessor", "--issuer-version", "--confirmation", "--reviewer"].includes(key)) {
+    if (!key || !value || args.has(key) || !["--config", "--predecessor", "--issuer-version", "--confirmation", "--reviewer", "--resume-version", "--resume-tag"].includes(key)) {
       throw new Error("platform_stage_topology_arguments_invalid");
     }
     args.set(key, value);
@@ -2147,11 +2147,17 @@ export async function runPlatformStageTopologyRelease(
   const configPath = args.get("--config");
   const predecessor = args.get("--predecessor");
   const issuerVersion = args.get("--issuer-version");
+  const resumeVersion = args.get("--resume-version");
+  const resumeTag = args.get("--resume-tag");
+  const resumeFields = resumeVersion ? 2 : 0;
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
   if (!configPath || !isAbsolute(configPath) || !predecessor || !uuid.test(predecessor) ||
     !issuerVersion || !uuid.test(issuerVersion) ||
-    (action === "plan" && args.size !== 3) ||
-    (action === "apply" && (args.size !== 5 || !SHA256.test(args.get("--confirmation") ?? "") ||
+    (Boolean(resumeVersion) !== Boolean(resumeTag)) ||
+    (resumeVersion && (!uuid.test(resumeVersion) || resumeVersion === predecessor ||
+      !/^tks-stg-topology-[a-f0-9]{32}$/u.test(resumeTag!))) ||
+    (action === "plan" && (args.has("--confirmation") || args.has("--reviewer") || args.size !== 3 + resumeFields)) ||
+    (action === "apply" && (args.size !== 5 + resumeFields || !SHA256.test(args.get("--confirmation") ?? "") ||
       !/^operator:[A-Za-z0-9._@-]{3,128}$/u.test(args.get("--reviewer") ?? "")))) {
     throw new Error("platform_stage_topology_arguments_invalid");
   }
@@ -2241,15 +2247,23 @@ export async function runPlatformStageTopologyRelease(
       entryDigest !== digest(readStablePhysicalBytes(secondEntry, "platform_stage_topology_bundle_invalid"))) {
       throw new Error("platform_stage_topology_bundle_not_reproducible");
     }
+    const verifyCandidate = async (id: string, expectedTag: string) => {
+      const raw = await readPlatformWorkerCodeVersion(projection.path, id, command);
+      assertPublishedVersion(raw, platformTargetForEnvironment("staging").hostedService, id, expectedTag, `takosumi-stage-topology ${entryDigest}`);
+      assertPlatformWorkerCodeVersionMatchesConfig(raw, source, platformTargetForEnvironment("staging").hostedService, secrets);
+      assertStageTopologyProtectedBindings(before, JSON.parse(raw));
+    };
+    if (resumeVersion && resumeTag) await verifyCandidate(resumeVersion, resumeTag);
     const confirmation = digest(new TextEncoder().encode(JSON.stringify({
       kind: "takosumi.platform-stage-topology@v1", configSha256: digest(configBytes),
       sourceAuthoritySha256: platformReleaseSourceAuthorityDigest(pin),
       predecessor, issuerVersion, entryDigest, dashboardDigest: dashboard.digest,
+      resumeVersion, resumeTag,
       predecessorBindingsSha256: digest(new TextEncoder().encode(JSON.stringify((before as any).resources.bindings))),
       secretNamesSha256: digest(new TextEncoder().encode(JSON.stringify(secrets))),
     })));
     if (action === "plan") {
-      process.stdout.write(`${JSON.stringify({ kind: "takosumi.platform-stage-topology-plan@v1", status: "planned", confirmation, predecessorVersionId: predecessor, issuerVersionId: issuerVersion, entryDigest, dashboardDigest: dashboard.digest, configSha256: digest(configBytes) })}\n`);
+      process.stdout.write(`${JSON.stringify({ kind: "takosumi.platform-stage-topology-plan@v1", status: "planned", confirmation, predecessorVersionId: predecessor, issuerVersionId: issuerVersion, resumeVersion, resumeTag, entryDigest, dashboardDigest: dashboard.digest, configSha256: digest(configBytes) })}\n`);
       return;
     }
     if (args.get("--confirmation") !== confirmation) throw new Error("platform_stage_topology_confirmation_mismatch");
@@ -2266,14 +2280,18 @@ export async function runPlatformStageTopologyRelease(
     if (!platformWorkerCodeEqual(dashboard, dashboardAssetTreeSeal(resolve(root, "dashboard/dist")))) {
       throw new Error("platform_stage_topology_dashboard_drift");
     }
-    tag = `tks-stg-topology-${randomBytes(16).toString("hex")}`;
-    mutation = "upload";
-    const uploaded = await command([WRANGLER, "versions", "upload", entryPath, "--no-bundle", "--config", projection.path, "--tag", tag, "--message", `takosumi-stage-topology ${entryDigest}`, "--strict"], undefined, root);
-    candidateVersionId = parseUploadedVersion(`${uploaded.stdout}\n${uploaded.stderr}`);
-    const candidateSource = await readPlatformWorkerCodeVersion(projection.path, candidateVersionId, command);
-    assertPublishedVersion(candidateSource, platformTargetForEnvironment("staging").hostedService, candidateVersionId, tag, `takosumi-stage-topology ${entryDigest}`);
-    assertPlatformWorkerCodeVersionMatchesConfig(candidateSource, source, platformTargetForEnvironment("staging").hostedService, secrets);
-    assertStageTopologyProtectedBindings(before, JSON.parse(candidateSource));
+    if (resumeVersion && resumeTag) {
+      // Reconcile an upload whose readback failed. Do not publish a new
+      // Version or allow a switch from a different serving predecessor.
+      candidateVersionId = resumeVersion;
+      tag = resumeTag;
+    } else {
+      tag = `tks-stg-topology-${randomBytes(16).toString("hex")}`;
+      mutation = "upload";
+      const uploaded = await command([WRANGLER, "versions", "upload", entryPath, "--no-bundle", "--config", projection.path, "--tag", tag, "--message", `takosumi-stage-topology ${entryDigest}`, "--strict"], undefined, root);
+      candidateVersionId = parseUploadedVersion(`${uploaded.stdout}\n${uploaded.stderr}`);
+    }
+    await verifyCandidate(candidateVersionId, tag);
     if (await readServingVersion(projection.path, command) !== predecessor ||
       !platformWorkerCodeEqual(topologyFence, await readTopologyFence())) throw new Error("platform_stage_topology_predecessor_changed");
     await assertIssuer();
@@ -6945,7 +6963,7 @@ export function assertPlatformWorkerCodeVersionMatchesConfig(
     "assets",
     "compatibility_date",
     "compatibility_flags",
-    "containers",
+    ...(Object.hasOwn(runtime, "containers") ? ["containers"] : []),
     "migration_tag",
     "usage_model",
   ]);

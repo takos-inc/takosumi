@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { samePlatformWorkerUpload } from "../../scripts/platform-worker-release.ts";
+import { runPlatformStageTopologyRelease, samePlatformWorkerUpload } from "../../scripts/platform-worker-release.ts";
 import { assertStageTopologyProtectedBindings, assertStageTopologyTarget } from "../../scripts/platform-stage-topology.ts";
 
 const storage = [
@@ -81,4 +81,18 @@ test("staging upload compares executable bytes while isolating local Wrangler di
   expect(samePlatformWorkerUpload(left, right, "")).toBe(false);
   right.entries.pop();
   expect(samePlatformWorkerUpload(left, right, "")).toBe(false);
+});
+
+test("topology recovery requires a paired candidate and tag distinct from the predecessor", async () => {
+  const prior = "11111111-1111-1111-1111-111111111111";
+  const next = "22222222-2222-2222-2222-222222222222";
+  const tag = "tks-stg-topology-" + "a".repeat(32);
+  const plan = ["plan", "--config", "/invalid", "--predecessor", prior, "--issuer-version", next];
+  for (const extra of [
+    ["--resume-version", next], ["--resume-tag", tag],
+    ["--resume-version", prior, "--resume-tag", tag],
+    ["--resume-version", next, "--resume-tag", "wrong"],
+  ]) {
+    await expect(runPlatformStageTopologyRelease([...plan, ...extra])).rejects.toThrow("platform_stage_topology_arguments_invalid");
+  }
 });

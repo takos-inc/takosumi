@@ -1772,6 +1772,11 @@ test("external OIDC staging Version and status do not claim a Runner Container",
     !["TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", "TAKOSUMI_RUNNER_ARTIFACT_DIGEST", "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST"].includes(binding.name));
   const encoded = JSON.stringify(version);
   expect(assertPlatformWorkerCodeVersionMatchesConfig(encoded, source, "takosumi-hosted-staging", CODE_SECRETS)).toMatchObject({ handlers: ["fetch", "scheduled"] });
+  // The provider omits this property when the last local Container is detached.
+  delete version.resources.script_runtime.containers;
+  expect(assertPlatformWorkerCodeVersionMatchesConfig(JSON.stringify(version), source, "takosumi-hosted-staging", CODE_SECRETS)).toMatchObject({ handlers: ["fetch", "scheduled"] });
+  version.resources.script_runtime.containers = [{ class_name: "OpenTofuRunnerObject" }];
+  expect(() => assertPlatformWorkerCodeVersionMatchesConfig(JSON.stringify(version), source, "takosumi-hosted-staging", CODE_SECRETS)).toThrow("platform_worker_code_settings_mismatch");
   const directory = mkdtempSync(join(tmpdir(), "takosumi-no-container-status-"));
   const path = join(directory, "wrangler.staging.toml");
   try {
