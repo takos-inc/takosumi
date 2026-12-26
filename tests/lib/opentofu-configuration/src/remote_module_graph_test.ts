@@ -76,3 +76,18 @@ test("dynamic module version is never treated as absent", () => {
   expect(parsed.complete).toBe(false);
   expect(parsed.calls).toEqual([]);
 });
+
+test("two parsers report file syntax once without hiding other module failures", () => {
+  const result = compileOpenTofuConfigurationGraph({ files: [
+    { path: "incomplete.tf", text: 'module "oops" { source = "' },
+    { path: "broken.tf.json", text: '{"module":' },
+    { path: "other.tf", text: 'module "other" { source = "team/network/aws" version = var.version }' },
+  ] });
+  expect(result.complete).toBe(false);
+  for (const [path, code] of [
+    ["incomplete.tf", "hcl_incomplete"], ["broken.tf.json", "json_invalid"],
+    ["other.tf", "local_module_source_incomplete"],
+  ]) {
+    expect(result.diagnostics.filter((d) => d.fatal && d.path === path && d.code === code)).toHaveLength(1);
+  }
+});

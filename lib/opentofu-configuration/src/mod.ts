@@ -1107,6 +1107,13 @@ function compileModuleDirectory(
       childAliases: [],
     });
   }
+  // Both parsers check file syntax. Prefer the compiler's specific reason
+  // for the same file without hiding independent source or version errors.
+  const syntaxFailures = new Set(
+    diagnostics.filter((item) => item.fatal &&
+      (item.code === "hcl_incomplete" || item.code === "json_invalid"))
+      .map((item) => item.path),
+  );
   return {
     declarations,
     requiredVersions,
@@ -1120,7 +1127,10 @@ function compileModuleDirectory(
       .map(({ name, source, path }) => ({ name, source, path })),
     diagnostics: [
       ...diagnostics.filter((item) => item.code !== "remote_module_source_unresolved"),
-      ...moduleCalls.diagnostics,
+      ...moduleCalls.diagnostics.filter((item) =>
+        (item.code !== "hcl_incomplete" && item.code !== "json_invalid") ||
+        !syntaxFailures.has(item.path)
+      ),
     ],
   };
 }
