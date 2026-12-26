@@ -54,6 +54,30 @@ test("runner image copies the whole runtime import closure", async () => {
   expect(dockerfile).toContain("COPY runner/lib/ ./runner/lib/");
 });
 
+test("both runner Dockerfiles mirror Edge 2.0.0 separately from the legacy provider set", async () => {
+  for (const path of [
+    resolve(ROOT, "runner/Dockerfile"),
+    resolve(ROOT, "runner/Dockerfile.hosted-metered"),
+  ]) {
+    const dockerfile = await readFile(path, "utf8");
+    expect(dockerfile).toContain(
+      "COPY runner/mirror-providers.tf /opt/opentofu/mirror-build/providers.tf",
+    );
+    expect(dockerfile).toContain(
+      "COPY runner/mirror-edge-v2.tf /opt/opentofu/mirror-edge-v2/providers.tf",
+    );
+    expect(dockerfile).toContain(
+      "tofu -chdir=/opt/opentofu/mirror-build",
+    );
+    expect(dockerfile).toContain(
+      "tofu -chdir=/opt/opentofu/mirror-edge-v2",
+    );
+    expect(
+      Array.from(dockerfile.matchAll(/providers mirror "\$\{OPENTOFU_PROVIDER_MIRROR\}"/gu)),
+    ).toHaveLength(2);
+  }
+});
+
 interface RuntimeImportClosure {
   readonly files: ReadonlySet<string>;
   readonly bareSpecifiers: ReadonlySet<string>;

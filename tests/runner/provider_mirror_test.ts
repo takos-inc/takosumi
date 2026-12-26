@@ -5,6 +5,11 @@ const ROOT = new URL("../../", import.meta.url);
 const MIRROR_PROVIDERS = new URL("runner/mirror-providers.tf", ROOT);
 const TOFU_RC = new URL("runner/tofu.rc", ROOT);
 const RUNNER_DOCKERFILE = new URL("runner/Dockerfile", ROOT);
+const HOSTED_METERED_DOCKERFILE = new URL(
+  "runner/Dockerfile.hosted-metered",
+  ROOT,
+);
+const EDGE_V2_MIRROR = new URL("runner/mirror-edge-v2.tf", ROOT);
 const PROVIDERS_TS = new URL("runner/lib/providers.ts", ROOT);
 
 function providerSourcesFromMirrorConfig(config: string): readonly string[] {
@@ -65,6 +70,31 @@ test("runner provider mirror caches the pinned Takoform v1 providers from regist
   expect(localNames.length).toBeGreaterThan(0);
   for (const name of localNames) {
     expect(name).toMatch(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/u);
+  }
+});
+
+test("runner provider image keeps legacy Edge 1.0.1 and separately mirrors Edge 2.0.0", async () => {
+  const legacy = await readFile(MIRROR_PROVIDERS, "utf8");
+  const edgeV2 = await readFile(EDGE_V2_MIRROR, "utf8");
+  expect(legacy).toMatch(
+    /edge\s*=\s*\{\s*source\s*=\s*"registry\.opentofu\.org\/takos-inc\/edge"\s*version\s*=\s*"= 1\.0\.1"\s*\}/u,
+  );
+  expect(edgeV2).toMatch(
+    /edge\s*=\s*\{\s*source\s*=\s*"registry\.opentofu\.org\/takos-inc\/edge"\s*version\s*=\s*"= 2\.0\.0"\s*\}/u,
+  );
+  expect(edgeV2).not.toContain("hashicorp/aws");
+
+  for (const dockerfileUrl of [RUNNER_DOCKERFILE, HOSTED_METERED_DOCKERFILE]) {
+    const dockerfile = await readFile(dockerfileUrl, "utf8");
+    expect(dockerfile).toContain(
+      "COPY runner/mirror-edge-v2.tf /opt/opentofu/mirror-edge-v2/providers.tf",
+    );
+    expect(dockerfile).toContain(
+      "tofu -chdir=/opt/opentofu/mirror-edge-v2",
+    );
+    expect(
+      Array.from(dockerfile.matchAll(/providers mirror "\$\{OPENTOFU_PROVIDER_MIRROR\}"/gu)),
+    ).toHaveLength(2);
   }
 });
 

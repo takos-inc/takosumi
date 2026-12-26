@@ -85,6 +85,7 @@ COPY runner/tofu.rc ${TF_CLI_CONFIG_FILE}
 # Minimal build-time config that pins the provider set to mirror. Lives in its
 # own dir so `tofu providers mirror` resolves only this config.
 COPY runner/mirror-providers.tf /opt/opentofu/mirror-build/providers.tf
+COPY runner/mirror-edge-v2.tf /opt/opentofu/mirror-edge-v2/providers.tf
 
 RUN set -eux; \
     mkdir -p "${OPENTOFU_PROVIDER_MIRROR}"; \
@@ -93,7 +94,9 @@ RUN set -eux; \
     # talks to the registry directly.
     env -u TF_CLI_CONFIG_FILE tofu -chdir=/opt/opentofu/mirror-build \
         providers mirror "${OPENTOFU_PROVIDER_MIRROR}"; \
-    rm -rf /opt/opentofu/mirror-build; \
+    env -u TF_CLI_CONFIG_FILE tofu -chdir=/opt/opentofu/mirror-edge-v2 \
+        providers mirror "${OPENTOFU_PROVIDER_MIRROR}"; \
+    rm -rf /opt/opentofu/mirror-build /opt/opentofu/mirror-edge-v2; \
     ls -R "${OPENTOFU_PROVIDER_MIRROR}" | head -40
 
 # Capsule execution authority comes from the immutable Git/SourceSnapshot
