@@ -669,6 +669,52 @@ test.describe("Takosumi dashboard browser surface", () => {
     "public-live is an unauthenticated read-only profile",
   );
 
+  test("Store install shows each verified Host origin before selection and at Plan review", async ({ page }) => {
+    test.skip(mode !== "portable", "synthetic Host connections are portable-only");
+    const errors = pageErrors(page);
+    const providerSource = "custom.example/acme/host";
+    const hosts = [
+      { id: "host-old", displayName: "Takoserver Rehearsal", endpoint: "https://rehearsal.example.test" },
+      { id: "host-current", displayName: "Takoserver", endpoint: "https://api-staging.example.test" },
+    ].map((host) => ({
+      id: host.id, displayName: host.displayName, providerSource,
+      ownerAccountId: "sub_portable_e2e", workspaceId: "ws_alpha", scope: "workspace", status: "verified",
+      credentialRecipe: { id: "takoform-v1", authMode: "direct_login", secretPartition: "fixture" },
+      scopeHints: { providerSettings: { endpoint: host.endpoint } },
+    }));
+    await page.addInitScript(() => {
+      localStorage.setItem("tg_lang", "en");
+      localStorage.setItem("tcs.stores", JSON.stringify(["https://store.example.test"]));
+    });
+    const listing = {
+      id: "fixtures/host-service", source: { git: "https://github.com/example/host-service.git" },
+      suggestedName: "host-service", name: { ja: "Host Service", en: "Host Service" },
+      description: { ja: "Host fixture.", en: "Host fixture." },
+      badge: { ja: "Add", en: "Add" },
+      createdAt: "2026-08-04T00:00:00.000Z", updatedAt: "2026-08-04T00:00:00.000Z",
+    };
+    await page.route("https://store.example.test/**", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/tcs/v2/listings") return route.fulfill({ json: { items: [listing] } });
+      if (path === "/tcs/v2/listings/fixtures/host-service") return route.fulfill({ json: listing });
+      if (path === "/tcs/v2/listings/fixtures/host-service/reviews") return route.fulfill({ json: { items: [] } });
+      return route.fulfill({ status: 404 });
+    });
+    await stubProviderDestinationFixture(page, hosts, [{ source: providerSource, moduleLocalName: "host",
+      credentialRequired: true }]);
+    await page.goto("/new", { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Host Service", exact: true }).click();
+    await prepareInlineFixture(page);
+    const choice = page.getByTestId("install-connections").getByRole("combobox", { name: "Host / account" });
+    await expect(choice.locator("option[value=host-old]")).toHaveText("Takoserver Rehearsal · https://rehearsal.example.test");
+    await expect(choice.locator("option[value=host-current]")).toHaveText("Takoserver · https://api-staging.example.test");
+    await choice.selectOption("host-current");
+    await expect(page.getByTestId("install-required-connection").first()).toContainText("https://api-staging.example.test");
+    await expect(page.getByTestId("install-plan-target")).toContainText("Takoserver · https://api-staging.example.test");
+    await expect(page.getByTestId("install-plan-target")).not.toContainText("rehearsal.example.test");
+    await assertNoPageErrors(errors);
+  });
+
   for (const errorCode of ["runner_mutation_indeterminate", "apply_failed"] as const) {
     const unknown = errorCode === "runner_mutation_indeterminate";
     test(`install review ${unknown ? "holds an unknown Apply outcome" : "offers retry after a definite Apply failure"}`, async ({ page }) => {

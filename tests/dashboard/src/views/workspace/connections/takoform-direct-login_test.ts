@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import {
   hostInputOrigin,
   savedHostOrigin,
+  verifiedInstallHostOrigin,
   hostTargetChanged,
   normalizedHttpsOrigin,
   resolveDirectLoginReconnectConfig,
@@ -13,9 +14,37 @@ import {
 import { jaConnections } from "../../../../../../dashboard/src/i18n/connections/ja.ts";
 import { enConnections } from "../../../../../../dashboard/src/i18n/connections/en.ts";
 import type {
+  ProviderConnection,
   TakoformV1DirectLoginCatalog,
   TakoformV1PresetHost,
 } from "../../../../../../dashboard/src/lib/control-api-connections.ts";
+
+test("Store install resolves only the selected verified actor-owned Host origin", () => {
+  const host = (id: string, endpoint: string) => ({
+    id, ownerAccountId: "account-a", workspaceId: "workspace-a", scope: "workspace",
+    provider: "custom.example/acme/host", providerSource: "custom.example/acme/host",
+    credentialRecipe: { id: "takoform-v1", authMode: "direct_login", secretPartition: "fixture" },
+    displayName: id === "old" ? "Takoserver Rehearsal" : "Takoserver",
+    status: "verified", materialization: "sealed", envNames: [],
+    scopeHints: { providerSettings: { endpoint } },
+    createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+  }) as ProviderConnection;
+  const old = host("old", "https://rehearsal.example.test");
+  const current = host("current", "https://api-staging.example.test");
+  const rows = [old, current];
+  const selected = (id: string, status = "verified") =>
+    verifiedInstallHostOrigin(rows, { id, status }, current.providerSource, "account-a", "workspace-a");
+  expect(selected("old")).toBe("https://rehearsal.example.test");
+  expect(selected("current")).toBe("https://api-staging.example.test");
+  expect(selected("old", "expired")).toBeUndefined();
+  expect(verifiedInstallHostOrigin(rows, { id: "old" }, current.providerSource, "other", "workspace-a")).toBeUndefined();
+  expect(verifiedInstallHostOrigin(rows, { id: "old" }, current.providerSource, "account-a", "other")).toBeUndefined();
+  expect(verifiedInstallHostOrigin(rows, { id: "old" }, "custom.example/other/host", "account-a", "workspace-a")).toBeUndefined();
+  expect(verifiedInstallHostOrigin([{ ...old, status: "revoked" }], { id: "old" }, current.providerSource,
+    "account-a", "workspace-a")).toBeUndefined();
+  expect(verifiedInstallHostOrigin([host("old", "https://host.example.test/path?token=fixture")],
+    { id: "old" }, current.providerSource, "account-a", "workspace-a")).toBeUndefined();
+});
 
 const dashboardRoot = resolve(
   import.meta.dir,

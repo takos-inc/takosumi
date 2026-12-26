@@ -48,6 +48,7 @@ import { providerConnectionStatusLabel } from "../../lib/labels.ts";
 import { useInstallRunnerReview, runnerReviewMessage } from "./install-runner-review.ts";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { listConnections } from "../../lib/control-api-connections-read.ts";
+import { verifiedInstallHostOrigin } from "../workspace/connections/takoform-direct-login.ts";
 import { ExecutionRecovery } from "./ExecutionRecovery.tsx";
 import { customerRunnerConsent, installDestination, installExecutionDecision } from "./install-destination.ts";
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
@@ -531,6 +532,7 @@ function PlanPreview(props: {
 function PlanReview(props: {
   readonly attempt: InstallAttempt;
   readonly action: ReviewRun;
+  readonly hostOriginFor: (selected: { readonly id: string; readonly status?: string }, providerSource: string) => string | undefined;
   readonly fromStore: boolean;
   readonly statusMount?: HTMLElement;
   readonly detailsMount?: HTMLElement;
@@ -690,7 +692,10 @@ function PlanReview(props: {
     const value = field?.set && field.sensitive === false && typeof field.value === "string" ? field.value : undefined;
     const parsed = value && URL.canParse(value) ? new URL(value) : undefined;
     const url = parsed?.protocol === "https:" && !parsed.port && parsed.origin === value ? value : undefined;
-    return { destinations: installDestinations(connections), url };
+    return { destinations: installDestinations(connections.map((connection) => ({
+      ...connection,
+      hostOrigin: props.hostOriginFor({ id: connection.connectionId }, connection.provider),
+    }))), url };
   };
   const placeStatus = (content: JSX.Element) => props.statusMount
     ? <Portal mount={props.statusMount}>{content}</Portal>
@@ -1064,6 +1069,30 @@ export function InstallScreen(props: {
   const sameKeys = (left: readonly string[], right: readonly string[]) =>
     left.length === right.length && left.every((key, index) => key === right[index]);
   const rows = () => props.attempt.connectionRows();
+  const hostOriginScope = createMemo(() => {
+    const current = plan();
+    if (!current) return;
+    const ids = [...new Set([
+      ...rows().flatMap((row) => row.candidates.map((candidate) => candidate.id)),
+      ...(summary()?.connections.map((connection) => connection.connectionId) ?? []),
+    ])].sort();
+    return ids.length ? JSON.stringify([current.id, current.generation, current.createdBy,
+      current.workspaceId, ids]) : undefined;
+  });
+  const [hostConnections] = createResource(hostOriginScope, async (scope) => {
+    const current = plan()!;
+    const session = currentSessionCheck();
+    const isCurrent = () => !disposed && session() && hostOriginScope() === scope;
+    const connections = await listConnections(current.workspaceId || undefined, { cache: "no-store", isCurrent });
+    return { isCurrent, connections };
+  });
+  const hostOriginFor = (selected: { readonly id: string; readonly status?: string }, providerSource: string) => {
+    const read = settledOrUndefined(hostConnections);
+    const current = plan();
+    return read?.isCurrent() && current
+      ? verifiedInstallHostOrigin(read.connections, selected, providerSource, current.createdBy, current.workspaceId)
+      : undefined;
+  };
   // Expired rows are never candidates. Keep one value-free lookup per
   // incomplete sheet and do not send an answer when the settings tab closes.
   const missingScope = createMemo(() => {
@@ -1202,7 +1231,8 @@ export function InstallScreen(props: {
           when={choosable()}
           fallback={
             <Show when={selected()}>
-              {(connection) => <p class="iv-connection-name">{installConnectionLabel(requirement().provider, connection().id, connection().displayName)}</p>}
+              {(connection) => <p class="iv-connection-name">{installConnectionLabel(requirement().provider, connection().id, connection().displayName,
+                hostOriginFor(connection(), requirement().provider))}</p>}
             </Show>
           }
         >
@@ -1224,14 +1254,16 @@ export function InstallScreen(props: {
               <For each={requirement().candidates}>
                 {(candidate) => (
                   <option value={candidate.id} selected={candidate.id === selected()?.id}>
-                    {installConnectionLabel(requirement().provider, candidate.id, candidate.displayName)}
+                    {installConnectionLabel(requirement().provider, candidate.id, candidate.displayName,
+                      hostOriginFor(candidate, requirement().provider))}
                   </option>
                 )}
               </For>
               <Show when={selected() && !requirement().candidates.some((candidate) => candidate.id === selected()!.id) ? selected() : undefined}>
                 {(optimistic) => (
                   <option value={optimistic().id} selected>
-                    {installConnectionLabel(requirement().provider, optimistic().id, optimistic().displayName)}
+                    {installConnectionLabel(requirement().provider, optimistic().id, optimistic().displayName,
+                      hostOriginFor(optimistic(), requirement().provider))}
                   </option>
                 )}
               </Show>
@@ -1661,6 +1693,7 @@ export function InstallScreen(props: {
       const selected = row && resolvedSelectedCandidate(row);
       return row && selected ? [{
         provider: row.provider, connectionId: selected.id, displayName: selected.displayName,
+        hostOrigin: hostOriginFor(selected, row.provider),
       }] : [];
     });
   });
@@ -1758,7 +1791,8 @@ export function InstallScreen(props: {
                       <Badge>{t("installStore.interfaces.automatic")}</Badge>
                     </Show>
                   </div>
-                  <p class="iv-connection-name">{installConnectionLabel(connection.provider, connection.connectionId, connection.displayName)}</p>
+                  <p class="iv-connection-name">{installConnectionLabel(connection.provider, connection.connectionId, connection.displayName,
+                    hostOriginFor({ id: connection.connectionId }, connection.provider))}</p>
                   <DestinationHint attempt={props.attempt} providers={[connection.provider]} />
                 </article>
               )}
@@ -1842,6 +1876,7 @@ export function InstallScreen(props: {
             <PlanReview
               attempt={props.attempt}
               action={action()}
+              hostOriginFor={hostOriginFor}
               fromStore={props.fromStore}
               statusMount={statusMount()}
               detailsMount={detailsMount()}

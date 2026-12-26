@@ -72,6 +72,24 @@ export function savedHostOrigin(connection: ExistingConnectionHint): string | un
   return hostInputOrigin(settings ?? config);
 }
 
+/** A public Host origin may be shown only for the same verified connection and actor. */
+export function verifiedInstallHostOrigin(
+  connections: readonly ProviderConnection[],
+  selected: { readonly id: string; readonly status?: string },
+  providerSource: string,
+  ownerAccountId: string,
+  workspaceId: string,
+): string | undefined {
+  if (selected.status !== undefined && selected.status !== "verified") return undefined;
+  const connection = connections.find((row) => row.id === selected.id);
+  if (!connection || connection.status !== "verified" ||
+    connection.ownerAccountId !== ownerAccountId ||
+    !sameProviderSource(connection.providerSource, providerSource) ||
+    !(connection.scope === "personal" && connection.workspaceId === undefined ||
+      connection.scope === "workspace" && connection.workspaceId === workspaceId)) return undefined;
+  return savedHostOrigin(connection);
+}
+
 function isActiveUserConnection(connection: ExistingConnectionHint): boolean {
   if (connection.scope === "operator") return false;
   return (
