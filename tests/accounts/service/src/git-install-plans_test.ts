@@ -1294,6 +1294,9 @@ test("paid Plan and Apply need a distinct current confirmation before Capsule an
     installPlan: expect.objectContaining({ id }),
   }));
   expect(items[0].planExecutionReview).toBeUndefined();
+  const status = await fixture.requestAsSession(`/api/v1/install-plans/${id}?summary=0`, "GET");
+  expect(status.status).toBe(200);
+  expect((await status.json()).planExecutionReview).toBeUndefined();
   expect(listingReads).toEqual([]);
   fixture.operations.readOperatorInstallExecutionReview = readOffer;
   const patch = (review?: unknown) => fixture.requestAsSession(`/api/v1/install-plans/${id}`, "PATCH", {

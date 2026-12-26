@@ -5204,7 +5204,8 @@ async function installPlanResponseFor(
     invalidated,
     reviewSummary,
   );
-  const planExecutionReview = includePlanReview ? await planApplyReviewForSheet(ctx, stored) : undefined;
+  const planExecutionReview = includePlanReview && !omitSummary
+    ? await planApplyReviewForSheet(ctx, stored) : undefined;
   const reviewed = planExecutionReview ? { ...response, planExecutionReview } : response;
   if (backgroundInstall) return { ...reviewed, backgroundInstall };
   if (direct && !invalidated && canRequestBackgroundInstall(ctx, stored)) {

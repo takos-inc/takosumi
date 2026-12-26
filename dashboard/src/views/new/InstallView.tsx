@@ -174,9 +174,14 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
       navigate(-1);
     };
   };
-  // Do not asynchronously load remembered install attempts on Store or fresh
-  // candidate pages; direct attempt URLs read their own attempt directly.
-  const showActivities = () => false;
+  // The Store reserves its existing card action while the bounded, owner-
+  // scoped reader checks submitted attempts. No receipt creates a new card
+  // or starts work. A direct attempt owns its own read, and the empty Git
+  // form has no repository to match.
+  const showActivities = createMemo(() =>
+    !installAttemptId(location.search) && !legacyCapsuleLocator(location.search) &&
+    location.pathname + location.search !== GIT_INSTALL_ENTRY
+  );
   const installActivity = createInstallActivityFeed(() => ({
     principalId: props.principalId, accountId: props.accountId,
     workspaceId: currentWorkspaceId() || undefined,
