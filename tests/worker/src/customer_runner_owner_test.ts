@@ -9,6 +9,12 @@ import { seedCapsuleModel, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority } f
 import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-control/connection_runner.ts";
 import { D1AppOwnershipStore } from "../../../core/domains/app-ownership/store.ts";
 import { readCurrentCustomerRunnerProfile, readCurrentCustomerRunnerTask } from "../../../deploy/cloudflare/customer-runner-owner.ts";
+import customerRunnerAuthority from "../../../deploy/cloudflare/customer-runner-authority-entry.ts";
+import { cloudflareCustomerRunnerAuthorityFor, customerRunnerRegistrationsFor } from "../../../worker/src/customer_runner_env.ts";
+import { ownerRunnerComposition } from "../../../worker/src/customer_runner_registration.ts";
+import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
+import { currentD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_runner_registrations.ts";
+import { validateCloudflareContainerConnection } from "../../../providers/cloudflare/container-launch.ts";
 import { createD1CustomerRunnerRegistrationPort } from "../../../worker/src/d1_customer_runner_registrations.ts";
 import { readD1CustomerRunnerApprovedTask, writeD1CustomerRunnerApproval } from "../../../worker/src/d1_customer_runner_approval.ts";
 import { claimD1ConnectionLaunch } from "../../../worker/src/d1_connection_runner.ts";
@@ -131,6 +137,9 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
   }, "2026-10-15T00:00:00.000Z");
   await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
   await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  await f.store.putWorkspaceMember({ id: "wsm_cf_authority", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
   const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
     profileId: f.profileId, imagePolicy: f.options.imagePolicy,
     canRunInWorkspace: f.options.canRunInWorkspace };
@@ -175,7 +184,26 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
   await expect(writeD1CustomerRunnerApproval(f.options, host, invocation, control)).rejects.toThrow("unavailable");
   await f.db.prepare("update git_install_plans set record_json=? where id=?")
     .bind(JSON.stringify(plan),planId).run();
-  const issued = await writeD1CustomerRunnerApproval(f.options, host, invocation, control);
+  const cloudflarePin = { kind: "cloudflare", profileId: f.profileId,
+    connectionId: connection.id, ownerAccountId: owner, workspaceId,
+    executorId: target.executorId, imageDigest: target.imageDigest, accountId,
+    imageName: "CustomerRunner", instance: "lite",
+    serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST", label: "Customer Cloudflare" };
+  const mainEnv = { TAKOSUMI_CONTROL_DB: f.db,
+    TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST: authority.controllerArtifact.digest,
+    TAKOSUMI_RUNNER_ARTIFACT_DIGEST: authority.runnerArtifact.digest,
+    TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST: authority.executorArtifact.digest,
+    TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([cloudflarePin]),
+    CUSTOMER_RUNNER_CLOUD_HOST: { fetch: async () => new Response(null, { status: 503 }) },
+  } as unknown as CloudflareWorkerEnv;
+  const receiptStorage = {
+    get: async (key: string) => key === "run"
+      ? { kind: "takosumi.opentofu-run-owner@v1", workspaceId, runId, status: "running" }
+      : undefined,
+    sync: async () => {}, transaction: async (callback: (store: unknown) => unknown) => callback({}),
+  } as unknown as Parameters<typeof ownerRunnerComposition>[2];
+  const composed = ownerRunnerComposition(mainEnv, customerRunnerRegistrationsFor(mainEnv), receiptStorage);
+  const issued = await composed.connectionRunners![0]!.host.authorize(invocation, control);
   expect(issued.executionApproved && issued.spendingApproved).toBe(true);
   expect(JSON.stringify((await f.db.prepare("select * from customer_runner_task_approvals").all()).results))
     .not.toContain(leaseToken);
@@ -186,9 +214,35 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
   expect((await reader(invocationDigest))?.approval.approvalId).toBe(issued.approvalId);
   const handler = createCustomerRunnerOwnerHandler({ ...f.options, readApprovedTask: reader });
   expect((await f.query("task", { invocationDigest, nonce: crypto.randomUUID() }, handler)).status).toBe(200);
+  const authorityEnv = { TAKOSUMI_CONTROL_DB: f.db,
+    TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(cloudflarePin) };
+  const queryAuthority = () => customerRunnerAuthority.fetch(new Request(
+    `https://customer-runner-owner.internal/v1/runner-owner/task`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ invocationDigest, nonce: crypto.randomUUID() }),
+    }), authorityEnv);
+  const ownerAuthority = cloudflareCustomerRunnerAuthorityFor(authorityEnv);
+  expect(validateCloudflareContainerConnection(await f.store.getConnection(connection.id), accountId)).toMatchObject({ ok: true });
+  expect(await ownerAuthority.options.imagePolicy.verify(target)).toMatchObject({ trusted: true, compatible: true });
+  expect(await ownerAuthority.options.canRunInWorkspace(owner, workspaceId)).toBe(true);
+  expect(await currentD1CustomerRunnerEnrollment(f.db, ownerAuthority.host)).toMatchObject({ id: registration.id });
+  expect(await readD1CustomerRunnerApprovedTask(ownerAuthority.options, ownerAuthority.host)(invocationDigest)).toBeDefined();
+  expect((await queryAuthority()).status).toBe(200);
+  const wrongAccountEnv = { ...authorityEnv,
+    TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify({ ...cloudflarePin,
+      accountId: "b".repeat(32) }) };
+  expect((await customerRunnerAuthority.fetch(new Request(
+    "https://customer-runner-owner.internal/v1/runner-owner/profile", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ profileId: f.profileId, nonce: crypto.randomUUID() }),
+    }), wrongAccountEnv)).status).toBe(403);
+  expect((await customerRunnerAuthority.fetch(new Request("https://untrusted.example/v1/runner-owner/task"), authorityEnv)).status).toBe(404);
+  expect((await customerRunnerAuthority.fetch(new Request("https://customer-runner-owner.internal/v1/runner-owner/task"),
+    { TAKOSUMI_CONTROL_DB: f.db })).status).toBe(503);
   await f.db.prepare("update git_install_plans set record_json=? where id=?")
     .bind(JSON.stringify({ ...plan, customerPreparationConsent: undefined }),planId).run();
   expect(await reader(invocationDigest)).toBeUndefined();
+  expect((await queryAuthority()).status).toBe(403);
   await f.db.prepare("update git_install_plans set record_json=? where id=?")
     .bind(JSON.stringify(plan),planId).run();
   await f.db.prepare("update runs set lease_token='revoked' where id=?").bind(runId).run();
@@ -196,6 +250,7 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
   await f.db.prepare("update runs set lease_token=? where id=?").bind(leaseToken,runId).run();
   expect(await port.remove({ subject: owner, id: registration.id, expectedRevision: 1 })).toBe(true);
   expect(await reader(invocationDigest)).toBeUndefined();
+  expect((await queryAuthority()).status).toBe(403);
 });
 
 test("private customer owner refuses an app Run after owner or lease change", async () => {

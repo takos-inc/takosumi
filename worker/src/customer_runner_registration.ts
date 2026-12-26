@@ -1,4 +1,8 @@
 import { remoteRunnerApproval } from "./remote_runner_approval.ts";
+import { writeD1CustomerRunnerApproval } from "./d1_customer_runner_approval.ts";
+import type { D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
+import type { CustomerRunnerOwnerOptions } from "./customer_runner_owner.ts";
+import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
 import { runOwnerReceiptContext } from "./run_owner_receipts.ts";
 import { executionEvidenceAuthorityFromEnv } from "./deploy_control_seam.ts";
 import { enrolledRemoteConnection } from "./remote_connection_runner.ts";
@@ -24,6 +28,7 @@ type RemoteRegistration = {
   readonly profile: Omit<D1RunnerRegistration["profile"], "executionEvidenceAuthority">;
   readonly remote: Omit<Parameters<typeof enrolledRemoteConnection>[1], "profileId" | "imageDigest">;
   readonly takoform?: undefined;
+  readonly cloudflare?: undefined;
   readonly imagePolicy: NonNullable<Host["imagePolicy"]>;
   readonly canRunInWorkspace: Host["canRunInWorkspace"];
   readonly authorize: Host["authorize"];
@@ -35,9 +40,14 @@ type TakoformRegistration = {
     readonly verifyEnrollment?: () => Promise<boolean>;
   };
   readonly remote?: undefined;
+  readonly cloudflare?: undefined;
   readonly imagePolicy: NonNullable<Host["imagePolicy"]>;
   readonly canRunInWorkspace: Host["canRunInWorkspace"];
   readonly authorize: Host["authorize"];
+};
+type CloudflareRegistration = Omit<RemoteRegistration, "authorize" | "cloudflare"> & {
+  readonly cloudflare: Pick<CustomerRunnerOwnerOptions, "accountId" | "imageName" | "instance">;
+  readonly authorize: "cloudflare-owner";
 };
 type Registration = RemoteRegistration | TakoformRegistration;
 
@@ -109,6 +119,9 @@ export type OwnerRunnerRegistration =
   | (Omit<TakoformRegistration, "takoform" | "authorize"> & {
       readonly authorize: Host["authorize"];
       readonly takoform: Omit<TakoformRegistration["takoform"], "contextForRun">;
+    })
+  | (Omit<CloudflareRegistration, "remote"> & {
+      readonly remote: Omit<RemoteRegistration["remote"], "contextForRun">;
     });
 
 export function ownerRunnerComposition(
@@ -133,6 +146,28 @@ export function ownerRunnerComposition(
           if (input.workspaceId !== workspaceId) throw new Error("Customer Runner scope unavailable");
           await contextForRun(input.runId);
           return authorize(input, control);
+        },
+      };
+    }
+    if (item.cloudflare !== undefined) {
+      if (!env.TAKOSUMI_CONTROL_DB || item.remote.origin !== "https://customer-runner.internal") {
+        throw new Error("Cloudflare customer Runner owner is not configured");
+      }
+      const owner: CustomerRunnerOwnerOptions = {
+        db: storedOwnerDatabase(env.TAKOSUMI_CONTROL_DB), target: item.approved.target,
+        profileId: item.approved.profileId, ...item.cloudflare,
+        imagePolicy: item.imagePolicy, canRunInWorkspace: item.canRunInWorkspace,
+      };
+      const host: D1CustomerRunnerHostOption = {
+        hostOptionId: item.approved.profileId, destinationLabel: item.imagePolicy.label,
+        target: item.approved.target, profileId: item.approved.profileId,
+        imagePolicy: item.imagePolicy, canRunInWorkspace: item.canRunInWorkspace,
+      };
+      return { ...item, remote: { ...item.remote, contextForRun },
+        async authorize(input, control) {
+          if (input.workspaceId !== workspaceId) throw new Error("Customer Runner scope unavailable");
+          await contextForRun(input.runId);
+          return writeD1CustomerRunnerApproval(owner, host, input, control);
         },
       };
     }

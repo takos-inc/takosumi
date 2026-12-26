@@ -19,8 +19,11 @@ import {
 import type { CloudflareWorkerEnv } from "./bindings.ts";
 import type { OwnerRunnerRegistration } from "./customer_runner_registration.ts";
 import type { D1LaunchControl } from "./d1_connection_runner.ts";
+import type { CustomerRunnerOwnerOptions } from "./customer_runner_owner.ts";
+import type { D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
 import { createCloudflareD1OpenTofuControlStore } from "./d1_opentofu_store.ts";
 import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
+import { validateCloudflareContainerConnection } from "../../providers/cloudflare/container-launch.ts";
 import {
   normalizeTakoformEgressConfig,
   type TakoformContainerCpu,
@@ -42,6 +45,7 @@ const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 const TOKEN_CONTROL_CHAR_PATTERN = /[\u0000-\u0020\u007f]/u;
 const ALLOWED_CPU_VALUES = new Set<number>([0.25, 0.5, 1, 2, 4]);
 const MAX_SECRET_BYTES = 32_768;
+const CUSTOMER_RUNNER_HOST_ORIGIN = "https://customer-runner.internal";
 
 const ALLOWED_REMOTE_ENTRY_KEYS = new Set([
   "kind",
@@ -89,6 +93,16 @@ const ALLOWED_TAKOFORM_ENTRY_KEYS = new Set([
   "expiresAt",
 ]);
 
+const ALLOWED_CLOUDFLARE_ENTRY_KEYS = new Set([
+  "kind", "profileId", "connectionId", "ownerAccountId", "workspaceId",
+  "executorId", "imageDigest", "accountId", "imageName", "instance",
+  "serviceBindingName", "label", "standardExecutorId", "standardImageDigest",
+  "profileName", "expiresAt",
+]);
+const CLOUDFLARE_ACCOUNT_ID = /^[a-f0-9]{32}$/u;
+const CLOUDFLARE_IMAGE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/u;
+const CLOUDFLARE_INSTANCES = new Set(["lite", "basic", "standard-1", "standard-2", "standard-3", "standard-4"]);
+
 export interface CustomerRemoteRunnerEnvPin {
   readonly kind?: "remote";
   readonly profileId: string;
@@ -135,7 +149,26 @@ export interface CustomerTakoformRunnerEnvPin {
   readonly expiresAt?: number;
 }
 
-export type CustomerRunnerEnvPin = CustomerRemoteRunnerEnvPin | CustomerTakoformRunnerEnvPin;
+export interface CustomerCloudflareRunnerEnvPin {
+  readonly kind: "cloudflare";
+  readonly profileId: string;
+  readonly connectionId: string;
+  readonly ownerAccountId: string;
+  readonly workspaceId: string;
+  readonly executorId: string;
+  readonly imageDigest: string;
+  readonly accountId: string;
+  readonly imageName: string;
+  readonly instance: "lite" | "basic" | "standard-1" | "standard-2" | "standard-3" | "standard-4";
+  readonly serviceBindingName: string;
+  readonly label?: string;
+  readonly standardExecutorId?: string;
+  readonly standardImageDigest?: string;
+  readonly profileName?: string;
+  readonly expiresAt?: number;
+}
+
+export type CustomerRunnerEnvPin = CustomerRemoteRunnerEnvPin | CustomerTakoformRunnerEnvPin | CustomerCloudflareRunnerEnvPin;
 
 type Snapshot = Readonly<{
   raw: unknown;
@@ -330,7 +363,7 @@ function parseCommonFields(
 }
 
 function buildWorkspaceAuthorizer(
-  env: CloudflareWorkerEnv,
+  env: Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB">,
   ownerAccountId: string,
   workspaceId: string,
 ): (accountId: string, candidateWorkspaceId: string) => Promise<boolean> {
@@ -365,6 +398,29 @@ function buildWorkspaceAuthorizer(
       return false;
     }
   };
+}
+
+function cloudflareImagePolicy(
+  env: Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB">,
+  common: ReturnType<typeof parseCommonFields>, accountId: string,
+) {
+  const basePolicy = buildImagePolicy(common);
+  return Object.freeze({ ...basePolicy,
+    async verify(candidate: ConnectionRunnerTarget) {
+      const baseline = await basePolicy.verify(candidate);
+      const db = env.TAKOSUMI_CONTROL_DB;
+      if (!baseline.trusted || !db) return { imageDigest: candidate.imageDigest,
+        trusted: false, compatible: false };
+      try {
+        const store = createCloudflareD1OpenTofuControlStore(storedOwnerDatabase(db),
+          { schemaMode: "predeployed" });
+        const connection = await store.getConnection(common.connectionId);
+        const ok = connection?.ownerAccountId === common.ownerAccountId &&
+          validateCloudflareContainerConnection(connection, accountId).ok;
+        return { imageDigest: candidate.imageDigest, trusted: ok, compatible: ok };
+      } catch { return { imageDigest: candidate.imageDigest, trusted: false, compatible: false }; }
+    },
+  });
 }
 
 function buildImagePolicy(params: {
@@ -473,6 +529,40 @@ function parseRemoteEntry(
     imagePolicy: buildImagePolicy(common),
     canRunInWorkspace: buildWorkspaceAuthorizer(env, common.ownerAccountId, common.workspaceId),
     authorize: "task-owner" as const,
+  });
+}
+
+function parseCloudflareEntry(
+  rawEntry: Record<string, unknown>, env: CloudflareWorkerEnv,
+  seenProfiles: Set<string>, seenExecutors: Set<string>,
+  pinnedBindings: [string, unknown][],
+): OwnerRunnerRegistration {
+  for (const key of Object.keys(rawEntry)) {
+    if (!ALLOWED_CLOUDFLARE_ENTRY_KEYS.has(key)) invalid(`unknown key ${key}`);
+  }
+  const common = parseCommonFields(rawEntry, "Cloudflare Containers", seenProfiles, seenExecutors);
+  const accountId = requireMatchedString(rawEntry, "accountId", CLOUDFLARE_ACCOUNT_ID);
+  const imageName = requireMatchedString(rawEntry, "imageName", CLOUDFLARE_IMAGE_NAME);
+  const instance = requireMatchedString(rawEntry, "instance", /^[a-z0-9-]+$/u);
+  if (!CLOUDFLARE_INSTANCES.has(instance)) invalid("unsupported Cloudflare Container instance");
+  const serviceBindingName = requireMatchedString(rawEntry, "serviceBindingName", SERVICE_BINDING_NAME_PATTERN);
+  if (serviceBindingName === "CUSTOMER_RUNNER_OWNER") invalid("Cloudflare host binding cannot be the owner authority");
+  const client = resolveRunnerFetcherBinding(env, serviceBindingName, pinnedBindings);
+  const target = Object.freeze({ connectionId: common.connectionId,
+    ownerAccountId: common.ownerAccountId, workspaceId: common.workspaceId,
+    executorId: common.executorId, imageDigest: common.imageDigest });
+  const imagePolicy = cloudflareImagePolicy(env, common, accountId);
+  const { executionEvidenceAuthority: _ignored, ...baseProfile } = createDefaultRunnerProfiles(1)[0]!;
+  const profile = Object.freeze({ ...baseProfile,
+    name: common.profileName ?? `Customer Runner (${common.label})`, substrate: "oci-remote",
+    description: "Isolated single-run OCI task on an enrolled customer Cloudflare Container host.",
+  });
+  return Object.freeze({ approved: Object.freeze({ profileId: common.profileId, target }),
+    profile, remote: Object.freeze({ origin: CUSTOMER_RUNNER_HOST_ORIGIN, client }),
+    cloudflare: Object.freeze({ accountId, imageName,
+      instance: instance as CustomerCloudflareRunnerEnvPin["instance"] }),
+    imagePolicy, canRunInWorkspace: buildWorkspaceAuthorizer(env, common.ownerAccountId, common.workspaceId),
+    authorize: "cloudflare-owner" as const,
   });
 }
 
@@ -780,7 +870,52 @@ function parseEntry(
   if (kind === "takoform") {
     return parseTakoformEntry(rawEntry, env, seenProfiles, seenExecutors, pinnedBindings);
   }
+  if (kind === "cloudflare") {
+    return parseCloudflareEntry(rawEntry, env, seenProfiles, seenExecutors, pinnedBindings);
+  }
   invalid(`unsupported kind ${String(kind)}`);
+}
+
+/** One operator-pinned scope for the separately deployed private authority
+ * service. It does not require (or receive) the Container host binding. */
+export function cloudflareCustomerRunnerAuthorityFor(env: {
+  readonly TAKOSUMI_CONTROL_DB?: CloudflareWorkerEnv["TAKOSUMI_CONTROL_DB"];
+  readonly TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER?: string;
+}): { options: CustomerRunnerOwnerOptions; host: D1CustomerRunnerHostOption } {
+  const raw = env.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER;
+  const db = env.TAKOSUMI_CONTROL_DB;
+  if (!db || typeof raw !== "string" || new TextEncoder().encode(raw).byteLength > MAX_CONFIG_BYTES) {
+    invalid("Cloudflare customer owner requires one bounded pin and Control D1");
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { invalid("Cloudflare customer owner pin is malformed"); }
+  if (!isPlainObject(parsed) || parsed.kind !== "cloudflare" ||
+    Object.keys(parsed).some((key) => !ALLOWED_CLOUDFLARE_ENTRY_KEYS.has(key))) {
+    invalid("Cloudflare customer owner requires one closed cloudflare entry");
+  }
+  const common = parseCommonFields(parsed, "Cloudflare Containers", new Set(), new Set());
+  const accountId = requireMatchedString(parsed, "accountId", CLOUDFLARE_ACCOUNT_ID);
+  const imageName = requireMatchedString(parsed, "imageName", CLOUDFLARE_IMAGE_NAME);
+  const instance = requireMatchedString(parsed, "instance", /^[a-z0-9-]+$/u);
+  if (!CLOUDFLARE_INSTANCES.has(instance)) invalid("unsupported Cloudflare Container instance");
+  if (requireMatchedString(parsed, "serviceBindingName", SERVICE_BINDING_NAME_PATTERN) ===
+    "CUSTOMER_RUNNER_OWNER") invalid("Cloudflare host binding cannot be the owner authority");
+  const target = Object.freeze({ connectionId: common.connectionId,
+    ownerAccountId: common.ownerAccountId, workspaceId: common.workspaceId,
+    executorId: common.executorId, imageDigest: common.imageDigest });
+  const imagePolicy = cloudflareImagePolicy({ TAKOSUMI_CONTROL_DB: db }, common, accountId);
+  const canRunInWorkspace = buildWorkspaceAuthorizer({ TAKOSUMI_CONTROL_DB: db },
+    common.ownerAccountId, common.workspaceId);
+  const options: CustomerRunnerOwnerOptions = {
+    db: storedOwnerDatabase(db), target, profileId: common.profileId, accountId,
+    imageName, instance: instance as CustomerCloudflareRunnerEnvPin["instance"],
+    imagePolicy, canRunInWorkspace,
+  };
+  const host: D1CustomerRunnerHostOption = {
+    hostOptionId: common.profileId, destinationLabel: common.label, target,
+    profileId: common.profileId, imagePolicy, canRunInWorkspace,
+  };
+  return { options, host };
 }
 
 /**
@@ -788,8 +923,9 @@ function parseEntry(
  *
  * - Unset (`undefined`) or empty JSON array (`"[]"`) returns an empty array (complete no-op).
  * - Host-code `OwnerRunnerRegistration[]` arrays pass through unchanged.
- * - JSON string configs support `kind: "remote"` (default) and `kind: "takoform"`
- *   (Edge Forms `Container/2.0.0/`), strictly validated fail-closed against closed keys,
+ * - JSON string configs support `kind: "remote"` (default), `kind: "takoform"`
+ *   (Edge Forms `Container/2.0.0/`), and the explicit operator-pinned
+ *   `kind: "cloudflare"` private host mode. They fail closed against closed keys,
  *   pinned digests, live primary-session D1 workspace membership, explicit `CUSTOMER_RUNNER_*`
  *   fetcher bindings, and `CUSTOMER_RUNNER_TOKEN_*` secret bindings.
  */

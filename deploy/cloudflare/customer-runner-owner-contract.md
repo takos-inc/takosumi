@@ -22,3 +22,36 @@ Set non-secret `CUSTOMER_RUNNER_IMAGE_NAME`, `CUSTOMER_RUNNER_IMAGE_DIGEST`, `CU
 One durable task record is written before startup and mutation paths are fenced before forwarding. Uncertain mutations cannot be replayed. The alarm destroys the Container on ticket expiry after a DO restart as well. An unanswered Apply or Destroy is not explicitly retired before expiry.
 
 Cloudflare's [Durable Object Container API](https://developers.cloudflare.com/containers/api/durable-object-container/) defines the lifecycle methods. [Image management](https://developers.cloudflare.com/containers/guides/image-management/) requires named digest-pinned images for the `durable_object` scheduling policy. Operator wiring and customer enrollment remain separate operator work.
+
+## Optional Takosumi wiring for one Cloudflare customer destination
+
+The operator may add one closed `kind: "cloudflare"` entry to the API and
+RunOwner's `TAKOSUMI_CUSTOMER_RUNNERS` catalog. It pins `profileId`, the existing
+`connectionId`, `ownerAccountId`, `workspaceId`, `executorId`, `imageDigest`,
+the verified Cloudflare `accountId`, `imageName`, `instance`, and a dedicated
+`CUSTOMER_RUNNER_*` `serviceBindingName` bound to the private Container host
+Worker. The origin is fixed to `https://customer-runner.internal`; the entry
+cannot set a URL, token, alternate image, or a generic Provider launcher.
+Optional `label`, `standardExecutorId`, `standardImageDigest`, `profileName`,
+and `expiresAt` follow the same reviewed profile contract. The existing Docker
+`kind: "remote"` and Takoform modes retain their separate configuration and
+approval paths.
+
+Deploy `customer-runner-authority-entry.ts` as a **separate, optional private
+Service Binding target**. Give it only the same Control D1 binding and one
+`TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER` JSON object with the exact
+Cloudflare pin above. The authority entry does not need the Container host
+Service Binding and accepts no profile or account selector from a request.
+Bind the host Worker's `CUSTOMER_RUNNER_OWNER` to this authority Worker. The
+Platform entrypoint does not import this module; no public route, custom
+domain, workers.dev, or preview endpoint may point to either private Worker.
+
+The API and RunOwner use the same pinned catalog. A verified Provider
+Connection must prove `runner.oci.launch` and the exact authoritative
+Cloudflare account; a Provider source alone is insufficient. After a physical
+Run lease is admitted, the RunOwner's host authorization writes one D1 approval
+only when the exact registration, Connection revision and that Run's persisted
+execution consent still match. The authority Worker only reads that approval;
+withdrawal of consent, registration, Connection or lease closes the private
+task. Registration itself does not approve a Run or change its deployment
+destination. Supply no Cloudflare API credential to the guest Container.

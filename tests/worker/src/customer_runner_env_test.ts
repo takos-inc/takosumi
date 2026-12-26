@@ -19,6 +19,8 @@ import {
 import type { CloudflareWorkerEnv, R2Bucket } from "../../../worker/src/bindings.ts";
 import {
   customerRunnerRegistrationsFor,
+  cloudflareCustomerRunnerAuthorityFor,
+  type CustomerCloudflareRunnerEnvPin,
   type CustomerRemoteRunnerEnvPin,
   type CustomerRunnerEnvPin,
   type CustomerTakoformRunnerEnvPin,
@@ -172,6 +174,49 @@ function baseTakoformPin(
     ...overrides,
   };
 }
+
+test("explicit Cloudflare customer Runner pin uses only the private host binding and fixed origin", async () => {
+  const { db } = await seedD1();
+  const pin: CustomerCloudflareRunnerEnvPin = {
+    kind: "cloudflare", profileId: "oci-" + "c".repeat(64),
+    connectionId: CONNECTION_ID, ownerAccountId: OWNER, workspaceId: WORKSPACE,
+    executorId: "cloudflare.customer_1", imageDigest: IMAGE_DIGEST,
+    accountId: "a".repeat(32), imageName: "CustomerRunner", instance: "lite",
+    serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST", label: "Customer Cloudflare",
+  };
+  const fetcher = { async fetch() { return new Response(null, { status: 503 }); } };
+  const env = { ...releasePinEnv(), TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([pin]), CUSTOMER_RUNNER_CLOUD_HOST: fetcher } as unknown as CloudflareWorkerEnv;
+  const [registration] = customerRunnerRegistrationsFor(env);
+  expect(registration?.remote?.origin).toBe("https://customer-runner.internal");
+  expect(registration?.cloudflare).toEqual({ accountId: pin.accountId,
+    imageName: pin.imageName, instance: pin.instance });
+  expect(registration?.authorize).toBe("cloudflare-owner");
+  expect(await registration?.imagePolicy.verify({ connectionId: CONNECTION_ID,
+    ownerAccountId: OWNER, workspaceId: WORKSPACE,
+    executorId: pin.executorId, imageDigest: IMAGE_DIGEST })).toMatchObject({ trusted: false });
+  expect(cloudflareCustomerRunnerAuthorityFor({ TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(pin) }).options.profileId)
+    .toBe(pin.profileId);
+  for (const invalidPin of [
+    { ...pin, remoteOrigin: "https://attacker.example" },
+    { ...pin, imageRef: "runner:latest" },
+    { ...pin, accountId: "b" },
+    { ...pin, instance: "unknown" },
+    { ...pin, serviceBindingName: "HOSTED" },
+    { ...pin, serviceBindingName: "CUSTOMER_RUNNER_OWNER" },
+  ]) {
+    expect(() => customerRunnerRegistrationsFor({ ...releasePinEnv(), TAKOSUMI_CONTROL_DB: db,
+      TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([invalidPin]), CUSTOMER_RUNNER_CLOUD_HOST: fetcher,
+    } as unknown as CloudflareWorkerEnv)).toThrow();
+  }
+  expect(() => customerRunnerRegistrationsFor({ ...releasePinEnv(), TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([pin]),
+  } as unknown as CloudflareWorkerEnv)).toThrow("missing from Worker env");
+  expect(() => cloudflareCustomerRunnerAuthorityFor({ TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify([pin]),
+  })).toThrow("one closed cloudflare entry");
+});
 
 // Keep union export type-checked for callers importing CustomerRunnerEnvPin.
 const _pinTypeCheck: CustomerRunnerEnvPin | undefined = undefined;
