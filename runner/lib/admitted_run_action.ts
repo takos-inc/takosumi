@@ -20,6 +20,10 @@ import { runPlan, runReviewedPlanApply } from "./plan_apply.ts";
 import { runCompatibilityCheck } from "./compatibility.ts";
 import { classifyOpenTofuFailure } from "./exec.ts";
 import { PROVIDER_LOCK_RESTORE_DIGEST_HEADER } from "./transport.ts";
+import {
+  runnerComputeReceiptHeaders,
+  type RunnerComputePhase,
+} from "./compute_receipt.ts";
 
 /** Execute an admitted action through its response and refresh teardown. */
 export async function executeAdmittedRunnerAction(
@@ -30,6 +34,7 @@ export async function executeAdmittedRunnerAction(
   requestRedactionValues: string[],
   dependencies: { readonly runtimeSecretFileSystem?: Partial<RuntimeSecretFileSystem> },
   completeLocalMutation: typeof commitLocalMutation | undefined,
+  computeReceiptNonce?: string,
 ): Promise<Response> {
   const mutationRedactionScope =
     action === "plan" || action === "apply" || action === "destroy";
@@ -56,6 +61,13 @@ export async function executeAdmittedRunnerAction(
       );
       setRunRedactionValues(runId, requestRedactionValues);
     }
+    const computePhase: RunnerComputePhase | undefined =
+      action === "compatibility_check" || action === "compatibility_check_mirror_only"
+        ? "compatibility_check"
+        : action === "plan" || action === "apply" || action === "destroy"
+          ? action
+          : undefined;
+    const commandStartedAt = performance.now();
     const result =
       action === "compatibility_check" || action === "compatibility_check_mirror_only"
         ? await runCompatibilityCheck(
@@ -81,6 +93,7 @@ export async function executeAdmittedRunnerAction(
                   request.headers.get(PROVIDER_LOCK_RESTORE_DIGEST_HEADER) ??
                     undefined,
                 );
+    const commandDurationMs = performance.now() - commandStartedAt;
     if ((action === "apply" || action === "destroy") && completeLocalMutation) {
       const completion = await completeLocalMutation(
         runId,
@@ -101,9 +114,17 @@ export async function executeAdmittedRunnerAction(
         );
       }
     }
-    return Response.json(result, {
-      status: result.exitCode === 0 ? 200 : 500,
-    });
+    const status = result.exitCode === 0 ? 200 : 500;
+    const headers = status === 200 && computeReceiptNonce && computePhase &&
+        !request.signal.aborted
+      ? runnerComputeReceiptHeaders({
+          attemptNonce: computeReceiptNonce,
+          runId,
+          phase: computePhase,
+          durationMs: commandDurationMs,
+        })
+      : undefined;
+    return Response.json(result, { status, ...(headers ? { headers } : {}) });
   } catch (error) {
     const errorText = error instanceof Error ? error.message : String(error);
     const errorCode = classifyOpenTofuFailure(errorText, "runtime");

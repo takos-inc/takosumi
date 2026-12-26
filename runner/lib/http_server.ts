@@ -40,6 +40,10 @@ import {
   handleStateArtifactRequest,
 } from "./artifacts.ts";
 import { executeAdmittedRunnerAction } from "./admitted_run_action.ts";
+import {
+  runnerComputeAttemptNonce,
+  runnerComputeReceiptHeaders,
+} from "./compute_receipt.ts";
 import type { RuntimeSecretFileSystem } from "./runtime_secrets.ts";
 import {
   assertRunRootOwnershipFor,
@@ -205,6 +209,7 @@ async function handleRunnerRequestBody(
       process.env.TAKOSUMI_RUNNER_AUTH_TOKEN ??
       ""
     ).trim();
+    const runnerAuthConfigured = expectedRunnerAuth.length > 0;
     if (expectedRunnerAuth.length > 0) {
       const authHeader = request.headers.get("authorization") ?? "";
       const bearerMatch = /^Bearer\s+(\S+)$/iu.exec(authHeader.trim());
@@ -600,8 +605,20 @@ async function handleRunnerRequestBody(
     }
     if (isSourceSyncRequest(body.request)) {
       return await withRunDeadlineMarker(await guardedNonMutationPost(runId, async () => { try {
+        const startedAt = performance.now();
         const result = await runSourceSync(runId, body.request, request.signal);
-        return Response.json(result, { status: 200 });
+        const attemptNonce = runnerAuthConfigured
+          ? runnerComputeAttemptNonce(request.headers)
+          : undefined;
+        const headers = attemptNonce && !request.signal.aborted
+          ? runnerComputeReceiptHeaders({
+              attemptNonce,
+              runId,
+              phase: "source_sync",
+              durationMs: performance.now() - startedAt,
+            })
+          : undefined;
+        return Response.json(result, { status: 200, ...(headers ? { headers } : {}) });
       } catch (error) {
         return Response.json(
           {
@@ -722,6 +739,7 @@ async function handleRunnerRequestBody(
           (action === "apply" || action === "destroy")
           ? completeLocalMutation
           : undefined,
+        runnerAuthConfigured ? runnerComputeAttemptNonce(request.headers) : undefined,
       );
     return await withRunDeadlineMarker(
       action === "apply" || action === "destroy"
