@@ -174,38 +174,33 @@ the corresponding Connection and meeting that provider's version requirement.
 
 ## Generate connection settings from an OpenTofu schema
 
-An operator can add a guided form without writing dashboard code. In a clean,
-isolated workspace with an already verified provider package, collect
+An operator can add a guided form without writing dashboard code. The snapshot
+tool only reads JSON from stdin: it does not install or execute a provider, use
+the Docker socket, or depend on providers bundled in a Runner image. Collect
 [`tofu providers schema -json`](https://opentofu.org/docs/cli/commands/providers/schema/)
-without credentials. Verify the package source and exact version against the
-lock file or the reviewed build first. The schema's own version describes its
-structure and cannot establish the package version. The default snapshot command reads
-JSON from stdin without installing or executing a plugin.
+without credentials from an operator-approved isolated runner. First resolve
+the provider from the module's `required_providers` and `.terraform.lock.hcl`;
+verify the exact source and version selected by OpenTofu. The schema's own
+format version describes its structure and cannot establish the provider
+package version. Do not run an unreviewed provider on a workstation or give it
+account credentials, host mounts, or unrestricted network access.
 
 ```bash
 bun scripts/provider-config-snapshot.ts registry.example.com/team/cloud 2.1.0 \
   < schema.json > recipes/provider-schemas/cloud-2.1.0.json
 ```
 
-Alternatively, collect a release already present in a trusted local Runner
-image's packed filesystem mirror. Use the immutable local Docker image ID
-after verifying the image and its package provenance. This operator command
-executes the plugin on a local Docker host. Never pass a user-selected image
-or execute unreviewed packages.
-
-```bash
-bun scripts/provider-config-snapshot.ts registry.example.com/team/cloud 2.1.0 \
-  --mirror-image "$REVIEWED_RUNNER_IMAGE_ID" > cloud-candidate.json
-```
-
-The collector uses an empty temporary filesystem without external network
-access or host mounts. It clears the guest environment, verifies the archive
-against the mirror's SHA-256, initializes only from the mirror, and checks
-the selected source and version before reading the configuration schema.
-The candidate records the platform, image and package digest. The digest
-comes from the reviewed image and cannot independently prove its origin.
-A missing package fails without a Registry fallback. Review the candidate
-before copying it into `recipes/provider-schemas/`.
+Schema collection and presentation are separate from provider distribution.
+OpenTofu resolves providers on demand from each module's declared requirements
+and lock file; a Runner image must not need a pre-bundled provider mirror.
+Collect a candidate only after the exact locked package has been acquired and
+verified, inside the approved isolated provider execution environment. Keep
+that environment offline while the provider runs. Supply the source and exact
+version recorded in the module lock when filtering its schema. The snapshot
+tool checks that the schema contains that source and emits only safe scalar
+input metadata; the arguments do not attest to the provider binary or replace
+lock-file verification. Review the candidate before copying it into
+`recipes/provider-schemas/`.
 
 Review the snapshot, then add a selection under the auth mode's
 `presentation` in `recipes/providers/*.yaml`. Keep the recipe's credential

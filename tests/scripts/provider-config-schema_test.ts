@@ -1,7 +1,7 @@
-import { collectMirrorSnapshot } from "../../scripts/lib/provider-config-mirror.ts";
 import { expect, test } from "bun:test";
 import { providerConfigPresentation, providerConfigSnapshot } from "../../scripts/lib/provider-config-schema.ts";
 import { providerConfigValue, providerSetupOptionsFromCredentialRecipes } from "../../dashboard/src/views/account/lib/connections.ts";
+import { resolve } from "node:path";
 
 const source = "private.example/team/cloud";
 const version = "2.1.0";
@@ -73,46 +73,42 @@ test("third-party config fields preserve scalar types and never convert the cred
   }
 });
 
-const image = "sha256:" + "b".repeat(64);
-const release = { ...raw, digest: "zh:" + "a".repeat(64), platform: "linux_amd64", selected: { [source]: version } };
-
-test("offline collection returns reviewed scalar candidates and the exact package identity", async () => {
-  const collected = await collectMirrorSnapshot(source, version, image, async (args) => {
-    for (const flag of ["--pull=never", "--network=none", "--read-only", "--user=bun", "--cap-drop=ALL", "--rm"]) {
-      expect(args).toContain(flag);
-    }
-    expect(args.slice(args.indexOf(image), args.indexOf(image) + 2)).toEqual([image, "-i"]);
-    expect(args.slice(-2)).toEqual([source, version]);
-    expect(args.some((value) => /^(-v|--volume|--mount|--env|--publish)/.test(value))).toBe(false);
-    return JSON.stringify(release);
+test("snapshot CLI accepts sanitized schema JSON and does not collect or execute a provider", async () => {
+  const cwd = resolve(import.meta.dir, "../..");
+  const child = Bun.spawn([process.execPath, "scripts/provider-config-snapshot.ts", source, version], {
+    cwd,
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
   });
-  expect(collected).toEqual({ ...snapshot, package: { image, platform: release.platform, digest: release.digest } });
-  expect(providerConfigPresentation(collected, selection, [source])).toEqual(providerConfigPresentation(snapshot, selection, [source]));
+  child.stdin.write(JSON.stringify(raw));
+  child.stdin.end();
+  const [exitCode, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  expect(exitCode).toBe(0);
+  expect(stderr).toBe("");
+  expect(JSON.parse(stdout)).toEqual(snapshot);
+  expect(stdout).not.toContain("api_token");
+  expect(stdout).not.toContain("untrusted text");
+
+  const refused = Bun.spawn(
+    [process.execPath, "scripts/provider-config-snapshot.ts", source, version, "--mirror-image", "sha256:" + "b".repeat(64)],
+    { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+  );
+  const [refusedCode, refusedStdout, refusedStderr] = await Promise.all([
+    refused.exited,
+    new Response(refused.stdout).text(),
+    new Response(refused.stderr).text(),
+  ]);
+  expect(refusedCode).not.toBe(0);
+  expect(refusedStdout).toBe("");
+  expect(refusedStderr).toContain("usage: bun scripts/provider-config-snapshot.ts SOURCE VERSION < schema.json");
 });
 
-test("collection refuses invalid identifiers before Docker and mismatched provider selections after it", async () => {
-  let invocations = 0;
-  for (const [address, pin, id] of [
-    ["team/cloud", version, image], ["terraform.io/builtin/terraform", version, image],
-    ["private.example/../cloud", version, image], [source, ">= 1.0", image], [source, version, "latest"],
-    [source, version + "\n", image],
-  ]) {
-    await expect(collectMirrorSnapshot(address, pin, id, async () => { invocations++; return ""; })).rejects.toThrow();
-  }
-  expect(invocations).toBe(0);
-  for (const override of [
-    { selected: { [source]: "2.1.1" } }, { selected: { "other.example/team/cloud": version } },
-    { selected: { [source]: version, "other.example/team/cloud": version } }, { digest: "unverified" },
-    { platform: "unknown" },
-  ]) {
-    await expect(collectMirrorSnapshot(source, version, image, async () => JSON.stringify({ ...release, ...override })))
-      .rejects.toThrow("identity mismatch");
-  }
-  await expect(collectMirrorSnapshot(source, version, image, async () => "plugin-supplied message"))
-    .rejects.toThrow("Invalid schema collection response");
-});
-
-test("committed offline mirror snapshots validate against recipe sources without exposing secret keys", async () => {
+test("committed provider schema snapshots validate against recipe sources without exposing secret keys", async () => {
   const { readFileSync } = await import("node:fs");
   const { resolve } = await import("node:path");
   const schemaDir = resolve(import.meta.dir, "../../recipes/provider-schemas");
