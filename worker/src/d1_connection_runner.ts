@@ -13,6 +13,7 @@ import { RUN_HEARTBEAT_STALE_MS } from "../../core/domains/deploy-control/run_li
 import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
 import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
+import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../core/domains/install-plans/source-reservation.ts";
 import type { D1Database, RunnerHostComposition } from "./bindings.ts";
 import { createCloudflareD1OpenTofuControlStore, verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
 
@@ -28,6 +29,10 @@ export async function claimD1ConnectionLaunch(
   const connection = { ...JSON.parse(row.connection_json), ownerAccountId: input.ownerAccountId };
   if (await stableJsonDigest(connection) !== input.connectionRevision) refused();
   control.signal?.throwIfAborted();
+  if (input.phase === "source_sync") {
+    return claimD1ConnectionSourceLaunch(db, input, control,
+      { lease, approvalDigest, invocationDigest, deadline }, row.connection_json);
+  }
   const eligible = `from runs r join runs p on p.id=?3 and p.space_id=r.space_id and p.installation_id=r.installation_id
       join capsules c on c.id=r.installation_id and c.space_id=r.space_id
       join connections k on k.id=?4 and k.owner_account_id=c.owner_account_id
@@ -77,6 +82,137 @@ export async function claimD1ConnectionLaunch(
       and exists (select 1 from connection_runner_launches l where l.run_id=r.id
         and l.approval_digest=?1 and l.invocation_digest=?2)`)
       .bind(...params).first<{run_id:string}>();
+    if (live?.run_id !== input.runId || Date.now() >= deadline) refused();
+    control.signal?.throwIfAborted();
+  };
+}
+
+/** Source-scope claim: no PlanRun or Capsule is invented before install. */
+async function claimD1ConnectionSourceLaunch(
+  db: D1Database,
+  input: ConnectionRunnerInvocation,
+  control: RunExecutionControl,
+  prepared: Awaited<ReturnType<typeof prepareConnectionLaunch>>,
+  connectionJson: string,
+): Promise<() => Promise<void>> {
+  if (input.computeProvider === "operator" || !input.sourceId ||
+    input.planRunId !== input.runId || input.requestedBy !== input.ownerAccountId ||
+    !input.capsuleId ||
+    (input.ownershipEpoch === undefined) !== (input.appManagementEpoch === undefined)) refused();
+  const sourceRow = await db.prepare(`select record_json, status from sources
+    where id=? and space_id=? and status in ('active','error')`)
+    .bind(input.sourceId, input.workspaceId)
+    .first<{ record_json: string; status: string }>();
+  if (!sourceRow) refused();
+  let source: {
+    id?: string; workspaceId?: string; ownerCapsuleId?: string;
+    createdByInstallPlanId?: string; url?: string; defaultRef?: string; defaultPath?: string;
+  };
+  try { source = JSON.parse(sourceRow.record_json) as typeof source; } catch { refused(); }
+  if (source.id !== input.sourceId || source.workspaceId !== input.workspaceId ||
+    source.ownerCapsuleId !== input.capsuleId || !source.url) refused();
+
+  const appOwned = input.ownershipEpoch !== undefined;
+  let planId: string | null = null;
+  let planJson: string | null = null;
+  if (appOwned) {
+    if (!Number.isSafeInteger(input.ownershipEpoch) || input.ownershipEpoch! < 1 ||
+      !Number.isSafeInteger(input.appManagementEpoch) || input.appManagementEpoch! < 0) refused();
+  } else {
+    planId = source.createdByInstallPlanId ?? null;
+    if (!planId || source.id !== deterministicInstallSourceId(planId) ||
+      source.ownerCapsuleId !== deterministicInitialCapsuleId(planId)) refused();
+    const planRow = await db.prepare(`select record_json from git_install_plans
+      where id=? and workspace_id=? and actor_subject=? and phase='syncing_source'`)
+      .bind(planId, input.workspaceId, input.ownerAccountId).first<{ record_json: string }>();
+    if (!planRow) refused();
+    planJson = planRow.record_json;
+    let plan: {
+      id?: string; workspaceId?: string; actorSubject?: string; createdBy?: string;
+      operation?: string; mode?: string; phase?: string; sourceId?: string;
+      source?: { url?: string; ref?: string; path?: string };
+      options?: { runnerProfileId?: string }; expiresAt?: string;
+      creationAttempted?: boolean;
+    };
+    try { plan = JSON.parse(planJson) as typeof plan; } catch { refused(); }
+    if (plan.id !== planId || plan.workspaceId !== input.workspaceId ||
+      plan.actorSubject !== input.ownerAccountId || plan.createdBy !== input.ownerAccountId ||
+      plan.operation !== "install" || plan.mode !== "attempt" ||
+      plan.phase !== "syncing_source" || plan.creationAttempted ||
+      (plan.sourceId !== undefined && plan.sourceId !== source.id) ||
+      plan.source?.url !== source.url || plan.source?.ref !== source.defaultRef ||
+      plan.source?.path !== source.defaultPath ||
+      plan.options?.runnerProfileId !== input.profileId ||
+      !plan.expiresAt || Date.parse(plan.expiresAt) <= Date.now()) refused();
+  }
+  const { lease, approvalDigest, invocationDigest, deadline } = prepared;
+  const leaseToken = lease.leaseToken;
+  const eligible = `from runs r
+    join sources s on s.id=r.source_id and s.space_id=r.space_id
+    join workspaces w on w.id=r.space_id and w.management_state='active'
+    join connections k on k.id=?6 and k.owner_account_id=?8
+    where r.id=?3 and r.source_id=?4 and r.space_id=?5 and r.installation_id is null
+      and r.type='source_sync' and r.status='running' and r.lease_token=?9
+      and s.record_json=?15 and s.status in ('active','error')
+      and json_extract(s.record_json,'$.status')=s.status
+      and json_extract(s.record_json,'$.id')=s.id
+      and json_extract(s.record_json,'$.workspaceId')=r.space_id
+      and json_extract(s.record_json,'$.ownerCapsuleId')=?16
+      and json_extract(s.record_json,'$.url')=json_extract(r.run_json,'$.url')
+      and k.connection_json=?7 and k.status='verified'
+      and (k.space_id is null or k.space_id=r.space_id)
+      and json_extract(r.run_json,'$.id')=r.id
+      and json_extract(r.run_json,'$.kind')='source_sync'
+      and json_extract(r.run_json,'$.status')=r.status
+      and json_extract(r.run_json,'$.workspaceId')=r.space_id
+      and json_extract(r.run_json,'$.sourceId')=s.id
+      and json_extract(r.run_json,'$.runnerProfileId')=?10
+      and json_extract(r.run_json,'$.actorAccountId')=?8
+      and exists (select 1 from _takosumi_control_schema_maintenance
+        where singleton=1 and active=0 and migration_bypass=0)
+      and typeof(r.heartbeat_at)='integer'
+      and cast(strftime('%s','now') as integer)*1000+cast(substr(strftime('%f','now'),4,3) as integer)
+        < min(?13,r.heartbeat_at+?14)
+      and ${appOwned
+        ? `exists (select 1 from capsules c where c.id=?16 and c.space_id=r.space_id
+            and c.source_id=s.id and c.owner_account_id=?8 and c.management_state='active'
+            and c.status<>'destroyed' and c.ownership_epoch=?19 and c.management_epoch=?20)
+          and json_extract(r.run_json,'$.ownershipEpoch')=?19
+          and json_extract(r.run_json,'$.appManagementEpoch')=?20`
+        : `json_type(r.run_json,'$.ownershipEpoch') is null
+          and json_type(r.run_json,'$.appManagementEpoch') is null
+          and not exists (select 1 from capsules c where c.id=?16)
+          and exists (select 1 from git_install_plans g where g.id=?17
+            and g.workspace_id=r.space_id and g.actor_subject=?8
+            and g.phase='syncing_source' and g.record_json=?18
+            and json_extract(g.record_json,'$.mode')='attempt'
+            and json_extract(g.record_json,'$.operation')='install'
+            and json_extract(g.record_json,'$.createdBy')=?8
+            and json_extract(g.record_json,'$.options.runnerProfileId')=?10
+            and json_extract(g.record_json,'$.creationAttempted') is null
+            and json_extract(g.record_json,'$.expiresAt')>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+            and json_extract(g.record_json,'$.source.url')=json_extract(s.record_json,'$.url')
+            and json_extract(g.record_json,'$.source.ref')=json_extract(s.record_json,'$.defaultRef')
+            and json_extract(g.record_json,'$.source.path')=json_extract(s.record_json,'$.defaultPath'))`}`;
+  const params = [approvalDigest, invocationDigest, input.runId, input.sourceId,
+    input.workspaceId, input.connectionId, connectionJson, input.ownerAccountId,
+    leaseToken, input.profileId, input.executorId,
+    "true", Math.floor(deadline),
+    RUN_HEARTBEAT_STALE_MS, sourceRow.record_json, input.capsuleId,
+    planId, planJson,
+    ...(appOwned ? [input.ownershipEpoch, input.appManagementEpoch] : [])];
+  const claimed = await db.prepare(`insert into connection_runner_launches(run_id, approval_digest, invocation_digest)
+    select r.id, ?1, ?2 ${eligible} on conflict do nothing returning run_id`)
+    .bind(...params).first<{ run_id: string }>();
+  if (claimed?.run_id !== input.runId || Date.now() >= deadline) refused();
+  control.signal?.throwIfAborted();
+  return async () => {
+    control.signal?.throwIfAborted();
+    if (Date.now() >= deadline || control.runLease?.leaseToken !== leaseToken) refused();
+    const live = await storedOwnerDatabase(db).prepare(`select r.id as run_id ${eligible}
+      and exists (select 1 from connection_runner_launches l where l.run_id=r.id
+        and l.approval_digest=?1 and l.invocation_digest=?2)`)
+      .bind(...params).first<{ run_id: string }>();
     if (live?.run_id !== input.runId || Date.now() >= deadline) refused();
     control.signal?.throwIfAborted();
   };
@@ -135,6 +271,7 @@ export async function d1ConnectionRunnerComposition(
         artifact?.immutable !== true || artifact.digest !== target.imageDigest) refused();
     reserved.add(executorId);
     const binding = await createConnectionRunner<LaunchApproval>(target, {
+      ...(target.computeProvider === "operator" ? {} : { sourceSyncSupported: true }),
       imageArtifact: "executorArtifact",
       getConnection: id => store.getConnection(id),
       getOwnership: id => owners.getOwnership(id),

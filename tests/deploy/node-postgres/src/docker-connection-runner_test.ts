@@ -1,4 +1,4 @@
-import { readDockerRequest } from "../../../../deploy/node-postgres/src/docker-request-record.ts";
+import { dockerRequestRecorder, readDockerRequest } from "../../../../deploy/node-postgres/src/docker-request-record.ts";
 import { startRunnerRequest } from "../../../../deploy/node-postgres/src/runner-request-clock.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
 import { expect, test } from "bun:test";
@@ -239,4 +239,15 @@ test("absent, incomplete, overlapping and mismatched observations cannot become 
       expect(f.events.filter((event) => event === "rm")).toHaveLength(1);
     } finally { await f.client.close(); }
   }
+});
+
+test("Docker Plan request recorder refuses SourceSync until a source-scoped backend exists", async () => {
+  const f = await fixture();
+  try {
+    const source = { ...f.input, phase: "source_sync" as const, sourceId: "src_1",
+      planRunId: f.runId, capsuleId: "cap_reserved_1" };
+    expect(() => dockerRequestRecorder(source)).toThrow("not admitted");
+    expect(await readDockerRequest(f.client, source)).toBeNull();
+    expect(f.events).toEqual([]);
+  } finally { await f.client.close(); }
 });

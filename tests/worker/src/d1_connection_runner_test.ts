@@ -8,6 +8,7 @@ import { D1AppOwnershipStore } from "../../../core/domains/app-ownership/store.t
 import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
 import { createDefaultRunnerProfiles, OpenTofuController, RUN_HEARTBEAT_STALE_MS, applyExpectedGuardFromPlanRun } from "../../../core/domains/deploy-control/mod.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
+import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../../core/domains/install-plans/source-reservation.ts";
 import { createCloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
 import { claimD1ConnectionLaunch, proposeD1CustomerRunner, d1ConnectionRunnerComposition, resolveD1RunnerExecutors, type D1RunnerRegistration } from "../../../worker/src/d1_connection_runner.ts";
 import { deployControlServiceOptions } from "../../../worker/src/deploy_control_seam.ts";
@@ -171,6 +172,100 @@ test("D1 claims serialize competing Apply and Destroy and reject stale leases an
     await expect(recheck()).rejects.toThrow("not admitted");
     await expect(claimD1ConnectionLaunch(db, input, control, { ...approval(), approvalId:"new" })).rejects.toThrow("not admitted");
   }
+});
+
+test("pre-app SourceSync consumes one customer connection approval without a Capsule", async () => {
+  const { db, profileId } = await fixture();
+  const planId = "gip_source_customer_12345678";
+  const sourceId = deterministicInstallSourceId(planId);
+  const ownerCapsuleId = deterministicInitialCapsuleId(planId);
+  const runId = "sync_customer_1";
+  const url = "https://example.test/team/app.git";
+  const source = { id: sourceId, workspaceId, ownerCapsuleId,
+    createdByInstallPlanId: planId, name: "App", url, defaultRef: "main",
+    defaultPath: ".", status: "active", autoSync: false,
+    createdAt: time, updatedAt: time };
+  const plan = { id: planId, workspaceId, actorSubject: ownerAccountId,
+    createdBy: ownerAccountId, operation: "install", mode: "attempt",
+    phase: "syncing_source", sourceId, source: { name: "App", url, ref: "main", path: "." },
+    options: { runnerProfileId: profileId },
+    expiresAt: new Date(Date.now() + 120_000).toISOString() };
+  const run = { id: runId, kind: "source_sync", status: "running", workspaceId,
+    sourceId, runnerProfileId: profileId, actorAccountId: ownerAccountId,
+    url, ref: "main", path: ".", archiveRef: "sources/customer/archive",
+    createdAt: time, updatedAt: time };
+  await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await db.prepare(`insert into git_install_plans
+    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, ownerAccountId,
+      "hash", "digest", "syncing_source", 1, JSON.stringify(plan), time, time).run();
+  await db.prepare(`insert into runs(id,source_id,space_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId, "source_sync",
+      "running", "lease_sync", Date.now(), JSON.stringify(run)).run();
+  const invocation = { ...target, phase: "source_sync" as const, sourceId,
+    capsuleId: ownerCapsuleId, planRunId: runId, runId, requestedBy: ownerAccountId,
+    profileId, connectionRevision: await stableJsonDigest(connection) };
+  const control = { runLease: { runId, leaseToken: "lease_sync" } };
+  for (const change of [
+    { sourceId: "other" }, { capsuleId: "cap_other" }, { profileId: "other" },
+    { requestedBy: "other" }, { connectionRevision: "changed" },
+    { computeProvider: "operator" as const },
+  ]) {
+    await expect(claimD1ConnectionLaunch(db, { ...invocation, ...change }, control, approval()))
+      .rejects.toThrow("not admitted");
+  }
+  await expect(claimD1ConnectionLaunch(db, invocation,
+    { runLease: { runId, leaseToken: "stale" } }, approval()))
+    .rejects.toThrow("not admitted");
+  await expect(claimD1ConnectionLaunch(db, invocation, control,
+    { ...approval(), spendingApproved: false }))
+    .rejects.toThrow("not admitted");
+  const attempts = await Promise.allSettled([
+    claimD1ConnectionLaunch(db, invocation, control, approval()),
+    claimD1ConnectionLaunch(db, invocation, control, approval()),
+  ]);
+  const winners = attempts.filter((attempt): attempt is PromiseFulfilledResult<() => Promise<void>> =>
+    attempt.status === "fulfilled");
+  expect(winners).toHaveLength(1);
+  const check = winners[0]!.value;
+  await check();
+  await expect(claimD1ConnectionLaunch(db, invocation, control, approval()))
+    .rejects.toThrow("not admitted");
+  expect((await db.prepare("select run_id from connection_runner_launches").all()).results)
+    .toEqual([{ run_id: runId }]);
+  await db.prepare("update connections set status='revoked' where id=?").bind(connection.id).run();
+  await expect(check()).rejects.toThrow("not admitted");
+});
+
+test("app-owned SourceSync claim fences live owner and management epochs", async () => {
+  const { db, capsule, profileId } = await fixture();
+  const sourceId = "src_owned_connection";
+  const runId = "sync_owned_connection";
+  const url = "https://example.test/team/owned.git";
+  const source = { id: sourceId, workspaceId, ownerCapsuleId: capsule.id,
+    name: "Owned", url, defaultRef: "main", defaultPath: ".",
+    status: "active", autoSync: false, createdAt: time, updatedAt: time };
+  await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await db.prepare("update capsules set source_id=? where id=?").bind(sourceId, capsule.id).run();
+  await db.prepare("update capsules set management_epoch=0 where id=?").bind(capsule.id).run();
+  const run = { id: runId, kind: "source_sync", status: "running", workspaceId,
+    sourceId, runnerProfileId: profileId, actorAccountId: ownerAccountId,
+    ownershipEpoch: 1, appManagementEpoch: 0, url, ref: "main", path: ".",
+    archiveRef: "sources/owned/archive", createdAt: time, updatedAt: time };
+  await db.prepare(`insert into runs(id,source_id,space_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId,
+      "source_sync", "running", "lease_owned", Date.now(), JSON.stringify(run)).run();
+  const invocation = { ...target, phase: "source_sync" as const,
+    sourceId, capsuleId: capsule.id, planRunId: runId, runId,
+    requestedBy: ownerAccountId, profileId, ownershipEpoch: 1, appManagementEpoch: 0,
+    connectionRevision: await stableJsonDigest(connection) };
+  const control = { runLease: { runId, leaseToken: "lease_owned" } };
+  const check = await claimD1ConnectionLaunch(db, invocation, control, approval());
+  await check();
+  await db.prepare("update capsules set management_epoch=1 where id=?").bind(capsule.id).run();
+  await expect(check()).rejects.toThrow("not admitted");
 });
 
 test("D1 rechecks the launch after the host is ready and before sending any Plan data", async () => {

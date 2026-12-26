@@ -1,6 +1,6 @@
 import { registerConnectionReader } from "./connection_recovery.ts";
 import type { ConnectionRunnerInvocation } from "../../core/domains/deploy-control/connection_runner.ts";
-import type { OpenTofuApplyJob, OpenTofuDestroyJob, OpenTofuPlanJob, OpenTofuRunner } from "../../core/domains/deploy-control/runner_contract.ts";
+import type { OpenTofuApplyJob, OpenTofuDestroyJob, OpenTofuPlanJob, OpenTofuRunner, OpenTofuSourceSyncJob } from "../../core/domains/deploy-control/runner_contract.ts";
 import { executionEvidenceAuthoritiesEqual } from "../../core/domains/deploy-control/runner_profiles.ts";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
 import { CloudflareContainerOpenTofuRunner } from "./container_runner.ts";
@@ -78,7 +78,7 @@ export function connectionContainerRunner(
 ): OpenTofuRunner {
   const { runId, planRunId, phase, workspaceId, capsuleId, profileId, imageDigest, executorId } = invocation;
   if (!control.runLease?.leaseToken || control.runLease.runId !== runId ||
-      (phase === "plan") !== (planRunId === runId)) refuse();
+      (phase === "plan" || phase === "source_sync") !== (planRunId === runId)) refuse();
   const lease = Object.freeze({ ...control.runLease });
   const signal = control.signal;
   const deadline = control.deadlineAt;
@@ -161,6 +161,40 @@ export function connectionContainerRunner(
     return ref;
   }
   return {
+    async sourceSync(job: OpenTofuSourceSyncJob) {
+      check();
+      if (used || phase !== "source_sync" || !job.runnerProfile ||
+        job.runId !== runId || job.sourceId !== invocation.sourceId ||
+        job.workspaceId !== workspaceId || job.ownerCapsuleId !== capsuleId ||
+        job.actorAccountId !== invocation.requestedBy ||
+        job.runnerProfileId !== profileId || job.runnerProfile.id !== profileId ||
+        job.runnerProfile.executorId !== executorId ||
+        job.runnerProfile.executionEvidenceAuthority?.executorArtifact.digest !== imageDigest ||
+        !job.runnerProfile.executionEvidenceAuthority.executorArtifact.immutable ||
+        job.ownershipEpoch !== invocation.ownershipEpoch ||
+        job.appManagementEpoch !== invocation.appManagementEpoch ||
+        planRunId !== runId) refuse();
+      used = true;
+      guestId = runId;
+      const end = Math.min(Date.now() + 30_000, control.approvalExpiresAt, deadline ?? Infinity);
+      const timeout = AbortSignal.timeout(Math.max(0, Math.floor(end - Date.now())));
+      const ready = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      while (true) {
+        ready.throwIfAborted();
+        const response = await transport.fetch(new Request("https://opentofu-runner.internal/healthz",
+          { signal: ready })).catch(() => undefined);
+        await response?.body?.cancel().catch(() => {});
+        ready.throwIfAborted();
+        if (response?.ok) break;
+        if (response && response.status < 500) refuse();
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      check();
+      await control.checkClaim();
+      check();
+      if (!runner.sourceSync) refuse();
+      return runner.sourceSync(job, admitted);
+    },
     async plan(job) {
       const expected = await accept("plan", job);
       const result = await runner.plan(job, admitted);

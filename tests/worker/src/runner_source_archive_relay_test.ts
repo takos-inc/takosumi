@@ -15,6 +15,9 @@ import {
 } from "../../../worker/src/durable/OpenTofuRunnerObject.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 import { CloudflareContainerOpenTofuRunner } from "../../../worker/src/container_runner.ts";
+import { connectionContainerRunner } from "../../../worker/src/connection_container_runner.ts";
+import { createDefaultRunnerProfiles } from "../../../core/domains/deploy-control/runner_profiles.ts";
+import { FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority } from "../../helpers/deploy-control/model_fixture.ts";
 
 const ARCHIVE_BYTES = new Uint8Array([
   0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x02, 0x03,
@@ -760,3 +763,57 @@ async function bytesFromR2PutValue(
   }
   return new Uint8Array(await new Response(value).arrayBuffer());
 }
+
+test("connection-backed SourceSync uses one claimed OCI relay and persists its archive", async () => {
+  const sourceBucket = new FakeR2Bucket();
+  const archiveKey = "apps/cap_1/sources/src_1/snapshots/snap_1/source.tar.zst";
+  const digest = await digestOf(ARCHIVE_BYTES);
+  const runId = "sync_1";
+  const profileId = "oci-source-profile";
+  const executorId = "oci-source-executor";
+  const profile = { ...createDefaultRunnerProfiles(1)[0]!, id: profileId,
+    executorId, executionEvidenceAuthority: authority };
+  const invocation = { runId, planRunId: runId, sourceId: "src_1",
+    phase: "source_sync" as const, workspaceId: "spc_1", capsuleId: "cap_1",
+    profileId, executorId, requestedBy: "owner", ownerAccountId: "owner",
+    connectionId: "conn_1", connectionRevision: "revision",
+    imageDigest: authority.executorArtifact.digest };
+  const job = { runId, workspaceId: "spc_1", sourceId: "src_1",
+    ownerCapsuleId: "cap_1", actorAccountId: "owner", runnerProfileId: profileId,
+    runnerProfile: profile, source: { url: "https://example.test/repo.git", ref: "main", path: "." },
+    archiveRef: archiveKey };
+  const calls: string[] = [];
+  let claims = 0;
+  const runner = connectionContainerRunner(
+    { R2_SOURCE: sourceBucket, R2_STATE: new FakeR2Bucket(),
+      R2_ARTIFACTS: new FakeR2Bucket() } as CloudflareWorkerEnv,
+    { storage: new FakeDoStorage() } as unknown as
+      import("../../../worker/src/connection_run_relay.ts").ContainerHostContext,
+    invocation,
+    { runLease: { runId, leaseToken: "lease_1" }, approvalExpiresAt: Date.now() + 30_000,
+      checkClaim: async () => { claims++; } },
+    { async fetch(request) {
+      const path = new URL(request.url).pathname;
+      calls.push(`${request.method} ${path}`);
+      if (path === "/healthz") return Response.json({ ok: true });
+      if (path === "/runs/sync_1" && request.method === "POST") {
+        assert.equal(request.headers.get("x-takosumi-stored-run-lease"), null);
+        return Response.json({ runId, action: "source_sync", status: "succeeded", exitCode: 0,
+          resolvedCommit: RESOLVED_COMMIT,
+          repositoryModules: { status: "ready", scopePath: ".", modules: [] },
+          sourceArchive: { kind: "runner-local", ref: archiveKey, digest,
+            contentType: "application/zstd", sizeBytes: ARCHIVE_BYTES.byteLength } });
+      }
+      if (path === "/runs/sync_1/artifacts/source-archive") return new Response(ARCHIVE_BYTES);
+      return Response.json({ error: "unexpected" }, { status: 500 });
+    } },
+  );
+  const result = await runner.sourceSync!(job);
+  expect(result.archiveDigest).toBe(digest);
+  expect(result.archiveSizeBytes).toBe(ARCHIVE_BYTES.byteLength);
+  expect(sourceBucket.body(archiveKey)).toEqual(ARCHIVE_BYTES);
+  expect(calls.filter(call => call === "POST /runs/sync_1")).toHaveLength(1);
+  expect(claims).toBeGreaterThan(0);
+  await expect(runner.sourceSync!(job)).rejects.toThrow();
+  expect(calls.filter(call => call === "POST /runs/sync_1")).toHaveLength(1);
+});
