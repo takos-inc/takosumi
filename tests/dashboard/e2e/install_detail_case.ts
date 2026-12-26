@@ -2115,7 +2115,20 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await sheet.evaluate((element) => element.setAttribute("data-e2e-mounted", "before-connect"));
       await toggle.click();
       await expect(form).toBeVisible();
-      await expect(form.getByText("Connect account", { exact: true })).toBeVisible();
+      await expect(form.getByText("Add a connection", { exact: true })).toBeVisible();
+      const originalViewport = page.viewportSize()!;
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      const connectionName = form.getByRole("textbox", { name: /Connection name/u });
+      await toggle.focus();
+      await connectionName.focus();
+      await expect.poll(() => connectionName.evaluate((field) => {
+        const box = field.getBoundingClientRect();
+        return box.top >= document.querySelector(".topbar")!.getBoundingClientRect().bottom &&
+          box.bottom <= document.querySelector(".mobile-tabs")!.getBoundingClientRect().top;
+      })).toBe(true);
+      await page.evaluate(() => { document.documentElement.style.fontSize = ""; });
+      await page.setViewportSize(originalViewport);
       await expect(sheet).toHaveAttribute("data-e2e-mounted", "before-connect");
       await expect(row.locator(".iv-inline-connect")).toHaveCount(1);
       await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -2590,7 +2603,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await next.close();
     });
 
-    test("leaving during submission finds the accepted install on Home even when its response is lost", async ({ page }) => {
+    test("leaving during submission keeps Home clear and Back recovers the accepted install after a lost response", async ({ page }) => {
       await page.setViewportSize({ width: 375, height: 812 });
       const fixture = await detailFixture(page, base, false, false, "rated_zero", {
         resources: [], backgroundInstall: () => ({ stage: "preparing" }),
@@ -2622,13 +2635,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(progress).not.toContainText("離れても");
         await page.screenshot({ path: test.info().outputPath("install-sending-ja-375.png") });
         await progress.getByRole("link", { name: "ホームへ" }).click();
-        const tile = page.getByTestId("home-install-activity");
-        await expect(tile).toContainText("準備中");
-        await expect(tile).not.toContainText(/app-[a-f0-9]{8}-/u);
-        await expect(tile.locator(".av-tile-icon")).toHaveCount(1);
+        await expect(page).toHaveURL((url) => url.pathname === "/");
+        await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
         await expectNoHorizontalOverflow(page, "Home with a pending installation");
         await page.screenshot({ path: test.info().outputPath("install-home-ja-375.png") });
-        await tile.getByRole("link").click();
+        await page.goBack();
         await expect(page.getByTestId("background-install-progress")).toContainText("離れても");
         await page.screenshot({ path: test.info().outputPath("install-accepted-ja-375.png") });
       } finally {
@@ -2684,99 +2695,44 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.attempts.log.answers).toHaveLength(1);
     });
 
-    test("Runner approval return recovers a late quote after a billing outage without resubmitting", async ({ page }) => {
-      await page.clock.install();
+    test("execution destination read outage recovers by Retry before an explicit priced install", async ({ page }) => {
       const fixture = await detailFixture(page, base, false, false, "estimated", {
         runnerComputeProvider: "operator",
         backgroundInstall: () => ({ stage: "preparing" }),
       });
-      await page.route("**/__takosumi/platform/contributions", route => route.fulfill({ json: {
-        kind: "takosumi.platform-extension-contributions@v1",
-        contributions: [{ id: "hosted-workspace-billing", slot: "workspace.billing", presentation: "link",
-          href: "/api/v1/billing/account", label: "Usage and billing" }],
-      } }));
-      const calls: string[] = [];
-      await page.route("**/api/v1/billing/account?**", route => {
-        calls.push(route.request().method());
-        if (calls.length === 1) return route.fulfill({ status: 503 });
-        return route.fulfill({ json: { state: calls.length < 4 ? "unavailable" : "review" } });
+      let reads = 0;
+      await page.route(url => url.pathname === "/api/v1/install-plans" &&
+        url.searchParams.get("runnerProfiles") === "1", route => {
+        reads++;
+        if (reads === 1) return route.fulfill({ status: 503, json: { error: "temporary_failure" } });
+        return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
+          operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "recovered-price" } } } });
       });
       await page.goto(sourceUrl);
-      await openInstallSheet(page);
-      const card = page.getByTestId("install-runner-review");
-      await expect.poll(() => calls.length).toBe(1);
-      const accepted = [...fixture.mutations];
-      for (const [index, delay] of [2000, 6000, 11000].entries()) {
-        await expect(card).toHaveCount(0);
-        await page.clock.fastForward(delay);
-        await expect.poll(() => calls.length).toBe(index + 2);
-      }
-      await expect(card).toBeVisible();
-      await page.clock.fastForward(60000);
-      expect(calls).toEqual(["GET", "GET", "GET", "GET"]);
-      expect(fixture.mutations).toEqual(accepted);
+      const notice = page.getByTestId("runner-settings-required");
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      await expect(notice).toBeVisible();
+      await expect(start).toBeDisabled();
+      expect(fixture.attempts.log.creates).toHaveLength(0);
+      await notice.getByRole("button", { name: "Retry" }).click();
+      await expect(start).toBeEnabled();
+      expect(fixture.attempts.log.creates).toHaveLength(0);
+      await start.click();
+      const consent = page.getByTestId("install-execution-consent");
+      await expect(consent).toContainText("$0.10");
+      expect(fixture.attempts.log.creates).toHaveLength(0);
+      expect(fixture.mutations).not.toContain(applyMutation);
+      await consent.getByRole("button", { name: "Approve execution charges and continue" }).click();
+      await expect.poll(() => fixture.attempts.log.creates.length).toBe(1);
+      expect(fixture.attempts.log.creates[0]).toMatchObject({ executionReview: {
+        runnerProfileId: "paid", runnerPreferenceRevision: 2, payer: "operator",
+        priceReviewId: "recovered-price", acknowledged: true,
+      } });
+      expect(fixture.mutations).not.toContain(applyMutation);
     });
 
-    for (const provider of ["operator", "customer"] as const) {
-      test(`Runner approval return keeps the exact ${provider} installation and never submits Apply`, async ({page}) => {
-        await page.setViewportSize({width:390,height:844});
-        let reviewed = false;
-        const fixture = await detailFixture(page, base, false, false, "estimated", {
-          runnerComputeProvider: provider,
-          backgroundInstall: () => ({stage:reviewed ? "review" : "preparing"}),
-        });
-        const calls:string[]=[];
-        await page.route("**/__takosumi/platform/contributions", route=>route.fulfill({json:{
-          kind:"takosumi.platform-extension-contributions@v1",
-          contributions:[{id:"hosted-workspace-billing",slot:"workspace.billing",presentation:"link",
-            href:"/api/v1/billing/account",label:"Usage and billing"}],
-        }}));
-        const exact = "/api/v1/billing/account?workspaceId=ws_alpha&runnerPlanId="+planId;
-        await page.route("**/api/v1/billing/account?**",route=>{
-          const req=route.request();
-          const url=new URL(req.url());
-          calls.push(req.method()+" "+url.pathname+url.search);
-          return route.fulfill({json:{state:"review"}});
-        });
-        await page.context().route("**/api/v1/billing/account?**",route=>route.fulfill({
-          contentType:"text/html",body:"<h1>Review execution charges</h1>",
-        }));
-        await page.goto(sourceUrl);
-        await openInstallSheet(page);
-        const card=page.getByTestId("install-runner-review");
-        if(provider==="customer"){
-          await expect(page.getByTestId("background-install-progress")).toBeVisible();
-          await expect(card).toHaveCount(0);
-          expect(calls).toEqual([]);
-          return;
-        }
-        const link=card.getByRole("link",{name:"Review execution charges"});
-        await expect(link).toHaveAttribute("href",exact);
-        await expect(link).toHaveAttribute("target","_blank");
-        await expect(card).toContainText("Return here");
-        await expect(page.getByTestId("background-install-progress")).toHaveCount(0);
-        await expectNoHorizontalOverflow(page,"Runner approval");
-        const accepted=[...fixture.mutations];
-        const saved=page.url();
-        const popupPromise=page.waitForEvent("popup");
-        await link.click();
-        const popup=await popupPromise;
-        await expect(popup.getByRole("heading")).toHaveText("Review execution charges");
-        expect(new URL(popup.url()).pathname+new URL(popup.url()).search).toBe(exact);
-        reviewed=true;
-        await popup.close();
-        await page.bringToFront();
-        await expect(card).toHaveCount(0);
-        await expect(planReview(page).getByTestId("install-plan-cost")).toContainText("$12.50");
-        expect(page.url()).toBe(saved);
-        expect(fixture.attempts.log.creates).toHaveLength(1);
-        expect(fixture.mutations).toEqual(accepted);
-        expect(calls.length).toBeGreaterThan(0);
-        expect(calls.every(call=>call==="GET "+exact)).toBe(true);
-      });
-    }
-
-    test("background install returns to the same authorized app through Home and rechecks by GET", async ({ page }) => {
+    test("background install keeps Home clear and Back restores the same authorized app by GET", async ({ page }) => {
       let paid = false;
       const fixture = await detailFixture(page, base, false, false, "estimated", {
         backgroundInstall: () => ({ stage: paid ? "review" : "preparing" }),
@@ -2786,13 +2742,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await openInstallSheet(page);
       await page.getByTestId("background-install-progress").getByRole("link").click();
       await expect(page).toHaveURL((url) => url.pathname === "/");
-      const receipt = page.getByTestId("home-install-activity");
       const id = fixture.attempts.latest()!.id;
-      await expect(receipt.getByRole("link")).toHaveAttribute("href", "/new?installPlan=" + id);
-      await expect(receipt).toContainText("cloudflare-service");
-      await expect(page.locator(".av-start")).toHaveCount(0);
+      await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
       await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
-      expect((await receipt.getByRole("link").boundingBox())!.height).toBeGreaterThanOrEqual(44);
       await page.screenshot({ path: test.info().outputPath("install-home-390.png") });
       const acceptedWrites = [...fixture.mutations];
       paid = true;
@@ -2801,7 +2753,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await costReply.promise;
         await route.fallback();
       });
-      await receipt.getByRole("link").click();
+      await page.goBack();
+      await expect(page).toHaveURL((url) => url.pathname === "/new" && url.searchParams.get("installPlan") === id);
       const review = planReview(page);
       const confirm = review.getByRole("button", { name: "Confirm and install", exact: true });
       try {
@@ -2848,7 +2801,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
     }
 
-    test("Home follows one reviewed install when its status read overtakes the Apply response", async ({ page }) => {
+    test("Back restores one reviewed install after leaving during a delayed Apply response", async ({ page }) => {
       await page.clock.install();
       await page.setViewportSize({ width: 375, height: 812 });
       let queued = false;
@@ -2859,8 +2812,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       let requests = 0;
       let statusReads = 0;
       page.on("request", (request) => {
-        if (request.method() === "GET" && request.url().includes("/install-plans/") &&
-          new URL(request.url()).searchParams.get("summary") === "0") statusReads++;
+        if (request.method() === "GET" &&
+          /^\/api\/v1\/install-plans\/[^/]+$/u.test(new URL(request.url()).pathname)) statusReads++;
       });
       await page.route("**/api/v1/runs/*/apply", async (route) => {
         requests++;
@@ -2884,16 +2837,18 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(progress).toContainText("送信中");
         await expect(progress).not.toContainText("この画面を離れても続きます");
         await progress.getByRole("link", { name: "ホームへ" }).click();
-        const tile = page.getByTestId("home-install-activity");
-        await expect(tile).toBeVisible();
+        await expect(page).toHaveURL((url) => url.pathname === "/");
+        await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
         expect(requests).toBe(1);
-        expect(statusReads).toBe(1);
         queued = true;
         reply.resolve();
+        await page.goBack();
+        await expect(page).toHaveURL((url) => url.pathname === "/new");
+        const activity = page.getByTestId("install-apply-progress");
         await expect.poll(() => fixture.mutations.filter((action) => action === applyMutation).length).toBe(1);
         await page.clock.fastForward(8_100);
-        await expect(tile).toContainText("インストール中");
-        await expect(page.getByTestId("home-install-activity")).toHaveCount(1);
+        await expect(activity).toHaveAttribute("data-progress-stage", "installing");
+        await expect(activity).toContainText("この画面を離れても続きます");
         await page.screenshot({ path: test.info().outputPath("install-working-ja-375.png") });
         // No open page is required for work, and a hidden one is not polled.
         const reads = statusReads;
@@ -2907,9 +2862,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           Reflect.deleteProperty(document, "hidden");
           document.dispatchEvent(new Event("visibilitychange"));
         });
-        await expect.poll(() => statusReads).toBe(reads + 1);
-        await tile.getByRole("link").click();
-        await expect(page.getByTestId("install-apply-progress")).toContainText("離れても続きます");
+        await page.reload();
+        await expect.poll(() => statusReads).toBeGreaterThan(reads);
+        await expect(page.getByTestId("install-apply-progress")).toHaveAttribute("data-progress-stage", "installing");
         expect(fixture.mutations.filter((action) => action === applyMutation)).toHaveLength(1);
         expect(requests).toBe(1);
       } finally {
@@ -3675,7 +3630,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       let first = true;
       await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["managed"], operatorRunnerProfileIds: ["managed"],
-          runnerPreference: { revision: 1, runnerProfileId: "managed" } } }));
+          runnerPreference: { revision: 1, runnerProfileId: "managed" },
+          runnerExecutionReviews: { managed: { status: "ready", priceReviewId: "existing-subscription-review" } } } }));
       await page.route("**/api/v1/install-plans", async (route) => {
         const request = route.request();
         if (request.method() !== "POST") return route.fallback();
@@ -3693,9 +3649,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(`${sourceUrl}&${handoff}`);
       const before = page.url();
       await install.click();
+      const executionConsent = start.getByTestId("install-execution-consent");
+      await expect(executionConsent).toContainText("$0.10");
+      await executionConsent.getByRole("button", { name: "Approve execution charges and continue" }).click();
       await page.getByTestId("runner-settings-required").getByRole("button").click();
       await expect(page.getByTestId("runner-settings-restored")).toContainText("$2");
       await install.click();
+      await expect(executionConsent).toBeVisible();
+      await executionConsent.getByRole("button", { name: "Approve execution charges and continue" }).click();
       await expect(review.getByRole("alert")).toContainText("current subscription does not allow this installation");
       const link = review.getByRole("link", { name: "Review organization subscription" });
       await expect(link).toHaveAccessibleDescription(/monthly limit and payment status in a new tab/u);
@@ -3718,6 +3679,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(review).toBeVisible();
       expect(requests).toHaveLength(1);
       await install.click();
+      await expect(executionConsent).toBeVisible();
+      await executionConsent.getByRole("button", { name: "Approve execution charges and continue" }).click();
       await expect(installSheet(page)).toBeVisible();
       expect(requests).toHaveLength(2);
       expect(requests[1]).toEqual(requests[0]);
@@ -4191,10 +4154,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         saved = { revision: saved.revision + 1, runnerProfileId: next };
         return route.fulfill({ json: { runnerPreference: saved } });
       });
+      await page.route("**/api/v1/runner-registrations", route =>
+        route.fulfill({ json: { options: [], registrations: [] } }));
       await page.goto("/account#runner-settings");
       const panel = page.locator("#runner-settings");
       const choices = panel.getByRole("combobox", { name: "Run installations on" });
-      await expect(panel.getByRole("alert")).toContainText("No execution destination is available");
+      await expect(panel.getByRole("alert").filter({ hasText: "No execution destination is available" }))
+        .toBeVisible();
       await expect(choices).toBeDisabled();
       profiles = ["home"];
       await panel.getByRole("button").click();
@@ -4296,7 +4262,53 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         runnerProfileId: "paid", runnerPreferenceRevision: 4, payer: "operator",
         priceReviewId: "price-review-2", acknowledged: true,
       } });
+      expect(f.mutations).not.toContain(applyMutation);
       expect(reads).toBeGreaterThanOrEqual(3);
+    });
+
+    test("paid preparation keeps its capped consent readable at 320px and 200% text in light mode", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_theme", "light"));
+      await page.setViewportSize({ width: 320, height: 640 });
+      const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "operator" });
+      await page.route(url => url.pathname === "/api/v1/install-plans" &&
+        url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
+          operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "light-mobile-price" } } } }));
+      await page.goto(sourceUrl);
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      await expect(start).toBeEnabled();
+      await start.click();
+      const consent = page.getByTestId("install-execution-consent");
+      await expect(consent).toContainText("$0.10");
+      const action = consent.getByRole("button", { name: /Approve execution charges and continue/u });
+      await expect(action).toBeVisible();
+      const appearance = await action.evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        const style = getComputedStyle(button);
+        const channels = (color: string) => (color.match(/[\d.]+/gu) ?? []).slice(0, 3).map(Number);
+        const luminance = (color: string) => channels(color).reduce((sum, channel, index) => {
+          const normalized = channel / 255;
+          const linear = normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+          return sum + linear * [0.2126, 0.7152, 0.0722][index]!;
+        }, 0);
+        const light = luminance(style.color), background = luminance(style.backgroundColor);
+        return {
+          inViewport: rect.top >= document.querySelector(".topbar")!.getBoundingClientRect().bottom &&
+            rect.bottom <= document.querySelector(".mobile-tabs")!.getBoundingClientRect().top,
+          unclipped: button.scrollWidth <= button.clientWidth + 1 && button.scrollHeight <= button.clientHeight + 1,
+          distinct: style.color !== style.backgroundColor,
+          contrast: (Math.max(light, background) + 0.05) / (Math.min(light, background) + 0.05),
+        };
+      });
+      expect(appearance.inViewport).toBe(true);
+      expect(appearance.unclipped).toBe(true);
+      expect(appearance.distinct).toBe(true);
+      expect(appearance.contrast).toBeGreaterThanOrEqual(4.5);
+      expect(f.attempts.log.creates).toHaveLength(0);
+      expect(f.mutations).not.toContain(applyMutation);
+      await page.screenshot({ path: test.info().outputPath("paid-preparation-light-320-200.png") });
     });
 
     test("customer execution starts on explicit Install without a paid review or upsell", async ({ page }) => {
@@ -4312,6 +4324,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect.poll(() => f.attempts.log.creates.length).toBe(1);
       expect(f.attempts.log.creates[0]).toMatchObject({ options: { runnerProfileId: "mine" } });
       expect(f.attempts.log.creates[0]).not.toHaveProperty("executionReview");
+      expect(f.mutations).not.toContain(applyMutation);
       await expect(page.getByTestId("install-execution-consent")).toHaveCount(0);
       await expect(page.getByTestId("install-management-review")).toHaveCount(0);
     });
@@ -4529,32 +4542,25 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const retry = notice.getByRole("button");
       await expect(notice).toContainText("Save a specific destination");
       await expect(start).toBeDisabled();
+      const initialReads = reads;
       await retry.click();
-      await expect.poll(() => reads).toBe(1);
+      await expect.poll(() => reads).toBe(initialReads + 1);
       await expect(retry).toBeEnabled();
       await expect(start).toBeDisabled();
       preference = { revision: 2, runnerProfileId: "home" };
       await retry.click();
       const restored = page.getByTestId("runner-settings-restored");
       await expect(restored).toContainText("My cloud");
-      await expect(restored).toContainText("Your provider’s rates apply to execution");
+      await expect(restored).toContainText("Cloud costs follow your connection's provider agreement");
       await expectNoHorizontalOverflow(page, "Runner settings recovery");
       expect(f.attempts.log.creates).toHaveLength(0);
-      preference = { revision: 3, runnerProfileId: "paid" };
-      await start.click();
-      await expect(notice).toBeVisible();
-      expect(f.attempts.log.creates).toHaveLength(0);
-      await retry.click();
-      await expect(restored).toContainText("$0.01 per minute");
-      expect(f.attempts.log.creates).toHaveLength(0);
-      preference = { revision: 4, runnerProfileId: "home" };
-      await start.click();
-      await expect(notice).toBeVisible();
-      await retry.click();
       await expect(start).toBeEnabled();
       await start.click();
+      await expect.poll(() => f.attempts.log.creates.length).toBe(1);
+      expect(f.attempts.log.creates[0]).toMatchObject({ options: { runnerProfileId: "home" } });
+      expect(f.attempts.log.creates[0]).not.toHaveProperty("executionReview");
       await expect.poll(() => f.attempts.latest()?.options.runnerProfileId).toBe("home");
-      await expect(page.getByTestId("install-runner-funding")).toContainText("Your provider’s rates apply to execution");
+      await expect(page.getByTestId("install-runner-funding")).toContainText("Cloud costs follow your connection's provider agreement");
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.mutations).not.toContain(applyMutation);
     });
@@ -4613,7 +4619,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.creates).toHaveLength(0);
     });
 
-    test("Runner retry rechecks the saved destination without creating or silently switching an install", async ({ page }) => {
+    test("Runner retry keeps a withdrawn destination blocked until the current account choice is restored", async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "customer" });
       let posts = 0, reads = 0;
@@ -4626,46 +4632,35 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           runnerPreference: { revision, runnerProfileId: selected } } });
       });
       await page.route("**/api/v1/install-plans", route => {
-        if (route.request().method() !== "POST" || ++posts > 1) return route.fallback();
-        return route.fulfill({ status: 400, json: {
-          error: { code: "runner_profile_unavailable", message: "Runner unavailable" },
-        } });
+        if (route.request().method() !== "POST") return route.fallback();
+        posts++;
+        return route.fallback();
       });
       await page.goto(sourceUrl);
       const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
-      const notice = page.getByTestId("runner-settings-required");
-      const retry = notice.getByRole("button");
-      await start.click();
-      await expect(notice).toBeVisible();
-      await retry.click();
-      await expect.poll(() => reads).toBe(1);
-      await expect(notice.getByRole("status")).toContainText("Could not confirm the execution destination");
-      await expectNoHorizontalOverflow(page, "Runner retry after withdrawal");
+      const notice = page.getByTestId("install-execution-blocked");
+      const retry = notice.getByRole("button", { name: "Reload approval status" });
+      await expect(notice).toContainText("destination changed in another screen");
       await expect(start).toBeDisabled();
-      expect(posts).toBe(1);
+      expect(posts).toBe(0);
+      const initialReads = reads;
+      await retry.click();
+      await expect.poll(() => reads).toBe(initialReads + 1);
+      await expect(start).toBeDisabled();
+      expect(posts).toBe(0);
       selected = "home";
       revision++;
       await retry.click();
       const restored = page.getByTestId("runner-settings-restored");
       await expect(restored).toContainText("My cloud");
-      await expect(restored).toContainText("Your provider’s rates apply to execution");
-      selected = "paid";
-      revision++;
-      await start.click();
-      await expect(notice).toBeVisible();
-      expect(posts).toBe(1);
-      await retry.click();
-      await expect(restored).toContainText("$0.01 per minute");
-      expect(posts).toBe(1);
-      selected = "home";
-      revision++;
-      await start.click();
-      await expect(notice).toBeVisible();
-      await retry.click();
-      await expect(restored).toContainText("My cloud");
+      await expect(restored).toContainText("Cloud costs follow your connection's provider agreement");
+      await expectNoHorizontalOverflow(page, "Runner retry after withdrawal");
+      expect(posts).toBe(0);
+      await expect(start).toBeEnabled();
       await start.click();
       await expect.poll(() => f.attempts.latest()?.options.runnerProfileId).toBe("home");
-      expect(posts).toBe(2);
+      expect(posts).toBe(1);
+      expect(f.attempts.log.creates[0]).not.toHaveProperty("executionReview");
       expect(f.mutations).not.toContain(applyMutation);
     });
 
@@ -4707,11 +4702,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const funding = page.getByTestId("install-runner-funding");
         await expect(funding).toBeVisible();
         await expect(page.getByTestId("install-destination-hint")).toHaveText("Cloudflare bills your account for app hosting.");
-        await expect(funding).toContainText(provider === "operator" ? "$0.01 per minute" : "your selected connection");
+        await expect(funding).toContainText(provider === "operator"
+          ? "$0.01 per started minute" : "Cloud costs follow your connection's provider agreement");
         await expect(page.getByRole("combobox", { name: "Run installations on" })).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await page.reload();
-        await expect(funding).toContainText(provider === "operator" ? "$2" : "Your provider’s rates apply to execution");
+        await expect(funding).toContainText(provider === "operator"
+          ? "$2 monthly fee per organization" : "Cloud costs follow your connection's provider agreement");
         expect(fixture.attempts.log.creates).toHaveLength(1);
         expect(fixture.mutations).not.toContain(applyMutation);
       });
