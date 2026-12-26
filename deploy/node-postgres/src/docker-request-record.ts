@@ -13,8 +13,9 @@ function closed(event: RunnerRequestObservation, input: ConnectionRunnerInvocati
 // duplicate or interrupted observation leaves the execution unmeasured.
 export function dockerRequestRecorder(input: ConnectionRunnerInvocation) {
   // Docker's request clock and historical receipt query are Plan/Apply/Destroy
-  // only. A SourceSync needs its own durable source-scoped claim before launch.
-  if (input.phase === "source_sync") throw new Error("Docker SourceSync request is not admitted");
+  // only. Source and compatibility checks need their own durable scoped claim.
+  if (input.phase === "source_sync" || input.phase === "compatibility_check")
+    throw new Error("Docker source request is not admitted");
   const action = input.phase;
   let accepting = true;
   let count = 0;
@@ -51,7 +52,7 @@ export async function sealDockerRequest(
 // The launch row alone cannot authorize a charge. Require a terminal Run,
 // released lease, matching Plan and unchanged funding before returning time.
 export async function readDockerRequest(client: SqlClient, input: ConnectionRunnerInvocation) {
-  if (input.phase === "source_sync") return null;
+  if (input.phase === "source_sync" || input.phase === "compatibility_check") return null;
   const action = input.phase;
   const digest = await stableJsonDigest(input);
   const result = await client.query<{

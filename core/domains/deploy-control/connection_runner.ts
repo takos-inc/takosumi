@@ -1,11 +1,12 @@
 import type { ProviderConnection } from "takosumi-contract/connections";
+import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
 import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import type { CapsuleOwnership } from "../app-ownership/store.ts";
 import { stableJsonDigest } from "../../shared/runtime/digest.ts";
 import { OpenTofuControllerError } from "./errors.ts";
 import type {
   OpenTofuRunner, OpenTofuPlanJob, OpenTofuApplyJob, OpenTofuDestroyJob, RunExecutionControl,
-  OpenTofuSourceSyncJob, OpenTofuSourceSyncResult,
+  OpenTofuSourceSyncJob, OpenTofuSourceSyncResult, OpenTofuCapsuleSourceFilesJob, OpenTofuCapsuleSourceFile,
 } from "./runner_contract.ts";
 
 /** A host-approved execution target. The deployment binding is independent. */
@@ -27,11 +28,17 @@ export interface ConnectionRunnerInvocation extends ConnectionRunnerTarget {
   readonly sourceRef?: string;
   readonly sourcePath?: string;
   readonly sourceArchiveRef?: string;
+  readonly sourceSnapshotId?: string;
+  readonly sourceArchiveDigest?: string;
+  readonly modulePath?: string;
+  readonly requireProviderMirror?: boolean;
+  readonly allowedProviders?: readonly string[];
+  readonly installPlanId?: string;
   readonly ownershipEpoch?: number;
   readonly appManagementEpoch?: number;
   readonly requestedBy: string;
   readonly runId: string;
-  readonly phase: "plan" | "apply" | "destroy" | "source_sync";
+  readonly phase: "plan" | "apply" | "destroy" | "source_sync" | "compatibility_check";
   readonly profileId: string;
   readonly connectionRevision: string;
 }
@@ -47,6 +54,8 @@ export interface ConnectionRunnerHost<
 > {
   /** Only a host with a source-scoped durable claim may expose this capability. */
   readonly sourceSyncSupported?: true;
+  /** Requires an exact durable compatibility Run lease and a source-scoped claim. */
+  readonly compatibilityCheckSupported?: true;
   /** The host release format determines which immutable artifact is the OCI image.
    * Direct Docker hosts pin the Runner itself. A relay can pin a separate executor. */
   readonly imageArtifact?: "runnerArtifact" | "executorArtifact";
@@ -283,6 +292,67 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
       return executor.sourceSync(job, control);
     }, approval);
   }
+  async function readCapsuleSourceFiles(
+    job: OpenTofuCapsuleSourceFilesJob,
+    control: RunExecutionControl | undefined,
+  ): Promise<readonly OpenTofuCapsuleSourceFile[]> {
+    const profile = job.runnerProfile;
+    const actor = job.actorAccountId;
+    const capsuleId = job.ownerCapsuleId;
+    const snapshot = job.sourceSnapshot;
+    if (computeProvider !== "customer" || !profile || !actor || actor !== ownerAccountId ||
+      !capsuleId || !job.sourceId || !job.sourceArchiveRef ||
+      job.workspaceId !== workspaceId || job.runnerProfileId !== profileId ||
+      profile.id !== profileId || profile.executorId !== executorId ||
+      snapshot.workspaceId !== workspaceId || snapshot.sourceId !== job.sourceId ||
+      snapshot.archiveRef !== job.sourceArchiveRef || !snapshot.archiveDigest ||
+      !job.runId || !control?.runLease?.leaseToken || control.runLease.runId !== job.runId ||
+      (job.ownershipEpoch === undefined) !== (job.appManagementEpoch === undefined) ||
+      (job.ownershipEpoch === undefined && !job.installPlanId) ||
+      (job.ownershipEpoch !== undefined &&
+        (!Number.isSafeInteger(job.ownershipEpoch) || job.ownershipEpoch < 1 ||
+          !Number.isSafeInteger(job.appManagementEpoch) || job.appManagementEpoch! < 0))) unavailable();
+    const invocation: ConnectionRunnerInvocation = Object.freeze({
+      ...target, capsuleId, planRunId: job.runId, runId: job.runId,
+      sourceId: job.sourceId, sourceSnapshotId: snapshot.id,
+      sourceArchiveRef: snapshot.archiveRef, sourceArchiveDigest: snapshot.archiveDigest,
+      modulePath: normalizeCompatibilityReportModulePath(job.modulePath),
+      requireProviderMirror: job.requireProviderMirror === true,
+      ...(job.allowedProviders !== undefined
+        ? { allowedProviders: [...new Set(job.allowedProviders)].sort() } : {}),
+      ...(job.installPlanId ? { installPlanId: job.installPlanId } : {}),
+      ...(job.ownershipEpoch !== undefined ? { ownershipEpoch: job.ownershipEpoch } : {}),
+      ...(job.appManagementEpoch !== undefined ? { appManagementEpoch: job.appManagementEpoch } : {}),
+      phase: "compatibility_check", requestedBy: actor, profileId, connectionRevision: revision,
+    });
+    const check = async () => {
+      control.signal?.throwIfAborted();
+      await current(profile);
+      const owner = await host.getOwnership(capsuleId);
+      if (job.ownershipEpoch !== undefined) {
+        if (owner?.capsuleId !== capsuleId || owner.ownerAccountId !== ownerAccountId ||
+          owner.managementState !== "active" || owner.ownershipEpoch !== job.ownershipEpoch ||
+          owner.managementEpoch !== job.appManagementEpoch) unavailable();
+      } else if (owner) unavailable();
+      if (control.deadlineAt !== undefined && now() >= control.deadlineAt) unavailable();
+      control.signal?.throwIfAborted();
+    };
+    await check();
+    const approval = Object.freeze({ ...await host.authorize(invocation, control) });
+    if (approval.executionApproved !== true || approval.spendingApproved !== true) unavailable();
+    await check();
+    let dispatched = false;
+    return host.withIsolatedRunner(invocation, control, async (executor, receipt, beforeSend) => {
+      if (dispatched || executor === runner || receipt?.runId !== job.runId ||
+        receipt.profileId !== profileId || receipt.imageDigest !== imageDigest ||
+        receipt.isolation !== "single-run" || !executor.readCapsuleSourceFiles) unavailable();
+      dispatched = true;
+      await check();
+      if (beforeSend) await beforeSend();
+      await check();
+      return executor.readCapsuleSourceFiles(job, control);
+    }, approval);
+  }
   const connectionImage = policy && standard ? Object.freeze({
     standardProfileId: "oci-" + (await stableJsonDigest({ ...standard, revision })).slice(7),
     digest: imageDigest, label: policy.label,
@@ -302,6 +372,7 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
     destroy: (job, control) => run("destroy", job, control, (executor) =>
       executor.destroy ? executor.destroy(job, control) : unavailable()),
     ...(host.sourceSyncSupported === true ? { sourceSync } : {}),
+    ...(host.compatibilityCheckSupported === true ? { readCapsuleSourceFiles } : {}),
   } satisfies OpenTofuRunner);
   if (verifier) customerPins.set(runner, { profileId, executorId, imageDigest });
   return { profileId, runner, connectionRevision: revision };

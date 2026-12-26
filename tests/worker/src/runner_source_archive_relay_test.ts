@@ -819,3 +819,65 @@ test("connection-backed SourceSync uses one claimed OCI relay and persists its a
   await expect(runner.sourceSync!(job)).rejects.toThrow();
   expect(calls.filter(call => call === "POST /runs/sync_1")).toHaveLength(1);
 });
+
+test("connection-backed compatibility reads use the pinned customer OCI task once", async () => {
+  const runId = "compat_1", profileId = "oci-compat-profile", executorId = "oci-compat-executor";
+  const archiveRef = "apps/cap_1/sources/src_1/snapshots/snap_1/source.tar.zst";
+  const archiveDigest = await digestOf(ARCHIVE_BYTES);
+  const sourceBucket = new FakeR2Bucket();
+  await sourceBucket.put(archiveRef, ARCHIVE_BYTES);
+  const profile = { ...createDefaultRunnerProfiles(1)[0]!, id: profileId,
+    executorId, executionEvidenceAuthority: authority };
+  const sourceSnapshot = { id: "snap_1", origin: "git" as const, workspaceId: "spc_1",
+    sourceId: "src_1", url: "https://example.test/repo.git", ref: "main",
+    resolvedCommit: RESOLVED_COMMIT, path: ".", archiveRef, archiveDigest,
+    archiveSizeBytes: 7, fetchedByRunId: "sync_1", fetchedAt: "2026-12-17T00:00:00Z" };
+  const invocation = { runId, planRunId: runId, sourceId: "src_1", sourceSnapshotId: "snap_1",
+    sourceArchiveRef: archiveRef, sourceArchiveDigest: archiveDigest,
+    phase: "compatibility_check" as const, workspaceId: "spc_1", capsuleId: "cap_1",
+    profileId, executorId, requestedBy: "owner", ownerAccountId: "owner",
+    connectionId: "conn_1", connectionRevision: "revision",
+    imageDigest: authority.executorArtifact.digest,
+    modulePath: "infra", requireProviderMirror: true,
+    allowedProviders: ["registry.terraform.io/hashicorp/random"], installPlanId: "gip_1" };
+  const job = { runId, workspaceId: "spc_1", sourceId: "src_1", sourceSnapshot,
+    ownerCapsuleId: "cap_1", actorAccountId: "owner", runnerProfileId: profileId,
+    runnerProfile: profile, sourceArchiveRef: archiveRef,
+    modulePath: "infra", requireProviderMirror: true as const,
+    allowedProviders: ["registry.terraform.io/hashicorp/random"], installPlanId: "gip_1" };
+  const calls: string[] = [];
+  let claims = 0;
+  const runner = connectionContainerRunner(
+    { R2_SOURCE: sourceBucket, R2_STATE: new FakeR2Bucket(),
+      R2_ARTIFACTS: new FakeR2Bucket() } as CloudflareWorkerEnv,
+    { storage: new FakeDoStorage() } as unknown as
+      import("../../../worker/src/connection_run_relay.ts").ContainerHostContext,
+    invocation,
+    { runLease: { runId, leaseToken: "lease_1" }, approvalExpiresAt: Date.now() + 30_000,
+      checkClaim: async () => { claims++; } },
+    { async fetch(request) {
+      const path = new URL(request.url).pathname;
+      calls.push(`${request.method} ${path}`);
+      if (path === "/healthz") return Response.json({ ok: true });
+      if (path === "/runs/compat_1/source-archive/restore" && request.method === "PUT") {
+        expect(new Uint8Array(await request.arrayBuffer())).toEqual(ARCHIVE_BYTES);
+        return Response.json({ ok: true });
+      }
+      if (path === "/runs/compat_1" && request.method === "POST") {
+        const payload = await request.json() as { action?: string; request?: Record<string, unknown> };
+        expect(payload.action).toBe("compatibility_check_mirror_only");
+        expect(payload.request).toMatchObject({ sourceArchive: { ref: archiveRef, digest: archiveDigest },
+          source: { modulePath: "infra" }, allowedProviders: job.allowedProviders });
+        return Response.json({ runId, action: payload.action, status: "succeeded", exitCode: 0,
+          files: [{ path: "main.tf", text: "terraform {}\n" }] });
+      }
+      return Response.json({ error: "unexpected" }, { status: 500 });
+    } },
+  );
+  const files = await runner.readCapsuleSourceFiles!(job);
+  expect(files).toEqual([{ path: "main.tf", text: "terraform {}\n" }]);
+  expect(calls.filter(call => call === "POST /runs/compat_1")).toHaveLength(1);
+  expect(claims).toBeGreaterThan(0);
+  await expect(runner.readCapsuleSourceFiles!(job)).rejects.toThrow();
+  expect(calls.filter(call => call === "POST /runs/compat_1")).toHaveLength(1);
+});

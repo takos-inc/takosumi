@@ -52,6 +52,12 @@ test("customer SourceSync uses its pinned connection, approval and one OCI dispa
     ...host, sourceSyncSupported: undefined,
   });
   expect(unsupported.runner.sourceSync).toBeUndefined();
+  expect(unsupported.runner.readCapsuleSourceFiles).toBeUndefined();
+  expect(created.runner.readCapsuleSourceFiles).toBeUndefined();
+  const compatibility = await createConnectionRunner(target, {
+    ...host, compatibilityCheckSupported: true,
+  });
+  expect(compatibility.runner.readCapsuleSourceFiles).toBeFunction();
   const profile = { ...createDefaultRunnerProfiles(1)[0]!,
     id: created.profileId, executorId: target.executorId,
     executionEvidenceAuthority: authority };

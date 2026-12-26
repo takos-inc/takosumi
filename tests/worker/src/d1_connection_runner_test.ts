@@ -280,6 +280,93 @@ test("app-owned SourceSync claim fences live owner and management epochs", async
   await expect(check()).rejects.toThrow("not admitted");
 });
 
+test("pre-app compatibility claim pins the physical lease, policy, archive and live installer", async () => {
+  const { db, profileId } = await fixture();
+  const planId = "gip_0123456789abcdef";
+  const sourceId = deterministicInstallSourceId(planId);
+  const capsuleId = deterministicInitialCapsuleId(planId);
+  const runId = "compat_customer_1";
+  const snapshotId = "snap_customer_1";
+  const archiveRef = "sources/customer/compat.tar.zst";
+  const archiveDigest = "sha256:" + "c".repeat(64);
+  const source = { id: sourceId, workspaceId, ownerCapsuleId: capsuleId,
+    createdByInstallPlanId: planId, status: "active", url: "https://example.test/app.git" };
+  const snapshot = { id: snapshotId, sourceId, workspaceId, archiveRef, archiveDigest };
+  const plan = { id: planId, workspaceId, actorSubject: ownerAccountId, createdBy: ownerAccountId,
+    operation: "install", mode: "attempt", phase: "analyzing_compatibility", sourceId,
+    options: { runnerProfileId: profileId }, expiresAt: new Date(Date.now() + 120_000).toISOString() };
+  const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
+    sourceId, sourceSnapshotId: snapshotId, runnerProfileId: profileId,
+    actorAccountId: ownerAccountId, ownerCapsuleId: capsuleId, sourceArchiveRef: archiveRef,
+    installPlanId: planId, modulePath: "infra", requireProviderMirror: true,
+    allowedProviders: ["registry.terraform.io/hashicorp/random"] };
+  await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await db.prepare(`insert into source_snapshots(id,source_id,record_json,fetched_at)
+    values (?,?,?,?)`).bind(snapshotId, sourceId, JSON.stringify(snapshot), time).run();
+  await db.prepare(`insert into git_install_plans
+    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, ownerAccountId, "hash", "digest",
+      "analyzing_compatibility", 1, JSON.stringify(plan), time, time).run();
+  await db.prepare(`insert into runs(id,source_id,space_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId, "compatibility_check",
+      "running", "lease_compat", Date.now(), JSON.stringify(run)).run();
+  const invocation = { ...target, phase: "compatibility_check" as const,
+    sourceId, sourceSnapshotId: snapshotId, sourceArchiveRef: archiveRef,
+    sourceArchiveDigest: archiveDigest, capsuleId, planRunId: runId, runId,
+    modulePath: "infra", requireProviderMirror: true,
+    allowedProviders: ["registry.terraform.io/hashicorp/random"], installPlanId: planId,
+    requestedBy: ownerAccountId, profileId, connectionRevision: await stableJsonDigest(connection) };
+  const control = { runLease: { runId, leaseToken: "lease_compat" } };
+  for (const change of [
+    { sourceId: "other" }, { sourceSnapshotId: "other" }, { sourceArchiveRef: "other" },
+    { sourceArchiveDigest: "other" }, { modulePath: "other" },
+    { requireProviderMirror: false }, { allowedProviders: [] },
+    { installPlanId: "other" }, { profileId: "other" },
+  ]) {
+    await expect(claimD1ConnectionLaunch(db, { ...invocation, ...change }, control, approval()))
+      .rejects.toThrow("not admitted");
+  }
+  await expect(claimD1ConnectionLaunch(db, invocation,
+    { runLease: { runId, leaseToken: "stale" } }, approval())).rejects.toThrow("not admitted");
+  const check = await claimD1ConnectionLaunch(db, invocation, control, approval());
+  await check();
+  await expect(claimD1ConnectionLaunch(db, invocation, control, approval()))
+    .rejects.toThrow("not admitted");
+  await db.prepare("update git_install_plans set phase='failed' where id=?").bind(planId).run();
+  await expect(check()).rejects.toThrow("not admitted");
+});
+
+test("app-owned compatibility claim fences the current ownership epochs", async () => {
+  const { db, capsule, profileId } = await fixture();
+  const sourceId = "src_compat_owned", snapshotId = "snap_compat_owned", runId = "ccr_owned";
+  const archiveRef = "apps/owned/source.tar.zst", archiveDigest = "sha256:" + "d".repeat(64);
+  const source = { id: sourceId, workspaceId, ownerCapsuleId: capsule.id, status: "active" };
+  const snapshot = { id: snapshotId, sourceId, workspaceId, archiveRef, archiveDigest };
+  const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
+    sourceId, capsuleId: capsule.id, sourceSnapshotId: snapshotId, runnerProfileId: profileId,
+    actorAccountId: ownerAccountId, ownerCapsuleId: capsule.id, sourceArchiveRef: archiveRef,
+    ownershipEpoch: 1, appManagementEpoch: 1, modulePath: ".", requireProviderMirror: false };
+  await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await db.prepare(`insert into source_snapshots(id,source_id,record_json,fetched_at)
+    values (?,?,?,?)`).bind(snapshotId, sourceId, JSON.stringify(snapshot), time).run();
+  await db.prepare("update capsules set source_id=? where id=?").bind(sourceId, capsule.id).run();
+  await db.prepare(`insert into runs(id,source_id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId, capsule.id,
+      "compatibility_check", "running", "lease_owned_compat", Date.now(), JSON.stringify(run)).run();
+  const invocation = { ...target, phase: "compatibility_check" as const, sourceId,
+    sourceSnapshotId: snapshotId, sourceArchiveRef: archiveRef, sourceArchiveDigest: archiveDigest,
+    capsuleId: capsule.id, planRunId: runId, runId, requestedBy: ownerAccountId, profileId,
+    ownershipEpoch: 1, appManagementEpoch: 1, modulePath: ".", requireProviderMirror: false,
+    connectionRevision: await stableJsonDigest(connection) };
+  const control = { runLease: { runId, leaseToken: "lease_owned_compat" } };
+  const check = await claimD1ConnectionLaunch(db, invocation, control, approval());
+  await check();
+  await db.prepare("update capsules set management_epoch=2 where id=?").bind(capsule.id).run();
+  await expect(check()).rejects.toThrow("not admitted");
+});
+
 test("D1 rechecks the launch after the host is ready and before sending any Plan data", async () => {
   for (const lost of ["none", "lease", "access"]) {
     let allowed = true;

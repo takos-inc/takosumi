@@ -33,6 +33,10 @@ export async function claimD1ConnectionLaunch(
     return claimD1ConnectionSourceLaunch(db, input, control,
       { lease, approvalDigest, invocationDigest, deadline }, row.connection_json);
   }
+  if (input.phase === "compatibility_check") {
+    return claimD1ConnectionCompatibilityLaunch(db, input, control,
+      { lease, approvalDigest, invocationDigest, deadline }, row.connection_json);
+  }
   const eligible = `from runs r join runs p on p.id=?3 and p.space_id=r.space_id and p.installation_id=r.installation_id
       join capsules c on c.id=r.installation_id and c.space_id=r.space_id
       join connections k on k.id=?4 and k.owner_account_id=c.owner_account_id
@@ -82,6 +86,138 @@ export async function claimD1ConnectionLaunch(
       and exists (select 1 from connection_runner_launches l where l.run_id=r.id
         and l.approval_digest=?1 and l.invocation_digest=?2)`)
       .bind(...params).first<{run_id:string}>();
+    if (live?.run_id !== input.runId || Date.now() >= deadline) refused();
+    control.signal?.throwIfAborted();
+  };
+}
+
+/** One compatibility Run buys at most one isolated customer OCI read. */
+async function claimD1ConnectionCompatibilityLaunch(
+  db: D1Database,
+  input: ConnectionRunnerInvocation,
+  control: RunExecutionControl,
+  prepared: Awaited<ReturnType<typeof prepareConnectionLaunch>>,
+  connectionJson: string,
+): Promise<() => Promise<void>> {
+  if (input.computeProvider === "operator" || !input.sourceId || !input.sourceSnapshotId ||
+    !input.sourceArchiveRef || !input.sourceArchiveDigest || !input.capsuleId ||
+    !input.modulePath ||
+    input.planRunId !== input.runId || input.requestedBy !== input.ownerAccountId ||
+    (input.allowedProviders !== undefined &&
+      (!Array.isArray(input.allowedProviders) ||
+        input.allowedProviders.some(item => typeof item !== "string" || !item))) ||
+    (input.ownershipEpoch === undefined) !== (input.appManagementEpoch === undefined)) refused();
+  const snapshotRow = await db.prepare(`select record_json from source_snapshots where id=? and source_id=?`)
+    .bind(input.sourceSnapshotId, input.sourceId).first<{ record_json: string }>();
+  const sourceRow = await db.prepare(`select record_json from sources where id=? and space_id=? and status='active'`)
+    .bind(input.sourceId, input.workspaceId).first<{ record_json: string }>();
+  if (!snapshotRow || !sourceRow) refused();
+  let snapshot: { id?: string; sourceId?: string; workspaceId?: string; archiveRef?: string; archiveDigest?: string };
+  let source: { id?: string; workspaceId?: string; ownerCapsuleId?: string; createdByInstallPlanId?: string; status?: string };
+  try {
+    snapshot = JSON.parse(snapshotRow.record_json) as typeof snapshot;
+    source = JSON.parse(sourceRow.record_json) as typeof source;
+  } catch { refused(); }
+  if (snapshot.id !== input.sourceSnapshotId || snapshot.sourceId !== input.sourceId ||
+    snapshot.workspaceId !== input.workspaceId || snapshot.archiveRef !== input.sourceArchiveRef ||
+    snapshot.archiveDigest !== input.sourceArchiveDigest || source.id !== input.sourceId ||
+    source.workspaceId !== input.workspaceId || source.ownerCapsuleId !== input.capsuleId ||
+    source.status !== "active") refused();
+  const appOwned = input.ownershipEpoch !== undefined;
+  let planJson: string | null = null;
+  if (appOwned) {
+    if (!Number.isSafeInteger(input.ownershipEpoch) || input.ownershipEpoch! < 1 ||
+      !Number.isSafeInteger(input.appManagementEpoch) || input.appManagementEpoch! < 0) refused();
+  } else {
+    const planId = input.installPlanId;
+    if (!planId || source.createdByInstallPlanId !== planId ||
+      source.id !== deterministicInstallSourceId(planId) ||
+      source.ownerCapsuleId !== deterministicInitialCapsuleId(planId)) refused();
+    const planRow = await db.prepare(`select record_json from git_install_plans
+      where id=? and workspace_id=? and actor_subject=? and phase='analyzing_compatibility'`)
+      .bind(planId, input.workspaceId, input.ownerAccountId).first<{ record_json: string }>();
+    if (!planRow) refused();
+    planJson = planRow.record_json;
+    let plan: { id?: string; workspaceId?: string; actorSubject?: string; createdBy?: string;
+      operation?: string; mode?: string; phase?: string; sourceId?: string;
+      options?: { runnerProfileId?: string }; expiresAt?: string; creationAttempted?: boolean };
+    try { plan = JSON.parse(planJson) as typeof plan; } catch { refused(); }
+    if (plan.id !== planId || plan.workspaceId !== input.workspaceId ||
+      plan.actorSubject !== input.ownerAccountId || plan.createdBy !== input.ownerAccountId ||
+      plan.operation !== "install" || plan.mode !== "attempt" ||
+      plan.phase !== "analyzing_compatibility" || plan.creationAttempted ||
+      plan.sourceId !== input.sourceId || plan.options?.runnerProfileId !== input.profileId ||
+      !plan.expiresAt || Date.parse(plan.expiresAt) <= Date.now()) refused();
+  }
+  const { lease, approvalDigest, invocationDigest, deadline } = prepared;
+  const leaseToken = lease.leaseToken;
+  const eligible = `from runs r
+    join sources s on s.id=r.source_id and s.space_id=r.space_id
+    join source_snapshots ss on ss.id=json_extract(r.run_json,'$.sourceSnapshotId') and ss.source_id=s.id
+    join workspaces w on w.id=r.space_id and w.management_state='active'
+    join connections k on k.id=?6 and k.owner_account_id=?8
+    where r.id=?3 and r.source_id=?4 and r.space_id=?5 and r.type='compatibility_check'
+      and r.status='running' and r.lease_token=?9
+      and (r.installation_id is null or r.installation_id=?17)
+      and s.status='active' and s.record_json=?15 and ss.record_json=?16
+      and k.connection_json=?7 and k.status='verified' and (k.space_id is null or k.space_id=r.space_id)
+      and json_extract(r.run_json,'$.id')=r.id and json_extract(r.run_json,'$.type')=r.type
+      and json_extract(r.run_json,'$.status')=r.status and json_extract(r.run_json,'$.workspaceId')=r.space_id
+      and json_extract(r.run_json,'$.sourceId')=s.id and json_extract(r.run_json,'$.sourceSnapshotId')=ss.id
+      and json_extract(r.run_json,'$.runnerProfileId')=?10
+      and json_extract(r.run_json,'$.actorAccountId')=?8
+      and json_extract(r.run_json,'$.ownerCapsuleId')=?17
+      and json_extract(r.run_json,'$.sourceArchiveRef')=?18
+      and json_extract(ss.record_json,'$.archiveRef')=?18
+      and json_extract(ss.record_json,'$.archiveDigest')=?19
+      and json_extract(r.run_json,'$.modulePath') is ?20
+      and json_type(r.run_json,'$.requireProviderMirror')=?21
+      and json_extract(r.run_json,'$.allowedProviders') is ?22
+      and exists (select 1 from _takosumi_control_schema_maintenance
+        where singleton=1 and active=0 and migration_bypass=0)
+      and typeof(r.heartbeat_at)='integer'
+      and cast(strftime('%s','now') as integer)*1000+cast(substr(strftime('%f','now'),4,3) as integer)
+        < min(?13,r.heartbeat_at+?14)
+      and ${appOwned
+        ? `exists (select 1 from capsules c where c.id=?17 and c.space_id=r.space_id
+            and c.source_id=s.id and c.owner_account_id=?8 and c.management_state='active'
+            and c.status<>'destroyed' and c.ownership_epoch=?25 and c.management_epoch=?26)
+          and r.installation_id=?17 and json_extract(r.run_json,'$.capsuleId')=?17
+          and json_extract(r.run_json,'$.ownershipEpoch')=?25
+          and json_extract(r.run_json,'$.appManagementEpoch')=?26`
+        : `json_type(r.run_json,'$.ownershipEpoch') is null
+          and json_type(r.run_json,'$.appManagementEpoch') is null
+          and json_extract(r.run_json,'$.installPlanId')=?23
+          and not exists (select 1 from capsules c where c.id=?17)
+          and exists (select 1 from git_install_plans g where g.id=?23
+            and g.workspace_id=r.space_id and g.actor_subject=?8 and g.phase='analyzing_compatibility'
+            and g.record_json=?24 and json_extract(g.record_json,'$.mode')='attempt'
+            and json_extract(g.record_json,'$.operation')='install'
+            and json_extract(g.record_json,'$.createdBy')=?8
+            and json_extract(g.record_json,'$.options.runnerProfileId')=?10
+            and json_extract(g.record_json,'$.creationAttempted') is null
+            and json_extract(g.record_json,'$.expiresAt')>strftime('%Y-%m-%dT%H:%M:%fZ','now'))`}`;
+  const params = [approvalDigest, invocationDigest, input.runId, input.sourceId,
+    input.workspaceId, input.connectionId, connectionJson, input.ownerAccountId,
+    leaseToken, input.profileId, input.executorId, "true", Math.floor(deadline),
+    RUN_HEARTBEAT_STALE_MS, sourceRow.record_json, snapshotRow.record_json,
+    input.capsuleId, input.sourceArchiveRef, input.sourceArchiveDigest,
+    input.modulePath ?? null, input.requireProviderMirror ? "true" : "false",
+    input.allowedProviders === undefined ? null : JSON.stringify(input.allowedProviders),
+    input.installPlanId ?? null, planJson,
+    ...(appOwned ? [input.ownershipEpoch, input.appManagementEpoch] : [])];
+  const claimed = await db.prepare(`insert into connection_runner_launches(run_id, approval_digest, invocation_digest)
+    select r.id, ?1, ?2 ${eligible} on conflict do nothing returning run_id`)
+    .bind(...params).first<{ run_id: string }>();
+  if (claimed?.run_id !== input.runId || Date.now() >= deadline) refused();
+  control.signal?.throwIfAborted();
+  return async () => {
+    control.signal?.throwIfAborted();
+    if (Date.now() >= deadline || control.runLease?.leaseToken !== leaseToken) refused();
+    const live = await storedOwnerDatabase(db).prepare(`select r.id as run_id ${eligible}
+      and exists (select 1 from connection_runner_launches l where l.run_id=r.id
+        and l.approval_digest=?1 and l.invocation_digest=?2)`)
+      .bind(...params).first<{ run_id: string }>();
     if (live?.run_id !== input.runId || Date.now() >= deadline) refused();
     control.signal?.throwIfAborted();
   };
@@ -278,6 +414,7 @@ export async function d1ConnectionRunnerComposition(
     reserved.add(executorId);
     const binding = await createConnectionRunner<LaunchApproval>(target, {
       ...(target.computeProvider === "operator" ? {} : { sourceSyncSupported: true }),
+      ...(target.computeProvider === "operator" ? {} : { compatibilityCheckSupported: true }),
       imageArtifact: "executorArtifact",
       getConnection: id => store.getConnection(id),
       getOwnership: id => owners.getOwnership(id),
