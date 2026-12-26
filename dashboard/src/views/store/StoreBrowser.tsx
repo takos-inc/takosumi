@@ -28,6 +28,7 @@ import {
   PAGE_TIMEOUT_MS,
   sortTcsItems,
   tcsListingForStore,
+  tcsCatalogHealth,
   type AggregatedTcsListing,
   type TcsAggregateState,
   type TcsLocale,
@@ -106,9 +107,11 @@ const STR = {
     en: "The store could not be reached.",
   },
   partialOutage: {
-    ja: "一部のストアに接続できませんでした。表示が不完全な可能性があります。",
-    en: "Some stores could not be reached; results may be incomplete.",
+    ja: "「{stores}」から一覧を取得できませんでした。ほかのストアのアプリは表示しています。",
+    en: "Couldn’t load listings from {stores}. Apps from other stores are still shown.",
   },
+  additionalStore: { ja: "追加したストア", en: "Additional store" },
+  onlyDefault: { ja: "既定のストアだけ表示", en: "Show only the default store" },
   retry: { ja: "再試行", en: "Retry" },
   reload: { ja: "再読み込み", en: "Reload" },
   offline: {
@@ -422,7 +425,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     cancelInitialCoalesce?.();
     cancelInitialCoalesce = undefined;
     const deadline = performance.now() + PAGE_TIMEOUT_MS;
-    const read = retry ? retryFailedTcs : loadMoreTcs;
+    const read = retry
+      ? (state: TcsAggregateState, timeout: number | undefined, progress: (part: TcsAggregateState) => void) =>
+        retryFailedTcs(state, timeout, progress, activeStore())
+      : loadMoreTcs;
     const coalesceInitial = base.items.length === 0 && !retry;
     let pendingPartial: TcsAggregateState | undefined;
     let coalesceTimer: number | undefined;
@@ -690,19 +696,22 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   const storeChoices = createMemo(() => agg().status.map((st) => st.base));
 
-  const failedPage = createMemo(() =>
-    Object.values(agg().failedCursors ?? {}).some(cursor => typeof cursor === "string")
-  );
-  const loadFailed = createMemo(() =>
-    !agg().loading && agg().status.length > 0 && agg().status.every((status) => !status.ok && !status.pending)
-  );
-  // The visible notice and its persistent live region share this state.
-  const partialOutage = createMemo(
-    () =>
-      !agg().loading && !failedPage() &&
-      agg().status.some((st) => st.ok) &&
-      agg().status.some((st) => !st.ok && !st.pending),
-  );
+  const health = createMemo(() => tcsCatalogHealth(agg(), activeStore()));
+  const failedPage = () => health().failedPage;
+  const loadFailed = () => health().unavailable;
+  const partialOutage = () => health().partial;
+  const outageMessage = () => {
+    const labels = health().failed.map((item) => {
+      if (item.isDefault) return s("defaultStore", props.locale);
+      // Keep paths, query parameters, credentials and raw server errors out of the notice.
+      try {
+        const parsed = new URL(item.base);
+        if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.host;
+      } catch { /* An old saved entry may no longer parse. */ }
+      return s("additionalStore", props.locale);
+    });
+    return s("partialOutage", props.locale).replace("{stores}", Array.from(new Set(labels)).join(props.locale === "ja" ? "、" : ", "));
+  };
 
   // Search is deliberately local. Store discovery only needs the canonical
   // paginated listings interface; an optional server-side search route must
@@ -744,7 +753,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     if (state.status.length === 0) return s("noStore", props.locale);
     // The separate outage announcement explains that results are incomplete.
     if (partialOutage()) return "";
-    return s(state.done ? "none" : "noneUnfetched", props.locale);
+    return s(health().complete ? "none" : "noneUnfetched", props.locale);
   };
 
   const sendListingEvent = (listing: TcsListing, event: TcsListingEvent) => {
@@ -1514,7 +1523,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           conditionally mounted, and a role=status inserted together with its
           text can go unannounced — mount this empty and fill it instead. */}
       <p class="sr-only" role="status" aria-live="polite">
-        <Show when={partialOutage()}>{s("partialOutage", props.locale)}</Show>
+        <Show when={partialOutage()}>{outageMessage()}</Show>
       </p>
 
       {/* One unreachable store among several silently dropped its listings
@@ -1522,8 +1531,16 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           announcement is handled by the persistent region above, so this
           visible notice carries no role. */}
       <Show when={partialOutage()}>
-        <p class="tcs-partial">
-          {s("partialOutage", props.locale)}{" "}
+        <p class="tcs-partial tcs-source-outage">
+          <span>{outageMessage()}</span>
+          <Show when={health().availableDefault}>
+            {(base) => (
+              <button type="button" class="tcs-btn tcs-sm" onClick={() => {
+                setActiveStore(base());
+                optionsTriggerEl?.focus();
+              }}>{s("onlyDefault", props.locale)}</button>
+            )}
+          </Show>
           <button
             type="button"
             ref={catalogRetry}
@@ -1573,7 +1590,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                       {/* With unfetched pages left, a flat "no matches" is a
                           lie — the match may simply not be loaded yet. */}
                       <p>
-                        {agg().done
+                        {health().complete
                           ? s("none", props.locale)
                           : s("noneUnfetched", props.locale)}
                       </p>
@@ -1784,7 +1801,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           </button>
         </div>
       </Show>
-      <Show when={!agg().done && !initialCatalogPending()}>
+      <Show when={!health().complete && !initialCatalogPending()}>
         <div class="tcs-loadmore">
           <button
             type="button"

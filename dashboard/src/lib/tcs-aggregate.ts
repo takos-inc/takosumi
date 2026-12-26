@@ -66,6 +66,23 @@ export interface TcsAggregateState {
   readonly loading: boolean;
 }
 
+/** Filter diagnostics together with listings. A failed optional store does
+ * not make the selected healthy store incomplete. Retain every source for retry. */
+export function tcsCatalogHealth(state: TcsAggregateState, selected = "") {
+  const visible = selected ? state.status.filter((item) => item.base === selected) : state.status;
+  const failed = visible.filter((item) => !item.ok && !item.pending);
+  const failedPage = failed.some((item) => typeof state.failedCursors?.[item.base] === "string");
+  const complete = selected ? state.cursors[selected] === null : state.done;
+  return {
+    failed,
+    failedPage,
+    complete,
+    unavailable: !state.loading && visible.length > 0 && failed.length === visible.length,
+    partial: !state.loading && !failedPage && failed.length > 0 && visible.some((item) => item.ok),
+    availableDefault: visible.find((item) => item.isDefault && item.ok && !item.pending)?.base,
+  };
+}
+
 export function initTcsState(
   servers: readonly TcsServer[],
   opts: {
@@ -435,10 +452,11 @@ export function retryFailedTcs(
   state: TcsAggregateState,
   timeoutMs = PAGE_TIMEOUT_MS,
   onProgress?: (partial: TcsAggregateState) => void,
+  selected = "",
 ): Promise<TcsAggregateState> {
   const failed = new Set(
     state.status
-      .filter((status) => !status.ok && !status.pending)
+      .filter((status) => (!selected || status.base === selected) && !status.ok && !status.pending)
       .map((status) => status.base),
   );
   const targets = state.servers.filter((server) => failed.has(server.base) &&
