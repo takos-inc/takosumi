@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
-  lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile,
+  chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -113,10 +113,12 @@ export async function publicRegistryRequest(url: string, signal?: AbortSignal): 
   if (!address) throw new Error("Module registry host has no public address");
   const pinned = address.includes(":") ? `[${address}]` : address;
   const result = await runCommand([
-    "curl", "--silent", "--show-error", "--noproxy", "*", "--proto", "=https",
+    "curl", "-q", "--silent", "--show-error", "--noproxy", "*", "--proto", "=https",
     "--max-redirs", "0", "--connect-timeout", "10", "--max-time", "20",
     "--resolve", `${parsed.hostname}:${port}:${pinned}`, "--include", url,
-  ], { cwd: process.cwd(), context: { env: baseCommandEnv(), ...(signal ? { signal } : {}) },
+  ], { cwd: process.cwd(), context: { env: {
+      ...baseCommandEnv(), HOME: "/dev/null", XDG_CONFIG_HOME: "/dev/null", CURL_HOME: "/dev/null",
+    }, ...(signal ? { signal } : {}) },
     outputLimitBytes: MAX_REGISTRY_RESPONSE_BYTES });
   if (result.exitCode !== 0) throw new Error("Module registry request failed");
   const divider = result.stdout.indexOf("\r\n\r\n");
@@ -515,4 +517,80 @@ export async function verifyMaterializedRemoteModules(
     }
   }
   return { remoteModuleDirectories: Object.freeze({ ...lock.remoteModuleDirectories }) };
+}
+
+/** Project a sealed selected module's cache into a generated-root wrapper. */
+export async function projectMaterializedRemoteModules(
+  sourceModuleRoot: string,
+  generatedRootDir: string,
+  childKey = "module",
+): Promise<boolean> {
+  if (!MODULE_NAME.test(childKey)) throw new Error("Generated module key is invalid");
+  const verified = await verifyMaterializedRemoteModules(sourceModuleRoot);
+  if (!verified) return false;
+  const sourceModulesRoot = join(sourceModuleRoot, ".terraform", "modules");
+  const sourceLock = JSON.parse(await readFile(join(sourceModulesRoot, LOCK_NAME), "utf8")) as RemoteModuleLock;
+  const destination = join(generatedRootDir, ".terraform", "modules");
+  try {
+    await lstat(destination);
+    throw new Error("Generated root already has a module cache");
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
+  await mkdir(dirname(destination), { recursive: true });
+  const stage = `${destination}.stage-${crypto.randomUUID()}`;
+  await mkdir(stage, { recursive: true });
+  const projectDir = (dir: string): string => {
+    if (dir === ".") return childKey;
+    if (dir.startsWith(".terraform/modules/")) {
+      return `.terraform/modules/${childKey}.${dir.slice(".terraform/modules/".length)}`;
+    }
+    return `${childKey}/${safeRelative(dir)}`;
+  };
+  try {
+    for (const file of sourceLock.files) {
+      if (file.path === "modules.json") continue;
+      const slash = file.path.indexOf("/");
+      if (slash < 1) throw new Error("Sealed module package file has no package key");
+      const projected = `${childKey}.${file.path.slice(0, slash)}${file.path.slice(slash)}`;
+      const target = join(stage, safeRelative(projected));
+      await mkdir(dirname(target), { recursive: true });
+      await copyFile(join(sourceModulesRoot, file.path), target);
+      await chmod(target, file.mode);
+    }
+    const modules: RemoteModuleLock["modules"] = [
+      { key: "", source: "", dir: "." },
+      { key: childKey, source: `./${childKey}`, dir: childKey },
+      ...sourceLock.modules.filter((entry) => entry.key !== "").map((entry) => ({
+        ...entry, key: `${childKey}.${entry.key}`, dir: projectDir(entry.dir),
+      })),
+    ];
+    const sortedModules = [...modules].sort((a, b) => a.key === "" ? -1 : b.key === "" ? 1 :
+      a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    const remoteModuleDirectories: Record<string, string> = {};
+    for (const [call, dir] of Object.entries(sourceLock.remoteModuleDirectories)) {
+      const separator = call.indexOf("\0");
+      if (separator < 0) throw new Error("Sealed module map is invalid");
+      remoteModuleDirectories[`${projectDir(call.slice(0, separator))}\0${call.slice(separator + 1)}`] =
+        projectDir(dir);
+    }
+    const nativeIndex = { Modules: sortedModules.map(({ resolvedCommit: _commit, ...entry }) => ({
+      Key: entry.key, Source: entry.source, Dir: entry.dir,
+      ...(entry.version ? { Version: entry.version } : {}),
+    })) };
+    await writeFile(join(stage, "modules.json"), JSON.stringify(nativeIndex), { mode: 0o600 });
+    const lock: RemoteModuleLock = {
+      format: LOCK_FORMAT,
+      modules: sortedModules,
+      files: await walkLockedFiles(stage),
+      remoteModuleDirectories,
+    };
+    await writeFile(join(stage, LOCK_NAME), JSON.stringify(lock), { mode: 0o600 });
+    await rename(stage, destination);
+    await verifyMaterializedRemoteModules(generatedRootDir);
+    return true;
+  } catch (error) {
+    await rm(stage, { recursive: true, force: true });
+    throw error;
+  }
 }
