@@ -2191,9 +2191,15 @@ function autoConnectedGrant(connection: ProviderConnection, subject: string):
   return { endpoint, audience, presetId, grantId, version };
 }
 
-function autoConnectNeedsRenewal(connection: ProviderConnection): boolean {
+async function autoConnectSidDigest(sid: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sid)));
+  return `sha256:${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function autoConnectNeedsRenewal(connection: ProviderConnection, currentSidDigest: string): boolean {
   if (connection.status === "revoked") return false;
   if (connection.status === "expired" || connection.status === "error") return true;
+  if (connection.scopeHints?.providerSettings?.federatedSidDigest !== currentSidDigest) return true;
   const expiresAt = connection.expiresAt && Date.parse(connection.expiresAt);
   return !expiresAt || !Number.isFinite(expiresAt) ||
     expiresAt - Date.now() <= AUTO_CONNECT_RENEW_BEFORE_MS;
@@ -2438,11 +2444,13 @@ export async function ensureAutoConnectedTakoformPresets(
       : FEDERATED_AUTO_CONNECT_TIMEOUT_MS;
 
   try {
+    const currentSidDigest = await autoConnectSidDigest(session.federatedGrantSid);
     const owned =
       existingConnections !== undefined
         ? existingConnections
         : await readOwnedConnectionsForAutoConnect(operations, session.subject);
     const candidates: Array<{ preset: TakoformV1PresetHost; renewal?: ProviderConnection }> = [];
+    let reverifiedPending = false;
     for (const preset of presets) {
       if (
         typeof store.isAutoConnectPresetDismissed === "function" &&
@@ -2460,11 +2468,19 @@ export async function ensureAutoConnectedTakoformPresets(
       // A manual Direct Login or a legacy row lacks this explicit origin and
       // must never be silently converted into a federated credential.
       const grant = autoConnectedGrant(existing, session.subject);
-      if (!grant || grant.presetId !== preset.id || grant.endpoint !== preset.endpoint ||
-        !autoConnectNeedsRenewal(existing)) continue;
+      if (!grant || grant.presetId !== preset.id || grant.endpoint !== preset.endpoint) continue;
+      if (!autoConnectNeedsRenewal(existing, currentSidDigest)) {
+        if (existing.status === "pending") {
+          try {
+            await operations.testConnection(existing.id, undefined, session.subject);
+            reverifiedPending = true;
+          } catch { /* Keep the existing ID and retry on a later authenticated read. */ }
+        }
+        continue;
+      }
       candidates.push({ preset, renewal: existing });
     }
-    if (candidates.length === 0) return false;
+    if (candidates.length === 0) return reverifiedPending;
 
     const { recipes } = await operations.listCredentialRecipes();
     const recipe = recipes.find(
@@ -2526,7 +2542,7 @@ export async function ensureAutoConnectedTakoformPresets(
     }
     const eligibleCandidates = candidates.filter(({ renewal }) => renewal
       ? typeof operations.reconnectConnection === "function" : canCreate);
-    if (eligibleCandidates.length === 0) return false;
+    if (eligibleCandidates.length === 0) return reverifiedPending;
 
     const fetchImpl = ctx.federatedLoginFetch ?? fetch;
     const inflight = autoConnectInflightMap(operations);
@@ -2723,6 +2739,7 @@ export async function ensureAutoConnectedTakoformPresets(
                     federatedGrantId: parsedResponse.grantId,
                     federatedGrantVersion: parsedResponse.version,
                     federatedAudience: preset.federatedAudience ?? origin,
+                    federatedSidDigest: currentSidDigest,
                   },
                 },
                 expiresAt: parsedResponse.expiresAt,
@@ -2791,7 +2808,7 @@ export async function ensureAutoConnectedTakoformPresets(
         return task;
       }),
     );
-    return results.some(Boolean);
+    return reverifiedPending || results.some(Boolean);
   } catch {
     return false;
   }

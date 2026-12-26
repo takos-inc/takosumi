@@ -44,14 +44,17 @@ const PRESET_AUDIENCE = "https://aud.host.example";
 const TEST_STATE_SECRET = "takoform-v1-auto-connect-test-secret-32bytes!";
 const TEST_HOSTED_SID = `hsid_${"a".repeat(43)}`;
 
-async function handleHostedSessionRoute(input: Parameters<typeof handleControlRoute>[0]) {
+async function handleHostedSessionRoute(
+  input: Parameters<typeof handleControlRoute>[0],
+  sid = TEST_HOSTED_SID,
+) {
   const cookie = input.request.headers.get("cookie") ?? "";
   const sessionId = cookie.split(`${ACCOUNT_SESSION_COOKIE_NAME}=`)[1]?.split(";")[0];
   const session = sessionId ? await input.store.findAccountSession(sessionId) : undefined;
   if (!session) throw new Error("test session missing");
   return await handleAuthenticatedControlRoute({
     ...input, subject: session.subject, credential: "session",
-    federatedGrantSid: TEST_HOSTED_SID, entry: "shared_auth",
+    federatedGrantSid: sid, entry: "shared_auth",
   });
 }
 
@@ -386,7 +389,7 @@ describe("Operator preset autoConnect federated login hook", () => {
 
       // Verify stored scopeHints.providerSettings + decrypted execution env vars.
       const storedConnection = await operations.getConnection(saved.id);
-      expect(storedConnection.scopeHints?.providerSettings).toEqual({
+      expect(storedConnection.scopeHints?.providerSettings).toMatchObject({
         endpoint: PRESET_HOST,
         presetId: "hosted-default",
         autoConnectOrigin: "federated-preset-v1",
@@ -394,6 +397,7 @@ describe("Operator preset autoConnect federated login hook", () => {
         federatedGrantId: `grant_${mode}_1`,
         federatedGrantVersion: 1,
       });
+      expect(storedConnection.scopeHints?.providerSettings?.federatedSidDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
       expect(storedConnection.scopeHints?.providerConfig).toBeUndefined();
       const minted = await vault.mintForCapsuleProviderBindings(
         "ws_autoconnect_check",
@@ -1398,12 +1402,12 @@ describe("Operator preset autoConnect federated login hook", () => {
         session: { grantId: "grant_renew_stable", version, expiresAt },
       }), { status: 200 });
     };
-    const get = () => handleHostedSessionRoute({
+    const get = (sid = TEST_HOSTED_SID) => handleHostedSessionRoute({
       request: new Request(`${ISSUER}/api/v1/connections`, { headers: {
         cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` } }),
       url: new URL(`${ISSUER}/api/v1/connections`), store, issuer: ISSUER, operations,
       issueFederatedAssertion: signer.issueFederatedAssertion, federatedLoginFetch: fetchImpl,
-    });
+    }, sid);
     expect((await get())?.status).toBe(200);
     const before = (await controlStore.listOwnedConnections(subject))[0]!;
     expect((await get())?.status).toBe(200);
@@ -1415,10 +1419,24 @@ describe("Operator preset autoConnect federated login hook", () => {
     expect(requests[1]?.previousVersion).toBe(1);
     expect((await get())?.status).toBe(200);
     expect(requests).toHaveLength(2);
+    const reloggedSid = `hsid_${"b".repeat(43)}`;
+    expect((await get(reloggedSid))?.status).toBe(200);
+    expect(requests).toHaveLength(3);
+    expect(requests[2]?.previousGrantId).toBe("grant_renew_stable");
+    expect(requests[2]?.previousVersion).toBe(2);
+    expect((await signer.verifyJwt(String(requests[2]?.assertion))).claims.sid).toBe(reloggedSid);
+    expect((await controlStore.listOwnedConnections(subject))[0]?.id).toBe(before.id);
+    expect((await get(reloggedSid))?.status).toBe(200);
+    expect(requests).toHaveLength(3);
+    const pending = (await controlStore.getConnection(before.id))!;
+    await controlStore.putConnection({ ...pending, status: "pending" });
+    expect((await get(reloggedSid))?.status).toBe(200);
+    expect(requests).toHaveLength(3);
+    expect((await controlStore.getConnection(before.id))?.status).toBe("verified");
     const minted = await vault.mintForCapsuleProviderBindings("ws_renew", [{
       provider: "registry.opentofu.org/takos-inc/edge", connectionId: before.id,
     }], { phase: "plan", capsuleOwnerAccountId: subject });
-    expect(minted.env.TAKOFORM_TOKEN).toBe("tf1_renew_2");
+    expect(minted.env.TAKOFORM_TOKEN).toBe("tf1_renew_3");
 
     const manualStore = new InMemoryAccountsStore();
     const manual = await createHarness({ store: manualStore, presetsJson: JSON.stringify([
