@@ -111,6 +111,7 @@ export type RemoteRunnerTarget = {
 };
 
 export function parseRemoteRunnerTarget(rawUrl: string, rawAuth: string, runIds: readonly string[]): RemoteRunnerTarget {
+  if (rawUrl !== rawUrl.trim() || rawAuth !== rawAuth.trim()) throw Error("Invalid remote runner target");
   const parsed = new URL(rawUrl);
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash ||
     !runIds.length || runIds.some(id => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(id))) throw Error("Invalid remote runner target");
@@ -1303,8 +1304,10 @@ export const createOpenTofuRunnerRelayClass = (
         return Response.json({ error: "source archive cleanup failed" }, { status: 503 });
       }
     }
-    const rawRemoteUrl = request.headers.get(REMOTE_RUNNER_URL_HEADER)?.trim();
-    const rawRemoteAuth = request.headers.get(REMOTE_RUNNER_AUTH_HEADER)?.trim();
+    const suppliedRemoteUrl = request.headers.get(REMOTE_RUNNER_URL_HEADER);
+    const suppliedRemoteAuth = request.headers.get(REMOTE_RUNNER_AUTH_HEADER);
+    const rawRemoteUrl = suppliedRemoteUrl?.trim();
+    const rawRemoteAuth = suppliedRemoteAuth?.trim();
     const runDispatch = isRunDispatchRequest(request);
     let nextRemoteTarget: RemoteRunnerTarget | undefined;
     if (rawRemoteUrl || rawRemoteAuth) {
@@ -1327,6 +1330,10 @@ export const createOpenTofuRunnerRelayClass = (
     }
     if (nextRemoteTarget?.privateBinding && new URL(request.url).origin !== "https://opentofu-runner.internal") {
       return Response.json({ error: "Invalid private execution origin" }, { status: 400 });
+    }
+    if (nextRemoteTarget?.privateBinding &&
+      (suppliedRemoteUrl !== rawRemoteUrl || suppliedRemoteAuth !== rawRemoteAuth)) {
+      return Response.json({ error: "Invalid private execution target" }, { status: 400 });
     }
     if (nextRemoteTarget?.privateBinding && !this.env.TAKOSUMI_EXECUTION_HOST?.fetch) {
       return Response.json({ error: "Private execution binding is unavailable" }, { status: 503 });

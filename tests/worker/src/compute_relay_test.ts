@@ -44,7 +44,7 @@ test("private compute target requires exact canonical task, attempt and ephemera
     [`${privateBase}/`, token], [privateBase.replace(task, "A".repeat(64)), token],
     [privateBase.replace(attempt, "12345678-1234-1123-8123-123456789abc"), token],
     [privateBase + "?next=evil", token], ["https://execution.internal/healthz", token],
-    [privateBase, "bad"],
+    [privateBase, "bad"], [" " + privateBase, token], [privateBase, token + " "],
   ]) expect(() => parseRemoteRunnerTarget(url!, auth!, ["run_1"])).toThrow();
   expect(() => parseRemoteRunnerTarget(privateBase, token, ["run/other"])).toThrow();
   expect(() => parseRemoteRunnerTarget("https://127.0.0.1", token, ["run_1"])).toThrow();
