@@ -34,6 +34,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_SHARED_AUTH_CLIENT_AUTH_METHOD?: string;
   readonly TAKOSUMI_SHARED_AUTH_SESSION_SECRET?: string;
   readonly TAKOSUMI_CAPSULE_OWNER_SUBJECT?: import("../../deploy/shared/runtime-composition/accounts_oidc_client_registration.ts").CapsuleOwnerSubjectPort;
+  /** Private issuer entrypoint; never carries a signing key into this Worker. */
+  readonly TAKOSUMI_FEDERATED_ASSERTION_ISSUER?: import("../../deploy/accounts-cloudflare/src/accounts-federated-assertion.ts").HostedFederatedAssertionPort;
   /** Explicit rollback switch for the Phase 3 legacy Workspace mutation freeze. */
   readonly TAKOSUMI_ACCOUNTS_WORKSPACE_MUTATIONS_FROZEN?: string;
   /** ISO date or HTTP-date announced as `Sunset` on legacy Workspace routes. */

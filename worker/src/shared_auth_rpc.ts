@@ -26,6 +26,8 @@ export type SharedAuthIdentity =
   | {
       readonly kind: "authenticated";
       readonly accountId: string;
+      /** Opaque hosted grant from the verified, encrypted external-OIDC RP session. */
+      readonly sid?: string;
       readonly email?: string;
       readonly emailVerified?: boolean;
     }
@@ -75,6 +77,7 @@ export interface SharedAuthEnvironment extends ExternalOidcEnvironment {
   readonly TAKOSUMI_ENVIRONMENT?: string;
   readonly TAKOSUMI_ACCOUNTS_ISSUER?: string;
   readonly HOSTED?: unknown;
+  readonly TAKOSUMI_FEDERATED_ASSERTION_ISSUER?: import("../../deploy/accounts-cloudflare/src/accounts-federated-assertion.ts").HostedFederatedAssertionPort;
   readonly HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER?: SharedAuthLoginRateLimiter;
   readonly HOSTED_OIDC_LOGIN_IP_RATE_LIMITER?: SharedAuthLoginRateLimiter;
 }

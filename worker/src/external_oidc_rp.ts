@@ -349,6 +349,7 @@ export async function authenticateExternalOidcRequest(
   return {
     kind: "authenticated",
     accountId: session.accountId,
+    ...(session.sid ? { sid: session.sid } : {}),
     ...(session.email ? { email: session.email } : {}),
     ...(typeof session.emailVerified === "boolean" ? { emailVerified: session.emailVerified } : {}),
   };

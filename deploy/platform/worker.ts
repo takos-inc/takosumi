@@ -125,6 +125,7 @@ import {
   sharedStagingApiKeysEnabled,
   type SharedAuthEnvironment,
 } from "../../worker/src/shared_auth_rpc.ts";
+import { federatedAssertionForExternalOidcSession } from "../../worker/src/external_oidc_federation.ts";
 import { createCloudflareD1OpenTofuControlStore } from "../../core/adapters/storage/control-d1/store.ts";
 import { handleSourceOwnershipMigrationOperatorRequest } from "../../worker/src/source_ownership_migration_operator.ts";
 import { fenceControlDatabase } from "./fenced-control-database.ts";
@@ -2435,11 +2436,14 @@ export async function handlePlatformSharedAuthControlRequest(
       env.TAKOSUMI_ACCOUNTS_ISSUER.trim() !== ""
         ? env.TAKOSUMI_ACCOUNTS_ISSUER.trim()
         : undefined;
-    const issueFederatedAssertion =
-      dependencies.issueFederatedAssertion ??
-      (sharedIssuer
-        ? federatedAssertionIssuerFromEnv(env as AccountsCloudflareWorkerEnv)
-        : undefined);
+    const externalIssuer = externalOidcConfigured(env) ? env.TAKOSUMI_SHARED_AUTH_ISSUER : undefined;
+    const issueFederatedAssertion = dependencies.issueFederatedAssertion ??
+      (externalIssuer
+        ? sharedIssuer === externalIssuer
+          ? federatedAssertionForExternalOidcSession({ identity, environment: env.TAKOSUMI_ENVIRONMENT,
+            issuer: externalIssuer, port: env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER })
+          : undefined
+        : sharedIssuer ? federatedAssertionIssuerFromEnv(env as AccountsCloudflareWorkerEnv) : undefined);
     const store = dependencies.store ?? platformAccountsStore(env);
     const sharedAccountRecord = await store.findAccount(
       identity.accountId as TakosumiSubject,

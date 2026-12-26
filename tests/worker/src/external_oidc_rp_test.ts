@@ -130,6 +130,7 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
             iss: PROD_ISSUER,
             aud: PROD_CLIENT_ID,
             sub: "tsub_alice_01",
+            sid: `hsid_${"a".repeat(43)}`,
             email: "alice@example.test",
             email_verified: true,
             nonce,
@@ -171,7 +172,7 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
       new Request(`${PROD_ORIGIN}/api/v1/apps`, { headers: { cookie: sessionCookie } }),
       config,
       nowMs,
-    )).toEqual({ kind: "authenticated", accountId: "tsub_alice_01", email: "alice@example.test", emailVerified: true });
+    )).toEqual({ kind: "authenticated", accountId: "tsub_alice_01", sid: `hsid_${"a".repeat(43)}`, email: "alice@example.test", emailVerified: true });
 
     const tampered = `${sessionCookie.slice(0, -4)}AAAA`;
     const tamperedHealth = (await handleExternalOidcRoute(

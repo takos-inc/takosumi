@@ -1,0 +1,59 @@
+import { expect, test } from "bun:test";
+import { D1AccountsStore } from "../../../accounts/service/src/d1-store.ts";
+import { applyD1AccountsMigrationBatch, loadD1AccountsMigrationCatalog } from "../../../accounts/service/src/d1-migrations.ts";
+import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
+import { AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../../../deploy/accounts-cloudflare/src/auth-target.ts";
+import { issueHostedFederatedAssertion } from "../../../deploy/accounts-cloudflare/src/accounts-federated-assertion.ts";
+
+test("private issuer signs only a current Hosted RP grant for the fixed staging Host audience", async () => {
+  const db = new SqliteFakeD1();
+  for (const migration of (await loadD1AccountsMigrationCatalog()).migrations.filter((item) => item.version <= 5)) {
+    await applyD1AccountsMigrationBatch(db, migration, Date.now());
+  }
+  const now = Date.now();
+  const subject = "tsub_federated_fixture";
+  const sid = `hsid_${"a".repeat(43)}`;
+  const hostedClientId = AUTH_STAGING_CLIENTS[0].clientId;
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const privateJwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+  const store = new D1AccountsStore(db, { schemaMode: "predeployed", sessionHashSalt: "fixture-session-salt" });
+  await store.saveAccount({ subject, displayName: "Fixture", email: "fixture@example.test", createdAt: now, updatedAt: now });
+  await store.saveHostedOidcGrant({ sid, issuer: AUTH_STAGING_ISSUER, clientId: hostedClientId, subject,
+    issuerSessionId: "sha256:" + "a".repeat(43), scope: "openid email offline_access", authTime: Math.floor(now / 1000),
+    createdAt: now, absoluteExpiresAt: now + 60_000, identityGeneration: 0 });
+  const env = {
+    TAKOSUMI_ENVIRONMENT: "staging", TAKOSUMI_AUTH_WORKER_NAME: AUTH_STAGING_WORKER,
+    TAKOSUMI_ACCOUNTS_ISSUER: AUTH_STAGING_ISSUER, TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE: "predeployed",
+    TAKOSUMI_CONTROL_D1_SCHEMA_MODE: "predeployed", TAKOSUMI_ACCOUNTS_HOSTED_SESSION_POLICY: "true",
+    TAKOSUMI_ACCOUNTS_WORKSPACE_BILLING_AUTHORITY: "takoserver.hosted.staging-test.v1",
+    TAKOSUMI_ACCOUNTS_CLIENTS: JSON.stringify(AUTH_STAGING_CLIENTS.map((client) => "clientSecretEnv" in client
+      ? { ...client, allowedScopes: ["openid", "email", "offline_access"], tokenEndpointAuthMethod: "client_secret_basic", enabled: true, profile: "shared-account" }
+      : { ...client, tokenEndpointAuthMethod: "none", enabled: true })),
+    TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS: JSON.stringify([
+      { providerId: "google", protocol: "oidc", verificationProfile: "google-oidc", clientSecretEnv: "TAKOSUMI_ACCOUNTS_UPSTREAM_GOOGLE_CLIENT_SECRET", redirectUri: `${AUTH_STAGING_ISSUER}/oauth/upstream/callback` },
+      { providerId: "github", protocol: "oauth2", verificationProfile: "github-oauth", clientSecretEnv: "TAKOSUMI_ACCOUNTS_UPSTREAM_GITHUB_CLIENT_SECRET", redirectUri: `${AUTH_STAGING_ISSUER}/oauth/upstream/callback` },
+    ]),
+    TAKOSUMI_ACCOUNTS_DB: db, TAKOSUMI_ACCOUNT_SESSION_HASH_SALT: "fixture-session-salt",
+    TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(privateJwk), TAKOSUMI_ACCOUNTS_ES256_KEY_ID: "fixture-stage-key",
+  } as Parameters<typeof issueHostedFederatedAssertion>[0];
+  const input = { subject, sid, audience: "https://api-staging.takoserver.com" };
+  const assertion = await issueHostedFederatedAssertion(env, input);
+  expect(typeof assertion).toBe("string");
+  const parts = assertion!.split(".");
+  expect(parts).toHaveLength(3);
+  const header = JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8"));
+  const claims = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
+  expect(header).toEqual({ alg: "ES256", typ: "JWT", kid: "fixture-stage-key" });
+  expect(Object.keys(claims).sort()).toEqual(["aud", "exp", "iat", "iss", "jti", "sub"]);
+  expect(claims).toMatchObject({ iss: AUTH_STAGING_ISSUER, aud: input.audience, sub: subject });
+  expect(claims.exp - claims.iat).toBe(60);
+  expect(claims.jti).toMatch(/^[a-f0-9-]{36}$/u);
+  expect(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pair.publicKey,
+    Buffer.from(parts[2]!, "base64url"), new TextEncoder().encode(`${parts[0]}.${parts[1]}`))).toBe(true);
+
+  for (const patch of [
+    { audience: "https://api.takoserver.com" }, { subject: "tsub_other" }, { sid: `hsid_${"b".repeat(43)}` },
+  ]) expect(await issueHostedFederatedAssertion(env, { ...input, ...patch })).toBeUndefined();
+  await store.revokeHostedOidcGrant(sid, Date.now());
+  expect(await issueHostedFederatedAssertion(env, input)).toBeUndefined();
+});
