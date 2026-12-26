@@ -105,11 +105,13 @@ async function safeBinary(path: string, allowedRoots: readonly string[]): Promis
   // A writable ancestor would let an untrusted process replace the binary
   // between digest verification and spawn. The image's installed/cache roots
   // are operator-owned and not writable by the Runner identity.
-  for (let parent = dirname(canonical);; parent = dirname(parent)) {
-    const parentInfo = await lstat(parent);
-    if (!parentInfo.isDirectory() || parentInfo.uid !== 0 ||
-        (parentInfo.mode & 0o022) !== 0) return null;
-    if (parent === "/") break;
+  for (const candidatePath of new Set([path, canonical])) {
+    for (let parent = dirname(candidatePath);; parent = dirname(parent)) {
+      const parentInfo = await lstat(parent);
+      if (!parentInfo.isDirectory() || parentInfo.uid !== 0 ||
+          (parentInfo.mode & 0o022) !== 0) return null;
+      if (parent === "/") break;
+    }
   }
   return canonical;
 }
@@ -174,10 +176,6 @@ export async function selectOpenTofuToolchain(input: {
   readonly requirements: readonly OpenTofuRequirement[];
   readonly profileVersion?: string;
   readonly reviewed?: { readonly version: string; readonly sha256: string };
-  /** Trusted caller overrides exist for isolated tests only. Never derive them from a Run. */
-  readonly installedPaths?: readonly string[];
-  readonly approved?: readonly ApprovedOpenTofuToolchain[];
-  readonly trustedRoots?: readonly string[];
 }): Promise<SelectedOpenTofuToolchain> {
   const profileVersion = input.profileVersion === "operator-managed"
     ? undefined : input.profileVersion;
@@ -194,14 +192,14 @@ export async function selectOpenTofuToolchain(input: {
       throw new Error("Reachable OpenTofu required_version is incomplete");
     }
   }
-  const approved = input.approved ?? approvedOpenTofuToolchains();
+  const approved = approvedOpenTofuToolchains();
   const candidates: Array<{ path: string; expectedVersion?: string; expectedSha?: string }> = [
-    ...(input.installedPaths ?? INSTALLED_PATHS).map((path) => ({ path })),
+    ...INSTALLED_PATHS.map((path) => ({ path })),
     ...approved.map((entry) => ({
       path: entry.path, expectedVersion: entry.version, expectedSha: entry.sha256,
     })),
   ];
-  const trustedRoots = input.trustedRoots ?? ["/usr/bin", "/usr/local/bin", APPROVED_ROOT];
+  const trustedRoots = ["/usr/bin", "/usr/local/bin", APPROVED_ROOT];
   for (const candidate of candidates) {
     const path = await safeBinary(candidate.path, trustedRoots);
     if (!path) continue;

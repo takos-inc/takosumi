@@ -5,10 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import * as production from "../../runner/lib/version_selection.ts";
 
-const installed = await production.selectOpenTofuToolchain({
-  requirements: [],
-  approved: [],
-});
+const installed = await production.selectOpenTofuToolchain({ requirements: [] });
 const realSelectOpenTofuToolchain = production.selectOpenTofuToolchain;
 
 mock.module("../../runner/lib/version_selection.ts", () => ({

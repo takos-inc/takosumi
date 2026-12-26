@@ -35,7 +35,6 @@ describe("reviewed OpenTofu CLI selection", () => {
     await expect(selectOpenTofuToolchain({
       requirements: [],
       reviewed: { version: selected.version, sha256: `sha256:${"0".repeat(64)}` },
-      approved: [],
     })).rejects.toThrow(/No approved OpenTofu executable satisfies/);
     await expect(runOpenTofuCommand(["tofu", "version", "-json"], {
       cwd: "/",
@@ -46,7 +45,6 @@ describe("reviewed OpenTofu CLI selection", () => {
     })).rejects.toThrow(/changed after review/);
     await expect(selectOpenTofuToolchain({
       requirements: [{ path: "child/versions.tf", constraint: ">= 999.0.0" }],
-      approved: [],
     })).rejects.toThrow(/No approved OpenTofu executable satisfies/);
   });
 
