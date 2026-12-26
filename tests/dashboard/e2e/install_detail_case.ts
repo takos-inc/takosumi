@@ -4402,6 +4402,46 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       } });
     });
 
+    test("a paid preparation is resumable from its app after closing the page without a new charge", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "operator",
+        connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+          id: "pc_paid_resume", displayName: "Only Cloudflare", status: "verified" }],
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+          runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
+      await page.goto(sourceUrl);
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      await expect(start).toBeVisible();
+      expect(f.attempts.log.creates).toHaveLength(0);
+      await start.click();
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Approve execution charges and continue" }).click();
+      const upcoming = page.getByRole("button", { name: "Approve execution charges and install" });
+      await expect(upcoming).toBeEnabled();
+      const id = new URL(page.url()).searchParams.get("installPlan")!;
+      expect(id).toMatch(/^gip_[a-f0-9]{16}$/);
+      const pointers = await page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith("takosumi.installActivity.")));
+      expect(JSON.stringify(pointers)).toContain(id);
+      expect(JSON.stringify(pointers)).not.toMatch(/github.com|price-prepare|Only Cloudflare|pc_paid_resume/);
+      const mutations = [...f.mutations];
+      await page.goto("about:blank");
+      await page.goto(sourceUrl);
+      const resume = page.locator("a.iv-activity").filter({ hasText: "Confirmation needed" });
+      await expect(resume).toBeVisible();
+      await expect(start).toHaveCount(0);
+      await resume.click();
+      await expect(upcoming).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
+      await expect(page.getByTestId("install-apply-reason"))
+        .toHaveText("Review and installation will start when you approve the charges and spending cap.");
+      expect(new URL(page.url()).searchParams.get("installPlan")).toBe(id);
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.answers.some(answer => (answer as {continue?: boolean}).continue === true)).toBe(false);
+      expect(f.mutations).toEqual(mutations);
+    });
+
     test("editing a paid Plan keeps drafts and waits for a fresh replacement approval", async ({ page }) => {
       let planPriceReviewId = "plan-price-fixture";
       const f = await detailFixture(page, base, true, false, "estimated", {

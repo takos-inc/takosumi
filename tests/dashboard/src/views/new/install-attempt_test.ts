@@ -682,6 +682,21 @@ describe("the one install screen", () => {
     expect(deriveInstallView(respond(inputs()), { armed: true })).toMatchObject({ readyToConfirm: true, applyBlock: "checking" });
   });
 
+  test("a paid preparation resumes with the real approval action, never an inert Continue", () => {
+    const prepared: GitInstallPlanResponse = {
+      ...respond(inputs(), { runnerComputeProvider: "operator", phase: "awaiting_input" }),
+      planExecutionReview: { status: "ready", priceReviewId: "current-price" },
+    };
+    for (const armed of [false, true]) {
+      const pending = deriveInstallView(prepared, { armed });
+      expect(pending).toMatchObject({ stage: "provide_inputs", readyToConfirm: true, applyBlock: "approval" });
+      expect(pending.progress).toBeUndefined();
+    }
+    const checking = deriveInstallView(prepared, { confirming: true });
+    expect(checking.progress).toBe("planning");
+    expect(deriveInstallView(respond(inputs(), { runnerComputeProvider: "operator" })).applyBlock).not.toBe("approval");
+  });
+
   test("only a complete sheet is ready to confirm", () => {
     expect(deriveInstallView(respond(inputs())).readyToConfirm).toBe(true);
     expect(deriveInstallView(respond(inputs({ connections: [requirement()], missing: ["connections"] }))).readyToConfirm).toBe(false);

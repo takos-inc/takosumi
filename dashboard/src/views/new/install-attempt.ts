@@ -766,6 +766,8 @@ export type ApplyBlock =
   | "settings"
   /** A setting or the app name is not valid. */
   | "invalid"
+  /** The next paid task needs a separate, explicit spending decision. */
+  | "approval"
   /** The Plan is being made (or about to be). */
   | "checking"
   /** A field is being typed in; it counts once it is left. */
@@ -1031,6 +1033,11 @@ export function deriveInstallView(
         return { ...view, applyBlock: autoResolvingOnly ? "checking" : "settings" };
       }
       if (view.invalidVariables.length > 0 || view.nameProblem) return { ...view, applyBlock: "invalid" };
+      // Continue cannot supply the cost approval required by these destinations.
+      if (!local.confirming && response?.installPlan.runnerComputeProvider === "operator") {
+        return response.planExecutionReview?.status === "ready" ? { ...view, applyBlock: "approval" } : view;
+      }
+      if (!local.confirming && response?.installPlan.customerApprovalRequired) return view;
       // A supported sheet needs a deliberate Install tap, not an automatic
       // preview. Keep the usable primary action in place while editing.
       if (response?.canInstallInBackground && !local.confirming) return view;

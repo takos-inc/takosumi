@@ -737,6 +737,19 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     const record = rememberInstallActivity(owner, plan.id);
     rememberInstallRepository(options.repositories, owner, record, plan, dispatchSession);
   };
+  // Only a user-initiated, accepted preparation creates a local pointer.
+  // Resume reads current permissions and prices, without restoring consent.
+  let preparedPointer: string | undefined;
+  const rememberPrepared = (next: GitInstallPlanResponse) => {
+    const plan = next.installPlan;
+    if (preparedPointer === plan.id || untrack(startedInSessionId) !== plan.id ||
+      !dispatchSession() || next.invalidated || plan.operation !== "install" ||
+      plan.phase !== "awaiting_input" || plan.planRunId ||
+      (next.userAction.kind !== "provide_inputs" && next.userAction.kind !== "choose_module") ||
+      (plan.runnerComputeProvider !== "operator" && !plan.customerApprovalRequired)) return;
+    rememberDispatch(plan);
+    preparedPointer = plan.id;
+  };
   const rememberSubmission = () => {
     const plan = untrack(response)?.installPlan;
     if (!disposed && plan?.id === untrack(options.attemptId) && plan?.createdBy === options.principalId &&
@@ -888,6 +901,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       }
     }
     setResponse(next);
+    rememberPrepared(next);
     setLoadFailed(false);
     return next;
   };
@@ -1231,6 +1245,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     if (created.userAction.kind === "provide_inputs") accept(created, expected);
     if (created.userAction.kind !== "review_run") {
       setStartedInSessionId(created.installPlan.id);
+      rememberPrepared(created);
     }
     if (adoptOptions.autoApply && created.installPlan.runnerComputeProvider === "customer" &&
       !created.installPlan.customerApprovalRequired &&
