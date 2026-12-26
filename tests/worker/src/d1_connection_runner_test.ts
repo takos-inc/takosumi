@@ -236,6 +236,12 @@ test("pre-app SourceSync consumes one customer connection approval without a Cap
     .toEqual([{ run_id: runId }]);
   await db.prepare("update connections set status='revoked' where id=?").bind(connection.id).run();
   await expect(check()).rejects.toThrow("not admitted");
+  await db.prepare("update connections set status='verified' where id=?").bind(connection.id).run();
+  await db.prepare("update git_install_plans set phase='failed' where id=?").bind(planId).run();
+  await expect(check()).rejects.toThrow("not admitted");
+  await db.prepare("update git_install_plans set phase='syncing_source' where id=?").bind(planId).run();
+  await db.prepare("update sources set status='disabled' where id=?").bind(sourceId).run();
+  await expect(check()).rejects.toThrow("not admitted");
 });
 
 test("app-owned SourceSync claim fences live owner and management epochs", async () => {

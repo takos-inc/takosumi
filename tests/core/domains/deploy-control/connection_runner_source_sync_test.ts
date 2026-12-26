@@ -48,6 +48,10 @@ test("customer SourceSync uses its pinned connection, approval and one OCI dispa
     },
   };
   const created = await createConnectionRunner(target, host);
+  const unsupported = await createConnectionRunner(target, {
+    ...host, sourceSyncSupported: undefined,
+  });
+  expect(unsupported.runner.sourceSync).toBeUndefined();
   const profile = { ...createDefaultRunnerProfiles(1)[0]!,
     id: created.profileId, executorId: target.executorId,
     executionEvidenceAuthority: authority };
