@@ -354,9 +354,9 @@ async function runSourceSyncInPhase(
     const gitContext = await timer.measure("source_git_credentials", () =>
       prepareSourceGitContext(source, credentials, credentialDir, signal, phase.home.env, addresses),
     );
-    const nestedGitContext = async (url: string): Promise<SourceGitContext> => {
+    const nestedGitContext = async (url: string, allowParentCredentials = true): Promise<SourceGitContext> => {
       assertSourceUrlPolicy(url);
-      if (sameSourceCredentialOrigin(source.url, url)) return gitContext;
+      if (allowParentCredentials && sameSourceCredentialOrigin(source.url, url)) return gitContext;
       return prepareSourceGitContext(
         { url, ref: "HEAD", path: "." }, { env: {}, files: [] },
         join(workspace.root, "anonymous-nested-git"), signal, phase.home.env,
@@ -379,7 +379,9 @@ async function runSourceSyncInPhase(
         throw new Error("nested Git destination leaves the run workspace");
       }
       const childSource: SourceSyncSource = { url: input.url, ref: input.ref, path: "." };
-      const childGit = await nestedGitContext(input.url);
+      // An OpenTofu module is a separate package, even on the same host. The
+      // Source credential never follows a module declaration implicitly.
+      const childGit = await nestedGitContext(input.url, false);
       const resolved = await resolveSourceRef(childSource, childGit);
       await shallowCloneAtCommit(childSource, resolved.commit, destination, childGit);
       return { resolvedCommit: resolved.commit };

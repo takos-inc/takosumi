@@ -932,7 +932,7 @@ test("runSourceSync imports a pinned foreign-origin Gitlink without forwarding t
     await mkdir(join(parent, "modules", "child"), { recursive: true });
     await writeFile(join(parent, ".gitmodules"), '[submodule "child"]\n path = modules/child\n url = https://other.example/team/child.git\n');
     await writeFile(join(parent, "main.tf"),
-      `module "child" { source = "./modules/child" }\nmodule "remote" { source = "git::https://other.example/team/child.git?ref=${childCommit}" }\n`);
+      `module "child" { source = "./modules/child" }\nmodule "remote" { source = "git::https://other.example/team/child.git?ref=${childCommit}" }\nmodule "same_origin" { source = "git::https://github.com/acme/child.git?ref=${childCommit}" }\n`);
     await mkdir(join(parent, "deploy", "other"), { recursive: true });
     await writeFile(join(parent, "deploy", "other", "main.tf"),
       `module "remote2" { source = "git::https://other.example/team/child.git?ref=${childCommit}" }\n`);
@@ -975,6 +975,7 @@ test("runSourceSync imports a pinned foreign-origin Gitlink without forwarding t
     const fetches = (await readFile(observations, "utf8")).trim().split("\n");
     expect(fetches.some(line => line.startsWith("https://github.com/acme/parent.git:token"))).toBe(true);
     expect(fetches.some(line => line.startsWith("https://other.example/team/child.git:") && !line.endsWith(":token"))).toBe(true);
+    expect(fetches.some(line => line.startsWith("https://github.com/acme/child.git:") && !line.endsWith(":token"))).toBe(true);
     const replay = join(fixtureRoot, "replay");
     await mkdir(replay);
     const archive = join(fixtureRoot, "runs", runId, "source.tar.zst");
