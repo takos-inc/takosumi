@@ -7,6 +7,7 @@ import {
   type ContainerHostContext,
 } from "../../../worker/src/connection_run_relay.ts";
 import {
+  configuredTakoformRunnerHost,
   createTakoformEphemeralRunnerManager,
   REMOTE_RUNNER_AUTH_HEADER,
   REMOTE_RUNNER_URL_HEADER,
@@ -44,6 +45,7 @@ const OFFERINGS_URL = `${BASE_URL}/offerings?form=${encodeURIComponent(CONTAINER
 function makeManager(options: {
   connections?: readonly ProviderConnection[];
   ownedConnections?: readonly ProviderConnection[];
+  ownedPages?: readonly (readonly ProviderConnection[])[];
   workspaceOwnerUserId?: string;
   mintEnv?: Readonly<Record<string, string>>;
   fetchImpl: typeof fetch;
@@ -71,8 +73,13 @@ function makeManager(options: {
           : undefined,
     },
     accountResourceReader: {
-      listConnections: async (accountId) => {
+      listConnections: async (accountId, page) => {
         options.onListOwned?.(accountId);
+        if (options.ownedPages) {
+          const index = Number(page.cursor ?? "0");
+          return { items: options.ownedPages[index] ?? [],
+            ...(index + 1 < options.ownedPages.length ? { nextCursor: String(index + 1) } : {}) };
+        }
         return {
         items: options.ownedConnections ?? [],
         hasMore: false,
@@ -134,6 +141,22 @@ describe("takoformRunnerRequired", () => {
   });
 });
 
+test("only the required-mode server preset supplies the default Host label", () => {
+  const preset = JSON.stringify([{ id: "host-current", label: "Takoserver staging",
+    endpoint: HOST_ORIGIN, autoConnect: true }]);
+  expect(configuredTakoformRunnerHost({ TAKOSUMI_ENVIRONMENT: "staging",
+    TAKOSUMI_TAKOFORM_RUNNER_MODE: "required", TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS: preset }))
+    .toMatchObject({ id: "host-current", label: "Takoserver staging", endpoint: HOST_ORIGIN });
+  expect(configuredTakoformRunnerHost({ TAKOSUMI_TAKOFORM_RUNNER_MODE: "optional",
+    TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS: preset })).toBeUndefined();
+  expect(configuredTakoformRunnerHost({ TAKOSUMI_TAKOFORM_RUNNER_MODE: "required" })).toBeUndefined();
+  expect(() => configuredTakoformRunnerHost({ TAKOSUMI_TAKOFORM_RUNNER_MODE: "required",
+    TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS: JSON.stringify([
+      { id: "a", label: "A", endpoint: "https://a.example", autoConnect: true },
+      { id: "b", label: "B", endpoint: "https://b.example", autoConnect: true },
+    ]) })).toThrow(/one autoConnect Host/u);
+});
+
 describe("createTakoformEphemeralRunnerManager", () => {
   test("an unselected Capsule cannot start a paid Host task", async () => {
     let minted = false;
@@ -182,13 +205,12 @@ describe("createTakoformEphemeralRunnerManager", () => {
     expect(fetched).toBe(false);
   });
 
-  test("selects only the configured Host, preferring its exact preset over a legacy connection", async () => {
+  test("selects only the configured Host, never a legacy connection to another origin", async () => {
     let chosen: readonly string[] | undefined;
     const manager = makeManager({
       runnerPresets: JSON.stringify([{ id: "host-current", label: "Takoserver", endpoint: HOST_ORIGIN, autoConnect: true }]),
       connections: [
         takoformConnection({ id: "old", scopeHints: { providerSettings: { endpoint: "https://old.example.test" } } }),
-        takoformConnection({ id: "manual", scopeHints: { providerSettings: { endpoint: HOST_ORIGIN } } }),
         takoformConnection({ id: "current", scopeHints: { providerSettings: { endpoint: HOST_ORIGIN, presetId: "host-current" } } }),
       ],
       onMint: (ids) => { chosen = ids; },
@@ -237,9 +259,79 @@ describe("createTakoformEphemeralRunnerManager", () => {
       fetchImpl: (async () => { fetched = true; return Response.json({}); }) as typeof fetch,
     });
     await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1", runId: "run_expired", action: "plan" }))
-      .rejects.toMatchObject({ details: { reason: "takoserver_connection_required" } });
+      .rejects.toMatchObject({ details: { reason: "runner_connection_unavailable" },
+        message: "The execution Host connection has expired. Reconnect it before running." });
     expect(minted).toBe(false);
     expect(fetched).toBe(false);
+  });
+  test("pending Host credentials fail before mint and give a reconnect reason", async () => {
+    let minted = false;
+    const manager = makeManager({
+      connections: [takoformConnection({ status: "pending" })],
+      onMint: () => { minted = true; },
+      fetchImpl: (async () => { throw new Error("Host traffic must not start"); }) as typeof fetch,
+    });
+    await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1",
+      runId: "run_pending", action: "plan" })).rejects.toMatchObject({
+      details: { reason: "runner_connection_unavailable" },
+      message: "The execution Host connection is not verified. Reconnect and verify it before running.",
+    });
+    expect(minted).toBe(false);
+  });
+
+  test("a saved preset bound to a different Host never hides the destination mismatch", async () => {
+    let minted = false;
+    const manager = makeManager({
+      runnerPresets: JSON.stringify([{ id: "host-current", label: "Takoserver staging",
+        endpoint: HOST_ORIGIN, autoConnect: true }]),
+      connections: [takoformConnection({ scopeHints: { providerSettings: {
+        presetId: "host-current", endpoint: "https://old.example.test" } } })],
+      onMint: () => { minted = true; },
+      fetchImpl: (async () => { throw new Error("Host traffic must not start"); }) as typeof fetch,
+    });
+    await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1",
+      runId: "run_other_host", action: "plan" })).rejects.toMatchObject({
+      details: { reason: "runner_connection_unavailable" },
+      message: "The saved execution connection points to another Host. Reconnect the configured Host before running.",
+    });
+    expect(minted).toBe(false);
+  });
+
+  test("personal Host pages are exhausted before choosing a credential", async () => {
+    let pages = 0;
+    let minted = false;
+    const manager = makeManager({
+      connections: [],
+      ownedPages: [[takoformConnection({ id: "first", scope: "personal", workspaceId: undefined })],
+        [takoformConnection({ id: "second", scope: "personal", workspaceId: undefined })]],
+      onListOwned: () => { pages += 1; },
+      onMint: () => { minted = true; },
+      fetchImpl: (async () => { throw new Error("Host traffic must not start"); }) as typeof fetch,
+    });
+    await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1",
+      runId: "run_ambiguous_pages", action: "plan" })).rejects.toMatchObject({
+      details: { reason: "runner_connection_unavailable" },
+      message: expect.stringContaining("Multiple verified connections"),
+    });
+    expect(pages).toBe(2);
+    expect(minted).toBe(false);
+  });
+
+  test("workspace and personal Host allowances are ambiguous without an explicit payer", async () => {
+    let minted = false;
+    const manager = makeManager({
+      connections: [takoformConnection({ id: "workspace-host" })],
+      ownedConnections: [takoformConnection({ id: "personal-host", scope: "personal",
+        workspaceId: undefined, ownerAccountId: "acct_owner_1" })],
+      onMint: () => { minted = true; },
+      fetchImpl: (async () => { throw new Error("Host traffic must not start"); }) as typeof fetch,
+    });
+    await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1",
+      runId: "run_two_payers", action: "plan" })).rejects.toMatchObject({
+      details: { reason: "runner_connection_unavailable" },
+      message: expect.stringContaining("Multiple verified connections"),
+    });
+    expect(minted).toBe(false);
   });
   test("rejects unpinned image references at construction", () => {
     expect(() =>

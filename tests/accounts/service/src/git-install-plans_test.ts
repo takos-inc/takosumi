@@ -1030,6 +1030,33 @@ test("install settings refuse a Runner that cannot prepare a Git Source", async 
   expect((await rejected.json()).error.code).toBe("runner_profile_unavailable");
 });
 
+test("selected paid default Host records operator payer once and replays without relabeling", async () => {
+  const fixture = installFixture();
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  fixture.operations.defaultInstallRunnerAvailable = () => false;
+  fixture.operations.installSourceSyncRunnerAvailable = async () => true;
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: "opentofu-default", executorId: "opentofu.default",
+      lifecycle: { state: "active" }, availability: { state: "available" } }],
+    runnerConnectionNames: { "opentofu-default": "Takoserver staging" },
+    operatorRunnerProfileIds: ["opentofu-default"],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  const settings = await fixture.requestAsSession(endpoint + "?open=1&runnerProfiles=1", "GET");
+  expect(await settings.json()).toMatchObject({ defaultRunnerAvailable: false,
+    runnerProfileIds: ["opentofu-default"],
+    runnerConnectionNames: { "opentofu-default": "Takoserver staging" },
+    operatorRunnerProfileIds: ["opentofu-default"] });
+  const body = { ...attemptBody(), options: { runnerProfileId: "opentofu-default" } };
+  const accepted = await fixture.request(endpoint, "POST", body, { "idempotency-key": "paid-default" });
+  expect(accepted.status).toBe(201);
+  const plan = (await accepted.json()).installPlan;
+  expect(plan.runnerComputeProvider).toBe("operator");
+  fixture.operations.listRunnerProfiles = async () => { throw new Error("catalog unavailable"); };
+  const replay = await fixture.request(endpoint, "POST", body, { "idempotency-key": "paid-default" });
+  expect((await replay.json()).installPlan).toMatchObject({ id: plan.id, runnerComputeProvider: "operator" });
+  expect((await fixture.planStore.get(plan.id))?.runnerComputeProvider).toBe("operator");
+});
+
 test("unlisted module keeps the ordinary attempt input and confirmation flow", async () => {
   const fixture = installFixture({ repositoryManifest: repositoryManifest(["other/module"]) });
   const id = await startAttempt(fixture, attemptBody({ modulePath: "." }), "unlisted-attempt");

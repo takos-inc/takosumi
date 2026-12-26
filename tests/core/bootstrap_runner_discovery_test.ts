@@ -135,6 +135,23 @@ test("discovery advertises the OpenTofu runner when a default runner is configur
   expect(adapters.opentofu).toBe(true);
 });
 
+test("service composition forwards only the explicit default Host presentation", async () => {
+  const { operations } = await createTakosumiService({
+    authorizeInterfaceBearer: () => undefined,
+    role: "takosumi-api", runtimeEnv: { TAKOSUMI_DEV_MODE: "1" },
+    opentofuRunner: unusedRunner(),
+    defaultRunnerPresentation: { profileId: "opentofu-default", executorId: "opentofu.default",
+      connectionName: "Takoserver staging", computeProvider: "operator" },
+    requireExplicitInstallRunnerSelection: true,
+  });
+  expect(operations.defaultInstallRunnerAvailable?.("account_1")).toBe(false);
+  expect(await operations.listRunnerProfiles("account_1", "ws_1")).toMatchObject({
+    runnerConnectionNames: { "opentofu-default": "Takoserver staging" },
+    operatorRunnerProfileIds: ["opentofu-default"],
+  });
+  expect(operations.defaultInstallComputeProvider?.("account_1", "ws_1")).toBe("operator");
+});
+
 test("compatibility inspection uses the selected customer executor and a physical lease", async () => {
   const store = new InMemoryOpenTofuControlStore();
   const seeded = await seedCapsuleModel(store, {

@@ -54,6 +54,7 @@ import {
 } from "./backup_artifact_store.ts";
 import { StaticSecretConnectionVault } from "../../core/adapters/vault/mod.ts";
 import {
+  configuredTakoformRunnerHost,
   createTakoformEphemeralRunnerManager,
   takoformRunnerRequired,
   type TakoformEphemeralRunnerManager,
@@ -221,6 +222,13 @@ export async function createWorkerServiceApp(
     ? await resolveD1RunnerExecutors(env.TAKOSUMI_CONTROL_DB, options)
     : options.runnerExecutors;
   const runnerProfiles = resolvedRunnerProfiles(options, runnerExecutors);
+  const configuredRunnerHost = configuredTakoformRunnerHost(env);
+  const defaultRunnerPresentation = configuredRunnerHost ? {
+    profileId: options.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID,
+    executorId: DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID,
+    connectionName: configuredRunnerHost.label,
+    computeProvider: "operator" as const,
+  } : undefined;
   const adapters = createWorkerAdapters(env);
   const enqueueRun = options.enqueueRun ?? openTofuRunOwnerEnqueuer(env);
   const enqueueSourceSync =
@@ -678,6 +686,7 @@ export async function createWorkerServiceApp(
     ...(options.defaultRunnerProfileId
       ? { defaultRunnerProfileId: options.defaultRunnerProfileId }
       : {}),
+    ...(defaultRunnerPresentation ? { defaultRunnerPresentation } : {}),
     ...(takoformRunnerRequired(env)
       ? { requireExplicitInstallRunnerSelection: true }
       : {}),

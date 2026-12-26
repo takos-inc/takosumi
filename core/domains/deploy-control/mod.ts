@@ -414,6 +414,13 @@ export interface OpenTofuControllerDependencies {
     "controllerArtifact" | "runnerArtifact" | "executorArtifact"
   >;
   readonly defaultRunnerProfileId?: string;
+  /** Trusted host presentation for the exact default executor; never a grant. */
+  readonly defaultRunnerPresentation?: {
+    readonly profileId: string;
+    readonly executorId: string;
+    readonly connectionName: string;
+    readonly computeProvider: "operator";
+  };
   readonly newId?: (prefix: string) => string;
   readonly now?: () => number;
   /**
@@ -546,6 +553,7 @@ export class OpenTofuController {
   readonly #sourcesService?: SourcesService;
   readonly #artifactReferenceAllocator?: ArtifactReferenceAllocator;
   readonly #defaultRunnerProfileId: string;
+  readonly #defaultRunnerPresentation?: OpenTofuControllerDependencies["defaultRunnerPresentation"];
   readonly #defaultInstallRunner?: OpenTofuRunner;
   readonly #billingRunnerWorkspaceId?: string;
   readonly #newId: (prefix: string) => string;
@@ -664,6 +672,17 @@ export class OpenTofuController {
       dependencies.allowOperatorScopedProviderConnections === true;
     this.#defaultRunnerProfileId =
       dependencies.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+    const presentation = dependencies.defaultRunnerPresentation;
+    if (presentation && (presentation.computeProvider !== "operator" ||
+      presentation.profileId !== this.#defaultRunnerProfileId ||
+      presentation.executorId !== DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID ||
+      !dependencies.runner || dependencies.runner.customerOwnerAccountId !== undefined ||
+      dependencies.runner.computeProvider === "customer" || dependencies.runner.connectionTarget ||
+      !presentation.connectionName.trim() || presentation.connectionName.length > 128 ||
+      /[\u0000-\u001f\u007f]/u.test(presentation.connectionName))) {
+      throw new TypeError("Default Runner presentation must belong to the operator default executor");
+    }
+    this.#defaultRunnerPresentation = presentation;
     this.#newId = dependencies.newId ?? newId;
     this.#now = dependencies.now ?? (() => Date.now());
     this.#sourceLifecycle = new SourceLifecycleService({
@@ -842,6 +861,9 @@ export class OpenTofuController {
     }
     this.#billingRunnerWorkspaceId = dependencies.billingRunnerWorkspaceId;
     const defaultProfile = runnerProfiles.find((profile) => profile.id === this.#defaultRunnerProfileId);
+    if (presentation && defaultProfile?.executorId !== presentation.executorId) {
+      throw new TypeError("Default Runner presentation does not match its configured profile");
+    }
     if (defaultProfile?.lifecycle.state === "active" && defaultProfile.availability.state === "available") {
       this.#defaultInstallRunner = this.#runnerExecutors.get(defaultProfile.executorId);
     }
@@ -1014,6 +1036,7 @@ export class OpenTofuController {
     if (this.#billingRunnerWorkspaceId !== undefined) {
       return workspaceId === this.#billingRunnerWorkspaceId ? "operator" as const : undefined;
     }
+    if (this.#defaultRunnerPresentation) return "operator" as const;
     return runner.computeProvider;
   }
 
@@ -1037,6 +1060,11 @@ export class OpenTofuController {
         } catch {
           continue;
         }
+      }
+      if (this.#defaultRunnerPresentation && profile.id === this.#defaultRunnerPresentation.profileId &&
+        profile.executorId === this.#defaultRunnerPresentation.executorId && runner === this.#runner) {
+        names.push([profile.id, this.#defaultRunnerPresentation.connectionName]);
+        operatorConnections.push(profile.id);
       }
       runnerProfiles.push(applyOperatorAllowedProvidersToProfile(profile, this.#operatorProviderPolicy));
     }

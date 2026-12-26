@@ -310,3 +310,30 @@ test("the default compute hint follows the execution owner and the exact billing
   expect(billed.defaultInstallComputeProvider("owner", "ws")).toBe("operator");
   expect(billed.defaultInstallComputeProvider("other", "ws")).toBeUndefined();
 });
+
+test("a trusted exact default Host presentation labels operator compute without changing OSS defaults", async () => {
+  const runner = { plan: async () => { throw new Error("unused"); }, apply: async () => ({}) };
+  const neutral = new OpenTofuController({ runner });
+  expect(await neutral.listRunnerProfiles("account", "ws")).toMatchObject({
+    runnerProfiles: [expect.objectContaining({ id: DEFAULT_OPENTOFU_RUNNER_PROFILE_ID })],
+  });
+  expect((await neutral.listRunnerProfiles("account", "ws")).runnerConnectionNames).toBeUndefined();
+  expect((await neutral.listRunnerProfiles("account", "ws")).operatorRunnerProfileIds).toBeUndefined();
+  expect(neutral.defaultInstallComputeProvider("account", "ws")).toBeUndefined();
+
+  const presentation = { profileId: DEFAULT_OPENTOFU_RUNNER_PROFILE_ID,
+    executorId: DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID,
+    connectionName: "Takoserver staging", computeProvider: "operator" as const };
+  const hosted = new OpenTofuController({ runner, defaultRunnerPresentation: presentation });
+  expect(await hosted.listRunnerProfiles("account", "ws")).toMatchObject({
+    runnerConnectionNames: { [DEFAULT_OPENTOFU_RUNNER_PROFILE_ID]: "Takoserver staging" },
+    operatorRunnerProfileIds: [DEFAULT_OPENTOFU_RUNNER_PROFILE_ID],
+  });
+  expect(hosted.defaultInstallComputeProvider("account", "ws")).toBe("operator");
+  expect(() => new OpenTofuController({ runner, defaultRunnerPresentation: {
+    ...presentation, executorId: "opentofu.another",
+  } })).toThrow(/default executor/u);
+  expect(() => new OpenTofuController({ runner, defaultRunnerPresentation: {
+    ...presentation, computeProvider: "customer",
+  } as never })).toThrow(/default executor/u);
+});

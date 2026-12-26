@@ -47,6 +47,7 @@ import {
   type EnqueueRun,
   OpenTofuControllerError,
   OpenTofuController,
+  type OpenTofuControllerDependencies,
   type DeployControlActorContext,
   type CapsulePlanCreationFence,
   type OpenTofuRunner,
@@ -617,6 +618,8 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   readonly enqueueSourceSync?: EnqueueSourceSync;
   readonly runnerProfiles?: readonly RunnerProfile[];
   readonly defaultRunnerProfileId?: string;
+  /** Host-owned display and payer classification for one exact default executor. */
+  readonly defaultRunnerPresentation?: OpenTofuControllerDependencies["defaultRunnerPresentation"];
   /** Paid host composition may require an explicit saved choice for installation. */
   readonly requireExplicitInstallRunnerSelection?: boolean;
   /** Host-pinned immutable identities required for new terminal mutations. */
@@ -1598,6 +1601,9 @@ export async function createTakosumiService(
       : {}),
     ...(options.defaultRunnerProfileId
       ? { defaultRunnerProfileId: options.defaultRunnerProfileId }
+      : {}),
+    ...(options.defaultRunnerPresentation
+      ? { defaultRunnerPresentation: options.defaultRunnerPresentation }
       : {}),
     ...(options.executionEvidenceAuthority
       ? { executionEvidenceAuthority: options.executionEvidenceAuthority }
