@@ -19,10 +19,10 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const [saving, setSaving] = createSignal(false);
   const [enrolling, setEnrolling] = createSignal<string | null>(null);
   const [enrollmentFailed, setEnrollmentFailed] = createSignal(false);
-  const [acceptedCost, setAcceptedCost] = createSignal(false);
+  const [acceptedOptionId, setAcceptedOptionId] = createSignal<string | null>(null);
   createEffect(() => {
     preference.key();
-    setAcceptedCost(false);
+    setAcceptedOptionId(null);
     setEnrollmentFailed(false);
   });
   const [enrollments, { refetch: refetchEnrollments }] = createResource(
@@ -51,6 +51,8 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     !enrollmentCatalog()?.registrations.some((registration) =>
       registration.connectionId === option.connectionId &&
       registration.hostOptionId === option.hostOptionId));
+  const optionKey = (option: RunnerHostOption) =>
+    `${option.hostOptionId}\0${option.connectionId}\0${option.expectedConnectionRevision}`;
   const options = () => catalog()?.profiles ?? [];
   const selected = () => {
     const remote = catalog()?.preference;
@@ -67,7 +69,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const missing = () => selected() === null ||
     Boolean(selected() && !options().some((item) => item.id === selected()));
   const enroll = async (option: RunnerHostOption) => {
-    if (enrolling() || !acceptedCost()) return;
+    if (enrolling() || acceptedOptionId() !== optionKey(option)) return;
     const key = preference.key();
     const sameSession = currentSessionCheck();
     const isCurrent = () => sameSession() && key === preference.key();
@@ -82,7 +84,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
         acceptedCustomerComputeCost: true,
       }, { isCurrent });
       if (!isCurrent()) return;
-      setAcceptedCost(false);
+      setAcceptedOptionId(null);
       await Promise.all([refetchEnrollments(), refetch()]);
     } catch { if (isCurrent()) setEnrollmentFailed(true); }
     finally { setEnrolling(null); }
@@ -188,16 +190,17 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
                 ? "account.runner.noApprovedOptions" : "account.runner.chooseWorkspace")}</p>
             </Show>
           }>
-            <label class="tg-settings-row tg-settings-row-wrap">
-              <input type="checkbox" checked={acceptedCost()}
-                onChange={(event) => setAcceptedCost(event.currentTarget.checked)} />
-              <span>{t("account.runner.acceptExternalCost")}</span>
-            </label>
             <For each={availableOptions()}>{(option) => (
               <div class="tg-settings-row tg-settings-row-wrap">
                 <span>{option.destinationLabel} · {option.connectionName}</span>
+                <label>
+                  <input type="checkbox" checked={acceptedOptionId() === optionKey(option)}
+                    onChange={(event) => setAcceptedOptionId(event.currentTarget.checked
+                      ? optionKey(option) : null)} />
+                  <span>{t("account.runner.acceptExternalCost")}</span>
+                </label>
                 <Button type="button" variant="secondary" size="sm"
-                  disabled={!acceptedCost() || Boolean(enrolling())}
+                  disabled={acceptedOptionId() !== optionKey(option) || Boolean(enrolling())}
                   onClick={() => void enroll(option)}>{t("account.runner.register")}</Button>
               </div>
             )}</For>
