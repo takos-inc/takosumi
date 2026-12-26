@@ -4373,6 +4373,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const planConsent = page.getByTestId("install-customer-plan-consent");
       await expect(planConsent).toContainText("My cloud");
       await expect(planConsent).toContainText("provider agreement");
+      await expect(page.getByText("Review the charges and cap, then press the button to start. Paid execution has not started.",
+        { exact: true })).toHaveCount(0);
       const finish = planConsent.locator("..").getByRole("button", { name: "Install", exact: true });
       await expect(finish).toBeEnabled();
       await finish.click();
@@ -4418,11 +4420,16 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByTestId("install-execution-consent").getByRole("button", { name: "Approve execution charges and continue" }).click();
       const paidPlan = page.getByTestId("install-paid-plan-review");
       await expect(paidPlan).toContainText("$0.10");
+      const install = paidPlan.locator("..").getByRole("button", { name: "Approve execution charges and install" });
+      await expect(install).toBeEnabled();
+      await expect(page.getByTestId("install-apply-reason"))
+        .toHaveText("Review the charges and cap, then press the button to start. Paid execution has not started.");
+      expect(f.attempts.log.answers.some((answer) => (answer as { continue?: boolean }).continue === true)).toBe(false);
       planPriceReviewId = "plan-price-changed";
-      await paidPlan.locator("..").getByRole("button", { name: "Approve execution charges and install" }).click();
+      await install.click();
       expect(f.attempts.log.answers.some((answer) => (answer as { continue?: boolean }).continue === true)).toBe(false);
       planPriceReviewId = "plan-price-fixture";
-      await paidPlan.locator("..").getByRole("button", { name: "Approve execution charges and install" }).click();
+      await install.click();
       const first = await waitForPlan(page);
       expect(f.attempts.log.answers.find((answer) => (answer as { continue?: boolean }).continue === true))
         .toMatchObject({ planExecutionReview: { runnerProfileId: "paid", runnerPreferenceRevision: 2,

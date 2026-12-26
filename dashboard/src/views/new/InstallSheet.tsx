@@ -308,7 +308,15 @@ function InputHint(props: { readonly attempt: InstallAttempt }) {
     const state = props.attempt.view();
     // While an older coordinator waits for its auto-preview debounce,
     // keep the status row in place as the input loses focus.
-    if (state.applyBlock === "checking" && state.readyToConfirm) return t("installStore.applyWait.checking");
+    if (state.applyBlock === "checking" && state.readyToConfirm) {
+      const response = props.attempt.response();
+      if (response?.installPlan.runnerComputeProvider === "operator" &&
+        response.planExecutionReview?.status === "ready" &&
+        !props.attempt.confirming() && !props.attempt.driving() &&
+        !props.attempt.loading() && !props.attempt.submitPending() &&
+        !props.attempt.mutating()) return t("installStore.applyWait.operatorConsent");
+      return t("installStore.applyWait.checking");
+    }
     if (!state.applyBlock || state.progress) return;
     if (needsAccount()) {
       return t("installStore.applyWait.addConnection");

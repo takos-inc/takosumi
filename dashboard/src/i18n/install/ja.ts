@@ -3,6 +3,7 @@ export const jaInstall = {
   "installStore.addConnection": "別のアカウントで接続",
   "installStore.applyWait.addConnection": "クラウドに接続してください。",
   "installStore.applyWait.checking": "確認しています…",
+  "installStore.applyWait.operatorConsent": "料金と上限を確認し、実行する場合は下のボタンを押してください。有料の実行はまだ始まっていません。",
   "installStore.applyWait.connections": "使う接続先を選んでください。",
   "installStore.applyWait.editing": "入力を終えると確認します",
   "installStore.applyWait.failed": "内容を直すか、もう一度試すと確認できます",
