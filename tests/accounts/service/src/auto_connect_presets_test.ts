@@ -42,6 +42,18 @@ const ISSUER = "https://accounts.example.test";
 const PRESET_HOST = "https://host.example";
 const PRESET_AUDIENCE = "https://aud.host.example";
 const TEST_STATE_SECRET = "takoform-v1-auto-connect-test-secret-32bytes!";
+const TEST_HOSTED_SID = `hsid_${"a".repeat(43)}`;
+
+async function handleHostedSessionRoute(input: Parameters<typeof handleControlRoute>[0]) {
+  const cookie = input.request.headers.get("cookie") ?? "";
+  const sessionId = cookie.split(`${ACCOUNT_SESSION_COOKIE_NAME}=`)[1]?.split(";")[0];
+  const session = sessionId ? await input.store.findAccountSession(sessionId) : undefined;
+  if (!session) throw new Error("test session missing");
+  return await handleAuthenticatedControlRoute({
+    ...input, subject: session.subject, credential: "session",
+    federatedGrantSid: TEST_HOSTED_SID, entry: "shared_auth",
+  });
+}
 
 function decodeBase64Url(segment: string): Uint8Array {
   const padded = segment
@@ -277,6 +289,7 @@ describe("Operator preset autoConnect federated login hook", () => {
           redirect: init?.redirect,
           body,
         });
+        if (url.endsWith("/revoke")) return new Response(null, { status: 204 });
         firstFetchStarted.resolve();
         await firstFetchGate.promise;
         return new Response(
@@ -284,8 +297,9 @@ describe("Operator preset autoConnect federated login hook", () => {
             credential: {
               scheme: "Bearer",
               token: `tf1_federated_token_${mode}`,
-              expiresAt: "2027-01-01T00:00:00.000Z",
+              expiresAt: "2027-02-01T00:00:00.000Z",
             },
+            session: { grantId: `grant_${mode}_1`, version: 1, expiresAt: "2027-02-01T00:00:00.000Z" },
             allowance: { id: `allow_${mode}_1` },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
@@ -293,7 +307,7 @@ describe("Operator preset autoConnect federated login hook", () => {
       };
 
       const callControl = (path: string, method = "GET") =>
-        handleControlRoute({
+        handleHostedSessionRoute({
           request: new Request(`${ISSUER}${path}`, {
             method,
             headers: {
@@ -341,8 +355,8 @@ describe("Operator preset autoConnect federated login hook", () => {
       expect(verified.claims.iss).toBe(ISSUER);
       expect(verified.claims.aud).toBe(PRESET_AUDIENCE);
       expect(verified.claims.sub).toBe(subject);
-      expect(verified.claims.email).toBe("alice@example.test");
-      expect(verified.claims.email_verified).toBe(true);
+      expect(verified.claims.sid).toBe(TEST_HOSTED_SID);
+      expect(Object.keys(verified.claims).sort()).toEqual(["aud", "exp", "iat", "iss", "jti", "sid", "sub"]);
       expect(typeof verified.claims.jti).toBe("string");
       expect((verified.claims.jti as string).length).toBeGreaterThanOrEqual(16);
       expect(
@@ -364,7 +378,7 @@ describe("Operator preset autoConnect federated login hook", () => {
       expect(saved.scope).toBe("personal");
       expect(saved.status).toBe("verified");
       expect(saved.displayName).toBe("Hosted Default Host");
-      expect(saved.expiresAt).toBe("2027-01-01T00:00:00.000Z");
+      expect(saved.expiresAt).toBe("2027-02-01T00:00:00.000Z");
       expect(saved.credentialRecipe?.id).toBe(TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID);
       expect(saved.credentialRecipe?.authMode).toBe(
         TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
@@ -375,6 +389,10 @@ describe("Operator preset autoConnect federated login hook", () => {
       expect(storedConnection.scopeHints?.providerSettings).toEqual({
         endpoint: PRESET_HOST,
         presetId: "hosted-default",
+        autoConnectOrigin: "federated-preset-v1",
+        federatedAudience: PRESET_AUDIENCE,
+        federatedGrantId: `grant_${mode}_1`,
+        federatedGrantVersion: 1,
       });
       expect(storedConnection.scopeHints?.providerConfig).toBeUndefined();
       const minted = await vault.mintForCapsuleProviderBindings(
@@ -402,6 +420,7 @@ describe("Operator preset autoConnect federated login hook", () => {
         "POST",
       );
       expect(revokeRes?.status).toBe(204);
+      expect(federatedCalls.at(-1)?.url).toBe(`${PRESET_HOST}/takoform/v1/login/federated/revoke`);
       expect(
         await store.isAutoConnectPresetDismissed(subject, "hosted-default"),
       ).toBe(true);
@@ -424,7 +443,7 @@ describe("Operator preset autoConnect federated login hook", () => {
       expect(
         afterJson.connections.filter((c) => c.status !== "revoked"),
       ).toHaveLength(0);
-      expect(federatedCalls).toHaveLength(1);
+      expect(federatedCalls).toHaveLength(2);
     }
   });
 
@@ -480,13 +499,14 @@ describe("Operator preset autoConnect federated login hook", () => {
       await fetchGate;
       return new Response(
         JSON.stringify({
-          credential: { scheme: "Bearer", token: "tf1_cross_isolate_tok" },
+          credential: { scheme: "Bearer", token: "tf1_cross_isolate_tok", expiresAt: "2027-02-01T00:00:00.000Z" },
+          session: { grantId: "grant_cross_isolate", version: 1, expiresAt: "2027-02-01T00:00:00.000Z" },
         }),
         { status: 200, headers: { "content-type": "application/json" } },
       );
     };
 
-    const reqA = handleControlRoute({
+    const reqA = handleHostedSessionRoute({
       request: new Request(`${ISSUER}/api/v1/connections`, {
         method: "GET",
         headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
@@ -498,7 +518,7 @@ describe("Operator preset autoConnect federated login hook", () => {
       issueFederatedAssertion: signer.issueFederatedAssertion,
       federatedLoginFetch,
     });
-    const reqB = handleControlRoute({
+    const reqB = handleHostedSessionRoute({
       request: new Request(`${ISSUER}/api/v1/provider-connections`, {
         method: "GET",
         headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
@@ -543,7 +563,7 @@ describe("Operator preset autoConnect federated login hook", () => {
     expect(swept.deleted).toBe(1);
   });
 
-  test("[P1-1] omits allowance in federated login POST and trims account email", async () => {
+  test("[P1-1] omits allowance and profile fields from the seven-claim federated assertion", async () => {
     const store = new InMemoryAccountsStore();
     const { sessionId, operations } = await createHarness({
       store,
@@ -560,7 +580,7 @@ describe("Operator preset autoConnect federated login hook", () => {
     const signer = await createEs256Signer();
 
     const seenBodies: Array<Record<string, unknown>> = [];
-    const res = await handleControlRoute({
+    const res = await handleHostedSessionRoute({
       request: new Request(`${ISSUER}/api/v1/connections`, {
         method: "GET",
         headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
@@ -574,7 +594,8 @@ describe("Operator preset autoConnect federated login hook", () => {
         seenBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
         return new Response(
           JSON.stringify({
-            credential: { scheme: "Bearer", token: "tf1_no_allowance_tok" },
+            credential: { scheme: "Bearer", token: "tf1_no_allowance_tok", expiresAt: "2027-02-01T00:00:00.000Z" },
+            session: { grantId: "grant_no_allowance", version: 1, expiresAt: "2027-02-01T00:00:00.000Z" },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -587,7 +608,8 @@ describe("Operator preset autoConnect federated login hook", () => {
     expect(seenBodies[0]!.label).toBe("Default Free Host");
 
     const verified = await signer.verifyJwt(String(seenBodies[0]!.assertion));
-    expect(verified.claims.email).toBe("spaced.alice@example.test");
+    expect(verified.claims.sid).toBe(TEST_HOSTED_SID);
+    expect(Object.keys(verified.claims).sort()).toEqual(["aud", "exp", "iat", "iss", "jti", "sid", "sub"]);
   });
 
   test("[P1-2] skips remote login when connection quota is full or provider is disallowed, and enforces 5-minute durable failure cooldown", async () => {
@@ -611,7 +633,7 @@ describe("Operator preset autoConnect federated login hook", () => {
         maxConnections: 5,
       });
       let calls = 0;
-      const res = await handleControlRoute({
+      const res = await handleHostedSessionRoute({
         request: new Request(`${ISSUER}/api/v1/connections`, {
           method: "GET",
           headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
@@ -639,7 +661,7 @@ describe("Operator preset autoConnect federated login hook", () => {
         allowedProviders: ["registry.opentofu.org/cloudflare/cloudflare"],
       });
       let calls = 0;
-      const res = await handleControlRoute({
+      const res = await handleHostedSessionRoute({
         request: new Request(`${ISSUER}/api/v1/connections`, {
           method: "GET",
           headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
@@ -673,7 +695,7 @@ describe("Operator preset autoConnect federated login hook", () => {
         return new Response("upstream down", { status: 500 });
       };
 
-      const first = await handleControlRoute({
+      const first = await handleHostedSessionRoute({
         request: new Request(`${ISSUER}/api/v1/connections`, {
           method: "GET",
           headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${isoA.sessionId}` },
@@ -690,7 +712,7 @@ describe("Operator preset autoConnect federated login hook", () => {
 
       // Immediate retry on a second isolate hitting /api/v1/provider-connections
       // is blocked by the durable 5-minute cooldown (0 additional remote calls).
-      const second = await handleControlRoute({
+      const second = await handleHostedSessionRoute({
         request: new Request(`${ISSUER}/api/v1/provider-connections`, {
           method: "GET",
           headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${isoA.sessionId}` },
@@ -744,7 +766,7 @@ describe("Operator preset autoConnect federated login hook", () => {
       const store = new InMemoryAccountsStore();
       const { sessionId, operations } = await createHarness({ store, presetsJson });
       let calls = 0;
-      const res = await handleControlRoute({
+      const res = await handleHostedSessionRoute({
         request: new Request(`${ISSUER}/api/v1/connections`, {
           method: "GET",
           headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
@@ -767,7 +789,7 @@ describe("Operator preset autoConnect federated login hook", () => {
       const store = new InMemoryAccountsStore();
       const { sessionId, operations } = await createHarness({ store, presetsJson });
       let calls = 0;
-      const res = await handleControlRoute({
+      const res = await handleHostedSessionRoute({
         request: new Request(`${ISSUER}/api/v1/connections`, {
           method: "GET",
           headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
@@ -795,7 +817,7 @@ describe("Operator preset autoConnect federated login hook", () => {
       const store = new InMemoryAccountsStore();
       const { sessionId, operations } = await createHarness({ store, presetsJson });
       let calls = 0;
-      const res = await handleControlRoute({
+      const res = await handleHostedSessionRoute({
         request: new Request(`${ISSUER}/api/v1/connections`, {
           method: "GET",
           headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
@@ -850,7 +872,7 @@ describe("Operator preset autoConnect federated login hook", () => {
     }
   });
 
-  test("shared_auth_session auto-connects with verified session email when local store account row is absent, and never fabricates email_verified=true", async () => {
+  test("shared-auth preset assertions require an active grant SID and contain no profile claims", async () => {
     const presetsJson = JSON.stringify([
       {
         id: "hosted-staging",
@@ -861,103 +883,36 @@ describe("Operator preset autoConnect federated login hook", () => {
       },
     ]);
 
-    // 1. Shared-auth session with verified email and NO local store.findAccount row:
-    //    goes through handlePlatformSharedAuthControlRequest -> handleAuthenticatedControlRoute
-    //    using TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK and emits email + email_verified: true.
+    // A legacy shared-auth identity without a verified Hosted grant SID cannot
+    // mint an issuer assertion, even when its email is verified.
     {
       const store = new InMemoryAccountsStore();
       const { operations, controlStore } = await buildOperations({ presetsJson });
-      const keyPair = await crypto.subtle.generateKey(
-        { name: "ECDSA", namedCurve: "P-256" },
-        true,
-        ["sign", "verify"],
-      );
-      const privateJwk = await crypto.subtle.exportKey("jwk", keyPair.privateKey);
       const subject = "tsub_shared_verified_alice";
-      const capturedClaims: Array<Record<string, unknown>> = [];
-
+      let calls = 0;
       const env = {
         TAKOSUMI_ENVIRONMENT: "staging",
         TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
         TAKOSUMI_SHARED_AUTH_ORIGIN: ISSUER,
         TAKOSUMI_ACCOUNTS_ISSUER: ISSUER,
-        TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(privateJwk),
-        TAKOSUMI_ACCOUNTS_ES256_KEY_ID: "staging-shared-kid-1",
         HOSTED: {
           fetchSharedAuth: async () => new Response(null, { status: 404 }),
           authenticateSharedAuth: async () => ({
-            kind: "authenticated" as const,
-            accountId: subject,
-            email: "alice-shared@example.test",
-            emailVerified: true,
+            kind: "authenticated" as const, accountId: subject,
+            email: "alice-shared@example.test", emailVerified: true,
           }),
           resolveSharedAuthWorkspace: async () => ({ kind: "forbidden" as const }),
         },
       } as unknown as CloudflareWorkerEnv;
-
       const res = await handlePlatformSharedAuthControlRequest(
-        new Request(`${ISSUER}/api/v1/provider-connections`, {
-          method: "GET",
-          headers: { cookie: "shared_session=opaque-fixture" },
-        }),
-        env,
-        {
-          store,
-          resolveOperations: async () => operations,
-          federatedLoginFetch: async (_input, init) => {
-            const body = JSON.parse(String(init?.body ?? "{}")) as {
-              assertion: string;
-            };
-            const parts = body.assertion.split(".");
-            expect(parts).toHaveLength(3);
-            const [encodedHeader, encodedClaims, encodedSig] = parts as [
-              string,
-              string,
-              string,
-            ];
-            const header = JSON.parse(
-              new TextDecoder().decode(decodeBase64Url(encodedHeader)),
-            ) as Record<string, unknown>;
-            expect(header.kid).toBe("staging-shared-kid-1");
-            const valid = await crypto.subtle.verify(
-              { name: "ECDSA", hash: "SHA-256" },
-              keyPair.publicKey,
-              decodeBase64Url(encodedSig).buffer as ArrayBuffer,
-              new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`),
-            );
-            expect(valid).toBe(true);
-            capturedClaims.push(
-              JSON.parse(
-                new TextDecoder().decode(decodeBase64Url(encodedClaims)),
-              ) as Record<string, unknown>,
-            );
-            return new Response(
-              JSON.stringify({
-                token: "tf_shared_verified_token_123",
-                allowance_id: "allow_shared_1",
-                endpoint: PRESET_HOST,
-              }),
-              {
-                status: 200,
-                headers: { "content-type": "application/json" },
-              },
-            );
-          },
-        },
+        new Request(`${ISSUER}/api/v1/provider-connections`, { method: "GET",
+          headers: { cookie: "shared_session=opaque-fixture" } }),
+        env, { store, resolveOperations: async () => operations,
+          federatedLoginFetch: async () => { calls += 1; return new Response(null, { status: 500 }); } },
       );
-
       expect(res?.status).toBe(200);
-      expect(capturedClaims).toHaveLength(1);
-      expect(capturedClaims[0]).toMatchObject({
-        iss: ISSUER,
-        aud: PRESET_AUDIENCE,
-        sub: subject,
-        email: "alice-shared@example.test",
-        email_verified: true,
-      });
-      const connections = await controlStore.listOwnedConnections(subject);
-      expect(connections).toHaveLength(1);
-      expect(connections[0]?.status).toBe("verified");
+      expect(calls).toBe(0);
+      expect(await controlStore.listOwnedConnections(subject)).toHaveLength(0);
     }
 
     // 2. Shared-auth session with UNVERIFIED or omitted emailVerified (and no local row):
@@ -998,6 +953,7 @@ describe("Operator preset autoConnect federated login hook", () => {
         operations,
         subject,
         credential: "session",
+        federatedGrantSid: TEST_HOSTED_SID,
         entry: "shared_auth",
         email: caseInput.email,
         ...(caseInput.emailVerified !== undefined
@@ -1020,8 +976,8 @@ describe("Operator preset autoConnect federated login hook", () => {
       expect(res?.status).toBe(200);
       expect(capturedClaims).toHaveLength(1);
       expect(capturedClaims[0]?.sub).toBe(subject);
-      expect(capturedClaims[0]?.email).toBe(caseInput.expectedEmail);
-      expect(capturedClaims[0]?.email_verified).toBe(false);
+      expect(capturedClaims[0]?.sid).toBe(TEST_HOSTED_SID);
+      expect(Object.keys(capturedClaims[0]!).sort()).toEqual(["aud", "exp", "iat", "iss", "jti", "sid", "sub"]);
     }
 
     // 3. Local store account row with emailVerified=false cannot be upgraded by session fallback.
@@ -1050,6 +1006,7 @@ describe("Operator preset autoConnect federated login hook", () => {
         operations,
         subject,
         credential: "session",
+        federatedGrantSid: TEST_HOSTED_SID,
         entry: "shared_auth",
         email: "session-claimed@example.test",
         emailVerified: true,
@@ -1071,9 +1028,9 @@ describe("Operator preset autoConnect federated login hook", () => {
       expect(capturedClaims).toHaveLength(1);
       expect(capturedClaims[0]).toMatchObject({
         sub: subject,
-        email: "local-unverified@example.test",
-        email_verified: false,
+        sid: TEST_HOSTED_SID,
       });
+      expect(Object.keys(capturedClaims[0]!).sort()).toEqual(["aud", "exp", "iat", "iss", "jti", "sid", "sub"]);
     }
 
     // 4. Merged-away source subject (canonicalAccount.subject !== subject, both
@@ -1133,6 +1090,7 @@ describe("Operator preset autoConnect federated login hook", () => {
         operations,
         subject: sourceSubject,
         credential: "session",
+        federatedGrantSid: TEST_HOSTED_SID,
         entry: "shared_auth",
         email: "merged-source@example.test",
         emailVerified: true,
@@ -1263,6 +1221,7 @@ describe("Operator preset autoConnect federated login hook", () => {
             session: {
               subject,
               credential: "session",
+              federatedGrantSid: TEST_HOSTED_SID,
               requiredAccess: "read",
             },
           },
@@ -1347,6 +1306,7 @@ describe("Operator preset autoConnect federated login hook", () => {
             session: {
               subject,
               credential: "session",
+              federatedGrantSid: TEST_HOSTED_SID,
               requiredAccess: "read",
             },
           },
@@ -1390,124 +1350,139 @@ describe("Operator preset autoConnect federated login hook", () => {
     }
   });
 
-  test("shared_auth_session GET /api/v1/connections auto-connects with D1AccountsStore and Takoserver federated response shape", async () => {
+  test("legacy shared-auth identity without a Hosted SID does not auto-connect on D1", async () => {
     const store = new D1AccountsStore(new SqliteFakeD1());
-    const presetsJson = JSON.stringify([
-      {
-        id: "takoserver-rehearsal",
-        label: "Takoserver Rehearsal",
-        endpoint: PRESET_HOST,
-        autoConnect: true,
-      },
-    ]);
-    const { operations, vault, controlStore } = await buildOperations({
-      presetsJson,
+    const { operations, controlStore } = await buildOperations({
+      presetsJson: JSON.stringify([{ id: "takoserver-rehearsal", label: "Takoserver Rehearsal",
+        endpoint: PRESET_HOST, autoConnect: true }]),
     });
-    const keyPair = await crypto.subtle.generateKey(
-      { name: "ECDSA", namedCurve: "P-256" },
-      true,
-      ["sign", "verify"],
-    );
-    const privateJwk = await crypto.subtle.exportKey("jwk", keyPair.privateKey);
     const subject = "tsub_staging_shared_d1_user";
-    const now = Date.now();
-    await store.saveAccount({
-      subject,
-      email: "staging-user@example.test",
-      emailVerified: true,
-      createdAt: now,
-      updatedAt: now,
-    });
-
     const env = {
       TAKOSUMI_ENVIRONMENT: "staging",
       TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
       TAKOSUMI_SHARED_AUTH_ORIGIN: ISSUER,
       TAKOSUMI_ACCOUNTS_ISSUER: ISSUER,
-      TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(privateJwk),
-      TAKOSUMI_ACCOUNTS_ES256_KEY_ID: "staging-es256-kid",
       HOSTED: {
         fetchSharedAuth: async () => new Response(null, { status: 404 }),
-        authenticateSharedAuth: async () => ({
-          kind: "authenticated" as const,
-          accountId: subject,
-        }),
-        resolveSharedAuthWorkspace: async () => ({
-          kind: "forbidden" as const,
-        }),
+        authenticateSharedAuth: async () => ({ kind: "authenticated" as const, accountId: subject }),
+        resolveSharedAuthWorkspace: async () => ({ kind: "forbidden" as const }),
       },
     } as unknown as CloudflareWorkerEnv;
-
+    let calls = 0;
     const res = await handlePlatformSharedAuthControlRequest(
-      new Request(`${ISSUER}/api/v1/connections`, {
-        method: "GET",
-        headers: { cookie: "shared_session=opaque-staging-fixture" },
-      }),
-      env,
-      {
-        store,
-        resolveOperations: async () => operations,
-        federatedLoginFetch: async () =>
-          new Response(
-            JSON.stringify({
-              id: "tf1_sess_rehearsal_1",
-              status: "approved",
-              organizationId: "org_rehearsal_1",
-              allowanceId: "allow_rehearsal_free_1",
-              expiresAt: "2027-01-08T19:14:10.154Z",
-              session: {
-                id: "tf1_sess_rehearsal_1",
-                expiresAt: "2027-01-08T19:14:10.154Z",
-              },
-              credential: {
-                scheme: "Bearer",
-                token: "tf1_live_rehearsal_token",
-                expiresAt: "2027-01-08T19:14:10.154Z",
-              },
-            }),
-            {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            },
-          ),
-      },
+      new Request(`${ISSUER}/api/v1/connections`, { method: "GET",
+        headers: { cookie: "shared_session=opaque-staging-fixture" } }),
+      env, { store, resolveOperations: async () => operations,
+        federatedLoginFetch: async () => { calls += 1; return new Response(null, { status: 500 }); } },
     );
-
     expect(res?.status).toBe(200);
-    const body = (await res!.json()) as {
-      connections: Array<{
-        id: string;
-        scope: string;
-        status: string;
-        displayName?: string;
-        expiresAt?: string;
-      }>;
-    };
-    expect(body.connections).toHaveLength(1);
-    expect(body.connections[0]).toMatchObject({
-      scope: "personal",
-      status: "verified",
-      displayName: "Takoserver Rehearsal",
-      expiresAt: "2027-01-08T19:14:10.154Z",
-    });
+    expect(calls).toBe(0);
+    expect(await controlStore.listOwnedConnections(subject)).toHaveLength(0);
+  });
 
-    const saved = await controlStore.getConnection(body.connections[0]!.id);
-    expect(saved?.scopeHints?.providerSettings).toEqual({
-      endpoint: PRESET_HOST,
-      presetId: "takoserver-rehearsal",
+  test("renews an explicit federated grant in the same Connection and leaves manual Direct Login alone", async () => {
+    const store = new InMemoryAccountsStore();
+    const { subject, sessionId, operations, vault, controlStore } = await createHarness({
+      store, presetsJson: JSON.stringify([{ id: "renew", label: "Renew Host", endpoint: PRESET_HOST,
+        autoConnect: true }]),
     });
-    const minted = await vault.mintForCapsuleProviderBindings(
-      "ws_staging_d1_check",
-      [
-        {
-          provider: "registry.opentofu.org/takos-inc/edge",
-          connectionId: body.connections[0]!.id,
-        },
-      ],
-      { phase: "plan", capsuleOwnerAccountId: subject },
-    );
-    expect(minted.env.TAKOFORM_ENDPOINT).toBe(PRESET_HOST);
-    expect(minted.env.TAKOFORM_TOKEN).toBe("tf1_live_rehearsal_token");
-    expect(minted.env.TAKOFORM_ALLOWANCE_ID).toBeUndefined();
+    const signer = await createEs256Signer();
+    const requests: Array<Record<string, unknown>> = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      requests.push(body);
+      const version = requests.length;
+      const expiresAt = new Date(Date.now() + (version === 1 ? 24 : 30 * 24) * 60 * 60 * 1000).toISOString();
+      return new Response(JSON.stringify({
+        credential: { scheme: "Bearer", token: `tf1_renew_${version}`, expiresAt },
+        session: { grantId: "grant_renew_stable", version, expiresAt },
+      }), { status: 200 });
+    };
+    const get = () => handleHostedSessionRoute({
+      request: new Request(`${ISSUER}/api/v1/connections`, { headers: {
+        cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` } }),
+      url: new URL(`${ISSUER}/api/v1/connections`), store, issuer: ISSUER, operations,
+      issueFederatedAssertion: signer.issueFederatedAssertion, federatedLoginFetch: fetchImpl,
+    });
+    expect((await get())?.status).toBe(200);
+    const before = (await controlStore.listOwnedConnections(subject))[0]!;
+    expect((await get())?.status).toBe(200);
+    const after = await controlStore.listOwnedConnections(subject);
+    expect(after).toHaveLength(1);
+    expect(after[0]?.id).toBe(before.id);
+    expect(after[0]?.scopeHints?.providerSettings?.federatedGrantVersion).toBe(2);
+    expect(requests[1]?.previousGrantId).toBe("grant_renew_stable");
+    expect(requests[1]?.previousVersion).toBe(1);
+    expect((await get())?.status).toBe(200);
+    expect(requests).toHaveLength(2);
+    const minted = await vault.mintForCapsuleProviderBindings("ws_renew", [{
+      provider: "registry.opentofu.org/takos-inc/edge", connectionId: before.id,
+    }], { phase: "plan", capsuleOwnerAccountId: subject });
+    expect(minted.env.TAKOFORM_TOKEN).toBe("tf1_renew_2");
+
+    const manualStore = new InMemoryAccountsStore();
+    const manual = await createHarness({ store: manualStore, presetsJson: JSON.stringify([
+      { id: "renew", label: "Renew Host", endpoint: PRESET_HOST, autoConnect: true },
+    ]) });
+    await manual.operations.createConnection({
+      provider: "registry.opentofu.org/takos-inc/edge",
+      credentialRecipe: { id: TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
+        authMode: TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
+        secretPartition: "takoform-v1-direct-login" },
+      scope: "personal", ownerAccountId: manual.subject, displayName: "Renew Host",
+      scopeHints: { providerSettings: { endpoint: PRESET_HOST, presetId: "renew" } },
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      values: { TAKOFORM_ENDPOINT: PRESET_HOST, TAKOFORM_TOKEN: "tf1_manual_token" },
+    }, undefined, manual.subject);
+    let manualCalls = 0;
+    const manualResult = await handleHostedSessionRoute({
+      request: new Request(`${ISSUER}/api/v1/connections`, { headers: {
+        cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${manual.sessionId}` } }),
+      url: new URL(`${ISSUER}/api/v1/connections`), store: manualStore, issuer: ISSUER,
+      operations: manual.operations, issueFederatedAssertion: signer.issueFederatedAssertion,
+      federatedLoginFetch: async () => { manualCalls += 1; return new Response(null, { status: 500 }); },
+    });
+    expect(manualResult?.status).toBe(200);
+    expect(manualCalls).toBe(0);
+    expect(await manual.controlStore.listOwnedConnections(manual.subject)).toHaveLength(1);
+  });
+
+  test("failed remote withdrawal leaves a durable local tombstone and retries exact grant", async () => {
+    const store = new InMemoryAccountsStore();
+    const { subject, sessionId, operations, vault, controlStore } = await createHarness({
+      store, presetsJson: JSON.stringify([{ id: "withdraw", label: "Withdraw Host",
+        endpoint: PRESET_HOST, autoConnect: true }]),
+    });
+    const signer = await createEs256Signer();
+    let revokeAttempts = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/revoke")) {
+        revokeAttempts += 1;
+        expect(JSON.parse(String(init?.body)).grantId).toBe("grant_withdraw_stable");
+        return new Response(null, { status: revokeAttempts === 1 ? 503 : 204 });
+      }
+      const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      return new Response(JSON.stringify({ credential: { scheme: "Bearer", token: "tf1_withdraw", expiresAt },
+        session: { grantId: "grant_withdraw_stable", version: 1, expiresAt } }), { status: 200 });
+    };
+    const route = (path: string, method = "GET") => handleHostedSessionRoute({
+      request: new Request(`${ISSUER}${path}`, { method, headers: {
+        cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` } }),
+      url: new URL(`${ISSUER}${path}`), store, issuer: ISSUER, operations,
+      issueFederatedAssertion: signer.issueFederatedAssertion, federatedLoginFetch: fetchImpl,
+    });
+    expect((await route("/api/v1/connections"))?.status).toBe(200);
+    const id = (await controlStore.listOwnedConnections(subject))[0]!.id;
+    expect((await route(`/api/v1/connections/${id}/revoke`, "POST"))?.status).toBe(503);
+    expect(await store.isAutoConnectPresetDismissed(subject, "withdraw")).toBe(true);
+    expect((await controlStore.getConnection(id))?.status).toBe("revoked");
+    await expect(vault.mintForCapsuleProviderBindings("ws_withdraw", [{
+      provider: "registry.opentofu.org/takos-inc/edge", connectionId: id,
+    }], { phase: "plan", capsuleOwnerAccountId: subject })).rejects.toThrow();
+    expect((await route("/api/v1/connections"))?.status).toBe(200);
+    expect((await route(`/api/v1/connections/${id}/revoke`, "POST"))?.status).toBe(204);
+    expect(revokeAttempts).toBe(2);
+    expect(await controlStore.getConnection(id)).toBeUndefined();
   });
 });

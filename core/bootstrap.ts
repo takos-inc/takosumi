@@ -1032,6 +1032,11 @@ export interface TakosumiOperations {
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null,
   ): Promise<ConnectionResponse>;
+  /** CAS withdrawal tombstone; keeps non-secret metadata for remote retry. */
+  suspendPersonalConnectionForWithdrawal?(
+    connectionId: string,
+    actorAccountId: string,
+  ): Promise<ProviderConnection>;
   /** Re-verifies a ProviderConnection's stored credential with the provider (§30). */
   testConnection(
     connectionId: string,
@@ -2206,6 +2211,16 @@ export async function createTakosumiService(
           actorAccountId,
         );
         return { connection };
+      } catch (error) {
+        throw mapVaultError(error);
+      }
+    },
+    suspendPersonalConnectionForWithdrawal: async (connectionId, actorAccountId) => {
+      if (!opentofuConnectionVault?.suspendPersonalConnectionForWithdrawal) {
+        throw new OpenTofuControllerError("not_implemented", "Connection withdrawal is unavailable.");
+      }
+      try {
+        return await opentofuConnectionVault.suspendPersonalConnectionForWithdrawal(connectionId, actorAccountId);
       } catch (error) {
         throw mapVaultError(error);
       }

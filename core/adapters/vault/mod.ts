@@ -278,6 +278,10 @@ export interface ConnectionVault {
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null,
   ): Promise<ProviderConnection>;
+  suspendPersonalConnectionForWithdrawal?(
+    connectionId: string,
+    actorAccountId: string,
+  ): Promise<ProviderConnection>;
   test(connectionId: string, expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null): Promise<TestConnectionResult>;
   /**
@@ -442,6 +446,7 @@ type VaultControlStore = CapsuleRunCredentialLedger & Pick<
   | "getConnection"
   | "listConnections"
   | "markConnectionExpiredIfUnchanged"
+  | "replaceConnectionIfUnchanged"
   | "revokeConnectionIfUnchanged"
 > & Pick<
   OpenTofuControlStore,
@@ -1798,6 +1803,27 @@ export class StaticSecretConnectionVault implements ConnectionVault {
         undefined, "connection_revocation_conflict");
     }
     return true;
+  }
+
+  /** Stop minting a personal credential before external revocation completes. */
+  async suspendPersonalConnectionForWithdrawal(id: string, actorAccountId: string): Promise<ProviderConnection> {
+    requireNonEmpty(id, "id");
+    requireNonEmpty(actorAccountId, "actorAccountId");
+    const connection = structuredClone(await this.#requireConnection(id));
+    if (connection.scope !== "personal" || isSourceGitKind(connection.kind) ||
+      this.#operatorProviderConnections.has(id)) {
+      throw new ConnectionVaultError("failed_precondition", "Only a personal provider Connection can be withdrawn");
+    }
+    this.#requirePersonalActor(actorAccountId, ownerAccountIdForConnection(connection));
+    if (connection.status === "revoked") return connection;
+    const replacement: ProviderConnection = {
+      ...connection, status: "revoked", updatedAt: this.#now().toISOString(),
+    };
+    if (!await this.#store.replaceConnectionIfUnchanged(connection, replacement)) {
+      throw new ConnectionVaultError("failed_precondition", "Connection changed before withdrawal", undefined,
+        "connection_revocation_conflict");
+    }
+    return replacement;
   }
 
   async mint(
