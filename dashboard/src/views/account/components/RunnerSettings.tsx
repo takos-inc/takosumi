@@ -42,9 +42,9 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const needsChoice = () => noDefault() && selected() === "" && destinations().length > 0;
   const missing = () => selected() === null ||
     Boolean(selected() && !options().some((item) => item.id === selected()));
-  const save = async (next: string) => {
+  const save = async (next: string, clear = false) => {
     const settings = catalog();
-    if (!settings || saving() || (!next && noDefault()) || (next && !settings.profiles.some((item) => item.id === next))) return;
+    if (!settings || saving() || (!next && noDefault() && !clear) || (next && !settings.profiles.some((item) => item.id === next))) return;
     const key = preference.key();
     const session = currentSessionCheck();
     const isCurrent = () => session() && key === preference.key() && catalog() === settings;
@@ -105,6 +105,13 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       </label>
       <p class="tg-settings-note">{t(active()?.connectionName && !active()?.operatorCompute
         ? "account.runner.externalCosts" : "account.runner.costs")}</p>
+      <Show when={noDefault() && selected() && !missing()}>
+        <Button type="button" variant="secondary" size="sm" disabled={saving()}
+          onClick={() => void save("", true)}>{t("account.runner.clear")}</Button>
+      </Show>
+      <Show when={needsChoice()}>
+        <p class="tg-settings-note">{t("account.runner.choose")}</p>
+      </Show>
       <Show when={noDestinations()}>
         <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
       </Show>
@@ -136,9 +143,9 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
         <Button type="button" variant="secondary" size="sm" disabled={saving()}
           onClick={() => void save(selected()!)}>{t("account.runner.sync")}</Button>
       </Show>
-      <Show when={runners.error || (!runners.loading && (missing() || (noDefault() && !selected())))}>
+      <Show when={runners.error || (!runners.loading && (missing() || noDestinations()))}>
         <p class="tg-settings-note" role="alert">{t(noDestinations() ? "account.runner.none"
-          : noDefault() && selected() === "" ? "account.runner.choose" : "account.runner.missing")}</p>
+          : "account.runner.missing")}</p>
         <Button type="button" variant="secondary" size="sm" onClick={() => void refetch()}>{t("common.retry")}</Button>
       </Show>
       <Show when={failed()}><p class="tg-settings-note" role="alert">{t("account.runner.failed")}</p></Show>

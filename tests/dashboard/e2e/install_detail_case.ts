@@ -4183,8 +4183,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         route.fulfill({ json: { installPlans: [], runnerProfileIds: profiles, defaultRunnerAvailable: false,
           runnerConnectionNames: { home: "Home cloud" }, runnerPreference: saved } }));
       await page.route("**/api/v1/install-plans/runner-preference", route => {
-        expect(route.request().postDataJSON()).toEqual({ expectedRevision: 0, runnerProfileId: "home" });
-        saved = { revision: 1, runnerProfileId: "home" };
+        const next = saved.revision === 0 ? "home" : null;
+        expect(route.request().postDataJSON()).toEqual({ expectedRevision: saved.revision, runnerProfileId: next });
+        saved = { revision: saved.revision + 1, runnerProfileId: next };
         return route.fulfill({ json: { runnerPreference: saved } });
       });
       await page.goto("/account#runner-settings");
@@ -4196,13 +4197,20 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await panel.getByRole("button").click();
       await expect(choices).toBeEnabled();
       await expect(choices.locator('option[value=""]:disabled')).toHaveJSProperty("disabled", true);
-      await expect(panel.getByRole("alert")).toContainText("default destination is unavailable");
+      await expect(panel.getByRole("alert")).toHaveCount(0);
+      await expect(panel).toContainText("Choosing a destination does not incur a charge");
+      await expect(panel.getByRole("button", { name: "Retry" })).toHaveCount(0);
       await expectNoHorizontalOverflow(page, "Runner settings without default");
       await choices.selectOption("home");
       await expect(choices).toHaveValue("home");
       await expect(panel.getByRole("alert")).toHaveCount(0);
       await page.reload();
       await expect(choices).toHaveValue("home");
+      await panel.getByRole("button", { name: "Clear the execution destination for new app installs" }).click();
+      await expect(choices).toHaveValue("");
+      await page.reload();
+      await expect(choices).toHaveValue("");
+      expect(saved).toEqual({ revision: 2, runnerProfileId: null });
       expect(f.attempts.log.creates).toHaveLength(0);
     });
 
