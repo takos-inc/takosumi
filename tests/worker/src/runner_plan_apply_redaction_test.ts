@@ -763,15 +763,16 @@ set -euo pipefail
 cmd="\${1:-}"
 case "$cmd" in
   init)
+    test -z "\${GENERIC_API_TOKEN:-}"
+    test -z "\${GENERIC_CREDENTIALS_FILE:-}"
+    exit 0
+    ;;
+  plan)
     test -n "\${GENERIC_API_TOKEN:-}"
     test -n "\${GENERIC_CREDENTIALS_FILE:-}"
     test -f "$GENERIC_CREDENTIALS_FILE"
     test "$(cat "$GENERIC_CREDENTIALS_FILE")" = "generic-file-secret-123456789"
     printf "%s" "$GENERIC_CREDENTIALS_FILE" > "${pathRecord}"
-    echo "init env $GENERIC_API_TOKEN file $(cat "$GENERIC_CREDENTIALS_FILE")"
-    exit 0
-    ;;
-  plan)
     out=""
     while [ "$#" -gt 0 ]; do
       if [ "$1" = "-out" ]; then
