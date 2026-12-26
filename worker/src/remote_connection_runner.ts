@@ -122,8 +122,9 @@ export function remoteConnectionLauncher(env: CloudflareWorkerEnv, host: RemoteH
         completed = true;
         return result;
       } finally {
-        // A missing mutation result must retain its original task for recovery.
-        if (!submitted || completed || input.phase === "plan") {
+        // A missing mutation result retains its task for recovery. Source
+        // inspection and sync are read-only, one-claim tasks like Plan.
+        if (!submitted || completed || ["plan", "source_sync", "compatibility_check"].includes(input.phase)) {
           const retired = await client.fetch(new Request(root + "/retire", {
             method: "POST", redirect: "manual", signal: AbortSignal.timeout(30_000),
           })).catch(() => undefined);

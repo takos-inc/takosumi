@@ -285,7 +285,7 @@ test("pre-app compatibility claim pins the physical lease, policy, archive and l
   const planId = "gip_0123456789abcdef";
   const sourceId = deterministicInstallSourceId(planId);
   const capsuleId = deterministicInitialCapsuleId(planId);
-  const runId = "compat_customer_1";
+  const runId = "ccr_customer_1";
   const snapshotId = "snap_customer_1";
   const archiveRef = "sources/customer/compat.tar.zst";
   const archiveDigest = "sha256:" + "c".repeat(64);
@@ -293,13 +293,14 @@ test("pre-app compatibility claim pins the physical lease, policy, archive and l
     createdByInstallPlanId: planId, status: "active", url: "https://example.test/app.git" };
   const snapshot = { id: snapshotId, sourceId, workspaceId, archiveRef, archiveDigest };
   const plan = { id: planId, workspaceId, actorSubject: ownerAccountId, createdBy: ownerAccountId,
-    operation: "install", mode: "attempt", phase: "analyzing_compatibility", sourceId,
-    sourceSnapshotId: snapshotId, compatibilityCheckRunId: runId,
+    operation: "install", mode: "attempt", phase: "compiling_install", sourceId,
+    sourceSnapshotId: snapshotId,
     options: { runnerProfileId: profileId }, expiresAt: new Date(Date.now() + 120_000).toISOString() };
   const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
     sourceId, sourceSnapshotId: snapshotId, runnerProfileId: profileId,
     actorAccountId: ownerAccountId, ownerCapsuleId: capsuleId, sourceArchiveRef: archiveRef,
     installPlanId: planId, modulePath: "infra", requireProviderMirror: true,
+    createdBy: `git-install-plan:${planId}:${runId.slice(4)}`,
     allowedProviders: ["registry.terraform.io/hashicorp/random"] };
   await db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
     values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
@@ -308,7 +309,7 @@ test("pre-app compatibility claim pins the physical lease, policy, archive and l
   await db.prepare(`insert into git_install_plans
     (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
     values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, ownerAccountId, "hash", "digest",
-      "analyzing_compatibility", 1, JSON.stringify(plan), time, time).run();
+      "compiling_install", 1, JSON.stringify(plan), time, time).run();
   await db.prepare(`insert into runs(id,source_id,space_id,type,status,lease_token,heartbeat_at,run_json)
     values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId, "compatibility_check",
       "running", "lease_compat", Date.now(), JSON.stringify(run)).run();

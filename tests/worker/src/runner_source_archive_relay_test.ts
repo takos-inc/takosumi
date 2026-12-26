@@ -16,6 +16,8 @@ import {
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 import { CloudflareContainerOpenTofuRunner } from "../../../worker/src/container_runner.ts";
 import { connectionContainerRunner } from "../../../worker/src/connection_container_runner.ts";
+import { remoteConnectionLauncher } from "../../../worker/src/remote_connection_runner.ts";
+import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { createDefaultRunnerProfiles } from "../../../core/domains/deploy-control/runner_profiles.ts";
 import { FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority } from "../../helpers/deploy-control/model_fixture.ts";
 
@@ -880,4 +882,67 @@ test("connection-backed compatibility reads use the pinned customer OCI task onc
   expect(claims).toBeGreaterThan(0);
   await expect(runner.readCapsuleSourceFiles!(job)).rejects.toThrow();
   expect(calls.filter(call => call === "POST /runs/compat_1")).toHaveLength(1);
+});
+
+test("remote customer host retires uncertain source and compatibility reads", async () => {
+  for (const phase of ["source_sync", "compatibility_check"] as const) {
+    const runId = `read_${phase}`;
+    const profileId = "oci-" + "e".repeat(64);
+    const imageDigest = authority.executorArtifact.digest;
+    const sourceBucket = new FakeR2Bucket();
+    const archiveRef = `apps/cap_1/sources/src_1/snapshots/${runId}/source.tar.zst`;
+    const archiveDigest = await digestOf(ARCHIVE_BYTES);
+    await sourceBucket.put(archiveRef, ARCHIVE_BYTES);
+    const profile = { ...createDefaultRunnerProfiles(1)[0]!, id: profileId,
+      executorId: "oci.remote", executionEvidenceAuthority: authority };
+    const invocation = { runId, planRunId: runId, phase, workspaceId: "spc_1",
+      sourceId: "src_1", sourceSnapshotId: runId, sourceArchiveRef: archiveRef,
+      sourceArchiveDigest: archiveDigest, sourceUrl: "https://example.test/repo.git",
+      sourceRef: "main", sourcePath: ".", modulePath: ".", requireProviderMirror: false,
+      capsuleId: "cap_1", profileId, executorId: "oci.remote", requestedBy: "owner",
+      ownerAccountId: "owner", connectionId: "conn_1", connectionRevision: "revision", imageDigest };
+    const digest = await stableJsonDigest(invocation);
+    let submitted = 0, retired = 0;
+    const launch = remoteConnectionLauncher({ R2_SOURCE: sourceBucket,
+      R2_STATE: new FakeR2Bucket(), R2_ARTIFACTS: new FakeR2Bucket() } as CloudflareWorkerEnv, {
+      origin: "https://runner.customer.example", profileId,
+      contextForRun: async () => ({ storage: new FakeDoStorage() } as unknown as
+        import("../../../worker/src/connection_run_relay.ts").ContainerHostContext),
+      client: { async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/open")) return new Response(JSON.stringify({ runId, profileId, imageDigest,
+          invocationDigest: digest, isolation: "single-run" }),
+          { status: 201, headers: { "content-type": "application/json" } });
+        if (path.endsWith("/retire")) { retired++; return new Response(null, { status: 204 }); }
+        if (path.endsWith("/healthz")) return Response.json({ ok: true });
+        if (path.endsWith("/source-archive/restore")) return Response.json({ ok: true });
+        if (path.endsWith(`/runs/${runId}`) && request.method === "POST") {
+          submitted++;
+          throw new Error("lost guest reply");
+        }
+        return Response.json({ error: "unexpected" }, { status: 500 });
+      } },
+    });
+    const control = { runLease: { runId, leaseToken: "lease_read" },
+      approvalExpiresAt: Date.now() + 30_000, checkClaim: async () => {} };
+    const approval = { executionApproved: true, spendingApproved: true,
+      approvalId: "appr_read", expiresAt: Date.now() + 30_000 };
+    const snapshot = { id: runId, origin: "git" as const, workspaceId: "spc_1",
+      sourceId: "src_1", url: "https://example.test/repo.git", ref: "main",
+      resolvedCommit: RESOLVED_COMMIT, path: ".", archiveRef, archiveDigest,
+      archiveSizeBytes: ARCHIVE_BYTES.byteLength, fetchedByRunId: "sync_1",
+      fetchedAt: "2026-12-17T00:00:00Z" };
+    await expect(launch(invocation, control, async (executor) => {
+      if (phase === "source_sync") return executor.sourceSync!({ runId, workspaceId: "spc_1",
+        sourceId: "src_1", ownerCapsuleId: "cap_1", actorAccountId: "owner",
+        runnerProfileId: profileId, runnerProfile: profile,
+        source: { url: snapshot.url, ref: snapshot.ref, path: snapshot.path }, archiveRef });
+      return executor.readCapsuleSourceFiles!({ runId, workspaceId: "spc_1",
+        sourceId: "src_1", ownerCapsuleId: "cap_1", actorAccountId: "owner",
+        runnerProfileId: profileId, runnerProfile: profile, sourceArchiveRef: archiveRef,
+        sourceSnapshot: snapshot, modulePath: "." });
+    }, approval)).rejects.toThrow();
+    expect(submitted).toBe(1);
+    expect(retired).toBe(1);
+  }
 });

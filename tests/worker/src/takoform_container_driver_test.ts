@@ -452,13 +452,14 @@ function createMockTakoformV2Host(options: MockTakoformHostOptions = {}) {
 
 function makeInvocation(profileId: string, overrides?: Partial<{
   computeProvider: "customer" | "operator";
-  phase: "plan" | "apply" | "destroy";
+  phase: "plan" | "apply" | "destroy" | "source_sync" | "compatibility_check";
   runId: string;
   planRunId: string;
 }>) {
   const phase = overrides?.phase ?? "plan";
   const runId = overrides?.runId ?? "run_tf_1";
-  const planRunId = overrides?.planRunId ?? (phase === "plan" ? runId : "run_tf_plan_1");
+  const planRunId = overrides?.planRunId ??
+    (["plan", "source_sync", "compatibility_check"].includes(phase) ? runId : "run_tf_plan_1");
   return {
     ...(overrides?.computeProvider ? { computeProvider: overrides.computeProvider } : {}),
     connectionId: "conn_tf_containers_1",
@@ -620,6 +621,55 @@ test("static and live Takoform Container/2.0.0 qualification rejects deployment-
       fetch: badTokenHost.hostFetch,
     }),
   ).toEqual({ ok: false, reason: "token_inactive" });
+});
+
+test("customer Container host relays only exact source and compatibility read routes", async () => {
+  for (const phase of ["source_sync", "compatibility_check"] as const) {
+    const nowMs = Date.now();
+    const profileId = "oci-" + "b".repeat(64);
+    const host = createMockTakoformV2Host();
+    const relayed: string[] = [];
+    const driver = createTakoformContainerDriver({
+      hostOrigin: HOST_ORIGIN, profileId, imageRef: IMAGE_REF,
+      imageDigest: IMAGE_DIGEST, relayOrigin: RELAY_ORIGIN,
+      imagePolicy: makeImagePolicy(),
+      contextForRun: async () => ({ storage: new FakeDoStorage() }),
+      resolveCredentials: async () => ({ connection: makeTakoformConnection(),
+        token: HOST_API_TOKEN, relayToken: RELAY_BEARER_TOKEN }),
+      hostFetch: host.hostFetch,
+      relayFetch: { async fetch(request) {
+        relayed.push(`${request.method} ${new URL(request.url).pathname}`);
+        expect(request.headers.get("authorization")).toBe(`Bearer ${RELAY_BEARER_TOKEN}`);
+        expect(request.headers.get("authorization")).not.toContain(HOST_API_TOKEN);
+        return Response.json({ ok: true });
+      } },
+      now: () => nowMs,
+    });
+    const invocation = makeInvocation(profileId, { phase, runId: `run_tf_${phase}` });
+    const control = makeControl(invocation.runId, nowMs);
+    await driver.withTask(invocation, control, makeApproval(nowMs), async (_receipt, transport) => {
+      const root = `https://opentofu-runner.internal/runs/${invocation.runId}`;
+      expect((await transport.fetch(new Request("https://opentofu-runner.internal/healthz"))).status).toBe(200);
+      if (phase === "source_sync") {
+        expect((await transport.fetch(new Request(root + "/artifacts/source-archive"))).status).toBe(200);
+        await expect(transport.fetch(new Request(root + "/artifacts/tfstate")))
+          .rejects.toMatchObject({ code: "relay_unavailable" });
+      } else {
+        expect((await transport.fetch(new Request(root + "/source-archive/restore",
+          { method: "PUT", body: "synthetic archive" }))).status).toBe(200);
+        await expect(transport.fetch(new Request(root + "/artifacts/source-archive")))
+          .rejects.toMatchObject({ code: "relay_unavailable" });
+      }
+      expect((await transport.fetch(new Request(root, { method: "POST", body: "{}" }))).status).toBe(200);
+      await expect(transport.fetch(new Request(root + "/artifacts/tfplan")))
+        .rejects.toMatchObject({ code: "relay_unavailable" });
+      await expect(transport.fetch(new Request(root.replace(invocation.runId, "other"),
+        { method: "POST", body: "{}" }))).rejects.toMatchObject({ code: "relay_unavailable" });
+      return "done";
+    });
+    expect(host.resources.size).toBe(0);
+    expect(relayed.some(path => path.endsWith(`/runs/${invocation.runId}`))).toBe(true);
+  }
 });
 
 test("TakoformContainerDriver launches private Container/2.0.0/ (async 202 + poll), enforces secret hygiene, and guarantees teardown", async () => {

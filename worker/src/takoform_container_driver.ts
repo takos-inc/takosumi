@@ -522,13 +522,20 @@ function allowedRelayPath(
   const match = /^\/runs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(\/.*)?$/u.exec(path);
   if (!match) return false;
   const targetId = match[1]!;
-  if (invocation.phase === "plan") {
+  if (invocation.phase === "plan" || invocation.phase === "source_sync" ||
+      invocation.phase === "compatibility_check") {
     if (targetId !== invocation.runId || invocation.planRunId !== invocation.runId) return false;
   } else if (targetId !== invocation.runId && targetId !== invocation.planRunId) {
     return false;
   }
   const suffix = match[2] ?? "";
   if (method === "POST" && suffix === "") return true;
+  if (invocation.phase === "source_sync") {
+    return method === "GET" && suffix === "/artifacts/source-archive";
+  }
+  if (invocation.phase === "compatibility_check") {
+    return method === "PUT" && suffix === "/source-archive/restore";
+  }
   if (method === "GET" && /^\/artifacts\/(tfplan|tfplan-json|tf-lockfile|tfstate)$/u.test(suffix)) {
     return true;
   }
@@ -1244,7 +1251,8 @@ export function createTakoformContainerDriver(
         invocation.imageDigest !== pinnedImage.digest ||
         !IDENTIFIER_PATTERN.test(invocation.runId) ||
         !IDENTIFIER_PATTERN.test(invocation.planRunId) ||
-        (invocation.phase === "plan") !== (invocation.planRunId === invocation.runId) ||
+        (["plan", "source_sync", "compatibility_check"].includes(invocation.phase)) !==
+          (invocation.planRunId === invocation.runId) ||
         !control.runLease?.leaseToken ||
         control.runLease.runId !== invocation.runId
       ) {

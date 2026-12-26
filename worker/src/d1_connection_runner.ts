@@ -134,7 +134,8 @@ async function claimD1ConnectionCompatibilityLaunch(
       source.id !== deterministicInstallSourceId(planId) ||
       source.ownerCapsuleId !== deterministicInitialCapsuleId(planId)) refused();
     const planRow = await db.prepare(`select record_json from git_install_plans
-      where id=? and workspace_id=? and actor_subject=? and phase='analyzing_compatibility'`)
+      where id=? and workspace_id=? and actor_subject=?
+        and phase in ('compiling_install','analyzing_compatibility')`)
       .bind(planId, input.workspaceId, input.ownerAccountId).first<{ record_json: string }>();
     if (!planRow) refused();
     planJson = planRow.record_json;
@@ -146,9 +147,11 @@ async function claimD1ConnectionCompatibilityLaunch(
     if (plan.id !== planId || plan.workspaceId !== input.workspaceId ||
       plan.actorSubject !== input.ownerAccountId || plan.createdBy !== input.ownerAccountId ||
       plan.operation !== "install" || plan.mode !== "attempt" ||
-      plan.phase !== "analyzing_compatibility" || plan.creationAttempted ||
-      plan.sourceId !== input.sourceId || plan.sourceSnapshotId !== input.sourceSnapshotId ||
-      plan.compatibilityCheckRunId !== input.runId ||
+      !["compiling_install", "analyzing_compatibility"].includes(plan.phase ?? "") ||
+      plan.creationAttempted || plan.sourceId !== input.sourceId ||
+      plan.sourceSnapshotId !== input.sourceSnapshotId ||
+      (plan.phase === "compiling_install" && plan.compatibilityCheckRunId !== undefined) ||
+      (plan.phase === "analyzing_compatibility" && plan.compatibilityCheckRunId !== input.runId) ||
       plan.options?.runnerProfileId !== input.profileId ||
       !plan.expiresAt || Date.parse(plan.expiresAt) <= Date.now()) refused();
   }
@@ -192,15 +195,20 @@ async function claimD1ConnectionCompatibilityLaunch(
           and json_type(r.run_json,'$.appManagementEpoch') is null
           and json_extract(r.run_json,'$.installPlanId')=?23
           and not exists (select 1 from capsules c where c.id=?17)
+          and substr(r.id,1,4)='ccr_'
+          and json_extract(r.run_json,'$.createdBy')=
+            ('git-install-plan:' || ?23 || ':' || substr(r.id,5))
           and exists (select 1 from git_install_plans g where g.id=?23
-            and g.workspace_id=r.space_id and g.actor_subject=?8 and g.phase='analyzing_compatibility'
+            and g.workspace_id=r.space_id and g.actor_subject=?8
+            and g.phase in ('compiling_install','analyzing_compatibility')
             and g.record_json=?24 and json_extract(g.record_json,'$.mode')='attempt'
             and json_extract(g.record_json,'$.operation')='install'
             and json_extract(g.record_json,'$.createdBy')=?8
             and json_extract(g.record_json,'$.options.runnerProfileId')=?10
             and json_extract(g.record_json,'$.sourceId')=s.id
             and json_extract(g.record_json,'$.sourceSnapshotId')=ss.id
-            and json_extract(g.record_json,'$.compatibilityCheckRunId')=r.id
+            and ((g.phase='compiling_install' and json_extract(g.record_json,'$.compatibilityCheckRunId') is null)
+              or (g.phase='analyzing_compatibility' and json_extract(g.record_json,'$.compatibilityCheckRunId')=r.id))
             and json_extract(g.record_json,'$.creationAttempted') is null
             and json_extract(g.record_json,'$.expiresAt')>strftime('%Y-%m-%dT%H:%M:%fZ','now'))`}`;
   const params = [approvalDigest, invocationDigest, input.runId, input.sourceId,
