@@ -15,6 +15,8 @@
 //   bun run deploy -- takosumi-platform-staging-federated-assertion apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex>
 //   bun run deploy -- takosumi-platform-staging-execution-host plan --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --runner-image <ghcr-digest-ref>
 //   bun run deploy -- takosumi-platform-staging-execution-host apply --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --runner-image <ghcr-digest-ref> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex> --reviewer operator:<name>
+//   bun run deploy -- takosumi-platform-staging-execution-host rotate-plan --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --compute-version <uuid> --runner-image <new-ghcr-digest-ref>
+//   bun run deploy -- takosumi-platform-staging-execution-host rotate-apply --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --compute-version <uuid> --runner-image <new-ghcr-digest-ref> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex> --reviewer operator:<name>
 //   bun run deploy -- takosumi-platform-staging-topology plan --config <absolute> --predecessor <uuid> --issuer-version <uuid>
 //   bun run deploy -- takosumi-platform-staging-topology apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --confirmation <sha256:hex> --reviewer operator:<name>
 //   To reconcile a known staging upload, supply --resume-version <uuid> --resume-tag <tag> to both topology plan and apply.
@@ -351,9 +353,9 @@ const CONTRACT = {
       lineage: "integration",
       triggers: ["authority"],
       obligations: {
-        provenance: "pin the exact serving Platform and private Control staging Versions, clean source, Worker and dashboard digests, and the reviewed GHCR image digest",
-        "independent-review": "review the one private TakosumiExecutionHost service binding, the exact prior and next runner image digest, and the operator's named approval",
-        "post-conditions": "read the uploaded and sole serving Versions back; preserve every other service, secret name, D1, DO, R2, route and nonversioned setting and require the pinned Control entrypoint still serving",
+        provenance: "pin the exact serving Platform and private Control staging Versions, and for image rotation the Compute staging Version; pin clean source, Worker and dashboard digests, and the reviewed GHCR image digest",
+        "independent-review": "review the exact private TakosumiExecutionHost service binding, the prior and next runner image digest, and the operator's named approval",
+        "post-conditions": "read the uploaded and sole serving Versions back; preserve every other service, secret name, D1, DO, R2, route and nonversioned setting; for rotation require the pinned Control and Compute Versions still serving",
         reversal: "restore the preceding staging Platform Version and prior config after stopping new execution requests; keep the Control entrypoint until callers are gone",
         "failure-handling": "reject an unreviewed config delta, dependency or predecessor drift before upload; never retry an ambiguous upload or activation without provider history reconciliation",
       },

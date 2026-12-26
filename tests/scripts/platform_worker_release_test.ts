@@ -32,6 +32,7 @@ import {
   runPlatformInstallLimitsActivation,
   nativeProviderPredecessorSource,
   executionHostPredecessorSource,
+  executionHostRotationPredecessorSource,
   productionExecutionHostPredecessorSource,
   runPlatformWorkerApiKeyActivation,
   runPlatformWorkerHostedAuthMaintenanceActivation,
@@ -2451,6 +2452,26 @@ test("execution Host staging proposal permits only one private service and one n
   await expect(runPlatformExecutionHostActivation(["apply"], "production")).rejects.toThrow("arguments_invalid");
 });
 
+test("execution Host rotation changes only the pinned image on the same private staging binding", async () => {
+  const fixture = executionHostFixture();
+  const previous = fixture.target;
+  const reviewedImage = `ghcr.io/takos-inc/takosumi-runner@sha256:${"c".repeat(64)}`;
+  const target = previous.replace(fixture.reviewedImage, reviewedImage);
+  expect(executionHostRotationPredecessorSource(target, previous, reviewedImage)).toBe(previous);
+  for (const invalid of [
+    previous,
+    target.replace('service = "takoserver-control-staging"', 'service = "takoserver-control"'),
+    target.replace('TAKOSUMI_FORBID_LOCAL_EXEC = "true"', 'TAKOSUMI_FORBID_LOCAL_EXEC = "false"'),
+    target.replace('TAKOSUMI_TAKOFORM_RUNNER_MODE = "required"', 'TAKOSUMI_TAKOFORM_RUNNER_MODE = "optional"'),
+    target.replace('fixture@example.test', 'another@example.test'),
+    target.replace('[[services]]\nbinding = "TAKOSUMI_EXECUTION_HOST"\nservice = "takoserver-control-staging"\nentrypoint = "TakosumiExecutionHost"', ''),
+    target + fixture.service,
+  ]) expect(() => executionHostRotationPredecessorSource(invalid, previous, reviewedImage)).toThrow();
+  expect(() => executionHostRotationPredecessorSource(target, fixture.previous, reviewedImage)).toThrow();
+  expect(() => executionHostPredecessorSource(target, previous, reviewedImage)).toThrow();
+  await expect(runPlatformExecutionHostActivation(["rotate-plan"], "production")).rejects.toThrow("arguments_invalid");
+});
+
 function productionExecutionHostFixture() {
   const reviewedImage = `ghcr.io/takos-inc/takosumi-runner@sha256:${"b".repeat(64)}`;
   const previous = [
@@ -2658,6 +2679,150 @@ test("execution Host activation reads the pinned private Control entrypoint and 
     altered.resources.bindings.find((entry: { name: string }) => entry.name === "TAKOSUMI_EXECUTION_HOST").service = "other";
     expect(() => assertPlatformWorkerStatusVersion(JSON.stringify(altered), "takosumi-hosted-staging", CODE_DEPLOYED_ID, target))
       .toThrow("execution_host_mismatch");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("staging execution Host image rotation checks Control, Compute and Platform Versions before upload", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "takosumi-execution-host-rotation-"));
+  const configPath = join(directory, "wrangler.staging.toml");
+  const priorPath = join(directory, "wrangler.previous.toml");
+  const dashboardPath = join(directory, "dashboard/dist");
+  mkdirSync(dashboardPath, { recursive: true });
+  writeFileSync(join(dashboardPath, "index.html"), "staging dashboard");
+  const fixture = executionHostFixture();
+  const previous = fixture.target.replace('name = "takosumi-staging"\n',
+    `name = "takosumi-staging"\naccount_id = "${"a".repeat(32)}"\n`);
+  const reviewedImage = `ghcr.io/takos-inc/takosumi-runner@sha256:${"c".repeat(64)}`;
+  const target = previous.replace(fixture.reviewedImage, reviewedImage);
+  writeFileSync(priorPath, previous, { mode: 0o600 });
+  writeFileSync(configPath, target, { mode: 0o600 });
+  const entryDigest = `sha256:${Bun.CryptoHasher.hash("sha256", CODE_BUNDLE, "hex")}`;
+  const dashboardDigest = dashboardAssetTreeSeal(dashboardPath).digest;
+  const version = (source: string, id: string, tag: string) => {
+    const value = JSON.parse(codeVersionSource(source, id, { tag,
+      message: `takosumi-platform-staging-code ${entryDigest}` }));
+    value.resources.script_runtime.containers = [];
+    value.resources.bindings = value.resources.bindings.filter((binding: { name: string }) =>
+      !["TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", "TAKOSUMI_RUNNER_ARTIFACT_DIGEST",
+        "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST"].includes(binding.name));
+    value.resources.bindings.push(
+      { name: "HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER", type: "ratelimit", namespace_id: "2026111401", simple: { limit: 60, period: 60 } },
+      { name: "HOSTED_OIDC_LOGIN_IP_RATE_LIMITER", type: "ratelimit", namespace_id: "2026111402", simple: { limit: 10, period: 60 } },
+    );
+    return value;
+  };
+  const predecessor = version(previous, CODE_PREDECESSOR_ID, "predecessor");
+  const candidate = version(target, CODE_DEPLOYED_ID, `tks-stg-code-${"1".repeat(32)}`);
+  const native = codeNativeRead(previous, { omitScriptContainers: true });
+  const computeVersion = "55555555-5555-4555-8555-555555555555";
+  const computeImage = `registry.cloudflare.com/${"a".repeat(32)}/takoserver-staging-runner@sha256:${"b".repeat(64)}`;
+  let computeReady = false;
+  let computeServingVersion = computeVersion;
+  let computeInternet = "false";
+  let uploaded = 0;
+  let activated = false;
+  const command: PlatformReleaseCommand = async (argv) => {
+    if (argv[1] === "versions" && argv[2] === "upload" && argv.includes("--dry-run")) {
+      writeFileSync(join(argv[argv.indexOf("--outdir") + 1]!, "index.js"), CODE_BUNDLE);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "upload") {
+      uploaded++;
+      return { exitCode: 0, stdout: `Worker Version ID: ${CODE_DEPLOYED_ID}\n`, stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "deploy") {
+      activated = true;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "view") return {
+      exitCode: 0, stdout: JSON.stringify(argv[3] === CODE_DEPLOYED_ID ? candidate : predecessor), stderr: "",
+    };
+    if (argv[1] === "deployments" && argv[2] === "status") return {
+      exitCode: 0, stdout: JSON.stringify({ versions: [{ version_id: activated ? CODE_DEPLOYED_ID : CODE_PREDECESSOR_ID, percentage: 100 }] }), stderr: "",
+    };
+    if (argv[1] === "secret" && argv[2] === "list") return {
+      exitCode: 0, stdout: JSON.stringify(CODE_SECRETS.map((name) => ({ name }))), stderr: "",
+    };
+    throw new Error(`unexpected command ${argv.slice(1).join(" ")}`);
+  };
+  const runtime = {
+    repositoryRoot: directory, command, assertSelectedSource: () => "fixture-source",
+    runScopedGate: async () => {},
+    buildDashboard: async () => dashboardAssetTreeSeal(dashboardPath),
+    nonce: () => "1".repeat(32),
+    nativeRead: async (path: string) => {
+      if (path.endsWith(`/takoserver-control-staging/versions/${STATUS_VERSION_ID}`)) return {
+        result: { id: STATUS_VERSION_ID, resources: {
+          script: { named_handlers: [
+            { name: "TakosumiExecutionHost", handlers: ["fetch"] },
+            { name: "ComputeFundedHost", handlers: ["fetch"] },
+          ] },
+          bindings: [{ name: "COMPUTE_CONTAINER", type: "service", service: computeReady
+            ? "takoserver-compute-staging" : "other", environment: "production" }],
+        } }, resultInfo: null,
+      };
+      if (path.endsWith(`/takoserver-compute-staging/versions/${computeVersion}`)) return {
+        result: { id: computeVersion, resources: {
+          script: { handlers: ["fetch"] },
+          script_runtime: { containers: [{ class_name: "TakoserverComputeContainerObject",
+            name: "takoserver-compute-staging", images: { runner: computeImage } }] },
+          bindings: [
+          { name: "COMPUTE_FUNDED_HOST", type: "service", service: "takoserver-control-staging", environment: "production", entrypoint: "ComputeFundedHost" },
+          { name: "DEPLOY_ENVIRONMENT", type: "plain_text", text: "staging" },
+          { name: "WORKER_SURFACE", type: "plain_text", text: "takoserver-compute-staging" },
+          { name: "COMPUTE_IMAGE_NAME", type: "plain_text", text: "runner" },
+          { name: "COMPUTE_IMAGE_DIGEST", type: "plain_text", text: `sha256:${"b".repeat(64)}` },
+          { name: "COMPUTE_INSTANCE", type: "plain_text", text: "lite" },
+          { name: "COMPUTE_ENABLE_INTERNET", type: "plain_text", text: computeInternet },
+          { name: "COMPUTE_CONTAINER_DO", type: "durable_object_namespace",
+            class_name: "TakoserverComputeContainerObject", namespace_id: "1".repeat(32) },
+        ] } }, resultInfo: null,
+      };
+      if (path.endsWith("/takoserver-control-staging/deployments")) return {
+        result: { deployments: [{ versions: [{ version_id: STATUS_VERSION_ID, percentage: 100 }] }] }, resultInfo: null,
+      };
+      if (path.endsWith("/takoserver-compute-staging/deployments")) return {
+        result: { deployments: [{ versions: [{ version_id: computeServingVersion, percentage: 100 }] }] }, resultInfo: null,
+      };
+      if (path.includes("versions?page=1&per_page=2")) return {
+        result: { items: uploaded
+          ? [{ id: CODE_DEPLOYED_ID, number: 2 }, { id: CODE_PREDECESSOR_ID, number: 1 }]
+          : [{ id: CODE_PREDECESSOR_ID, number: 1 }] }, resultInfo: null,
+      };
+      if (path.endsWith("/subdomain")) return { result: { enabled: false, previews_enabled: false }, resultInfo: null };
+      return native(path);
+    },
+    publicReadback: async () => {}, loginStartReadback: async () => {},
+  };
+  const common = ["--config", configPath, "--previous-config", priorPath,
+    "--predecessor", CODE_PREDECESSOR_ID, "--control-version", STATUS_VERSION_ID,
+    "--compute-version", computeVersion, "--runner-image", reviewedImage];
+  try {
+    await runPlatformExecutionHostActivation(["rotate-plan", ...common], "staging", runtime);
+    expect(uploaded).toBe(0);
+    const apply = ["rotate-apply", ...common, "--entry-digest", entryDigest,
+      "--dashboard-digest", dashboardDigest, "--reviewer", "operator:fixture"];
+    await expect(runPlatformExecutionHostActivation(apply, "staging", runtime))
+      .rejects.toThrow("compute_changed");
+    expect(uploaded).toBe(0);
+    computeReady = true;
+    computeInternet = "true";
+    await expect(runPlatformExecutionHostActivation(apply, "staging", runtime))
+      .rejects.toThrow("compute_changed");
+    expect(uploaded).toBe(0);
+    computeInternet = "false";
+    computeServingVersion = STATUS_VERSION_ID;
+    await expect(runPlatformExecutionHostActivation(apply, "staging", runtime))
+      .rejects.toThrow("compute_changed");
+    expect(uploaded).toBe(0);
+    computeServingVersion = computeVersion;
+    await runPlatformExecutionHostActivation(apply, "staging", runtime);
+    expect(uploaded).toBe(1);
+    expect(activated).toBe(true);
+    expect(assertPlatformWorkerStatusVersion(JSON.stringify(candidate), "takosumi-hosted-staging", CODE_DEPLOYED_ID, target))
+      .toContainEqual({ name: "TAKOSUMI_EXECUTION_HOST", type: "service" });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
