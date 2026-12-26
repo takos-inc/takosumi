@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runOpenTofuCommand } from "../../runner/lib/exec.ts";
@@ -70,6 +70,29 @@ describe("reviewed OpenTofu CLI selection", () => {
     await expect(selectOpenTofuToolchain({
       requirements: [{ path: "child/versions.tf", constraint: ">= 999.0.0" }],
     })).rejects.toThrow(/No approved OpenTofu executable satisfies/);
+  });
+
+  test("selects a canonical, immutable system executable independently of the caller's PATH", async () => {
+    const oldPath = Bun.env.PATH;
+    const dir = await mkdtemp(join(tmpdir(), "takosumi-untrusted-tofu-"));
+    scratch.push(dir);
+    await writeFile(join(dir, "tofu"), "#!/bin/sh\nexit 97\n", { mode: 0o755 });
+    try {
+      Bun.env.PATH = dir;
+      const selected = await selectOpenTofuToolchain({ requirements: [] });
+      const installed = await Promise.all(["/usr/bin/tofu", "/usr/local/bin/tofu"].map(
+        (file) => realpath(file).catch(() => undefined),
+      ));
+      expect(installed).toContain(selected.path);
+      expect(selected.path).not.toContain(dir);
+      const info = await lstat(selected.path);
+      expect(info.uid).toBe(0);
+      expect(info.isFile()).toBe(true);
+      expect(info.mode & 0o022).toBe(0);
+    } finally {
+      if (oldPath === undefined) delete Bun.env.PATH;
+      else Bun.env.PATH = oldPath;
+    }
   });
 
   test("operator catalog accepts only fixed immutable paths and exact hashes", () => {

@@ -2,7 +2,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readlink, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { CommandContext } from "./types.ts";
@@ -98,7 +98,16 @@ async function safeBinary(path: string, allowedRoots: readonly string[]): Promis
   let canonical: string;
   try { canonical = await realpath(path); }
   catch { return null; }
-  if (!allowedRoots.some((root) => within(canonical, root))) return null;
+  const installed = INSTALLED_PATHS.some((candidate) => candidate === path);
+  // System package managers may install a fixed launcher as a direct symlink
+  // into /opt. Trust only the two image-controlled entrypoints. A catalog
+  // entry must still resolve beneath the approved toolchain root.
+  if (!allowedRoots.some((root) => within(canonical, root)) &&
+    !(installed && within(canonical, "/opt") && basename(canonical) === "tofu")) return null;
+  if (path !== canonical) {
+    const link = await lstat(path);
+    if (!link.isSymbolicLink() || link.uid !== 0 || await readlink(path) !== canonical) return null;
+  }
   const info = await lstat(canonical);
   if (!info.isFile() || info.uid !== 0 || info.size < 1 || info.size > MAX_BINARY_BYTES ||
       (info.mode & 0o111) === 0 || (info.mode & 0o022) !== 0) return null;
@@ -199,9 +208,9 @@ export async function selectOpenTofuToolchain(input: {
       path: entry.path, expectedVersion: entry.version, expectedSha: entry.sha256,
     })),
   ];
-  const trustedRoots = ["/usr/bin", "/usr/local/bin", APPROVED_ROOT];
+  const installedRoots = ["/usr/bin", "/usr/local/bin", APPROVED_ROOT];
   for (const candidate of candidates) {
-    const path = await safeBinary(candidate.path, trustedRoots);
+    const path = await safeBinary(candidate.path, candidate.expectedSha ? [APPROVED_ROOT] : installedRoots);
     if (!path) continue;
     const sha256 = await hashBinary(path);
     if (candidate.expectedSha && sha256 !== candidate.expectedSha) {
