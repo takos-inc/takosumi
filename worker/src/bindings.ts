@@ -274,6 +274,8 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_TAKOFORM_RUNNER_MODE?: string;
   /** Digest-pinned public OCI Runner image (`<registry>/<repo>@sha256:<64-hex>`). */
   readonly TAKOSUMI_TAKOFORM_RUNNER_IMAGE?: string;
+  /** Private transport to the operator's execution Host. Never a user-selected URL. */
+  readonly TAKOSUMI_EXECUTION_HOST?: { fetch(request: Request): Promise<Response> };
   /**
    * Optional comma/whitespace-separated provider allowlist ceiling enforced
    * across compatibility checks, policy evaluation, and Runner execution.
