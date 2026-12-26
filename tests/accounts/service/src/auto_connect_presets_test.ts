@@ -6,11 +6,13 @@ import {
   handleControlRoute,
 } from "../../../../accounts/service/src/control-routes.ts";
 import {
+  connectionMatchesAutoConnectPreset,
   ensureAutoConnectedTakoformPresets,
   FEDERATED_AUTO_CONNECT_COOLDOWN_MS,
   FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS,
   FEDERATED_AUTO_CONNECT_TIMEOUT_MS,
 } from "../../../../accounts/service/src/control/connections.ts";
+import type { ProviderConnection } from "takosumi-contract/connections";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { D1AccountsStore } from "../../../../accounts/service/src/d1-store.ts";
 import { signEs256Jwt } from "../../../../accounts/service/src/jwt.ts";
@@ -214,6 +216,22 @@ async function createHarness(options: {
 }
 
 describe("Operator preset autoConnect federated login hook", () => {
+  test("a stale saved Host cannot suppress a same-name or same-id preset", () => {
+    const preset = { id: "current", label: "Takoserver Rehearsal", endpoint: PRESET_HOST };
+    const connection = {
+      scope: "personal", displayName: preset.label,
+      credentialRecipe: { id: TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID },
+      scopeHints: { providerSettings: { presetId: preset.id, endpoint: "https://old.example.test" } },
+    } as ProviderConnection;
+    expect(connectionMatchesAutoConnectPreset(connection, preset)).toBe(false);
+    expect(connectionMatchesAutoConnectPreset({ ...connection,
+      scopeHints: { providerSettings: { presetId: preset.id, endpoint: PRESET_HOST } },
+    }, preset)).toBe(true);
+    expect(connectionMatchesAutoConnectPreset({ ...connection,
+      scopeHints: { providerSettings: { presetId: preset.id, endpoint: "not-a-url" } },
+    }, preset)).toBe(false);
+  });
+
   test("auto-connects once with verifiable 60s ES256 JWT + jti, deduplicates concurrent requests, and stays dismissed after user revokes (InMemory & D1)", async () => {
     for (const mode of ["memory", "d1"] as const) {
       const store =

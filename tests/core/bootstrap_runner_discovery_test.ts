@@ -133,6 +133,19 @@ test("discovery advertises the OpenTofu runner when a default runner is configur
   expect(adapters.opentofu).toBe(true);
 });
 
+test("a paid host can require a saved execution choice without hiding the configured profile", async () => {
+  const { operations } = await createTakosumiService({
+    authorizeInterfaceBearer: () => undefined,
+    role: "takosumi-api",
+    runtimeEnv: { TAKOSUMI_DEV_MODE: "1" },
+    opentofuRunner: unusedRunner(),
+    requireExplicitInstallRunnerSelection: true,
+  });
+  expect(operations.defaultInstallRunnerAvailable?.("account_1")).toBe(false);
+  expect((await operations.listRunnerProfiles?.("account_1")).runnerProfiles.map((profile) => profile.id))
+    .toContain("opentofu-default");
+});
+
 test("discovery advertises the OpenTofu runner when only an executor is registered", async () => {
   const { features, adapters } = await discovery({
     opentofuRunnerExecutors: new Map([["opentofu.custom", unusedRunner()]]),

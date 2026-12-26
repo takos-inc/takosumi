@@ -258,6 +258,11 @@ describe("unconnectedTakoformPresets", () => {
   });
 
   test("does not fall through to displayName when an explicit presetId or endpoint points to a different host", () => {
+    expect(unconnectedTakoformPresets(catalog.presets, catalog, [{
+      status: "verified", scope: "personal", displayName: "Alpha Host",
+      credentialRecipe: { id: "takoform-v1" },
+      scopeHints: { providerSettings: { presetId: "host-alpha", endpoint: presetBeta.endpoint } },
+    }])).toContain(presetAlpha);
     const customEndpointSameName: readonly ExistingConnectionHint[] = [
       {
         status: "verified",

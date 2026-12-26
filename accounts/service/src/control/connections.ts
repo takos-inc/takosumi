@@ -2140,26 +2140,39 @@ function normalizedEndpointOrigin(raw: unknown): string | undefined {
   }
 }
 
-function connectionMatchesAutoConnectPreset(
+export function connectionMatchesAutoConnectPreset(
   connection: ProviderConnection,
   preset: TakoformV1PresetHost,
 ): boolean {
   if (connection.scope === "operator") return false;
+  const presetId = connection.scopeHints?.providerSettings?.presetId;
   const settingsEndpoint = normalizedEndpointOrigin(
     connection.scopeHints?.providerSettings?.endpoint,
   );
-  if (settingsEndpoint && settingsEndpoint === preset.endpoint) return true;
-  if (connection.scopeHints?.providerSettings?.presetId === preset.id) {
-    return true;
-  }
   const configEndpoint = normalizedEndpointOrigin(
     connection.scopeHints?.providerConfig?.endpoint,
   );
-  if (configEndpoint && configEndpoint === preset.endpoint) return true;
+  // A saved destination is authoritative. A reused label or preset id must
+  // never make a credential for another Host suppress this preset.
+  const hasSavedEndpoint = connection.scopeHints?.providerSettings?.endpoint !== undefined ||
+    connection.scopeHints?.providerConfig?.endpoint !== undefined;
+  if (hasSavedEndpoint) {
+    if (!settingsEndpoint && !configEndpoint) return false;
+    return (settingsEndpoint === undefined || settingsEndpoint === preset.endpoint) &&
+      (configEndpoint === undefined || configEndpoint === preset.endpoint);
+  }
+  if (presetId) return presetId === preset.id;
   return (
     connection.credentialRecipe?.id === TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID &&
     connection.displayName === preset.label
   );
+}
+
+function usableAutoConnectConnection(connection: ProviderConnection): boolean {
+  if (connection.status === "revoked" || connection.status === "expired" || connection.status === "error") return false;
+  if (!connection.expiresAt) return true;
+  const expiresAt = Date.parse(connection.expiresAt);
+  return Number.isFinite(expiresAt) && expiresAt > Date.now();
 }
 
 async function readOwnedConnectionsForAutoConnect(
@@ -2347,7 +2360,7 @@ export async function ensureAutoConnectedTakoformPresets(
       existingConnections !== undefined
         ? existingConnections
         : await readOwnedConnectionsForAutoConnect(operations, session.subject);
-    const activeOwned = owned.filter((conn) => conn.status !== "revoked");
+    const activeOwned = owned.filter(usableAutoConnectConnection);
     const candidates: TakoformV1PresetHost[] = [];
     for (const preset of presets) {
       if (
@@ -2604,7 +2617,7 @@ export async function ensureAutoConnectedTakoformPresets(
             if (
               latestOwned.some(
                 (conn) =>
-                  conn.status !== "revoked" &&
+                  usableAutoConnectConnection(conn) &&
                   connectionMatchesAutoConnectPreset(conn, preset),
               )
             ) {

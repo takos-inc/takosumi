@@ -26,6 +26,8 @@ import type { EnqueueSourceSync } from "../../core/domains/sources/mod.ts";
 import type { CapsuleCoordination } from "../../core/domains/deploy-control/capsule_lease.ts";
 import { requireRuntimeBindingDerivationKey } from "../../core/domains/deploy-control/runtime_binding_derivation_key.ts";
 import { D1GitInstallPlanStore } from "../../core/domains/install-plans/d1_store.ts";
+import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
+import { sourceCreatorPlanMatchesSource } from "../../core/domains/sources/retirement_policy.ts";
 import { d1AccountResourceReader } from "../../core/domains/account-resources/read.ts";
 import { D1AppAuthorizationStore } from "../../core/domains/app-authorization/store.ts";
 import { D1AppMintLeaseStore } from "../../core/domains/app-authorization/mint-leases.ts";
@@ -213,6 +215,7 @@ export async function createWorkerServiceApp(
       schemaMode: controlD1SchemaMode ?? "bootstrap",
     },
   );
+  const gitInstallPlanStore = new D1GitInstallPlanStore(env.TAKOSUMI_CONTROL_DB);
   const runnerExecutors = options.connectionRunners !== undefined
     ? await resolveD1RunnerExecutors(env.TAKOSUMI_CONTROL_DB, options)
     : options.runnerExecutors;
@@ -464,6 +467,20 @@ export async function createWorkerServiceApp(
         store: opentofuControlStore,
         accountResourceReader,
         vault: runnerVault,
+        authorizeSourceSync: async (runId, workspaceId) => {
+          const run = await opentofuControlStore.getSourceSyncRun(runId);
+          if (!run || run.workspaceId !== workspaceId) return false;
+          const source = await opentofuControlStore.getSource(run.sourceId);
+          if (!source || source.workspaceId !== workspaceId || !source.createdByInstallPlanId) return false;
+          const plan = await gitInstallPlanStore.get(source.createdByInstallPlanId);
+          const defaultProfile = options.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+          if (!plan || !sourceCreatorPlanMatchesSource(source, plan) ||
+            plan.options.runnerProfileId !== defaultProfile || !plan.actorSubject) return false;
+          const workspacePreference = await gitInstallPlanStore.readRunnerPreference(plan.actorSubject, workspaceId);
+          const personalPreference = await gitInstallPlanStore.readRunnerPreference(plan.actorSubject);
+          const preference = workspacePreference.revision > 0 ? workspacePreference : personalPreference;
+          return preference.revision > 0 && preference.runnerProfileId === defaultProfile;
+        },
       });
       return cachedTakoformRunner;
     };
@@ -522,9 +539,7 @@ export async function createWorkerServiceApp(
     ...(moduleVariableMaterializer ? { moduleVariableMaterializer } : {}),
     ...(runtimeBindingDerivationKey ? { runtimeBindingDerivationKey } : {}),
     ...(runtimeInputOidcClientSource ? { runtimeInputOidcClientSource } : {}),
-    gitInstallPlanStore: new D1GitInstallPlanStore(
-      env.TAKOSUMI_CONTROL_DB,
-    ),
+    gitInstallPlanStore,
     artifactReferenceAllocator: backupStorage.allocator,
     interfaceStores: createD1InterfaceStores(env.TAKOSUMI_CONTROL_DB),
     appOwnershipStore,
@@ -574,6 +589,9 @@ export async function createWorkerServiceApp(
       : {}),
     ...(options.defaultRunnerProfileId
       ? { defaultRunnerProfileId: options.defaultRunnerProfileId }
+      : {}),
+    ...(takoformRunnerRequired(env)
+      ? { requireExplicitInstallRunnerSelection: true }
       : {}),
     ...(options.mountInternalLedgerRoutes === true
       ? { mountInternalLedgerRoutes: true }

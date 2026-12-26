@@ -615,6 +615,8 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   readonly enqueueSourceSync?: EnqueueSourceSync;
   readonly runnerProfiles?: readonly RunnerProfile[];
   readonly defaultRunnerProfileId?: string;
+  /** Paid host composition may require an explicit saved choice for installation. */
+  readonly requireExplicitInstallRunnerSelection?: boolean;
   /** Host-pinned immutable identities required for new terminal mutations. */
   readonly executionEvidenceAuthority?: Pick<
     RunExecutionAuthority,
@@ -2037,7 +2039,8 @@ export async function createTakosumiService(
       opentofuController.readSourceSnapshotFiles(id, fileOptions),
     resolveStableSourceTag: (url, scope) =>
       opentofuController.resolveStableSourceTag(url, scope),
-    defaultInstallRunnerAvailable: (accountId) => opentofuController.defaultInstallRunnerAvailable(accountId),
+    defaultInstallRunnerAvailable: (accountId) =>
+      options.requireExplicitInstallRunnerSelection === true ? false : opentofuController.defaultInstallRunnerAvailable(accountId),
     defaultInstallComputeProvider: (accountId, workspaceId) =>
       opentofuController.defaultInstallComputeProvider(accountId, workspaceId),
     listRunnerProfiles: (accountId, workspaceId) => opentofuController.listRunnerProfiles(accountId, workspaceId),

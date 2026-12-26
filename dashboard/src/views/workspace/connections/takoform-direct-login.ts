@@ -127,20 +127,11 @@ function connectionMatchesPreset(
   const presetId = nonEmptyString(providerSettings?.presetId);
   const settingsOrigin = normalizedHttpsOrigin(providerSettings?.endpoint);
   const configOrigin = normalizedHttpsOrigin(providerConfig?.endpoint);
-  if (presetId && presetId === preset.id) {
-    return true;
-  }
-  if (presetOrigin) {
-    if (settingsOrigin && settingsOrigin === presetOrigin) {
-      return true;
-    }
-    if (configOrigin && configOrigin === presetOrigin) {
-      return true;
-    }
-  }
-  if (presetId || settingsOrigin || configOrigin) {
-    return false;
-  }
+  if (providerSettings?.endpoint !== undefined || providerConfig?.endpoint !== undefined) return Boolean(presetOrigin) &&
+    Boolean(settingsOrigin || configOrigin) &&
+    (settingsOrigin === undefined || settingsOrigin === presetOrigin) &&
+    (configOrigin === undefined || configOrigin === presetOrigin);
+  if (presetId) return presetId === preset.id;
   const displayName = nonEmptyString(connection.displayName);
   if (
     displayName &&
