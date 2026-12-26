@@ -1744,6 +1744,36 @@ output "attachments_bucket" {
   });
 });
 
+test("unrestricted compatibility keeps more than nine provider pins including a private registry", () => {
+  const providers = [
+    ...Array.from({ length: 10 }, (_, index) => `registry.opentofu.org/example/p${index}`),
+    "registry.internal.example:8443/acme/widgets",
+  ];
+  const declarations = providers.map((source, index) =>
+    `p${index} = { source = "${source}" version = "= 1.2.3" }`
+  ).join("\n");
+  const locks = providers.map((source) =>
+    `provider "${source}" { version = "1.2.3" }`
+  ).join("\n");
+  const files = [
+    { path: "main.tf", text: `terraform { required_providers {\n${declarations}\n} }\noutput "ok" { value = true }\n` },
+    { path: ".terraform.lock.hcl", text: locks },
+  ];
+  const result = analyzeOpenTofuCapsuleFiles({ sourceId: "src_native_providers", sourceSnapshot: snapshot, files });
+  expect(result.level).toBe("ready");
+  expect(result.providerPackages).toHaveLength(providers.length);
+  expect(result.providerPackages.every((entry) => entry.allowed && entry.version === "1.2.3")).toBe(true);
+  expect(result.providerPackages.map((entry) => entry.source)).toContain(providers.at(-1));
+  expect(result.findings.map((finding) => finding.code)).not.toContain("provider_observation_mismatch");
+
+  const restricted = analyzeOpenTofuCapsuleFiles({
+    sourceId: "src_native_providers", sourceSnapshot: snapshot, files,
+    policy: { allowedProviders: providers.slice(0, 10) },
+  });
+  expect(restricted.level).toBe("unsupported");
+  expect(restricted.findings.map((finding) => finding.code)).toContain("provider_not_allowed");
+});
+
 test("scans the reachable local module tree and ignores unrelated directories", () => {
   const result = analyzeOpenTofuCapsuleFiles({
     sourceId: "src_test",

@@ -1625,6 +1625,41 @@ test("Git install plan preserves exact provider local and alias tuples through r
   );
 });
 
+test("Git install keeps a private registry binding with more than nine pinned module providers", async () => {
+  const provider = "registry.internal.example:8443/acme/widgets";
+  const packages = [
+    ...Array.from({ length: 10 }, (_, index) => ({
+      source: `registry.opentofu.org/example/p${index}`, version: "1.2.3",
+    })),
+    { source: provider, version: "1.2.3" },
+  ];
+  const fixture = installFixture({
+    repositoryModules: {
+      status: "ready", scopePath: ".",
+      modules: [{ path: ".", providerPackages: packages,
+        rootProviderRequirements: [{ source: provider, moduleLocalName: "widgets" }] }],
+    },
+    compatibilityRootProviderRequirements: [{ source: provider, moduleLocalName: "widgets" }],
+    providerConnections: [providerConnection(provider, "conn_private01")],
+  });
+  const created = await fixture.request(
+    "/api/v1/workspaces/ws_install/install-plans", "POST",
+    createBody({ providerBindings: [{ provider, moduleLocalName: "widgets", connectionId: "conn_private01" }] }),
+    { "idempotency-key": "private-registry-provider" },
+  );
+  expect(created.status).toBe(201);
+  const planId = (await created.json()).installPlan.id as string;
+  await fixture.reconcile(planId);
+  await fixture.reconcile(planId);
+  fixture.succeedSourceSync();
+  for (let step = 0; step < 6; step += 1) await fixture.reconcile(planId);
+  const reviewable = await fixture.planStore.get(planId);
+  expect(reviewable?.phase).toBe("reviewable");
+  expect(fixture.getProviderBindingSet(reviewable!.capsuleId!, "production")?.bindings).toContainEqual({
+    provider, moduleLocalName: "widgets", connectionId: "conn_private01",
+  });
+});
+
 test("Git install plan accepts hyphenated provider local and alias identities", async () => {
   const provider = "registry.opentofu.org/cloudflare/cloudflare-v02";
   const providerBinding: GitInstallPlanProviderBindingRequest = {
@@ -4068,6 +4103,35 @@ test("install attempt asks to choose among scanned modules and restarts analysis
     installModulePath: "apps/b",
   });
   expect(analyzed.userAction).toMatchObject({ kind: "provide_inputs", modulePath: "apps/b" });
+});
+
+test("install module inspection retains arbitrary registry provider pins", async () => {
+  const providers = [
+    ...Array.from({ length: 10 }, (_, index) => `registry.opentofu.org/example/p${index}`),
+    "registry.internal.example:8443/acme/widgets",
+  ];
+  const fixture = attemptFixture({
+    repositoryManifest: repositoryManifest(["apps/a", "apps/b"]),
+    repositoryModules: {
+      status: "ready", scopePath: ".",
+      modules: [
+        { path: "apps/a", providerPackages: providers.map((source) => ({ source, version: "1.2.3" })),
+          rootProviderRequirements: [] },
+        { path: "apps/b", providerPackages: [], rootProviderRequirements: [] },
+      ],
+    },
+  });
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: "opentofu-default", lifecycle: { state: "active" }, availability: { state: "available" } }],
+  } as unknown as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  const planId = await startAttempt(fixture, { ...attemptBody(), options: { runnerProfileId: "opentofu-default" } });
+  const paused = await reconcileUntilIdle(fixture, planId);
+  expect(paused.installPlan).toMatchObject({ phase: "awaiting_input", awaitingInput: "module" });
+  expect(paused.userAction.modules[0]).toMatchObject({
+    path: "apps/a", providers: providers.slice().sort(),
+    providerVersions: Object.fromEntries(providers.map((source) => [source, "1.2.3"])),
+  });
+  expect(fixture.compatibilityMutationCount).toBe(0);
 });
 
 test("install attempt JSON projects manifest input editability without changing stored facts", async () => {

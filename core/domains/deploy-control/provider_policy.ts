@@ -63,7 +63,7 @@ export interface OperatorProviderPolicyCeiling {
 }
 
 const PROVIDER_TOKEN_RE =
-  /^(?:[a-z0-9][a-z0-9.-]*\/)?[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9_-]*$/iu;
+  /^(?:[a-z0-9][a-z0-9.-]*(?::[0-9]+)?\/)?[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9_-]*$/iu;
 
 function isForbiddenLocalExecProvisioner(value: string): boolean {
   const normalized = value.trim().toLowerCase();

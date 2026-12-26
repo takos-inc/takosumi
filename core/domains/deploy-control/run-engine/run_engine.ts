@@ -373,7 +373,6 @@ import {
   RUN_HEARTBEAT_STALE_MS,
 } from "../run_lifecycle.ts";
 import {
-  defaultProviderMirrorRequiredForProfile,
   executionEvidenceAuthoritiesEqual,
 } from "../runner_profiles.ts";
 import { releaseAuthorityForRunner } from "../runner_authority.ts";
@@ -4367,7 +4366,6 @@ export class RunEngine {
       input.modulePath,
       {
         capsule: input.capsule,
-        profile,
         skipReady: input.skipReadySourceFileDiscovery === true,
         readWithoutReport: input.operation === "destroy",
       },
@@ -4783,7 +4781,6 @@ export class RunEngine {
     modulePath: string | undefined,
     options: {
       readonly capsule: Capsule;
-      readonly profile: RunnerProfile;
       readonly skipReady?: boolean;
       readonly readWithoutReport?: boolean;
     },
@@ -4795,7 +4792,7 @@ export class RunEngine {
     if (options.skipReady) return undefined;
     if (!this.#sourcesService) return undefined;
     try {
-      const policy = await this.#policyForCapsule(options.capsule, options.profile);
+      const policy = await this.#policyForCapsule(options.capsule);
       return await this.#sourcesService.readCapsuleSourceFiles(
         sourceSnapshot,
         {
@@ -9799,25 +9796,17 @@ export class RunEngine {
         this.#operatorProviderPolicy,
       );
     }
-    const profile = await this.#store.getRunnerProfile(planRun.runnerProfileId);
-    return await this.#policyForCapsule(capsule, profile);
+    return await this.#policyForCapsule(capsule);
   }
 
-  async #policyForCapsule(
-    capsule: Capsule,
-    runnerProfile?: RunnerProfile,
-  ): Promise<PolicyConfig | undefined> {
+  async #policyForCapsule(capsule: Capsule): Promise<PolicyConfig | undefined> {
     const [workspace, installConfig] = await Promise.all([
       this.#store.getWorkspace(capsule.workspaceId),
       this.#store.getInstallConfig(capsule.installConfigId),
     ]);
-    const baseProfile = runnerProfile
-      ? (this.#runnerProfilesById.get(runnerProfile.id) ?? runnerProfile)
-      : undefined;
-    // Mirror-only installation is decided by explicit TAKOSUMI_PROVIDER_MIRROR_ONLY
-    // or the un-narrowed base RunnerProfile definition, NOT merely because
-    // TAKOSUMI_ALLOWED_PROVIDERS restricts registry providers (e.g. AWS/GCP/GitHub
-    // may be operator-allowed from the registry without being baked into the mirror).
+    // Provider identity eligibility and installation source are independent.
+    // A finite RunnerProfile allowlist does not imply that its packages exist
+    // in a filesystem mirror; mirror-only is an explicit operator/install rule.
     return withDefaultProviderSupplyChainPolicy(
       applyOperatorProviderPolicyCeiling(
         effectiveProviderPolicy(workspace?.policy, installConfig?.policy),
@@ -9825,8 +9814,7 @@ export class RunEngine {
       ),
       {
         providerInstallationRequireMirror:
-          this.#operatorProviderPolicy?.requireMirror === true ||
-          defaultProviderMirrorRequiredForProfile(baseProfile),
+          this.#operatorProviderPolicy?.requireMirror === true,
       },
     );
   }

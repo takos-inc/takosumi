@@ -92,6 +92,9 @@ describe("P0 Runner arbitrary provider RCE guard", () => {
       ],
       requireMirror: true,
     });
+    expect(operatorProviderPolicyCeilingFromEnv({
+      [TAKOSUMI_ALLOWED_PROVIDERS_ENV]: "registry.internal.example:8443/acme/widgets",
+    })?.allowedProviders).toEqual(["registry.internal.example:8443/acme/widgets"]);
 
     // Malformed provider addresses fail closed.
     expect(() =>

@@ -5683,7 +5683,7 @@ test("compatibility-declared arbitrary provider credentials require an explicit 
   expect(runner.planJobs).toHaveLength(0);
 });
 
-test("generic OpenTofu runner profile permits direct provider install by default", async () => {
+test("a finite provider allowlist permits direct install unless mirror-only is explicit", async () => {
   const provider = "registry.opentofu.org/vercel/vercel";
   const directDigest = `sha256:${"d".repeat(64)}` as `sha256:${string}`;
   const directInstallation = {
@@ -5765,7 +5765,7 @@ test("generic OpenTofu runner profile permits direct provider install by default
     executorId: DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID,
     lifecycle: { state: "active" },
     availability: { state: "available" },
-    allowedProviders: ["*"],
+    allowedProviders: [provider],
     stateBackend: { kind: "operator-managed", ref: "r2://state" },
     networkPolicy: { mode: "operator-managed" },
     secretExposurePolicy: {
@@ -13072,7 +13072,7 @@ test("capsule destroy-plan apply tears down state at base+1 after approval and m
     (event) => event.type === "destroy.provider_installation_evaluated",
   );
   expect(destroyProviderEvent?.data).toMatchObject({
-    requireMirror: true,
+    requireMirror: false,
     evidenceCount: 1,
     mirroredCount: 1,
     attestedCount: 1,

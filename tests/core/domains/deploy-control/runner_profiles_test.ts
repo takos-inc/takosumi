@@ -2,6 +2,7 @@ import { NOOP_BILLING_ENFORCEMENT, NOOP_QUOTA_POLICY, NOOP_SHOWBACK_RATER } from
 import { expect, test } from "bun:test";
 import {
   createDefaultRunnerProfiles,
+  defaultProviderMirrorRequiredForProfile,
   DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID,
   DEFAULT_OPENTOFU_RUNNER_PROFILE_ID,
   parseEnabledRunnerProfileIds,
@@ -29,6 +30,12 @@ test("seeds one provider-neutral OpenTofu profile", () => {
   expect(SEEDS[0]?.labels).toBeUndefined();
   expect(SEEDS[0]?.networkPolicy?.allowedHosts).toBeUndefined();
   expect(SEEDS[0]?.networkPolicy?.allowedHostPatterns).toBeUndefined();
+});
+
+test("finite provider eligibility does not turn on mirror-only installation", () => {
+  expect(defaultProviderMirrorRequiredForProfile({
+    ...SEEDS[0]!, allowedProviders: ["registry.internal.example:8443/acme/widgets"],
+  })).toBe(false);
 });
 
 test("empty profile configuration selects the provider-neutral default", () => {

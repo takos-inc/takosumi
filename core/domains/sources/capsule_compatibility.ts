@@ -1580,7 +1580,7 @@ function isQualifiedProviderSource(source: string): boolean {
   }
   return (
     parts.length === 3 &&
-    /^[a-z0-9][a-z0-9.-]*$/i.test(parts[0] ?? "") &&
+    /^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?$/i.test(parts[0] ?? "") &&
     parts.slice(1).every((part) => /^[a-z0-9][a-z0-9_-]*$/i.test(part))
   );
 }
