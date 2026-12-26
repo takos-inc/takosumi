@@ -352,6 +352,8 @@ test("local OpenTofu runner durably commits and replays exact apply and destroy 
       outputAllowlist: { message: { from: "message" } },
       stateScope: stateScope(0, "artifact:local-state:0"),
     });
+    expect(createPlan.planArtifact.tofuVersion).toMatch(/^\d+\.\d+\.\d+/u);
+    expect(createPlan.planArtifact.tofuSha256).toMatch(/^sha256:[0-9a-f]{64}$/u);
     const generationOneRef = "artifact:local-state:1";
     const rawOutputRef = `artifact:local-output:${createApplyId}`;
     const createApplyRun = localApplyRun(createApplyId, createPlanId, "create");

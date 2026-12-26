@@ -3023,10 +3023,25 @@ function parsePlanArtifact(
       `OpenTofu runner plan ${runId} returned a planArtifact digest that does not match planDigest`,
     );
   }
+  const tofuVersion = artifact.tofuVersion;
+  const tofuSha256 = artifact.tofuSha256;
+  if (
+    (tofuVersion === undefined) !== (tofuSha256 === undefined) ||
+    (tofuVersion !== undefined &&
+      (typeof tofuVersion !== "string" ||
+        !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(tofuVersion))) ||
+    (tofuSha256 !== undefined &&
+      (typeof tofuSha256 !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(tofuSha256)))
+  ) {
+    throw new Error(`OpenTofu runner plan ${runId} returned an invalid executable identity`);
+  }
   return {
     kind,
     ref,
     digest,
+    ...(typeof tofuVersion === "string" && typeof tofuSha256 === "string"
+      ? { tofuVersion, tofuSha256: tofuSha256 as `sha256:${string}` }
+      : {}),
     ...(stringValue(artifact, "contentType")
       ? { contentType: stringValue(artifact, "contentType") }
       : {}),

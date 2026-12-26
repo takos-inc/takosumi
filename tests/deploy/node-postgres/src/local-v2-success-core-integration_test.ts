@@ -21,7 +21,8 @@ if (Bun.env.TAKOSUMI_TEST_PRIVATE_RUN_ROOT_CHILD !== "1") {
     let timedOut = false;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      child = Bun.spawn([process.execPath, "--no-env-file", "test", import.meta.path], {
+      child = Bun.spawn([process.execPath, "--no-env-file", "test", "--preload",
+        join(import.meta.dir, "../../../runner/toolchain_fixture_preload.ts"), import.meta.path], {
         stdout: "pipe", stderr: "pipe",
         env: {
           ...process.env,
