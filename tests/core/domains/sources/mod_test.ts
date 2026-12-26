@@ -476,6 +476,21 @@ test("an app-reserved Source pins its installer and explicitly selected Runner b
     .rejects.toThrow(/identity/u);
 });
 
+test("an existing app's observation uses its current InstallConfig Runner", async () => {
+  const { store, service } = makeService();
+  const base = createDefaultRunnerProfiles(1_000)[0]!;
+  await store.putRunnerProfile({ ...base, id: "opentofu-current", name: "Current Runner",
+    executorId: "opentofu.current", stateBackend: { kind: "operator-managed",
+      ref: "state://takosumi/current", lock: { kind: "operator", ref: "lock://takosumi/current" } } });
+  const { source, capsule } = await seedCapsuleModel(store, {
+    workspaceId: "workspace_1", sourceId: "src_current_runner", capsuleId: "cap_current_runner",
+    installConfig: { runnerId: "opentofu-current" },
+  });
+  expect((await store.getSource(source.id))?.ownerCapsuleId).toBe(capsule.id);
+  const { run } = await service.createSync(source.id);
+  expect(run.runnerProfileId).toBe("opentofu-current");
+});
+
 test("ensureOwnedSource rejects absolute backslash paths without storing a Source", async () => {
   for (const path of ["\\etc", "\\\\server\\share", "\\", ".\\C:\\etc",
     ".\\C:\\", ".\\.\\C:\\etc", ".\\.\\..", "dir/../C:/etc", "dir\\..\\C:\\etc"]) {

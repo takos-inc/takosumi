@@ -26,7 +26,7 @@ import type { EnqueueSourceSync } from "../../core/domains/sources/mod.ts";
 import type { CapsuleCoordination } from "../../core/domains/deploy-control/capsule_lease.ts";
 import { requireRuntimeBindingDerivationKey } from "../../core/domains/deploy-control/runtime_binding_derivation_key.ts";
 import { D1GitInstallPlanStore } from "../../core/domains/install-plans/d1_store.ts";
-import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
+import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID, DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
 import { sourceCreatorPlanMatchesSource } from "../../core/domains/sources/retirement_policy.ts";
 import { d1AccountResourceReader } from "../../core/domains/account-resources/read.ts";
 import { D1AppAuthorizationStore } from "../../core/domains/app-authorization/store.ts";
@@ -473,24 +473,28 @@ export async function createWorkerServiceApp(
           const source = await opentofuControlStore.getSource(run.sourceId);
           if (!source || source.workspaceId !== workspaceId || !source.createdByInstallPlanId) return false;
           const plan = await gitInstallPlanStore.get(source.createdByInstallPlanId);
-          const defaultProfile = options.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+          const selectedProfileId = run.runnerProfileId ?? options.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+          const selectedProfile = await opentofuControlStore.getRunnerProfile(selectedProfileId);
           if (!plan || !sourceCreatorPlanMatchesSource(source, plan) ||
-            plan.options.runnerProfileId !== defaultProfile || !plan.actorSubject ||
-            run.actorAccountId !== plan.actorSubject || !source.ownerCapsuleId) return false;
+            !selectedProfile || selectedProfile.executorId !== DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID ||
+            !run.actorAccountId || !source.ownerCapsuleId) return false;
           const capsule = await opentofuControlStore.getCapsule(source.ownerCapsuleId);
           if (capsule) {
             const ownership = await appOwnershipStore.getOwnership(capsule.id);
+            const installConfig = await opentofuControlStore.getInstallConfig(capsule.installConfigId);
             if (capsule.workspaceId !== workspaceId || capsule.sourceId !== source.id ||
               capsule.status === "destroyed" || !ownership ||
+              !installConfig || installConfig.runnerId !== selectedProfileId ||
               ownership.managementState !== "active" || ownership.ownerAccountId !== run.actorAccountId ||
               ownership.ownershipEpoch !== run.ownershipEpoch ||
               ownership.managementEpoch !== run.appManagementEpoch) return false;
-          } else if (plan.phase !== "syncing_source" || !plan.expiresAt ||
+          } else if (plan.options.runnerProfileId !== selectedProfileId ||
+            plan.actorSubject !== run.actorAccountId || plan.phase !== "syncing_source" || !plan.expiresAt ||
             !(Date.parse(plan.expiresAt) > Date.now()) || plan.creationAttempted) return false;
-          const workspacePreference = await gitInstallPlanStore.readRunnerPreference(plan.actorSubject, workspaceId);
-          const personalPreference = await gitInstallPlanStore.readRunnerPreference(plan.actorSubject);
+          const workspacePreference = await gitInstallPlanStore.readRunnerPreference(run.actorAccountId, workspaceId);
+          const personalPreference = await gitInstallPlanStore.readRunnerPreference(run.actorAccountId);
           const preference = workspacePreference.revision > 0 ? workspacePreference : personalPreference;
-          return preference.revision > 0 && preference.runnerProfileId === defaultProfile;
+          return preference.revision > 0 && preference.runnerProfileId === selectedProfileId;
         },
       });
       return cachedTakoformRunner;

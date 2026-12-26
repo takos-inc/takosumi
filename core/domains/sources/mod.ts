@@ -1239,7 +1239,14 @@ export class SourcesService {
         { reason: "runner_profile_unavailable" });
     }
     let runnerProfileId = coordinator?.runnerProfileId;
-    if (!runnerProfileId && stored.createdByInstallPlanId && stored.ownerCapsuleId) {
+    if (!runnerProfileId && ownerCapsule) {
+      const installConfig = await this.#store.getInstallConfig(ownerCapsule.installConfigId);
+      if (installConfig?.id === ownerCapsule.installConfigId &&
+        (installConfig.workspaceId === undefined || installConfig.workspaceId === stored.workspaceId)) {
+        runnerProfileId = installConfig.runnerId;
+      }
+    }
+    if (!runnerProfileId && !ownerCapsule && stored.createdByInstallPlanId && stored.ownerCapsuleId) {
       const creator = await this.#plans?.get(stored.createdByInstallPlanId);
       if (creator && sourceCreatorPlanMatchesSource(stored, creator) &&
         creator.options.runnerProfileId && (ownership || reservedInstaller === creator.createdBy)) {
