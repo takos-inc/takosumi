@@ -839,6 +839,79 @@ test("customer Cloudflare Containers executes Plan -> Apply -> Destroy with encr
   );
 });
 
+test("Cloudflare customer source checks use only their run and reclaim uncertain read tasks", async () => {
+  const connection = makeConnection();
+  const target = { connectionId: connection.id, ownerAccountId: OWNER, workspaceId: WORKSPACE,
+    executorId: EXECUTOR_ID, imageDigest: IMAGE_DIGEST };
+  const connectionRevision = await stableJsonDigest(connection);
+  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision: connectionRevision })).slice(7);
+  const policy = { standardExecutorId: EXECUTOR_ID, standardImageDigest: IMAGE_DIGEST,
+    label: "Cloudflare Containers",
+    verify: async () => ({ imageDigest: IMAGE_DIGEST, trusted: true, compatible: true }) };
+  for (const phase of ["source_sync", "compatibility_check"] as const) {
+    const runId = `read_${phase}`;
+    const invocation = { ...target, capsuleId: "cap_1", planRunId: runId, runId,
+      requestedBy: OWNER, phase, profileId, connectionRevision };
+    const control = { runLease: { runId, leaseToken: "lease_read" },
+      approvalExpiresAt: Date.now() + 60_000, checkClaim: async () => {} };
+    const approval = { executionApproved: true, spendingApproved: true,
+      approvalId: `appr_${phase}`, expiresAt: Date.now() + 60_000 };
+    const makeDriver = (mock: ReturnType<typeof createMockCloudflareContainers>) =>
+      createCloudflareContainerDriver({ accountId: ACCOUNT_ID, applicationId: APPLICATION_ID,
+        profileId, imageDigest: IMAGE_DIGEST, relayOrigin: RELAY_ORIGIN, imagePolicy: policy,
+        contextForRun: async () => ({ storage: new MemoryDoStorage() } as never),
+        resolveCredentials: async () => ({ connection, token: CUSTOMER_API_TOKEN }),
+        apiFetch: mock.apiFetch, relayFetch: mock.relayFetch });
+    const mock = createMockCloudflareContainers();
+    const driver = makeDriver(mock);
+    await driver.withTask(invocation, control, approval, async (_receipt, transport) => {
+      const root = `https://opentofu-runner.internal/runs/${runId}`;
+      expect((await transport.fetch(new Request("https://opentofu-runner.internal/healthz"))).status).toBe(200);
+      if (phase === "source_sync") {
+        expect((await transport.fetch(new Request(root + "/artifacts/source-archive"))).status).toBe(404);
+        await expect(transport.fetch(new Request(root + "/source-archive/restore",
+          { method: "PUT", body: "archive" }))).rejects.toMatchObject({ code: "relay_unavailable" });
+      } else {
+        expect((await transport.fetch(new Request(root + "/source-archive/restore",
+          { method: "PUT", body: "archive" }))).status).toBe(200);
+        await expect(transport.fetch(new Request(root + "/artifacts/source-archive")))
+          .rejects.toMatchObject({ code: "relay_unavailable" });
+      }
+      await expect(transport.fetch(new Request(root + "/artifacts/tfstate")))
+        .rejects.toMatchObject({ code: "relay_unavailable" });
+      await expect(transport.fetch(new Request(root.replace(runId, "other"),
+        { method: "POST", body: "{}" }))).rejects.toMatchObject({ code: "relay_unavailable" });
+      return "read-only";
+    });
+    expect(mock.instances.size).toBe(0);
+    expect(mock.retiredIds).toHaveLength(1);
+    const lost = createMockCloudflareContainers({ failSubmit: true });
+    await expect(makeDriver(lost).withTask(invocation, control, approval, async (_receipt, transport) =>
+      transport.fetch(new Request(`https://opentofu-runner.internal/runs/${runId}`,
+        { method: "POST", body: "{}" })))).rejects.toMatchObject({ code: "relay_unavailable" });
+    expect(lost.retiredIds).toHaveLength(1);
+    expect(lost.instances.size).toBe(0);
+    const badLease = createMockCloudflareContainers();
+    await expect(makeDriver(badLease).withTask(invocation,
+      { ...control, runLease: { runId: "other", leaseToken: "lease_read" } }, approval,
+      async () => "never")).rejects.toMatchObject({ code: "invalid_configuration" });
+    expect(badLease.instances.size).toBe(0);
+    const revoked = createMockCloudflareContainers();
+    await expect(makeDriver(revoked).withTask(invocation,
+      { ...control, checkClaim: async () => { throw new Error("lease revoked"); } }, approval,
+      async () => "never")).rejects.toThrow("lease revoked");
+    expect(revoked.instances.size).toBe(0);
+    const revokedAfterLaunch = createMockCloudflareContainers();
+    let checks = 0;
+    await expect(makeDriver(revokedAfterLaunch).withTask(invocation,
+      { ...control, checkClaim: async () => {
+        if (++checks > 1) throw new Error("lease revoked");
+      } }, approval, async () => "never")).rejects.toThrow("lease revoked");
+    expect(checks).toBeGreaterThan(1);
+    expect(revokedAfterLaunch.instances.size).toBe(0);
+  }
+});
+
 test("CloudflareContainerDriver fails closed on operator compute, untrusted image, lost launch reply, duplicate instance, abort cleanup, and secret sanitization", async () => {
   const connection = makeConnection();
   const target = {

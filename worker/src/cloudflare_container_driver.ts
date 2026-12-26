@@ -225,13 +225,20 @@ function allowedRelayPath(
   const match = /^\/runs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(\/.*)?$/.exec(path);
   if (!match) return false;
   const targetId = match[1]!;
-  if (invocation.phase === "plan") {
+  if (invocation.phase === "plan" || invocation.phase === "source_sync" ||
+      invocation.phase === "compatibility_check") {
     if (targetId !== invocation.runId || invocation.planRunId !== invocation.runId) return false;
   } else if (targetId !== invocation.runId && targetId !== invocation.planRunId) {
     return false;
   }
   const suffix = match[2] ?? "";
   if (method === "POST" && suffix === "") return true;
+  if (invocation.phase === "source_sync") {
+    return method === "GET" && suffix === "/artifacts/source-archive";
+  }
+  if (invocation.phase === "compatibility_check") {
+    return method === "PUT" && suffix === "/source-archive/restore";
+  }
   if (method === "GET" && /^\/artifacts\/(tfplan|tfplan-json|tf-lockfile|tfstate)$/.test(suffix)) {
     return true;
   }
@@ -557,7 +564,8 @@ export function createCloudflareContainerDriver(
         invocation.imageDigest !== options.imageDigest ||
         !INSTANCE_ID_PATTERN.test(invocation.runId) ||
         !INSTANCE_ID_PATTERN.test(invocation.planRunId) ||
-        (invocation.phase === "plan") !== (invocation.planRunId === invocation.runId) ||
+        (["plan", "source_sync", "compatibility_check"].includes(invocation.phase)) !==
+          (invocation.planRunId === invocation.runId) ||
         !control.runLease?.leaseToken ||
         control.runLease.runId !== invocation.runId
       ) {
@@ -858,9 +866,11 @@ export function createCloudflareContainerDriver(
         completed = true;
         return result;
       } finally {
-        // Force-reclaim on plan, completion, pre-dispatch error/abort, or cancellation.
-        // Indeterminate apply/destroy retains the instance for settlement reconciliation.
-        if (!submitted || completed || invocation.phase === "plan") {
+        // Source reads do not mutate deployment state. Their one-time launch
+        // claim prevents replay after an unknown result, so reclaim the task.
+        // Indeterminate Apply/Destroy retains its instance for reconciliation.
+        if (!submitted || completed ||
+            ["plan", "source_sync", "compatibility_check"].includes(invocation.phase)) {
           const retired = await retireInstance({
             token: credentials.token,
             instanceId,
