@@ -1771,7 +1771,7 @@ export function platformDashboardBuildEnvironment(
       VITE_TAKOSUMI_STORE_CANDIDATES: JSON.stringify({
         origin: TARGETS.staging.origin, store: DASHBOARD_STORE_ORIGINS.staging,
         candidates: [
-          { listing: "tako/takos", git: "https://github.com/takos-inc/takos", path: "deploy/takoform-edge-v2", commit: "c82c527d30bacb6fe3fdc7e6bdcec7cbfc8aaf8b" },
+          { listing: "tako/takos", git: "https://github.com/takos-inc/takos", path: "deploy/takoform-edge-v2", commit: "ccabc2a2d8babd91c51522d2ba99e9f96e622cea" },
           { listing: "tako/takos-storage", git: "https://github.com/takos-inc/takos-storage", path: "deploy/takoform-edge-v2", commit: "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba" },
           { listing: "tako/takos-office", git: "https://github.com/takos-inc/takos-office", path: "deploy/takoform-edge-v2", commit: "c2bc849a34ef87fa91158ab7123ac66c1021201e" },
           { listing: "tako/yurucommu", git: "https://github.com/takos-inc/yurucommu", path: "deploy/takoform-edge-v2", commit: "9c503f175147c39ae1d44eb7d13c506b282b8947" },
