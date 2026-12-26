@@ -396,7 +396,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(f.errors).toEqual([]);
     });
 
-    test("a partial recheck stops one-tap installation and Retry reveals the existing app", async ({ page }) => {
+    test("a partial detail recheck blocks installation and Retry reveals the existing app", async ({ page }) => {
       const f = await fixture(page, [app("cap_repository_office", "office-personal")]);
       let reads = 0;
       const checking = Promise.withResolvers<void>();
@@ -681,7 +681,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(f.mutations).toEqual([]);
     });
 
-    test("Store Install starts once after the delayed app page chunk loads", async ({ page }) => {
+    test("Store Install opens detail through a delayed chunk and starts once after explicit confirmation", async ({ page }) => {
       const f = await fixture(page, []);
       await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
         (route) => route.fulfill({ json: listing }));
@@ -710,13 +710,21 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       try {
         await chunkRequested.promise;
         await expect(page.getByTestId("pending-store-app").getByRole("status")).toHaveText("インストール状況を確認中…");
+        // The sheet module may be prefetched while the detail chunk is held;
+        // loading code is still read-only and cannot start an attempt.
         await expect.poll(() => sheetReads).toBe(1);
         expect(f.mutations).toEqual([]);
       } finally {
         releaseChunk.resolve();
       }
 
+      const start = page.getByTestId("install-start");
+      const confirm = start.getByRole("button", { name: "インストール", exact: true });
+      await expect(confirm).toBeEnabled();
+      expect(f.mutations).toEqual([]);
+      await confirm.dblclick();
       await expect.poll(() => f.mutations.filter((entry) => entry === "POST /api/v1/install-plans").length).toBe(1);
+      await expect.poll(() => sheetReads).toBe(1);
       await expect(page).toHaveURL((url) => url.searchParams.has("installPlan"));
       expect(chunkReads).toBe(1);
       expect(f.mutations.filter((entry) => entry === "POST /api/v1/install-plans")).toHaveLength(1);
@@ -886,7 +894,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.errors).toEqual([]);
     });
 
-    test("a Store card opens read-only detail while its Install pill starts the 1-tap install flow", async ({ page }) => {
+    test("a Store card and Install pill open read-only detail until explicit Install", async ({ page }) => {
       await page.setViewportSize({ width: 375, height: 812 });
       const h = await fixture(page, []);
       await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
@@ -904,6 +912,10 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const directInstall = page.getByRole("button", { name: "インストール: 共有オフィス", exact: true });
       await expect(directInstall).toBeVisible();
       await directInstall.click();
+      await expect(page).toHaveURL(detailUrl);
+      expect(h.attempts.log.creates).toHaveLength(0);
+      await expect(installBtn).toBeEnabled();
+      await installBtn.click();
       await expect(page).toHaveURL((url) => Boolean(url.searchParams.get("installPlan")));
       expect(h.attempts.log.creates).toHaveLength(1);
 
