@@ -502,15 +502,15 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     }
   });
 
-  test("i18n/{run-errors,error-copy}/{ja,en}.ts preserve exact 68-key parity (34 + 34), zero overlap with home, zero em-dashes, and 1-slice home / 2-slice account", () => {
+  test("i18n/{run-errors,error-copy}/{ja,en}.ts preserve exact 72-key parity (37 + 35), zero overlap with home, zero em-dashes, and 1-slice home / 2-slice account", () => {
     const jaCombinedErrors = { ...jaRunErrors, ...jaErrorCopy };
     const enCombinedErrors = { ...enRunErrors, ...enErrorCopy };
     const jaKeys = Object.keys(jaCombinedErrors).sort();
     const enKeys = Object.keys(enCombinedErrors).sort();
     expect(jaKeys).toEqual(enKeys);
-    expect(Object.keys(jaRunErrors).length).toBe(34);
-    expect(Object.keys(jaErrorCopy).length).toBe(34);
-    expect(jaKeys.length).toBe(68);
+    expect(Object.keys(jaRunErrors).length).toBe(37);
+    expect(Object.keys(jaErrorCopy).length).toBe(35);
+    expect(jaKeys.length).toBe(72);
 
     for (const key of jaKeys) {
       expect(Object.hasOwn(jaHome, key), `${key} must not remain in jaHome`).toBe(false);
