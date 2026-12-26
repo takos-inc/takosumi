@@ -284,7 +284,7 @@ export const jaAppManage = {
   "app.version.check": "新しいバージョンを確認",
   "app.version.current": "現在のバージョン",
   "app.version.pinHint": "指定したバージョンで内容を確認します。許可するまで何も変わりません。",
-  "app.version.manualSourceHint": "自動確認は公開 HTTPS の SemVer タグに対応する取得元が対象です。非公開 Git や自動確認できない取得元では、tag・branch・commit を指定して更新内容を確認できます。更新に失敗しても、稼働中で権限が有効なアプリは引き続き開けます。",
+  "app.version.manualSourceHint": "自動確認は誰でも閲覧できる HTTPS の SemVer タグに対応する取得元が対象です。非公開 Git や自動確認できない取得元では、tag・branch・commit を指定して更新内容を確認できます。更新に失敗しても、稼働中で権限が有効なアプリは引き続き開けます。",
   "app.version.pinLabel": "tag・branch・commit",
   "app.version.pinReview": "内容を確認",
   "app.version.pinTitle": "バージョンを指定",
