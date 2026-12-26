@@ -1,0 +1,518 @@
+/**
+ * Resolve exact external OpenTofu modules before sealing a SourceSnapshot.
+ * Installed package bytes and modules.json are content locked; Plan/Apply must
+ * verify the lock and run `tofu init -get=false` so no module source is fetched
+ * after review. Git transport is supplied by source_sync's credential owner.
+ */
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import {
+  lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile,
+} from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  openTofuConfigurationFileKind,
+  readOpenTofuModuleCalls,
+  type OpenTofuModuleCall,
+  type OpenTofuSourceFile,
+} from "../../lib/opentofu-configuration/src/mod.ts";
+import {
+  DEFAULT_SOURCE_ARCHIVE_MAX_DECOMPRESSED_BYTES,
+  DEFAULT_SOURCE_ARCHIVE_MAX_ENTRIES,
+} from "./constants.ts";
+import { baseCommandEnv } from "./credentials.ts";
+import { runCommand } from "./exec.ts";
+import { assertResolvedHostNotBlocked, assertSourceUrlPolicy } from "./policy.ts";
+
+const LOCK_NAME = "takosumi-module-lock.json";
+const LOCK_FORMAT = "takosumi.remote-modules.v1";
+const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const REGISTRY_PART = /^[A-Za-z0-9_-]+$/;
+const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+const MAX_REGISTRY_RESPONSE_BYTES = 128 * 1024;
+const MAX_MODULE_CONFIG_FILE_BYTES = 1024 * 1024;
+const utf8 = new TextEncoder();
+
+export interface RegistryResponse {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+}
+
+export interface RemoteGitCloneRequest {
+  readonly url: string;
+  readonly ref: string;
+  readonly destination: string;
+  readonly signal?: AbortSignal;
+}
+
+export interface RemoteModuleMaterializeOptions {
+  /** Fully normalized selected subtree; never the parent repository root. */
+  readonly snapshotRoot: string;
+  /** One independently installable root in the snapshot, default `.`. */
+  readonly selectedModuleDirectory?: string;
+  readonly signal?: AbortSignal;
+  /** Test/connector seam. A checked-out full commit must be returned. */
+  readonly cloneGit: (request: RemoteGitCloneRequest) => Promise<{ resolvedCommit: string }>;
+  readonly registryRequest?: (url: string, signal?: AbortSignal) => Promise<RegistryResponse>;
+}
+
+export interface RemoteModuleLock {
+  readonly format: typeof LOCK_FORMAT;
+  readonly modules: readonly {
+    readonly key: string;
+    readonly source: string;
+    readonly dir: string;
+    readonly version?: string;
+    readonly resolvedCommit?: string;
+  }[];
+  readonly files: readonly {
+    readonly path: string;
+    readonly sha256: string;
+    readonly size: number;
+    readonly mode: number;
+  }[];
+  readonly remoteModuleDirectories: Readonly<Record<string, string>>;
+}
+
+function inside(parent: string, target: string): boolean {
+  const rel = relative(parent, target);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function safeRelative(path: string): string {
+  const value = path.replaceAll("\\", "/").replace(/^\.\//, "");
+  if (!value || value.startsWith("/") || /[?#]/.test(value) || value.split("/").some((part) =>
+    part === "" || part === "." || part === ".." ||
+    [...part].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) {
+    throw new Error("OpenTofu module path is not a safe relative path");
+  }
+  return value;
+}
+
+function digest(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+async function digestFile(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+/** Credential-free, DNS-pinned registry GET. No redirect or secret-bearing URL. */
+export async function publicRegistryRequest(url: string, signal?: AbortSignal): Promise<RegistryResponse> {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.hash) {
+    throw new Error("Module registry URL is not an HTTPS origin");
+  }
+  const addresses = await assertResolvedHostNotBlocked(parsed.hostname, "module registry host");
+  const port = parsed.port || "443";
+  const address = addresses[0];
+  if (!address) throw new Error("Module registry host has no public address");
+  const pinned = address.includes(":") ? `[${address}]` : address;
+  const result = await runCommand([
+    "curl", "--silent", "--show-error", "--noproxy", "*", "--proto", "=https",
+    "--max-redirs", "0", "--connect-timeout", "10", "--max-time", "20",
+    "--resolve", `${parsed.hostname}:${port}:${pinned}`, "--include", url,
+  ], { cwd: process.cwd(), context: { env: baseCommandEnv(), ...(signal ? { signal } : {}) },
+    outputLimitBytes: MAX_REGISTRY_RESPONSE_BYTES });
+  if (result.exitCode !== 0) throw new Error("Module registry request failed");
+  const divider = result.stdout.indexOf("\r\n\r\n");
+  if (divider < 0) throw new Error("Module registry response headers are invalid");
+  const headerLines = result.stdout.slice(0, divider).split("\r\n");
+  const status = /^HTTP\/(?:1\.[01]|2|3)\s+([0-9]{3})/.exec(headerLines[0] ?? "")?.[1];
+  if (!status) throw new Error("Module registry HTTP status is invalid");
+  const headers: Record<string, string> = {};
+  for (const line of headerLines.slice(1)) {
+    const colon = line.indexOf(":");
+    if (colon < 1) throw new Error("Module registry header is invalid");
+    const name = line.slice(0, colon).toLowerCase();
+    if (Object.hasOwn(headers, name)) throw new Error("Module registry header is duplicated");
+    headers[name] = line.slice(colon + 1).trim();
+  }
+  return { status: Number(status), headers, body: result.stdout.slice(divider + 4) };
+}
+
+interface ParsedGitSource {
+  readonly url: string;
+  readonly ref: string;
+  readonly subdir: string | null;
+}
+
+function splitPackageSubdir(value: string): { packagePath: string; subdir: string | null } {
+  const separator = value.indexOf("//");
+  if (separator < 0) return { packagePath: value, subdir: null };
+  return { packagePath: value.slice(0, separator),
+    subdir: safeRelative(value.slice(separator + 2)) };
+}
+
+function parseGitSource(value: string, direct: boolean): ParsedGitSource {
+  const expanded = value.startsWith("github.com/") ? `git::https://${value}` : value;
+  if (!expanded.startsWith("git::https://")) {
+    throw new Error("Only HTTPS Git module packages are supported");
+  }
+  const raw = expanded.slice("git::".length);
+  const parsed = new URL(raw);
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.hash ||
+    parsed.searchParams.size !== 1 || parsed.searchParams.getAll("ref").length !== 1) {
+    throw new Error("Git module must declare one safe ref without URL credentials");
+  }
+  const ref = parsed.searchParams.get("ref") ?? "";
+  if (direct && !COMMIT.test(ref)) {
+    throw new Error("Direct Git module ref must be a full commit SHA");
+  }
+  if (!/^[A-Za-z0-9._/-]{1,200}$/.test(ref) || ref.startsWith("-") ||
+    ref.includes("..") || ref.includes("//")) {
+    throw new Error("Git module ref is unsafe");
+  }
+  const { packagePath, subdir } = splitPackageSubdir(parsed.pathname);
+  parsed.pathname = packagePath;
+  parsed.search = "";
+  assertSourceUrlPolicy(parsed.toString());
+  return { url: parsed.toString(), ref, subdir };
+}
+
+interface ParsedRegistrySource {
+  readonly host: string;
+  readonly namespace: string;
+  readonly name: string;
+  readonly system: string;
+  readonly subdir: string | null;
+}
+
+function parseRegistrySource(source: string, version: string | undefined): ParsedRegistrySource {
+  if (!version || !VERSION.test(version)) {
+    throw new Error("Registry module requires one exact semantic version");
+  }
+  const { packagePath, subdir } = splitPackageSubdir(source);
+  const parts = packagePath.split("/");
+  if (parts.length !== 3 && parts.length !== 4) {
+    throw new Error("Module Registry source is not an exact module address");
+  }
+  const host = parts.length === 4 ? parts[0]! : "registry.opentofu.org";
+  const [namespace, name, system] = parts.slice(-3);
+  if (!host || !host.includes(".") || /[\s@?#]/.test(host) ||
+    !namespace || !REGISTRY_PART.test(namespace) ||
+    !name || !REGISTRY_PART.test(name) ||
+    !system || !REGISTRY_PART.test(system)) {
+    throw new Error("Module Registry source is unsafe");
+  }
+  return { host, namespace, name, system, subdir };
+}
+
+async function registryGitLocation(
+  source: ParsedRegistrySource,
+  version: string,
+  request: (url: string, signal?: AbortSignal) => Promise<RegistryResponse>,
+  signal?: AbortSignal,
+): Promise<ParsedGitSource> {
+  const discoveryUrl = `https://${source.host}/.well-known/terraform.json`;
+  const discovery = await request(discoveryUrl, signal);
+  if (discovery.status !== 200 || discovery.body.length > MAX_REGISTRY_RESPONSE_BYTES) {
+    throw new Error("Module Registry service discovery failed");
+  }
+  let service: unknown;
+  try { service = (JSON.parse(discovery.body) as Record<string, unknown>)["modules.v1"]; }
+  catch { throw new Error("Module Registry discovery is invalid"); }
+  if (typeof service !== "string") throw new Error("Module Registry service is unavailable");
+  const serviceUrl = new URL(service, discoveryUrl);
+  if (serviceUrl.protocol !== "https:" || serviceUrl.username || serviceUrl.password ||
+    serviceUrl.hash || serviceUrl.search) throw new Error("Module Registry service is unsafe");
+  const base = serviceUrl.toString().replace(/\/?$/, "/");
+  const downloadUrl = new URL(
+    `${encodeURIComponent(source.namespace)}/${encodeURIComponent(source.name)}/${encodeURIComponent(source.system)}/${encodeURIComponent(version)}/download`,
+    base,
+  ).toString();
+  const download = await request(downloadUrl, signal);
+  let location: unknown;
+  if (download.status === 204) {
+    location = download.headers["x-terraform-get"];
+  } else if (download.status === 200 && download.body.length <= MAX_REGISTRY_RESPONSE_BYTES) {
+    try { location = (JSON.parse(download.body) as Record<string, unknown>).location; }
+    catch { throw new Error("Module Registry download response is invalid"); }
+  }
+  if (typeof location !== "string") throw new Error("Module Registry download location is unavailable");
+  const git = parseGitSource(location, false);
+  if (source.subdir && git.subdir) throw new Error("Module Registry subdirectory is ambiguous");
+  return { ...git, subdir: source.subdir ?? git.subdir };
+}
+
+async function moduleConfigFiles(directory: string, snapshotRoot: string): Promise<OpenTofuSourceFile[]> {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const files: OpenTofuSourceFile[] = [];
+  for (const entry of entries) {
+    if (openTofuConfigurationFileKind(entry.name) === undefined) continue;
+    const path = join(directory, entry.name);
+    const info = await lstat(path);
+    if (!info.isFile() || info.size > MAX_MODULE_CONFIG_FILE_BYTES) {
+      throw new Error("OpenTofu module configuration is not a bounded regular file");
+    }
+    const bytes = await readFile(path);
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    files.push({ path: relative(snapshotRoot, path).replaceAll(sep, "/"), text });
+  }
+  return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+async function walkLockedFiles(root: string): Promise<RemoteModuleLock["files"]> {
+  const files: Array<{ path: string; sha256: string; size: number; mode: number }> = [];
+  let bytes = 0;
+  let entries = 0;
+  const visit = async (directory: string) => {
+    for (const item of await readdir(directory, { withFileTypes: true })) {
+      if (++entries > DEFAULT_SOURCE_ARCHIVE_MAX_ENTRIES) {
+        throw new Error("OpenTofu module tree exceeds source archive entry limit");
+      }
+      if (item.name === ".git" || item.name === ".terraform") {
+        throw new Error("OpenTofu module package contains forbidden control directory");
+      }
+      const path = join(directory, item.name);
+      const info = await lstat(path);
+      if (info.isDirectory()) {
+        await visit(path);
+      } else if (info.isFile()) {
+        bytes += info.size;
+        if (bytes > DEFAULT_SOURCE_ARCHIVE_MAX_DECOMPRESSED_BYTES) {
+          throw new Error("OpenTofu modules exceed source archive expanded byte limit");
+        }
+        const name = relative(root, path).replaceAll(sep, "/");
+        if (name !== LOCK_NAME) {
+          files.push({ path: name, sha256: await digestFile(path), size: info.size,
+            mode: info.mode & 0o777 });
+        }
+      } else {
+        throw new Error("OpenTofu module package contains a symlink or special file");
+      }
+    }
+  };
+  await visit(root);
+  return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+function moduleDirectory(root: string, selected: string): string {
+  if (selected === ".") return root;
+  const path = resolve(root, safeRelative(selected));
+  if (!inside(root, path)) throw new Error("Selected OpenTofu root leaves snapshot");
+  return path;
+}
+
+function relativeModuleDirectory(root: string, directory: string): string {
+  if (!inside(root, directory)) throw new Error("OpenTofu module source escapes its package");
+  const rel = relative(root, directory).replaceAll(sep, "/");
+  return rel || ".";
+}
+
+function sourceIsLocal(source: string): boolean {
+  return source.startsWith("./") || source.startsWith("../");
+}
+
+interface PendingModule {
+  readonly key: string;
+  readonly physicalDir: string;
+  readonly packageRoot: string;
+  readonly finalDir: string;
+  readonly ancestors: readonly string[];
+}
+
+function installedDir(stageRoot: string, selectedRoot: string, physicalDir: string): string {
+  if (inside(stageRoot, physicalDir)) {
+    return `.terraform/modules/${relative(stageRoot, physicalDir).replaceAll(sep, "/")}`
+      .replace(/\/$/, "");
+  }
+  return relativeModuleDirectory(selectedRoot, physicalDir);
+}
+
+/** Materialize one root's full module graph using only individually checked sources. */
+export async function materializeRemoteModules(options: RemoteModuleMaterializeOptions): Promise<{
+  lockPath: string;
+  remoteModuleDirectories: Readonly<Record<string, string>>;
+} | null> {
+  const snapshotRoot = resolve(options.snapshotRoot);
+  const selectedRoot = moduleDirectory(snapshotRoot, options.selectedModuleDirectory ?? ".");
+  const selectedInfo = await lstat(selectedRoot);
+  if (!selectedInfo.isDirectory()) throw new Error("Selected OpenTofu root is not a directory");
+  const initial = readOpenTofuModuleCalls(await moduleConfigFiles(selectedRoot, snapshotRoot));
+  if (!initial.complete) throw new Error("Selected OpenTofu module graph is not static");
+  if (initial.calls.length === 0) return null;
+  const terraformDir = join(selectedRoot, ".terraform");
+  const modulesRoot = join(terraformDir, "modules");
+  try {
+    await lstat(modulesRoot);
+    throw new Error("Source contains an untrusted preinstalled OpenTofu module cache");
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
+  await mkdir(terraformDir, { recursive: true });
+  const stageRoot = join(terraformDir, `modules.stage-${crypto.randomUUID()}`);
+  await mkdir(stageRoot, { recursive: true });
+  const registryRequest = options.registryRequest ?? publicRegistryRequest;
+  const modules: Array<{ key: string; source: string; dir: string;
+    version?: string; resolvedCommit?: string }> = [{ key: "", source: "", dir: "." }];
+  const remoteModuleDirectories: Record<string, string> = {};
+  const queue: PendingModule[] = [{ key: "", physicalDir: selectedRoot,
+    packageRoot: selectedRoot, finalDir: ".", ancestors: [selectedRoot] }];
+  try {
+    for (let index = 0; index < queue.length; index += 1) {
+      options.signal?.throwIfAborted();
+      if (queue.length > 256 || index > 256) throw new Error("OpenTofu module graph exceeds 256 calls");
+      const parent = queue[index]!;
+      const parsed = readOpenTofuModuleCalls(
+        await moduleConfigFiles(parent.physicalDir, snapshotRoot),
+      );
+      if (!parsed.complete) throw new Error("OpenTofu child module graph is not static");
+      for (const call of parsed.calls) {
+        if (!MODULE_NAME.test(call.name)) throw new Error("OpenTofu module name is invalid");
+        const key = parent.key ? `${parent.key}.${call.name}` : call.name;
+        if (key.split(".").length > 32) throw new Error("OpenTofu module nesting exceeds limit");
+        let physicalDir: string;
+        let packageRoot: string;
+        let resolvedCommit: string | undefined;
+        if (sourceIsLocal(call.source)) {
+          if (call.version !== undefined) throw new Error("Local module cannot set version");
+          physicalDir = resolve(parent.physicalDir, call.source);
+          packageRoot = parent.packageRoot;
+          if (!inside(packageRoot, physicalDir)) {
+            throw new Error("Local module leaves its sealed source package");
+          }
+        } else {
+          const git = call.source.startsWith("git::") || call.source.startsWith("github.com/")
+            ? parseGitSource(call.source, true)
+            : await registryGitLocation(parseRegistrySource(call.source, call.version),
+                call.version!, registryRequest, options.signal);
+          if ((call.source.startsWith("git::") || call.source.startsWith("github.com/")) &&
+            call.version !== undefined) throw new Error("Git module cannot set Registry version");
+          packageRoot = join(stageRoot, key);
+          await mkdir(dirname(packageRoot), { recursive: true });
+          const cloned = await options.cloneGit({ url: git.url, ref: git.ref,
+            destination: packageRoot, ...(options.signal ? { signal: options.signal } : {}) });
+          if (!COMMIT.test(cloned.resolvedCommit) ||
+            (COMMIT.test(git.ref) && git.ref !== cloned.resolvedCommit)) {
+            throw new Error("Git module checkout did not match its resolved commit");
+          }
+          resolvedCommit = cloned.resolvedCommit;
+          const gitMetadata = join(packageRoot, ".git");
+          try { await lstat(gitMetadata); await rm(gitMetadata, { recursive: true, force: false }); }
+          catch (error) {
+            if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+          }
+          await walkLockedFiles(packageRoot);
+          physicalDir = git.subdir ? resolve(packageRoot, git.subdir) : packageRoot;
+          if (!inside(packageRoot, physicalDir)) throw new Error("Git module subdirectory escapes package");
+        }
+        const actual = await lstat(physicalDir);
+        if (!actual.isDirectory() || !inside(packageRoot, await realpath(physicalDir))) {
+          throw new Error("OpenTofu module directory is not a safe directory");
+        }
+        if (parent.ancestors.includes(physicalDir)) throw new Error("OpenTofu module graph contains a cycle");
+        const dir = installedDir(stageRoot, selectedRoot, physicalDir);
+        modules.push({ key, source: call.source, dir,
+          ...(call.version ? { version: call.version } : {}),
+          ...(resolvedCommit ? { resolvedCommit } : {}) });
+        if (!sourceIsLocal(call.source)) {
+          remoteModuleDirectories[`${parent.finalDir}\0${call.name}`] = dir;
+        }
+        queue.push({ key, physicalDir, packageRoot, finalDir: dir,
+          ancestors: [...parent.ancestors, physicalDir] });
+      }
+    }
+    modules.sort((a, b) => a.key === "" ? -1 : b.key === "" ? 1 :
+      a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    const nativeIndex = { Modules: modules.map(({ resolvedCommit: _commit, ...entry }) => ({
+      Key: entry.key, Source: entry.source, Dir: entry.dir,
+      ...(entry.version ? { Version: entry.version } : {}),
+    })) };
+    await writeFile(join(stageRoot, "modules.json"), JSON.stringify(nativeIndex), { mode: 0o600 });
+    const lock: RemoteModuleLock = {
+      format: LOCK_FORMAT,
+      modules,
+      files: await walkLockedFiles(stageRoot),
+      remoteModuleDirectories,
+    };
+    await writeFile(join(stageRoot, LOCK_NAME), JSON.stringify(lock), { mode: 0o600 });
+    await rename(stageRoot, modulesRoot);
+    return { lockPath: join(modulesRoot, LOCK_NAME), remoteModuleDirectories };
+  } catch (error) {
+    await rm(stageRoot, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** Verify every installed byte and native modules.json before any OpenTofu command. */
+export async function verifyMaterializedRemoteModules(
+  snapshotRoot: string,
+  selectedModuleDirectory = ".",
+): Promise<{ remoteModuleDirectories: Readonly<Record<string, string>> } | null> {
+  const selectedRoot = moduleDirectory(resolve(snapshotRoot), selectedModuleDirectory);
+  const modulesRoot = join(selectedRoot, ".terraform", "modules");
+  let info;
+  try { info = await lstat(modulesRoot); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
+  }
+  if (!info.isDirectory()) throw new Error("OpenTofu module cache is not a directory");
+  const lockPath = join(modulesRoot, LOCK_NAME);
+  let lockInfo;
+  try { lockInfo = await lstat(lockPath); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
+  }
+  if (!lockInfo.isFile() || lockInfo.size > 4 * 1024 * 1024) {
+    throw new Error("OpenTofu module lock is not a bounded regular file");
+  }
+  let lock: RemoteModuleLock;
+  try { lock = JSON.parse(await readFile(lockPath, "utf8")) as RemoteModuleLock; }
+  catch { throw new Error("OpenTofu module lock is invalid"); }
+  if (lock.format !== LOCK_FORMAT || !Array.isArray(lock.modules) ||
+    !Array.isArray(lock.files) || !lock.remoteModuleDirectories ||
+    typeof lock.remoteModuleDirectories !== "object") {
+    throw new Error("OpenTofu module lock shape is invalid");
+  }
+  const paths = new Set<string>();
+  for (const file of lock.files) {
+    if (!file || typeof file.path !== "string" || safeRelative(file.path) !== file.path ||
+      paths.has(file.path) || !/^[0-9a-f]{64}$/.test(file.sha256) ||
+      !Number.isSafeInteger(file.size) || file.size < 0 ||
+      !Number.isSafeInteger(file.mode) || file.mode < 0 || file.mode > 0o777) {
+      throw new Error("OpenTofu module lock file entry is invalid");
+    }
+    paths.add(file.path);
+  }
+  const actualFiles = await walkLockedFiles(modulesRoot);
+  if (JSON.stringify(actualFiles) !== JSON.stringify(lock.files)) {
+    throw new Error("OpenTofu installed module bytes differ from sealed lock");
+  }
+  const moduleKeys = new Set<string>();
+  for (const entry of lock.modules) {
+    if (!entry || typeof entry.key !== "string" || typeof entry.source !== "string" ||
+      typeof entry.dir !== "string" || moduleKeys.has(entry.key) ||
+      (entry.key !== "" && !entry.key.split(".").every((part: string) => MODULE_NAME.test(part))) ||
+      (entry.dir !== "." && (!entry.dir.startsWith(".terraform/modules/") &&
+        !inside(selectedRoot, resolve(selectedRoot, entry.dir))))) {
+      throw new Error("OpenTofu module lock graph entry is invalid");
+    }
+    moduleKeys.add(entry.key);
+  }
+  if (!moduleKeys.has("")) throw new Error("OpenTofu module lock lacks root");
+  const native = JSON.parse(await readFile(join(modulesRoot, "modules.json"), "utf8")) as {
+    Modules?: unknown;
+  };
+  const expectedNative = lock.modules.map(({ resolvedCommit: _commit, ...entry }) => ({
+    Key: entry.key, Source: entry.source, Dir: entry.dir,
+    ...(entry.version ? { Version: entry.version } : {}),
+  }));
+  if (JSON.stringify(native.Modules) !== JSON.stringify(expectedNative)) {
+    throw new Error("OpenTofu native module index differs from sealed lock");
+  }
+  for (const [call, dir] of Object.entries(lock.remoteModuleDirectories)) {
+    if (!call.includes("\0") || typeof dir !== "string" ||
+      !dir.startsWith(".terraform/modules/") ||
+      !lock.modules.some((entry) => entry.dir === dir)) {
+      throw new Error("OpenTofu remote module mapping is invalid");
+    }
+  }
+  return { remoteModuleDirectories: Object.freeze({ ...lock.remoteModuleDirectories }) };
+}

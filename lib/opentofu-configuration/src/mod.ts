@@ -41,7 +41,8 @@ export type OpenTofuConfigurationDiagnosticCode =
   | "module_candidate_limit_exceeded"
   | "module_execution_layout_unsupported"
   | "module_topology_incomplete"
-  | "dependency_lock_incomplete";
+  | "dependency_lock_incomplete"
+  | "required_version_incomplete";
 
 export interface OpenTofuConfigurationDiagnostic {
   readonly code: OpenTofuConfigurationDiagnosticCode;
@@ -53,6 +54,7 @@ export interface OpenTofuConfigurationDiagnostic {
 
 export interface OpenTofuConfigurationGraph {
   readonly versionConstraints: readonly ProviderVersionConstraint[];
+  readonly requiredVersions: readonly { readonly path: string; readonly constraint: string }[];
   readonly complete: boolean;
   readonly files: readonly OpenTofuSourceFile[];
   /** Reachable package set used only for install policy, mirrors, and locks. */
@@ -90,6 +92,8 @@ export interface OpenTofuModuleDirectory {
 
 export interface OpenTofuConfigurationLoaderInput {
   readonly selectedModuleDirectory?: string;
+  /** Verified module-call key (`parent-directory\0name`) to installed snapshot directory. */
+  readonly remoteModuleDirectories?: Readonly<Record<string, string>>;
   readonly loadModuleDirectory: (
     directory: string,
   ) => Promise<OpenTofuModuleDirectory>;
@@ -98,6 +102,7 @@ export interface OpenTofuConfigurationLoaderInput {
 
 export interface OpenTofuConfigurationFilesInput {
   readonly selectedModuleDirectory?: string;
+  readonly remoteModuleDirectories?: Readonly<Record<string, string>>;
   readonly files: readonly OpenTofuSourceFile[];
   readonly directories?: readonly string[];
   readonly limits?: OpenTofuConfigurationLimits;
@@ -131,6 +136,155 @@ export function openTofuConfigurationFileKind(
     : path.endsWith(".tf") || path.endsWith(".tofu")
       ? "hcl"
       : undefined;
+}
+
+export interface OpenTofuModuleCall {
+  readonly name: string;
+  readonly source: string;
+  readonly version?: string;
+  readonly path: string;
+}
+
+export interface OpenTofuCandidateDirectoryDiscovery {
+  readonly complete: boolean;
+  readonly roots: readonly string[];
+  readonly diagnostics: readonly OpenTofuConfigurationDiagnostic[];
+}
+
+/** Candidate roots from tracked configuration only; remote children resolve later. */
+export function discoverOpenTofuCandidateDirectories(
+  files: readonly OpenTofuSourceFile[],
+  maxModules = DEFAULT_OPENTOFU_MODULE_CANDIDATE_LIMIT,
+): OpenTofuCandidateDirectoryDiscovery {
+  const byDirectory = new Map<string, OpenTofuSourceFile[]>();
+  const diagnostics: OpenTofuConfigurationDiagnostic[] = [];
+  const seenPaths = new Set<string>();
+  let totalBytes = 0;
+  if (!Number.isSafeInteger(maxModules) || maxModules < 1) {
+    throw new Error("OpenTofu candidate root limit is invalid");
+  }
+  for (const file of files) {
+    if (!openTofuConfigurationFileKind(file.path)) continue;
+    let path: string;
+    try { path = normalizeFilePath(file.path); }
+    catch {
+      diagnostics.push({ code: "source_path_invalid", path: file.path,
+        message: "OpenTofu candidate path is invalid.", fatal: true });
+      continue;
+    }
+    if (path.split("/").includes(".terraform")) {
+      diagnostics.push({ code: "source_path_invalid", path,
+        message: "Tracked OpenTofu module cache cannot be a candidate root.", fatal: true });
+      continue;
+    }
+    if (seenPaths.has(path)) {
+      diagnostics.push({ code: "duplicate_source_file", path,
+        message: "OpenTofu candidate file is duplicated.", fatal: true });
+      continue;
+    }
+    seenPaths.add(path);
+    const size = new TextEncoder().encode(file.text).byteLength;
+    totalBytes += size;
+    if (seenPaths.size > DEFAULT_OPENTOFU_CONFIGURATION_LIMITS.maxFiles ||
+      size > DEFAULT_OPENTOFU_CONFIGURATION_LIMITS.maxFileBytes ||
+      totalBytes > DEFAULT_OPENTOFU_CONFIGURATION_LIMITS.maxTotalBytes) {
+      diagnostics.push({ code: "total_bytes_exceeded", path,
+        message: "OpenTofu candidate scan exceeds source limits.", fatal: true });
+      break;
+    }
+    const directory = dirname(path);
+    const group = byDirectory.get(directory) ?? [];
+    group.push({ path, text: file.text });
+    byDirectory.set(directory, group);
+  }
+  const childDirectories = new Set<string>();
+  for (const [directory, group] of byDirectory) {
+    const parsed = readOpenTofuModuleCalls(group);
+    diagnostics.push(...parsed.diagnostics);
+    for (const call of parsed.calls) {
+      if (!isLocalModuleSource(call.source)) continue;
+      const child = resolveLocalModuleDirectory(directory, call.source);
+      if (!child) {
+        diagnostics.push({ code: "local_module_source_escapes", path: call.path,
+          message: "Local module leaves the source snapshot.", fatal: true });
+      } else {
+        childDirectories.add(child);
+      }
+    }
+  }
+  const roots = [...byDirectory.keys()].filter((directory) => !childDirectories.has(directory))
+    .sort(compareCodePoints);
+  if (roots.length === 0 || roots.length > maxModules) {
+    diagnostics.push({ code: "module_candidate_limit_exceeded", path: ".",
+      message: "OpenTofu candidate root count is invalid.", fatal: true });
+  }
+  return { complete: !diagnostics.some((item) => item.fatal),
+    roots: diagnostics.some((item) => item.fatal) ? [] : roots,
+    diagnostics };
+}
+
+/** Static module calls in one configuration directory, using OpenTofu file precedence. */
+export function readOpenTofuModuleCalls(files: readonly OpenTofuSourceFile[]): {
+  readonly complete: boolean;
+  readonly calls: readonly OpenTofuModuleCall[];
+  readonly diagnostics: readonly OpenTofuConfigurationDiagnostic[];
+} {
+  const calls: OpenTofuModuleCall[] = [];
+  const diagnostics: OpenTofuConfigurationDiagnostic[] = [];
+  const names = new Set<string>();
+  const add = (name: string, source: unknown, version: unknown, path: string) => {
+    if (!/^[A-Za-z_][A-Za-z0-9_-]*$/u.test(name) || names.has(name) ||
+      typeof source !== "string" || hasTemplate(source) ||
+      (version !== undefined && (typeof version !== "string" || hasTemplate(version)))) {
+      diagnostics.push({ code: "local_module_source_incomplete", path,
+        message: `Module ${name} source or version cannot be read exactly.`, fatal: true });
+      return;
+    }
+    names.add(name);
+    calls.push({ name, source, ...(version === undefined ? {} : { version }), path });
+  };
+  for (const file of selectEffectiveOpenTofuFiles(files)) {
+    if (openTofuConfigurationFileKind(file.path) === "json") {
+      let parsed: unknown;
+      try { parsed = JSON.parse(file.text) as unknown; } catch { parsed = null; }
+      if (!isRecord(parsed)) {
+        diagnostics.push({ code: "json_invalid", path: file.path,
+          message: "Module JSON could not be parsed.", fatal: true });
+        continue;
+      }
+      for (const modules of blockObjects(parsed.module)) {
+        for (const [name, body] of Object.entries(modules)) {
+          for (const block of blockObjects(body)) add(name, block.source, block.version, file.path);
+        }
+      }
+      continue;
+    }
+    const masked = maskHclCommentsAndHeredocs(file.text);
+    const modules = masked.complete
+      ? topLevelBlocks(masked.text, "module", 1)
+      : { blocks: [], complete: false };
+    if (!modules.complete) {
+      diagnostics.push({ code: "hcl_incomplete", path: file.path,
+        message: "Module HCL could not be parsed.", fatal: true });
+      continue;
+    }
+    for (const block of modules.blocks) {
+      const source = topLevelAssignmentExpression(block.body, "source");
+      const version = topLevelAssignmentExpression(block.body, "version");
+      const staticVersion = version.status === "present" ? literalString(version.expression) : undefined;
+      if (source.status !== "present" || version.status === "invalid" ||
+        (version.status === "present" && staticVersion === undefined)) {
+        diagnostics.push({ code: "local_module_source_incomplete", path: file.path,
+          message: `Module ${block.labels[0] ?? "<unknown>"} source or version is incomplete.`, fatal: true });
+        continue;
+      }
+      add(block.labels[0] ?? "", literalString(source.expression),
+        staticVersion,
+        file.path);
+    }
+  }
+  return { complete: !diagnostics.some((item) => item.fatal),
+    calls: calls.sort((a, b) => compareCodePoints(a.name, b.name)), diagnostics };
 }
 
 // A range is never itself a release. Check the version selected by init,
@@ -182,6 +336,11 @@ function satisfiesConstraint(version: string, expression: string): boolean {
       default: return false;
     }
   });
+}
+
+/** Evaluate a literal terraform.required_version against one installed CLI release. */
+export function satisfiesOpenTofuVersionConstraint(version: string, expression: string): boolean {
+  return satisfiesConstraint(version, expression);
 }
 
 export function incompatibleProviderLocks(
@@ -281,6 +440,7 @@ export function compileOpenTofuConfigurationGraph(
   const compiler = new ConfigurationGraphCompiler(
     selected,
     input.limits ?? DEFAULT_OPENTOFU_CONFIGURATION_LIMITS,
+    input.remoteModuleDirectories,
   );
   compiler.addDiagnostics(inputDiagnostics);
   while (compiler.nextDirectory() !== undefined) {
@@ -467,6 +627,69 @@ export function discoverOpenTofuModules(
   };
 }
 
+export interface MaterializedModuleDiscoveryInput {
+  readonly trackedFiles: readonly OpenTofuSourceFile[];
+  /** Verified files inside candidate-root `.terraform/modules` trees only. */
+  readonly installedFiles: readonly OpenTofuSourceFile[];
+  /** Each mapping is relative to its candidate root, as returned by the lock verifier. */
+  readonly remoteModuleDirectoriesByRoot: Readonly<
+    Record<string, Readonly<Record<string, string>>>
+  >;
+  readonly maxModules?: number;
+}
+
+/** Discover candidates from Git files, then include only their locked remote children. */
+export function discoverOpenTofuModulesFromMaterializedSnapshot(
+  input: MaterializedModuleDiscoveryInput,
+): OpenTofuModuleDiscovery {
+  const candidates = discoverOpenTofuCandidateDirectories(
+    input.trackedFiles, input.maxModules,
+  );
+  if (!candidates.complete) return incompleteModuleDiscovery(candidates.diagnostics);
+  const allFiles = [...input.trackedFiles, ...input.installedFiles];
+  const diagnostics: OpenTofuConfigurationDiagnostic[] = [];
+  const modules: OpenTofuModuleCandidate[] = [];
+  for (const root of candidates.roots) {
+    const prefixed: Record<string, string> = {};
+    for (const [call, directory] of Object.entries(
+      input.remoteModuleDirectoriesByRoot[root] ?? {},
+    )) {
+      const separator = call.indexOf("\0");
+      if (separator < 0) {
+        diagnostics.push({ code: "remote_module_source_unresolved", path: root,
+          message: "Materialized module call key is invalid.", fatal: true });
+        continue;
+      }
+      const parent = call.slice(0, separator);
+      const name = call.slice(separator + 1);
+      const prefix = (path: string) => root === "." ? path :
+        path === "." ? root : `${root}/${path}`;
+      prefixed[`${prefix(parent)}\0${name}`] = prefix(directory);
+    }
+    const graph = compileOpenTofuConfigurationGraph({
+      selectedModuleDirectory: root,
+      files: allFiles,
+      remoteModuleDirectories: prefixed,
+    });
+    diagnostics.push(...graph.diagnostics);
+    if (!graph.complete) continue;
+    if (root !== ".") {
+      const outside = graph.files.find((file) =>
+        file.path !== root && !file.path.startsWith(`${root}/`));
+      if (outside) {
+        diagnostics.push({ code: "module_execution_layout_unsupported", path: outside.path,
+          message: "Reachable module leaves the selected candidate root.", fatal: true });
+        continue;
+      }
+    }
+    modules.push({ path: root, providerPackages: graph.providerPackages,
+      rootProviderRequirements: graph.rootProviderRequirements });
+  }
+  return diagnostics.some((item) => item.fatal)
+    ? incompleteModuleDiscovery(diagnostics)
+    : { complete: true, modules, diagnostics: [] };
+}
+
 function incompleteModuleDiscovery(
   diagnostics: readonly OpenTofuConfigurationDiagnostic[],
 ): OpenTofuModuleDiscovery {
@@ -496,6 +719,7 @@ export async function compileOpenTofuConfigurationGraphFromLoader(
   const compiler = new ConfigurationGraphCompiler(
     normalizeDirectory(input.selectedModuleDirectory ?? "."),
     input.limits ?? DEFAULT_OPENTOFU_CONFIGURATION_LIMITS,
+    input.remoteModuleDirectories,
   );
   while (compiler.nextDirectory() !== undefined) {
     const directory = compiler.currentDirectory!;
@@ -530,9 +754,15 @@ interface ProviderDeclaration {
 
 interface CompiledDirectory {
   readonly declarations: readonly ProviderDeclaration[];
+  readonly requiredVersions: readonly { readonly path: string; readonly constraint: string }[];
   readonly providerLocalNames: readonly string[];
   readonly providerFunctionLocalNames: readonly string[];
   readonly localModuleSources: readonly Readonly<{
+    source: string;
+    path: string;
+  }>[];
+  readonly remoteModuleSources: readonly Readonly<{
+    name: string;
     source: string;
     path: string;
   }>[];
@@ -542,6 +772,7 @@ interface CompiledDirectory {
 class ConfigurationGraphCompiler {
   readonly #selected: string;
   readonly #limits: OpenTofuConfigurationLimits;
+  readonly #remoteModuleDirectories: Readonly<Record<string, string>>;
   readonly #queue: string[];
   readonly #queued = new Set<string>();
   readonly #visited = new Set<string>();
@@ -552,10 +783,12 @@ class ConfigurationGraphCompiler {
   #inputTotalBytes = 0;
   currentDirectory: string | undefined;
 
-  constructor(selected: string, limits: OpenTofuConfigurationLimits) {
+  constructor(selected: string, limits: OpenTofuConfigurationLimits,
+    remoteModuleDirectories: Readonly<Record<string, string>> = {}) {
     assertLimits(limits);
     this.#selected = selected;
     this.#limits = limits;
+    this.#remoteModuleDirectories = remoteModuleDirectories;
     this.#queue = [selected];
     this.#queued.add(selected);
   }
@@ -695,6 +928,29 @@ class ConfigurationGraphCompiler {
         this.#queue.push(resolved);
       }
     }
+    for (const remote of compiled.remoteModuleSources) {
+      const mapped = this.#remoteModuleDirectories[`${current}\0${remote.name}`];
+      let resolved: string | undefined;
+      try {
+        resolved = mapped === undefined ? undefined : normalizeDirectory(mapped);
+      } catch {
+        resolved = undefined;
+      }
+      if (!resolved || resolved === "." || !resolved.split("/").includes(".terraform") ||
+        !resolved.split("/").includes("modules")) {
+        this.#diagnostics.push({
+          code: "remote_module_source_unresolved",
+          path: remote.path,
+          message: `Module ${remote.name} has no verified materialized source directory.`,
+          fatal: true,
+        });
+        continue;
+      }
+      if (!this.#queued.has(resolved)) {
+        this.#queued.add(resolved);
+        this.#queue.push(resolved);
+      }
+    }
     this.#queue.sort(compareCodePoints);
   }
 
@@ -715,6 +971,9 @@ class ConfigurationGraphCompiler {
       versionConstraints: reachableDeclarations.flatMap(({ source, constraint }) =>
         constraint && !isOpenTofuBuiltinProviderSource(source) ? [{ source, constraint }] : []
       ).sort((a, b) => compareCodePoints(a.source, b.source) || compareCodePoints(a.constraint, b.constraint)),
+      requiredVersions: [...this.#compiledDirectories.values()]
+        .flatMap((directory) => directory.requiredVersions)
+        .sort((a, b) => compareCodePoints(a.path, b.path) || compareCodePoints(a.constraint, b.constraint)),
       providerPackages: mergeProviderPackages(reachableDeclarations),
       rootProviderRequirements:
         mergeRootProviderRequirements(selectedDeclarations),
@@ -781,15 +1040,18 @@ function compileModuleDirectory(
   files: readonly OpenTofuSourceFile[],
 ): CompiledDirectory {
   const declarations: ProviderDeclaration[] = [];
+  const requiredVersions: Array<{ path: string; constraint: string }> = [];
   const providerLocalNames = new Set<string>();
   const providerFunctionNames = new Set<string>();
   const localModuleSources: Array<{ source: string; path: string }> = [];
   const diagnostics: OpenTofuConfigurationDiagnostic[] = [];
+  const moduleCalls = readOpenTofuModuleCalls(files);
   for (const file of files) {
     const kind = openTofuConfigurationFileKind(file.path);
     if (kind === "json") {
       const compiled = compileJsonFile(file);
       declarations.push(...compiled.declarations);
+      requiredVersions.push(...compiled.requiredVersions);
       for (const localName of compiled.providerLocalNames) {
         providerLocalNames.add(localName);
       }
@@ -803,6 +1065,7 @@ function compileModuleDirectory(
     if (kind === "hcl") {
       const compiled = compileHclFile(file);
       declarations.push(...compiled.declarations);
+      requiredVersions.push(...compiled.requiredVersions);
       for (const localName of compiled.providerLocalNames) {
         providerLocalNames.add(localName);
       }
@@ -846,17 +1109,25 @@ function compileModuleDirectory(
   }
   return {
     declarations,
+    requiredVersions,
     providerLocalNames: [...providerLocalNames].sort(compareCodePoints),
     providerFunctionLocalNames: [...providerFunctionNames].sort(
       compareCodePoints,
     ),
     localModuleSources,
-    diagnostics,
+    remoteModuleSources: moduleCalls.calls
+      .filter((call) => !isLocalModuleSource(call.source))
+      .map(({ name, source, path }) => ({ name, source, path })),
+    diagnostics: [
+      ...diagnostics.filter((item) => item.code !== "remote_module_source_unresolved"),
+      ...moduleCalls.diagnostics,
+    ],
   };
 }
 
-function compileHclFile(file: OpenTofuSourceFile): CompiledDirectory {
+function compileHclFile(file: OpenTofuSourceFile): Omit<CompiledDirectory, "remoteModuleSources"> {
   const declarations: ProviderDeclaration[] = [];
+  const requiredVersions: Array<{ path: string; constraint: string }> = [];
   const providerLocalNames = new Set<string>();
   const providerFunctionNames = new Set<string>();
   const localModuleSources: Array<{ source: string; path: string }> = [];
@@ -871,6 +1142,7 @@ function compileHclFile(file: OpenTofuSourceFile): CompiledDirectory {
     });
     return {
       declarations,
+      requiredVersions,
       providerLocalNames: [],
       providerFunctionLocalNames: [],
       localModuleSources,
@@ -900,6 +1172,14 @@ function compileHclFile(file: OpenTofuSourceFile): CompiledDirectory {
     });
   }
   for (const terraformBlock of terraform.blocks) {
+    const requirement = topLevelAssignmentExpression(terraformBlock.body, "required_version");
+    if (requirement.status === "invalid" ||
+      (requirement.status === "present" && literalString(requirement.expression) === undefined)) {
+      diagnostics.push({ code: "required_version_incomplete", path: file.path,
+        message: "terraform.required_version must be one static string.", fatal: true });
+    } else if (requirement.status === "present") {
+      requiredVersions.push({ path: file.path, constraint: literalString(requirement.expression)! });
+    }
     const required = topLevelBlocks(
       terraformBlock.body,
       "required_providers",
@@ -1040,6 +1320,7 @@ function compileHclFile(file: OpenTofuSourceFile): CompiledDirectory {
   }
   return {
     declarations,
+    requiredVersions,
     providerLocalNames: [...providerLocalNames].sort(compareCodePoints),
     providerFunctionLocalNames: [...providerFunctionNames].sort(
       compareCodePoints,
@@ -1113,8 +1394,9 @@ function providerDeclarationFromHclAssignment(
   };
 }
 
-function compileJsonFile(file: OpenTofuSourceFile): CompiledDirectory {
+function compileJsonFile(file: OpenTofuSourceFile): Omit<CompiledDirectory, "remoteModuleSources"> {
   const declarations: ProviderDeclaration[] = [];
+  const requiredVersions: Array<{ path: string; constraint: string }> = [];
   const providerLocalNames = new Set<string>();
   const providerFunctionNames = new Set<string>();
   const localModuleSources: Array<{ source: string; path: string }> = [];
@@ -1131,6 +1413,7 @@ function compileJsonFile(file: OpenTofuSourceFile): CompiledDirectory {
     });
     return {
       declarations,
+      requiredVersions,
       providerLocalNames: [],
       providerFunctionLocalNames: [],
       localModuleSources,
@@ -1146,6 +1429,7 @@ function compileJsonFile(file: OpenTofuSourceFile): CompiledDirectory {
     });
     return {
       declarations,
+      requiredVersions,
       providerLocalNames: [],
       providerFunctionLocalNames: [],
       localModuleSources,
@@ -1160,6 +1444,15 @@ function compileJsonFile(file: OpenTofuSourceFile): CompiledDirectory {
     fatal: false,
   });
   for (const terraform of blockObjects(value.terraform)) {
+    if (Object.hasOwn(terraform, "required_version")) {
+      if (typeof terraform.required_version !== "string" ||
+        hasTemplate(terraform.required_version)) {
+        diagnostics.push({ code: "required_version_incomplete", path: file.path,
+          message: "terraform.required_version must be one static JSON string.", fatal: true });
+      } else {
+        requiredVersions.push({ path: file.path, constraint: terraform.required_version });
+      }
+    }
     for (const required of blockObjects(terraform.required_providers)) {
       for (const [localName, specification] of Object.entries(required)) {
         const declaration = providerDeclarationFromJson(
@@ -1269,6 +1562,7 @@ function compileJsonFile(file: OpenTofuSourceFile): CompiledDirectory {
   }
   return {
     declarations,
+    requiredVersions,
     providerLocalNames: [...providerLocalNames].sort(compareCodePoints),
     providerFunctionLocalNames: [...providerFunctionNames].sort(
       compareCodePoints,
