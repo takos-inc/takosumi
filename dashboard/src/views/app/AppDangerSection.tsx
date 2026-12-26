@@ -80,6 +80,9 @@ export default function AppDangerSection(props: {
   const scheduleBusy = () =>
     ctrl.busyDangerAction?.() === "schedule_uninstall" ||
     (ctrl.busyDangerAction === undefined && ctrl.uninstallBusy());
+  const forceRemoveBusy = () =>
+    ctrl.busyDangerAction?.() === "force_remove" ||
+    (ctrl.busyDangerAction === undefined && ctrl.uninstallBusy());
   const otherDangerBusy = (selfBusy: boolean) => ctrl.uninstallBusy() && !selfBusy;
   const recoveryErrorFallback = (error: unknown, retry: () => void) => (
     <LazySectionError
@@ -188,8 +191,8 @@ export default function AppDangerSection(props: {
             <Button
               variant="danger"
               type="button"
-              busy={ctrl.busyDangerAction?.() === "force_remove"}
-              disabled={ctrl.uninstallBusy() || ctrl.reviewBusy()}
+              busy={forceRemoveBusy()}
+              disabled={otherDangerBusy(forceRemoveBusy()) || ctrl.reviewBusy()}
               onClick={() => ctrl.onForceRemove?.()}
             >
               {t("app.uninstall.forceRemoveCta")}

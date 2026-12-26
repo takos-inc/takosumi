@@ -730,7 +730,9 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain("(agg().loading && agg().items.length === 0)");
     expect(storeBrowserSource).not.toContain("(agg().loading && displayed().length === 0)");
     expect(storeBrowserSource).toContain('data-tcs-initial-load={initialCatalogPending() ? "" : undefined}');
-    expect(storeBrowserSource).toContain("<Show when={!agg().done && !initialCatalogPending()}>");
+    // The selected Store may have more pages even when the aggregate is done.
+    expect(storeBrowserSource).toContain("tcsCatalogHealth(agg(), activeStore())");
+    expect(storeBrowserSource).toContain("<Show when={!health().complete && !initialCatalogPending()}>");
     expect(storeBrowserSource).toContain("cancelInitialCoalesce?.();");
   });
 });

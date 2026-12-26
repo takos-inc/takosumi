@@ -103,6 +103,8 @@ describe("Wave 12A.1: AppManagePage + AppManageWorkspace + AppDangerSection Conf
     expect(danger).toContain("otherDangerBusy(confirmBusy())");
     expect(danger).toContain("busy={scheduleBusy()}");
     expect(danger).toContain("otherDangerBusy(scheduleBusy())");
+    expect(danger).toContain("busy={forceRemoveBusy()}");
+    expect(danger).toContain("otherDangerBusy(forceRemoveBusy())");
     expect(danger).not.toContain("disabled={ctrl.uninstallBusy() ||");
   });
 });

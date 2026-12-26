@@ -337,8 +337,18 @@ describe("installed app page", () => {
     expect(danger).toContain("appUninstallImpactMessage(");
     expect(danger).toContain('t("app.uninstall.scheduleAfter", { days })');
     expect(uninstallActions).toContain('"app.uninstall.confirmWithoutGrace" : "app.uninstall.confirmGrace"');
-    // Both immediate uninstall and scheduled removal confirm as dangerous actions.
-    expect(uninstallActions.match(/await ctx\.confirm\(/gu)).toHaveLength(2);
+    // Immediate, scheduled and force removal each require one confirmation.
+    const scheduleAction = uninstallActions.slice(
+      uninstallActions.indexOf("export async function executeScheduleUninstall("),
+      uninstallActions.indexOf("export async function executeForceRemoveCapsule("),
+    );
+    const forceAction = uninstallActions.slice(
+      uninstallActions.indexOf("export async function executeForceRemoveCapsule("),
+      uninstallActions.indexOf("export async function executeConfirmAndUninstall("),
+    );
+    expect(scheduleAction.match(/await ctx\.confirm\(/gu)).toHaveLength(1);
+    expect(forceAction.match(/await ctx\.confirm\(/gu)).toHaveLength(1);
+    expect(uninstallActions.match(/await ctx\.confirm\(/gu)).toHaveLength(3);
     expect(uninstallActions).toContain("danger: true,");
     expect(danger).toContain('class="ap-uninstall-schedule-disclosure"');
     expect(workspace).toContain("takosumiHomeToast");
@@ -347,6 +357,7 @@ describe("installed app page", () => {
       uninstallActions.indexOf("export async function executeConfirmAndUninstall("),
       uninstallActions.indexOf("export async function executeCheckReservedRemovalReview("),
     );
+    expect(now.match(/await ctx\.confirm\(/gu)).toHaveLength(1);
     expect(now).toContain('"uninstall",');
     expect(now).toMatch(/deleteCapsule\(currentInst\.id, \{\s*immediate: true,\s*idempotencyKey: immediateUninstallKey/u);
     expect(now).toContain("isCurrent,");
