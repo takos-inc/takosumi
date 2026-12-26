@@ -152,6 +152,11 @@ output "ready" { value = true }`);
       modules: Array<{ archiveSha256?: string }>;
     };
     expect(lock.modules[1]?.archiveSha256).toMatch(/^[0-9a-f]{64}$/);
+    const init = Bun.spawn(["tofu", "init", "-backend=false", "-get=false", "-input=false", "-no-color"], {
+      cwd: root, stdout: "pipe", stderr: "pipe",
+    });
+    expect(await init.exited).toBe(0);
+    expect(await verifyMaterializedRemoteModules(root)).not.toBeNull();
     await writeFile(join(root, ".terraform/modules/registry/package/main.tf"), "changed");
     await expect(verifyMaterializedRemoteModules(root)).rejects.toThrow(/differ/);
   } finally { await rm(root, { recursive: true, force: true }); }
