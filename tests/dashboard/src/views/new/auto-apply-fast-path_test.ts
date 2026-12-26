@@ -161,7 +161,11 @@ if (process.env.TAKOSUMI_BROWSER_SUBTEST !== "1") {
   test("click-armed start confirms immediately without waiting for settleMs", async () => {
     calls.length = 0;
     handlers = {
-      createGitInstallAttempt: async () => respond(readyInputs, 1),
+      createGitInstallAttempt: async () => {
+        const response = respond(readyInputs, 1);
+        // Only the explicitly clicked customer-funded path may use this shortcut.
+        return { ...response, installPlan: { ...response.installPlan, runnerComputeProvider: "customer" } };
+      },
       answerGitInstallAttempt: async () => respond(reviewRun, 2),
     };
     let dispose!: () => void;

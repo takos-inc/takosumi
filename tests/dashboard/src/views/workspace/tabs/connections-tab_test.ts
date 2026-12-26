@@ -164,7 +164,8 @@ describe("ConnectionsTab guided-first add flow", () => {
       expect(current).not.toContain('t("conn.byok.backToByok")');
     }
     // The entry for a cloud missing from the list.
-    expect(formSource).toContain("const openByokEditor = ()");
+    expect(formSource).toContain('const openByokEditor = (source = "")');
+    expect(formSource).toContain("setGenericEnvProvider(source)");
     expect(formSource).toContain('t("conn.add.genericEnvOption")');
   });
 
