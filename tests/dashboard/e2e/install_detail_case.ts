@@ -4567,10 +4567,19 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
 
     test("Runner settings persist independently of the install destination on a narrow screen", async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 });
+      let preference: { revision: number; runnerProfileId: string | null } = { revision: 1, runnerProfileId: null };
       const f = await detailFixture(page, base, true, false, "not_applicable", {
         runnerProfileIds: () => ["team-a", "team-b"],
-        runnerConnectionNames: { "team-a": "Existing cloud" },
+        runnerConnectionNames: { "team-a": "Existing cloud", "team-b": "Second cloud" },
+        runnerPreference: () => preference,
       });
+      const savePreference = (route: Route) => {
+        const body = route.request().postDataJSON() as { expectedRevision: number; runnerProfileId: string | null };
+        expect(body.expectedRevision).toBe(preference.revision);
+        preference = { revision: preference.revision + 1, runnerProfileId: body.runnerProfileId };
+        return route.fulfill({ json: { runnerPreference: preference } });
+      };
+      await page.route("**/api/v1/install-plans/runner-preference", savePreference);
       await page.goto("/account#runner-settings");
       const choices = page.getByRole("combobox", { name: "Run installations on" });
       await expect(choices).toHaveValue("");
@@ -4664,32 +4673,48 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).not.toContain(applyMutation);
     });
 
-    test("a withdrawn Runner blocks installation until an explicit reset", async ({ page }) => {
+    test("a withdrawn execution destination stays blocked until an explicit verified alternative is chosen", async ({ page }) => {
       let ids = ["team-a"];
-      const f = await detailFixture(page, base, true, false, "not_applicable", { runnerProfileIds: () => ids });
+      let preference: { revision: number; runnerProfileId: string | null } = { revision: 1, runnerProfileId: null };
+      const f = await detailFixture(page, base, true, false, "not_applicable", {
+        runnerProfileIds: () => ids,
+        runnerConnectionNames: { "team-a": "Team cloud A", "team-b": "Team cloud B" },
+        runnerPreference: () => preference,
+      });
+      const savePreference = (route: Route) => {
+        const body = route.request().postDataJSON() as { expectedRevision: number; runnerProfileId: string | null };
+        expect(body.expectedRevision).toBe(preference.revision);
+        preference = { revision: preference.revision + 1, runnerProfileId: body.runnerProfileId };
+        return route.fulfill({ json: { runnerPreference: preference } });
+      };
+      await page.route("**/api/v1/install-plans/runner-preference", savePreference);
       await page.goto("/account#runner-settings");
       const choices = page.getByRole("combobox", { name: "Run installations on" });
       await choices.selectOption("team-a");
+      ids = [];
       await page.goto(sourceUrl);
       await expect(choices).toHaveCount(0);
-      ids = [];
       const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
-      await start.click();
-      await expect(page.getByText("The selected execution destination could not be verified.", { exact: false })).toBeVisible();
+      await expect(page.getByTestId("install-execution-blocked")).toContainText("destination changed in another screen");
       await expect(page.getByRole("link", { name: "Open execution settings" })).toHaveAttribute("href", "/account#runner-settings");
       await expect(start).toBeDisabled();
       expect(f.attempts.log.creates).toHaveLength(0);
+      ids = ["team-b"];
       const settings = await page.context().newPage();
       await f.attach(settings);
+      await settings.route("**/api/v1/install-plans/runner-preference", savePreference);
       await settings.goto("/account#runner-settings");
       const reset = settings.getByRole("combobox", { name: "Run installations on" });
       await expect(reset).toHaveValue("team-a");
-      await reset.selectOption("");
+      await reset.selectOption("team-b");
       await settings.close();
+      await page.reload();
       await expect(start).toBeEnabled();
       await start.click();
       await expect.poll(() => f.attempts.log.creates.length).toBe(1);
-      expect(f.attempts.latest()?.options.runnerProfileId).toBeUndefined();
+      expect(f.attempts.latest()?.options.runnerProfileId).toBe("team-b");
+      expect(f.attempts.log.creates[0]).not.toHaveProperty("executionReview");
+      expect(f.mutations).not.toContain(applyMutation);
     });
 
     for (const provider of ["operator", "customer"] as const) {
@@ -4724,9 +4749,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto("/new?git=https%3A%2F%2Fgithub.com%2Fexample%2Fcloudflare-service.git&name=cloudflare-service");
       await page.getByRole("button", { name: "Install", exact: true }).click();
       const chooser = installSheet(page).getByTestId("install-module-chooser");
-      await expect(chooser).toContainText("No card is required");
-      await expect(chooser).toContainText("independently of where the app is hosted");
-      await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("Cloudflare bills for runtime");
+      await expect(chooser).toContainText("Cloud costs follow your connection's provider agreement");
+      await expect(chooser).toContainText("You choose where the app is hosted separately");
+      await expect(chooser).not.toContainText("No card is required");
+      await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).toContainText("Cloudflare bills your account for app hosting");
       await expect(chooser.locator('[data-module-path="deploy/cloudflare"]')).not.toContainText("Takoserver");
       await expect(chooser.locator('[data-module-path="deploy/takoform"]')).not.toContainText("$2");
       await expect(chooser.locator('[data-module-path="deploy/takoform"]')).toContainText("Check the host URL");
@@ -4864,7 +4890,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         mode: "attempt",
         source: { url: "https://github.com/example/cloudflare-service.git", ref: sourceCommit },
         capsule: { name: fixtureAttemptName(1), environment: "production" },
-        options: { modulePath: "." },
+        options: { modulePath: ".", runnerProfileId: "portable-customer" },
       });
     });
     test("a reopened attempt is read only until the person continues", async ({ page }) => {
