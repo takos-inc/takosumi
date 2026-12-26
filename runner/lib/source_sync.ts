@@ -90,10 +90,11 @@ import {
   openTofuConfigurationFileKind,
   type OpenTofuSourceFile,
 } from "../../lib/opentofu-configuration/src/mod.ts";
+import { resolveHighestStableSemverTag } from "../../core/shared/git_semver_tags.ts";
+export { resolveHighestStableSemverTag } from "../../core/shared/git_semver_tags.ts";
 
 const REPOSITORY_INSTALL_METADATA_PATH = ".well-known/tcs.json";
 const STABLE_TAG_DISCOVERY_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
-const STABLE_TAG_DISCOVERY_MAX_CANDIDATES = 10_000;
 const REPOSITORY_MODULE_SCAN_MAX_DEPTH = 64;
 const SOURCE_SNAPSHOT_UNSUPPORTED_TRACKED_SYMLINK =
   "source snapshot contains unsupported tracked symlink";
@@ -209,7 +210,8 @@ async function runStableSemverTagResolutionInPhase(
   ) {
     throw new Error("public Git tag discovery output exceeds the safe limit");
   }
-  const resolved = resolveHighestStableSemverTag(result.stdout);
+  const currentCommit = stringField(request, "currentCommit");
+  const resolved = resolveHighestStableSemverTag(result.stdout, currentCommit);
   return {
     runId,
     action: "stable_semver_tag",
@@ -217,89 +219,6 @@ async function runStableSemverTagResolutionInPhase(
     exitCode: 0,
     ...resolved,
   };
-}
-
-export interface StableSemverTagResolution {
-  readonly tag: string;
-  readonly commit: string;
-}
-
-export function resolveHighestStableSemverTag(
-  stdout: string,
-): StableSemverTagResolution {
-  const refs = new Map<string, { direct?: string; peeled?: string }>();
-  for (const line of stdout.split(/\r?\n/u)) {
-    const [rawCommit, rawRef] = line.trim().split(/\s+/u, 2);
-    if (
-      !rawCommit ||
-      !rawRef ||
-      !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(rawCommit)
-    ) {
-      continue;
-    }
-    const match =
-      /^refs\/tags\/(v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))(\^\{\})?$/u.exec(
-        rawRef,
-      );
-    if (!match) continue;
-    if (
-      refs.size >= STABLE_TAG_DISCOVERY_MAX_CANDIDATES &&
-      !refs.has(match[1]!)
-    ) {
-      throw new Error("repository has too many stable SemVer tags");
-    }
-    const tag = match[1]!;
-    const current = refs.get(tag) ?? {};
-    if (match[5]) current.peeled = rawCommit.toLowerCase();
-    else current.direct = rawCommit.toLowerCase();
-    refs.set(tag, current);
-  }
-  const candidates = [...refs.entries()].map(([tag, commits]) => {
-    const match = /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.exec(
-      tag,
-    )!;
-    return {
-      tag,
-      version: [
-        BigInt(match[1]!),
-        BigInt(match[2]!),
-        BigInt(match[3]!),
-      ] as const,
-      commit: commits.peeled ?? commits.direct!,
-    };
-  });
-  if (candidates.length === 0) {
-    throw new Error("repository has no stable SemVer tag");
-  }
-  const normalized = new Map<string, string[]>();
-  for (const candidate of candidates) {
-    const key = candidate.version.join(".");
-    const tags = normalized.get(key) ?? [];
-    tags.push(candidate.tag);
-    normalized.set(key, tags);
-  }
-  const ambiguous = [...normalized.entries()].find(
-    ([, tags]) => tags.length > 1,
-  );
-  if (ambiguous) {
-    throw new Error(
-      `stable SemVer is ambiguous (${ambiguous[1].sort().join(", ")})`,
-    );
-  }
-  candidates.sort((left, right) => compareSemver(right.version, left.version));
-  const highest = candidates[0]!;
-  return { tag: highest.tag, commit: highest.commit };
-}
-
-function compareSemver(
-  left: readonly [bigint, bigint, bigint],
-  right: readonly [bigint, bigint, bigint],
-): number {
-  for (let index = 0; index < 3; index += 1) {
-    if (left[index]! < right[index]!) return -1;
-    if (left[index]! > right[index]!) return 1;
-  }
-  return 0;
 }
 
 export function parseSourceSyncSource(request: unknown): SourceSyncSource {

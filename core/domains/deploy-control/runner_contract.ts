@@ -527,12 +527,15 @@ export interface OpenTofuCapsuleSourceFilesJob {
 export interface OpenTofuStableSourceTagResolutionJob {
   readonly runId: string;
   readonly url: string;
+  readonly currentCommit?: string;
   readonly deadlineAt?: number;
 }
 
 export interface OpenTofuStableSourceTagResolutionResult {
   readonly tag: string;
   readonly commit: string;
+  readonly currentTag?: string;
+  readonly newerThanCurrent?: boolean;
 }
 
 /**

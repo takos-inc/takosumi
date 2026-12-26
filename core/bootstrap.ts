@@ -839,10 +839,12 @@ export interface TakosumiOperations {
   ): Promise<readonly { readonly path: string; readonly text: string }[]>;
   resolveStableSourceTag(
     url: string,
-    scope?: { readonly accountId?: string; readonly workspaceId?: string },
+    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string },
   ): Promise<{
     readonly tag: string;
     readonly commit: string;
+    readonly currentTag?: string;
+    readonly newerThanCurrent?: boolean;
   }>;
   defaultInstallRunnerAvailable?(accountId: string): boolean;
   defaultInstallComputeProvider?(accountId: string, workspaceId: string): "operator" | "customer" | undefined;

@@ -963,6 +963,7 @@ export class CloudflareContainerOpenTofuRunner
     // an OpenTofu Runner container, eliminating container-spawn exhaustion DoS.
     return await resolvePublicHttpsStableSemverTag({
       url: job.url,
+      ...(job.currentCommit ? { currentCommit: job.currentCommit } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
     });

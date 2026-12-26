@@ -13,12 +13,15 @@ export async function handleSourceRefResolutions(
     return errorJson("app_access_denied", "An account credential is required.", 403, ctx.request);
   }
   const url = stringValue(ctx.url.searchParams.get("url") ?? undefined);
-  if (!url || [...ctx.url.searchParams.keys()].some((key) => key !== "url")) {
+  const currentCommit = ctx.url.searchParams.get("currentCommit") ?? undefined;
+  if (!url || [...ctx.url.searchParams.keys()].some((key) => key !== "url" && key !== "currentCommit") ||
+    (currentCommit !== undefined && !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(currentCommit))) {
     return errorJson("invalid_request", "url is required", 400, ctx.request);
   }
   return json(
     await ctx.operations.resolveStableSourceTag(url, {
       accountId: ctx.session.subject,
+      ...(currentCommit ? { currentCommit: currentCommit.toLowerCase() } : {}),
     }),
   );
 }

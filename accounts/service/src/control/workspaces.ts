@@ -328,7 +328,10 @@ export async function handleWorkspaces(
       if (method !== "POST") return methodNotAllowed("POST");
       const body = await readJsonObject(request);
       const url = body ? stringValue(body.url) : undefined;
-      if (!url || Object.keys(body!).some((key) => key !== "url")) {
+      const currentCommit = body?.currentCommit;
+      if (!url || Object.keys(body!).some((key) => key !== "url" && key !== "currentCommit") ||
+        (currentCommit !== undefined &&
+          (typeof currentCommit !== "string" || !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(currentCommit)))) {
         return errorJson(
           "invalid_request",
           "body must contain only a non-empty url",
@@ -339,6 +342,7 @@ export async function handleWorkspaces(
         await operations.resolveStableSourceTag(url, {
           workspaceId,
           accountId: ctx.session.subject,
+          ...(typeof currentCommit === "string" ? { currentCommit: currentCommit.toLowerCase() } : {}),
         }),
       );
     }

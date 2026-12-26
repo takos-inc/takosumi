@@ -13,11 +13,13 @@ describe("Home", () => {
   test("Home is the all-apps list: /apps and /workloads redirect there; an app's page is /apps/:id", () => {
     expect(router).not.toContain("WorkloadListView");
     expect(router).toContain('path="/" component={AppListView}');
-    expect(router).toContain('path="/apps" component={() => <Navigate href="/" />}');
-    expect(router).toContain('path="/workloads" component={() => <Navigate href="/" />}');
+    const homeAliases = router.match(/<Route\s+path=\{\[([^\]]+)\]\}\s+component=\{\(\) => <Navigate href="\/" \/>\}/u)?.[1];
+    expect(homeAliases).toContain('"/apps"');
+    expect(homeAliases).toContain('"/workloads"');
     expect(router).toContain('path="/apps/:id" component={AppPage}');
-    expect(router).toContain('path="/workloads/:id" component={RedirectLegacyAppPage}');
-    expect(router).toContain('path="/workloads/:id/:tab" component={RedirectLegacyAppPage}');
+    const appAliases = router.match(/<Route\s+path=\{\[([^\]]+)\]\}\s+component=\{RedirectLegacyAppPage\}/u)?.[1];
+    expect(appAliases).toContain('"/workloads/:id"');
+    expect(appAliases).toContain('"/workloads/:id/:tab"');
   });
 
   test("tile context menu stays above topbar/mobile tabs and clamps against topbar bottom", () => {

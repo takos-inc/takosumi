@@ -62,6 +62,7 @@ import { createAppPaneLoading, type PaneLoaders } from "./app-pane-loading.tsx";
 import { chunkLoadErrorMessage, isChunkLoadError } from "../../lib/chunk-error.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { type AppManagementReads, type AppReadTrigger, isAppReadRefusal } from "./app-management-reads.ts";
+import { resolvePinnedStableRevisionTarget } from "./pinned-stable-revision.ts";
 import type {
   RevisionPlanAttemptScope,
   RevisionPlanAttemptStore,
@@ -1675,7 +1676,20 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     return managed() && typeof ref === "string" && ref.trim().length > 0;
   };
   const createRevisionRun = async (requested?: string, isCurrent?: () => boolean): Promise<string> => {
-    const ref = (requested ?? app()?.version.savedReAdoption?.ref ?? currentRef())?.trim();
+    const version = app()?.version;
+    let ref = (requested ?? version?.savedReAdoption?.ref ?? currentRef())?.trim();
+    // Store's Latest installs are pinned to a commit. Resolving that same
+    // commit again can never discover another release. Compare both commits
+    // against one Git tag advertisement, and keep the exact new commit as the
+    // review target. Explicit version choices and saved settings take priority.
+    if (!requested && !version?.savedReAdoption && !version?.stale && app()?.state === "installed" &&
+      ref && /^[0-9a-f]{40}$/iu.test(ref) &&
+      version?.current?.commit.toLowerCase() === ref.toLowerCase() && version.repository?.url) {
+      if (isCurrent && !isCurrent()) return "";
+      const target = await resolvePinnedStableRevisionTarget(version.repository.url, version.current.commit);
+      if (isCurrent && !isCurrent()) return "";
+      ref = target;
+    }
     if (!managed() || !ref) {
       throw new ControlApiError(
         409,

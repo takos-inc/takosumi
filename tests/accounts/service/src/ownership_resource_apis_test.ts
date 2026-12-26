@@ -330,6 +330,18 @@ test("workspace-less source ref GET requires account scope and delegates resolut
   expect(await (await handleSourceRefResolutions(ctx, ["source-ref-resolutions"], "GET"))?.json()).toEqual({ tag: "v1.2.3" });
   expect(resolved).toBe("https://git.example/a.git");
   expect((await handleSourceRefResolutions({ ...ctx, session: { subject: "member", appIds: ["cap_1"] } }, ["source-ref-resolutions"], "GET"))?.status).toBe(403);
+  const commit = "a".repeat(40);
+  let compared: unknown;
+  const compareOperations = { resolveStableSourceTag: async (_url: string, scope: unknown) => {
+    compared = scope;
+    return { tag: "v2.0.0", commit: "b".repeat(40), currentTag: "v1.0.0", newerThanCurrent: true };
+  } } as unknown as ControlPlaneOperations;
+  const compareCtx = context(`source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=${commit}`, compareOperations);
+  expect(await (await handleSourceRefResolutions(compareCtx, ["source-ref-resolutions"], "GET"))?.json())
+    .toMatchObject({ currentTag: "v1.0.0", newerThanCurrent: true });
+  expect(compared).toEqual({ accountId: "member", currentCommit: commit });
+  const invalidCtx = context("source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=main", compareOperations);
+  expect((await handleSourceRefResolutions(invalidCtx, ["source-ref-resolutions"], "GET"))?.status).toBe(400);
 });
 
 test("workspace-less install uses only canonical personal bootstrap during the freeze", async () => {

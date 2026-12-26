@@ -85,6 +85,7 @@ const REASON_MESSAGES: Readonly<Record<string, MessageKey>> = {
   revision_in_progress: "controlError.revisionInProgress",
   // A version check whose target is exactly the applied revision.
   revision_already_current: "controlError.revisionAlreadyCurrent",
+  revision_release_unverifiable: "controlError.revisionReleaseUnverifiable",
 };
 
 const CODE_MESSAGES: Readonly<Record<string, MessageKey>> = {

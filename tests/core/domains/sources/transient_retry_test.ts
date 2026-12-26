@@ -39,6 +39,19 @@ test("resolvePublicHttpsStableSemverTag retries transient 429/503 and network er
   expect(sleeps).toEqual([250, 750]);
 });
 
+test("Smart HTTP release lookup compares the exact installed commit with annotated and lightweight tags", async () => {
+  const installed = "b".repeat(40);
+  const latest = "c".repeat(40);
+  const refs = `${"a".repeat(40)}\trefs/tags/v1.0.0\n${installed}\trefs/tags/v1.0.0^{}\n${latest}\trefs/tags/v1.1.0\n`;
+  const resolved = await resolvePublicHttpsStableSemverTag({
+    url: "https://github.com/example/app.git",
+    currentCommit: installed,
+    fetchImpl: (async () => new Response(refs, { status: 200 })) as unknown as typeof fetch,
+  });
+  expect(resolved).toEqual({ tag: "v1.1.0", commit: latest,
+    currentTag: "v1.0.0", newerThanCurrent: true });
+});
+
 test("resolvePublicHttpsStableSemverTag does not retry permanent 404 errors", async () => {
   const sleeps: number[] = [];
   let calls = 0;

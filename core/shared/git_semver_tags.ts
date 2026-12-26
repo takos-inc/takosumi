@@ -22,6 +22,10 @@ const STABLE_TAG_DISCOVERY_RETRY_BASE_MS = 250;
 export interface StableSemverTagResolution {
   readonly tag: string;
   readonly commit: string;
+  /** Highest stable tag that resolves to the supplied installed commit. */
+  readonly currentTag?: string;
+  /** Present only when the installed commit has a comparable stable tag. */
+  readonly newerThanCurrent?: boolean;
 }
 
 const encoder = new TextEncoder();
@@ -92,7 +96,11 @@ function parseFourAsciiHex(bytes: Uint8Array, offset: number): number {
  */
 export function resolveHighestStableSemverTag(
   stdout: string,
+  currentCommit?: string,
 ): StableSemverTagResolution {
+  if (currentCommit !== undefined && !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(currentCommit)) {
+    throw new Error("current commit must be an immutable Git commit");
+  }
   const refs = new Map<string, { direct?: string; peeled?: string }>();
   for (const line of stdout.split(/\r?\n/u)) {
     const [rawCommit, rawRef] = line.trim().split(/\s+/u, 2);
@@ -154,7 +162,18 @@ export function resolveHighestStableSemverTag(
   }
   candidates.sort((left, right) => compareSemver(right.version, left.version));
   const highest = candidates[0]!;
-  return { tag: highest.tag, commit: highest.commit };
+  const current = currentCommit === undefined
+    ? undefined
+    : candidates.find((candidate) => candidate.commit === currentCommit.toLowerCase());
+  return {
+    tag: highest.tag,
+    commit: highest.commit,
+    ...(current ? {
+      currentTag: current.tag,
+      newerThanCurrent: highest.commit !== current.commit &&
+        compareSemver(highest.version, current.version) > 0,
+    } : {}),
+  };
 }
 
 /**
@@ -164,6 +183,7 @@ export function resolveHighestStableSemverTag(
  */
 export async function resolvePublicHttpsStableSemverTag(input: {
   readonly url: string;
+  readonly currentCommit?: string;
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
   readonly sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -252,7 +272,7 @@ export async function resolvePublicHttpsStableSemverTag(input: {
             STABLE_TAG_DISCOVERY_MAX_OUTPUT_BYTES,
           );
           const decoded = parseGitSmartHttpInfoRefs(rawBytes);
-          return resolveHighestStableSemverTag(decoded);
+          return resolveHighestStableSemverTag(decoded, input.currentCommit);
         }
       } catch (error) {
         if (

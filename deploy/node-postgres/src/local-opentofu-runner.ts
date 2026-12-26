@@ -1826,11 +1826,15 @@ class LocalOpenTofuRunner implements OpenTofuRunner {
       this.transport,
       "stable_semver_tag",
       job.runId,
-      { action: "stable_semver_tag", url: job.url },
+      { action: "stable_semver_tag", url: job.url,
+        ...(job.currentCommit ? { currentCommit: job.currentCommit } : {}) },
     );
     return {
       tag: requiredString(result, "tag"),
       commit: requiredString(result, "commit"),
+      ...(stringValue(result, "currentTag") ? { currentTag: requiredString(result, "currentTag") } : {}),
+      ...(typeof result.newerThanCurrent === "boolean"
+        ? { newerThanCurrent: result.newerThanCurrent } : {}),
     };
   }
 

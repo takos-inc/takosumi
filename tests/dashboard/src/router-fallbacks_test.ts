@@ -146,8 +146,15 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
     expect(routePaths(account?.[0] ?? "")).toEqual(
       redirects.filter(([, to]) => to === "/account").map(([from]) => from),
     );
+    const home = source.match(
+      /<Route\s+path=\{\[[^\]]+\]\}\s+component=\{\(\)\s*=>\s*<Navigate\s+href="\/"\s*\/>\}\s*\/>/u,
+    );
+    const homeAliases = routePaths(home?.[0] ?? "");
+    for (const from of ["/runs", "/activity", "/graph", "/workloads", "/services", "/capsules"]) {
+      expect(homeAliases).toContain(from);
+    }
     for (const [from, to] of redirects) {
-      if (to === "/account") continue;
+      if (to === "/account" || homeAliases.includes(from)) continue;
       expect(source).toMatch(
         new RegExp(
           `<Route\\s+path="${from.replace(/[/]/gu, "\\/")}"\\s+component=\\{\\(\\)\\s*=>\\s*<Navigate\\s+href="${to.replace(/[/]/gu, "\\/")}"\\s*\\/>\\}\\s*\\/>`,
@@ -171,6 +178,8 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
     expect(source).toContain('case "interface-recovery":\n      return "/";');
     expect(source).toContain('default:\n      return "/account";');
     // Older app-page URLs land on the canonical page, their tab as a section.
+    const appAliases = source.match(/<Route\s+path=\{\[([^\]]+)\]\}\s+component=\{RedirectLegacyAppPage\}/u)?.[1];
+    expect(appAliases).toBeDefined();
     for (const from of [
       "/apps/:id/:tab",
       "/workloads/:id",
@@ -180,10 +189,10 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
       "/capsules/:id",
       "/capsules/:id/:tab",
     ]) {
-      expect(source).toContain(`<Route path="${from}" component={RedirectLegacyAppPage} />`);
+      expect(appAliases).toContain(`"${from}"`);
     }
     expect(source).toContain('<Navigate href={resolveLegacyAppUrl(location.pathname) ?? "/"} />');
-    expect(source).toContain('<Route path="/apps" component={() => <Navigate href="/" />} />');
+    expect(source).toMatch(/<Route\s+path=\{\[[^\]]*"\/apps"[^\]]*\]\}\s+component=\{\(\) => <Navigate href="\/" \/>\}/u);
     // No removed screen is still mounted.
     for (const removed of [
       "WorkloadDetailView",

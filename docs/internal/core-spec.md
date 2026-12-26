@@ -179,6 +179,15 @@ references prevent retirement until the operator migration has copied and repoin
 A daily sweep recovers interrupted retirement and expired unclaimed preflight Sources.
 Destroyed Capsules remain readable without adopted Source revision. Backups use the adopted
 snapshot, and update availability compares both ref and source subtree.
+For a public repository installed from a stable release as an immutable commit,
+the dashboard's explicit version check may compare the adopted commit against
+the stable SemVer tags advertised in one Git read. It offers a revision Plan
+only when the current commit has a matching stable tag and a strictly newer
+tag resolves to a different commit. The Plan pins that commit and still runs
+normal compatibility and review checks before Apply. An untagged pin or an
+unavailable tag read remains on manual version selection; a stale or failed
+app may still re-plan its current commit for recovery. The installed-app list
+does not poll public Git for update badges.
 
 Source sync checks the selected worktree's expanded file bytes before publishing
 or reusing an archive. Its limit is the lower of the Runner profile's

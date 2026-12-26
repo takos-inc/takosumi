@@ -947,11 +947,16 @@ export interface SourceResponse {
 
 export interface StableSourceTagResolutionRequest {
   readonly url: string;
+  /** Optional adopted immutable commit for update comparison. */
+  readonly currentCommit?: string;
 }
 
 export interface StableSourceTagResolutionResponse {
   readonly tag: string;
   readonly commit: string;
+  /** Only present if a stable tag resolves to currentCommit. */
+  readonly currentTag?: string;
+  readonly newerThanCurrent?: boolean;
 }
 
 export interface ListSourcesResponse {

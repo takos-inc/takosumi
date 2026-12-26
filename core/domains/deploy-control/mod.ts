@@ -1966,8 +1966,12 @@ export class OpenTofuController {
 
   async resolveStableSourceTag(
     url: string,
-    scope?: { readonly accountId?: string; readonly workspaceId?: string },
+    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string },
   ): Promise<OpenTofuStableSourceTagResolutionResult> {
+    if (scope?.currentCommit !== undefined &&
+      !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(scope.currentCommit)) {
+      throw new OpenTofuControllerError("invalid_argument", "currentCommit must be an immutable Git commit");
+    }
     const policy = evaluateSourceUrl(url);
     if (!policy.ok || policy.scheme !== "https") {
       throw new OpenTofuControllerError(
@@ -2072,6 +2076,7 @@ export class OpenTofuController {
       const resolved = await this.#runner.resolveStableSourceTag({
         runId,
         url,
+        ...(scope?.currentCommit ? { currentCommit: scope.currentCommit.toLowerCase() } : {}),
         ...(deadlineAt !== undefined ? { deadlineAt } : {}),
       });
       succeeded = true;
