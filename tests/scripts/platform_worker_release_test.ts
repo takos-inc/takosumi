@@ -2720,7 +2720,10 @@ test("staging execution Host image rotation checks Control, Compute and Platform
   const computeImage = `registry.cloudflare.com/${"a".repeat(32)}/takoserver-staging-runner@sha256:${"b".repeat(64)}`;
   let computeReady = false;
   let computeServingVersion = computeVersion;
-  let computeInternet = "false";
+  let computeInternet = "true";
+  let controlInstance = "basic";
+  let controlImage = reviewedImage.split("@")[1]!;
+  let controlPaused = false;
   let uploaded = 0;
   let activated = false;
   const command: PlatformReleaseCommand = async (argv) => {
@@ -2760,7 +2763,15 @@ test("staging execution Host image rotation checks Control, Compute and Platform
             { name: "ComputeFundedHost", handlers: ["fetch"] },
           ] },
           bindings: [{ name: "COMPUTE_CONTAINER", type: "service", service: computeReady
-            ? "takoserver-compute-staging" : "other", environment: "production" }],
+            ? "takoserver-compute-staging" : "other", environment: "production" },
+            { name: "DEPLOY_ENVIRONMENT", type: "plain_text", text: "staging" },
+            { name: "WORKER_SURFACE", type: "plain_text", text: "takoserver-control-staging" },
+            { name: "COMPUTE_RUNNER_DIGEST", type: "plain_text", text: controlImage },
+            { name: "COMPUTE_IMAGE_DIGEST", type: "plain_text", text: `sha256:${"b".repeat(64)}` },
+            { name: "COMPUTE_INSTANCE", type: "plain_text", text: controlInstance },
+            { name: "COMPUTE_ENABLE_INTERNET", type: "plain_text", text: "true" },
+            ...(controlPaused ? [{ name: "COMPUTE_ADMISSION_PAUSED", type: "plain_text", text: "true" }] : []),
+          ],
         } }, resultInfo: null,
       };
       if (path.endsWith(`/takoserver-compute-staging/versions/${computeVersion}`)) return {
@@ -2774,7 +2785,7 @@ test("staging execution Host image rotation checks Control, Compute and Platform
           { name: "WORKER_SURFACE", type: "plain_text", text: "takoserver-compute-staging" },
           { name: "COMPUTE_IMAGE_NAME", type: "plain_text", text: "runner" },
           { name: "COMPUTE_IMAGE_DIGEST", type: "plain_text", text: `sha256:${"b".repeat(64)}` },
-          { name: "COMPUTE_INSTANCE", type: "plain_text", text: "lite" },
+          { name: "COMPUTE_INSTANCE", type: "plain_text", text: "basic" },
           { name: "COMPUTE_ENABLE_INTERNET", type: "plain_text", text: computeInternet },
           { name: "COMPUTE_CONTAINER_DO", type: "durable_object_namespace",
             class_name: "TakoserverComputeContainerObject", namespace_id: "1".repeat(32) },
@@ -2808,11 +2819,24 @@ test("staging execution Host image rotation checks Control, Compute and Platform
       .rejects.toThrow("compute_changed");
     expect(uploaded).toBe(0);
     computeReady = true;
-    computeInternet = "true";
+    computeInternet = "false";
     await expect(runPlatformExecutionHostActivation(apply, "staging", runtime))
       .rejects.toThrow("compute_changed");
     expect(uploaded).toBe(0);
-    computeInternet = "false";
+    computeInternet = "true";
+    controlInstance = "lite";
+    await expect(runPlatformExecutionHostActivation(apply, "staging", runtime))
+      .rejects.toThrow("compute_changed");
+    controlInstance = "basic";
+    controlImage = fixture.reviewedImage.split("@")[1]!;
+    await expect(runPlatformExecutionHostActivation(apply, "staging", runtime))
+      .rejects.toThrow("compute_changed");
+    controlImage = reviewedImage.split("@")[1]!;
+    controlPaused = true;
+    await expect(runPlatformExecutionHostActivation(apply, "staging", runtime))
+      .rejects.toThrow("compute_changed");
+    controlPaused = false;
+    expect(uploaded).toBe(0);
     computeServingVersion = STATUS_VERSION_ID;
     await expect(runPlatformExecutionHostActivation(apply, "staging", runtime))
       .rejects.toThrow("compute_changed");

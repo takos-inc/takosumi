@@ -3082,7 +3082,10 @@ export function hasExecutionHostEntrypoint(version: unknown, expected: string): 
     platformWorkerCodeEqual(handler.handlers, ["fetch"]);
 }
 
-function hasStagingComputeDependency(control: unknown, controlVersion: string, compute: unknown, computeVersion: string): boolean {
+function hasStagingComputeDependency(
+  control: unknown, controlVersion: string, compute: unknown, computeVersion: string, reviewedImage: string | undefined,
+): boolean {
+  if (!reviewedImage || !ghcrRunnerImage.test(reviewedImage)) return false;
   const bindings = (value: unknown, id: string): unknown[] | null =>
     record(value) && value.id === id && record(value.resources) && Array.isArray(value.resources.bindings)
       ? value.resources.bindings : null;
@@ -3099,7 +3102,8 @@ function hasStagingComputeDependency(control: unknown, controlVersion: string, c
     record(entry) && entry.class_name === "TakoserverComputeContainerObject" &&
       entry.name === "takoserver-compute-staging" && record(entry.images) &&
       typeof entry.images.runner === "string" &&
-      /^registry\.cloudflare\.com\/[a-f0-9]{32}\/[^\s@]+@sha256:[a-f0-9]{64}$/u.test(entry.images.runner));
+      Object.keys(entry.images).length === 1 &&
+      /^registry\.cloudflare\.com\/[a-f0-9]{32}\/takoserver-staging-runner@sha256:[a-f0-9]{64}$/u.test(entry.images.runner));
   if (controlHost.length !== 1 || !record(controlHost[0]) ||
     !platformWorkerCodeEqual(controlHost[0].handlers, ["fetch"]) || runtimeContainers.length !== 1 ||
     compute.resources.script_runtime.containers.length !== 1) return false;
@@ -3120,14 +3124,26 @@ function hasStagingComputeDependency(control: unknown, controlVersion: string, c
     const matches = entries.filter(entry => record(entry) && entry.name === name);
     return matches.length === 1 && record(matches[0]) && matches[0].type === "plain_text" && matches[0].text === value;
   };
+  const instance = computeBindings.find(entry => record(entry) && entry.name === "COMPUTE_INSTANCE");
+  if (!record(instance) || (instance.text !== "lite" && instance.text !== "basic")) return false;
+  const mirrorDigest = image.slice(image.lastIndexOf("@") + 1);
+  // The two protected Versions select the same runtime shape and mirror.
+  // The reviewed GHCR index and its Cloudflare amd64 child have different digests.
   return exact(controlBindings, "COMPUTE_CONTAINER", "takoserver-compute-staging") &&
+    plain(controlBindings, "DEPLOY_ENVIRONMENT", "staging") &&
+    plain(controlBindings, "WORKER_SURFACE", "takoserver-control-staging") &&
+    plain(controlBindings, "COMPUTE_RUNNER_DIGEST", reviewedImage.split("@")[1]!) &&
+    plain(controlBindings, "COMPUTE_IMAGE_DIGEST", mirrorDigest) &&
+    plain(controlBindings, "COMPUTE_INSTANCE", instance.text) &&
+    plain(controlBindings, "COMPUTE_ENABLE_INTERNET", "true") &&
+    !controlBindings.some(entry => record(entry) && entry.name === "COMPUTE_ADMISSION_PAUSED") &&
     exact(computeBindings, "COMPUTE_FUNDED_HOST", executionHostService.service, "ComputeFundedHost") &&
     plain(computeBindings, "DEPLOY_ENVIRONMENT", "staging") &&
     plain(computeBindings, "WORKER_SURFACE", "takoserver-compute-staging") &&
     plain(computeBindings, "COMPUTE_IMAGE_NAME", "runner") &&
-    plain(computeBindings, "COMPUTE_IMAGE_DIGEST", image.slice(image.lastIndexOf("@") + 1)) &&
-    plain(computeBindings, "COMPUTE_INSTANCE", "lite") &&
-    plain(computeBindings, "COMPUTE_ENABLE_INTERNET", "false");
+    plain(computeBindings, "COMPUTE_IMAGE_DIGEST", mirrorDigest) &&
+    plain(computeBindings, "COMPUTE_INSTANCE", instance.text) &&
+    plain(computeBindings, "COMPUTE_ENABLE_INTERNET", "true");
 }
 
 const runnerBillingService = {
@@ -3674,7 +3690,7 @@ async function runPlatformWorkerCodePublication(
         if (!computeId || !controlVersion) throw new Error(activationError("compute_invalid"));
         const compute = (await nativeRead(`/workers/scripts/takoserver-compute-staging/versions/${computeId}`)).result;
         const computeLive = (await nativeRead(executionHostComputeDeployments)).result;
-        if (!hasStagingComputeDependency(controlVersion, activation.dependencyVersion, compute, computeId) ||
+        if (!hasStagingComputeDependency(controlVersion, activation.dependencyVersion, compute, computeId, activation.reviewedImage) ||
           !record(computeLive) || !Array.isArray(computeLive.deployments) ||
           !record(computeLive.deployments[0]) ||
           parseServingVersion(JSON.stringify(computeLive.deployments[0])) !== computeId) {
