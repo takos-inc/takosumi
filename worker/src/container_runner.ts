@@ -897,6 +897,7 @@ export class CloudflareContainerOpenTofuRunner
 
   async readCapsuleSourceFiles(
     job: OpenTofuCapsuleSourceFilesJob,
+    control?: RunExecutionControl,
   ): Promise<readonly OpenTofuCapsuleSourceFile[]> {
     const maxDurationMs = quotaMaxDurationMs(this.env);
     const baseTimeoutMs = compatibilityCheckTimeoutMs(this.env);
@@ -904,7 +905,7 @@ export class CloudflareContainerOpenTofuRunner
       maxDurationMs !== undefined
         ? Math.min(baseTimeoutMs, maxDurationMs)
         : baseTimeoutMs;
-    const deadlineAt = clampRunDeadline(undefined, Date.now(), maxDurationMs);
+    const deadlineAt = clampRunDeadline(control?.deadlineAt, Date.now(), maxDurationMs);
     // Older images refuse an unknown action before any init can run.
     const result = await this.#runContainer(
       job.requireProviderMirror
@@ -925,6 +926,9 @@ export class CloudflareContainerOpenTofuRunner
       },
       {
         ...(job.workspaceId ? { workspaceId: job.workspaceId } : {}),
+        ...(job.ownerCapsuleId ? { capsuleId: job.ownerCapsuleId } : {}),
+        ...(control?.runLease ? { runLease: control.runLease } : {}),
+        ...(control?.signal ? { signal: control.signal } : {}),
         timeoutMs,
         ...(deadlineAt !== undefined ? { deadlineAt } : {}),
       },
@@ -1131,6 +1135,7 @@ export class CloudflareContainerOpenTofuRunner
           ...(options.capsuleId ? { capsuleId: options.capsuleId } : {}),
           runId,
           action,
+          ...(options.runLease ? { runLease: options.runLease } : {}),
           ...(controller ? { signal: controller.signal } : {}),
           ...(effectiveDeadlineAt !== undefined ? { deadlineAt: effectiveDeadlineAt } : {}),
         });

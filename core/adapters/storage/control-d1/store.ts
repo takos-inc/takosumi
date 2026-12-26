@@ -4329,6 +4329,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
   async beginCompatibilityCheckRun(
     inputRun: Run,
     inputExpectedWorkspaceManagementAuthority: WorkspaceManagementAuthority,
+    leaseToken?: string,
   ): Promise<BeginCompatibilityCheckRunResult> {
     const {
       run,
@@ -4341,6 +4342,8 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     assertCompatibilityCheckRunAdmissionInput(
       run,
       expectedWorkspaceManagementAuthority,
+      leaseToken,
+      true,
     );
     assertD1AtomicCommitBatch(this.db, "beginCompatibilityCheckRun");
     await this.#ensureSchema();
@@ -4372,6 +4375,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       const current = d1CompatibilityRunFromAdmissionRow(existingRow);
       if (
         current === undefined ||
+        existingRow.leaseToken !== (leaseToken ?? null) ||
         !compatibilityCheckRunAdmissionMatches(
           current,
           run,
@@ -4387,6 +4391,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
             current as Run,
             existingRow.runJson,
             expectedWorkspaceManagementAuthority,
+            leaseToken,
           ),
         ]);
       } catch (error) {
@@ -4419,7 +4424,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         environment: run.environment ?? null,
         type: RUN_KIND_COMPATIBILITY_CHECK,
         status: run.status,
-        leaseToken: null,
+        leaseToken: leaseToken ?? null,
         heartbeatAt: run.heartbeatAt ?? null,
         runJson: storeRunManagementAuthority(
           run,
@@ -4449,6 +4454,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     if (
       currentRow === undefined ||
       current === undefined ||
+      currentRow.leaseToken !== (leaseToken ?? null) ||
       !compatibilityCheckRunAdmissionMatches(
         current,
         run,
@@ -4464,6 +4470,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
           current as Run,
           currentRow.runJson,
           expectedWorkspaceManagementAuthority,
+          leaseToken,
         ),
       ]);
     } catch (error) {
@@ -4515,6 +4522,9 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       return { status: "conflict" };
     }
     if (runRow === undefined || current === undefined) {
+      return { status: "conflict" };
+    }
+    if (runRow.status === "running" && runRow.leaseToken !== (input.leaseToken ?? null)) {
       return { status: "conflict" };
     }
 
@@ -4645,6 +4655,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
             input.expectedRunningRun,
             runRow.runJson,
             authority,
+            input.leaseToken,
           ),
         ),
       // D1 has no per-statement row count. This final guard detects an update
@@ -15697,7 +15708,7 @@ function d1CompatibilityRunFromAdmissionRow(
     run.workspaceId !== row.workspaceId ||
     generic?.type !== RUN_KIND_COMPATIBILITY_CHECK ||
     run.status !== row.status ||
-    row.leaseToken !== null ||
+    (row.status !== "running" && row.leaseToken !== null) ||
     !(row.heartbeatAt === undefined ||
       (row.heartbeatAt === null
         ? run.heartbeatAt === undefined || run.heartbeatAt === null
@@ -15902,6 +15913,7 @@ function d1CompatibilityRunAdmissionWhere(
   run: Run,
   rawRunJson: unknown,
   authority: WorkspaceManagementAuthority,
+  leaseToken?: string,
 ): SQL {
   const runJson = schema.runs.runJson;
   const nullableJson = (path: string, value: string | undefined): SQL =>
@@ -15916,7 +15928,7 @@ function d1CompatibilityRunAdmissionWhere(
     d1BackupNullableWhere(schema.runs.sourceId, run.sourceId),
     d1BackupNullableWhere(schema.runs.capsuleId, run.capsuleId),
     d1BackupNullableWhere(schema.runs.environment, run.environment),
-    isNull(schema.runs.leaseToken),
+    leaseToken === undefined ? isNull(schema.runs.leaseToken) : eq(schema.runs.leaseToken, leaseToken),
     eq(schema.runs.createdAt, String(run.createdAt)),
     rawRunJson === undefined
       ? undefined
@@ -15942,11 +15954,12 @@ function d1CompatibilityExistingGuardStmt(
   run: Run,
   rawRunJson: unknown,
   authority: WorkspaceManagementAuthority,
+  leaseToken?: string,
 ) {
   const exact = orm
     .select({ one: sql`1` })
     .from(schema.runs)
-    .where(d1CompatibilityRunAdmissionWhere(run, rawRunJson, authority));
+    .where(d1CompatibilityRunAdmissionWhere(run, rawRunJson, authority, leaseToken));
   return orm.insert(schema.runs).select(
     orm
       .select(d1InvalidWorkspaceManagementGuardRow(run.id))
@@ -16024,9 +16037,10 @@ function d1CompatibilityRunSettlementWhere(
   run: Run,
   rawRunJson: unknown,
   authority: WorkspaceManagementAuthority,
+  leaseToken?: string,
 ): SQL {
   return and(
-    d1CompatibilityRunAdmissionWhere(run, rawRunJson, authority),
+    d1CompatibilityRunAdmissionWhere(run, rawRunJson, authority, leaseToken),
     run.heartbeatAt === undefined
       ? isNull(schema.runs.heartbeatAt)
       : eq(schema.runs.heartbeatAt, run.heartbeatAt),
@@ -16049,7 +16063,8 @@ function d1CompatibilitySettlementGuardStmt(
     .select({ one: sql`1` })
     .from(schema.runs)
     .where(
-      d1CompatibilityRunSettlementWhere(run, runRow.runJson, authority),
+      d1CompatibilityRunSettlementWhere(run, runRow.runJson, authority,
+        mode === "commit" ? input.leaseToken : undefined),
     );
   const reportMatch = mode === "commit"
     ? orm

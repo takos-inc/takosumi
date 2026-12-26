@@ -3344,9 +3344,17 @@ export type BeginCompatibilityCheckRunResult =
 export function assertCompatibilityCheckRunAdmissionInput(
   run: Run,
   authority: WorkspaceManagementAuthority,
+  leaseToken?: string,
+  checkLeaseSelection = false,
 ): void {
   assertWorkspaceManagementAuthorityInput(authority, run.workspaceId);
   assertRunningCompatibilityCheckRun(run);
+  if (leaseToken !== undefined && !/^[A-Za-z0-9_-]{16,128}$/u.test(leaseToken)) {
+    throw new TypeError("Compatibility lease token is invalid");
+  }
+  if (checkLeaseSelection && (run.runnerProfileId !== undefined) !== (leaseToken !== undefined)) {
+    throw new TypeError("A selected compatibility Runner requires one physical lease");
+  }
 }
 
 function assertRunningCompatibilityCheckRun(run: Run): void {
@@ -3359,6 +3367,21 @@ function assertRunningCompatibilityCheckRun(run: Run): void {
     run.finishedAt !== undefined || run.errorCode !== undefined ||
     run.compatibilityReportId !== undefined
   ) throw new TypeError("Compatibility admission requires one new running analysis");
+  if (run.runnerProfileId !== undefined &&
+    (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(run.runnerProfileId) ||
+      !run.actorAccountId?.trim() || !run.ownerCapsuleId?.trim() ||
+      !run.sourceArchiveRef?.trim() ||
+      !Number.isSafeInteger(run.heartbeatAt) || (run.heartbeatAt ?? 0) <= 0 ||
+      typeof run.requireProviderMirror !== "boolean" ||
+      (run.allowedProviders !== undefined &&
+        (!Array.isArray(run.allowedProviders) ||
+          run.allowedProviders.some((provider) => typeof provider !== "string" || !provider.trim()))) ||
+      (run.ownershipEpoch === undefined) !== (run.appManagementEpoch === undefined) ||
+      (run.ownershipEpoch !== undefined &&
+        (!Number.isSafeInteger(run.ownershipEpoch) || run.ownershipEpoch < 0 ||
+          !Number.isSafeInteger(run.appManagementEpoch) || run.appManagementEpoch! < 0)))) {
+    throw new TypeError("Compatibility Runner authority is incomplete");
+  }
 }
 
 /** Adopt only the same started analysis and its stored original authority. */
@@ -3381,6 +3404,16 @@ export function compatibilityCheckRunAdmissionMatches(
     current.sourceId === candidate.sourceId &&
     (current.capsuleId ?? undefined) === (candidate.capsuleId ?? undefined) &&
     current.sourceSnapshotId === candidate.sourceSnapshotId &&
+    current.runnerProfileId === candidate.runnerProfileId &&
+    current.actorAccountId === candidate.actorAccountId &&
+    current.ownerCapsuleId === candidate.ownerCapsuleId &&
+    current.ownershipEpoch === candidate.ownershipEpoch &&
+    current.appManagementEpoch === candidate.appManagementEpoch &&
+    current.sourceArchiveRef === candidate.sourceArchiveRef &&
+    current.modulePath === candidate.modulePath &&
+    current.requireProviderMirror === candidate.requireProviderMirror &&
+    stableStringify(current.allowedProviders ?? []) === stableStringify(candidate.allowedProviders ?? []) &&
+    current.installPlanId === candidate.installPlanId &&
     current.createdBy === candidate.createdBy;
 }
 
@@ -3388,6 +3421,7 @@ export interface CommitCompatibilityCheckRunInput {
   readonly expectedRunningRun: Run;
   readonly terminalRun: Run;
   readonly report: CapsuleCompatibilityReport;
+  readonly leaseToken?: string;
 }
 
 export type CommitCompatibilityCheckRunResult =
@@ -3741,6 +3775,7 @@ export interface OpenTofuControlStore
   beginCompatibilityCheckRun(
     run: Run,
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority,
+    leaseToken?: string,
   ): Promise<BeginCompatibilityCheckRunResult>;
   commitCompatibilityCheckRun(
     input: CommitCompatibilityCheckRunInput,
@@ -5355,13 +5390,14 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
   async beginCompatibilityCheckRun(
     run: Run,
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority,
+    leaseToken?: string,
   ): Promise<BeginCompatibilityCheckRunResult> {
     ({ run, expectedWorkspaceManagementAuthority } = structuredClone({ run, expectedWorkspaceManagementAuthority }));
-    assertCompatibilityCheckRunAdmissionInput(run, expectedWorkspaceManagementAuthority);
+    assertCompatibilityCheckRunAdmissionInput(run, expectedWorkspaceManagementAuthority, leaseToken, true);
     if (this.#runLeases.has(run.id)) return { status: "conflict" };
     const current = this.#runs.get(run.id);
     if (current !== undefined) {
-      return compatibilityCheckRunAdmissionMatches(current, run, expectedWorkspaceManagementAuthority)
+      return !leaseToken && compatibilityCheckRunAdmissionMatches(current, run, expectedWorkspaceManagementAuthority)
         ? { status: "existing", run: publicStoredRun(current) as Run }
         : { status: "conflict" };
     }
@@ -5371,6 +5407,7 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       expectedWorkspaceManagementAuthority,
     );
     this.#runs.set(run.id, storeRunManagementAuthority(run, expectedWorkspaceManagementAuthority));
+    if (leaseToken) this.#runLeases.set(run.id, leaseToken);
     return { status: "created", run: publicStoredRun(run) };
   }
 
@@ -5380,15 +5417,16 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     input = structuredClone(input);
     input = { ...input, report: compatibilityCheckReportForStorage(input.report) };
     assertCommitCompatibilityCheckRunInput(input);
-    if (this.#runLeases.has(input.expectedRunningRun.id)) return { status: "conflict" };
     const current = this.#runs.get(input.expectedRunningRun.id);
     const currentReport = this.#capsuleCompatibilityReports.get(input.report.id);
     const disposition = compatibilityCheckRunCommitDisposition(current, currentReport, input);
     if (disposition === "conflict") return { status: "conflict" };
     if (disposition === "commit") {
+      if ((this.#runLeases.get(input.expectedRunningRun.id) ?? undefined) !== input.leaseToken) return { status: "conflict" };
       const terminal = preserveStoredRunManagementAuthority(input.terminalRun, current);
       this.#capsuleCompatibilityReports.set(input.report.id, structuredClone(input.report));
       this.#runs.set(input.terminalRun.id, structuredClone(terminal));
+      this.#runLeases.delete(input.terminalRun.id);
     }
     return {
       status: disposition === "commit" ? "committed" : "replayed",

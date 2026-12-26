@@ -487,6 +487,7 @@ export interface OpenTofuRunner {
    */
   readCapsuleSourceFiles?(
     job: OpenTofuCapsuleSourceFilesJob,
+    control?: RunExecutionControl,
   ): Promise<readonly OpenTofuCapsuleSourceFile[]>;
   /**
    * Whether `resolveStableSourceTag` spawns a Runner container (`true` when
@@ -518,6 +519,15 @@ export interface OpenTofuCapsuleSourceFile {
 export interface OpenTofuCapsuleSourceFilesJob {
   readonly runId: string;
   readonly workspaceId?: string;
+  readonly sourceId?: string;
+  readonly runnerProfileId?: string;
+  readonly runnerProfile?: RunnerProfile;
+  readonly actorAccountId?: string;
+  readonly ownerCapsuleId?: string;
+  readonly ownershipEpoch?: number;
+  readonly appManagementEpoch?: number;
+  readonly installPlanId?: string;
+  readonly sourceArchiveRef?: string;
   readonly sourceSnapshot: SourceSnapshot;
   readonly modulePath?: string;
   readonly requireProviderMirror?: true;

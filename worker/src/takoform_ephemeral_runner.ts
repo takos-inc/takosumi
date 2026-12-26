@@ -60,6 +60,7 @@ export interface TakoformEphemeralRunnerProvisionInput {
   readonly workspaceId?: string;
   readonly capsuleId?: string;
   readonly runId: string;
+  readonly runLease?: { readonly runId: string; readonly leaseToken: string };
   readonly action: string;
   readonly signal?: AbortSignal;
   readonly deadlineAt?: number;
@@ -93,7 +94,9 @@ export interface CreateTakoformEphemeralRunnerManagerOptions {
   readonly accountResourceReader?: Pick<AccountResourceReader, "listConnections">;
   readonly vault: TakoformRunnerCredentialVault;
   /** Source sync has no Capsule Run assignment; require the persisted choice before paid launch. */
-  readonly authorizeSourceSync?: (runId: string, workspaceId: string) => Promise<boolean>;
+  readonly authorizeSourceSync?: (runId: string, workspaceId: string, leaseToken?: string) => Promise<string | undefined>;
+  readonly authorizeCompatibilityCheck?: (runId: string, workspaceId: string, leaseToken?: string) => Promise<string | undefined>;
+  readonly authorizeCapsuleRun?: (capsuleId: string, workspaceId: string) => Promise<string | undefined>;
   readonly fetchImpl?: typeof fetch;
   readonly pollIntervalMs?: number;
   readonly createTimeoutMs?: number;
@@ -527,8 +530,16 @@ export function createTakoformEphemeralRunnerManager(
         );
       }
 
-      if (input.action === "source_sync" &&
-        !await options.authorizeSourceSync?.(input.runId, workspaceId)) {
+      const isCompatibility = input.action === "compatibility_check" ||
+        input.action === "compatibility_check_mirror_only";
+      const approvedAccountId = input.action === "source_sync"
+        ? await options.authorizeSourceSync?.(input.runId, workspaceId, input.runLease?.leaseToken)
+        : isCompatibility
+          ? await options.authorizeCompatibilityCheck?.(input.runId, workspaceId, input.runLease?.leaseToken)
+          : input.capsuleId
+            ? await options.authorizeCapsuleRun?.(input.capsuleId, workspaceId)
+            : undefined;
+      if (!approvedAccountId) {
         throw new OpenTofuControllerError(
           "failed_precondition", "Choose and confirm the execution destination in Runner settings before syncing this app.",
           { reason: "runner_profile_unavailable" },
@@ -537,15 +548,9 @@ export function createTakoformEphemeralRunnerManager(
 
       const connections = await options.store.listConnections(workspaceId);
       let connection = selectRunnerConnection(connections, workspaceId, runnerHost);
-      if (!connection && options.store.getWorkspace && options.accountResourceReader) {
-        const workspace = await options.store.getWorkspace(workspaceId);
-        if (workspace?.ownerUserId) {
-          const owned = await options.accountResourceReader.listConnections(
-            workspace.ownerUserId,
-            { limit: 50 },
-          );
-          connection = selectRunnerConnection(owned.items, workspaceId, runnerHost);
-        }
+      if (!connection && options.accountResourceReader) {
+        const owned = await options.accountResourceReader.listConnections(approvedAccountId, { limit: 50 });
+        connection = selectRunnerConnection(owned.items, workspaceId, runnerHost);
       }
       if (!connection) {
         throw new OpenTofuControllerError(

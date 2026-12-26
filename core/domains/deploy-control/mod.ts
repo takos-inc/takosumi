@@ -993,14 +993,15 @@ export class OpenTofuController {
       (accountId && runner.customerOwnerAccountId === accountId)));
   }
 
-  /** Install preparation needs source_sync on the exact selected executor. */
+  /** Install preparation needs source sync and archive inspection on one executor. */
   async installSourceSyncRunnerAvailable(profileId: string): Promise<boolean> {
     const profile = this.#configuredRunnerProfileIds.has(profileId)
       ? await this.#store.getRunnerProfile(profileId)
       : undefined;
+    const runner = profile && this.#runnerExecutors.get(profile.executorId);
     return Boolean(profile && profile.lifecycle.state === "active" &&
-      profile.availability.state === "available" &&
-      this.#runnerExecutors.get(profile.executorId)?.sourceSync);
+      profile.availability.state === "available" && runner?.sourceSync &&
+      runner.readCapsuleSourceFiles);
   }
 
   // Presentation only. An unlabelled OSS default has no implied commercial

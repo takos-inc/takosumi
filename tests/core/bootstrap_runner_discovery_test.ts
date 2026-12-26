@@ -7,6 +7,8 @@ import {
 import { createTakosumiService } from "../../core/bootstrap.ts";
 import type { OpenTofuRunner } from "../../core/domains/deploy-control/mod.ts";
 import { InMemoryOpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
+import { createDefaultRunnerProfiles } from "../../core/domains/deploy-control/runner_profiles.ts";
+import { seedCapsuleModel } from "../helpers/deploy-control/model_fixture.ts";
 
 const ORIGIN = "https://takosumi.example.test";
 
@@ -131,6 +133,47 @@ test("discovery advertises the OpenTofu runner when a default runner is configur
   });
   expect(features.opentofu_runner).toBe(true);
   expect(adapters.opentofu).toBe(true);
+});
+
+test("compatibility inspection uses the selected customer executor and a physical lease", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  const seeded = await seedCapsuleModel(store, {
+    workspaceId: "ws_selected_read", sourceId: "src_selected_read", capsuleId: "cap_selected_read",
+    installConfigId: "cfg_selected_read", installConfig: { runnerId: "opentofu-customer" },
+  });
+  expect(store.setCapsuleOwnership({ capsuleId: seeded.capsule.id, ownerAccountId: "account_1",
+    ownershipEpoch: 1, managementState: "active", managementEpoch: 0,
+    storageRoot: `apps/${seeded.capsule.id}` })).toBe(true);
+  const base = createDefaultRunnerProfiles(1_000)[0]!;
+  const customerProfile = { ...base, id: "opentofu-customer", name: "Customer Runner",
+    executorId: "opentofu.customer", stateBackend: { kind: "operator-managed" as const,
+      ref: "state://takosumi/customer", lock: { kind: "operator" as const, ref: "lock://takosumi/customer" } } };
+  let defaultReads = 0;
+  let customerReads = 0;
+  const defaultRunner = { ...unusedRunner(), readCapsuleSourceFiles: async () => {
+    defaultReads += 1; return [{ path: "main.tf", text: "terraform {}" }];
+  } };
+  const customerRunner = { ...unusedRunner(), sourceSync: async () => { throw new Error("not used"); },
+    readCapsuleSourceFiles: async (_job: unknown, control?: { runLease?: { leaseToken: string } }) => {
+      customerReads += 1;
+      expect(control?.runLease?.leaseToken).toMatch(/^[0-9a-f]{32}$/u);
+      return [{ path: "main.tf", text: "terraform {}" }];
+    } };
+  const { operations } = await createTakosumiService({
+    authorizeInterfaceBearer: () => undefined, role: "takosumi-api",
+    runtimeEnv: { TAKOSUMI_DEV_MODE: "1" }, opentofuControlStore: store,
+    opentofuRunner: defaultRunner, opentofuRunnerExecutors: new Map([["opentofu.customer", customerRunner]]),
+    runnerProfiles: [base, customerProfile],
+  });
+  const response = await operations.createSourceCompatibilityCheck(seeded.source.id,
+    { sourceSnapshotId: seeded.snapshot.id, capsuleId: seeded.capsule.id }, { kind: "fresh" });
+  expect(response.run.status).toBe("succeeded");
+  expect(customerReads).toBe(1);
+  expect(defaultReads).toBe(0);
+  await expect(operations.readSourceSnapshotFiles(seeded.snapshot.id)).rejects.toMatchObject({
+    details: { reason: "runner_profile_unavailable" },
+  });
+  expect(defaultReads).toBe(0);
 });
 
 test("a paid host can require a saved execution choice without hiding the configured profile", async () => {

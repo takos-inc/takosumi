@@ -49,7 +49,10 @@ function makeManager(options: {
   fetchImpl: typeof fetch;
   runnerPresets?: string;
   onMint?: (connectionIds: readonly string[] | undefined) => void;
-  authorizeSourceSync?: (runId: string, workspaceId: string) => Promise<boolean>;
+  onListOwned?: (accountId: string) => void;
+  authorizeSourceSync?: (runId: string, workspaceId: string, leaseToken?: string) => Promise<string | undefined>;
+  authorizeCompatibilityCheck?: (runId: string, workspaceId: string, leaseToken?: string) => Promise<string | undefined>;
+  authorizeCapsuleRun?: (capsuleId: string, workspaceId: string) => Promise<string | undefined>;
 }) {
   return createTakoformEphemeralRunnerManager({
     env: {
@@ -68,10 +71,13 @@ function makeManager(options: {
           : undefined,
     },
     accountResourceReader: {
-      listConnections: async () => ({
+      listConnections: async (accountId) => {
+        options.onListOwned?.(accountId);
+        return {
         items: options.ownedConnections ?? [],
         hasMore: false,
-      }),
+        };
+      },
     },
     vault: {
       mint: async (_workspaceId, _providers, selection) => {
@@ -84,7 +90,9 @@ function makeManager(options: {
         };
       },
     },
-    authorizeSourceSync: options.authorizeSourceSync ?? (async () => true),
+    authorizeSourceSync: options.authorizeSourceSync ?? (async () => "acct_owner_1"),
+    authorizeCompatibilityCheck: options.authorizeCompatibilityCheck ?? (async () => "acct_owner_1"),
+    authorizeCapsuleRun: options.authorizeCapsuleRun ?? (async () => "acct_owner_1"),
     fetchImpl: options.fetchImpl,
     pollIntervalMs: 10,
     sleep: async () => {},
@@ -127,16 +135,49 @@ describe("takoformRunnerRequired", () => {
 });
 
 describe("createTakoformEphemeralRunnerManager", () => {
+  test("an unselected Capsule cannot start a paid Host task", async () => {
+    let minted = false;
+    let fetched = false;
+    const manager = makeManager({
+      authorizeCapsuleRun: async () => undefined,
+      onMint: () => { minted = true; },
+      fetchImpl: (async () => { fetched = true; return Response.json({}); }) as typeof fetch,
+    });
+    await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1",
+      runId: "run_unselected_capsule", action: "plan" }))
+      .rejects.toMatchObject({ details: { reason: "runner_profile_unavailable" } });
+    expect(minted).toBe(false);
+    expect(fetched).toBe(false);
+  });
+
   test("refuses source sync without a saved execution authorization before credential mint or billing", async () => {
     let minted = false;
     let fetched = false;
     const manager = makeManager({
-      authorizeSourceSync: async () => false,
+      authorizeSourceSync: async () => undefined,
       onMint: () => { minted = true; },
       fetchImpl: (async () => { fetched = true; return Response.json({}); }) as typeof fetch,
     });
     await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_unselected", action: "source_sync" }))
       .rejects.toMatchObject({ details: { reason: "runner_profile_unavailable" } });
+    expect(minted).toBe(false);
+    expect(fetched).toBe(false);
+  });
+
+  test("a lost compatibility lease never mints a Host credential or starts billing", async () => {
+    let minted = false;
+    let fetched = false;
+    const manager = makeManager({
+      authorizeCompatibilityCheck: async (runId, workspaceId, token) => {
+        expect([runId, workspaceId, token]).toEqual(["ccr_lostlease", "ws_1", "lost_lease_token_0123456789"]);
+        return undefined;
+      },
+      onMint: () => { minted = true; },
+      fetchImpl: (async () => { fetched = true; return Response.json({}); }) as typeof fetch,
+    });
+    await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "ccr_lostlease",
+      runLease: { runId: "ccr_lostlease", leaseToken: "lost_lease_token_0123456789" },
+      action: "compatibility_check" })).rejects.toMatchObject({ details: { reason: "runner_profile_unavailable" } });
     expect(minted).toBe(false);
     expect(fetched).toBe(false);
   });
@@ -195,7 +236,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
       onMint: () => { minted = true; },
       fetchImpl: (async () => { fetched = true; return Response.json({}); }) as typeof fetch,
     });
-    await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_expired", action: "plan" }))
+    await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1", runId: "run_expired", action: "plan" }))
       .rejects.toMatchObject({ details: { reason: "takoserver_connection_required" } });
     expect(minted).toBe(false);
     expect(fetched).toBe(false);
@@ -226,7 +267,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     });
     let caught: unknown;
     try {
-      await manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_1", action: "plan" });
+      await manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1", runId: "run_1", action: "plan" });
     } catch (error) {
       caught = error;
     }
@@ -289,7 +330,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
     });
     let caught: unknown;
     try {
-      await manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_3", action: "plan" });
+      await manager.provisionForWorkspace({ workspaceId: "ws_1", capsuleId: "cap_1", runId: "run_3", action: "plan" });
     } catch (error) {
       caught = error;
     }
@@ -358,6 +399,7 @@ describe("createTakoformEphemeralRunnerManager", () => {
 
     const lease = await manager.provisionForWorkspace({
       workspaceId: "ws_1",
+      capsuleId: "cap_1",
       runId: "run_happy_1",
       action: "apply",
     });
@@ -388,11 +430,13 @@ describe("createTakoformEphemeralRunnerManager", () => {
     expect(deletedHeaders?.get("authorization")).toBe("Bearer host-token-fixture");
   });
 
-  test("falls back to personal Takoserver connection via workspace owner accountResourceReader", async () => {
+  test("personal Runner credentials follow the app owner, never the Workspace owner", async () => {
     let cleanedUp = false;
+    let queriedAccount: string | undefined;
     const manager = makeManager({
       connections: [],
-      workspaceOwnerUserId: "acct_owner_1",
+      workspaceOwnerUserId: "another_workspace_owner",
+      onListOwned: (accountId) => { queriedAccount = accountId; },
       ownedConnections: [
         takoformConnection({
           id: "conn_personal_1",
@@ -442,12 +486,35 @@ describe("createTakoformEphemeralRunnerManager", () => {
 
     const lease = await manager.provisionForWorkspace({
       workspaceId: "ws_1",
+      capsuleId: "cap_1",
       runId: "run_personal_1",
       action: "plan",
     });
     expect(lease.resourceUid).toBe("res_personal_1");
+    expect(queriedAccount).toBe("acct_owner_1");
     await lease.cleanup();
     expect(cleanedUp).toBe(true);
+  });
+
+  test("pre-app source sync uses the admitted actor's personal Host connection", async () => {
+    let queriedAccount: string | undefined;
+    let minted: readonly string[] | undefined;
+    const manager = makeManager({
+      connections: [], workspaceOwnerUserId: "another_workspace_owner",
+      ownedConnections: [takoformConnection({ id: "conn_installer", scope: "personal", workspaceId: undefined,
+        ownerAccountId: "acct_owner_1" })],
+      onListOwned: (accountId) => { queriedAccount = accountId; },
+      onMint: (ids) => { minted = ids; },
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        if (String(input) === `${HOST_ORIGIN}/.well-known/takoform`) return Response.json({ baseUrl: BASE_URL });
+        if (String(input) === `${BASE_URL}/billing/status`) return Response.json({ paymentMethodReady: false });
+        throw new Error(`unexpected request ${String(input)}`);
+      }) as typeof fetch,
+    });
+    await expect(manager.provisionForWorkspace({ workspaceId: "ws_1", runId: "run_preapp", action: "source_sync" }))
+      .rejects.toMatchObject({ details: { reason: "payment_required" } });
+    expect(queriedAccount).toBe("acct_owner_1");
+    expect(minted).toEqual(["conn_installer"]);
   });
 });
 

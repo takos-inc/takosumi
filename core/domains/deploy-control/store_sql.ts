@@ -3846,6 +3846,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
   async beginCompatibilityCheckRun(
     inputRun: Run,
     inputExpectedWorkspaceManagementAuthority: WorkspaceManagementAuthority,
+    leaseToken?: string,
   ): Promise<BeginCompatibilityCheckRunResult> {
     const {
       run,
@@ -3858,6 +3859,8 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     assertCompatibilityCheckRunAdmissionInput(
       run,
       expectedWorkspaceManagementAuthority,
+      leaseToken,
+      true,
     );
     return await this.#client.transaction(async (transaction) => {
       // Workspace is the outer lock for a new compatibility analysis. Existing
@@ -3892,6 +3895,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         const current = pgCompatibilityRunFromAdmissionRow(existingRow);
         if (
           current === undefined ||
+          existingRow.leaseToken !== (leaseToken ?? null) ||
           !compatibilityCheckRunAdmissionMatches(
             current,
             run,
@@ -3920,7 +3924,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           (id, kind, space_id, source_id, installation_id, status,
            lease_token, heartbeat_at, created_at, run_json)
          select $1, $2, workspace.id, $4, $5, $6,
-                null, $7, $8, $9::jsonb
+                $11, $7, $8, $9::jsonb
            from takosumi_workspaces as workspace
           where workspace.id = $3
             and workspace.management_state = 'active'
@@ -3938,6 +3942,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           String(run.createdAt),
           JSON.stringify(stored),
           expectedWorkspaceManagementAuthority.managementEpoch,
+          leaseToken ?? null,
         ],
       );
       if (inserted.rows.length > 0) {
@@ -3951,6 +3956,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         ? pgCompatibilityRunFromAdmissionRow(currentRow)
         : undefined;
       return currentRow !== undefined && current !== undefined &&
+          currentRow.leaseToken === (leaseToken ?? null) &&
           compatibilityCheckRunAdmissionMatches(
             current,
             run,
@@ -4008,6 +4014,9 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           return { status: "conflict" as const };
         }
         if (runRow === undefined || current === undefined) {
+          return { status: "conflict" as const };
+        }
+        if (runRow.status === "running" && runRow.leaseToken !== (input.leaseToken ?? null)) {
           return { status: "conflict" as const };
         }
 
@@ -4127,7 +4136,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
               and run.source_id is not distinct from $6
               and run.installation_id is not distinct from $7
               and run.status = 'running'
-              and run.lease_token is null
+              and run.lease_token is not distinct from $10
               and run.heartbeat_at is not distinct from $2
               and run.created_at = $8
               and run.run_json = $9::jsonb
@@ -4142,6 +4151,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
             input.expectedRunningRun.capsuleId ?? null,
             String(input.expectedRunningRun.createdAt),
             JSON.stringify(current),
+            input.leaseToken ?? null,
           ],
         );
         if (updated.rows.length === 0) {
@@ -12960,7 +12970,7 @@ function pgCompatibilityRunFromAdmissionRow(
       run.workspaceId === row.workspaceId &&
       run.type === RUN_KIND_COMPATIBILITY_CHECK &&
       run.status === row.status &&
-      row.leaseToken === null &&
+      (row.status === "running" || row.leaseToken === null) &&
       (row.heartbeatAt === undefined ||
         (row.heartbeatAt === null
           ? run.heartbeatAt === undefined || run.heartbeatAt === null

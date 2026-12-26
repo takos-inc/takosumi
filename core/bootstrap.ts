@@ -41,6 +41,8 @@ import type { ArtifactReferenceAllocator } from "./adapters/storage/artifact-ref
 import { currentRuntime } from "./shared/runtime/index.ts";
 import { createRoleReadinessProbes } from "./bootstrap/readiness.ts";
 import { mapVaultError } from "./domains/deploy-control/errors.ts";
+import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID } from "./domains/deploy-control/runner_profiles.ts";
+import { RUN_HEARTBEAT_STALE_MS } from "./domains/deploy-control/run_lifecycle.ts";
 import {
   type EnqueueRun,
   OpenTofuControllerError,
@@ -1419,31 +1421,83 @@ export async function createTakosumiService(
     ...(options.artifactReferenceAllocator
       ? { artifactReferenceAllocator: options.artifactReferenceAllocator }
       : {}),
-    ...(options.opentofuRunner?.readCapsuleSourceFiles
+    ...(options.opentofuRunner?.readCapsuleSourceFiles ||
+      [...(options.opentofuRunnerExecutors?.values() ?? [])].some((runner) => runner.readCapsuleSourceFiles)
       ? {
           readCapsuleSourceFiles: async (snapshot, fileOptions) => {
-            const sourceWorkspaceId = (
-              await sharedOpenTofuStore.getSource(snapshot.sourceId)
-            )?.workspaceId;
-            return options.opentofuRunner!.readCapsuleSourceFiles!({
+            const source = await sharedOpenTofuStore.getSource(snapshot.sourceId);
+            const sourceWorkspaceId = source?.workspaceId;
+            const runId = fileOptions?.runId ?? `source_files_${crypto.randomUUID().replaceAll("-", "")}`;
+            const lease = fileOptions?.runLease;
+            const admitted = lease ? await sharedOpenTofuStore.getCompatibilityCheckRun(runId) : undefined;
+            if (lease && (!admitted || admitted.type !== "compatibility_check" ||
+              admitted.status !== "running" || admitted.id !== lease.runId ||
+              !admitted.runnerProfileId || !admitted.actorAccountId || !admitted.ownerCapsuleId ||
+              !Number.isSafeInteger(admitted.heartbeatAt) ||
+              admitted.sourceId !== snapshot.sourceId || admitted.sourceSnapshotId !== snapshot.id ||
+              admitted.workspaceId !== sourceWorkspaceId || admitted.sourceArchiveRef !== snapshot.archiveRef ||
+              admitted.modulePath !== (fileOptions?.modulePath ?? ".") ||
+              admitted.requireProviderMirror !== (fileOptions?.requireProviderMirror === true) ||
+              JSON.stringify([...new Set(admitted.allowedProviders ?? [])].sort()) !==
+                JSON.stringify([...new Set(fileOptions?.allowedProviders ?? [])].sort()))) {
+              throw new OpenTofuControllerError("failed_precondition", "Compatibility execution identity changed.",
+                { reason: "runner_profile_unavailable" });
+            }
+            if (!lease) {
+              const originRun = await sharedOpenTofuStore.getSourceSyncRun(snapshot.fetchedByRunId);
+              const capsule = source?.ownerCapsuleId
+                ? await sharedOpenTofuStore.getCapsule(source.ownerCapsuleId) : undefined;
+              const currentConfig = capsule
+                ? await sharedOpenTofuStore.getInstallConfig(capsule.installConfigId) : undefined;
+              if (options.requireExplicitInstallRunnerSelection || originRun?.runnerProfileId ||
+                currentConfig?.runnerId) {
+                throw new OpenTofuControllerError("failed_precondition", "Review the execution destination before inspecting source files.",
+                  { reason: "runner_profile_unavailable" });
+              }
+            }
+            const profile = admitted?.runnerProfileId
+              ? await sharedOpenTofuStore.getRunnerProfile(admitted.runnerProfileId) : undefined;
+            if (admitted?.runnerProfileId && (!profile || profile.lifecycle.state !== "active" ||
+              profile.availability.state !== "available")) {
+              throw new OpenTofuControllerError("failed_precondition", "The selected execution destination is unavailable.",
+                { reason: "runner_profile_unavailable" });
+            }
+            const runner = profile?.executorId === DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID
+              ? options.opentofuRunner
+              : profile ? options.opentofuRunnerExecutors?.get(profile.executorId) : options.opentofuRunner;
+            if (!runner?.readCapsuleSourceFiles) {
+              throw new OpenTofuControllerError("failed_precondition", "The selected Runner cannot inspect the source archive.",
+                { reason: "runner_capability_missing" });
+            }
+            const deadlineAt = admitted?.startedAt && admitted.heartbeatAt
+              ? Math.min(Date.parse(admitted.startedAt) + 15 * 60_000,
+                admitted.heartbeatAt + RUN_HEARTBEAT_STALE_MS) : undefined;
+            return runner.readCapsuleSourceFiles({
               // Separate compatibility requests may inspect the same immutable
               // snapshot concurrently from different service isolates. The
               // ledger Run id keeps their runner workspaces independent.
-              runId:
-                fileOptions?.runId ??
-                `source_files_${crypto.randomUUID().replaceAll("-", "")}`,
+              runId,
               ...(sourceWorkspaceId ? { workspaceId: sourceWorkspaceId } : {}),
+              ...(admitted?.sourceId ? { sourceId: admitted.sourceId } : {}),
+              ...(admitted?.runnerProfileId ? { runnerProfileId: admitted.runnerProfileId } : {}),
+              ...(profile ? { runnerProfile: profile } : {}),
+              ...(admitted?.actorAccountId ? { actorAccountId: admitted.actorAccountId } : {}),
+              ...(admitted?.ownerCapsuleId ? { ownerCapsuleId: admitted.ownerCapsuleId } : {}),
+              ...(admitted?.ownershipEpoch !== undefined ? { ownershipEpoch: admitted.ownershipEpoch } : {}),
+              ...(admitted?.appManagementEpoch !== undefined ? { appManagementEpoch: admitted.appManagementEpoch } : {}),
+              ...(admitted?.installPlanId ? { installPlanId: admitted.installPlanId } : {}),
+              ...(admitted?.sourceArchiveRef ? { sourceArchiveRef: admitted.sourceArchiveRef } : {}),
               sourceSnapshot: snapshot,
-              ...(fileOptions?.modulePath
-                ? { modulePath: fileOptions.modulePath }
+              ...(admitted?.modulePath ?? fileOptions?.modulePath
+                ? { modulePath: admitted?.modulePath ?? fileOptions?.modulePath }
                 : {}),
-              ...(fileOptions?.requireProviderMirror
+              ...(admitted?.requireProviderMirror ?? fileOptions?.requireProviderMirror
                 ? { requireProviderMirror: true }
                 : {}),
-              ...(fileOptions?.allowedProviders !== undefined
-                ? { allowedProviders: [...fileOptions.allowedProviders] }
+              ...((admitted?.allowedProviders ?? fileOptions?.allowedProviders) !== undefined
+                ? { allowedProviders: [...(admitted?.allowedProviders ?? fileOptions!.allowedProviders!)] }
                 : {}),
-            });
+            }, lease ? { runLease: lease, ...(deadlineAt ? { deadlineAt } : {}) } : undefined);
           },
         }
       : {}),

@@ -629,6 +629,17 @@ export interface Run {
   readonly type: RunType;
   readonly status: RunStatus;
   readonly sourceSnapshotId?: string;
+  /** Value-free compatibility execution identity, present only on newly leased checks. */
+  readonly runnerProfileId?: string;
+  readonly actorAccountId?: string;
+  readonly ownerCapsuleId?: string;
+  readonly ownershipEpoch?: number;
+  readonly appManagementEpoch?: number;
+  readonly sourceArchiveRef?: string;
+  readonly modulePath?: string;
+  readonly requireProviderMirror?: boolean;
+  readonly allowedProviders?: readonly string[];
+  readonly installPlanId?: string;
   /** Read-only historical reference; current Runs never create this link. */
   readonly dependencySnapshotId?: string;
   readonly compatibilityReportId?: string;
