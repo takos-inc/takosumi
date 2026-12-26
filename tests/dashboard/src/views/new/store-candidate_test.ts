@@ -11,10 +11,10 @@ const listing = { base, listingId: "tako/takos" };
 
 test("only the reviewed staging modules offer their immutable Edge v2 candidates", () => {
   const approved = [
-    ["tako/takos", "https://github.com/takos-inc/takos", "deploy/takoform-edge-v2", "c6351cf835c579cc8f86a26cdf2536b8816a7f21"],
+    ["tako/takos", "https://github.com/takos-inc/takos", "deploy/takoform-edge-v2", "55b8bd7de2793fffa0009a335c9ca1275c3bb1de"],
     ["tako/takos-storage", "https://github.com/takos-inc/takos-storage", "deploy/takoform-edge-v2", "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba"],
     ["tako/takos-office", "https://github.com/takos-inc/takos-office", "deploy/takoform-edge-v2", "c2bc849a34ef87fa91158ab7123ac66c1021201e"],
-    ["tako/yurucommu", "https://github.com/takos-inc/yurucommu", "deploy/takoform-edge-v2", "0759af35530e8a671d946649a43c3f523a979773"],
+    ["tako/yurucommu", "https://github.com/takos-inc/yurucommu", "deploy/takoform-edge-v2", "9c503f175147c39ae1d44eb7d13c506b282b8947"],
     ["tako/yurumeet", "https://github.com/takos-inc/yurumeet", "deploy/takoform-edge-v2", "b43fe5321125abbc062dd59b0c842af258323ef8"],
     ["tako/takos-git", "https://github.com/takos-inc/takos-git", "deploy/takoform-edge-v2", "be2ce965cdcbccccecfa0cafb3295ae95ecdb755"],
     ["tako/homer", "https://github.com/takos-inc/homer", "deploy/takoform-edge-v2", "9f26a5a0d7d6f9d5deedc956d0710134727f3df6"],
