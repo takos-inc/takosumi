@@ -231,6 +231,11 @@ export default function StorePage(props: StorePageProps) {
           rows.splice(slot++, 0, { ...item, stage: "refreshing" });
         }
       }
+      // The first authorized read may already be complete, with no previous
+      // activity to keep while the installed inventory catches up.
+      const completed = update.completion;
+      if (completed?.capsuleId && !ids.has(completed.capsuleId) &&
+        !rows.some(row => row.attemptId === completed.attemptId)) rows.push(completed);
     }
     return rows;
   }, []);
@@ -276,7 +281,7 @@ export default function StorePage(props: StorePageProps) {
   };
   // Selecting a listing card opens its read-only detail page.
   const choose = (listing: TcsListing) => openStoreListing(listing, false);
-  // Clicking the card's primary Install button arms a 1-tap direct install.
+  // The primary action opens detail and rechecks the inventory before offering Install.
   const checkingInstalls = (listing: TcsListing) =>
     props.installActivity.loading(listing.source.url) || props.installActivity.unavailable(listing.source.url) ||
     relatedStoreInstalls(storeInstallActivities(),

@@ -115,6 +115,7 @@ export function followInstallActivity(
       readonly capsuleIds: readonly string[];
       readonly unresolved?: boolean;
       readonly verifiedCompleted?: boolean;
+      readonly completion?: VerifiedInstallActivity;
     }>();
     return {
       scope, ownsScope, sessionIsCurrent, repositories: useTabBrowse(undefined)?.memory.installRepositories,
@@ -188,7 +189,7 @@ export function followInstallActivity(
         done.add(attemptId);
         forgetInstallActivity(scope, attemptId);
       };
-      let completed: string | undefined;
+      let completed: VerifiedInstallActivity | undefined;
       try {
         const result = await getGitInstallPlan(attemptId, {
           signal: controller.signal, isCurrent: isAttemptCurrent, omitReviewSummary: true,
@@ -212,6 +213,17 @@ export function followInstallActivity(
         // A read from Home can overtake the pending PATCH or a reviewed
         // Apply. Do not freeze that older answer as the final decision.
         const fresh = Date.now() - (rememberedAt.get(attemptId) ?? 0) < ACCEPTANCE_CHECK_MS;
+        const activity = (stage: InstallActivityStage): VerifiedInstallActivity => ({
+          attemptId, workspaceId: plan.workspaceId,
+          ...(plan.capsuleId ? { capsuleId: plan.capsuleId } : {}),
+          source: { url: plan.source.url, path: plan.source.path, ref: plan.source.ref },
+          ...(plan.installModulePath ?? plan.options.modulePath
+            ? { modulePath: plan.installModulePath ?? plan.options.modulePath }
+            : {}),
+          label: humanActivityLabel(plan.capsule.name, plan.source.url),
+          stage,
+          href: `/new?installPlan=${encodeURIComponent(attemptId)}`,
+        });
         const stage = result.backgroundInstall?.stage;
         let verifiedStage: InstallActivityStage | undefined;
         if (result.backgroundInstall) {
@@ -225,7 +237,7 @@ export function followInstallActivity(
           }
           if (stage === "complete") {
             remove();
-            completed = plan.capsuleId;
+            completed = activity("refreshing");
             return;
           }
           if (stage === "failed") {
@@ -238,7 +250,7 @@ export function followInstallActivity(
                 if (app.capsuleId === plan.capsuleId && app.workspaceId === plan.workspaceId) {
                   if (app.applied && app.state === "installed") {
                     remove();
-                    completed = app.capsuleId;
+                    completed = activity("refreshing");
                     return;
                   }
                   if (app.state === "installing") {
@@ -270,7 +282,7 @@ export function followInstallActivity(
           if (!isAttemptCurrent() || app.capsuleId !== plan.capsuleId || app.workspaceId !== plan.workspaceId) return;
           if (app.applied && app.state === "installed") {
             remove();
-            completed = app.capsuleId;
+            completed = activity("refreshing");
             return;
           }
           const latest = app.progress.run ?? app.latestRun;
@@ -308,17 +320,7 @@ export function followInstallActivity(
         }
         if ((verifiedStage === "review" && !fresh) || verifiedStage === "failed") done.add(attemptId);
         rememberInstallRepository(repositories, scope, { attemptId, at }, plan, active.sessionIsCurrent);
-        resolved.set(attemptId, {
-          attemptId, workspaceId: plan.workspaceId,
-          ...(plan.capsuleId ? { capsuleId: plan.capsuleId } : {}),
-          source: { url: plan.source.url, path: plan.source.path, ref: plan.source.ref },
-          ...(plan.installModulePath ?? plan.options.modulePath
-            ? { modulePath: plan.installModulePath ?? plan.options.modulePath }
-            : {}),
-          label: humanActivityLabel(plan.capsule.name, plan.source.url),
-          stage: verifiedStage,
-          href: `/new?installPlan=${encodeURIComponent(attemptId)}`,
-        });
+        resolved.set(attemptId, activity(verifiedStage));
       } catch (failure) {
         // A transient failure is not evidence that the attempt ended.
         if (!isAttemptCurrent()) return;
@@ -331,7 +333,9 @@ export function followInstallActivity(
       } finally {
         if (current()) batch(() => {
           publish();
-          if (completed) active.notifyInventory({ capsuleIds: [completed], verifiedCompleted: true });
+          if (completed?.capsuleId) {
+            active.notifyInventory({ capsuleIds: [completed.capsuleId], verifiedCompleted: true, completion: completed });
+          }
         });
       }
     };

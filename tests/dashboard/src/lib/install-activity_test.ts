@@ -301,7 +301,15 @@ describe("install activity pointers", () => {
         await settle(50);
         expect(reader.activities()).toEqual([]);
         expect(readInstallActivityIds(owner)).toEqual([]);
-        expect(reader.inventoryChange()).toEqual({ capsuleIds: [CAPSULE_ID], verifiedCompleted: true });
+        expect(reader.inventoryChange()).toEqual({
+          capsuleIds: [CAPSULE_ID],
+          verifiedCompleted: true,
+          completion: {
+            attemptId: ATTEMPT_ID, workspaceId: owner.workspaceId, capsuleId: CAPSULE_ID,
+            source: { url: "https://example.test/team/notes.git", path: ".", ref: "HEAD" },
+            label: "notes", stage: "refreshing", href: `/new?installPlan=${ATTEMPT_ID}`,
+          },
+        });
       } finally {
         dispose();
       }

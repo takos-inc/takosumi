@@ -244,8 +244,6 @@ export default function AppInstallPage(props: {
     storeBase(pickedListing.primaryServer) === entryDirectInstall.base &&
     tcsListingIdentity(pickedListing.source) === entryDirectInstall.sourceIdentity
       ? entryDirectInstall : undefined;
-  // A Store handoff opens the candidate; it never starts paid preparation.
-  const directInstallPending = () => false;
   const attemptId = createMemo(() => installAttemptId(location.search));
   const handoff = createMemo(() => appHandoffFromSearch(location.search));
   const prefill = createMemo(() => parseInstallPrefill(withoutInstallContext(location.search)));
@@ -504,6 +502,8 @@ export default function AppInstallPage(props: {
       return result;
     },
   );
+  // The Store handoff checks for duplicates. Only a click can start preparation.
+  const directInstallPending = () => Boolean(matchedDirectInstall) && !attemptId() && installedApps.loading;
   createEffect(on(props.installActivity.inventoryChange, (change) => {
     if (change && !attemptId()) void refetchInstalledApps();
   }, { defer: true }));
