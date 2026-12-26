@@ -11,6 +11,8 @@
 //   bun run deploy -- takosumi-platform-staging-code apply --config <absolute>
 //   bun run deploy -- takosumi-platform-staging-code resume --config <absolute> --version <uuid> --tag <tag> --predecessor <uuid>
 //   bun run deploy -- takosumi-platform-staging-code confirm --config <absolute> --version <uuid> --tag <tag> --entry-digest <sha256:hex>
+//   bun run deploy -- takosumi-platform-staging-federated-assertion plan --config <absolute> --predecessor <uuid> --issuer-version <uuid>
+//   bun run deploy -- takosumi-platform-staging-federated-assertion apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex>
 //   bun run deploy -- takosumi-platform-staging-topology plan --config <absolute> --predecessor <uuid> --issuer-version <uuid>
 //   bun run deploy -- takosumi-platform-staging-topology apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --confirmation <sha256:hex> --reviewer operator:<name>
 //   To reconcile a known staging upload, supply --resume-version <uuid> --resume-tag <tag> to both topology plan and apply.
@@ -78,6 +80,7 @@ const PLATFORM_STAGING_TOPOLOGY = {
 const INSTALL_LIMITS = "takosumi-platform-staging-install-limits";
 const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
 const CAPSULE_OWNER_SUBJECT = "takosumi-platform-staging-capsule-owner-subject";
+const FEDERATED_ASSERTION_ISSUER = "takosumi-platform-staging-federated-assertion";
 const RUNNER_BILLING = "takosumi-platform-staging-runner-billing";
 const RUNNER_READER = "takosumi-platform-staging-runner-reader";
 const NEXT_HANDLERS = "takosumi-platform-staging-next-handlers";
@@ -311,6 +314,19 @@ const CONTRACT = {
         "post-conditions": "verify only the staging Auth service binding was added and the pinned issuer still serves all traffic",
         reversal: "restore the preceding staging Platform Version and config before reverting Auth",
         "failure-handling": "stop on issuer, handler or configuration drift and reconcile serving history before recovery",
+      },
+    },
+    {
+      surface: FEDERATED_ASSERTION_ISSUER,
+      target: PLATFORM_STAGING_CODE.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "pin the exact already-converted no-container staging predecessor, clean source and dashboard/Worker digests plus the sole 100-percent serving Auth issuer Version",
+        "independent-review": "review the one new private TAKOSUMI_FEDERATED_ASSERTION_ISSUER Service Binding and the Auth AccountsFederatedAssertion issueForHostedSession RPC, with no signer JWK copied to Platform",
+        "post-conditions": "read the candidate and sole serving Version back with unchanged D1, Durable Object and R2 identities, secret names, routes and nonversioned settings; verify only the one reviewed Service was added and the issuer still serves the pinned Version",
+        reversal: "restore the preceding staging Platform Version before removing the Auth entrypoint, after separately checking dependent sessions and schema compatibility",
+        "failure-handling": "refuse predecessor, issuer handler, config, secret or artifact drift before upload and never retry ambiguous upload or activation without provider history reconciliation",
       },
     },
     {
@@ -768,6 +784,12 @@ if (selected === NEXT_ACCOUNT) {
 if (selected === CAPSULE_OWNER_SUBJECT) {
   const { runPlatformCapsuleOwnerSubjectActivation } = await import("./platform-worker-release.ts");
   await runPlatformCapsuleOwnerSubjectActivation(process.argv.slice(3), "staging");
+  process.exit(0);
+}
+
+if (selected === FEDERATED_ASSERTION_ISSUER) {
+  const { runPlatformFederatedAssertionActivation } = await import("./platform-worker-release.ts");
+  await runPlatformFederatedAssertionActivation(process.argv.slice(3), "staging");
   process.exit(0);
 }
 

@@ -13,6 +13,7 @@ import {
   dashboardAssetTreeSeal,
   hasCorePlatformDiscovery,
   hasHostedDiscovery,
+  hasFederatedAssertionHandler,
   injectPlatformExecutionEvidencePins,
   matchesHostedRenewableEnvDescriptor,
   inspectPlatformWorkerStatus,
@@ -36,6 +37,7 @@ import {
   runPlatformRunnerReaderRelease,
   runPlatformNextAccountActivation,
   runPlatformCapsuleOwnerSubjectActivation,
+  runPlatformFederatedAssertionActivation,
   runPlatformRunnerBillingActivation,
   runPlatformWorkerLoginAdmissionRelease,
   runPlatformStartupRead,
@@ -1793,6 +1795,131 @@ test("external OIDC staging Version and status do not claim a Runner Container",
     expect(status).not.toHaveProperty("container");
     expect(status).not.toHaveProperty("runnerImage");
     expect(operations).toEqual(["deployments status", "versions view", "deployments status"]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("federated assertion activation adds one private Auth binding to an already converted staging Version", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "takosumi-federated-service-"));
+  const configPath = join(directory, "wrangler.staging.toml");
+  const dashboardPath = join(directory, "dashboard/dist");
+  mkdirSync(dashboardPath, { recursive: true });
+  writeFileSync(join(dashboardPath, "index.html"), "staging dashboard");
+  const service = '\n[[services]]\nbinding = "TAKOSUMI_FEDERATED_ASSERTION_ISSUER"\nservice = "takosumi-auth-staging"\nentrypoint = "AccountsFederatedAssertion"\n';
+  const limiters = '\n[[ratelimits]]\nname = "HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER"\nnamespace_id = "2026111401"\n[ratelimits.simple]\nlimit = 60\nperiod = 60\n[[ratelimits]]\nname = "HOSTED_OIDC_LOGIN_IP_RATE_LIMITER"\nnamespace_id = "2026111402"\n[ratelimits.simple]\nlimit = 10\nperiod = 60\n';
+  const source = codeConfigSource()
+    .replace('[[services]]\nbinding = "HOSTED"\nservice = "takosumi-hosted-staging"',
+      '[[services]]\nbinding = "TAKOSUMI_CAPSULE_OWNER_SUBJECT"\nservice = "takosumi-auth-staging"\nentrypoint = "CapsuleOwnerSubject"')
+    .replace(/^TAKOSUMI_PLATFORM_EXTENSIONS = .*$/mu, 'TAKOSUMI_PLATFORM_EXTENSIONS = "[]"')
+    .replace(/^\[\[containers\]\]\nclass_name = "OpenTofuRunnerObject"\nimage = "[^"]+"\n/mu, "")
+    .replace('[vars]\n', '[vars]\nTAKOSUMI_SHARED_AUTH_PROFILE = "shared-account"\nTAKOSUMI_SHARED_AUTH_ORIGIN = "https://app-staging.takosumi.com"\nTAKOSUMI_SHARED_AUTH_ISSUER = "https://auth-staging.takos.jp"\nTAKOSUMI_TAKOFORM_RUNNER_MODE = "required"\n')
+    .replace('name = "takosumi-staging"\n', `name = "takosumi-staging"\naccount_id = "${"a".repeat(32)}"\n`) + service + limiters;
+  const before = source.replace(service, "");
+  writeFileSync(configPath, source, { mode: 0o600 });
+  const digest = `sha256:${Bun.CryptoHasher.hash("sha256", CODE_BUNDLE, "hex")}`;
+  const dashboardDigest = dashboardAssetTreeSeal(dashboardPath).digest;
+  const version = (text: string, id: string, tag: string) => {
+    const parsed = JSON.parse(codeVersionSource(text, id, { tag, message: `takosumi-platform-staging-code ${digest}` }));
+    parsed.resources.script_runtime.containers = [];
+    parsed.resources.bindings = parsed.resources.bindings.filter((binding: { name: string }) =>
+      !["TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", "TAKOSUMI_RUNNER_ARTIFACT_DIGEST", "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST"].includes(binding.name));
+    parsed.resources.bindings.push(
+      { name: "HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER", type: "ratelimit", namespace_id: "2026111401", simple: { limit: 60, period: 60 } },
+      { name: "HOSTED_OIDC_LOGIN_IP_RATE_LIMITER", type: "ratelimit", namespace_id: "2026111402", simple: { limit: 10, period: 60 } },
+    );
+    return parsed;
+  };
+  const predecessor = version(before, CODE_PREDECESSOR_ID, "old");
+  const candidate = version(source, CODE_DEPLOYED_ID, `tks-stg-code-${"1".repeat(32)}`);
+  let uploaded = 0;
+  let activated = false;
+  let issuerReads = 0;
+  const issued = { id: STATUS_VERSION_ID, resources: { script: { named_handlers: [
+    { name: "CapsuleOwnerSubject", handlers: ["ownerSubject"] },
+    { name: "AccountsFederatedAssertion", handlers: ["issueForHostedSession"] },
+  ] } } };
+  const native = codeNativeRead(source, { omitScriptContainers: true });
+  const command: PlatformReleaseCommand = async (argv) => {
+    if (argv[1] === "versions" && argv[2] === "upload" && argv.includes("--dry-run")) {
+      writeFileSync(join(argv[argv.indexOf("--outdir") + 1]!, "index.js"), CODE_BUNDLE);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "upload") {
+      uploaded++;
+      return { exitCode: 0, stdout: `Worker Version ID: ${CODE_DEPLOYED_ID}\n`, stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "deploy") {
+      activated = true;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "view") return {
+      exitCode: 0, stdout: JSON.stringify(argv[3] === CODE_DEPLOYED_ID ? candidate : predecessor), stderr: "",
+    };
+    if (argv[1] === "deployments" && argv[2] === "status") return {
+      exitCode: 0, stdout: JSON.stringify({ versions: [{ version_id: activated ? CODE_DEPLOYED_ID : CODE_PREDECESSOR_ID, percentage: 100 }] }), stderr: "",
+    };
+    if (argv[1] === "secret" && argv[2] === "list") return { exitCode: 0, stdout: JSON.stringify(CODE_SECRETS.map((name) => ({ name }))), stderr: "" };
+    throw new Error(`unexpected command ${argv.slice(1).join(" ")}`);
+  };
+  const run = async (issuer = issued) => runPlatformFederatedAssertionActivation([
+    "apply", "--config", configPath, "--predecessor", CODE_PREDECESSOR_ID,
+    "--issuer-version", STATUS_VERSION_ID, "--entry-digest", digest,
+    "--dashboard-digest", dashboardDigest,
+  ], "staging", {
+    repositoryRoot: directory,
+    command,
+    assertSelectedSource: () => "fixture-source",
+    runScopedGate: async () => {},
+    buildDashboard: async () => dashboardAssetTreeSeal(dashboardPath),
+    nonce: () => "1".repeat(32),
+    nativeRead: async (path) => {
+      if (path.endsWith(`/versions/${STATUS_VERSION_ID}`)) { issuerReads++; return { result: issuer, resultInfo: null }; }
+      if (path.endsWith("takosumi-auth-staging/deployments")) return { result: { deployments: [{ versions: [{ version_id: STATUS_VERSION_ID, percentage: 100 }] }] }, resultInfo: null };
+      if (path.includes("versions?page=1&per_page=2")) return { result: { items: uploaded
+        ? [{ id: CODE_DEPLOYED_ID, number: 2 }, { id: CODE_PREDECESSOR_ID, number: 1 }]
+        : [{ id: CODE_PREDECESSOR_ID, number: 1 }] }, resultInfo: null };
+      return native(path);
+    },
+    publicReadback: async () => {},
+    loginStartReadback: async () => {},
+  });
+  try {
+    assertConfigTargetsSource(source, "staging");
+    await runPlatformFederatedAssertionActivation([
+      "plan", "--config", configPath, "--predecessor", CODE_PREDECESSOR_ID,
+      "--issuer-version", STATUS_VERSION_ID,
+    ], "staging", {
+      repositoryRoot: directory,
+      command,
+      assertSelectedSource: () => "fixture-source",
+      runScopedGate: async () => {},
+      buildDashboard: async () => dashboardAssetTreeSeal(dashboardPath),
+    });
+    expect(uploaded).toBe(0);
+    expect(activated).toBe(false);
+    await run();
+    expect(uploaded).toBe(1);
+    expect(activated).toBe(true);
+    expect(issuerReads).toBeGreaterThan(1);
+    expect(assertPlatformWorkerStatusVersion(JSON.stringify(candidate), "takosumi-hosted-staging", CODE_DEPLOYED_ID, source))
+      .toContainEqual({ name: "TAKOSUMI_FEDERATED_ASSERTION_ISSUER", type: "service" });
+    const wrongBinding = structuredClone(candidate);
+    wrongBinding.resources.bindings.find((binding: { name: string }) =>
+      binding.name === "TAKOSUMI_FEDERATED_ASSERTION_ISSUER").entrypoint = "Other";
+    expect(() => assertPlatformWorkerStatusVersion(JSON.stringify(wrongBinding),
+      "takosumi-hosted-staging", CODE_DEPLOYED_ID, source)).toThrow("federated_assertion_mismatch");
+    expect(() => assertConfigTargetsSource(source + '\n[[services]]\nbinding = "HOSTED"\nservice = "takosumi-hosted-staging"\n',
+      "staging")).toThrow("platform_worker_release_config_source_invalid");
+    const wrongMethod = structuredClone(issued);
+    wrongMethod.resources.script.named_handlers[1]!.handlers = ["fetch"];
+    expect(hasFederatedAssertionHandler(issued, STATUS_VERSION_ID)).toBe(true);
+    expect(hasFederatedAssertionHandler(wrongMethod, STATUS_VERSION_ID)).toBe(false);
+    await expect(runPlatformFederatedAssertionActivation([
+      "apply", "--config", configPath, "--predecessor", CODE_PREDECESSOR_ID,
+      "--issuer-version", STATUS_VERSION_ID, "--entry-digest", digest,
+      "--dashboard-digest", dashboardDigest,
+    ], "production")).rejects.toThrow("platform_worker_federated_assertion_activation_arguments_invalid");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
