@@ -411,8 +411,11 @@ capacity and a `permitted` callback that checks each invocation digest and
 ticket against the host's own approval. The mTLS peer alone cannot approve
 a job. Bind the listener only on the intended private network. Never expose
 the Docker socket. Guests have no host mounts or published ports. By default
-they have no network access. Supply a source snapshot and mirror every
-required provider in the approved image.
+they have no network access. For this offline profile, supply a source
+snapshot and a separately prepared, reviewed read-only mirror. The
+standard images contain no providers. Native registry acquisition needs
+an execution profile with isolated access to the registry and its
+download endpoints.
 
 To keep a single source of approval on the customer machine, set the
 platform registration's `authorize` to `"task-owner"`. Supply `enrolled` and
@@ -447,7 +450,8 @@ additional registry hosts are outside this profile.
 
 Keep the guest's writable tmpfs non-executable. For provider binaries use
 [the unpacked mirror image](https://github.com/takos-inc/takosumi/blob/main/runner/Dockerfile.readonly-mirror) built
-offline with a reviewed linux/amd64 Runner as `RUNNER_IMAGE`. Verify the
+offline with an operator-prepared linux/amd64 image containing the approved
+mirror as `RUNNER_IMAGE`. Verify the
 resulting single-platform image digest and provider lockfile before launch.
 Mirror-only initialization can link executables from the read-only image.
 Allow for one additional container and two Docker networks per active task.

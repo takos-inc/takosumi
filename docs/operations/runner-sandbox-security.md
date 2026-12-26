@@ -14,7 +14,7 @@ selected executor/substrate owns container or microVM isolation, seccomp,
 capabilities, filesystem mounts, network egress, resource limits, and teardown.
 
 The OSS reference image executes module/provider code as the unprivileged
-`bun` user. Application and provider-mirror files remain root-owned; only
+`bun` user. Application files and the default CLI config remain root-owned. Only
 bounded `/tmp` run/cache directories are writable. Non-root execution reduces
 container breakout impact but is not a substitute for substrate isolation.
 
@@ -25,6 +25,38 @@ unconfirmed drain makes that process refuse later sensitive phases. This
 process-local ordering does not isolate another Runner process under the same
 UID, survive a Runner restart, or replace the selected substrate's tenant
 isolation and teardown evidence.
+
+## Provider acquisition
+
+The standard and metered images contain no provider packages. The Runner
+checks reachable `required_providers` before initialization and checks the
+source set and version constraints again afterward. Native `tofu init` uses
+an independent home, a generated direct installation configuration, and no
+deployment credentials, runtime input variables, or private Run file grants.
+A registry must be reachable from the selected executor. A registry that
+requires authentication needs its own scoped integration. Do not copy cloud
+deployment keys into registry credentials.
+
+The selected module's existing lock is read-only. A new generated root
+imports that lock before Plan. An absent lock allows OpenTofu to resolve
+packages and write a new lock. Review the resulting Plan before Apply.
+Restore the exact reviewed root lock for Apply. Do not run automatic
+upgrades during installation or substitute a newer child lock for an
+already approved Plan. See the [OpenTofu dependency lock specification](https://opentofu.org/docs/language/files/dependency-lock/).
+
+A Run has a private plugin cache by default. A dedicated executor with one
+trust boundary can opt into `TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR`. OpenTofu
+selects packages by source, version, OS, architecture and lock checksums.
+Never share a writable cache across tenants. Do not enable the
+[dependency-lock override](https://opentofu.org/docs/cli/config/config-file/).
+Explicit offline policies require a separately supplied filesystem mirror
+and exclude direct downloads and mutable caches.
+
+An allowed source list and the offline-only setting are independent.
+Registry access does not prove the package safe. Treat provider code as
+workload code. Keep cloud credentials limited to approved bindings, isolate
+each task, block metadata and internal networks at the execution boundary,
+and verify teardown before reusing capacity.
 
 ## Git configuration inputs
 

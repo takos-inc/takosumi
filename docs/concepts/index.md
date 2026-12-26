@@ -73,6 +73,17 @@ module. Cloudflare, AWS, Kubernetes, and Takoform are all ordinary providers.
 Takosumi delivers provider connections to the runner only for the Run and leaves
 provider state and provider-side objects to that provider's contract.
 
+The standard and metered Runner images resolve providers at execution time.
+Specify the full source address for an independent registry, including a
+nondefault port where needed. Commit `.terraform.lock.hcl` with your module
+to keep its reviewed version and checksums. For upgrades, update the version
+constraints and the lock together and review the new Plan. A new provider
+does not require a new Runner image.
+
+Provider discovery, a cloud connection, and permission to launch a Runner are
+separate. Check the [execution boundary](../operations/runner-sandbox-security.md#provider-acquisition)
+and [credential requirements](./credentials.md) before using an unfamiliar provider.
+
 The earlier Resource Shape / Form Host path is retired, and the old `/v1` HTTP routes
 always return `404`. Only the internal schema and records for existing data, and
 migration-only processing, remain (see the [Resource migration note](./resources.md)).
