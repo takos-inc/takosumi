@@ -48,7 +48,7 @@ import { providerConnectionStatusLabel } from "../../lib/labels.ts";
 import { useInstallRunnerReview, runnerReviewMessage } from "./install-runner-review.ts";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { listConnections } from "../../lib/control-api-connections-read.ts";
-import { installDestination } from "./install-destination.ts";
+import { executionReviewProblemKey, installDestination } from "./install-destination.ts";
 import { installConnectionLabel, installDestinations, readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
@@ -438,6 +438,15 @@ function PlanPreview(props: {
           </Show>
           <div class="iv-action-row">
             <Show when={showSubmitInstall()}>
+              <Show when={props.attempt.response()?.installPlan.runnerComputeProvider === "operator"}>
+                <div class="iv-setup-note" data-testid="install-paid-plan-review">
+                  <p>{t("installStore.planExecutionConsentCap")}</p>
+                  <Show when={props.attempt.response()?.planExecutionReview?.status !== "ready"}>
+                    <p role="alert">{t(executionReviewProblemKey(props.attempt.response()?.planExecutionReview?.status ?? "unavailable"))}</p>
+                  </Show>
+                  <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
+                </div>
+              </Show>
               <Button
                 type="button"
                 variant="primary"
@@ -448,13 +457,16 @@ function PlanPreview(props: {
                 disabled={
                   props.composing ||
                   !view().readyToConfirm ||
+                  (props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
+                    (props.attempt.response()?.planExecutionReview?.status !== "ready" || billingReadOnly())) ||
                   (props.attempt.mutating() !== undefined &&
                     props.attempt.mutating() !== "continue" &&
                     props.attempt.mutating() !== "answer")
                 }
                 onClick={() => void props.attempt.submitInstall()}
               >
-                {t("installStore.allowInstall")}
+                {t(props.attempt.response()?.installPlan.runnerComputeProvider === "operator"
+                  ? "installStore.planExecutionConsentButton" : "installStore.allowInstall")}
               </Button>
             </Show>
             <StopButton attempt={props.attempt} />

@@ -3,6 +3,7 @@ import { appOwnershipAvailable, BASE, legacyWorkspaceFor404 } from "./control-ap
 import { controlFetch, type RequestOpts } from "./control-transport.ts";
 
 type Preference = NonNullable<ListOpenGitInstallPlansResponse["runnerPreference"]>;
+type ExecutionReview = NonNullable<ListOpenGitInstallPlansResponse["runnerExecutionReviews"]>[string];
 type Scope = Pick<RequestOpts, "isCurrent" | "signal">;
 const profileId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
@@ -23,6 +24,7 @@ export interface InstallRunnerSettings {
     image?: NonNullable<ListOpenGitInstallPlansResponse["runnerImages"]>[string];
   }[];
   readonly defaultRunnerAvailable?: boolean;
+  readonly executionReviews?: Readonly<Record<string, ExecutionReview>>;
   readonly preference?: Preference;
   readonly save?: (id: string | null, expectedRevision: number, scope: Scope) => Promise<Preference>;
 }
@@ -34,13 +36,27 @@ export async function readInstallRunnerSettings(
 ): Promise<InstallRunnerSettings> {
   const personal = await appOwnershipAvailable(scope.signal);
   const legacyId = personal ? undefined : await legacyWorkspaceFor404(workspaceId, scope);
-  if (!personal && !legacyId) return { profiles: [] };
+  if (!personal && !legacyId) return { profiles: [], executionReviews: {} };
   const prefix = legacyId ? `${BASE}/workspaces/${encodeURIComponent(legacyId)}` : BASE;
   const body = await controlFetch<Partial<ListOpenGitInstallPlansResponse>>(
     `${prefix}/install-plans?open=1&runnerProfiles=1`, { ...scope, cache: "no-store" },
   );
   const ids = Array.isArray(body.runnerProfileIds) ? body.runnerProfileIds : [];
   const operator = new Set(body.operatorRunnerProfileIds);
+  const reviews: Record<string, ExecutionReview> = {};
+  const reviewStatuses = new Set(["unavailable", "connection_required", "connection_expired",
+    "connection_unverified", "connection_ambiguous", "connection_host_mismatch", "payment_required",
+    "payment_method_required", "billing_permission_required", "spending_limit_reached"]);
+  for (const [id, value] of Object.entries(body.runnerExecutionReviews ?? {})) {
+    if (!profileId.test(id) || !operator.has(id) || !value || typeof value !== "object") continue;
+    if (value.status === "ready") {
+      if (typeof value.priceReviewId !== "string" || !value.priceReviewId ||
+        value.priceReviewId.length > 256 || /[\s\0]/u.test(value.priceReviewId)) continue;
+      reviews[id] = { status: "ready", priceReviewId: value.priceReviewId };
+    } else if (reviewStatuses.has(value.status)) {
+      reviews[id] = { status: value.status } as ExecutionReview;
+    }
+  }
   const profiles = [...new Set(ids.filter((id): id is string =>
     typeof id === "string" && profileId.test(id)
   ))].map((id) => {
@@ -63,7 +79,8 @@ export async function readInstallRunnerSettings(
   });
   const availability = body.defaultRunnerAvailable;
   if (availability !== undefined && typeof availability !== "boolean") throw new Error("Invalid Runner availability");
-  const catalog = availability === undefined ? { profiles } : { profiles, defaultRunnerAvailable: availability };
+  const catalog = availability === undefined ? { profiles, executionReviews: reviews } :
+    { profiles, executionReviews: reviews, defaultRunnerAvailable: availability };
   if (body.runnerPreference === undefined) return catalog;
   return {
     ...catalog,

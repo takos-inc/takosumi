@@ -70,6 +70,12 @@ async function detailFixture(
       { name: "custom_domain", type: "string", required: false, sensitive: false, label: { en: "Custom domain", ja: "カスタムドメイン" } },
       { name: "service_name", type: "string", required: false, sensitive: false, label: { en: "Service name", ja: "サービス名" }, derivedDefault: "capsule_name" },
     ],
+    ...(!attemptOptions.runnerProfileIds ? {
+      runnerProfileIds: () => ["portable-customer"],
+      runnerConnectionNames: { "portable-customer": "Portable cloud" },
+      runnerPreference: () => ({ revision: 1, runnerProfileId: "portable-customer" }),
+      runnerComputeProvider: "customer" as const,
+    } : {}),
     ...attemptOptions,
   });
   const planResources = attemptOptions.resources?.length === 0 ? [] : [
@@ -2008,7 +2014,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.creates).toEqual([{
         mode: "attempt",
         source: { url: "https://github.com/example/cloudflare-service.git", ref: sourceCommit },
-        options: { modulePath: "." },
+        options: { modulePath: ".", runnerProfileId: "portable-customer" },
       }]);
       // Keep reading stable through the UI checks and captures, then release
       // it through the normal reconcile phases. Reading never applies anything;
@@ -3489,7 +3495,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         mode: "attempt",
         source: { url: "https://github.com/example/cloudflare-service.git", ref: sourceCommit },
         capsule: { name: fixtureAttemptName(1), environment: "production" },
-        options: { modulePath: ".", providerBindings: [{ provider: cloudflare, moduleLocalName: "cloudflare", connectionId: "pc_only" }] },
+        options: { modulePath: ".", runnerProfileId: "portable-customer",
+          providerBindings: [{ provider: cloudflare, moduleLocalName: "cloudflare", connectionId: "pc_only" }] },
       });
       const continues = f.attempts.log.answers.filter((answer) => (answer as { continue?: boolean }).continue === true);
       expect(continues).toEqual([
@@ -4246,6 +4253,162 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(saved).toEqual({ revision: 2, runnerProfileId: "other" });
       expect(writes).toHaveLength(2);
       expect(fixture.attempts.log.creates).toHaveLength(0);
+    });
+
+    test("Takoserver preparation needs a current price review and a second explicit consent click", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "operator" });
+      let priceReviewId = "price-review-1";
+      let reads = 0;
+      const posted: unknown[] = [];
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route => {
+        reads++;
+        return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
+          operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 4, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId } } } });
+      });
+      await page.route("**/api/v1/install-plans", route => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const body = route.request().postDataJSON();
+        posted.push(body);
+        if (body.executionReview?.priceReviewId !== priceReviewId) {
+          return route.fulfill({ status: 409, json: { error: { code: "paid_execution_review_changed" } } });
+        }
+        return route.fallback();
+      });
+      await page.goto(sourceUrl);
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      await expect(start).toBeEnabled();
+      await start.click();
+      const consent = page.getByTestId("install-execution-consent");
+      await expect(consent).toBeVisible();
+      await expect(consent).toContainText("$0.01 per started minute");
+      await expect(consent).toContainText("$0.10");
+      await expect(consent).toContainText("$2 monthly fee per organization");
+      expect(f.attempts.log.creates).toHaveLength(0);
+      expect(posted).toHaveLength(0);
+      priceReviewId = "price-review-2";
+      await consent.getByRole("button", { name: "Approve execution charges and continue" }).click();
+      await expect(page.getByTestId("install-execution-blocked")).toContainText("price review changed");
+      expect(f.attempts.log.creates).toHaveLength(0);
+      expect(posted).toHaveLength(0);
+      await start.click();
+      await expect(consent).toBeVisible();
+      await consent.getByRole("button", { name: "Approve execution charges and continue" }).click();
+      await expect.poll(() => f.attempts.log.creates.length).toBe(1);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).toMatchObject({ executionReview: {
+        runnerProfileId: "paid", runnerPreferenceRevision: 4, payer: "operator",
+        priceReviewId: "price-review-2", acknowledged: true,
+      } });
+      expect(reads).toBeGreaterThanOrEqual(3);
+    });
+
+    test("customer execution starts on explicit Install without a paid review or upsell", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "customer" });
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["mine"],
+          runnerConnectionNames: { mine: "My cloud" }, runnerPreference: { revision: 2, runnerProfileId: "mine" } } }));
+      await page.goto(sourceUrl);
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      await expect(start).toBeEnabled();
+      expect(f.attempts.log.creates).toHaveLength(0);
+      await start.click();
+      await expect.poll(() => f.attempts.log.creates.length).toBe(1);
+      expect(f.attempts.log.creates[0]).toMatchObject({ options: { runnerProfileId: "mine" } });
+      expect(f.attempts.log.creates[0]).not.toHaveProperty("executionReview");
+      await expect(page.getByTestId("install-execution-consent")).toHaveCount(0);
+      await expect(page.getByTestId("install-management-review")).toHaveCount(0);
+    });
+
+    test("editing a paid Plan keeps drafts and waits for a fresh replacement approval", async ({ page }) => {
+      let planPriceReviewId = "plan-price-fixture";
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "operator",
+        planExecutionReviewId: () => planPriceReviewId,
+        connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+          id: "pc_paid_replan", displayName: "Only Cloudflare", status: "verified" }],
+      });
+      let priceReviewId = "price-original";
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+          runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId } } } }));
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Approve execution charges and continue" }).click();
+      const paidPlan = page.getByTestId("install-paid-plan-review");
+      await expect(paidPlan).toContainText("$0.10");
+      planPriceReviewId = "plan-price-changed";
+      await paidPlan.locator("..").getByRole("button", { name: "Approve execution charges and install" }).click();
+      expect(f.attempts.log.answers.some((answer) => (answer as { continue?: boolean }).continue === true)).toBe(false);
+      planPriceReviewId = "plan-price-fixture";
+      await paidPlan.locator("..").getByRole("button", { name: "Approve execution charges and install" }).click();
+      const first = await waitForPlan(page);
+      expect(f.attempts.log.answers.find((answer) => (answer as { continue?: boolean }).continue === true))
+        .toMatchObject({ planExecutionReview: { runnerProfileId: "paid", runnerPreferenceRevision: 2,
+          payer: "operator", priceReviewId: "plan-price-fixture", acknowledged: true,
+          capsuleId: capId, planRunId: planId } });
+      await expandDetails(page, "install-customization");
+      const domain = installSheet(page).getByRole("textbox", { name: domainField });
+      await domain.fill("new-paid.example.com");
+      await domain.press("Enter");
+      const replacement = page.getByTestId("install-paid-replacement-review");
+      await expect(replacement).toBeVisible();
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.answers.length).toBeGreaterThan(0);
+      priceReviewId = "price-replacement";
+      await replacement.getByRole("button", { name: "Review execution charges" }).click();
+      await expect(replacement).toContainText("$0.10");
+      expect(f.attempts.log.creates).toHaveLength(1);
+      await replacement.getByRole("button", { name: "Approve execution charges and continue" }).click();
+      await expect.poll(() => f.attempts.log.creates.length).toBe(2);
+      expect(f.attempts.log.creates[1]).toMatchObject({ executionReview: {
+        runnerProfileId: "paid", runnerPreferenceRevision: 2, payer: "operator",
+        priceReviewId: "price-replacement", acknowledged: true,
+      } });
+      await expect(first).toHaveCount(0);
+    });
+
+    test("unavailable, connection and payer refusals stop before Source work", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "operator" });
+      let status = "unavailable";
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
+          operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 3, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status } } } }));
+      for (const [next, text] of [
+        ["unavailable", "destination is unavailable"],
+        ["connection_expired", "connection expired"],
+        ["connection_ambiguous", "payer cannot be identified"],
+        ["payment_method_required", "payment method is required"],
+        ["billing_permission_required", "cannot approve execution costs"],
+        ["spending_limit_reached", "spending limit has been reached"],
+      ] as const) {
+        status = next;
+        await page.goto(sourceUrl);
+        await expect(page.getByTestId("install-execution-blocked")).toContainText(text);
+        await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeDisabled();
+        await expect(page.getByTestId("install-execution-consent")).toHaveCount(0);
+        expect(f.attempts.log.creates).toHaveLength(0);
+      }
+    });
+
+    test("mobile read-only view cannot approve Takoserver preparation", async ({ page }) => {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "userAgentData", {
+          configurable: true, value: { mobile: true, platform: "Android" },
+        });
+      });
+      const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "operator" });
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
+          operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "mobile-price" } } } }));
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      await expect(page.getByTestId("install-execution-blocked")).toContainText("cannot approve execution costs");
+      await expect(page.getByTestId("install-execution-consent")).toHaveCount(0);
+      expect(f.attempts.log.creates).toHaveLength(0);
     });
 
     test("unreadable local Runner settings require an explicit current account choice before install", async ({ page }) => {

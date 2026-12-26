@@ -452,6 +452,8 @@ export interface InstallAttemptFixtureVariable {
 
 export interface InstallAttemptFixtureOptions {
   readonly runnerComputeProvider?: "customer" | "operator";
+  readonly runnerPreference?: () => { readonly revision: number; readonly runnerProfileId: string | null };
+  readonly planExecutionReviewId?: () => string;
   readonly runnerConnectionNames?: Record<string, string>;
   readonly runnerProfileIds?: () => readonly string[];
   /** Optional Run-side handoff for the first explicit install. */
@@ -713,6 +715,11 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           createdAt: attempt.createdAt,
           updatedAt: attempt.updatedAt,
         },
+        ...(options.runnerComputeProvider === "operator" && action.kind === "provide_inputs"
+          ? { planExecutionReview: { status: "ready", priceReviewId: options.planExecutionReviewId?.() ?? "plan-price-fixture",
+              capsuleId: options.capsuleId ?? "cap_provider_destination_e2e",
+              planRunId: options.planRunId ?? "run_provider_plan_e2e" } }
+          : {}),
         nextAction: action.kind === "wait" ? "reconcile" : action.kind === "review_run" ? "review_run" : "none",
         userAction: action,
         ...(options.backgroundInstall && action.kind === "provide_inputs" ? { canInstallInBackground: true } : {}),
@@ -937,6 +944,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           installPlans,
           ...(includeRunners && options.runnerConnectionNames ? { runnerConnectionNames: options.runnerConnectionNames } : {}),
           ...(includeRunners && options.runnerProfileIds ? { runnerProfileIds: options.runnerProfileIds() } : {}),
+          ...(includeRunners && options.runnerPreference ? { runnerPreference: options.runnerPreference() } : {}),
         } };
       }
       return attemptError(405, "method_not_allowed", "GET, POST");

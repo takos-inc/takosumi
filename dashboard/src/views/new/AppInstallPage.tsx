@@ -86,6 +86,8 @@ import { createRunnerPreference } from "../../lib/runner-preference.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { failedRouteModule } from "../../lib/route-module.ts";
 import { runnerSelectionMatches } from "./install-destination.ts";
+import { executionReviewProblemKey, installExecutionDecision, type InstallExecutionDecision } from "./install-destination.ts";
+import type { InstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
 import { InstallScreen } from "./install-screen.ts";
 import { ensureStoreMeta, ensureTcsDetail, peekStoreMeta } from "./install-store-loaders.ts";
 import { useTabBrowse } from "../../lib/tab-browse.ts";
@@ -241,7 +243,8 @@ export default function AppInstallPage(props: {
     storeBase(pickedListing.primaryServer) === entryDirectInstall.base &&
     tcsListingIdentity(pickedListing.source) === entryDirectInstall.sourceIdentity
       ? entryDirectInstall : undefined;
-  const [directInstallPending, setDirectInstallPending] = createSignal(Boolean(matchedDirectInstall));
+  // A Store handoff opens the candidate; it never starts paid preparation.
+  const directInstallPending = () => false;
   const attemptId = createMemo(() => installAttemptId(location.search));
   const handoff = createMemo(() => appHandoffFromSearch(location.search));
   const prefill = createMemo(() => parseInstallPrefill(withoutInstallContext(location.search)));
@@ -265,7 +268,6 @@ export default function AppInstallPage(props: {
   );
   const storeMeta = () => (store() ? (peekStoreMeta() ?? storeMetaResource.latest) : undefined);
   let recordedViewKey: string | undefined;
-  let skipFirstDirectInstallEvent = Boolean(matchedDirectInstall);
   createEffect(() => {
     const source = store();
     if (!source || attemptId() || matchedDirectInstall) return;
@@ -566,19 +568,47 @@ export default function AppInstallPage(props: {
     return saved?.key === preference.key() && preference.value() === saved.localId &&
       saved.localRevision === preference.revision() ? saved : undefined;
   });
-  const runnerProfile = () => restoredRunner()?.id ?? preference.value();
+  const [candidateRunnerSettings, setCandidateRunnerSettings] = createSignal<InstallRunnerSettings>();
+  const [runnerSettingsLoading, setRunnerSettingsLoading] = createSignal(false);
+  const [runnerReviewProblem, setRunnerReviewProblem] = createSignal<string>();
+  const [executionOffer, setExecutionOffer] = createSignal<{
+    id: string; revision: number; priceReviewId: string; label: string;
+    intent: string; workspaceId: string; preferenceKey: string; localRevision: number; separateFrom: string;
+  }>();
+  const runnerProfile = () => restoredRunner()?.id || preference.value() ||
+    candidateRunnerSettings()?.preference?.runnerProfileId || "";
   const [unavailableRunner, setUnavailableRunner] = createSignal<string>();
   const [runnerRetryFailed, setRunnerRetryFailed] = createSignal(false);
   createEffect(on([preference.key, preference.value, preference.revision], () => {
     setUnavailableRunner(undefined);
     setRunnerRetryFailed(false);
   }));
-  const missingRunner = () => runnerProfile() === null || unavailableRunner() === runnerProfile();
+  const missingRunner = () => !runnerProfile() || unavailableRunner() === runnerProfile();
+  const candidateExecutionDecision = () => installExecutionDecision(runnerProfile(), candidateRunnerSettings());
   const verifyRunner = async (workspace: string, isCurrent: () => boolean) => {
     const { readInstallRunnerSettings } = await import("../../lib/control-api-install-profiles.ts");
     if (!isCurrent()) return undefined;
     return readInstallRunnerSettings(workspace || undefined, { isCurrent });
   };
+  createEffect(on([stage, currentWorkspaceId, preference.key, preference.revision], () => {
+    if (stage() !== "candidate" || !sameSession()) return;
+    const workspace = currentWorkspaceId();
+    const key = preference.key();
+    const revision = preference.revision();
+    const isCurrent = () => !disposed && sameSession() && stage() === "candidate" &&
+      currentWorkspaceId() === workspace && preference.key() === key && preference.revision() === revision;
+    setRunnerSettingsLoading(true);
+    void verifyRunner(workspace, isCurrent).then((settings) => {
+      if (isCurrent()) {
+        setCandidateRunnerSettings(settings);
+        setRunnerRetryFailed(!settings);
+      }
+    }).catch(() => {
+      if (isCurrent()) setRunnerRetryFailed(true);
+    }).finally(() => {
+      if (isCurrent()) setRunnerSettingsLoading(false);
+    });
+  }));
   const computeFor = (profile: { operatorCompute?: true; connectionName?: string }) =>
     profile.operatorCompute ? "operator" as const : profile.connectionName ? "customer" as const : undefined;
   const retryRunner = async () => {
@@ -594,6 +624,7 @@ export default function AppInstallPage(props: {
       const settings = await verifyRunner(currentWorkspaceId(), current);
       if (!current()) return;
       if (!settings) return setRunnerRetryFailed(true);
+      setCandidateRunnerSettings(settings);
       const saved = settings.preference;
       const id = saved?.revision ? saved.runnerProfileId : localId;
       const profile = settings.profiles.find(item => item.id === id);
@@ -803,7 +834,13 @@ export default function AppInstallPage(props: {
   // submit action that would just repeat the same incomplete recheck.
   const partialInventory = () => installedApps.state === "ready" && installedApps()?.complete === false;
   const checkingActivity = () => props.installActivity.loading(gitUrl());
-  const canStartInstall = () => !missingRunner() && !sourceMismatch() && Boolean(gitUrl()) &&
+  const runnerBlockReason = () => {
+    const decision = candidateExecutionDecision();
+    return runnerReviewProblem() ?? (runnerRetryFailed() ? "unavailable" :
+      candidateRunnerSettings() && decision.kind === "blocked" ? decision.reason : undefined);
+  };
+  const canStartInstall = () => !missingRunner() && !runnerSettingsLoading() &&
+    candidateExecutionDecision().kind !== "blocked" && !sourceMismatch() && Boolean(gitUrl()) &&
     !submitted() && !checkingActivity() && !props.installActivity.unavailable(gitUrl()) &&
     installedApps.state === "ready" && !(needsFreshInstalledBeforeStart() && partialInventory()) &&
     !(store() !== undefined && listing.loading) &&
@@ -816,7 +853,18 @@ export default function AppInstallPage(props: {
     void InstallScreen.preload().catch(() => {});
   };
 
-  const install = (separateFrom = "", verifiedRunner?: string) => {
+  const installIntent = () => JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
+    selectedSourceAuth()?.id, choosingStoreConfiguration(), runnerProfile()]);
+  const activeExecutionOffer = () => {
+    const offer = executionOffer();
+    return offer && offer.intent === installIntent() && offer.workspaceId === currentWorkspaceId() &&
+      offer.preferenceKey === preference.key() && offer.localRevision === preference.revision() ? offer : undefined;
+  };
+  const install = (
+    separateFrom = "",
+    verifiedDecision?: Exclude<InstallExecutionDecision, { readonly kind: "blocked" }>,
+    consent?: NonNullable<ReturnType<typeof activeExecutionOffer>>,
+  ) => {
     // A Store tap or an outstanding inventory refresh must not bypass a
     // newly discovered receipt. Only the separate-app action opts into this.
     if (separateFrom !== relatedIds()) return;
@@ -824,29 +872,24 @@ export default function AppInstallPage(props: {
     if (pendingStart() !== undefined) return;
     const selectedRunner = runnerProfile();
     const recovered = restoredRunner();
-    if (selectedRunner === null || (recovered ? preference.current() !== recovered.localId : selectedRunner !== preference.current())) {
-      if (selectedRunner !== null) setUnavailableRunner(selectedRunner);
-      return;
-    }
+    if (!selectedRunner || (recovered && preference.current() !== recovered.localId)) return;
     const checkInventory = needsFreshInstalledBeforeStart();
-    const checkRunner = selectedRunner && selectedRunner !== verifiedRunner;
+    const checkRunner = !verifiedDecision;
     if (checkInventory || checkRunner) {
       const owner = transferredProjection ?? matchedDirectInstall;
       const workspaceId = currentWorkspaceId();
       const clickedRoute = `${location.pathname}${location.search}`;
-      const intent = () => JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
-        selectedSourceAuth()?.id, choosingStoreConfiguration(), runnerProfile()]);
-      const clicked = intent();
+      const clicked = installIntent();
       const matches = existingApps().map((app) => app.capsuleId).sort().join("\n");
       setVerifyingInstalled(true);
       void Promise.all([
         checkInventory ? refetchInstalledApps() : undefined,
         checkRunner ? verifyRunner(workspaceId, () => !disposed && sameSession() &&
-          currentWorkspaceId() === workspaceId && clicked === intent()).catch(() => undefined) : undefined,
+          currentWorkspaceId() === workspaceId && clicked === installIntent()).catch(() => undefined) : undefined,
       ]).then(([fresh, settings]) => {
         if (disposed || !sameSession() || currentWorkspaceId() !== workspaceId ||
           installPageIdentity(location.pathname, location.search) !== candidateIdentity ||
-          `${location.pathname}${location.search}` !== clickedRoute || clicked !== intent()) return;
+          `${location.pathname}${location.search}` !== clickedRoute || clicked !== installIntent()) return;
         if (recovered && (restoredRunner() !== recovered || !settings?.preference ||
           settings.preference.runnerProfileId !== recovered.id || settings.preference.revision !== recovered.revision ||
           !settings.profiles.some(choice => choice.id === recovered.id && computeFor(choice) === recovered.compute))) {
@@ -854,8 +897,12 @@ export default function AppInstallPage(props: {
           setUnavailableRunner(preference.value() ?? undefined);
           return;
         }
-        if (checkRunner && !runnerSelectionMatches(selectedRunner, settings)) {
-          setUnavailableRunner(selectedRunner);
+        if (checkRunner && settings) setCandidateRunnerSettings(settings);
+        const decision = checkRunner ? installExecutionDecision(selectedRunner, settings) : verifiedDecision;
+        if (!decision || decision.kind === "blocked") {
+          setRunnerReviewProblem(decision?.reason ?? "unavailable");
+          if (decision?.reason === "selection_changed") setUnavailableRunner(selectedRunner);
+          setExecutionOffer(undefined);
           return;
         }
         if (checkInventory) {
@@ -865,7 +912,34 @@ export default function AppInstallPage(props: {
         }
         if (matches !== existingApps().map((app) => app.capsuleId).sort().join("\n")) return;
         setVerifyingInstalled(false);
-        install(separateFrom, selectedRunner);
+        if (decision.kind === "operator") {
+          if (billingReadOnly()) {
+            setRunnerReviewProblem("billing_permission_required");
+            return;
+          }
+          const nextOffer = { id: decision.id, revision: decision.revision,
+            priceReviewId: decision.priceReviewId, label: decision.label,
+            intent: clicked, workspaceId, preferenceKey: preference.key(), localRevision: preference.revision(),
+            separateFrom };
+          if (!consent) {
+            setExecutionOffer(nextOffer);
+            setRunnerReviewProblem(undefined);
+            return;
+          }
+          if (consent.id !== nextOffer.id || consent.revision !== nextOffer.revision ||
+            consent.priceReviewId !== nextOffer.priceReviewId || consent.intent !== nextOffer.intent) {
+            setExecutionOffer(undefined);
+            setRunnerReviewProblem("review_changed");
+            return;
+          }
+        } else if (consent) {
+          setExecutionOffer(undefined);
+          setRunnerReviewProblem("review_changed");
+          return;
+        }
+        setRunnerReviewProblem(undefined);
+        setExecutionOffer(undefined);
+        install(separateFrom, decision, consent);
       }).catch(() => {
         // Inventory errors are shown beside the existing-app list.
       }).finally(() => setVerifyingInstalled(false));
@@ -880,17 +954,13 @@ export default function AppInstallPage(props: {
     const startSourceAuthId = selected?.id;
     const storeSource = store();
     if (storeSource) {
-      if (skipFirstDirectInstallEvent) {
-        skipFirstDirectInstallEvent = false;
-      } else {
-        const parsed = splitTcsListingId(storeSource.listingId);
-        if (parsed) {
-          void ensureTcsDetail()
-            .then(({ recordTcsListingEvent }) =>
-              recordTcsListingEvent(storeSource.base, parsed.scope, parsed.slug, "install_start"),
-            )
-            .catch(() => {});
-        }
+      const parsed = splitTcsListingId(storeSource.listingId);
+      if (parsed) {
+        void ensureTcsDetail()
+          .then(({ recordTcsListingEvent }) =>
+            recordTcsListingEvent(storeSource.base, parsed.scope, parsed.slug, "install_start"),
+          )
+          .catch(() => {});
       }
     }
     preloadInstallScreen();
@@ -902,10 +972,17 @@ export default function AppInstallPage(props: {
         modulePath: candidateModulePath() ?? "",
         ...(selected ? { authConnectionId: selected.id } : {}),
         ...(selectedRunner ? { runnerProfileId: selectedRunner } : {}),
+        ...(verifiedDecision?.kind === "operator" ? { executionReview: {
+          runnerProfileId: verifiedDecision.id,
+          runnerPreferenceRevision: verifiedDecision.revision,
+          payer: "operator" as const,
+          priceReviewId: verifiedDecision.priceReviewId,
+          acknowledged: true as const,
+        } } : {}),
       },
       {
         fromStore: fromStore(),
-        autoApply: !selectedRunner && startRef !== candidateCommit(),
+        autoApply: verifiedDecision?.kind === "customer" && startRef !== candidateCommit(),
         onRunnerUnavailable: () => setUnavailableRunner(selectedRunner),
         isCurrent: () =>
           !disposed &&
@@ -923,32 +1000,6 @@ export default function AppInstallPage(props: {
       },
     );
   };
-
-  createEffect(() => {
-    if (!directInstallPending()) return;
-    if (candidateCommit()) {
-      skipFirstDirectInstallEvent = false;
-      setDirectInstallPending(false);
-      return;
-    }
-    if (
-      missingRunner() ||
-      listingReadFailed() ||
-      listingUnavailable() ||
-      listingInDevelopment() ||
-      sourceMismatch() ||
-      installedApps.error || submitted() || related().length || props.installActivity.unavailable(gitUrl()) ||
-      (installedApps.state === "ready" && (installedApps()?.complete === false || existingApps().length > 0))
-    ) {
-      skipFirstDirectInstallEvent = false;
-      setDirectInstallPending(false);
-      return;
-    }
-    if (canStartInstall() && !attempt.mutating() && !verifyingInstalled() && attempt.view().stage === "candidate") {
-      setDirectInstallPending(false);
-      install();
-    }
-  });
 
   createEffect(() => {
     if (directInstallPending() || verifyingInstalled() || pendingStart() !== undefined || attemptId()) {
@@ -1616,6 +1667,19 @@ export default function AppInstallPage(props: {
                     </Button>
                   </section>
                 </Show>
+                <Show when={runnerSettingsLoading()}>
+                  <p role="status" class="iv-setup-note">{t("installStore.executionChecking")}</p>
+                </Show>
+                <Show when={!missingRunner() && !runnerSettingsLoading() && runnerBlockReason()}>
+                  {(reason) => <section class="install-status-notice" data-testid="install-execution-blocked">
+                    <p role="alert">{t(executionReviewProblemKey(reason()))}</p>
+                    <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+                      {t("installStore.runnerSettings")}<ExternalLink size={16} aria-hidden="true" />
+                    </Button>
+                    <Button type="button" variant="secondary" busy={verifyingInstalled()} disabled={verifyingInstalled()}
+                      onClick={() => void retryRunner()}>{t("common.retry")}</Button>
+                  </section>}
+                </Show>
                 <Show when={!missingRunner() && restoredRunner()}>
                   {(profile) => <p role="status" class="iv-setup-note" data-testid="runner-settings-restored">
                     {t("installStore.runnerProfile")} · <bdi style={{ "overflow-wrap": "anywhere" }}>{profile().label}</bdi>
@@ -1623,6 +1687,21 @@ export default function AppInstallPage(props: {
                       <br />{t(profile().compute === "operator" ? "installStore.runnerOperatorCost" : "installStore.runnerCustomerCost")}
                     </Show>
                   </p>}
+                </Show>
+                <Show when={activeExecutionOffer()}>
+                  {(offer) => <section class="install-status-notice" data-testid="install-execution-consent">
+                    <h3>{t("installStore.executionConsentTitle")}</h3>
+                    <p>{t("installStore.runnerProfile")} · <bdi>{offer().label}</bdi></p>
+                    <p>{t("installStore.runnerOperatorCost")}</p>
+                    <p>{t("installStore.executionConsentCap")}</p>
+                    <p>{t("installStore.executionConsentHint")}</p>
+                    <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
+                      <Button type="button" variant="primary" busy={verifyingInstalled()} disabled={!canStartInstall() || verifyingInstalled()}
+                        onClick={() => install(offer().separateFrom, undefined, offer())}>
+                        {t("installStore.executionConsentButton")}
+                      </Button>
+                    </Show>
+                  </section>}
                 </Show>
                 <form
                   id="install-start-form"
@@ -1643,7 +1722,7 @@ export default function AppInstallPage(props: {
                             variant="primary"
                             size="lg"
                             busy={attempt.mutating() === "start" || listing.loading || installedApps.loading}
-                            disabled={!canStartInstall() || verifyingInstalled()}
+                            disabled={!canStartInstall() || verifyingInstalled() || !!activeExecutionOffer()}
                             onPointerEnter={preloadInstallScreen}
                             onFocus={preloadInstallScreen}
                             onTouchStart={preloadInstallScreen}
@@ -1667,7 +1746,7 @@ export default function AppInstallPage(props: {
                         variant="ghost"
                         size="sm"
                         busy={attempt.mutating() === "start" || installedApps.loading}
-                        disabled={!canStartInstall() || verifyingInstalled()}
+                        disabled={!canStartInstall() || verifyingInstalled() || !!activeExecutionOffer()}
                         onPointerEnter={preloadInstallScreen}
                         onFocus={preloadInstallScreen}
                         onTouchStart={preloadInstallScreen}

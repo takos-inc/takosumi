@@ -50,6 +50,8 @@ import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 import type { useTabBrowse } from "../../lib/tab-browse.ts";
 import { listAuthorizedUiSurfaces } from "../../lib/ui-surface-interfaces.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
+import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
+import { executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
 import {
   attemptProblemKey,
   INSTALL_SCREEN_STAGES,
@@ -352,6 +354,58 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
   };
 
   const stage = () => attempt.view().stage;
+  const [paidReviewOffer, setPaidReviewOffer] = createSignal<{
+    readonly attemptId: string; readonly runnerProfileId: string; readonly revision: number;
+    readonly priceReviewId: string;
+  }>();
+  const [paidReviewProblem, setPaidReviewProblem] = createSignal<string>();
+  const [paidReviewBusy, setPaidReviewBusy] = createSignal(false);
+  const pendingPaidReviewKey = () => attempt.paidReplacementPending() && plan()
+    ? `${plan()!.id}:${plan()!.options.runnerProfileId ?? ""}:${plan()!.generation}` : undefined;
+  createEffect(on(pendingPaidReviewKey, () => {
+    setPaidReviewOffer(undefined);
+    setPaidReviewProblem(undefined);
+  }));
+  const checkPaidReplacement = async (approve: boolean) => {
+    const current = plan();
+    const profileId = current?.options.runnerProfileId;
+    const key = pendingPaidReviewKey();
+    if (!current || !profileId || !key || paidReviewBusy() || !props.sameSession()) return;
+    setPaidReviewBusy(true);
+    setPaidReviewProblem(undefined);
+    try {
+      const settings = await readInstallRunnerSettings(current.workspaceId || undefined, {
+        isCurrent: () => !disposed && props.sameSession() && pendingPaidReviewKey() === key,
+      });
+      if (pendingPaidReviewKey() !== key) return;
+      const decision = installExecutionDecision(profileId, settings);
+      if (decision.kind !== "operator") {
+        setPaidReviewOffer(undefined);
+        setPaidReviewProblem(decision.kind === "blocked" ? decision.reason : "selection_changed");
+        return;
+      }
+      const offered = paidReviewOffer();
+      if (!approve) {
+        setPaidReviewOffer({ attemptId: current.id, runnerProfileId: profileId,
+          revision: decision.revision, priceReviewId: decision.priceReviewId });
+        return;
+      }
+      if (!offered || offered.attemptId !== current.id || offered.runnerProfileId !== profileId ||
+        offered.revision !== decision.revision || offered.priceReviewId !== decision.priceReviewId) {
+        setPaidReviewOffer(undefined);
+        setPaidReviewProblem("review_changed");
+        return;
+      }
+      setPaidReviewOffer(undefined);
+      await attempt.confirmPaidReplacement({ runnerProfileId: profileId,
+        runnerPreferenceRevision: decision.revision, payer: "operator",
+        priceReviewId: decision.priceReviewId, acknowledged: true });
+    } catch {
+      if (pendingPaidReviewKey() === key) setPaidReviewProblem("unavailable");
+    } finally {
+      if (!disposed) setPaidReviewBusy(false);
+    }
+  };
   // Preparing the form is independent of creating or reopening an attempt.
   // A listing visit alone must never download it or start an installation.
   createEffect(() => {
@@ -456,6 +510,22 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
             {preparing()}
           </Match>
           <Match when={stage() === "candidate"}>{null}</Match>
+          <Match when={attempt.paidReplacementPending()}>
+            <section class="iv-workbench" data-testid="install-paid-replacement-review">
+              <h2 data-stage-heading tabindex="-1">{t("installStore.executionConsentTitle")}</h2>
+              <p>{t("installStore.runnerOperatorCost")}</p>
+              <p>{t("installStore.executionConsentCap")}</p>
+              <p>{t("installStore.executionConsentHint")}</p>
+              <Show when={paidReviewProblem()}>{(reason) =>
+                <p role="alert">{t(executionReviewProblemKey(reason()))}</p>}</Show>
+              <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
+                <Button type="button" variant="primary" busy={paidReviewBusy()} disabled={paidReviewBusy()}
+                  onClick={() => void checkPaidReplacement(Boolean(paidReviewOffer()))}>
+                  {t(paidReviewOffer() ? "installStore.executionConsentButton" : "installStore.runnerReview")}
+                </Button>
+              </Show>
+            </section>
+          </Match>
           <Match when={onScreen()}>
             <Suspense fallback={preparing()}>
               <InstallScreen

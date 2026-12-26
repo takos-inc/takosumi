@@ -72,6 +72,8 @@ export interface InstallCandidate {
   readonly environment?: string;
   readonly authConnectionId?: string;
   readonly runnerProfileId?: string;
+  /** One explicit operator execution approval for this attempt only. */
+  readonly executionReview?: CreateGitInstallAttemptRequest["executionReview"];
 }
 
 /** The value-free body that starts one attempt. */
@@ -107,6 +109,7 @@ export function attemptCreateRequest(
           ...(candidate.runnerProfileId ? { runnerProfileId: candidate.runnerProfileId } : {}),
         } }
       : {}),
+    ...(candidate.executionReview ? { executionReview: candidate.executionReview } : {}),
   };
 }
 
@@ -1045,6 +1048,13 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
   const problem = executionProblem(code);
   if (problem) return problem.key;
   switch (code) {
+    case "paid_execution_review_required":
+    case "paid_execution_review_changed":
+    case "paid_plan_review_required":
+    case "paid_plan_review_changed":
+    case "paid_plan_review_not_applicable":
+    case "runner_preference_conflict":
+      return "installStore.executionReviewChanged";
     case "install_attempt_expired":
       return "installStore.problem.expired";
     case "workspace_management_changed":

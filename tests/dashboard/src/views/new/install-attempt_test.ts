@@ -76,6 +76,9 @@ test("a selected Runner survives restart and replan independently of the destina
   expect(attemptCreateRequest(candidate).options).toBeUndefined();
   const runnerProfileId = "team-runner";
   expect(attemptCreateRequest({ ...candidate, runnerProfileId }).options).toEqual({ runnerProfileId });
+  const executionReview = { runnerProfileId, runnerPreferenceRevision: 3, payer: "operator" as const,
+    priceReviewId: "price-3", acknowledged: true as const };
+  expect(attemptCreateRequest({ ...candidate, runnerProfileId, executionReview }).executionReview).toEqual(executionReview);
   const current = plan({ options: { modulePath: "cloudflare", runnerProfileId } });
   expect(restartRequest(current).options).toEqual({ modulePath: "cloudflare", runnerProfileId });
   expect(replanRequest(current, { name: "office", ref: COMMIT, modulePath: "host", providerBindings: [] }).options)

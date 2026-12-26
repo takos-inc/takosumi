@@ -311,3 +311,15 @@ test("malformed synchronized preferences never become a browser-only selection",
   record(() => ({ runnerPreference: { runnerProfileId: "team", revision: -1 } }));
   await expect(readInstallRunnerSettings(undefined)).rejects.toThrow("Invalid Runner preference");
 });
+
+test("only eligible operator reviews carry an opaque current price ID", async () => {
+  record(() => ({ installPlans: [], runnerProfileIds: ["paid", "mine"],
+    operatorRunnerProfileIds: ["paid"], runnerConnectionNames: { mine: "My cloud" },
+    runnerPreference: { revision: 5, runnerProfileId: "paid" },
+    runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "review-5" },
+      mine: { status: "ready", priceReviewId: "not-an-operator" },
+      malformed: { status: "ready", priceReviewId: "" } } }));
+  const settings = await readInstallRunnerSettings(undefined);
+  expect(settings.executionReviews).toEqual({ paid: { status: "ready", priceReviewId: "review-5" } });
+  expect(settings.profiles.find((item) => item.id === "mine")?.operatorCompute).toBeUndefined();
+});

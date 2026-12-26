@@ -66,12 +66,14 @@ describe("attempt-driven install page", () => {
     // while typing or with an invalid name), from Continue after it failed,
     // and from Start over with the answers kept.
     const replanEffect = between(controller, "// An out-of-date Plan is prepared again", "// Preparing again ends");
-    expect(replanEffect).toContain("if (!outdated() || locked() || replanStalled()) return;");
+    expect(replanEffect).toContain("if (!outdated() || locked() || replanStalled() || paidReplacementPending()) return;");
     expect(replanEffect).toContain("editing() || nameInvalid() || version <= replannedVersion");
     expect(replanEffect).toContain("void replan();");
     const resume = between(controller, "const resume = () =>", "/** One PATCH");
     expect(resume.match(/void replan\(\)/gu)).toHaveLength(2);
-    expect(between(controller, "const restart = async", "const reload = async")).toContain("if (sheet()) return await replan();");
+    const restart = between(controller, "const restart = async", "const reload = async");
+    expect(restart).toContain('current.installPlan.runnerComputeProvider === "operator" && !executionReview');
+    expect(restart).toContain("if (sheet()) return await replan(false, executionReview);");
     const submitInstall = between(controller, "const submitInstall = async", "const disarmAutoApply =");
     expect(submitInstall).toContain("if (nameInvalid()) return;");
     expect(submitInstall).toContain("if (outdated()) {");

@@ -3,7 +3,7 @@ import { jaInstall } from "../../../../../dashboard/src/i18n/install/ja.ts";
 import { enInstall } from "../../../../../dashboard/src/i18n/install/en.ts";
 import { jaConnections } from "../../../../../dashboard/src/i18n/connections/ja.ts";
 import { enConnections } from "../../../../../dashboard/src/i18n/connections/en.ts";
-import { installDestination, runnerSelectionMatches } from "../../../../../dashboard/src/views/new/install-destination.ts";
+import { installDestination, installExecutionDecision, runnerSelectionMatches } from "../../../../../dashboard/src/views/new/install-destination.ts";
 
 test("install guidance explains supported routes without assuming an official account", () => {
   for (const prefix of ["", "registry.opentofu.org/", "registry.terraform.io/"]) {
@@ -18,13 +18,32 @@ test("install guidance explains supported routes without assuming an official ac
 
 test("a browser Runner is pinned only when the account still offers the same choice", () => {
   const profiles = [{ id: "own" }, { id: "paid", operatorCompute: true as const }];
-  expect(runnerSelectionMatches("own", { profiles })).toBe(true);
-  expect(runnerSelectionMatches("own", { profiles, preference: { revision: 2, runnerProfileId: "own" } })).toBe(true);
+  expect(runnerSelectionMatches("own", { profiles, executionReviews: {} })).toBe(false);
+  expect(runnerSelectionMatches("own", { profiles, executionReviews: {}, preference: { revision: 2, runnerProfileId: "own" } })).toBe(true);
   for (const runnerProfileId of ["paid", null]) {
-    expect(runnerSelectionMatches("own", { profiles, preference: { revision: 2, runnerProfileId } })).toBe(false);
+    expect(runnerSelectionMatches("own", { profiles, executionReviews: {}, preference: { revision: 2, runnerProfileId } })).toBe(false);
   }
-  expect(runnerSelectionMatches("withdrawn", { profiles })).toBe(false);
+  expect(runnerSelectionMatches("withdrawn", { profiles, executionReviews: {} })).toBe(false);
   expect(runnerSelectionMatches("own", undefined)).toBe(false);
+});
+
+test("execution admission distinguishes exact customer, paid review and refusal", () => {
+  const profiles = [{ id: "own", connectionName: "My cloud" },
+    { id: "paid", operatorCompute: true as const }];
+  const preference = { revision: 3, runnerProfileId: "paid" };
+  expect(installExecutionDecision("paid", { profiles, executionReviews: {
+    paid: { status: "ready", priceReviewId: "review-3" } }, preference }))
+    .toEqual({ kind: "operator", id: "paid", revision: 3, label: "paid", priceReviewId: "review-3" });
+  expect(installExecutionDecision("paid", { profiles, executionReviews: {
+    paid: { status: "payment_method_required" } }, preference }))
+    .toEqual({ kind: "blocked", reason: "payment_method_required" });
+  expect(installExecutionDecision("paid", { profiles, executionReviews: {}, preference }))
+    .toEqual({ kind: "blocked", reason: "unavailable" });
+  expect(installExecutionDecision("own", { profiles, executionReviews: {}, preference }))
+    .toEqual({ kind: "blocked", reason: "selection_changed" });
+  expect(installExecutionDecision("own", { profiles, executionReviews: {},
+    preference: { revision: 4, runnerProfileId: "own" } }))
+    .toEqual({ kind: "customer", id: "own", revision: 4, label: "My cloud" });
 });
 
 test("execution costs describe the selected cloud without selling a separate Runner", () => {
