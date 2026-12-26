@@ -725,6 +725,8 @@ export interface SourceSyncRun {
   readonly kind: "source_sync";
   readonly workspaceId: string;
   readonly sourceId: string;
+  /** Server-pinned revision coordinator only; never accepted from public Source JSON. */
+  readonly coordinatorPlanId?: string;
   /** Server-pinned execution profile for this sync; absent on older Run records. */
   readonly runnerProfileId?: string;
   /** Trusted actor pinned at admission for an app-owned private Source. */
@@ -798,6 +800,8 @@ export interface CreateSourceSyncRequest {
     /** Deterministic identities used to recover a committed lost acknowledgement. */
     readonly runId: string;
     readonly snapshotId: string;
+    /** Revision coordinator ID verified against the exact deterministic Run identity. */
+    readonly coordinatorPlanId?: string;
     /** Server-owned execution selection; public Source routes reject this key. */
     readonly runnerProfileId?: string;
   };

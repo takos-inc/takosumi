@@ -174,6 +174,19 @@ export interface CreateGitInstallAttemptRequest {
   readonly options?: GitInstallAttemptOptions;
   /** Explicit consent for paid pre-install execution, checked against current server review. */
   readonly executionReview?: GitInstallExecutionReviewAcknowledgment;
+  /** Current registered customer destination and explicit external compute cost consent. */
+  readonly customerExecutionConsent?: GitInstallCustomerExecutionConsent;
+}
+
+export interface GitInstallCustomerExecutionConsent {
+  readonly runnerProfileId: string;
+  /** Install only: the selected settings revision. Revision uses the app's saved Runner. */
+  readonly runnerPreferenceRevision?: number;
+  readonly registrationId: string;
+  readonly registrationRevision: number;
+  readonly connectionId: string;
+  readonly connectionRevision: `sha256:${string}`;
+  readonly acceptedCustomerComputeCost: true;
 }
 
 /** Value-free confirmation. The server alone decides the payer and current offer. */
@@ -241,6 +254,8 @@ export interface PatchGitInstallPlanRequest {
   readonly continue?: boolean;
   /** A second explicit confirmation for operator-funded Plan and Apply work. */
   readonly planExecutionReview?: GitInstallPlanApplyReviewAcknowledgment;
+  /** Existing Install click confirms the second customer-cloud work phase. */
+  readonly customerExecutionConsent?: GitInstallCustomerExecutionConsent;
   /**
    * This confirmation only. Asks the Run service to continue the initial
    * install if no decision remains. Never implied by continue or replay.
@@ -269,6 +284,18 @@ export interface DiscardGitInstallPlanRequest {
 /** Exact, value-free upgrade intent for an existing Capsule. */
 export interface CreateGitRevisionPlanRequest {
   readonly ref: string;
+  /** One explicit update action covering this revision's customer-cloud work. */
+  readonly customerExecutionConsent?: GitInstallCustomerExecutionConsent;
+  /** One explicit update action covering both operator-funded revision phases. */
+  readonly operatorRevisionReview?: GitRevisionOperatorReviewAcknowledgment;
+}
+
+export interface GitRevisionOperatorReviewAcknowledgment {
+  readonly runnerProfileId: string;
+  readonly capsuleId: string;
+  readonly payer: "operator";
+  readonly priceReviewId: string;
+  readonly acknowledged: true;
 }
 
 export interface GitRevisionPlanBase {
@@ -311,6 +338,8 @@ export interface GitInstallPlan {
   readonly options: GitInstallAttemptOptions;
   /** Display only, from the selected connection or resolved default at creation. Never grants execution or spending. */
   readonly runnerComputeProvider?: "customer" | "operator";
+  /** Display only: this registered customer destination needs action-level consent. */
+  readonly customerApprovalRequired?: true;
   /** Implicit Interface answers in `options`, so restart keeps only choices the person made. */
   readonly implicitInterfaceKeys?: readonly string[];
   /** Exact value-free preflight identity, when supplied by an installer. */
@@ -653,6 +682,8 @@ export interface ListOpenGitInstallPlansResponse {
   readonly runnerConnectionNames?: Readonly<Record<string, string>>;
   /** Account-scoped connections using operator compute. Display only. */
   readonly operatorRunnerProfileIds?: readonly string[];
+  /** Trusted current registration matches that require action-level customer consent. */
+  readonly customerApprovalRequiredProfileIds?: readonly string[];
   /** Current, read-only review keyed by an eligible operator-backed profile. */
   readonly runnerExecutionReviews?: Readonly<Record<string, OperatorInstallExecutionReview>>;
   /** Reviewed images only, keyed by the opaque profile used for saving a choice. */

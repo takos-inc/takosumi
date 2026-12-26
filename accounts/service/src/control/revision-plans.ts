@@ -1,6 +1,9 @@
 import type {
   CreateGitRevisionPlanRequest,
+  GitInstallCustomerExecutionConsent,
   GitInstallPlanDiagnostic,
+  GitRevisionOperatorReviewAcknowledgment,
+  OperatorInstallExecutionReview,
   GitRevisionPlan,
   GitRevisionPlanResponse,
 } from "takosumi-contract";
@@ -22,6 +25,14 @@ import type {
 } from "takosumi-contract/sources";
 
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
+import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../../../core/domains/deploy-control/runner_profiles.ts";
+import {
+  revisionCompatibilityEvidence,
+  revisionSourceEvidence,
+  type RevisionCompatibilityEvidence,
+  type RevisionSourceEvidence,
+} from "../../../../core/domains/install-plans/revision-evidence.ts";
+import { deterministicPlanRunId } from "../../../../core/domains/install-plans/source-reservation.ts";
 import {
   OpenTofuControllerError,
   structuredErrorReason,
@@ -45,7 +56,14 @@ import {
   requireWorkspaceAccess,
   type ControlDispatchContext,
 } from "./shared.ts";
-import { revisionComputeProvider } from "./install-plans.ts";
+import { currentOperatorExecutionReviewFor, revisionComputeProvider } from "./install-plans.ts";
+import {
+  currentCustomerRunnerAdmission,
+  customerConsentMatches,
+  CustomerRunnerAdmissionUnavailable,
+  parseCustomerExecutionConsent,
+  type CustomerRunnerAdmission,
+} from "./customer-runner-consent.ts";
 import { requireResourceAccess } from "./app-authorization.ts";
 import { declaredRepositoryManifestModulePath } from "./repo-owned-install-config.ts";
 import { readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
@@ -59,6 +77,7 @@ const MAX_DIAGNOSTIC_REASON = 128;
 const MAX_DIAGNOSTIC_MESSAGE = 256;
 const DIAGNOSTIC_TOKEN = /^[A-Za-z][A-Za-z0-9._:-]*$/u;
 const IMMUTABLE_COMMIT = /^[0-9a-f]{40}$/iu;
+const PRICE_REVIEW_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
 /** The terminal answer when the target is exactly what the app already runs. */
 const ALREADY_CURRENT: GitInstallPlanDiagnostic = {
@@ -75,13 +94,166 @@ type StoredGitRevisionPlan = StoredGitInstallPlan & {
   readonly installConfigId: string;
 };
 
+type RevisionCustomerAdmission =
+  | { readonly kind: "unmetered"; readonly runnerProfileId: string }
+  | { readonly kind: "required"; readonly runnerProfileId: string;
+      readonly scope: "account" | "workspace";
+      readonly admission: Extract<CustomerRunnerAdmission, { kind: "required" }> };
+
+async function operatorRevisionProfile(
+  operations: ControlPlaneOperations, actorAccountId: string, workspaceId: string, runnerProfileId: string,
+): Promise<{ operator: boolean; available: boolean }> {
+  const catalog = await operations.listRunnerProfiles(actorAccountId, workspaceId);
+  const profile = catalog.runnerProfiles.find((candidate) => candidate.id === runnerProfileId);
+  return { operator: catalog.operatorRunnerProfileIds?.includes(runnerProfileId) === true,
+    available: Boolean(profile && profile.lifecycle.state === "active" && profile.availability.state === "available") };
+}
+
+async function currentRevisionOperatorReview(
+  operations: ControlPlaneOperations, actorAccountId: string, workspaceId: string,
+  capsuleId: string, runnerProfileId: string, coordinatorPlanId?: string,
+): Promise<OperatorInstallExecutionReview> {
+  const profile = await operatorRevisionProfile(operations, actorAccountId, workspaceId, runnerProfileId);
+  if (!profile.operator || !profile.available) {
+    return { status: "unavailable" };
+  }
+  return currentOperatorExecutionReviewFor(operations, {
+    stage: "revision", accountId: actorAccountId, workspaceId, capsuleId, runnerProfileId,
+    ...(coordinatorPlanId ? { installPlanId: coordinatorPlanId } : {}),
+  });
+}
+
+async function currentRevisionCustomerAdmission(
+  operations: ControlPlaneOperations, actorAccountId: string, capsule: Capsule,
+  runnerProfileId: string,
+): Promise<RevisionCustomerAdmission> {
+  if (!operations.customerRunnerApprovalRequired) {
+    if (operations.runnerRegistrations) throw new CustomerRunnerAdmissionUnavailable();
+    return { kind: "unmetered", runnerProfileId };
+  }
+  if (!await operations.customerRunnerApprovalRequired(runnerProfileId)) {
+    return { kind: "unmetered", runnerProfileId };
+  }
+  const owner = await operations.appOwnership?.getOwnership(capsule.id);
+  if (owner?.ownerAccountId !== actorAccountId || owner.managementState !== "active") {
+    throw new CustomerRunnerAdmissionUnavailable();
+  }
+  const catalog = await operations.listRunnerProfiles(actorAccountId, capsule.workspaceId);
+  const profile = catalog.runnerProfiles.find((candidate) => candidate.id === runnerProfileId);
+  if (!profile || profile.lifecycle.state !== "active" || profile.availability.state !== "available") {
+    throw new CustomerRunnerAdmissionUnavailable();
+  }
+  const workspace = await operations.workspaces.getWorkspace(capsule.workspaceId);
+  const personal = workspace.type === "personal" && workspace.ownerUserId === actorAccountId && !workspace.archivedAt;
+  const matches: Extract<RevisionCustomerAdmission, { kind: "required" }>[] = [];
+  for (const scope of [...(personal ? ["account" as const] : []), "workspace" as const]) {
+    try {
+      const admission = await currentCustomerRunnerAdmission(operations, actorAccountId,
+        scope === "account" ? {} : { workspaceId: capsule.workspaceId }, runnerProfileId);
+      if (admission.kind === "required") matches.push({ kind: "required", runnerProfileId, scope, admission });
+    } catch {
+      // Another scope's absence grants nothing. Exactly one current match is required.
+    }
+  }
+  if (matches.length !== 1) throw new CustomerRunnerAdmissionUnavailable();
+  return matches[0]!;
+}
+
+async function assertRevisionCustomerConsentForNewWork(
+  plan: StoredGitRevisionPlan, operations: ControlPlaneOperations,
+): Promise<void> {
+  const capsule = await operations.capsules.getCapsule(plan.capsuleId);
+  const installConfig = await operations.capsules.getInstallConfig(plan.installConfigId);
+  const runnerProfileId = installConfig.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+  const operator = await operatorRevisionProfile(operations, plan.actorSubject, plan.workspaceId, runnerProfileId);
+  if (operator.operator || plan.operatorRevisionApproval || plan.runnerComputeProvider === "operator") {
+    const accepted = plan.operatorRevisionApproval;
+    if (!accepted || accepted.runnerProfileId !== runnerProfileId ||
+      accepted.capsuleId !== plan.capsuleId || plan.actorSubject !== plan.createdBy) {
+      throw permanent("paid_execution_review_required", "Review operator execution before updating this app.");
+    }
+    const review = await currentRevisionOperatorReview(operations, plan.actorSubject, plan.workspaceId,
+      plan.capsuleId, runnerProfileId, plan.id);
+    if (review.status !== "ready" || review.priceReviewId !== accepted.priceReviewId) {
+      throw permanent("paid_execution_review_changed", "The reviewed revision execution is no longer available.");
+    }
+    if (plan.customerPreparationConsent || plan.customerApprovalRequired) {
+      throw permanent("paid_execution_review_changed", "The revision execution payer changed.");
+    }
+    return;
+  }
+  let selection: RevisionCustomerAdmission;
+  try {
+    selection = await currentRevisionCustomerAdmission(operations, plan.actorSubject,
+      capsule, runnerProfileId);
+  } catch {
+    throw new Error("The registered customer execution destination is unavailable.");
+  }
+  const consent = plan.customerPreparationConsent;
+  if (selection.kind === "unmetered") {
+    if (consent || plan.customerApprovalRequired) {
+      throw permanent("customer_execution_consent_changed", "The registered execution destination changed.");
+    }
+    return;
+  }
+  if (!consent || consent.phase !== "revision" || plan.customerApprovalRequired !== true ||
+    consent.actorAccountId !== plan.actorSubject || consent.workspaceId !== plan.workspaceId ||
+    consent.runnerProfileId !== selection.runnerProfileId || consent.scope !== selection.scope) {
+    throw permanent("customer_execution_consent_required", "Confirm the customer cloud cost before updating this app.");
+  }
+  if (!customerConsentMatches({ ...consent, acceptedCustomerComputeCost: true },
+    selection.admission, selection.runnerProfileId, undefined)) {
+    throw permanent("customer_execution_consent_changed", "The registered execution destination changed.");
+  }
+}
+
+async function revisionCustomerExecutionContext(ctx: ControlDispatchContext, capsule: Capsule): Promise<Response> {
+  const installConfig = await ctx.operations.capsules.getInstallConfig(capsule.installConfigId);
+  const runnerProfileId = installConfig.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+  try {
+    const operator = await operatorRevisionProfile(ctx.operations, ctx.session.subject, capsule.workspaceId, runnerProfileId);
+    const defaultOperator = installConfig.runnerId === undefined &&
+      ctx.operations.defaultInstallComputeProvider?.(ctx.session.subject, capsule.workspaceId) === "operator";
+    if (operator.operator || defaultOperator) {
+      const owner = await ctx.operations.appOwnership?.getOwnership(capsule.id);
+      if (owner?.ownerAccountId !== ctx.session.subject || owner.managementState !== "active" ||
+        ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||
+        ctx.session.appIds !== undefined) {
+        return errorJson("forbidden", "The app owner must review this execution.", 403, ctx.request);
+      }
+      const review = await currentRevisionOperatorReview(ctx.operations, ctx.session.subject,
+        capsule.workspaceId, capsule.id, runnerProfileId);
+      return json({ runnerProfileId, customerApprovalRequired: false,
+        operatorExecutionReview: { ...review, runnerProfileId, capsuleId: capsule.id } },
+      200, { "cache-control": "no-store" });
+    }
+    const selection = await currentRevisionCustomerAdmission(ctx.operations, ctx.session.subject, capsule, runnerProfileId);
+    if (selection.kind === "unmetered") {
+      return json({ runnerProfileId, customerApprovalRequired: false }, 200, { "cache-control": "no-store" });
+    }
+    if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined || ctx.session.appIds !== undefined) {
+      return errorJson("forbidden", "The app owner must confirm this customer execution.", 403, ctx.request);
+    }
+    const { admission } = selection;
+    return json({ runnerProfileId, customerApprovalRequired: true,
+      customerExecutionDestination: {
+        registrationId: admission.registrationId, registrationRevision: admission.registrationRevision,
+        connectionId: admission.connectionId, connectionRevision: admission.connectionRevision,
+        destinationLabel: admission.destinationLabel,
+      } }, 200, { "cache-control": "no-store" });
+  } catch {
+    return errorJson("runner_registration_unavailable", "Reload the current execution destination.", 503, ctx.request);
+  }
+}
+
 /** POST /api/v1/capsules/:capsuleId/revision-plans. */
 export async function handleCapsuleRevisionPlans(
   ctx: ControlDispatchContext,
   capsule: Capsule,
   method: string,
 ): Promise<Response> {
-  if (method !== "POST") return methodNotAllowed("POST");
+  if (method === "GET") return revisionCustomerExecutionContext(ctx, capsule);
+  if (method !== "POST") return methodNotAllowed("GET, POST");
   const key = parsePlanIdempotencyKey(ctx.request.headers.get("idempotency-key"));
   if (!key) return planIdempotencyKeyRequiredResponse(ctx.request);
   const body = await readJsonObject(ctx.request);
@@ -106,6 +278,8 @@ export async function handleCapsuleRevisionPlans(
     operation: "revision" as const,
     capsuleId: capsule.id,
     ref: request.ref,
+    ...(request.customerExecutionConsent ? { customerExecutionConsent: request.customerExecutionConsent } : {}),
+    ...(request.operatorRevisionReview ? { operatorRevisionReview: request.operatorRevisionReview } : {}),
   };
   // Request identity is immutable input bookkeeping, not mutable preparation.
   // Observe an exact idempotency scope before capturing Workspace management
@@ -195,6 +369,68 @@ export async function handleCapsuleRevisionPlans(
       { reason: "revision_requires_applied_state" },
     );
   }
+  const runnerProfileId = installConfig.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+  const compute = await revisionComputeProvider(ctx, capsule.workspaceId, installConfig.runnerId);
+  let operatorProfile;
+  try {
+    operatorProfile = await operatorRevisionProfile(ctx.operations, ctx.session.subject, capsule.workspaceId, runnerProfileId);
+  } catch {
+    return errorJson("runner_host_unavailable", "Reload the current execution destination.", 503, ctx.request);
+  }
+  let operatorRevisionApproval: StoredGitInstallPlan["operatorRevisionApproval"];
+  if (operatorProfile.operator || compute === "operator") {
+    const accepted = request.operatorRevisionReview;
+    if (request.customerExecutionConsent || !accepted || accepted.runnerProfileId !== runnerProfileId ||
+      accepted.capsuleId !== capsule.id || ctx.session.credential !== "session" ||
+      ctx.session.workspaceId !== undefined || ctx.session.appIds !== undefined) {
+      return errorJson("paid_execution_review_required", "Review the current revision execution before updating.", 409, ctx.request);
+    }
+    const owner = await ctx.operations.appOwnership?.getOwnership(capsule.id);
+    if (owner?.ownerAccountId !== ctx.session.subject || owner.managementState !== "active") {
+      return errorJson("forbidden", "Only the current app owner can confirm this execution.", 403, ctx.request);
+    }
+    const review = await currentRevisionOperatorReview(ctx.operations, ctx.session.subject,
+      capsule.workspaceId, capsule.id, runnerProfileId);
+    if (review.status !== "ready") return revisionOperatorReviewError(ctx, review);
+    if (accepted.priceReviewId !== review.priceReviewId) {
+      return errorJson("paid_execution_review_changed", "Review the current revision execution again.", 409, ctx.request);
+    }
+    operatorRevisionApproval = { runnerProfileId, priceReviewId: review.priceReviewId, capsuleId: capsule.id };
+  } else if (request.operatorRevisionReview) {
+    return errorJson("paid_execution_review_not_applicable", "The reviewed operator execution does not match this app.", 409, ctx.request);
+  }
+  let customerSelection: RevisionCustomerAdmission | undefined;
+  if (!operatorRevisionApproval) {
+    try {
+      customerSelection = await currentRevisionCustomerAdmission(ctx.operations, ctx.session.subject,
+        capsule, runnerProfileId);
+    } catch {
+      return errorJson("runner_registration_unavailable", "Reload the current execution destination.", 503, ctx.request);
+    }
+  }
+  let customerPreparationConsent: StoredGitInstallPlan["customerPreparationConsent"];
+  if (customerSelection?.kind === "required") {
+    if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||
+      ctx.session.appIds !== undefined || !request.customerExecutionConsent) {
+      return errorJson("customer_execution_consent_required",
+        "Confirm the external cloud execution cost before updating this app.", 409, ctx.request);
+    }
+    if (!customerConsentMatches(request.customerExecutionConsent, customerSelection.admission,
+      customerSelection.runnerProfileId, undefined)) {
+      return errorJson("customer_execution_consent_changed",
+        "The registered execution destination changed.", 409, ctx.request);
+    }
+    customerPreparationConsent = { phase: "revision", scope: customerSelection.scope,
+      actorAccountId: ctx.session.subject, workspaceId: capsule.workspaceId,
+      runnerProfileId: customerSelection.runnerProfileId,
+      registrationId: customerSelection.admission.registrationId,
+      registrationRevision: customerSelection.admission.registrationRevision,
+      connectionId: customerSelection.admission.connectionId,
+      connectionRevision: customerSelection.admission.connectionRevision };
+  } else if (request.customerExecutionConsent) {
+    return errorJson("customer_execution_consent_not_applicable",
+      "This app does not use a registered customer Runner.", 409, ctx.request);
+  }
   const adoptedSourceRevision =
     await ctx.operations.getCapsuleAdoptedSourceRevision(capsule.id);
   if (capsule.currentStateVersionId && !adoptedSourceRevision) {
@@ -209,9 +445,11 @@ export async function handleCapsuleRevisionPlans(
   const capsuleExecutionAuthorityEpoch =
     await ctx.operations.capsules.getCapsuleExecutionAuthorityEpoch(capsule.id);
   const now = new Date().toISOString();
-  const compute = await revisionComputeProvider(ctx, capsule.workspaceId, installConfig.runnerId);
   const plan: StoredGitRevisionPlan = {
     ...(compute ? { runnerComputeProvider: compute } : {}),
+    ...(operatorRevisionApproval ? { operatorRevisionApproval, runnerComputeProvider: "operator" as const } : {}),
+    ...(customerPreparationConsent ? { customerPreparationConsent,
+      customerApprovalRequired: true as const, runnerComputeProvider: "customer" as const } : {}),
     id: revisionPlanId(),
     workspaceId: capsule.workspaceId,
     createdBy: ctx.session.subject,
@@ -613,7 +851,13 @@ async function advanceRevisionSource(
       const applied = await successfulApplyForTarget(plan, identity, plan.revision.targetRef, operations);
       if (applied) return await alreadyCurrentRevision(plan, identity, applied, operations);
     }
-    sync = await createRevisionSourceSync(plan, evidence, identity.installConfig.runnerId, operations);
+    let existing: SourceSyncRun | undefined;
+    try { existing = await operations.getSourceSyncRun(evidence.runId); }
+    catch (error) {
+      if (!(error instanceof OpenTofuControllerError) || error.code !== "not_found") throw error;
+    }
+    if (!existing) await assertRevisionCustomerConsentForNewWork(plan, operations);
+    sync = existing ?? await createRevisionSourceSync(plan, evidence, identity.installConfig.runnerId, operations);
   }
   assertSourceSyncMatches(sync, plan, identity.source, identity.installConfig.runnerId, evidence);
   if (sync.status === "queued" || sync.status === "running") {
@@ -684,6 +928,7 @@ async function createRevisionSourceSync(
             path: plan.source.path,
             runId: evidence.runId,
             snapshotId: evidence.snapshotId,
+            coordinatorPlanId: plan.id,
             ...(runnerProfileId ? { runnerProfileId } : {}),
           },
         },
@@ -752,6 +997,12 @@ async function analyzeRevisionCompatibility(
       createdBy: evidence.createdBy,
     },
   };
+  let existingCheck: Run | undefined;
+  try { existingCheck = await operations.getRun(evidence.runId); }
+  catch (error) {
+    if (!(error instanceof OpenTofuControllerError) || error.code !== "not_found") throw error;
+  }
+  if (!existingCheck) await assertRevisionCustomerConsentForNewWork(plan, operations);
   const compatibility = await operations.createSourceCompatibilityCheck(
     identity.source.id,
     request,
@@ -804,6 +1055,7 @@ async function createOrObserveRevisionPlanRun(
   }
   const observedExistingRun = run !== undefined;
   if (!run) {
+    await assertRevisionCustomerConsentForNewWork(plan, operations);
     const created = await operations.createCapsulePlan(plan.capsuleId, {
       sourceSnapshotId: plan.sourceSnapshotId,
       compatibilityReportId: plan.compatibilityReportId,
@@ -811,7 +1063,7 @@ async function createOrObserveRevisionPlanRun(
       expectedWorkspaceManagementAuthority:
         plan.workspaceManagementAuthority,
       actor: plan.createdBy,
-      origin: { kind: "revision", ref: plan.revision.targetRef },
+      origin: { kind: "revision", ref: plan.revision.targetRef, coordinatorPlanId: plan.id },
     });
     run = await operations.getRun(created.planRun.id);
   }
@@ -1092,67 +1344,6 @@ export function sameGitName(left: string, right: string): boolean {
   );
 }
 
-interface RevisionSourceEvidence {
-  readonly requestDigest: string;
-  readonly runId: string;
-  readonly snapshotId: string;
-}
-
-async function revisionSourceEvidence(
-  plan: StoredGitRevisionPlan,
-): Promise<RevisionSourceEvidence> {
-  const requestDigest = await stableJsonDigest({
-    kind: "git_revision_source_sync_v1",
-    revisionPlanId: plan.id,
-    revisionRequestDigest: plan.requestDigest,
-    workspaceId: plan.workspaceId,
-    capsuleId: plan.capsuleId,
-    sourceId: plan.sourceId,
-    targetRef: plan.revision.targetRef,
-    sourcePath: plan.source.path,
-    base: plan.revision.base,
-  });
-  const suffix = digestSuffix(requestDigest);
-  return {
-    requestDigest,
-    runId: `ssr_${suffix}`,
-    snapshotId: `snap_${suffix}`,
-  };
-}
-
-interface RevisionCompatibilityEvidence {
-  readonly requestDigest: string;
-  readonly runId: string;
-  readonly reportId: string;
-  readonly createdBy: string;
-}
-
-async function revisionCompatibilityEvidence(
-  plan: StoredGitRevisionPlan,
-  snapshot: SourceSnapshot,
-): Promise<RevisionCompatibilityEvidence> {
-  const requestDigest = await stableJsonDigest({
-    kind: "git_revision_plan_compatibility_v1",
-    revisionPlanId: plan.id,
-    revisionRequestDigest: plan.requestDigest,
-    workspaceId: plan.workspaceId,
-    capsuleId: plan.capsuleId,
-    sourceId: plan.sourceId,
-    sourceSnapshotId: snapshot.id,
-    sourceSnapshotDigest: snapshot.archiveDigest,
-    installConfigId: plan.installConfigId,
-    installConfigDigest: plan.revision.base.installConfigDigest,
-    modulePath: plan.installModulePath,
-  });
-  const suffix = digestSuffix(requestDigest);
-  return {
-    requestDigest,
-    runId: `ccr_${suffix}`,
-    reportId: `caprep_${suffix}`,
-    createdBy: `git-revision-plan:${plan.id}:${suffix}`,
-  };
-}
-
 function assertSourceSyncMatches(
   sync: SourceSyncRun,
   plan: StoredGitRevisionPlan,
@@ -1165,6 +1356,7 @@ function assertSourceSyncMatches(
     (sync.requestedSnapshotId ?? sync.snapshotId) !== evidence.snapshotId ||
     sync.workspaceId !== plan.workspaceId ||
     sync.sourceId !== plan.sourceId ||
+    (plan.customerPreparationConsent !== undefined && sync.coordinatorPlanId !== plan.id) ||
     sync.url !== source.url ||
     sync.ref !== plan.revision.targetRef ||
     sync.path !== plan.source.path ||
@@ -1265,6 +1457,8 @@ function assertRevisionRunMatches(
     run.compatibilityReportId !== plan.compatibilityReportId ||
     run.baseStateGeneration !== plan.revision.base.capsuleStateGeneration ||
     run.type !== "plan" ||
+    (plan.customerPreparationConsent !== undefined &&
+      (run.origin?.kind !== "revision" || run.origin.coordinatorPlanId !== plan.id)) ||
     !actorMatches
   ) {
     throw permanent(
@@ -1303,9 +1497,42 @@ async function sourceSnapshotById(
 function parseCreateRevisionRequest(
   body: Record<string, unknown>,
 ): CreateGitRevisionPlanRequest | undefined {
-  if (Object.keys(body).length !== 1 || !("ref" in body)) return undefined;
+  if (Object.keys(body).some((key) => key !== "ref" && key !== "customerExecutionConsent" &&
+      key !== "operatorRevisionReview") ||
+    !("ref" in body)) return undefined;
   const ref = safeGitRef(body.ref);
-  return ref ? { ref } : undefined;
+  const customerExecutionConsent = body.customerExecutionConsent === undefined
+    ? undefined : parseCustomerExecutionConsent(body.customerExecutionConsent);
+  const operatorRevisionReview = body.operatorRevisionReview === undefined
+    ? undefined : parseOperatorRevisionReview(body.operatorRevisionReview);
+  return ref && (body.customerExecutionConsent === undefined || customerExecutionConsent) &&
+      (body.operatorRevisionReview === undefined || operatorRevisionReview)
+    ? { ref, ...(customerExecutionConsent ? { customerExecutionConsent } : {}),
+      ...(operatorRevisionReview ? { operatorRevisionReview } : {}) } : undefined;
+}
+
+function parseOperatorRevisionReview(value: unknown): GitRevisionOperatorReviewAcknowledgment | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const fields = value as Record<string, unknown>;
+  if (Object.keys(fields).some((key) => !["runnerProfileId", "capsuleId", "payer", "priceReviewId", "acknowledged"].includes(key)) ||
+    typeof fields.runnerProfileId !== "string" || !fields.runnerProfileId ||
+    typeof fields.capsuleId !== "string" || !fields.capsuleId ||
+    fields.payer !== "operator" || fields.acknowledged !== true ||
+    typeof fields.priceReviewId !== "string" || !PRICE_REVIEW_ID.test(fields.priceReviewId)) return undefined;
+  return fields as unknown as GitRevisionOperatorReviewAcknowledgment;
+}
+
+function revisionOperatorReviewError(ctx: ControlDispatchContext, review: OperatorInstallExecutionReview): Response {
+  const codes = {
+    unavailable: "runner_host_unavailable", connection_required: "runner_connection_missing",
+    connection_expired: "runner_connection_expired", connection_unverified: "runner_connection_unverified",
+    connection_ambiguous: "runner_connection_ambiguous", connection_host_mismatch: "runner_connection_host_mismatch",
+    payment_required: "payment_required", payment_method_required: "runner_payment_method_required",
+    billing_permission_required: "runner_billing_permission_required", spending_limit_reached: "runner_spending_limit_reached",
+  } as const;
+  const code = review.status === "ready" ? "paid_execution_review_changed" : codes[review.status];
+  return errorJson(code, "The selected execution destination is not ready for reviewed revision.",
+    review.status === "unavailable" ? 503 : 409, ctx.request);
 }
 
 function safeGitRef(value: unknown): string | undefined {
@@ -1478,13 +1705,4 @@ function revisionPlanResponse(plan: GitRevisionPlan): GitRevisionPlanResponse {
 
 function revisionPlanId(): string {
   return `grp_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-}
-
-function deterministicPlanRunId(planId: string): string {
-  const suffix = planId.replace(/[^A-Za-z0-9]/gu, "").slice(-16);
-  return `plan_${suffix.padStart(16, "0")}`;
-}
-
-function digestSuffix(digest: string): string {
-  return digest.replace(/^sha256:/u, "").slice(0, 16);
 }

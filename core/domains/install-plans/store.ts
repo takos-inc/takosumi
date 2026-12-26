@@ -94,6 +94,41 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
     readonly planRunId: string;
     readonly confirmedGeneration: number;
   };
+  /** One reviewed operator revision, bound to the saved app execution profile. */
+  readonly operatorRevisionApproval?: {
+    readonly runnerProfileId: string;
+    readonly priceReviewId: string;
+    readonly capsuleId: string;
+  };
+  /** Exact registered customer destination approved for this install/revision preparation. */
+  readonly customerPreparationConsent?: {
+    readonly phase: "source_preparation" | "revision";
+    readonly scope: "account" | "workspace";
+    readonly actorAccountId: string;
+    readonly workspaceId: string;
+    readonly runnerProfileId: string;
+    readonly runnerPreferenceRevision?: number;
+    readonly registrationId: string;
+    readonly registrationRevision: number;
+    readonly connectionId: string;
+    readonly connectionRevision: `sha256:${string}`;
+  };
+  /** The existing Install click approves this second work after input review. */
+  readonly customerPlanApplyConsent?: {
+    readonly phase: "plan_apply";
+    readonly scope: "account" | "workspace";
+    readonly actorAccountId: string;
+    readonly workspaceId: string;
+    readonly runnerProfileId: string;
+    readonly runnerPreferenceRevision?: number;
+    readonly registrationId: string;
+    readonly registrationRevision: number;
+    readonly connectionId: string;
+    readonly connectionRevision: `sha256:${string}`;
+    readonly capsuleId: string;
+    readonly planRunId: string;
+    readonly confirmedGeneration: number;
+  };
   /**
    * Private: the operator-designated delegate app (Takos) whose own token
    * created this plan for its user (TASK-0118 P9.1-b). Copied to the Capsule.
@@ -339,7 +374,11 @@ export function assertTransitionGitInstallPlanInput(
     current.mode !== next.mode ||
     canonicalJson(current.source) !== canonicalJson(next.source) ||
     canonicalJson(current.operatorExecutionReview) !== canonicalJson(next.operatorExecutionReview) ||
+    canonicalJson(current.operatorRevisionApproval) !== canonicalJson(next.operatorRevisionApproval) ||
     !sameOrFirstOperatorPlanApplyApproval(current, next) ||
+    current.customerApprovalRequired !== next.customerApprovalRequired ||
+    canonicalJson(current.customerPreparationConsent) !== canonicalJson(next.customerPreparationConsent) ||
+    !sameOrFirstCustomerPlanApplyConsent(current, next) ||
     current.capsule?.environment !== next.capsule?.environment ||
     canonicalJson(current.preflight) !== canonicalJson(next.preflight) ||
     canonicalJson(current.revision) !== canonicalJson(next.revision)
@@ -956,6 +995,9 @@ export function publicGitInstallPlan(plan: StoredGitInstallPlan): GitInstallPlan
     actorSubject: _actorSubject,
     operatorExecutionReview: _operatorExecutionReview,
     operatorPlanApplyApproval: _operatorPlanApplyApproval,
+    operatorRevisionApproval: _operatorRevisionApproval,
+    customerPreparationConsent: _customerPreparationConsent,
+    customerPlanApplyConsent: _customerPlanApplyConsent,
     delegateCapsuleId: _delegateCapsuleId,
     idempotencyKeyHash: _idempotencyKeyHash,
     workspaceManagementAuthority: _workspaceManagementAuthority,
@@ -1011,7 +1053,11 @@ export function assertImmutableScope(
     canonicalJson(current.options) !== canonicalJson(next.options) ||
     current.runnerComputeProvider !== next.runnerComputeProvider ||
     canonicalJson(current.operatorExecutionReview) !== canonicalJson(next.operatorExecutionReview) ||
+    canonicalJson(current.operatorRevisionApproval) !== canonicalJson(next.operatorRevisionApproval) ||
     !sameOrFirstOperatorPlanApplyApproval(current, next) ||
+    current.customerApprovalRequired !== next.customerApprovalRequired ||
+    canonicalJson(current.customerPreparationConsent) !== canonicalJson(next.customerPreparationConsent) ||
+    !sameOrFirstCustomerPlanApplyConsent(current, next) ||
     canonicalJson(current.preflight) !== canonicalJson(next.preflight) ||
     canonicalJson(current.revision) !== canonicalJson(next.revision) ||
     (current.preflight !== undefined &&
@@ -1044,6 +1090,32 @@ function sameOrFirstOperatorPlanApplyApproval(
     candidate.runnerProfileId === preparation.runnerProfileId &&
     candidate.runnerPreferenceRevision === preparation.runnerPreferenceRevision &&
     candidate.priceReviewId !== preparation.priceReviewId &&
+    candidate.capsuleId === deterministicInitialCapsuleId(current.id) &&
+    candidate.planRunId === deterministicPlanRunId(current.id) &&
+    candidate.confirmedGeneration === current.generation;
+}
+
+function sameOrFirstCustomerPlanApplyConsent(
+  current: StoredGitInstallPlan, next: StoredGitInstallPlan,
+): boolean {
+  const prior = current.customerPlanApplyConsent;
+  const candidate = next.customerPlanApplyConsent;
+  if (prior) return canonicalJson(prior) === canonicalJson(candidate);
+  if (!candidate) return true;
+  const preparation = current.customerPreparationConsent;
+  return current.mode === "attempt" && current.phase === "awaiting_input" &&
+    current.awaitingInput === "inputs" && next.phase === "creating_capsule" &&
+    next.creationAttempted === true && next.generation === current.generation + 1 &&
+    preparation?.phase === "source_preparation" && candidate.phase === "plan_apply" &&
+    candidate.scope === preparation.scope &&
+    candidate.actorAccountId === preparation.actorAccountId &&
+    candidate.workspaceId === preparation.workspaceId &&
+    candidate.runnerProfileId === preparation.runnerProfileId &&
+    candidate.runnerPreferenceRevision === preparation.runnerPreferenceRevision &&
+    candidate.registrationId === preparation.registrationId &&
+    candidate.registrationRevision === preparation.registrationRevision &&
+    candidate.connectionId === preparation.connectionId &&
+    candidate.connectionRevision === preparation.connectionRevision &&
     candidate.capsuleId === deterministicInitialCapsuleId(current.id) &&
     candidate.planRunId === deterministicPlanRunId(current.id) &&
     candidate.confirmedGeneration === current.generation;

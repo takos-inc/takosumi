@@ -964,7 +964,7 @@ export interface ControlPlaneOperations {
     readonly accountId: string;
     readonly workspaceId?: string;
     readonly runnerProfileId: string;
-    readonly stage?: "source_preparation" | "plan_apply";
+    readonly stage?: "source_preparation" | "plan_apply" | "revision";
     readonly runnerPreferenceRevision?: number;
     readonly installPlanId?: string;
     readonly capsuleId?: string;
@@ -973,6 +973,8 @@ export interface ControlPlaneOperations {
   listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
   /** Registration selects a customer-owned destination; each Run still needs its own approval. */
   readonly runnerRegistrations?: RunnerRegistrationPort;
+  /** Trusted host classification of connection-backed profiles, never display metadata. */
+  customerRunnerApprovalRequired?(profileId: string): boolean | Promise<boolean>;
 }
 
 /** Loose RunGroup-with-runs projection (avoids importing the service type). */

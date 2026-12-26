@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { RunnerRegistrationPort } from "../../../../contract/runner-registrations.ts";
 
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { handleAuthenticatedControlRoute } from "../../../../accounts/service/src/control-routes.ts";
@@ -44,8 +45,7 @@ const WORKSPACE = {
 };
 
 test("revision review pins the saved execution provider and never guesses for an unknown profile", async () => {
-  for (const [runnerId, expected] of [[undefined, "operator"], ["remote", "customer"],
-    ["managed", "operator"], ["missing", undefined]] as const) {
+  for (const [runnerId, expected] of [["remote", "customer"], ["missing", undefined]] as const) {
     const fixture = revisionFixture({ runnerId, displayCompute: true });
     const create = () => fixture.request("/api/v1/capsules/cap_revision/revision-plans", "POST",
       { ref: "release/v2" }, { "idempotency-key": "revision-compute" });
@@ -54,6 +54,104 @@ test("revision review pins the saved execution provider and never guesses for an
     expect((await first.json()).revisionPlan.runnerComputeProvider).toBe(expected);
     expect((await (await create()).json()).revisionPlan.runnerComputeProvider).toBe(expected);
   }
+});
+
+test("operator revision needs one current reviewed confirmation before new work", async () => {
+  const fixture = revisionFixture({ runnerId: "managed", displayCompute: true });
+  fixture.attachOwnership("active");
+  fixture.operations.appAccess = { resolveAppAccess: async (subject, capsuleId) =>
+    subject === WORKSPACE.ownerUserId && capsuleId === "cap_revision"
+      ? { capsuleId, role: "owner", ownerAccountId: subject, ownershipEpoch: 1 }
+      : undefined };
+  let priceReviewId = "revision-quote-1";
+  const quoteInputs: unknown[] = [];
+  fixture.operations.readOperatorInstallExecutionReview = async (input) => {
+    quoteInputs.push(input);
+    return { status: "ready", priceReviewId };
+  };
+  const route = "/api/v1/capsules/cap_revision/revision-plans";
+  const preview = await fixture.request(route, "GET", undefined, {}, WORKSPACE.ownerUserId, "session");
+  expect(await preview.json()).toEqual({ runnerProfileId: "managed", customerApprovalRequired: false,
+    operatorExecutionReview: { status: "ready", priceReviewId, runnerProfileId: "managed", capsuleId: "cap_revision" } });
+  const missing = await fixture.request(route, "POST", { ref: "release/v2" },
+    { "idempotency-key": "operator-revision" }, WORKSPACE.ownerUserId, "session");
+  expect(missing.status).toBe(409);
+  expect((await missing.json()).error.code).toBe("paid_execution_review_required");
+  const acknowledgment = { runnerProfileId: "managed", capsuleId: "cap_revision", payer: "operator",
+    priceReviewId, acknowledged: true };
+  const accepted = await fixture.request(route, "POST", { ref: "release/v2", operatorRevisionReview: acknowledgment },
+    { "idempotency-key": "operator-revision" }, WORKSPACE.ownerUserId, "session");
+  expect(accepted.status).toBe(201);
+  const plan = (await accepted.json()).revisionPlan;
+  expect(plan.operatorRevisionApproval).toBeUndefined();
+  expect((await fixture.planStore.get(plan.id))?.operatorRevisionApproval).toEqual({
+    runnerProfileId: "managed", priceReviewId, capsuleId: "cap_revision",
+  });
+  const replay = await fixture.request(route, "POST", { ref: "release/v2", operatorRevisionReview: acknowledgment },
+    { "idempotency-key": "operator-revision" }, WORKSPACE.ownerUserId, "session");
+  expect(replay.status).toBe(200);
+  const preparing = await fixture.reconcile(plan.id);
+  expect((await preparing.json()).revisionPlan.phase).toBe("syncing_source");
+  expect(fixture.counts.sync).toBe(1);
+  fixture.succeedSourceSync();
+  priceReviewId = "revision-quote-2";
+  await fixture.reconcile(plan.id);
+  const stopped = await fixture.reconcile(plan.id);
+  expect((await stopped.json()).revisionPlan).toMatchObject({ phase: "failed",
+    diagnostic: { code: "paid_execution_review_changed" } });
+  expect(fixture.counts.compatibility).toBe(0);
+  expect(quoteInputs).toContainEqual({ stage: "revision", accountId: WORKSPACE.ownerUserId,
+    workspaceId: WORKSPACE.id, capsuleId: "cap_revision", runnerProfileId: "managed", installPlanId: plan.id });
+});
+
+test("registered customer revision confirms the saved Runner and live connection before Source sync", async () => {
+  const profile = "customer-oci";
+  const fixture = revisionFixture({ runnerId: profile });
+  fixture.attachOwnership("active");
+  fixture.operations.appAccess = { resolveAppAccess: async (subject, capsuleId) =>
+    subject === WORKSPACE.ownerUserId && capsuleId === "cap_revision"
+      ? { capsuleId, role: "owner", ownerAccountId: subject, ownershipEpoch: 1 }
+      : undefined };
+  const digest = `sha256:${"a".repeat(64)}` as `sha256:${string}`;
+  let connectionRevision = digest;
+  fixture.operations.customerRunnerApprovalRequired = (id) => id === profile;
+  fixture.operations.listRunnerProfiles = async () => ({ runnerProfiles: [
+    { id: profile, lifecycle: { state: "active" }, availability: { state: "available" } },
+  ], operatorRunnerProfileIds: [] } as never);
+  fixture.operations.runnerRegistrations = {
+    list: async (_subject, workspaceId) => workspaceId !== WORKSPACE.id
+      ? { options: [], registrations: [] }
+      : { options: [{ hostOptionId: "host_1", connectionId: "conn_customer01",
+          connectionName: "Cloud", destinationLabel: "Container", providerSource: "example/cloud",
+          standardImageDigest: digest, expectedConnectionRevision: connectionRevision, costOwner: "customer" }],
+        registrations: [{ id: "reg_customer01", profileId: profile, connectionId: "conn_customer01",
+          hostOptionId: "host_1", workspaceId: WORKSPACE.id, destinationLabel: "Container",
+          imageDigest: digest, revision: 2, status: "active" }] },
+    register: async () => { throw new Error("not used"); },
+    remove: async () => { throw new Error("not used"); },
+  } satisfies RunnerRegistrationPort;
+  const route = "/api/v1/capsules/cap_revision/revision-plans";
+  const preview = await fixture.request(route, "GET", undefined, {}, WORKSPACE.ownerUserId, "session");
+  expect(await preview.json()).toEqual({ runnerProfileId: profile, customerApprovalRequired: true,
+    customerExecutionDestination: { registrationId: "reg_customer01", registrationRevision: 2,
+      connectionId: "conn_customer01", connectionRevision: digest, destinationLabel: "Container" } });
+  const missing = await fixture.request(route, "POST", { ref: "release/v2" },
+    { "idempotency-key": "customer-revision" }, WORKSPACE.ownerUserId, "session");
+  expect(missing.status).toBe(409);
+  expect((await missing.json()).error.code).toBe("customer_execution_consent_required");
+  const consent = { runnerProfileId: profile, registrationId: "reg_customer01", registrationRevision: 2,
+    connectionId: "conn_customer01", connectionRevision: digest, acceptedCustomerComputeCost: true };
+  const accepted = await fixture.request(route, "POST", { ref: "release/v2", customerExecutionConsent: consent },
+    { "idempotency-key": "customer-revision" }, WORKSPACE.ownerUserId, "session");
+  expect(accepted.status).toBe(201);
+  const id = (await accepted.json()).revisionPlan.id as string;
+  expect((await fixture.planStore.get(id))?.customerPreparationConsent).toMatchObject({
+    phase: "revision", scope: "workspace", runnerProfileId: profile,
+    registrationId: "reg_customer01", connectionRevision: digest,
+  });
+  connectionRevision = `sha256:${"b".repeat(64)}` as `sha256:${string}`;
+  await fixture.reconcile(id);
+  expect(fixture.counts.sync).toBe(0);
 });
 
 test("revision Source sync carries the app's pinned execution profile", async () => {
@@ -168,6 +266,7 @@ test("Git revision plan reconciles an existing Capsule to one reviewable pinned 
   });
   expect(reviewable.links.reconcile).toBeUndefined();
   expect(fixture.counts).toEqual({ sync: 1, compatibility: 1, plan: 1 });
+  expect(fixture.sourceSyncRun(reviewable.revisionPlan.sourceSyncRunId)?.coordinatorPlanId).toBe(planId);
   expect([...fixture.runs.values()].find((run) => run.type === "compatibility_check")?.createdBy)
     .toMatch(/^git-revision-plan:[^:]+:[0-9a-f]{16}$/u);
   const storedCompatibilityRun = await fixture.getStoredCompatibilityRun();
@@ -183,6 +282,7 @@ test("Git revision plan reconciles an existing Capsule to one reviewable pinned 
   expect([...fixture.runs.values()].find((run) => run.type === "plan")?.origin).toEqual({
     kind: "revision",
     ref: "release/v2",
+    coordinatorPlanId: planId,
   });
 
   const denied = await fixture.request(
@@ -1273,6 +1373,7 @@ function revisionFixture(
 
   const operations = {
     gitInstallPlans: planStore,
+    listRunnerProfiles: async () => ({ runnerProfiles: [], operatorRunnerProfileIds: [] }),
     ...(options.displayCompute ? {
       defaultInstallComputeProvider: (actor: string, workspace: string) =>
         actor === WORKSPACE.ownerUserId && workspace === WORKSPACE.id ? "operator" as const : undefined,
@@ -1344,7 +1445,8 @@ function revisionFixture(
       }
       const existing = syncRuns.get(identity.runId);
       if (existing) {
-        if (existing.runnerProfileId !== identity.runnerProfileId) throw new Error("source Runner identity changed");
+        if (existing.runnerProfileId !== identity.runnerProfileId ||
+          existing.coordinatorPlanId !== identity.coordinatorPlanId) throw new Error("source Runner identity changed");
         return { run: existing };
       }
       counts.sync += 1;
@@ -1353,6 +1455,7 @@ function revisionFixture(
         kind: "source_sync",
         workspaceId: WORKSPACE.id,
         sourceId,
+        ...(identity.coordinatorPlanId ? { coordinatorPlanId: identity.coordinatorPlanId } : {}),
         ...(identity.runnerProfileId ? { runnerProfileId: identity.runnerProfileId } : {}),
         url: source.url,
         ref: identity.ref,
@@ -1618,6 +1721,7 @@ function revisionFixture(
     body?: unknown,
     headers: Readonly<Record<string, string>> = {},
     subject = WORKSPACE.ownerUserId,
+    credential?: "session",
   ): Promise<Response> {
     const url = new URL(`https://app.example.test${path}`);
     const response = await handleAuthenticatedControlRoute({
@@ -1633,12 +1737,14 @@ function revisionFixture(
       store: accountsStore,
       operations,
       subject,
+      ...(credential ? { credential } : {}),
     });
     if (!response) throw new Error("control route did not dispatch");
     return response;
   }
 
   return {
+    operations,
     planStore,
     runs,
     enableRealSourcesService,

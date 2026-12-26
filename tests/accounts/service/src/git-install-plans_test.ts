@@ -24,6 +24,7 @@ import type {
   ProviderBindingSet,
   ProviderConnection,
 } from "../../../../contract/connections.ts";
+import type { RunnerRegistrationPort } from "../../../../contract/runner-registrations.ts";
 import type { ApplyRun } from "../../../../contract/internal-deploy-control-api.ts";
 import type { Run } from "../../../../contract/runs.ts";
 import type {
@@ -1371,6 +1372,77 @@ test("paid confirmation adopts lost Capsule and Plan acknowledgements without la
   const runAdopted = await reconcile();
   expect(runAdopted.installPlan.phase).toBe("reviewable");
   expect(fixture.counts.plan).toBe(1);
+});
+
+test("registered customer Runner needs exact consent at both existing install actions", async () => {
+  const fixture = attemptFixture({ compatibilityRootModuleVariableDeclarations: [] });
+  const profile = "customer-oci";
+  const digest = `sha256:${"a".repeat(64)}` as `sha256:${string}`;
+  let connectionRevision = digest;
+  fixture.operations.customerRunnerApprovalRequired = (id) => id === profile;
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    runnerConnectionNames: { [profile]: "Existing customer cloud" }, operatorRunnerProfileIds: [],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  fixture.operations.runnerRegistrations = {
+    list: async () => ({ options: [{ hostOptionId: "host_1", connectionId: "conn_customer01",
+      connectionName: "Existing cloud", destinationLabel: "Container", providerSource: "example/cloud",
+      standardImageDigest: digest, expectedConnectionRevision: connectionRevision, costOwner: "customer" }],
+      registrations: [{ id: "reg_customer01", profileId: profile, connectionId: "conn_customer01",
+        hostOptionId: "host_1", workspaceId: WORKSPACE.id, destinationLabel: "Container",
+        imageDigest: digest, revision: 2, status: "active" }] }),
+    register: async () => { throw new Error("not used"); },
+    remove: async () => { throw new Error("not used"); },
+  } satisfies RunnerRegistrationPort;
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
+    expectedRevision: 0, runnerProfileId: profile,
+  });
+  const listing = await fixture.requestAsSession(endpoint + "?open=1&runnerProfiles=1", "GET");
+  expect((await listing.json()).customerApprovalRequiredProfileIds).toEqual([profile]);
+  const base = { ...attemptBody(), options: { runnerProfileId: profile } };
+  const send = (body: unknown, key = "customer-install") =>
+    fixture.requestAsSession(endpoint, "POST", body, undefined, undefined, key);
+  const missing = await send(base);
+  expect(missing.status).toBe(409);
+  expect((await missing.json()).error.code).toBe("customer_execution_consent_required");
+  const consent = { runnerProfileId: profile, runnerPreferenceRevision: 1,
+    registrationId: "reg_customer01", registrationRevision: 2,
+    connectionId: "conn_customer01", connectionRevision: digest,
+    acceptedCustomerComputeCost: true };
+  const created = await send({ ...base, customerExecutionConsent: consent });
+  expect(created.status).toBe(201);
+  const id = (await created.json()).installPlan.id as string;
+  expect((await fixture.planStore.get(id))?.customerPreparationConsent).toMatchObject({
+    phase: "source_preparation", registrationId: "reg_customer01", connectionRevision: digest,
+  });
+  const reconcile = async () => (await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST")).json();
+  await reconcile();
+  await reconcile();
+  fixture.succeedSourceSync();
+  let paused: any;
+  for (let step = 0; step < 6; step += 1) {
+    paused = await reconcile();
+    if (paused.installPlan.phase === "awaiting_input") break;
+  }
+  expect(paused.installPlan.customerApprovalRequired).toBe(true);
+  const patch = (answer?: unknown) => fixture.requestAsSession(`/api/v1/install-plans/${id}`, "PATCH", {
+    expectedGeneration: paused.installPlan.generation, continue: true, variables: {},
+    ...(answer ? { customerExecutionConsent: answer } : {}),
+  });
+  const refused = await patch();
+  expect(refused.status).toBe(409);
+  expect((await refused.json()).error.code).toBe("customer_execution_consent_required");
+  expect(fixture.counts.capsule).toBe(0);
+  const confirmed = await patch(consent);
+  expect(confirmed.status).toBe(200);
+  expect(fixture.counts.capsule).toBe(1);
+  expect((await fixture.planStore.get(id))?.customerPlanApplyConsent).toMatchObject({
+    phase: "plan_apply", registrationId: "reg_customer01", connectionRevision: digest,
+  });
+  connectionRevision = `sha256:${"b".repeat(64)}` as `sha256:${string}`;
+  await reconcile();
+  expect(fixture.counts.plan).toBe(0);
 });
 
 test("unlisted module keeps the ordinary attempt input and confirmation flow", async () => {

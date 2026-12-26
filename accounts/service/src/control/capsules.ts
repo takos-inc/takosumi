@@ -1,4 +1,5 @@
 import { handleCapsuleReAdoptionInputContext } from "./install-config-re-adoption-context.ts";
+import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 /**
  * Session-authed Capsule (`/api/v1/capsules`)
  * control routes: read/patch/destroy-plan, plan / destroy-plan / drift-check,
@@ -228,10 +229,40 @@ export async function handleCapsules(
     if (segments.length === 2) {
       if (method === "GET") {
         const projected = await publicCapsuleWithAdoptedSourceRevision(operations, capsule);
-        const { installConfigReAdoption, displayName } = await readCapsuleConfigurationPlanContext(ctx, capsule);
+        const { installConfigReAdoption, displayName, runnerProfileId } =
+          await readCapsuleConfigurationPlanContext(ctx, capsule);
+        let customerApprovalRequired: true | false | "unavailable";
+        if (runnerProfileId === null ||
+          (!operations.customerRunnerApprovalRequired && operations.runnerRegistrations)) {
+          customerApprovalRequired = "unavailable";
+        } else if (!operations.customerRunnerApprovalRequired) {
+          customerApprovalRequired = false;
+        } else {
+          try {
+            customerApprovalRequired = await operations.customerRunnerApprovalRequired(
+              runnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID) ? true : false;
+          } catch { customerApprovalRequired = "unavailable"; }
+        }
+        let operatorApprovalRequired: true | false | "unavailable" = false;
+        if (runnerProfileId === null) {
+          operatorApprovalRequired = "unavailable";
+        } else {
+          try {
+            const selected = runnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
+            const catalog = await operations.listRunnerProfiles(ctx.session.subject, capsule.workspaceId);
+            operatorApprovalRequired = catalog.operatorRunnerProfileIds?.includes(selected) === true
+              ? true
+              : runnerProfileId === undefined &&
+                  operations.defaultInstallComputeProvider?.(ctx.session.subject, capsule.workspaceId) === "operator"
+                ? "unavailable"
+                : false;
+          } catch { operatorApprovalRequired = "unavailable"; }
+        }
         return json({
           capsule: displayName ? { ...projected, displayName } : projected,
           installConfigReAdoption,
+          customerApprovalRequired,
+          operatorApprovalRequired,
         });
       }
       if (method === "PATCH") {

@@ -2966,6 +2966,7 @@ export function sourceSyncRunImmutableIdentityMatches(
     left.kind === right.kind &&
     left.workspaceId === right.workspaceId &&
     left.sourceId === right.sourceId &&
+    left.coordinatorPlanId === right.coordinatorPlanId &&
     left.runnerProfileId === right.runnerProfileId &&
     left.actorAccountId === right.actorAccountId &&
     left.ownershipEpoch === right.ownershipEpoch &&

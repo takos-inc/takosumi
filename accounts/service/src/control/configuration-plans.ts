@@ -100,6 +100,8 @@ export async function readCapsuleConfigurationPlanContext(
 ): Promise<{
   readonly installConfigReAdoption: { readonly authorityGuard: string; readonly configurationPlanResumable?: true };
   readonly displayName?: PublicCapsule["displayName"];
+  /** Internal current saved execution selection; null means configuration changed. */
+  readonly runnerProfileId: string | null | undefined;
 }> {
   const authority = await capsuleInstallConfigReAdoptionAuthoritySnapshot(
     ctx.operations,
@@ -137,6 +139,7 @@ export async function readCapsuleConfigurationPlanContext(
       ...(resumable ? { configurationPlanResumable: true } : {}),
     },
     ...(displayName ? { displayName: { ja: displayName.ja, en: displayName.en } } : {}),
+    runnerProfileId: sameInstallConfig ? config.runnerId : null,
   };
 }
 

@@ -49,6 +49,19 @@ test("paid pre-install review evidence is private and immutable across coordinat
   })).toThrow("immutable request scope changed");
 });
 
+test("a reviewed operator revision is private and immutable", () => {
+  const approval = { runnerProfileId: "opentofu-default", priceReviewId: "revision-quote-1",
+    capsuleId: "cap_revision" };
+  const accepted: StoredGitInstallPlan = { ...plan("grp_0123456789abcdef", "revision-digest"),
+    operation: "revision", capsuleId: approval.capsuleId, operatorRevisionApproval: approval };
+  expect(publicGitInstallPlan(accepted)).not.toHaveProperty("operatorRevisionApproval");
+  expect(() => assertImmutableScope(accepted, { ...accepted, operatorRevisionApproval: undefined }))
+    .toThrow("immutable request scope changed");
+  expect(() => assertImmutableScope(accepted, { ...accepted,
+    operatorRevisionApproval: { ...approval, priceReviewId: "revision-quote-2" },
+  })).toThrow("immutable request scope changed");
+});
+
 test("a distinct paid Plan approval can be set only by the confirming attempt transition", () => {
   const current: StoredGitInstallPlan = {
     ...plan("gip_0123456789abcdef", "digest_second_review"),

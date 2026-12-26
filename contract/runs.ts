@@ -256,7 +256,7 @@ export interface RunPolicyReason {
  * only.
  */
 export type RunPlanOrigin =
-  | { readonly kind: "revision"; readonly ref: string }
+  | { readonly kind: "revision"; readonly ref: string; readonly coordinatorPlanId?: string }
   | { readonly kind: "rollback"; readonly stateVersionId: string }
   | { readonly kind: "configuration" }
   | { readonly kind: "update" }

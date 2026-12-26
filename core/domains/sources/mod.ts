@@ -1,6 +1,7 @@
 import { InMemoryAppOwnershipStore, type AppOwnershipStore } from "../app-ownership/store.ts";
 import { InMemoryOpenTofuControlStore } from "../deploy-control/store.ts";
 import type { GitInstallPlanStore } from "../install-plans/store.ts";
+import { revisionSourceEvidence } from "../install-plans/revision-evidence.ts";
 import { isInstallPlanSourceReservation } from "../install-plans/source-reservation.ts";
 import { sourceCreatorPlanAllowsRetirement, sourceCreatorPlanMatchesSource } from "./retirement_policy.ts";
 /**
@@ -1114,6 +1115,26 @@ export class SourcesService {
       );
     }
     const coordinator = parseSourceSyncCoordinator(options.coordinator);
+    if (coordinator?.coordinatorPlanId) {
+      const revision = await this.#plans?.get(coordinator.coordinatorPlanId);
+      if (!revision || revision.operation !== "revision" || !revision.revision ||
+        !revision.sourceId || !revision.capsuleId || !revision.installConfigId ||
+        revision.phase !== "syncing_source" || revision.workspaceId !== stored.workspaceId ||
+        revision.sourceId !== stored.id || revision.capsuleId !== stored.ownerCapsuleId ||
+        revision.actorSubject !== actorAccountId ||
+        revision.revision.targetRef !== coordinator.ref ||
+        revision.source.ref !== coordinator.ref || revision.source.path !== coordinator.path) {
+        throw new OpenTofuControllerError("failed_precondition", "Revision Source sync authority changed.",
+          { reason: "source_sync_identity_conflict" });
+      }
+      const evidence = await revisionSourceEvidence({ ...revision,
+        sourceId: revision.sourceId, capsuleId: revision.capsuleId,
+        installConfigId: revision.installConfigId, revision: revision.revision });
+      if (evidence.runId !== coordinator.runId || evidence.snapshotId !== coordinator.snapshotId) {
+        throw new OpenTofuControllerError("failed_precondition", "Revision Source sync identity changed.",
+          { reason: "source_sync_identity_conflict" });
+      }
+    }
     const tracked = trackedAddress
       ? parseTrackedSourceAddress(trackedAddress)
       : undefined;
@@ -1293,6 +1314,7 @@ export class SourcesService {
       kind: "source_sync",
       workspaceId: stored.workspaceId,
       sourceId,
+      ...(coordinator?.coordinatorPlanId ? { coordinatorPlanId: coordinator.coordinatorPlanId } : {}),
       ...(runnerProfileId ? { runnerProfileId } : {}),
       ...((ownership || reservedInstaller === actorAccountId) && actorAccountId ? { actorAccountId } : {}),
       ...(ownership ? {
@@ -2451,12 +2473,15 @@ function parseSourceSyncCoordinator(
     !path ||
     !/^ssr_[0-9A-Za-z]{8,64}$/u.test(value.runId) ||
     !/^snap_[0-9A-Za-z]{8,64}$/u.test(value.snapshotId)
+    || (value.coordinatorPlanId !== undefined &&
+      !/^grp_[0-9a-f]{16}$/u.test(value.coordinatorPlanId))
     || (value.runnerProfileId !== undefined &&
       !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value.runnerProfileId))
   ) {
     return undefined;
   }
   return { ref, path, runId: value.runId, snapshotId: value.snapshotId,
+    ...(value.coordinatorPlanId ? { coordinatorPlanId: value.coordinatorPlanId } : {}),
     ...(value.runnerProfileId ? { runnerProfileId: value.runnerProfileId } : {}) };
 }
 
@@ -2470,6 +2495,7 @@ function sourceSyncMatchesCoordinator(
     (run.requestedSnapshotId ?? run.snapshotId) === coordinator.snapshotId &&
     run.workspaceId === source.workspaceId &&
     run.sourceId === source.id &&
+    run.coordinatorPlanId === coordinator.coordinatorPlanId &&
     run.url === source.url &&
     run.ref === coordinator.ref &&
     run.path === coordinator.path &&

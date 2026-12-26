@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { SourcesService, type EnsureOwnedSourceRequest } from "../../../../core/domains/sources/mod.ts";
 import { createDefaultRunnerProfiles } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 import type { GitInstallPlanStore, StoredGitInstallPlan } from "../../../../core/domains/install-plans/store.ts";
+import { revisionSourceEvidence } from "../../../../core/domains/install-plans/revision-evidence.ts";
 import {
   ObjectKeyArtifactReferenceAllocator,
   type ArtifactReferenceAllocator,
@@ -1084,6 +1085,40 @@ test("createSync pins a coordinator-requested Git ref without mutating Source de
     defaultRef: "main",
     defaultPath: "deploy/app",
   });
+});
+
+test("a revision Source sync accepts only the exact persisted coordinator plan", async () => {
+  let revision: StoredGitInstallPlan | undefined;
+  const queued: string[] = [];
+  const { store, service } = makeService({
+    plans: { get: async (id) => revision?.id === id ? revision : undefined },
+    enqueueSourceSync: async ({ runId }) => { queued.push(runId); },
+  });
+  const { source, capsule, installConfig } = await seedCapsuleModel(store, {
+    workspaceId: "workspace_1", capsuleId: "cap_revision", sourceId: "src_revision",
+  });
+  revision = {
+    id: "grp_0123456789abcdef", operation: "revision", workspaceId: "workspace_1",
+    actorSubject: "user_1", createdBy: "user_1", sourceId: source.id,
+    capsuleId: capsule.id, installConfigId: installConfig.id,
+    requestDigest: `sha256:${"a".repeat(64)}`,
+    source: { name: source.name, url: source.url, ref: "release/v2", path: "." },
+    revision: { targetRef: "release/v2", base: { capsuleStateGeneration: 0,
+      installConfigId: installConfig.id, installConfigDigest: `sha256:${"b".repeat(64)}` } },
+    phase: "syncing_source", installModulePath: ".",
+  } as StoredGitInstallPlan;
+  const evidence = await revisionSourceEvidence(revision as Parameters<typeof revisionSourceEvidence>[0]);
+  const coordinator = { ref: "release/v2", path: ".", runId: evidence.runId,
+    snapshotId: evidence.snapshotId, coordinatorPlanId: revision.id };
+  await expect(service.createSync(source.id, { intent: "manual_plan",
+    coordinator: { ...coordinator, runId: "ssr_0000000000000000" } }, undefined, "user_1"))
+    .rejects.toMatchObject({ details: { reason: "source_sync_identity_conflict" } });
+  expect(queued).toEqual([]);
+  const first = await service.createSync(source.id, { intent: "manual_plan", coordinator }, undefined, "user_1");
+  expect(first.run.coordinatorPlanId).toBe(revision.id);
+  expect(queued).toEqual([evidence.runId]);
+  const replay = await service.createSync(source.id, { intent: "manual_plan", coordinator }, undefined, "user_1");
+  expect(replay.run.id).toBe(first.run.id);
 });
 
 test("createSync never adopts a semantically similar run for a coordinator identity", async () => {
