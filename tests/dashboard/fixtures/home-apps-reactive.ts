@@ -97,6 +97,67 @@ test("Home uses the marked home projection and trusts only its applied-query mar
   });
 });
 
+test("complete connection-attention rows keep their screens and never trigger a second launcher read", async () => {
+  const calls: string[] = [];
+  const screens = [{ interfaceId: "if_old", url: "https://old.example.test/" }];
+  stub((url) => {
+    calls.push(url.pathname);
+    if (url.pathname !== "/api/v1/apps") throw new Error("unexpected detail read");
+    return Response.json({ projection: "home", apps: [
+      { ...app("healthy"), applied: true, screens },
+      { ...app("old-open"), applied: true, state: "needs_attention", primaryAction: "fix_connection", screens },
+      { ...app("old-no-screen"), applied: true, state: "needs_attention", primaryAction: "fix_connection" },
+    ] });
+  });
+  await solid.createRoot(async (dispose: () => void) => {
+    const home = createHomeLibrary();
+    try {
+      await settle();
+      home.setVisible(home.apps());
+      await settle();
+      expect(calls).toEqual(["/api/v1/apps"]);
+      expect(home.failedScreens()).toBe(false);
+      expect(home.apps().map((row) => [row.id, row.attention, row.needsScreenRead, row.surfaces.length]))
+        .toEqual([["healthy", undefined, false, 1], ["old-no-screen", "connection", false, 0],
+          ["old-open", "connection", false, 1]]);
+    } finally { dispose(); }
+  });
+});
+
+test("an attention-only detail failure does not claim missing launch data, but a missing screen summary does", async () => {
+  const frame = globalThis.requestAnimationFrame;
+  const cancel = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => setTimeout(() => callback(performance.now()), 0) as unknown as number;
+  globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+  const requests: string[] = [];
+  stub((url) => {
+    requests.push(url.pathname);
+    if (url.pathname === "/api/v1/apps") return Response.json({ projection: "home", apps: [
+      { ...app("attention"), applied: true, state: "needs_attention", primaryAction: "retry" },
+      { capsuleId: "missing", role: "owner", applied: true, state: "installed" },
+    ] });
+    return Response.json({ error: { code: "unavailable" } }, { status: 503 });
+  });
+  try {
+    await solid.createRoot(async (dispose: () => void) => {
+      const home = createHomeLibrary();
+      try {
+        await settle();
+        home.setVisible(home.apps());
+        await settle(30);
+        expect(requests).toContain("/api/v1/capsules/attention/app");
+        expect(requests).toContain("/api/v1/capsules/missing/app");
+        expect(home.screens().get("attention")?.failed).toBe(false);
+        expect(home.screens().get("missing")?.failed).toBe(true);
+        expect(home.failedScreens()).toBe(true);
+      } finally { dispose(); }
+    });
+  } finally {
+    globalThis.requestAnimationFrame = frame;
+    globalThis.cancelAnimationFrame = cancel;
+  }
+});
+
 test("only explicit, current Home drafts supply a face and never an app or a screen", async () => {
   const reads: string[] = [];
   let legacy = false;

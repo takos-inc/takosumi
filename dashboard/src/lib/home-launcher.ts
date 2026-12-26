@@ -13,6 +13,21 @@ import { type AppState, appStateRank, removalPending } from "./app-screens.ts";
 
 export type HomeAttention = "removal" | "connection" | "update" | "link" | "screen";
 
+/** The authenticated Home summary already decides these safe attention labels. */
+export function homeSummaryAttention(
+  summary: { readonly state: string; readonly primaryAction?: string },
+): HomeAttention | undefined {
+  if (summary.state !== "needs_attention") return;
+  switch (summary.primaryAction) {
+    case "fix_connection": return "connection";
+    case "fix_interface_link": return "link";
+    case "retry_screen": return "screen";
+    case "cancel_uninstall":
+    case "uninstall_now": return "removal";
+    default: return;
+  }
+}
+
 /** A summary alone cannot distinguish a failed update from a failed teardown. */
 export function homeAttention(view: Pick<CapsuleAppView,
   "state" | "primaryAction" | "uninstall" | "problems" | "latestRun" | "status" |

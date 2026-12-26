@@ -1,5 +1,5 @@
 import { batch, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js";
-import { homeAttention, sortHomeApps, type HomeAttention } from "./home-launcher.ts";
+import { homeAttention, homeSummaryAttention, sortHomeApps, type HomeAttention } from "./home-launcher.ts";
 import { listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api-core.ts";
 import { safeInstalledAppIcon } from "./safe-app-icon.ts";
 import { routeModule } from "./route-module.ts";
@@ -25,6 +25,8 @@ export interface HomeApp {
   readonly uninstallScheduled?: boolean;
   readonly surfaces: ReturnType<typeof openableScreens>;
   readonly needsScreenRead?: boolean;
+  /** Missing launcher metadata, distinct from optional attention enrichment. */
+  readonly needsLaunchRead?: boolean;
   readonly screensFailed?: boolean;
 }
 
@@ -71,14 +73,18 @@ function homeState(state: AccessibleApp["state"]): AppState {
 
 function fromSummary(entry: AccessibleApp): HomeApp {
   const state = homeState(entry.state);
+  const attention = homeSummaryAttention(entry);
+  const needsLaunchRead = entry.screens === undefined &&
+    (state === "ready" || state === "update_available");
   return {
     id: entry.capsuleId, name: entry.name ?? entry.capsuleId, displayName: entry.displayName, iconUrl: entry.iconUrl,
     role: entry.role, ownerDisplayName: entry.ownerDisplayName, state,
+    ...(attention ? { attention } : {}),
     ...(entry.state === "uninstall_scheduled" ? { uninstallScheduled: true } : {}),
     surfaces: openableScreens(entry.screens ?? []), category: entry.screens?.[0]?.category,
     screensFailed: entry.incomplete?.includes("screens"),
-    needsScreenRead: state === "needs_attention" ||
-      (entry.screens === undefined && (state === "ready" || state === "update_available")),
+    needsLaunchRead,
+    needsScreenRead: (state === "needs_attention" && !attention) || needsLaunchRead,
   };
 }
 
@@ -405,7 +411,9 @@ export function createHomeLibrary(initialQuery = "") {
     async function worker() {
       while (index < pending.length && !signal.aborted) {
         const app = pending[index++]!;
-        const result = await readScreen(app, signal).catch(() => ({ failed: true }));
+        // A detail read used only to classify attention cannot turn an
+        // already complete Home screen list into a launcher outage.
+        const result = await readScreen(app, signal).catch(() => ({ failed: app.needsLaunchRead === true }));
         if (!signal.aborted) {
           retrying.delete(app.id);
           setScreens((previous) => new Map(previous).set(app.id, result));

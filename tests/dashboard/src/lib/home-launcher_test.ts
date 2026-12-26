@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AppState } from "../../../../dashboard/src/lib/app-page.ts";
 import {
   homeAttention,
+  homeSummaryAttention,
   homeAppOpens,
   homeAppWaiting,
   sortHomeApps,
@@ -21,6 +22,17 @@ const row = (name: string, state: AppState, withScreen = false): Row => ({
 });
 
 describe("Home launcher tiles", () => {
+  test("a complete Home summary labels known repairs without a detail fetch or launch grant", () => {
+    for (const [primaryAction, attention] of [
+      ["fix_connection", "connection"], ["fix_interface_link", "link"],
+      ["retry_screen", "screen"], ["cancel_uninstall", "removal"],
+      ["uninstall_now", "removal"],
+    ] as const) {
+      expect(homeSummaryAttention({ state: "needs_attention", primaryAction })).toBe(attention);
+      expect(homeAppOpens({ ...row("Old app", "needs_attention", true), attention })).toBe(false);
+    }
+    expect(homeSummaryAttention({ state: "needs_attention", primaryAction: "retry" })).toBeUndefined();
+  });
   test("a tile opens the app only with an authorized screen and a healthy usable state", () => {
     expect(homeAppOpens(row("Office", "ready", true))).toBe(true);
     expect(homeAppOpens(row("Blog", "update_available", true))).toBe(true);
