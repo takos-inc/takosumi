@@ -69,9 +69,20 @@ To stop partway, use `/cancel`. The cancellation is recorded too.
 
 ## Where execution happens
 
-Runs execute inside the runner sandbox. Credentials reach that sandbox and nowhere else,
-and they are gone when the execution ends. Takosumi itself does not run OpenTofu
-directly; it hands the work to the runner and takes back the result.
+Choose where the Runner runs in Settings. The cloud connection for your app
+is a separate choice. For example, you can run OpenTofu on Takoserver and
+host the app in your own cloud account. Review who pays for each before
+approving work.
+
+The Runner uses `tofu init` to fetch the providers declared by the module.
+It checks the module’s lock file and keeps deployment credentials out of
+provider installation. A private registry may require its own credentials.
+Use a separate plugin cache for each trust boundary.
+
+A provider executes code during planning and application. Review its source
+and version before granting access. Limit each [connection](./credentials.md)
+to the permissions it needs, and use an isolated execution environment for
+code you do not control.
 
 ## What is stored
 

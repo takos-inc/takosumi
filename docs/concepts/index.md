@@ -81,7 +81,7 @@ constraints and the lock together and review the new Plan. A new provider
 does not require a new Runner image.
 
 Provider discovery, a cloud connection, and permission to launch a Runner are
-separate. Check the [execution boundary](../operations/runner-sandbox-security.md#provider-acquisition)
+separate. Check the [execution boundary](./run-model.md#where-execution-happens)
 and [credential requirements](./credentials.md) before using an unfamiliar provider.
 
 The earlier Resource Shape / Form Host path is retired, and the old `/v1` HTTP routes
