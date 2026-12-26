@@ -139,7 +139,7 @@ export function operatorExecution(options: Options) {
       // approval without exposing that identifier in the public review.
       const organization = data.organization;
       if (options.organizationScoped
-        ? typeof organization !== "string" || !/^org_wb_[a-f0-9]{32}$/u.test(organization)
+        ? typeof organization !== "string" || !/^org_ts_[a-f0-9]{32}$/u.test(organization)
         : organization !== undefined) throw closed();
       const scope = typeof organization === "string" ? organization : undefined;
       const priceReviewId = "prep_" + await hash(JSON.stringify([

@@ -156,7 +156,7 @@ test("one private Run cannot reuse another Run's target during overlap or after 
 });
 
 test("only canonical production organization targets reach the private relay", async () => {
-  const org = "org_wb_" + "b".repeat(32);
+  const org = "org_ts_" + "b".repeat(32);
   const scoped = privateBase.replace("/v1/tasks/", "/v1/organizations/" + org + "/tasks/");
   for (const malformed of [scoped.replace(org, org + "/../" + org), scoped.replace(org, "other"),
     scoped.replace(org, org.toUpperCase()), scoped.replace(org, org + "%2Ffoo"),

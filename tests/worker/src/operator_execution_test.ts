@@ -112,8 +112,8 @@ test("reject a changed offer, revoked approval, cross-account access, redirects 
   expect(requests.every((r)=>r.method === "GET")).toBe(true);
 });
 
-const organization = "org_wb_" + "d".repeat(32);
-const other = "org_wb_" + "e".repeat(32);
+const organization = "org_ts_" + "d".repeat(32);
+const other = "org_ts_" + "e".repeat(32);
 test("only the reviewed organization can start, reach and retire the private production job", async () => {
   const { manager, requests, state } = await fixture(true);
   state.review = () => Response.json({ ...offer, organization });
@@ -145,7 +145,7 @@ test("wrong-scope offers and replies never redirect a lease or leak the ephemera
   staging.state.review = () => Response.json({ ...offer, organization });
   expect(await staging.manager.review(settings)).toEqual({ status: "unavailable" });
   const { manager, state, requests } = await fixture(true);
-  for (const invalid of [undefined, null, "", 23, other.toUpperCase(), organization + "/tasks", [organization]]) {
+  for (const invalid of [undefined, null, "", 23, "org_wb_" + "a".repeat(32), other.toUpperCase(), organization + "/tasks", [organization]]) {
     state.review = () => Response.json({ ...offer, organization: invalid });
     expect(await manager.review(settings)).toEqual({ status: "unavailable" });
   }
