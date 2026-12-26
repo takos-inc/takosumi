@@ -1,7 +1,7 @@
 // Provider connections list and inline connection setup.
 export const jaConnections = {
   "conn.find.label": "Provider を検索・直接指定",
-  "conn.find.hint": "名前で registry.opentofu.org を検索します。独自 Registry は registry.example.com/team/service の形式で入力してください。アドレスは検索に送信しません。",
+  "conn.find.hint": "名前で registry.opentofu.org を検索します。独自 Registry は registry.example.com/team/provider の形式で入力してください。アドレスは検索に送信しません。",
   "conn.find.search": "検索",
   "conn.find.loading": "検索中…",
   "conn.find.use": "この接続先を使う",
@@ -69,7 +69,7 @@ export const jaConnections = {
   "conn.genericEnv.invalidName": "「{name}」はキーの名前に使えません。CLOUDFLARE_API_TOKEN のような大文字の名前にしてください。",
   "conn.genericEnv.nameRequired": "値を入れた行には、キーの名前が必要です。",
   "conn.genericEnv.oneRequired": "キーを 1 つ以上入力してください。",
-  "conn.genericEnv.providerHint": "アプリの required_providers の source と一致させます。公開 Registry は hashicorp/aws、独自 Registry は registry.example.com/team/provider の形式です。",
+  "conn.genericEnv.providerHint": "アプリの required_providers の source と一致させます。標準の Registry は hashicorp/aws、独自 Registry は registry.example.com/team/provider の形式です。",
   "conn.genericEnv.providerName": "Provider の source",
   "conn.genericEnv.providerPlaceholder": "hashicorp/aws",
   "conn.genericEnv.providerRequired": "Provider の source を入力してください。",

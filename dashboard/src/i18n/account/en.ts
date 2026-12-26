@@ -3,9 +3,9 @@ import type { jaAccount } from "./ja.ts";
 // Account profile, compact quota summary, API keys, sign-in methods, and devices.
 export const enAccount: Record<keyof typeof jaAccount, string> = {
   "account.customerCompute.title": "Commands on your execution destination",
-  "account.customerCompute.hint": "These options apply to future runs only on your verified execution destination in this Workspace. Shared or operator compute stays protected. Registration and spending approval are separate. Commands can read connection credentials; enable them only for apps you trust.",
-  "account.customerCompute.localExec": "Allow OpenTofu local-exec",
-  "account.customerCompute.external": "Allow OpenTofu external data sources",
+  "account.customerCompute.hint": "These options apply to apps you own on your verified host. Commands can read connection credentials. Enable them only for apps you trust. Shared hosts do not support these options. You still need to register your host and approve costs separately.",
+  "account.customerCompute.localExec": "Run commands on this host (local-exec)",
+  "account.customerCompute.external": "Read data from external programs (external)",
   "account.customerCompute.save": "Save settings",
   "account.customerCompute.saved": "Settings saved",
   "account.customerCompute.saveFailed": "Could not confirm the saved settings. Check the current settings.",

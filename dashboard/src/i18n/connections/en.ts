@@ -3,7 +3,7 @@ import type { jaConnections } from "./ja.ts";
 // Provider connections list and inline connection setup.
 export const enConnections: Record<keyof typeof jaConnections, string> = {
   "conn.find.label": "Find a provider or enter its source",
-  "conn.find.hint": "Search registry.opentofu.org by name. For a custom registry, enter registry.example.com/team/service. Source addresses stay out of public searches.",
+  "conn.find.hint": "Search registry.opentofu.org by name. For a custom registry, enter registry.example.com/team/provider. Source addresses stay out of public searches.",
   "conn.find.search": "Search",
   "conn.find.loading": "Searching…",
   "conn.find.use": "Use this source",
