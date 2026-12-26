@@ -2,6 +2,7 @@ import type { Hono as HonoApp } from "hono";
 import { createApiApp } from "./api/mod.ts";
 import type { PublicSessionOpenApiEndpoint } from "./api/openapi.ts";
 import type { RegisterInterfaceRoutesOptions } from "./api/interface_routes.ts";
+import type { OperatorInstallExecutionReview, RunnerRegistrationPort } from "takosumi-contract";
 import type { ActivityEvent } from "takosumi-contract/activity";
 import {
   PRIVATE_RUN_FILE_HTTP_PATH,
@@ -620,6 +621,19 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   readonly defaultRunnerProfileId?: string;
   /** Host-owned display and payer classification for one exact default executor. */
   readonly defaultRunnerPresentation?: OpenTofuControllerDependencies["defaultRunnerPresentation"];
+  readonly runnerRegistrations?: RunnerRegistrationPort;
+  readonly customerRunnerApprovalRequired?: (profileId: string) => boolean | Promise<boolean>;
+  /** A Host may return an opaque, current offer before any InstallPlan work is started. */
+  readonly readOperatorInstallExecutionReview?: (input: {
+    readonly accountId: string;
+    readonly workspaceId?: string;
+    readonly runnerProfileId: string;
+    readonly stage?: "source_preparation" | "plan_apply" | "revision";
+    readonly runnerPreferenceRevision?: number;
+    readonly installPlanId?: string;
+    readonly capsuleId?: string;
+    readonly planRunId?: string;
+  }) => Promise<OperatorInstallExecutionReview>;
   /** Paid host composition may require an explicit saved choice for installation. */
   readonly requireExplicitInstallRunnerSelection?: boolean;
   /** Host-pinned immutable identities required for new terminal mutations. */
@@ -853,6 +867,9 @@ export interface TakosumiOperations {
     readonly currentTag?: string;
     readonly newerThanCurrent?: boolean;
   }>;
+  readonly runnerRegistrations?: RunnerRegistrationPort;
+  readonly customerRunnerApprovalRequired?: (profileId: string) => boolean | Promise<boolean>;
+  readonly readOperatorInstallExecutionReview?: CreateTakosumiServiceOptions["readOperatorInstallExecutionReview"];
   defaultInstallRunnerAvailable?(accountId: string): boolean;
   installSourceSyncRunnerAvailable?(profileId: string): Promise<boolean>;
   defaultInstallComputeProvider?(accountId: string, workspaceId: string): "operator" | "customer" | undefined;
@@ -1414,6 +1431,23 @@ export async function createTakosumiService(
     appOwnership: appOwnershipStore,
     store: sharedOpenTofuStore,
     plans: gitInstallPlanStore,
+    // A Source report may relax the shared command ceiling only for the
+    // selected, currently registered customer-owned execution target.
+    trustedCustomerCompute: async ({ runnerProfileId, ownerAccountId, workspaceId }) => {
+      const profile = options.runnerProfiles?.find((entry) => entry.id === runnerProfileId);
+      if (!profile || profile.lifecycle.state !== "active" ||
+        profile.availability.state !== "available") return false;
+      const runner = profile.executorId === DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID
+        ? options.opentofuRunner
+        : options.opentofuRunnerExecutors?.get(profile.executorId);
+      if (!runner || runner.customerOwnerAccountId !== ownerAccountId ||
+        runner.computeProvider !== "customer") return false;
+      if (runner.connectionTarget) {
+        try { await runner.connectionTarget(profile, workspaceId); }
+        catch { return false; }
+      }
+      return true;
+    },
     enqueueSourceSync,
     ...(operatorProviderPolicy ? { operatorProviderPolicy } : {}),
     ...(runQuota ? { runQuota } : {}),
@@ -2105,6 +2139,13 @@ export async function createTakosumiService(
       opentofuController.readSourceSnapshotFiles(id, fileOptions),
     resolveStableSourceTag: (url, scope) =>
       opentofuController.resolveStableSourceTag(url, scope),
+    ...(options.runnerRegistrations ? { runnerRegistrations: options.runnerRegistrations } : {}),
+    ...(options.customerRunnerApprovalRequired
+      ? { customerRunnerApprovalRequired: options.customerRunnerApprovalRequired }
+      : {}),
+    ...(options.readOperatorInstallExecutionReview
+      ? { readOperatorInstallExecutionReview: options.readOperatorInstallExecutionReview }
+      : {}),
     defaultInstallRunnerAvailable: (accountId) =>
       options.requireExplicitInstallRunnerSelection === true ? false : opentofuController.defaultInstallRunnerAvailable(accountId),
     installSourceSyncRunnerAvailable: (profileId) => opentofuController.installSourceSyncRunnerAvailable(profileId),

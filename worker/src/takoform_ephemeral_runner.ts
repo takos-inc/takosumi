@@ -1,3 +1,4 @@
+import { operatorExecution, type ApprovedPreparation } from "./operator_execution.ts";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
 import type { AccountResourceReader } from "../../core/domains/account-resources/read.ts";
@@ -67,6 +68,7 @@ export interface TakoformEphemeralRunnerProvisionInput {
 }
 
 export interface TakoformEphemeralRunnerManager {
+  readonly review?: ReturnType<typeof operatorExecution>["review"];
   provisionForWorkspace(
     input: TakoformEphemeralRunnerProvisionInput,
   ): Promise<TakoformEphemeralRunnerLease>;
@@ -93,6 +95,9 @@ export interface CreateTakoformEphemeralRunnerManagerOptions {
     Partial<Pick<OpenTofuControlStore, "getWorkspace">>;
   readonly accountResourceReader?: Pick<AccountResourceReader, "listConnections">;
   readonly vault: TakoformRunnerCredentialVault;
+  readonly reviewedExecution?: Pick<Parameters<typeof operatorExecution>[0], "binding" | "profile" | "vault"> & {
+    readonly approved: (input: TakoformEphemeralRunnerProvisionInput, actor: string) => Promise<ApprovedPreparation | undefined>;
+  };
   /** Source sync has no Capsule Run assignment; require the persisted choice before paid launch. */
   readonly authorizeSourceSync?: (runId: string, workspaceId: string, leaseToken?: string) => Promise<string | undefined>;
   readonly authorizeCompatibilityCheck?: (runId: string, workspaceId: string, leaseToken?: string) => Promise<string | undefined>;
@@ -164,7 +169,7 @@ function connectionHostOrigin(connection: ProviderConnection): string | undefine
 }
 
 function selectRunnerConnection(
-  connections: readonly ProviderConnection[], workspaceId: string,
+  connections: readonly ProviderConnection[], workspaceId: string | undefined,
   host?: { readonly id: string; readonly endpoint: string },
 ): ProviderConnection | undefined {
   const candidates = connections.filter((connection) =>
@@ -181,7 +186,7 @@ function selectRunnerConnection(
 }
 
 function missingRunnerConnection(
-  connections: readonly ProviderConnection[], workspaceId: string,
+  connections: readonly ProviderConnection[], workspaceId: string | undefined,
   host?: { readonly id: string; readonly endpoint: string },
 ): OpenTofuControllerError {
   const scoped = connections.filter((connection) => connection.status !== "revoked" &&
@@ -362,6 +367,39 @@ export function createTakoformEphemeralRunnerManager(
   const cleanupTimeoutMs = Math.max(1_000, options.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS);
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? defaultSleep;
+
+  async function selectConnection(approvedAccountId: string, workspaceId?: string) {
+    const connections = workspaceId ? await options.store.listConnections(workspaceId) : [];
+    const observed = [...connections];
+    if (options.accountResourceReader) {
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page += 1) {
+        const owned = await options.accountResourceReader.listConnections(approvedAccountId,
+          { limit: 50, ...(cursor ? { cursor } : {}) });
+        observed.push(...owned.items.filter((item) => item.scope === "personal"));
+        if (!owned.nextCursor) break;
+        if (page === 9 || owned.nextCursor === cursor) {
+          throw new OpenTofuControllerError("failed_precondition",
+            "The execution Host connection list is incomplete. Retry after checking connections.",
+            { reason: "runner_connection_unavailable" });
+        }
+        cursor = owned.nextCursor;
+      }
+    }
+    const connection = selectRunnerConnection(observed, workspaceId, runnerHost);
+    if (!connection) {
+      throw missingRunnerConnection(observed, workspaceId, runnerHost);
+    }
+    return connection;
+  }
+
+  const reviewed = runnerHost && options.reviewedExecution ? operatorExecution({
+    ...options.reviewedExecution,
+    ...takoformV1EnvNames(),
+    image: pinnedImage.imageRef,
+    endpoint: runnerHost.endpoint,
+    select: ({ accountId, workspaceId }) => selectConnection(accountId, workspaceId),
+  }) : undefined;
 
   async function discoverBaseUrl(hostOrigin: string, signal: AbortSignal): Promise<string> {
     const response = await fetcher(`${hostOrigin}/.well-known/takoform`, {
@@ -616,6 +654,7 @@ export function createTakoformEphemeralRunnerManager(
   }
 
   return {
+    ...(reviewed ? { review: reviewed.review } : {}),
     async provisionForWorkspace(
       input: TakoformEphemeralRunnerProvisionInput,
     ): Promise<TakoformEphemeralRunnerLease> {
@@ -644,27 +683,8 @@ export function createTakoformEphemeralRunnerManager(
         );
       }
 
-      const connections = await options.store.listConnections(workspaceId);
-      const observed = [...connections];
-      if (options.accountResourceReader) {
-        let cursor: string | undefined;
-        for (let page = 0; page < 10; page += 1) {
-          const owned = await options.accountResourceReader.listConnections(approvedAccountId,
-            { limit: 50, ...(cursor ? { cursor } : {}) });
-          observed.push(...owned.items.filter((item) => item.scope === "personal"));
-          if (!owned.nextCursor) break;
-          if (page === 9 || owned.nextCursor === cursor) {
-            throw new OpenTofuControllerError("failed_precondition",
-              "The execution Host connection list is incomplete. Retry after checking connections.",
-              { reason: "runner_connection_unavailable" });
-          }
-          cursor = owned.nextCursor;
-        }
-      }
-      const connection = selectRunnerConnection(observed, workspaceId, runnerHost);
-      if (!connection) {
-        throw missingRunnerConnection(observed, workspaceId, runnerHost);
-      }
+      if (reviewed) return reviewed.provision(input, approvedAccountId);
+      const connection = await selectConnection(approvedAccountId, workspaceId);
 
       const mintProvider = TAKOFORM_PROVIDER_SOURCE_SET.has(connection.providerSource)
         ? connection.providerSource
@@ -704,6 +724,10 @@ export function createTakoformEphemeralRunnerManager(
         hostOrigin, token, savedAllowance, accountUrl, createSignal,
       );
 
+      // An operator destination must never spend through the public retail
+      // Container offering, even if its private adapter was omitted.
+      if (runnerHost) throw new OpenTofuControllerError("failed_precondition",
+        "The reviewed execution Host is unavailable.", { reason: "runner_host_unavailable" });
       const runnerAuthToken = randomBearerToken();
       if (runnerAuthToken === token) {
         throw new Error("Generated runner auth token collided with host token");

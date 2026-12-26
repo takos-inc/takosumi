@@ -1718,6 +1718,48 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     return { status: "verified" };
   }
 
+  /**
+   * A trusted Host adapter may inspect a verified stored Connection for its actor.
+   * No synthetic Workspace, token refresh, test, or Run issuance. Re-read both
+   * the actor authority and the ciphertext after the crypto await.
+   */
+  async withVerifiedStoredConnection<T>(
+    expected: ProviderConnection,
+    actorAccountId: string,
+    observe: (env: Readonly<Record<string, string>>) => Promise<T>,
+  ): Promise<T> {
+    requireNonEmpty(actorAccountId, "actorAccountId");
+    const connection = structuredClone(await this.#requireConnection(expected.id));
+    if (connection.scope === "operator" || this.#operatorProviderConnections.has(connection.id) ||
+      isSourceGitKind(connection.kind) || isCapsuleRunCredentialIssuance(connection.credentialRecipe?.runIssuance) ||
+      connection.scope !== expected.scope || connection.ownerAccountId !== expected.ownerAccountId ||
+      connection.workspaceId !== expected.workspaceId || connection.updatedAt !== expected.updatedAt ||
+      connection.providerSource !== expected.providerSource || connection.credentialRecipe?.id !== expected.credentialRecipe?.id ||
+      connection.credentialRecipe?.authMode !== expected.credentialRecipe?.authMode ||
+      connection.status !== "verified" || connectionIsExpired(connection, this.#now())) {
+      throw connectionVerificationRaceError();
+    }
+    const authority = await this.#captureManagementAuthority(connection.workspaceId);
+    const checkActor = async () => {
+      if (connection.scope === "personal") {
+        this.#requirePersonalActor(actorAccountId, ownerAccountIdForConnection(connection));
+      } else {
+        await this.#captureConnectionActorAuthority(connection.workspaceId, actorAccountId);
+      }
+    };
+    await checkActor();
+    const { material, secretBlob } = await this.#observeStoredProviderMaterial(connection);
+    const [current, currentBlob] = await Promise.all([
+      this.#requireConnection(connection.id), this.#store.getSecretBlob(connection.id),
+    ]);
+    if (!secretBlob || secretBlob.renewalLease || JSON.stringify(connection) !== JSON.stringify(current) ||
+      JSON.stringify(secretBlob) !== JSON.stringify(currentBlob)) throw connectionVerificationRaceError();
+    await this.#captureManagementAuthority(connection.workspaceId, authority);
+    await checkActor();
+    if (connectionIsExpired(connection, this.#now())) throw connectionVerificationRaceError();
+    return await observe(material.env);
+  }
+
   async readUsage(
     connectionId: string,
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,

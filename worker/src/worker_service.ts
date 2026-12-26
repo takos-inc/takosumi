@@ -1,4 +1,5 @@
 import { resolvedRunnerProfiles } from "./connection_runner_profiles.ts";
+import { createD1CustomerRunnerRegistrationPort, withD1CustomerRunnerEnrollment } from "./d1_customer_runner_registrations.ts";
 import { connectionReceiptProbe } from "./connection_recovery.ts";
 import { resolveD1RunnerExecutors } from "./d1_connection_runner.ts";
 import { bindRunOwnerDispatch, type RunOwnerDispatch } from "./committed_apply_recovery.ts";
@@ -59,6 +60,9 @@ import {
   takoformRunnerRequired,
   type TakoformEphemeralRunnerManager,
 } from "./takoform_ephemeral_runner.ts";
+import { approvedRevisionRun } from "./approved_revision_run.ts";
+import { approvedInstallRun } from "./approved_install_run.ts";
+import { approvedPreparation } from "./approved_preparation.ts";
 import { CloudflareContainerOpenTofuRunner } from "./container_runner.ts";
 import {
   createCompositeReleaseActivator,
@@ -218,10 +222,36 @@ export async function createWorkerServiceApp(
     },
   );
   const gitInstallPlanStore = new D1GitInstallPlanStore(env.TAKOSUMI_CONTROL_DB);
-  const runnerExecutors = options.connectionRunners !== undefined
-    ? await resolveD1RunnerExecutors(env.TAKOSUMI_CONTROL_DB, options)
+  const hostOptions = (options.connectionRunners ?? []).flatMap(({ target, host }) => {
+    const profile = options.runnerProfiles?.find((item) => item.executorId === target.executorId);
+    if (target.computeProvider === "operator" || !profile || !host.imagePolicy) return [];
+    return [{
+      hostOptionId: profile.id,
+      profileId: profile.id,
+      destinationLabel: host.imagePolicy.label,
+      target,
+      imagePolicy: host.imagePolicy,
+      canRunInWorkspace: host.canRunInWorkspace,
+    }];
+  });
+  // Seed a reviewed catalog without granting access. Profile discovery, each
+  // hosted command and the final dispatch check read the current enrollment.
+  const gatedConnections = options.connectionRunners?.map(({ target, host }) => {
+    if (target.computeProvider === "operator") return { target, host };
+    const option = hostOptions.find((entry) => entry.target === target);
+    const profile = options.runnerProfiles?.find((item) => item.executorId === target.executorId);
+    if (!option || !profile) return { target, host: { ...host, availabilityVerifier: async () => false } };
+    const gated = withD1CustomerRunnerEnrollment(env.TAKOSUMI_CONTROL_DB, option, { target, host, profile });
+    return { target, host: gated.host };
+  });
+  const runnerExecutors = gatedConnections !== undefined
+    ? await resolveD1RunnerExecutors(env.TAKOSUMI_CONTROL_DB, { ...options, connectionRunners: gatedConnections })
     : options.runnerExecutors;
   const runnerProfiles = resolvedRunnerProfiles(options, runnerExecutors);
+  const customerRegistrations = createD1CustomerRunnerRegistrationPort(
+    env.TAKOSUMI_CONTROL_DB,
+    hostOptions.filter((entry) => runnerExecutors?.has(entry.target.executorId)),
+  );
   const configuredRunnerHost = configuredTakoformRunnerHost(env);
   const defaultRunnerPresentation = configuredRunnerHost ? {
     profileId: options.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID,
@@ -483,19 +513,39 @@ export async function createWorkerServiceApp(
         store: opentofuControlStore,
         accountResourceReader,
         vault: runnerVault,
+        ...(defaultRunnerPresentation ? {
+          reviewedExecution: {
+            binding: env.TAKOSUMI_EXECUTION_HOST,
+            profile: defaultRunnerPresentation.profileId,
+            vault: runnerVault,
+            approved: async (input, actor) => {
+              const initial = input.action === "plan" || input.action === "apply"
+                ? await approvedInstallRun(opentofuControlStore, gitInstallPlanStore, hasOriginalRunnerLease, input, actor,
+                    appOwnershipStore)
+                : await approvedPreparation(opentofuControlStore, gitInstallPlanStore, hasOriginalRunnerLease, input, actor);
+              return initial ?? await approvedRevisionRun(opentofuControlStore, gitInstallPlanStore, hasOriginalRunnerLease,
+                input, actor, appOwnershipStore);
+            },
+          },
+        } : {}),
         authorizeSourceSync: async (runId, workspaceId, leaseToken) => {
           if (!await hasOriginalRunnerLease(runId, "source_sync", leaseToken)) return undefined;
           const run = await opentofuControlStore.getSourceSyncRun(runId);
           if (!run || run.workspaceId !== workspaceId) return undefined;
           const source = await opentofuControlStore.getSource(run.sourceId);
-          if (!source || source.workspaceId !== workspaceId || !source.createdByInstallPlanId) return undefined;
-          const plan = await gitInstallPlanStore.get(source.createdByInstallPlanId);
+          if (!source || source.workspaceId !== workspaceId || source.status !== "active") return undefined;
           const selectedProfileId = run.runnerProfileId ?? options.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
           const selectedProfile = await opentofuControlStore.getRunnerProfile(selectedProfileId);
-          if (!plan || !sourceCreatorPlanMatchesSource(source, plan) ||
-            !selectedProfile || selectedProfile.executorId !== DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID ||
+          if (!selectedProfile || selectedProfile.executorId !== DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID ||
             !run.actorAccountId || !source.ownerCapsuleId) return undefined;
           const capsule = await opentofuControlStore.getCapsule(source.ownerCapsuleId);
+          // A reviewed revision has a distinct coordinator. Imported apps may
+          // have no original installer record. approvedRevisionRun rechecks the
+          // exact frozen coordinator, epochs, and lease before paid dispatch.
+          const reviewedRevision = capsule && defaultRunnerPresentation && run.coordinatorPlanId;
+          const plan = !reviewedRevision && source.createdByInstallPlanId
+            ? await gitInstallPlanStore.get(source.createdByInstallPlanId) : undefined;
+          if (!reviewedRevision && (!plan || !sourceCreatorPlanMatchesSource(source, plan))) return undefined;
           if (capsule) {
             const ownership = await appOwnershipStore.getOwnership(capsule.id);
             const installConfig = await opentofuControlStore.getInstallConfig(capsule.installConfigId);
@@ -506,7 +556,7 @@ export async function createWorkerServiceApp(
               ownership.ownershipEpoch !== run.ownershipEpoch ||
               ownership.managementEpoch !== run.appManagementEpoch) return undefined;
             return run.actorAccountId;
-          } else if (plan.options.runnerProfileId !== selectedProfileId ||
+          } else if (!plan || plan.options.runnerProfileId !== selectedProfileId ||
             plan.actorSubject !== run.actorAccountId || plan.phase !== "syncing_source" || !plan.expiresAt ||
             !(Date.parse(plan.expiresAt) > Date.now()) || plan.creationAttempted) return undefined;
           const workspacePreference = await gitInstallPlanStore.readRunnerPreference(run.actorAccountId, workspaceId);
@@ -686,7 +736,15 @@ export async function createWorkerServiceApp(
     ...(options.defaultRunnerProfileId
       ? { defaultRunnerProfileId: options.defaultRunnerProfileId }
       : {}),
-    ...(defaultRunnerPresentation ? { defaultRunnerPresentation } : {}),
+    runnerRegistrations: customerRegistrations,
+    ...(options.connectionRunners?.length ? {
+      customerRunnerApprovalRequired: customerRegistrations.customerRunnerApprovalRequired,
+    } : {}),
+    ...(defaultRunnerPresentation ? {
+      defaultRunnerPresentation,
+      readOperatorInstallExecutionReview: async (input) =>
+        await getTakoformRunner()?.review?.(input) ?? { status: "unavailable" as const },
+    } : {}),
     ...(takoformRunnerRequired(env)
       ? { requireExplicitInstallRunnerSelection: true }
       : {}),
