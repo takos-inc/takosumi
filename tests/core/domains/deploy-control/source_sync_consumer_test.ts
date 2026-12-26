@@ -17,6 +17,7 @@ import {
   type CommitSourceSyncSuccessResult,
 } from "../../../../core/domains/deploy-control/store.ts";
 import { SourcesService } from "../../../../core/domains/sources/mod.ts";
+import { createDefaultRunnerProfiles } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 import {
   PhaseMintBundle,
   StaticSecretConnectionVault,
@@ -223,6 +224,7 @@ function build(
     readonly store?: OpenTofuControlStore;
     readonly seedWorkspace?: boolean;
     readonly vault?: StaticSecretConnectionVault;
+    readonly alternateRunner?: StubRunner;
   } = {},
 ) {
   const store = options.store ?? new InMemoryOpenTofuControlStore();
@@ -268,6 +270,16 @@ function build(
     sourcesService,
     artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
     runner: runner as never,
+    ...(options.alternateRunner ? {
+      runnerExecutors: new Map([["opentofu.alternate", options.alternateRunner as never]]),
+      runnerProfiles: [
+        ...createDefaultRunnerProfiles(1_000),
+        { ...createDefaultRunnerProfiles(1_000)[0]!, id: "opentofu-alternate", name: "Alternate Runner",
+          executorId: "opentofu.alternate",
+          stateBackend: { kind: "operator-managed" as const, ref: "state://takosumi/alternate",
+            lock: { kind: "operator" as const, ref: "lock://takosumi/alternate" } } },
+      ],
+    } : {}),
     now: options.now ?? (() => 1_000),
     ...(options.runRenewalIntervalMs !== undefined
       ? { runRenewalIntervalMs: options.runRenewalIntervalMs }
@@ -275,6 +287,33 @@ function build(
   });
   return { store, vault, sourcesService, runner, controller };
 }
+
+test("source sync dispatch uses the pinned execution profile and never falls back to default", async () => {
+  const alternateRunner = new StubRunner();
+  const { store, sourcesService, runner, controller } = build({ alternateRunner });
+  await controller.listRunnerProfiles();
+  const { source } = await sourcesService.createSource({
+    workspaceId: "workspace_1", name: "profile-target", url: "https://github.com/acme/repo.git",
+    defaultRef: "main",
+  });
+  const management = await store.getWorkspaceManagement(source.workspaceId);
+  expect(management?.managementState).toBe("active");
+  const run: SourceSyncRun = {
+    id: "ssr_profiletarget01", kind: "source_sync", workspaceId: source.workspaceId, sourceId: source.id,
+    runnerProfileId: "opentofu-alternate", actorAccountId: "user_1",
+    url: source.url, ref: source.defaultRef, path: source.defaultPath,
+    archiveRef: `workspaces/${source.workspaceId}/sources/${source.id}/snapshots/snap_profiletarget01/source.tar.zst`,
+    intent: "manual_plan", status: "queued", createdAt: TEST_TIME, updatedAt: TEST_TIME,
+    snapshotId: "snap_profiletarget01",
+  };
+  expect((await store.beginSourceSyncRun(run, management!)).status).toBe("created");
+  await controller.runQueuedSourceSync(run.id);
+  expect((await store.getSourceSyncRun(run.id))?.status).toBe("succeeded");
+  expect(runner.calls).toHaveLength(0);
+  expect(alternateRunner.calls).toHaveLength(1);
+  expect(alternateRunner.calls[0]?.runnerProfileId).toBe("opentofu-alternate");
+  expect(alternateRunner.calls[0]?.runnerProfile?.id).toBe("opentofu-alternate");
+});
 
 function sourceSnapshot(over: Partial<SourceSnapshot> = {}): SourceSnapshot {
   return {

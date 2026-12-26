@@ -911,6 +911,7 @@ function publicSourceSnapshot(snapshot: SourceSnapshot) {
 }
 
 function publicSourceSyncRun(run: Record<string, unknown>) {
-  const { actorAccountId: _actor, ownershipEpoch: _epoch, ...publicRun } = run;
+  const { actorAccountId: _actor, ownershipEpoch: _epoch,
+    appManagementEpoch: _managementEpoch, ...publicRun } = run;
   return publicRun;
 }

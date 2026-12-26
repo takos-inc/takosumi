@@ -676,6 +676,15 @@ export class OpenTofuController {
         ? { sourcesService: dependencies.sourcesService }
         : {}),
       ...(this.#runner ? { runner: this.#runner } : {}),
+      resolveRunner: async (profileId) => {
+        const id = profileId ?? this.#defaultRunnerProfileId;
+        const profile = await this.#store.getRunnerProfile(id);
+        if (!profile || !this.#configuredRunnerProfileIds.has(id) ||
+          profile.lifecycle.state !== "active" || profile.availability.state !== "available") {
+          return {};
+        }
+        return { profile, runner: this.#runnerExecutors.get(profile.executorId) };
+      },
       requireVault: () => this.#requireVault(),
       shouldProcessRun: (status, heartbeatAt) =>
         this.#runEngine.shouldProcessRun(status, heartbeatAt),
@@ -982,6 +991,16 @@ export class OpenTofuController {
     const runner = this.#defaultInstallRunner;
     return Boolean(runner && (runner.customerOwnerAccountId === undefined ||
       (accountId && runner.customerOwnerAccountId === accountId)));
+  }
+
+  /** Install preparation needs source_sync on the exact selected executor. */
+  async installSourceSyncRunnerAvailable(profileId: string): Promise<boolean> {
+    const profile = this.#configuredRunnerProfileIds.has(profileId)
+      ? await this.#store.getRunnerProfile(profileId)
+      : undefined;
+    return Boolean(profile && profile.lifecycle.state === "active" &&
+      profile.availability.state === "available" &&
+      this.#runnerExecutors.get(profile.executorId)?.sourceSync);
   }
 
   // Presentation only. An unlabelled OSS default has no implied commercial

@@ -1013,6 +1013,23 @@ test("install attempts select only configured Runner IDs and pin the choice inde
   expect((await fixture.request(endpoint, "POST", request("external-1"), { "idempotency-key": "new-runner" })).status).toBe(400);
 });
 
+test("install settings refuse a Runner that cannot prepare a Git Source", async () => {
+  const fixture = installFixture();
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  fixture.operations.listRunnerProfiles = async () => ({ runnerProfiles: [
+    { id: "oci-capable", executorId: "oci", lifecycle: { state: "active" }, availability: { state: "available" } },
+    { id: "plan-only", executorId: "plan", lifecycle: { state: "active" }, availability: { state: "available" } },
+  ] } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  fixture.operations.installSourceSyncRunnerAvailable = async (id) => id === "oci-capable";
+  const listing = await fixture.request(endpoint + "?open=1&runnerProfiles=1", "GET");
+  expect((await listing.json()).runnerProfileIds).toEqual(["oci-capable"]);
+  const rejected = await fixture.request(endpoint, "POST",
+    { ...attemptBody(), options: { runnerProfileId: "plan-only" } },
+    { "idempotency-key": "no-source-capability" });
+  expect(rejected.status).toBe(400);
+  expect((await rejected.json()).error.code).toBe("runner_profile_unavailable");
+});
+
 test("unlisted module keeps the ordinary attempt input and confirmation flow", async () => {
   const fixture = installFixture({ repositoryManifest: repositoryManifest(["other/module"]) });
   const id = await startAttempt(fixture, attemptBody({ modulePath: "." }), "unlisted-attempt");
@@ -6067,6 +6084,7 @@ function installFixture(
           readonly path: string;
           readonly runId: string;
           readonly snapshotId: string;
+          readonly runnerProfileId?: string;
         };
       },
       expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
@@ -6098,6 +6116,7 @@ function installFixture(
           existing.url !== source.url ||
           existing.ref !== coordinator.ref ||
           existing.path !== coordinator.path ||
+          existing.runnerProfileId !== coordinator.runnerProfileId ||
           existing.intent !== request.intent ||
           (existing.requestedSnapshotId ?? existing.snapshotId) !==
             coordinator.snapshotId
@@ -6119,6 +6138,7 @@ function installFixture(
         kind: "source_sync",
         workspaceId: WORKSPACE.id,
         sourceId,
+        ...(coordinator.runnerProfileId ? { runnerProfileId: coordinator.runnerProfileId } : {}),
         url: source.url,
         ref: coordinator.ref,
         path: coordinator.path,

@@ -2966,6 +2966,10 @@ export function sourceSyncRunImmutableIdentityMatches(
     left.kind === right.kind &&
     left.workspaceId === right.workspaceId &&
     left.sourceId === right.sourceId &&
+    left.runnerProfileId === right.runnerProfileId &&
+    left.actorAccountId === right.actorAccountId &&
+    left.ownershipEpoch === right.ownershipEpoch &&
+    left.appManagementEpoch === right.appManagementEpoch &&
     left.url === right.url &&
     left.ref === right.ref &&
     left.path === right.path &&
@@ -3182,7 +3186,11 @@ export function sourceSyncRunStoredIdentityMatches(
   right: StoredRunRecord,
 ): boolean {
   return isSourceSyncRunRecord(left) && isSourceSyncRunRecord(right) &&
-    left.id === right.id && left.workspaceId === right.workspaceId;
+    left.id === right.id && left.workspaceId === right.workspaceId &&
+    left.runnerProfileId === right.runnerProfileId &&
+    left.actorAccountId === right.actorAccountId &&
+    left.ownershipEpoch === right.ownershipEpoch &&
+    left.appManagementEpoch === right.appManagementEpoch;
 }
 
 /** Missing or corrupt historical authority cannot authorize a fresh lease. */

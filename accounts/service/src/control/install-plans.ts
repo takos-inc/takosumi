@@ -807,10 +807,15 @@ async function selectableRunners(ctx: ControlDispatchContext, workspaceId?: stri
     const { runnerProfiles, runnerConnectionNames, runnerImages, operatorRunnerProfileIds } =
       await ctx.operations.listRunnerProfiles(ctx.session.subject, workspaceId);
     const operator = new Set(operatorRunnerProfileIds);
-    const active = [...new Set(runnerProfiles.filter((p) =>
+    const activeCandidates = [...new Set(runnerProfiles.filter((p) =>
       p.lifecycle.state === "active" && p.availability.state === "available" &&
       typeof p.id === "string" && RUNNER_CHOICE.test(p.id)
     ).map((p) => p.id))].sort();
+    const active = ctx.operations.installSourceSyncRunnerAvailable
+      ? (await Promise.all(activeCandidates.map(async (id) =>
+          await ctx.operations.installSourceSyncRunnerAvailable!(id) ? id : undefined)))
+        .filter((id): id is string => id !== undefined)
+      : activeCandidates;
     const images = new Map<string, NonNullable<ListOpenGitInstallPlansResponse["runnerImages"]>[string]>();
     const ids = active.filter((id) => {
       if (!runnerImages || !Object.hasOwn(runnerImages, id)) return true;
@@ -1893,6 +1898,7 @@ async function advanceSource(
             path: plan.source.path,
             runId: evidence.runId,
             snapshotId: evidence.snapshotId,
+            ...(plan.options.runnerProfileId ? { runnerProfileId: plan.options.runnerProfileId } : {}),
           },
         },
         plan.workspaceManagementAuthority,
@@ -1956,7 +1962,10 @@ async function sourceSyncProgress(
     sync.url !== source.url ||
     sync.ref !== plan.source.ref ||
     sync.path !== plan.source.path ||
-    sync.intent !== "manual_plan"
+    sync.intent !== "manual_plan" ||
+    (plan.options.runnerProfileId !== undefined &&
+      sync.runnerProfileId !== plan.options.runnerProfileId &&
+      (sync.runnerProfileId !== undefined || sync.status === "queued" || sync.status === "running"))
   ) {
     throw permanent(
       "source_sync_identity_conflict",

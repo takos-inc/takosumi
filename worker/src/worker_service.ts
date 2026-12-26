@@ -475,7 +475,18 @@ export async function createWorkerServiceApp(
           const plan = await gitInstallPlanStore.get(source.createdByInstallPlanId);
           const defaultProfile = options.defaultRunnerProfileId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
           if (!plan || !sourceCreatorPlanMatchesSource(source, plan) ||
-            plan.options.runnerProfileId !== defaultProfile || !plan.actorSubject) return false;
+            plan.options.runnerProfileId !== defaultProfile || !plan.actorSubject ||
+            run.actorAccountId !== plan.actorSubject || !source.ownerCapsuleId) return false;
+          const capsule = await opentofuControlStore.getCapsule(source.ownerCapsuleId);
+          if (capsule) {
+            const ownership = await appOwnershipStore.getOwnership(capsule.id);
+            if (capsule.workspaceId !== workspaceId || capsule.sourceId !== source.id ||
+              capsule.status === "destroyed" || !ownership ||
+              ownership.managementState !== "active" || ownership.ownerAccountId !== run.actorAccountId ||
+              ownership.ownershipEpoch !== run.ownershipEpoch ||
+              ownership.managementEpoch !== run.appManagementEpoch) return false;
+          } else if (plan.phase !== "syncing_source" || !plan.expiresAt ||
+            !(Date.parse(plan.expiresAt) > Date.now()) || plan.creationAttempted) return false;
           const workspacePreference = await gitInstallPlanStore.readRunnerPreference(plan.actorSubject, workspaceId);
           const personalPreference = await gitInstallPlanStore.readRunnerPreference(plan.actorSubject);
           const preference = workspacePreference.revision > 0 ? workspacePreference : personalPreference;

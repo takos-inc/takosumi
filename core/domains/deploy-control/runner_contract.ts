@@ -547,6 +547,12 @@ export interface OpenTofuSourceSyncJob {
   readonly runId: string;
   readonly workspaceId: string;
   readonly sourceId: string;
+  readonly runnerProfileId?: string;
+  readonly actorAccountId?: string;
+  readonly ownerCapsuleId?: string;
+  readonly ownershipEpoch?: number;
+  readonly appManagementEpoch?: number;
+  readonly runnerProfile?: RunnerProfile;
   readonly source: {
     readonly url: string;
     readonly ref: string;

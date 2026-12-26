@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 
 import { SourcesService, type EnsureOwnedSourceRequest } from "../../../../core/domains/sources/mod.ts";
+import { createDefaultRunnerProfiles } from "../../../../core/domains/deploy-control/runner_profiles.ts";
+import type { GitInstallPlanStore, StoredGitInstallPlan } from "../../../../core/domains/install-plans/store.ts";
 import {
   ObjectKeyArtifactReferenceAllocator,
   type ArtifactReferenceAllocator,
@@ -306,6 +308,7 @@ class PausingSourceSnapshotLookupStore extends InMemoryOpenTofuControlStore {
 function makeService(
   overrides: {
     store?: InMemoryOpenTofuControlStore;
+    plans?: Pick<GitInstallPlanStore, "get">;
     artifactReferenceAllocator?: ArtifactReferenceAllocator;
     compatibilityAnalyzer?: CapsuleCompatibilityAnalyzer;
     enqueueSourceSync?: (d: {
@@ -340,6 +343,7 @@ function makeService(
   let counter = 0;
   const service = new SourcesService({
     store,
+    ...(overrides.plans ? { plans: overrides.plans } : {}),
     artifactReferenceAllocator:
       overrides.artifactReferenceAllocator ??
       new ObjectKeyArtifactReferenceAllocator(),
@@ -443,6 +447,34 @@ function ownedSourceRequest(overrides: Partial<EnsureOwnedSourceRequest> = {}): 
     createdAt: "2026-06-06T00:00:00.000Z", ...overrides,
   };
 }
+
+test("an app-reserved Source pins its installer and explicitly selected Runner before enqueue", async () => {
+  const request = ownedSourceRequest({ installingAccountId: "user_1" });
+  const plan = {
+    id: request.createdByInstallPlanId, workspaceId: request.workspaceId,
+    operation: "install", mode: "attempt", phase: "syncing_source", createdBy: "user_1",
+    actorSubject: "user_1", options: { runnerProfileId: "opentofu-default" },
+  } as StoredGitInstallPlan;
+  const dispatched: string[] = [];
+  const { store, service } = makeService({
+    plans: { get: async (id) => id === plan.id ? plan : undefined },
+    enqueueSourceSync: async ({ runId }) => { dispatched.push(runId); },
+  });
+  await store.putRunnerProfile(createDefaultRunnerProfiles(1_000)[0]!);
+  const { source } = await service.ensureOwnedSource(request);
+  const coordinator = {
+    ref: request.ref, path: request.path, runId: "ssr_selected00001",
+    snapshotId: "snap_selected00001", runnerProfileId: "opentofu-default",
+  };
+  await expect(service.createSync(source.id, { intent: "manual_plan", coordinator }, undefined, "other_user"))
+    .rejects.toMatchObject({ details: { reason: "runner_profile_unavailable" } });
+  expect(dispatched).toEqual([]);
+  const { run } = await service.createSync(source.id, { intent: "manual_plan", coordinator }, undefined, "user_1");
+  expect(run).toMatchObject({ runnerProfileId: "opentofu-default", actorAccountId: "user_1" });
+  expect(dispatched).toEqual([run.id]);
+  await expect(store.putSourceSyncRun({ ...run, runnerProfileId: "other-profile" }))
+    .rejects.toThrow(/identity/u);
+});
 
 test("ensureOwnedSource rejects absolute backslash paths without storing a Source", async () => {
   for (const path of ["\\etc", "\\\\server\\share", "\\", ".\\C:\\etc",
@@ -767,6 +799,7 @@ test("app-owned Source sync pins a trusted actor and ownership epoch", async () 
   const { run } = await service.createSync(source.id, {}, undefined, "user_1");
   expect(run.actorAccountId).toBe("user_1");
   expect(run.ownershipEpoch).toBe(3);
+  expect(run.appManagementEpoch).toBe(0);
   expect((await store.getSourceSyncRun(run.id))?.actorAccountId).toBe("user_1");
 });
 

@@ -56,6 +56,16 @@ test("revision review pins the saved execution provider and never guesses for an
   }
 });
 
+test("revision Source sync carries the app's pinned execution profile", async () => {
+  const fixture = revisionFixture({ runnerId: "remote" });
+  const created = await fixture.request("/api/v1/capsules/cap_revision/revision-plans", "POST",
+    { ref: "release/v2" }, { "idempotency-key": "revision-source-runner" });
+  const id = (await created.json()).revisionPlan.id as string;
+  const syncing = await fixture.reconcile(id);
+  const syncId = (await syncing.json()).revisionPlan.sourceSyncRunId as string;
+  expect(fixture.sourceSyncRun(syncId)?.runnerProfileId).toBe("remote");
+});
+
 test("Git revision plan reconciles an existing Capsule to one reviewable pinned Plan Run", async () => {
   const fixture = revisionFixture();
   await fixture.enableRealSourcesService();
@@ -1333,13 +1343,17 @@ function revisionFixture(
         );
       }
       const existing = syncRuns.get(identity.runId);
-      if (existing) return { run: existing };
+      if (existing) {
+        if (existing.runnerProfileId !== identity.runnerProfileId) throw new Error("source Runner identity changed");
+        return { run: existing };
+      }
       counts.sync += 1;
       const run: SourceSyncRun = {
         id: identity.runId,
         kind: "source_sync",
         workspaceId: WORKSPACE.id,
         sourceId,
+        ...(identity.runnerProfileId ? { runnerProfileId: identity.runnerProfileId } : {}),
         url: source.url,
         ref: identity.ref,
         path: identity.path,
@@ -1688,6 +1702,7 @@ function revisionFixture(
     },
     counts,
     sourceSyncActors,
+    sourceSyncRun: (id: string) => syncRuns.get(id),
     seedAppliedRepository(reportScope: Pick<CapsuleCompatibilityReport, "capsuleId" | "sourceSnapshotId">) {
       const snapshotId = "snap_adopted_revision";
       const reportId = "caprep_applied";

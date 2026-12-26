@@ -725,9 +725,13 @@ export interface SourceSyncRun {
   readonly kind: "source_sync";
   readonly workspaceId: string;
   readonly sourceId: string;
+  /** Server-pinned execution profile for this sync; absent on older Run records. */
+  readonly runnerProfileId?: string;
   /** Trusted actor pinned at admission for an app-owned private Source. */
   readonly actorAccountId?: string;
   readonly ownershipEpoch?: number;
+  /** App management fence captured at admission; absent on pre-app/legacy runs. */
+  readonly appManagementEpoch?: number;
   /** The {@link GitAddress} this run resolved (path included). */
   readonly url: string;
   readonly ref: string;
@@ -794,6 +798,8 @@ export interface CreateSourceSyncRequest {
     /** Deterministic identities used to recover a committed lost acknowledgement. */
     readonly runId: string;
     readonly snapshotId: string;
+    /** Server-owned execution selection; public Source routes reject this key. */
+    readonly runnerProfileId?: string;
   };
 }
 

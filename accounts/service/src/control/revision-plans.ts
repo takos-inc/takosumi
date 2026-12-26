@@ -613,9 +613,9 @@ async function advanceRevisionSource(
       const applied = await successfulApplyForTarget(plan, identity, plan.revision.targetRef, operations);
       if (applied) return await alreadyCurrentRevision(plan, identity, applied, operations);
     }
-    sync = await createRevisionSourceSync(plan, evidence, operations);
+    sync = await createRevisionSourceSync(plan, evidence, identity.installConfig.runnerId, operations);
   }
-  assertSourceSyncMatches(sync, plan, identity.source, evidence);
+  assertSourceSyncMatches(sync, plan, identity.source, identity.installConfig.runnerId, evidence);
   if (sync.status === "queued" || sync.status === "running") {
     return progressed(plan, { sourceSyncRunId: sync.id });
   }
@@ -669,6 +669,7 @@ async function prepareRevisionCompatibility(
 async function createRevisionSourceSync(
   plan: StoredGitRevisionPlan,
   evidence: RevisionSourceEvidence,
+  runnerProfileId: string | undefined,
   operations: ControlPlaneOperations,
 ): Promise<SourceSyncRun> {
   try {
@@ -683,6 +684,7 @@ async function createRevisionSourceSync(
             path: plan.source.path,
             runId: evidence.runId,
             snapshotId: evidence.snapshotId,
+            ...(runnerProfileId ? { runnerProfileId } : {}),
           },
         },
         plan.workspaceManagementAuthority,
@@ -724,7 +726,8 @@ async function analyzeRevisionCompatibility(
   );
   if (plan.sourceSyncRunId) {
     const sync = await operations.getSourceSyncRun(plan.sourceSyncRunId);
-    assertSourceSyncMatches(sync, plan, identity.source, await revisionSourceEvidence(plan));
+    assertSourceSyncMatches(sync, plan, identity.source, identity.installConfig.runnerId,
+      await revisionSourceEvidence(plan));
     assertRevisionSnapshotMatches(snapshot, plan, sync);
   } else if (!identity.savedReAdoption || snapshot.id !== plan.sourceSnapshotId) {
     throw permanent("source_snapshot_scope_mismatch", "The revision has no exact saved SourceSnapshot.");
@@ -1154,6 +1157,7 @@ function assertSourceSyncMatches(
   sync: SourceSyncRun,
   plan: StoredGitRevisionPlan,
   source: Source,
+  runnerProfileId: string | undefined,
   evidence: RevisionSourceEvidence,
 ): void {
   if (
@@ -1164,7 +1168,9 @@ function assertSourceSyncMatches(
     sync.url !== source.url ||
     sync.ref !== plan.revision.targetRef ||
     sync.path !== plan.source.path ||
-    sync.intent !== "manual_plan"
+    sync.intent !== "manual_plan" ||
+    (runnerProfileId !== undefined && sync.runnerProfileId !== runnerProfileId &&
+      (sync.runnerProfileId !== undefined || sync.status === "queued" || sync.status === "running"))
   ) {
     throw permanent(
       "source_sync_identity_conflict",

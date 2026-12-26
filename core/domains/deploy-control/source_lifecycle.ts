@@ -27,6 +27,7 @@ import type { AppOwnershipStore } from "../app-ownership/store.ts";
  */
 
 import type { RunStatus } from "@takosumi/internal/deploy-control-api";
+import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import type {
   MintResponse,
   SourceSnapshot,
@@ -80,6 +81,10 @@ export interface SourceLifecycleServiceDependencies {
   readonly runRenewalIntervalMs: number;
   readonly sourcesService?: SourcesService;
   readonly runner?: OpenTofuRunner;
+  readonly resolveRunner?: (profileId: string | undefined) => Promise<{
+    readonly runner?: OpenTofuRunner;
+    readonly profile?: RunnerProfile;
+  }>;
   /** Resolves the wired vault, throwing `not_implemented` when none is configured. */
   readonly requireVault: () => ConnectionVault;
   /** Shared run-heartbeat idempotency predicate (queued, or running-but-stale). */
@@ -115,6 +120,7 @@ export class SourceLifecycleService {
   readonly #runRenewalIntervalMs: number;
   readonly #sourcesService?: SourcesService;
   readonly #runner?: OpenTofuRunner;
+  readonly #resolveRunner?: SourceLifecycleServiceDependencies["resolveRunner"];
   readonly #requireVault: () => ConnectionVault;
   readonly #shouldProcessRun: (
     status: RunStatus,
@@ -132,6 +138,7 @@ export class SourceLifecycleService {
     this.#runRenewalIntervalMs = dependencies.runRenewalIntervalMs;
     this.#sourcesService = dependencies.sourcesService;
     this.#runner = dependencies.runner;
+    this.#resolveRunner = dependencies.resolveRunner;
     this.#requireVault = dependencies.requireVault;
     this.#shouldProcessRun = dependencies.shouldProcessRun;
     this.#onCapsuleStaleForNewSnapshot =
@@ -207,7 +214,16 @@ export class SourceLifecycleService {
     const { running, leaseToken } = claim;
 
     const sources = this.#sourcesService;
-    const sourceSync = this.#runner?.sourceSync;
+    let selected: { readonly runner?: OpenTofuRunner; readonly profile?: RunnerProfile };
+    try {
+      selected = this.#resolveRunner
+        ? await this.#resolveRunner(run.runnerProfileId)
+        : { runner: this.#runner };
+    } catch (error) {
+      await this.#failSourceSyncRun(running, leaseToken, error);
+      return await this.#store.getSourceSyncRun(runId);
+    }
+    const sourceSync = selected.runner?.sourceSync;
     if (!sources || !sourceSync) {
       await this.#failSourceSyncRun(
         running,
@@ -274,11 +290,17 @@ export class SourceLifecycleService {
             isTransientSourceSyncDispatchError,
             () =>
               sourceSync.call(
-                this.#runner,
+                selected.runner,
                 {
                   runId: run.id,
                   workspaceId: run.workspaceId,
                   sourceId: run.sourceId,
+                  ...(run.runnerProfileId ? { runnerProfileId: run.runnerProfileId } : {}),
+                  ...(run.actorAccountId ? { actorAccountId: run.actorAccountId } : {}),
+                  ...(stored.ownerCapsuleId ? { ownerCapsuleId: stored.ownerCapsuleId } : {}),
+                  ...(run.ownershipEpoch !== undefined ? { ownershipEpoch: run.ownershipEpoch } : {}),
+                  ...(run.appManagementEpoch !== undefined ? { appManagementEpoch: run.appManagementEpoch } : {}),
+                  ...(selected.profile ? { runnerProfile: selected.profile } : {}),
                   source: { url: run.url, ref: run.ref, path: run.path },
                   archiveRef: run.archiveRef,
                   ...(reuseSnapshot

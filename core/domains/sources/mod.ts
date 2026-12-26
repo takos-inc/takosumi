@@ -1217,15 +1217,42 @@ export class SourcesService {
       ? await this.#store.getCapsule(stored.ownerCapsuleId)
       : undefined;
     const ownership = ownerCapsule ? await this.#appOwnership?.getOwnership(ownerCapsule.id) : undefined;
+    const reservedInstaller = stored.ownerCapsuleId && !ownerCapsule
+      ? await this.#reservedSourceInstaller(stored)
+      : undefined;
     const appAuthorityRequired = ownership !== undefined;
     // A Source is reserved before its initial Capsule exists. Legacy Capsules
     // also retain their Workspace admission until the ownership expand lands.
     if (appAuthorityRequired && (!actorAccountId?.trim() ||
       !ownership.ownerAccountId || ownership.managementState !== "active" ||
-      !Number.isSafeInteger(ownership.ownershipEpoch) || ownership.ownershipEpoch < 0)) {
+      !Number.isSafeInteger(ownership.ownershipEpoch) || ownership.ownershipEpoch < 0 ||
+      !Number.isSafeInteger(ownership.managementEpoch) || ownership.managementEpoch < 0)) {
       throw new OpenTofuControllerError("failed_precondition",
         "App-owned Source sync requires a trusted current actor and ownership epoch.",
         { reason: "app_access_denied" });
+    }
+    if (coordinator?.runnerProfileId &&
+      (!actorAccountId?.trim() || !stored.ownerCapsuleId ||
+        (!ownership && reservedInstaller !== actorAccountId))) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The selected Runner is not authorized for this Source owner.",
+        { reason: "runner_profile_unavailable" });
+    }
+    let runnerProfileId = coordinator?.runnerProfileId;
+    if (!runnerProfileId && stored.createdByInstallPlanId && stored.ownerCapsuleId) {
+      const creator = await this.#plans?.get(stored.createdByInstallPlanId);
+      if (creator && sourceCreatorPlanMatchesSource(stored, creator) &&
+        creator.options.runnerProfileId && (ownership || reservedInstaller === creator.createdBy)) {
+        runnerProfileId = creator.options.runnerProfileId;
+      }
+    }
+    if (runnerProfileId) {
+      const profile = await this.#store.getRunnerProfile(runnerProfileId);
+      if (!profile || profile.lifecycle.state !== "active" || profile.availability.state !== "available") {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The selected Runner is unavailable for Source sync.",
+          { reason: "runner_profile_unavailable" });
+      }
     }
     if (!this.#artifactReferenceAllocator) {
       throw new OpenTofuControllerError(
@@ -1248,7 +1275,12 @@ export class SourcesService {
       kind: "source_sync",
       workspaceId: stored.workspaceId,
       sourceId,
-      ...(ownership ? { actorAccountId, ownershipEpoch: ownership.ownershipEpoch } : {}),
+      ...(runnerProfileId ? { runnerProfileId } : {}),
+      ...((ownership || reservedInstaller === actorAccountId) && actorAccountId ? { actorAccountId } : {}),
+      ...(ownership ? {
+        ownershipEpoch: ownership.ownershipEpoch,
+        appManagementEpoch: ownership.managementEpoch,
+      } : {}),
       url: stored.url,
       ref: runRef,
       path: runPath,
@@ -2245,10 +2277,13 @@ function parseSourceSyncCoordinator(
     !path ||
     !/^ssr_[0-9A-Za-z]{8,64}$/u.test(value.runId) ||
     !/^snap_[0-9A-Za-z]{8,64}$/u.test(value.snapshotId)
+    || (value.runnerProfileId !== undefined &&
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value.runnerProfileId))
   ) {
     return undefined;
   }
-  return { ref, path, runId: value.runId, snapshotId: value.snapshotId };
+  return { ref, path, runId: value.runId, snapshotId: value.snapshotId,
+    ...(value.runnerProfileId ? { runnerProfileId: value.runnerProfileId } : {}) };
 }
 
 function sourceSyncMatchesCoordinator(
@@ -2264,6 +2299,8 @@ function sourceSyncMatchesCoordinator(
     run.url === source.url &&
     run.ref === coordinator.ref &&
     run.path === coordinator.path &&
+    (run.runnerProfileId === coordinator.runnerProfileId ||
+      (run.runnerProfileId === undefined && (run.status === "succeeded" || run.status === "failed"))) &&
     run.intent === "manual_plan"
   );
 }
