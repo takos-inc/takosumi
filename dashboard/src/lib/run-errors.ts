@@ -29,24 +29,23 @@ export function isPlanBillingDenial(code: string | undefined): boolean {
 }
 
 const EXECUTION_PROBLEMS = {
-  takoserver_connection_required: ["runnerMissing", "connections"],
-  runner_connection_missing: ["runnerMissing", "connections"],
-  runner_connection_unavailable: ["runnerUnavailable", "connections"],
-  runner_connection_expired: ["runnerExpired", "connections"],
-  runner_connection_invalid: ["runnerUnverified", "connections"],
-  runner_connection_unverified: ["runnerUnverified", "connections"],
-  runner_connection_ambiguous: ["runnerAmbiguous", "connections"],
-  runner_connection_host_mismatch: ["runnerHostMismatch", "connections"],
-  runner_host_unavailable: ["runnerHostUnavailable", "settings"],
-  runner_payment_method_required: ["runnerCard", "payment-method"],
-  runner_spending_limit_reached: ["runnerLimit", "account"],
-  runner_billing_permission_required: ["runnerPermission", "owner"],
-} as const;
+  takoserver_connection_required: ["runError.runnerMissing", "connections"],
+  runner_connection_missing: ["runError.runnerMissing", "connections"],
+  runner_connection_unavailable: ["runError.runnerUnavailable", "connections"],
+  runner_connection_expired: ["runError.runnerExpired", "connections"],
+  runner_connection_invalid: ["runError.runnerUnverified", "connections"],
+  runner_connection_unverified: ["runError.runnerUnverified", "connections"],
+  runner_connection_ambiguous: ["runError.runnerAmbiguous", "connections"],
+  runner_connection_host_mismatch: ["runError.runnerHostMismatch", "connections"],
+  runner_host_unavailable: ["runError.runnerHostUnavailable", "settings"],
+  runner_payment_method_required: ["runError.runnerCard", "payment-method"],
+  runner_spending_limit_reached: ["runError.runnerLimit", "account"],
+  runner_billing_permission_required: ["runError.runnerPermission", "owner"],
+} as const satisfies Record<string, readonly [MessageKey, "connections" | "settings" | "payment-method" | "account" | "owner"]>;
 
 export function executionProblem(code: string | undefined) {
   if (!code || !Object.hasOwn(EXECUTION_PROBLEMS, code)) return undefined;
-  const [name, action] = EXECUTION_PROBLEMS[code as keyof typeof EXECUTION_PROBLEMS];
-  const key: MessageKey = `runError.${name}`;
+  const [key, action] = EXECUTION_PROBLEMS[code as keyof typeof EXECUTION_PROBLEMS];
   return { key, action };
 }
 

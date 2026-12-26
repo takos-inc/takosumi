@@ -27,7 +27,6 @@ export const jaRunErrors = {
   "runError.runnerPermission": "このアカウントには実行費用を承認する権限がありません。組織の請求管理者に確認してください。",
   "runError.allowanceExhausted": "接続先クラウドで支払い方法の登録または残高確認が必要です。支払い方法を登録するか不要なアプリを整理してから、もう一度お試しください。",
   "runError.billingReviewCta": "契約と利用上限を確認する",
-  "runError.billingReviewNotice": "リソースを作成・配置するには、接続先アカウントで支払い方法の登録が必要です。",
   "runError.billingSetupCta": "支払い方法を登録する",
   "runError.applyFailed": "一部の変更はすでに適用されている可能性があります。再試行の前に、ログと接続先のリソースを確認してください。",
   "runError.backupFailed": "復元ポイントの作成に失敗しました。もう一度お試しください。",

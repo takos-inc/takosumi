@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   billingSetupUrlForRunFailure,
+  executionProblem,
   isBillingOrPaymentFailure,
 } from "../../../../dashboard/src/lib/run-errors.ts";
 
@@ -11,6 +12,26 @@ const diagnostics = [{
   message: "Error: HTTP 402 Payment Required",
   detail: `Register a payment method at ${origin}/account/payment-method and retry.`,
 }];
+
+test("only the ten trusted execution problems select a localized explanation and action", () => {
+  const cases = [
+    ["runner_connection_missing", "runError.runnerMissing", "connections"],
+    ["runner_connection_unavailable", "runError.runnerUnavailable", "connections"],
+    ["runner_connection_expired", "runError.runnerExpired", "connections"],
+    ["runner_connection_unverified", "runError.runnerUnverified", "connections"],
+    ["runner_connection_ambiguous", "runError.runnerAmbiguous", "connections"],
+    ["runner_connection_host_mismatch", "runError.runnerHostMismatch", "connections"],
+    ["runner_host_unavailable", "runError.runnerHostUnavailable", "settings"],
+    ["runner_payment_method_required", "runError.runnerCard", "payment-method"],
+    ["runner_spending_limit_reached", "runError.runnerLimit", "account"],
+    ["runner_billing_permission_required", "runError.runnerPermission", "owner"],
+  ] as const;
+  expect(new Set(cases.map(([, key]) => key)).size).toBe(10);
+  for (const [code, key, action] of cases) {
+    expect(executionProblem(code)).toEqual({ key, action });
+  }
+  expect(executionProblem("payment_required_from_untrusted_repository")).toBeUndefined();
+});
 
 test("provider failure details can explain a charge but cannot select a payment recipient", () => {
   for (const details of [

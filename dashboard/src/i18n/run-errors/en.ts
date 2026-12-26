@@ -29,7 +29,6 @@ export const enRunErrors: Record<keyof typeof jaRunErrors, string> = {
   "runError.runnerPermission": "You can't approve execution costs for this organization. Contact its billing administrator.",
   "runError.allowanceExhausted": "A payment method or balance is required on your connected cloud. Add a payment method or remove unused apps, then try again.",
   "runError.billingReviewCta": "Review billing and limits",
-  "runError.billingReviewNotice": "Deploying resources requires a registered payment method on your connected cloud account.",
   "runError.billingSetupCta": "Add a payment method",
   "runError.applyFailed": "Some changes may already be in place. Check the logs and cloud resources before retrying.",
   "runError.backupFailed": "The restore point could not be created. Please try again.",
