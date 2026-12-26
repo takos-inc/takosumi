@@ -19,6 +19,7 @@ import type {
   WorkspaceManagementAdmissionValidator,
   WorkspaceManagementAuthority,
 } from "../workspaces/management_admission.ts";
+import { deterministicInitialCapsuleId, deterministicPlanRunId } from "./source-reservation.ts";
 
 export const GIT_INSTALL_PLAN_RECONCILE_LEASE_MS = 30_000;
 
@@ -82,6 +83,16 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
     readonly runnerProfileId: string;
     readonly runnerPreferenceRevision: number;
     readonly priceReviewId: string;
+  };
+  /** Accepted once by an input-confirming PATCH; private and immutable afterward. */
+  readonly operatorPlanApplyApproval?: {
+    readonly scope: "account" | "workspace";
+    readonly runnerProfileId: string;
+    readonly runnerPreferenceRevision: number;
+    readonly priceReviewId: string;
+    readonly capsuleId: string;
+    readonly planRunId: string;
+    readonly confirmedGeneration: number;
   };
   /**
    * Private: the operator-designated delegate app (Takos) whose own token
@@ -327,6 +338,8 @@ export function assertTransitionGitInstallPlanInput(
     (current.operation ?? "install") !== (next.operation ?? "install") ||
     current.mode !== next.mode ||
     canonicalJson(current.source) !== canonicalJson(next.source) ||
+    canonicalJson(current.operatorExecutionReview) !== canonicalJson(next.operatorExecutionReview) ||
+    !sameOrFirstOperatorPlanApplyApproval(current, next) ||
     current.capsule?.environment !== next.capsule?.environment ||
     canonicalJson(current.preflight) !== canonicalJson(next.preflight) ||
     canonicalJson(current.revision) !== canonicalJson(next.revision)
@@ -942,6 +955,7 @@ export function publicGitInstallPlan(plan: StoredGitInstallPlan): GitInstallPlan
   const {
     actorSubject: _actorSubject,
     operatorExecutionReview: _operatorExecutionReview,
+    operatorPlanApplyApproval: _operatorPlanApplyApproval,
     delegateCapsuleId: _delegateCapsuleId,
     idempotencyKeyHash: _idempotencyKeyHash,
     workspaceManagementAuthority: _workspaceManagementAuthority,
@@ -997,6 +1011,7 @@ export function assertImmutableScope(
     canonicalJson(current.options) !== canonicalJson(next.options) ||
     current.runnerComputeProvider !== next.runnerComputeProvider ||
     canonicalJson(current.operatorExecutionReview) !== canonicalJson(next.operatorExecutionReview) ||
+    !sameOrFirstOperatorPlanApplyApproval(current, next) ||
     canonicalJson(current.preflight) !== canonicalJson(next.preflight) ||
     canonicalJson(current.revision) !== canonicalJson(next.revision) ||
     (current.preflight !== undefined &&
@@ -1012,6 +1027,26 @@ export function assertImmutableScope(
   ) {
     throw new TypeError("Git install plan immutable request scope changed");
   }
+}
+
+function sameOrFirstOperatorPlanApplyApproval(
+  current: StoredGitInstallPlan, next: StoredGitInstallPlan,
+): boolean {
+  const prior = current.operatorPlanApplyApproval;
+  const candidate = next.operatorPlanApplyApproval;
+  if (prior) return canonicalJson(prior) === canonicalJson(candidate);
+  if (!candidate) return true;
+  const preparation = current.operatorExecutionReview;
+  return current.mode === "attempt" && current.phase === "awaiting_input" &&
+    current.awaitingInput === "inputs" && next.phase === "creating_capsule" &&
+    next.creationAttempted === true && next.generation === current.generation + 1 &&
+    preparation !== undefined && candidate.scope === preparation.scope &&
+    candidate.runnerProfileId === preparation.runnerProfileId &&
+    candidate.runnerPreferenceRevision === preparation.runnerPreferenceRevision &&
+    candidate.priceReviewId !== preparation.priceReviewId &&
+    candidate.capsuleId === deterministicInitialCapsuleId(current.id) &&
+    candidate.planRunId === deterministicPlanRunId(current.id) &&
+    candidate.confirmedGeneration === current.generation;
 }
 
 /** A caller may confirm the durable admission, never replace or recapture it. */

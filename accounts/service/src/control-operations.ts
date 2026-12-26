@@ -132,6 +132,7 @@ import type {
 } from "takosumi-contract/interfaces";
 import type { GitInstallPlanStore } from "../../../core/domains/install-plans/store.ts";
 import type { OperatorInstallExecutionReview } from "takosumi-contract";
+import type { RunnerRegistrationPort } from "takosumi-contract";
 import type {
   CapsuleInterfaceMaterializationFailure,
   CapsuleInterfaceMaterializationRetryReceipt,
@@ -963,8 +964,15 @@ export interface ControlPlaneOperations {
     readonly accountId: string;
     readonly workspaceId?: string;
     readonly runnerProfileId: string;
+    readonly stage?: "source_preparation" | "plan_apply";
+    readonly runnerPreferenceRevision?: number;
+    readonly installPlanId?: string;
+    readonly capsuleId?: string;
+    readonly planRunId?: string;
   }): Promise<OperatorInstallExecutionReview>;
   listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
+  /** Registration selects a customer-owned destination; each Run still needs its own approval. */
+  readonly runnerRegistrations?: RunnerRegistrationPort;
 }
 
 /** Loose RunGroup-with-runs projection (avoids importing the service type). */

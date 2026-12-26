@@ -1243,6 +1243,136 @@ test("a changed Runner preference revokes paid preparation before the first Sour
   expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
 });
 
+test("paid Plan and Apply need a distinct current confirmation before Capsule and Plan work", async () => {
+  const fixture = attemptFixture();
+  const profile = "opentofu-default";
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: [profile],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  let planReady = true;
+  fixture.operations.readOperatorInstallExecutionReview = async ({ stage }) =>
+    stage === "plan_apply" && !planReady
+      ? { status: "payment_required" }
+      : { status: "ready", priceReviewId: stage === "plan_apply" ? "review-plan-01" : "review-source-01" };
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  expect((await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
+    expectedRevision: 0, runnerProfileId: profile,
+  })).status).toBe(200);
+  const created = await fixture.requestAsSession(endpoint, "POST", {
+    ...attemptBody(), options: { runnerProfileId: profile },
+    executionReview: { runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+      priceReviewId: "review-source-01", acknowledged: true },
+  }, undefined, undefined, "two-paid-works");
+  expect(created.status).toBe(201);
+  const id = (await created.json()).installPlan.id as string;
+  const reconcile = async () => (await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST")).json();
+  await reconcile(); // Source
+  await reconcile(); // source_sync
+  fixture.succeedSourceSync();
+  let paused: any;
+  for (let step = 0; step < 6; step += 1) {
+    paused = await reconcile();
+    if (paused.installPlan.phase === "awaiting_input") break;
+  }
+  expect(paused.installPlan.phase).toBe("awaiting_input");
+  expect(paused.planExecutionReview.status).toBe("ready");
+  expect(paused.planExecutionReview.priceReviewId).toBe("review-plan-01");
+  expect(paused.planExecutionReview.capsuleId).toMatch(/^cap_[A-Za-z0-9]{16}$/u);
+  expect(paused.planExecutionReview.planRunId).toMatch(/^plan_[A-Za-z0-9]{16}$/u);
+  const patch = (review?: unknown) => fixture.requestAsSession(`/api/v1/install-plans/${id}`, "PATCH", {
+    expectedGeneration: paused.installPlan.generation, continue: true, variables: { region: "east" },
+    ...(review ? { planExecutionReview: review } : {}),
+  });
+  const missing = await patch();
+  expect(missing.status).toBe(409);
+  expect((await missing.json()).error.code).toBe("paid_plan_review_required");
+  expect(fixture.counts.capsule).toBe(0);
+  const ack = { runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+    priceReviewId: "review-plan-01", acknowledged: true,
+    capsuleId: paused.planExecutionReview.capsuleId, planRunId: paused.planExecutionReview.planRunId };
+  const changed = await patch({ ...ack, priceReviewId: "review-source-01" });
+  expect(changed.status).toBe(409);
+  expect((await changed.json()).error.code).toBe("paid_plan_review_changed");
+  expect(fixture.counts.capsule).toBe(0);
+  const confirmed = await patch(ack);
+  expect(confirmed.status).toBe(200);
+  expect((await confirmed.json()).installPlan.operatorPlanApplyApproval).toBeUndefined();
+  expect((await fixture.planStore.get(id))?.operatorPlanApplyApproval).toMatchObject({
+    priceReviewId: "review-plan-01", capsuleId: ack.capsuleId, planRunId: ack.planRunId,
+    confirmedGeneration: paused.installPlan.generation,
+  });
+  expect(fixture.counts.capsule).toBe(1);
+  planReady = false;
+  const blocked = await reconcile();
+  expect(blocked.installPlan).toMatchObject({ phase: "failed", diagnostic: { code: "paid_plan_review_changed" } });
+  expect(fixture.counts.plan).toBe(0);
+});
+
+test("paid confirmation adopts lost Capsule and Plan acknowledgements without launching replacement work", async () => {
+  const fixture = attemptFixture({ loseAckOnce: ["capsule", "plan"],
+    compatibilityRootModuleVariableDeclarations: [] });
+  const profile = "opentofu-default";
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: [profile],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  let planReady = true;
+  fixture.operations.readOperatorInstallExecutionReview = async ({ stage }) =>
+    stage === "plan_apply" && !planReady
+      ? { status: "unavailable" }
+      : { status: "ready", priceReviewId: stage === "plan_apply" ? "review-plan-01" : "review-source-01" };
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
+    expectedRevision: 0, runnerProfileId: profile,
+  });
+  const created = await fixture.requestAsSession(endpoint, "POST", {
+    ...attemptBody(), options: { runnerProfileId: profile },
+    executionReview: { runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+      priceReviewId: "review-source-01", acknowledged: true },
+  }, undefined, undefined, "lost-paid-capsule-ack");
+  const id = (await created.json()).installPlan.id as string;
+  const reconcile = async () => (await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST")).json();
+  await reconcile();
+  await reconcile();
+  fixture.succeedSourceSync();
+  let paused: any;
+  for (let step = 0; step < 6; step += 1) {
+    paused = await reconcile();
+    if (paused.installPlan.phase === "awaiting_input") break;
+  }
+  const review = paused.planExecutionReview;
+  expect(review.status).toBe("ready");
+  const lost = await fixture.requestAsSession(`/api/v1/install-plans/${id}`, "PATCH", {
+    expectedGeneration: paused.installPlan.generation, continue: true, variables: {},
+    planExecutionReview: { runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+      priceReviewId: review.priceReviewId, acknowledged: true,
+      capsuleId: review.capsuleId, planRunId: review.planRunId },
+  });
+  const lostPlan = (await lost.json()).installPlan;
+  expect(lostPlan).toMatchObject({ phase: "awaiting_input",
+    diagnostic: { code: "install_inputs_resubmission_required" } });
+  expect(fixture.counts.capsule).toBe(1);
+  const pinned = (await fixture.planStore.get(id))?.operatorPlanApplyApproval;
+  expect(pinned?.priceReviewId).toBe("review-plan-01");
+  planReady = false;
+  const adopted = await fixture.requestAsSession(`/api/v1/install-plans/${id}`, "PATCH", {
+    expectedGeneration: lostPlan.generation, continue: true, variables: {},
+  });
+  expect((await adopted.json()).installPlan.phase).toBe("planning");
+  expect(fixture.counts.capsule).toBe(1);
+  expect((await fixture.planStore.get(id))?.operatorPlanApplyApproval).toEqual(pinned);
+  await reconcile();
+  expect(fixture.counts.plan).toBe(0);
+  planReady = true;
+  await reconcile(); // The exact Plan Run commits but its response is lost.
+  expect(fixture.counts.plan).toBe(1);
+  planReady = false;
+  const runAdopted = await reconcile();
+  expect(runAdopted.installPlan.phase).toBe("reviewable");
+  expect(fixture.counts.plan).toBe(1);
+});
+
 test("unlisted module keeps the ordinary attempt input and confirmation flow", async () => {
   const fixture = installFixture({ repositoryManifest: repositoryManifest(["other/module"]) });
   const id = await startAttempt(fixture, attemptBody({ modulePath: "." }), "unlisted-attempt");

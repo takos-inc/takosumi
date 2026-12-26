@@ -239,12 +239,24 @@ export interface PatchGitInstallPlanRequest {
   }[];
   readonly variables?: Readonly<Record<string, JsonValue>>;
   readonly continue?: boolean;
+  /** A second explicit confirmation for operator-funded Plan and Apply work. */
+  readonly planExecutionReview?: GitInstallPlanApplyReviewAcknowledgment;
   /**
    * This confirmation only. Asks the Run service to continue the initial
    * install if no decision remains. Never implied by continue or replay.
    */
   readonly installWhenReady?: true;
 }
+
+export interface GitInstallPlanApplyReviewAcknowledgment extends GitInstallExecutionReviewAcknowledgment {
+  readonly capsuleId: string;
+  readonly planRunId: string;
+}
+
+export type GitInstallPlanApplyReview =
+  | { readonly status: "ready"; readonly priceReviewId: string;
+      readonly capsuleId: string; readonly planRunId: string }
+  | Exclude<OperatorInstallExecutionReview, { readonly status: "ready" }>;
 
 /**
  * Discard an attempt, or an install plan that has not recorded its Capsule.
@@ -609,6 +621,8 @@ export interface GitInstallPlanResponse {
     readonly applyRunId?: string;
   };
   readonly installPlan: GitInstallPlan;
+  /** Read-only second work review for an operator-funded attempt waiting for confirmation. */
+  readonly planExecutionReview?: GitInstallPlanApplyReview;
   readonly nextAction: "reconcile" | "review_run" | "none";
   readonly userAction: GitInstallPlanUserAction;
   /** Present when the attempt can no longer advance; `userAction` is `retry`. */

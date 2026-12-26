@@ -4,6 +4,7 @@ import { D1GitInstallPlanStore } from "../../../../core/domains/install-plans/d1
 import { SqlGitInstallPlanStore } from "../../../../core/domains/install-plans/sql_store.ts";
 import {
   assertImmutableScope,
+  assertTransitionGitInstallPlanInput,
   InMemoryGitInstallPlanStore,
   publicGitInstallPlan,
   type GitInstallPlanStore,
@@ -45,6 +46,31 @@ test("paid pre-install review evidence is private and immutable across coordinat
   })).toThrow("immutable request scope changed");
   expect(() => assertImmutableScope(accepted, { ...accepted,
     operatorExecutionReview: undefined,
+  })).toThrow("immutable request scope changed");
+});
+
+test("a distinct paid Plan approval can be set only by the confirming attempt transition", () => {
+  const current: StoredGitInstallPlan = {
+    ...plan("gip_0123456789abcdef", "digest_second_review"),
+    mode: "attempt", phase: "awaiting_input", awaitingInput: "inputs", generation: 4,
+    options: { runnerProfileId: "opentofu-default" },
+    operatorExecutionReview: { scope: "workspace", runnerProfileId: "opentofu-default",
+      runnerPreferenceRevision: 2, priceReviewId: "review-source-01" },
+  };
+  const approval = { scope: "workspace" as const, runnerProfileId: "opentofu-default",
+    runnerPreferenceRevision: 2, priceReviewId: "review-plan-01",
+    capsuleId: "cap_0123456789abcdef", planRunId: "plan_0123456789abcdef", confirmedGeneration: 4 };
+  const next: StoredGitInstallPlan = { ...current, generation: 5, phase: "creating_capsule",
+    awaitingInput: undefined, creationAttempted: true, operatorPlanApplyApproval: approval };
+  const input = { id: current.id, expectedGeneration: 4, expectedPhase: "awaiting_input" as const,
+    plan: next, at: "2026-08-21T00:00:01.000Z" };
+  expect(() => assertTransitionGitInstallPlanInput(current, input)).not.toThrow();
+  expect(publicGitInstallPlan(next)).not.toHaveProperty("operatorPlanApplyApproval");
+  expect(() => assertImmutableScope(next, { ...next,
+    operatorPlanApplyApproval: { ...approval, priceReviewId: "review-changed" },
+  })).toThrow("immutable request scope changed");
+  expect(() => assertTransitionGitInstallPlanInput(current, { ...input,
+    plan: { ...next, operatorPlanApplyApproval: { ...approval, priceReviewId: "review-source-01" } },
   })).toThrow("immutable request scope changed");
 });
 
