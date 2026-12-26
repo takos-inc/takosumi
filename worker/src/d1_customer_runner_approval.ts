@@ -1,0 +1,273 @@
+import type { ConnectionRunnerInvocation } from "../../core/domains/deploy-control/connection_runner.ts";
+import type { RunExecutionControl } from "../../core/domains/deploy-control/runner_contract.ts";
+import type { LaunchApproval } from "../../core/domains/deploy-control/connection_launch.ts";
+import type { StoredGitInstallPlan } from "../../core/domains/install-plans/store.ts";
+import type { GitRevisionPlan } from "../../contract/install-plans.ts";
+import { runnerPreferenceScope } from "../../core/domains/install-plans/store.ts";
+import { deterministicPlanRunId, deterministicInstallSourceId } from "../../core/domains/install-plans/source-reservation.ts";
+import { revisionSourceEvidence, revisionCompatibilityEvidence } from "../../core/domains/install-plans/revision-evidence.ts";
+import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
+import { RUN_HEARTBEAT_STALE_MS } from "../../core/domains/deploy-control/run_lifecycle.ts";
+import { currentCustomerRunnerRun, type CustomerRunnerApprovedTask, type CustomerRunnerOwnerOptions } from "./customer_runner_owner.ts";
+import { currentD1CustomerRunnerEnrollment, type D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
+import { verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
+import type { D1Database } from "./bindings.ts";
+
+type RunRow = { id: string; type: string; space_id: string; source_id: string | null;
+  installation_id: string | null; status: string; lease_token: string | null;
+  heartbeat_at: number | null; run_json: string };
+type PlanRow = { id: string; workspace_id: string; actor_subject: string; phase: string; record_json: string };
+type ApprovalRow = { invocation_digest: string; run_id: string; lease_digest: string;
+  profile_id: string; registration_id: string; consent_digest: string; invocation_json: string;
+  approval_id: string; expires_at: number };
+const digest = /^sha256:[a-f0-9]{64}$/u;
+function deny(): never { throw new Error("Customer Runner approval unavailable"); }
+function parse<T>(raw: string): T | undefined { try { return JSON.parse(raw) as T; } catch { return; } }
+
+async function schema(db: D1Database): Promise<void> {
+  await verifyD1OpenTofuLedgerSchemaPredeployed(db);
+  if (!await db.prepare("select version from schema_migrations where version=83").first()) deny();
+}
+
+async function approvedPlan(
+  db: D1Database, invocation: ConnectionRunnerInvocation, run: RunRow,
+): Promise<{ row: PlanRow; plan: StoredGitInstallPlan } | undefined> {
+  const record = parse<Record<string, unknown>>(run.run_json);
+  if (!record || record.id !== run.id || record.status !== run.status ||
+    record.workspaceId !== run.space_id) return;
+  let planId: string | undefined;
+  if (invocation.phase === "source_sync" || invocation.phase === "compatibility_check") {
+    if (typeof record.coordinatorPlanId === "string") planId = record.coordinatorPlanId;
+    else if (invocation.phase === "compatibility_check" && typeof record.createdBy === "string") {
+      planId = /^git-revision-plan:(grp_[a-f0-9]{16}):[a-f0-9]{16}$/u.exec(record.createdBy)?.[1];
+    }
+    if (!planId && typeof record.installPlanId === "string") planId = record.installPlanId;
+    if (!planId && run.source_id) {
+      const source = await db.prepare("select record_json from sources where id=? and space_id=?")
+        .bind(run.source_id, run.space_id).first<{ record_json: string }>();
+      planId = source ? parse<{ createdByInstallPlanId?: string }>(source.record_json)?.createdByInstallPlanId : undefined;
+    }
+  } else {
+    const planRun = run.id === invocation.planRunId ? run : await db.prepare(
+      "select id,type,space_id,source_id,installation_id,status,lease_token,heartbeat_at,run_json from runs where id=?",
+    ).bind(invocation.planRunId).first<RunRow>();
+    if (!planRun || planRun.space_id !== run.space_id ||
+      planRun.installation_id !== invocation.capsuleId) return;
+    const planRecord = parse<{ initialInstall?: { attemptId?: string };
+      origin?: { kind?: string; coordinatorPlanId?: string } }>(planRun.run_json);
+    planId = planRecord?.initialInstall?.attemptId ??
+      (planRecord?.origin?.kind === "revision" ? planRecord.origin.coordinatorPlanId : undefined);
+  }
+  if (!planId) return;
+  const row = await db.prepare("select id,workspace_id,actor_subject,phase,record_json from git_install_plans where id=?")
+    .bind(planId).first<PlanRow>();
+  const plan = row && parse<StoredGitInstallPlan>(row.record_json);
+  if (!row || !plan || row.id !== plan.id || row.workspace_id !== plan.workspaceId ||
+    row.actor_subject !== plan.actorSubject || row.phase !== plan.phase ||
+    plan.id !== planId || plan.workspaceId !== invocation.workspaceId ||
+    plan.actorSubject !== invocation.requestedBy || plan.createdBy !== invocation.requestedBy ||
+    plan.createdBy !== invocation.ownerAccountId ||
+    plan.options.runnerProfileId !== invocation.profileId ||
+    (plan.mode !== "attempt" && plan.operation !== "revision") ||
+    ((invocation.phase === "source_sync" || invocation.phase === "compatibility_check") && !plan.expiresAt) ||
+    (plan.expiresAt !== undefined && !(Date.parse(plan.expiresAt) > Date.now()))) return;
+  if (!await planProvenance(db, invocation, record, plan)) return;
+  return { row, plan };
+}
+
+async function planProvenance(
+  db: D1Database, invocation: ConnectionRunnerInvocation,
+  run: Record<string, unknown>, plan: StoredGitInstallPlan,
+): Promise<boolean> {
+  if (plan.operation !== "revision") {
+    if (plan.operation !== "install" || plan.mode !== "attempt") return false;
+    if (invocation.phase === "source_sync" || invocation.phase === "compatibility_check") {
+      if ((plan.sourceId ?? deterministicInstallSourceId(plan.id)) !== invocation.sourceId) return false;
+      return invocation.phase === "compatibility_check"
+        ? plan.sourceSnapshotId === invocation.sourceSnapshotId
+        : plan.source.url === invocation.sourceUrl && plan.source.ref === invocation.sourceRef &&
+          plan.source.path === invocation.sourcePath;
+    }
+    return plan.capsuleId === invocation.capsuleId &&
+      plan.customerPlanApplyConsent?.planRunId === invocation.planRunId;
+  }
+  if (!plan.revision || !plan.capsuleId || !plan.sourceId ||
+    plan.capsuleId !== invocation.capsuleId || plan.sourceId !== invocation.sourceId &&
+      (invocation.phase === "source_sync" || invocation.phase === "compatibility_check")) return false;
+  const revision = plan as GitRevisionPlan;
+  if (invocation.phase === "source_sync") {
+    if (run.coordinatorPlanId !== plan.id ||
+      run.sourceId !== plan.sourceId || run.url !== plan.source.url ||
+      run.ref !== plan.revision.targetRef || run.path !== plan.source.path) return false;
+    return (await revisionSourceEvidence(revision)).runId === invocation.runId;
+  }
+  if (invocation.phase === "compatibility_check") {
+    if (typeof invocation.sourceSnapshotId !== "string" ||
+      run.sourceSnapshotId !== invocation.sourceSnapshotId ||
+      run.sourceId !== plan.sourceId) return false;
+    const snapshot = await db.prepare("select record_json from source_snapshots where id=? and source_id=?")
+      .bind(invocation.sourceSnapshotId, plan.sourceId)
+      .first<{ record_json: string }>();
+    const value = snapshot && parse<{ id?: string; archiveDigest?: string }>(snapshot.record_json);
+    if (!value || value.id !== invocation.sourceSnapshotId || !value.archiveDigest) return false;
+    const expected = await revisionCompatibilityEvidence(revision,
+      { id: value.id, archiveDigest: value.archiveDigest });
+    return expected.runId === invocation.runId && expected.createdBy === run.createdBy;
+  }
+  if (invocation.phase === "destroy" || invocation.planRunId !== deterministicPlanRunId(plan.id)) return false;
+  const planRun = invocation.runId === invocation.planRunId ? run :
+    parse<Record<string, unknown>>((await db.prepare("select run_json from runs where id=?")
+      .bind(invocation.planRunId).first<{ run_json: string }>())?.run_json ?? "");
+  const origin = planRun?.origin as Record<string, unknown> | undefined;
+  return planRun?.id === invocation.planRunId && origin?.kind === "revision" &&
+    origin.coordinatorPlanId === plan.id && origin.ref === plan.revision.targetRef;
+}
+
+async function currentConsent(
+  db: D1Database, invocation: ConnectionRunnerInvocation, plan: StoredGitInstallPlan,
+  enrollment: NonNullable<Awaited<ReturnType<typeof currentD1CustomerRunnerEnrollment>>>,
+) {
+  const preparation = invocation.phase === "source_sync" || invocation.phase === "compatibility_check";
+  const consent = preparation || plan.operation === "revision"
+    ? plan.customerPreparationConsent : plan.customerPlanApplyConsent;
+  if (!consent || consent.actorAccountId !== invocation.requestedBy ||
+    consent.workspaceId !== invocation.workspaceId ||
+    consent.runnerProfileId !== invocation.profileId ||
+    consent.registrationId !== enrollment.id ||
+    consent.registrationRevision !== enrollment.revision ||
+    consent.connectionId !== invocation.connectionId ||
+    consent.connectionRevision !== invocation.connectionRevision ||
+    consent.phase !== (plan.operation === "revision" ? "revision" :
+      preparation ? "source_preparation" : "plan_apply")) return;
+  if (plan.operation !== "revision" && !preparation) {
+    if (!plan.customerPlanApplyConsent ||
+      plan.customerPlanApplyConsent.capsuleId !== invocation.capsuleId ||
+      plan.customerPlanApplyConsent.planRunId !== invocation.planRunId ||
+      plan.customerPlanApplyConsent.confirmedGeneration >= plan.generation) return;
+  }
+  if (plan.operation === "revision" && invocation.phase === "destroy") return;
+  const preference = await db.prepare(`select revision,runner_profile_id from install_runner_preferences
+    where actor_subject=? and scope_key=?`)
+    .bind(invocation.requestedBy,
+      runnerPreferenceScope(consent.scope === "account" ? undefined : invocation.workspaceId))
+    .first<{ revision: number; runner_profile_id: string | null }>();
+  if (consent.runnerPreferenceRevision !== undefined &&
+    (!preference || preference.revision !== consent.runnerPreferenceRevision ||
+      preference.runner_profile_id !== invocation.profileId)) return;
+  return consent;
+}
+
+/** Trusted host.authorize hook; registration consent alone never authorizes a Run. */
+export async function writeD1CustomerRunnerApproval(
+  options: CustomerRunnerOwnerOptions, host: D1CustomerRunnerHostOption,
+  invocation: ConnectionRunnerInvocation, control: RunExecutionControl,
+): Promise<LaunchApproval> {
+  const db = options.db;
+  await schema(db);
+  const leaseToken = control.runLease?.leaseToken;
+  const now = options.now?.() ?? Date.now();
+  if (!leaseToken || control.runLease?.runId !== invocation.runId ||
+    invocation.profileId !== host.profileId ||
+    invocation.connectionId !== host.target.connectionId ||
+    invocation.ownerAccountId !== host.target.ownerAccountId ||
+    invocation.workspaceId !== host.target.workspaceId ||
+    invocation.executorId !== host.target.executorId ||
+    invocation.imageDigest !== host.target.imageDigest ||
+    invocation.computeProvider !== undefined || control.signal?.aborted) deny();
+  const enrollment = await currentD1CustomerRunnerEnrollment(db, host);
+  if (!enrollment) deny();
+  const run = await db.prepare(`select id,type,space_id,source_id,installation_id,status,
+    lease_token,heartbeat_at,run_json from runs where id=?`)
+    .bind(invocation.runId).first<RunRow>();
+  if (!run || run.status !== "running" || run.lease_token !== leaseToken ||
+    !Number.isSafeInteger(run.heartbeat_at) || run.heartbeat_at! + RUN_HEARTBEAT_STALE_MS <= now) deny();
+  const found = await approvedPlan(db, invocation, run);
+  if (!found) deny();
+  const consent = await currentConsent(db, invocation, found.plan, enrollment);
+  if (!consent) deny();
+  const expiresAt = Math.min(now + 60_000, run.heartbeat_at! + RUN_HEARTBEAT_STALE_MS,
+    control.deadlineAt ?? Number.MAX_SAFE_INTEGER,
+    found.plan.expiresAt === undefined ? Number.MAX_SAFE_INTEGER : Date.parse(found.plan.expiresAt));
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) deny();
+  const approval: LaunchApproval = { executionApproved: true, spendingApproved: true,
+    approvalId: `cra_${crypto.randomUUID().replaceAll("-", "")}`, expiresAt };
+  const approved: CustomerRunnerApprovedTask = { invocation, leaseToken, approval };
+  if (!await currentCustomerRunnerRun(options, approved)) deny();
+  const invocationDigest = await stableJsonDigest(invocation);
+  const leaseDigest = await stableJsonDigest(leaseToken);
+  const consentDigest = await stableJsonDigest(consent);
+  const connection = await db.prepare("select connection_json from connections where id=? and owner_account_id=? and status='verified'")
+    .bind(invocation.connectionId, invocation.ownerAccountId).first<{ connection_json: string }>();
+  if (!connection || !digest.test(invocationDigest) || !digest.test(leaseDigest) ||
+    !digest.test(consentDigest)) deny();
+  await db.prepare(`insert into customer_runner_task_approvals
+    (invocation_digest,run_id,lease_digest,profile_id,registration_id,consent_digest,
+      invocation_json,approval_id,expires_at,created_at)
+    select ?,?,?,?,?,?,?,?,?,? from runs r
+    join git_install_plans g on g.id=? and g.record_json=? and g.phase=?
+    join customer_runner_registrations e on e.id=? and e.status='active'
+    join connections k on k.id=e.connection_id and k.status='verified'
+    join workspaces w on w.id=r.space_id and w.management_state='active'
+    where r.id=? and r.status='running' and r.lease_token=? and r.run_json=?
+      and r.space_id=? and r.heartbeat_at+? > ?
+      and e.profile_id=? and e.revision=? and e.owner_account_id=?
+      and e.workspace_id=r.space_id and e.connection_revision=?
+      and e.executor_id=? and e.image_digest=?
+      and k.owner_account_id=e.owner_account_id and k.connection_json=?
+      and (k.space_id is null or k.space_id=r.space_id)
+      and exists (select 1 from _takosumi_control_schema_maintenance
+        where singleton=1 and active=0 and migration_bypass=0)
+    on conflict do nothing`)
+    .bind(invocationDigest,invocation.runId,leaseDigest,invocation.profileId,
+      enrollment.id,consentDigest,JSON.stringify(invocation),approval.approvalId,expiresAt,now,
+      found.row.id,found.row.record_json,found.row.phase,enrollment.id,
+      invocation.runId,leaseToken,run.run_json,invocation.workspaceId,RUN_HEARTBEAT_STALE_MS,now,
+      invocation.profileId,enrollment.revision,invocation.ownerAccountId,
+      invocation.connectionRevision,invocation.executorId,invocation.imageDigest,
+      connection.connection_json).run();
+  const row = await db.prepare(`select invocation_digest,run_id,lease_digest,profile_id,
+    registration_id,consent_digest,invocation_json,approval_id,expires_at
+    from customer_runner_task_approvals where run_id=?`).bind(invocation.runId).first<ApprovalRow>();
+  if (!row || row.invocation_digest !== invocationDigest || row.lease_digest !== leaseDigest ||
+    row.profile_id !== invocation.profileId || row.registration_id !== enrollment.id ||
+    row.consent_digest !== consentDigest || row.invocation_json !== JSON.stringify(invocation) ||
+    row.expires_at <= now || !await currentD1CustomerRunnerEnrollment(db, host)) deny();
+  const issued: LaunchApproval = { executionApproved: true, spendingApproved: true,
+    approvalId: row.approval_id, expiresAt: row.expires_at };
+  if (!await currentCustomerRunnerRun(options, { invocation, leaseToken, approval: issued })) deny();
+  return issued;
+}
+
+/** Private owner reader; a revoked registration/consent/lease never reopens a task. */
+export function readD1CustomerRunnerApprovedTask(
+  options: CustomerRunnerOwnerOptions, host: D1CustomerRunnerHostOption,
+): (invocationDigest: string) => Promise<CustomerRunnerApprovedTask | undefined> {
+  return async (invocationDigest) => {
+    try {
+      const db = options.db;
+      await schema(db);
+      if (!digest.test(invocationDigest)) return;
+      const row = await db.prepare(`select invocation_digest,run_id,lease_digest,profile_id,
+        registration_id,consent_digest,invocation_json,approval_id,expires_at
+        from customer_runner_task_approvals where invocation_digest=?`)
+        .bind(invocationDigest).first<ApprovalRow>();
+      const now = options.now?.() ?? Date.now();
+      if (!row || row.expires_at <= now || row.profile_id !== host.profileId) return;
+      const invocation = parse<ConnectionRunnerInvocation>(row.invocation_json);
+      if (!invocation || await stableJsonDigest(invocation) !== invocationDigest ||
+        invocation.runId !== row.run_id || invocation.profileId !== row.profile_id) return;
+      const run = await db.prepare(`select id,type,space_id,source_id,installation_id,status,
+        lease_token,heartbeat_at,run_json from runs where id=?`).bind(row.run_id).first<RunRow>();
+      if (!run?.lease_token || await stableJsonDigest(run.lease_token) !== row.lease_digest) return;
+      const enrollment = await currentD1CustomerRunnerEnrollment(db, host);
+      if (!enrollment || enrollment.id !== row.registration_id) return;
+      const found = await approvedPlan(db, invocation, run);
+      const consent = found && await currentConsent(db, invocation, found.plan, enrollment);
+      if (!consent || await stableJsonDigest(consent) !== row.consent_digest) return;
+      const approval: LaunchApproval = { executionApproved: true, spendingApproved: true,
+        approvalId: row.approval_id, expiresAt: row.expires_at };
+      const approved = { invocation, leaseToken: run.lease_token, approval };
+      return await currentCustomerRunnerRun(options, approved) ? approved : undefined;
+    } catch { return; }
+  };
+}

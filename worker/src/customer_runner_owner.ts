@@ -118,7 +118,7 @@ async function currentEnrollment(options: CustomerRunnerOwnerOptions) {
   return { profileId, imageDigest: target.imageDigest, imageName, instance } as const;
 }
 
-async function currentRun(options: CustomerRunnerOwnerOptions, approved: CustomerRunnerApprovedTask): Promise<boolean> {
+export async function currentCustomerRunnerRun(options: CustomerRunnerOwnerOptions, approved: CustomerRunnerApprovedTask): Promise<boolean> {
   const { invocation, leaseToken, approval } = approved;
   const now = options.now?.() ?? Date.now();
   if (!leaseToken || invocation.computeProvider !== undefined ||
@@ -295,7 +295,7 @@ export function createCustomerRunnerOwnerHandler(options: CustomerRunnerOwnerOpt
       const approved = await options.readApprovedTask(input.invocationDigest!);
       if (!approved || !record(approved.invocation) ||
         await stableJsonDigest(approved.invocation) !== input.invocationDigest ||
-        !await currentRun(options, approved)) return deny();
+        !await currentCustomerRunnerRun(options, approved)) return deny();
       const claim = await options.db.prepare("select approval_digest,invocation_digest from connection_runner_launches where run_id=?")
         .bind(approved.invocation.runId)
         .first<{ approval_digest: string; invocation_digest: string }>();

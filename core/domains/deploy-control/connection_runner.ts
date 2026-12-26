@@ -65,6 +65,9 @@ export interface ConnectionRunnerHost<
     readonly imageDigest: string;
     verify(): Promise<boolean>;
   };
+  /** Durable enrollment activation, checked on discovery and before each dispatch.
+   * Unlike image trust this may be absent when the host is first composed. */
+  readonly availabilityVerifier?: () => Promise<boolean>;
   /** Trusted operator catalog, never taken from a user request or an image label. */
   readonly imagePolicy?: {
     readonly standardExecutorId: string;
@@ -184,6 +187,7 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
       profile.secretExposurePolicy.tenantWorkerOperatorSecrets !== "forbidden") unavailable();
     const connection = await read();
     if (await stableJsonDigest(connection) !== revision) unavailable();
+    if (host.availabilityVerifier && await host.availabilityVerifier().catch(() => false) !== true) unavailable();
     if (verifier && await verifier.verify().catch(() => false) !== true) unavailable();
     return connection;
   };

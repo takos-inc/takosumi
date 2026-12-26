@@ -20633,7 +20633,50 @@ ${D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS.join("\n---\n")}`,
     async atomicStatements() { return D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS; },
     async apply(db) { await runD1AtomicSql(db, D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS); },
   },
+  {
+    version: 83,
+    name: "d1_customer_runner_registrations",
+    checksumSource: () => `Additive customer Runner enrollments and exact Run approvals. Registration does not approve execution or spending.\n${D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS.join("\n---\n")}`,
+    async atomicStatements() { return D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS; },
+    async apply(db) { await runD1AtomicSql(db, D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS); },
+  },
 ] as const satisfies readonly D1OpenTofuSchemaMigration[];
+
+const D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS = [
+  `create table if not exists customer_runner_registrations (
+    id text not null primary key,
+    profile_id text not null,
+    owner_account_id text not null,
+    workspace_id text not null,
+    connection_id text not null,
+    connection_revision text not null,
+    host_option_id text not null,
+    executor_id text not null,
+    image_digest text not null,
+    revision integer not null,
+    status text not null check (status in ('active','retired')),
+    created_at text not null,
+    updated_at text not null
+  )`,
+  `create unique index if not exists customer_runner_registrations_active_profile
+    on customer_runner_registrations (profile_id) where status='active'`,
+  `create unique index if not exists customer_runner_registrations_active_option
+    on customer_runner_registrations (owner_account_id, workspace_id, host_option_id) where status='active'`,
+  `create index if not exists customer_runner_registrations_owner
+    on customer_runner_registrations (owner_account_id, workspace_id, status)`,
+  `create table if not exists customer_runner_task_approvals (
+    invocation_digest text not null primary key,
+    run_id text not null unique,
+    lease_digest text not null,
+    profile_id text not null,
+    registration_id text not null,
+    consent_digest text not null,
+    invocation_json text not null,
+    approval_id text not null unique,
+    expires_at integer not null,
+    created_at integer not null
+  )`,
+] as const;
 
 const D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS = [
   `create table if not exists connection_runner_launches (
@@ -21630,7 +21673,8 @@ const D1_RUNTIME_STRUCTURE_PROJECTION = `(
     'workspace_billing_intents', 'workspace_billing_bindings',
     'identity_reconciliation_operations', 'identity_reconciliation_events', 'backups',
     'workspace_financial_sources','workspace_financial_events','workspace_financial_materializations','workspace_financial_receipts',
-    'install_runner_preferences', 'runner_request_observations', 'connection_runner_launches')
+    'install_runner_preferences', 'runner_request_observations', 'connection_runner_launches',
+    'customer_runner_registrations', 'customer_runner_task_approvals')
 )`;
 
 type D1RuntimeIndex = {
@@ -21874,6 +21918,55 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
       }
     }
   }
+  if (head >= 83) {
+    check("customer_runner_registrations", [
+      ["id", "text", 1, 1], ["profile_id", "text", 1], ["owner_account_id", "text", 1],
+      ["workspace_id", "text", 1], ["connection_id", "text", 1],
+      ["connection_revision", "text", 1], ["host_option_id", "text", 1],
+      ["executor_id", "text", 1], ["image_digest", "text", 1],
+      ["revision", "integer", 1], ["status", "text", 1],
+      ["created_at", "text", 1], ["updated_at", "text", 1],
+    ]);
+    check("customer_runner_task_approvals", [
+      ["invocation_digest", "text", 1, 1], ["run_id", "text", 1],
+      ["lease_digest", "text", 1], ["profile_id", "text", 1],
+      ["registration_id", "text", 1], ["consent_digest", "text", 1],
+      ["invocation_json", "text", 1], ["approval_id", "text", 1],
+      ["expires_at", "integer", 1], ["created_at", "integer", 1],
+    ]);
+    const table = tables.get("customer_runner_registrations")!;
+    const normalize = (sql: string | null) => normalizedD1IndexSql(sql)
+      ?.replace(/^create table if not exists /u, "create table ")
+      .replace(/ *([(),]) */gu, "$1");
+    if (table.foreignKeys !== 0 || table.indexes.length !== 4 ||
+      normalize(table.sql) !== normalize(D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS[0])) {
+      throw new Error("D1 OpenTofu predeployed schema verification failed");
+    }
+    for (const [position, name, columns, unique, partial] of [
+      [1, "customer_runner_registrations_active_profile", ["profile_id"], 1, 1],
+      [2, "customer_runner_registrations_active_option", ["owner_account_id", "workspace_id", "host_option_id"], 1, 1],
+      [3, "customer_runner_registrations_owner", ["owner_account_id", "workspace_id", "status"], 0, 0],
+    ] as const) {
+      const matches = table.indexes.filter(index => index.name === name);
+      const index = matches[0];
+      if (matches.length !== 1 || !index || index.unique !== unique || index.partial !== partial ||
+        stableStringify(index.columns) !== stableStringify(columns) ||
+        normalizedD1IndexSql(index.sql) !== normalizedD1IndexSql(D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS[position])) {
+        throw new Error("D1 OpenTofu predeployed schema verification failed");
+      }
+    }
+    const approvals = tables.get("customer_runner_task_approvals")!;
+    if (approvals.foreignKeys !== 0 || approvals.indexes.length !== 3 ||
+      normalize(approvals.sql) !== normalize(D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS[4])) {
+      throw new Error("D1 OpenTofu predeployed schema verification failed");
+    }
+    for (const column of ["invocation_digest", "run_id", "approval_id"]) {
+      if (!approvals.indexes.some(index => index.unique === 1 && index.partial === 0 &&
+        stableStringify(index.columns) === stableStringify([column]))) {
+        throw new Error("D1 OpenTofu predeployed schema verification failed");
+      }
+    }
+  }
   if (head >= 81) {
     check("runner_request_observations", [
       ["run_id", "text", 1, 1], ["plan_id", "text", 1], ["workspace_id", "text", 1], ["capsule_id", "text", 1],
@@ -21895,7 +21988,7 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
  * Strict read-only readiness check for hosts that predeploy the OSS control
  * schema. Unlike {@link ensureD1OpenTofuLedgerSchema}, this function never
  * executes DDL or data migration. During the additive TASK-0118 rollout it
- * accepts complete v75 through v82 catalogs with exact names/checksums and
+ * accepts complete v75 through v83 catalogs with exact names/checksums and
  * physical shape.
  */
 export async function verifyD1OpenTofuLedgerSchemaPredeployed(
@@ -21906,7 +21999,7 @@ export async function verifyD1OpenTofuLedgerSchemaPredeployed(
 }
 
 /** Runtime floors never weaken complete catalog and physical qualification. */
-async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82): Promise<void> {
+async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83): Promise<void> {
   let columns: readonly D1TableInfoRow[];
   let rows: readonly D1SchemaMigrationRow[];
   let structures: string | null;
@@ -21936,11 +22029,11 @@ async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion:
 async function validateD1OpenTofuLedgerSchemaPredeployed(
   columns: readonly D1TableInfoRow[],
   rows: readonly D1SchemaMigrationRow[],
-  minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 = 76,
+  minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 = 76,
 ): Promise<void> {
   assertD1SchemaMigrationLedgerShape(columns);
   const head = rows.at(-1)?.version;
-  if ((head !== 71 && head !== 72 && head !== 73 && head !== 74 && head !== 75 && head !== 76 && head !== 77 && head !== 78 && head !== 79 && head !== 80 && head !== 81 && head !== 82) || head < minimumVersion) throw new Error("D1 OpenTofu predeployed schema verification failed");
+  if ((head !== 71 && head !== 72 && head !== 73 && head !== 74 && head !== 75 && head !== 76 && head !== 77 && head !== 78 && head !== 79 && head !== 80 && head !== 81 && head !== 82 && head !== 83) || head < minimumVersion) throw new Error("D1 OpenTofu predeployed schema verification failed");
   const catalog = D1_OPEN_TOFU_SCHEMA_MIGRATIONS.filter((migration) => migration.version <= head);
   if (rows.length !== catalog.length) {
     throw new Error("D1 OpenTofu predeployed schema verification failed");

@@ -11,6 +11,7 @@ import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../../core/domains/install-plans/source-reservation.ts";
 import { createCloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
 import { claimD1ConnectionLaunch, proposeD1CustomerRunner, d1ConnectionRunnerComposition, resolveD1RunnerExecutors, type D1RunnerRegistration } from "../../../worker/src/d1_connection_runner.ts";
+import { createD1CustomerRunnerRegistrationPort, withD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_runner_registrations.ts";
 import { deployControlServiceOptions } from "../../../worker/src/deploy_control_seam.ts";
 import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
 
@@ -105,6 +106,39 @@ test("the Worker requires explicit selection and a fresh profile pin after rotat
   expect(() => deployControlServiceOptions({
     TAKOSUMI_RUNNER_HOST_COMPOSITION: { ...current, connectionRunners: [registration] },
   } as CloudflareWorkerEnv)).toThrow("conflicting");
+});
+
+test("a precomposed customer executor activates through exact D1 enrollment", async () => {
+  const { db, store, capsule, launches, registration, profileId } = await fixture();
+  const imagePolicy = { standardExecutorId: target.executorId, standardImageDigest: target.imageDigest,
+    label: "Customer cloud", verify: async () => ({ imageDigest: target.imageDigest, trusted: true, compatible: true }) };
+  const hostOption = { hostOptionId: profileId, destinationLabel: "My cloud", target,
+    profileId, imagePolicy, canRunInWorkspace: registration.host.canRunInWorkspace };
+  const gated = withD1CustomerRunnerEnrollment(db, hostOption, { ...registration,
+    host: { ...registration.host, imagePolicy } });
+  const composed = await d1ConnectionRunnerComposition(db, [gated]);
+  const runner = composed.executors!.get(target.executorId)!;
+  const profile = composed.profiles[0]!;
+  await expect(runner.connectionTarget!(profile, workspaceId)).rejects.toThrow("unavailable");
+  const gatedController = new OpenTofuController({ store,
+    appOwnership: new D1AppOwnershipStore(db, store), runnerProfiles: [...createDefaultRunnerProfiles(1), profile],
+    runnerExecutors: composed.executors, artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+    vault: fakeProviderVault() as never, executionEvidenceAuthority: authority, enqueueRun: async () => {} });
+  expect((await gatedController.listRunnerProfiles(ownerAccountId)).runnerConnectionNames).toBeUndefined();
+  const port = createD1CustomerRunnerRegistrationPort(db, [hostOption]);
+  const option = (await port.list(ownerAccountId, workspaceId)).options[0]!;
+  const enrolled = await port.register({ subject: ownerAccountId, connectionId: connection.id,
+    hostOptionId: profileId, expectedConnectionRevision: option.expectedConnectionRevision,
+    workspaceId, acceptedCustomerComputeCost: true });
+  expect(await runner.connectionTarget!(profile, workspaceId)).toBe(connection.displayName);
+  expect((await gatedController.listRunnerProfiles(ownerAccountId)).runnerConnectionNames).toEqual({
+    [profileId]: connection.displayName });
+  const first = await gatedController.createCapsulePlan(capsule.id, { actor: ownerAccountId });
+  expect((await gatedController.runQueuedPlan(first.planRun.id))?.status).toBe("failed");
+  expect(launches).toEqual([first.planRun.id]);
+  expect(await port.remove({ subject: ownerAccountId, id: enrolled.registration.id, expectedRevision: 1 })).toBe(true);
+  await expect(runner.connectionTarget!(profile, workspaceId)).rejects.toThrow("unavailable");
+  expect((await gatedController.listRunnerProfiles(ownerAccountId)).runnerConnectionNames).toBeUndefined();
 });
 
 test("a Worker connection pins the OCI executor, never the relay bundle", async () => {

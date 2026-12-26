@@ -15,12 +15,32 @@ import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../core/domains/install-plans/source-reservation.ts";
 import type { D1Database, RunnerHostComposition } from "./bindings.ts";
+
+function enrollmentFence(optionId: string | undefined, first: number, identity: {
+  profile: number; owner: number; workspace: number; connection: number; executor: number;
+}): string {
+  if (optionId === undefined) return "1=1";
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(optionId)) refused();
+  return `exists (select 1 from customer_runner_registrations e
+    where e.status='active' and e.host_option_id=?${first}
+      and e.connection_revision=?${first + 1} and e.image_digest=?${first + 2}
+      and e.profile_id=?${identity.profile} and e.owner_account_id=?${identity.owner}
+      and e.workspace_id=?${identity.workspace} and e.connection_id=?${identity.connection}
+      and e.executor_id=?${identity.executor}
+      and (not exists (select 1 from customer_runner_task_approvals a
+        where a.approval_id=?${first + 3})
+        or exists (select 1 from customer_runner_task_approvals a
+          where a.approval_id=?${first + 3} and a.run_id=r.id
+            and a.invocation_digest=?2 and a.registration_id=e.id
+            and a.expires_at>cast(strftime('%s','now') as integer)*1000)))`;
+}
 import { createCloudflareD1OpenTofuControlStore, verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
 
 // Recheck the connection snapshot, ownership and lease in the INSERT itself.
 // Neither a new lease nor a new approval can reopen a previously claimed Run.
 export async function claimD1ConnectionLaunch(
   db: D1Database, input: ConnectionRunnerInvocation, control: RunExecutionControl, approval: LaunchApproval,
+  enrollmentOptionId?: string,
 ) {
   const { lease, approvalDigest, invocationDigest, deadline } = await prepareConnectionLaunch(input, control, approval);
   const row = await db.prepare("select connection_json from connections where id=? and owner_account_id=? and status='verified'")
@@ -31,11 +51,11 @@ export async function claimD1ConnectionLaunch(
   control.signal?.throwIfAborted();
   if (input.phase === "source_sync") {
     return claimD1ConnectionSourceLaunch(db, input, control,
-      { lease, approvalDigest, invocationDigest, deadline }, row.connection_json);
+      { lease, approvalDigest, invocationDigest, deadline }, row.connection_json, enrollmentOptionId, approval.approvalId);
   }
   if (input.phase === "compatibility_check") {
     return claimD1ConnectionCompatibilityLaunch(db, input, control,
-      { lease, approvalDigest, invocationDigest, deadline }, row.connection_json);
+      { lease, approvalDigest, invocationDigest, deadline }, row.connection_json, enrollmentOptionId, approval.approvalId);
   }
   const eligible = `from runs r join runs p on p.id=?3 and p.space_id=r.space_id and p.installation_id=r.installation_id
       join capsules c on c.id=r.installation_id and c.space_id=r.space_id
@@ -55,6 +75,8 @@ export async function claimD1ConnectionLaunch(
       and json_extract(p.run_json,'$.runnerAssignment.executorId')=?13
       and json_type(p.run_json,'$.runnerAssignment.connectionBacked')='true'
       and json_type(p.run_json,'$.runnerAssignment.selfManaged')=?14
+      and ${enrollmentFence(enrollmentOptionId, 18,
+        { profile: 12, owner: 6, workspace: 9, connection: 4, executor: 13 })}
       and ((?15='plan' and r.id=p.id and p.type in ('plan','destroy_plan','drift_check'))
         or (p.status='succeeded' and json_extract(r.run_json,'$.planRunId')=p.id
           and json_extract(r.run_json,'$.operation')=json_extract(p.run_json,'$.operation')
@@ -70,7 +92,8 @@ export async function claimD1ConnectionLaunch(
   const params = [approvalDigest, invocationDigest, input.planRunId, input.connectionId, row.connection_json,
       input.ownerAccountId, input.runId, leaseToken, input.workspaceId, input.capsuleId, input.requestedBy,
       input.profileId, input.executorId, input.computeProvider === "operator" ? "false" : "true",
-      input.phase, Math.floor(deadline), RUN_HEARTBEAT_STALE_MS] as const;
+      input.phase, Math.floor(deadline), RUN_HEARTBEAT_STALE_MS,
+      ...(enrollmentOptionId === undefined ? [] : [enrollmentOptionId, input.connectionRevision, input.imageDigest, approval.approvalId])] as const;
   const claimed = await db.prepare(`insert into connection_runner_launches(run_id, approval_digest, invocation_digest)
     select r.id, ?1, ?2 ${eligible} on conflict do nothing returning run_id`)
     .bind(...params).first<{run_id:string}>();
@@ -98,6 +121,8 @@ async function claimD1ConnectionCompatibilityLaunch(
   control: RunExecutionControl,
   prepared: Awaited<ReturnType<typeof prepareConnectionLaunch>>,
   connectionJson: string,
+  enrollmentOptionId?: string,
+  approvalId?: string,
 ): Promise<() => Promise<void>> {
   if (input.computeProvider === "operator" || !input.sourceId || !input.sourceSnapshotId ||
     !input.sourceArchiveRef || !input.sourceArchiveDigest || !input.capsuleId ||
@@ -179,6 +204,8 @@ async function claimD1ConnectionCompatibilityLaunch(
       and json_extract(r.run_json,'$.modulePath') is ?20
       and json_type(r.run_json,'$.requireProviderMirror')=?21
       and json_extract(r.run_json,'$.allowedProviders') is ?22
+      and ${enrollmentFence(enrollmentOptionId, appOwned ? 27 : 25,
+        { profile: 10, owner: 8, workspace: 5, connection: 6, executor: 11 })}
       and exists (select 1 from _takosumi_control_schema_maintenance
         where singleton=1 and active=0 and migration_bypass=0)
       and typeof(r.heartbeat_at)='integer'
@@ -219,7 +246,8 @@ async function claimD1ConnectionCompatibilityLaunch(
     input.modulePath ?? null, input.requireProviderMirror ? "true" : "false",
     input.allowedProviders === undefined ? null : JSON.stringify(input.allowedProviders),
     input.installPlanId ?? null, planJson,
-    ...(appOwned ? [input.ownershipEpoch, input.appManagementEpoch] : [])];
+    ...(appOwned ? [input.ownershipEpoch, input.appManagementEpoch] : []),
+    ...(enrollmentOptionId === undefined ? [] : [enrollmentOptionId, input.connectionRevision, input.imageDigest, approvalId])];
   const claimed = await db.prepare(`insert into connection_runner_launches(run_id, approval_digest, invocation_digest)
     select r.id, ?1, ?2 ${eligible} on conflict do nothing returning run_id`)
     .bind(...params).first<{ run_id: string }>();
@@ -244,6 +272,8 @@ async function claimD1ConnectionSourceLaunch(
   control: RunExecutionControl,
   prepared: Awaited<ReturnType<typeof prepareConnectionLaunch>>,
   connectionJson: string,
+  enrollmentOptionId?: string,
+  approvalId?: string,
 ): Promise<() => Promise<void>> {
   if (input.computeProvider === "operator" || !input.sourceId ||
     !input.sourceUrl || !input.sourceRef || !input.sourcePath || !input.sourceArchiveRef ||
@@ -323,6 +353,8 @@ async function claimD1ConnectionSourceLaunch(
       and json_extract(r.run_json,'$.sourceId')=s.id
       and json_extract(r.run_json,'$.runnerProfileId')=?10
       and json_extract(r.run_json,'$.actorAccountId')=?8
+      and ${enrollmentFence(enrollmentOptionId, 25,
+        { profile: 10, owner: 8, workspace: 5, connection: 6, executor: 11 })}
       and exists (select 1 from _takosumi_control_schema_maintenance
         where singleton=1 and active=0 and migration_bypass=0)
       and typeof(r.heartbeat_at)='integer'
@@ -356,7 +388,8 @@ async function claimD1ConnectionSourceLaunch(
     RUN_HEARTBEAT_STALE_MS, sourceRow.record_json, input.capsuleId,
     planId, planJson,
     ...(appOwned ? [input.ownershipEpoch, input.appManagementEpoch] : [null, null]),
-    input.sourceUrl, input.sourceRef, input.sourcePath, input.sourceArchiveRef];
+    input.sourceUrl, input.sourceRef, input.sourcePath, input.sourceArchiveRef,
+    ...(enrollmentOptionId === undefined ? [] : [enrollmentOptionId, input.connectionRevision, input.imageDigest, approvalId])];
   const claimed = await db.prepare(`insert into connection_runner_launches(run_id, approval_digest, invocation_digest)
     select r.id, ?1, ?2 ${eligible} on conflict do nothing returning run_id`)
     .bind(...params).first<{ run_id: string }>();
@@ -384,7 +417,10 @@ export type D1RunnerRegistration = {
   readonly target: ConnectionRunnerTarget;
   readonly profile: Omit<RunnerProfile, "id" | "executorId">;
   readonly host: Omit<ConnectionRunnerHost<LaunchApproval, D1LaunchControl>,
-    "getOwnership" | "getConnection" | "imageArtifact">;
+    "getOwnership" | "getConnection" | "imageArtifact"> & {
+      /** Only configured customer hosts use the v83 enrollment fence. */
+      readonly enrollmentOptionId?: string;
+    };
 };
 
 async function runnerStore(db: D1Database) {
@@ -433,11 +469,13 @@ export async function d1ConnectionRunnerComposition(
       getConnection: id => store.getConnection(id),
       getOwnership: id => owners.getOwnership(id),
       ...(host.launchVerifier ? { launchVerifier: host.launchVerifier } : {}),
+      ...(host.availabilityVerifier ? { availabilityVerifier: host.availabilityVerifier } : {}),
       ...(host.imagePolicy ? { imagePolicy: host.imagePolicy } : {}),
       canRunInWorkspace: (account, workspace) => host.canRunInWorkspace(account, workspace),
       authorize: (invocation, control) => host.authorize(invocation, control),
       async withIsolatedRunner(invocation, control, dispatch, approval) {
-        const checkClaim = await claimD1ConnectionLaunch(db, invocation, control, approval);
+        if (host.availabilityVerifier && await host.availabilityVerifier().catch(() => false) !== true) refused();
+        const checkClaim = await claimD1ConnectionLaunch(db, invocation, control, approval, host.enrollmentOptionId);
         const launchControl = Object.freeze({
           ...control, checkClaim, approvalExpiresAt: approval.expiresAt,
         });
