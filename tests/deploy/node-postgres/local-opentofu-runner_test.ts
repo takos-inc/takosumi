@@ -10,6 +10,7 @@ import type {
   OpenTofuRestoreSourceState,
 } from "../../../core/domains/deploy-control/mod.ts";
 import type { LocalOpenTofuStateArtifact } from "../../../deploy/node-postgres/src/local-opentofu-runner.ts";
+import { selectOpenTofuToolchain } from "../../../runner/lib/version_selection.ts";
 
 // A Bun test command shares the runner module cache across files. Run this
 // suite in a fresh Bun process so its constant RUN_ROOT is never inherited from
@@ -23,7 +24,9 @@ if (Bun.env.TAKOSUMI_TEST_PRIVATE_RUN_ROOT_CHILD !== "1") {
     let timedOut = false;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      child = Bun.spawn([process.execPath, "--no-env-file", "test", import.meta.path], {
+      child = Bun.spawn([process.execPath, "--no-env-file", "test", "--preload",
+        join(import.meta.dir, "../../runner/toolchain_fixture_preload.ts"),
+        import.meta.path], {
         stdout: "pipe", stderr: "pipe",
         env: {
           ...process.env,
@@ -1437,6 +1440,7 @@ esac
   );
   await chmod(join(fakeBin, "tofu"), 0o755);
   Bun.env.PATH = `${fakeBin}:${priorPath ?? ""}`;
+  const fixtureTofu = await selectOpenTofuToolchain({ requirements: [] });
   const server = Bun.serve({
     port: 0,
     async fetch(request) {
@@ -1528,6 +1532,8 @@ esac
         kind: "runner-local",
         ref: `runner-local://${planId}/tfplan`,
         digest: planDigest,
+        tofuVersion: fixtureTofu.version,
+        tofuSha256: fixtureTofu.sha256,
       },
       sourceArchive: {
         ref: "source://custody",
@@ -2194,6 +2200,24 @@ test("a v2 dispatched request never transfers or repeats after its reply is unkn
   expect((await post()).status).toBe(409);
 });
 
+function v2FakeTofuSource(marker: string, outcome: "succeeded" | "provider_failed"): string {
+  return `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  init) echo init ;;
+  apply)
+    echo apply >> "${marker}"
+    cat > terraform.tfstate <<'JSON'
+{"version":4,"serial":1,"lineage":"v2-post","resources":[]}
+JSON
+    ${outcome === "provider_failed" ? 'echo "provider rejected a resource" >&2; exit 1' : "echo apply"}
+    ;;
+  output) printf '%s' '{"public_url":{"sensitive":false,"type":"string","value":"https://v2.example"}}' ;;
+  *) echo "unexpected tofu command: $*" >&2; exit 2 ;;
+esac
+`;
+}
+
 test.each(["succeeded", "provider_failed"] as const)(
   "a real v2 runner POST %s outcome has at-most-once provider dispatch and exact completion readback",
   async (outcome) => {
@@ -2204,6 +2228,9 @@ test.each(["succeeded", "provider_failed"] as const)(
     const planBytes = new TextEncoder().encode("fake-reviewed-plan");
     const planDigest = await sha256(planBytes);
     const marker = join(fakeBin, "provider-posts");
+    const fixtureTofuSource = v2FakeTofuSource(marker, outcome);
+    const fixtureTofuVersion = (await selectOpenTofuToolchain({ requirements: [] })).version;
+    const fixtureTofuSha256 = await sha256(new TextEncoder().encode(fixtureTofuSource));
     const attemptId = crypto.randomUUID();
     const request = {
       applyRun: { id: runId },
@@ -2215,7 +2242,8 @@ test.each(["succeeded", "provider_failed"] as const)(
         },
         requiredProviders: [],
       },
-      planArtifact: { kind: "runner-local", ref: `runner-local://${runId}/tfplan`, digest: planDigest },
+      planArtifact: { kind: "runner-local", ref: `runner-local://${runId}/tfplan`, digest: planDigest,
+        tofuVersion: fixtureTofuVersion, tofuSha256: fixtureTofuSha256 },
       runnerProfile: { allowedProviders: [] },
       generatedRoot: { files: { "main.tf": "module \"child\" { source = \"./module\" }\n" } },
       variables: {},
@@ -2242,21 +2270,7 @@ test.each(["succeeded", "provider_failed"] as const)(
       ));
       expect(plan.status).toBe(200);
       const tofuPath = join(fakeBin, "tofu");
-      await writeFile(tofuPath, `#!/usr/bin/env bash
-set -euo pipefail
-case "$1" in
-  init) echo init ;;
-  apply)
-    echo apply >> "${marker}"
-    cat > terraform.tfstate <<'JSON'
-{"version":4,"serial":1,"lineage":"v2-post","resources":[]}
-JSON
-    ${outcome === "provider_failed" ? 'echo "provider rejected a resource" >&2; exit 1' : "echo apply"}
-    ;;
-  output) printf '%s' '{"public_url":{"sensitive":false,"type":"string","value":"https://v2.example"}}' ;;
-  *) echo "unexpected tofu command: $*" >&2; exit 2 ;;
-esac
-`);
+      await writeFile(tofuPath, fixtureTofuSource);
       await chmod(tofuPath, 0o755);
       Bun.env.PATH = `${fakeBin}:${previousPath ?? ""}`;
       const post = () => handleRunnerRequestV2(new Request(`http://runner/runs/${runId}`, {
