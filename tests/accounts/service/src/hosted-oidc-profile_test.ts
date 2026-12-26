@@ -159,6 +159,19 @@ test("hosted login reuses consent only for the current session, client and grant
   }
 });
 
+test("minimum-scope RP login reuses old consent and retains existing refresh authority", async () => {
+  const f = await fixture();
+  const previous = await f.grant("hosted", "openid email offline_access");
+  expect(previous.refresh_token).toBeTruthy();
+  const current = await f.grant("hosted", "openid email");
+  expect(current.refresh_token).toBeUndefined();
+  expect(current.scope).toBe("openid email");
+  const idTokenClaims = JSON.parse(Buffer.from(current.id_token.split(".")[1]!, "base64url").toString("utf8"));
+  expect(idTokenClaims.sid).toStartWith("hsid_");
+  const retained = await f.token({ grant_type: "refresh_token", refresh_token: previous.refresh_token! });
+  expect(retained.status).toBe(200);
+});
+
 test("a shared consent submitted after sign-out never starts a new sign-in", async () => {
   for (const approve of ["no", "yes"]) {
     const f = await fixture();

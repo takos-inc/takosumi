@@ -86,6 +86,24 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
     clearExternalOidcJwksCache();
   });
 
+  test("staging RP requests the same minimum identity scopes", async () => {
+    const stageOrigin = "https://app-staging.takosumi.com";
+    const stageIssuer = "https://auth-staging.takos.jp";
+    const config = resolveExternalOidcConfig(baseEnv({
+      TAKOSUMI_ENVIRONMENT: "staging",
+      TAKOSUMI_SHARED_AUTH_ORIGIN: stageOrigin,
+      TAKOSUMI_SHARED_AUTH_ISSUER: stageIssuer,
+      TAKOSUMI_SHARED_AUTH_CLIENT_ID: "takosumi-hosted-staging-v1",
+      TAKOSUMI_ACCOUNTS_ISSUER: stageIssuer,
+    }));
+    const response = await handleExternalOidcRoute(new Request(`${stageOrigin}/auth/oidc/login`), config);
+    expect(response?.status).toBe(302);
+    const authorize = new URL(response!.headers.get("location")!);
+    expect(authorize.origin).toBe(stageIssuer);
+    expect(authorize.searchParams.get("scope")).toBe("openid email");
+    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+  });
+
   test("completes PKCE login -> callback -> verified __Host- session -> logout without env.HOSTED", async () => {
     const nowMs = Date.now();
     const nowSec = Math.floor(nowMs / 1000);
@@ -104,6 +122,7 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
     expect(authorizeUrl.pathname).toBe("/oauth/authorize");
     expect(authorizeUrl.searchParams.get("client_id")).toBe(PROD_CLIENT_ID);
     expect(authorizeUrl.searchParams.get("redirect_uri")).toBe(`${PROD_ORIGIN}/auth/oidc/callback`);
+    expect(authorizeUrl.searchParams.get("scope")).toBe("openid email");
     expect(authorizeUrl.searchParams.get("code_challenge_method")).toBe("S256");
     const state = authorizeUrl.searchParams.get("state")!;
     const nonce = authorizeUrl.searchParams.get("nonce")!;

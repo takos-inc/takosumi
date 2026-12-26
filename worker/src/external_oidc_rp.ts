@@ -236,7 +236,10 @@ export async function handleExternalOidcRoute(
     authorize.searchParams.set("response_type", "code");
     authorize.searchParams.set("client_id", config.clientId);
     authorize.searchParams.set("redirect_uri", config.redirectUri);
-    authorize.searchParams.set("scope", "openid email offline_access");
+    // The RP keeps its own sealed session cookie and does not retain an
+    // issuer refresh token. Keep offline_access registered only for existing
+    // grants that still need their original refresh chains.
+    authorize.searchParams.set("scope", "openid email");
     authorize.searchParams.set("state", state);
     authorize.searchParams.set("nonce", nonce);
     authorize.searchParams.set("code_challenge", codeChallenge);
