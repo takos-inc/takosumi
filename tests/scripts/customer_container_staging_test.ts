@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ProviderConnection } from "takosumi-contract";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { validateCloudflareContainerConnection } from "../../providers/cloudflare/container-launch.ts";
-import { customerStagingPin, customerStagingWorkers, runCustomerStaging } from "../../scripts/customer-container-staging.ts";
+import { customerStagingPin, customerStagingWorkers, hasNoCustomerWorkerRoutes, runCustomerStaging } from "../../scripts/customer-container-staging.ts";
 
 const accountId = "b".repeat(32);
 const connection: ProviderConnection = {
@@ -62,6 +62,15 @@ test("no other account, app host, connection revision, workspace, or endpoint ca
       .rejects.toThrow("customer_staging_");
   }
   await expect(customerStagingPin(pin, "c".repeat(32), connection)).rejects.toThrow("customer_staging_");
+});
+
+test("a private Worker has explicit null or empty routes, never missing or ambiguous inventory", () => {
+  expect(hasNoCustomerWorkerRoutes({ routes: null })).toBe(true);
+  expect(hasNoCustomerWorkerRoutes({ routes: [] })).toBe(true);
+  for (const script of [{}, { routes: undefined }, { routes: {} }, { routes: "" },
+    { routes: [{ pattern: "unexpected.example/*" }] }]) {
+    expect(hasNoCustomerWorkerRoutes(script)).toBe(false);
+  }
 });
 
 test("private staging deploy has no production mode or anonymous create", async () => {

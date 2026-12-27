@@ -126,6 +126,12 @@ async function active(get: Read, name: string) {
 }
 type Active = Awaited<ReturnType<typeof active>>;
 
+/** Workers with no routes are reported as either explicit null or an empty
+ * array. Missing inventory and every other response remain unproven. */
+export function hasNoCustomerWorkerRoutes(script: Row): boolean {
+  return script.routes === null || (Array.isArray(script.routes) && script.routes.length === 0);
+}
+
 async function verifyPrivate(get: Read, scripts: Row[], name: string, live: Active, expected: Record<string, string>) {
   const prefix = "/workers/scripts/" + name;
   const [subdomain, domains, schedules] = await Promise.all([
@@ -134,7 +140,7 @@ async function verifyPrivate(get: Read, scripts: Row[], name: string, live: Acti
   ]);
   check(row(subdomain).enabled === false && row(subdomain).previews_enabled === false &&
     rows(domains).length === 0 && rows(row(schedules).schedules).length === 0 &&
-    rows(one(scripts, "id", name).routes).length === 0, "public_route");
+    hasNoCustomerWorkerRoutes(one(scripts, "id", name)), "public_route");
   for (const [key, text] of Object.entries(expected)) {
     const item = one(live.bindings, "name", key);
     check(item.type === "plain_text" && item.text === text, "pin_mismatch");
@@ -272,6 +278,12 @@ export async function runCustomerStaging(args: string[]) {
       bundle("authority"), bundle("host"), inventory(get, account, pin),
     ]);
     const source = { authority: sha(ownerBytes), host: sha(hostBytes) };
+    for (const role of ["authority", "host"] as const) {
+      if (!before.current[role]) continue;
+      const version = await active(get, before.config[role].name);
+      check(version.id === before.current[role] && version.message === "customer staging " + source[role],
+        "prior_bundle_mismatch");
+    }
     const digest = sha(stableStringify({ source, before }));
     const next = !before.current.authority ? "authority" : !before.current.host ? "host" : "ready";
     if (plan) {
