@@ -4122,8 +4122,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.route(url => url.pathname === "/api/v1/runner-registrations", route => {
         const request = route.request();
         if (request.method() === "GET") {
-          reads.push(new URL(request.url()).search);
-          return route.fulfill({ json: { options: [option], registrations: registered ? [{
+          const scope = new URL(request.url()).search;
+          reads.push(scope);
+          // This host offers only Workspace-scoped execution. An account read
+          // may list the owner's Workspace row, but cannot offer it as personal.
+          return route.fulfill({ json: { options: scope ? [option] : [], registrations: registered ? [{
             id: "registration-a", profileId: "cloud-profile", connectionId: option.connectionId,
             hostOptionId: option.hostOptionId, workspaceId: workspace.id,
             destinationLabel: option.destinationLabel, imageDigest: digest, revision: 1, status: "active",
@@ -4140,11 +4143,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto("/account#runner-settings");
       const panel = page.locator("#runner-settings");
       await expect(panel.getByRole("combobox", { name: "Workspace for execution destinations" })).toHaveValue("ws_alpha");
+      await expect(panel.getByRole("region", { name: "Execution destinations for personal installs" }))
+        .toContainText("No execution destination can be registered for personal installs yet");
+      await expect(panel.getByRole("region", { name: "Execution destinations for personal installs" }))
+        .toContainText("Workspace-only registrations do not qualify for personal installs");
       const offer = panel.getByRole("group", { name: "Cloudflare Containers", exact: true });
       await expect(offer.getByText("Cloudflare Containers", { exact: true })).toBeVisible();
       await expect(offer.getByRole("button", { name: "Register this connection for execution" })).toBeDisabled();
       await expect(panel).not.toContainText("Cloudflare Containers · Cloudflare Containers");
-      expect(reads).toEqual(["?workspaceId=ws_alpha"]);
+      expect(reads.slice().sort()).toEqual(["", "?workspaceId=ws_alpha"].sort());
       expect(writes).toEqual([]);
       expect(mutations).toEqual([]);
       await expectNoHorizontalOverflow(page, "fresh Runner settings on a phone");
@@ -4153,6 +4160,50 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect.poll(() => writes).toEqual([{ connectionId: option.connectionId, hostOptionId: option.hostOptionId,
         expectedConnectionRevision: digest, workspaceId: "ws_alpha", acceptedCustomerComputeCost: true }]);
       expect(mutations).toEqual(["POST /api/v1/runner-registrations"]);
+    });
+
+    test("personal Runner registration uses only the account offer and leaves Workspace rows separate", async ({ page }) => {
+      await detailFixture(page, base);
+      const digest = `sha256:${"c".repeat(64)}`;
+      const personal = { hostOptionId: "account-host", connectionId: "personal-connection",
+        connectionName: "Personal cloud", destinationLabel: "Personal cloud",
+        providerSource: cloudflare, standardImageDigest: digest,
+        expectedConnectionRevision: digest, costOwner: "customer" };
+      const workspaceRow = { id: "workspace-registration", profileId: "workspace-profile",
+        connectionId: "workspace-connection", hostOptionId: "workspace-host", workspaceId: "ws_alpha",
+        destinationLabel: "Workspace cloud", imageDigest: digest, revision: 1, status: "active" };
+      const personalRow = { id: "personal-registration", profileId: "personal-profile",
+        connectionId: personal.connectionId, hostOptionId: personal.hostOptionId,
+        destinationLabel: personal.destinationLabel, imageDigest: digest, revision: 1, status: "active" };
+      let registered = false;
+      const writes: unknown[] = [];
+      await page.route(url => url.pathname === "/api/v1/runner-registrations", route => {
+        const request = route.request();
+        if (request.method() === "GET") {
+          const accountScope = !new URL(request.url()).searchParams.has("workspaceId");
+          return route.fulfill({ json: accountScope
+            ? { options: registered ? [] : [personal], registrations: [workspaceRow, ...(registered ? [personalRow] : [])] }
+            : { options: [], registrations: [workspaceRow] } });
+        }
+        writes.push(request.postDataJSON());
+        registered = true;
+        return route.fulfill({ status: 201, json: { registration: personalRow } });
+      });
+      await page.goto("/account#runner-settings");
+      const account = page.locator("#runner-settings").getByRole("region", {
+        name: "Execution destinations for personal installs",
+      });
+      await expect(account).toContainText("Personal cloud");
+      await expect(account).not.toContainText("Workspace cloud");
+      const offer = account.getByRole("group", { name: "Personal cloud", exact: true });
+      await expect(offer.getByRole("button", { name: "Register this connection for execution" })).toBeDisabled();
+      await offer.getByRole("checkbox", { name: /I understand that I cover/u }).check();
+      await offer.getByRole("button", { name: "Register this connection for execution" }).click();
+      await expect.poll(() => writes).toEqual([{ connectionId: personal.connectionId,
+        hostOptionId: personal.hostOptionId, expectedConnectionRevision: digest,
+        acceptedCustomerComputeCost: true }]);
+      await expect(account).toContainText("Personal cloud · Registered");
+      await expect(account).not.toContainText("Workspace cloud");
     });
 
     test("Runner settings require an explicit Space among peers and discard delayed old-scope reads", async ({ page }) => {
@@ -4186,6 +4237,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const request = route.request();
         if (request.method() !== "GET") { writes.push(request.method()); return route.fulfill({ status: 409 }); }
         const workspace = new URL(request.url()).searchParams.get("workspaceId") ?? "";
+        if (!workspace) return route.fulfill({ json: { options: [], registrations: [] } });
         reads.push(workspace);
         if (workspace === "ws_first") await firstHeld;
         return route.fulfill({ json: { options: [{ hostOptionId: `host-${workspace}`,
@@ -4242,7 +4294,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(destination.locator("option")).toHaveCount(3);
       await expect(destination.locator('option[value="base"]')).toHaveText("Tokyo (base)");
       await expect(destination.locator('option[value="second"]')).toHaveText("Osaka (second)");
-      await expect(page.getByText(/Paid execution requires approval/)).toBeVisible();
+      await expect(page.getByText(/Takoserver execution requires approval in advance/)).toBeVisible();
       const details = page.getByTestId("runner-image-settings");
       await details.locator("summary").click();
       const images = page.getByRole("combobox", { name: "Runner image" });

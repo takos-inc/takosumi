@@ -42,6 +42,10 @@ test("settings distinguish execution destinations without inventing separate Run
     for (const value of ["Takoserver", "Docker", "Runner"]) expect(choices).toContain(value);
     expect(account["account.runner.connection"]).toContain("{name}");
     expect(account["account.runner.costs"]).toContain("$2");
+    expect(account["account.runner.freeManagement"]).not.toContain("$2");
+    expect(account["account.runner.otherCosts"]).not.toContain("$2");
+    expect(account["account.runner.personalUnavailable"]).not.toContain("$2");
+    expect(account["account.runner.workspaceOnlyHint"]).toBeTruthy();
     expect(usage["billing.management.price"]).toContain("Takoserver");
     expect([...Object.values(account), ...Object.values(usage)].join(" ")).not.toMatch(
       /(?:公式|自前|運営側の|official|managed|your own)\s*Runner/iu,
