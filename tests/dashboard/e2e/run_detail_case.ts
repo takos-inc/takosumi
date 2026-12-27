@@ -880,7 +880,9 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
     }
 
     for (const kind of ["version", "rollback", "initial"] as const) {
-      test(`a lost ${kind} retry response returns to the original review from Run details`, async ({ page }) => {
+      test(kind === "version"
+        ? "a failed version Run opens the app's version screen without starting a new Plan"
+        : `a lost ${kind} retry response returns to the original review from Run details`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         const capsuleId = "cap_revision_retry";
         const capsulePath = `/api/v1/capsules/${capsuleId}`;
@@ -957,6 +959,14 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           expect(writes).toEqual([]);
           await expect(page.getByText("The source identity or exact version changed. Review the current app again.", { exact: true })).toBeVisible();
           originalMatches = true;
+        }
+        if (kind === "version") {
+          await retry.click();
+          await expect.poll(() => originalReads).toBeGreaterThanOrEqual(1);
+          await expect(page).toHaveURL(new RegExp(`/apps/${capsuleId}#version$`));
+          expect(attempts).toEqual([]);
+          expect(writes).toEqual([]);
+          return;
         }
         await retry.click();
         await expect.poll(() => attempts.length).toBe(1);
