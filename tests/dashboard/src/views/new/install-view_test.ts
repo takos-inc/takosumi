@@ -285,7 +285,12 @@ describe("attempt-driven install page", () => {
     expect(submit).toContain("await confirm(true)");
     expect(submit).toContain("fresh.canCreateInBackground !== current.canCreateInBackground");
     expect(submit).toContain("response() === fromStoreClick && !hasManualEdit");
-    expect(controller).toContain("!previousKey && !reviewOnly && request.executionReview?.createWhenReady === true");
+    expect(controller).toContain("!previousKey && !reviewOnly && request.executionReview?.completeInBackground !== true &&");
+    expect(controller).toContain("request.executionReview?.createWhenReady === true");
+    expect(controller).toContain("request.executionReview?.completeInBackground !== true");
+    expect(controller).toContain("if (!adoptOptions.backgroundRequested) drive();");
+    expect(eligibility).toContain("response.invalidated || response.backgroundPreparation");
+    expect(controller).toContain("if (!current || current.backgroundPreparation || backgroundReceiptUnconfirmedId() || mutating()) return undefined;");
     expect(sheet.match(/\.confirm\(/gu)).toBeNull();
   });
 

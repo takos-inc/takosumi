@@ -496,6 +496,9 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     if (sourceMismatch()) return t("installStore.invalidInstallLink");
     const done = completed();
     if (done) return t("installStore.completeTitle");
+    if (attempt.pendingBackgroundId() && !attempt.response()?.backgroundInstall)
+      return t(attempt.response()?.backgroundPreparation === "active"
+        ? "installStore.progress.preparingHuman" : "installStore.progress.preparationUnknown");
     const currentStage = stage();
     if (currentStage === "starting" || currentStage === "loading" || (currentStage === "candidate" && props.pendingStart() !== undefined)) {
       return preparingStatusText();
@@ -561,6 +564,24 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
             {preparing()}
           </Match>
           <Match when={stage() === "candidate"}>{null}</Match>
+          <Match when={!!attempt.pendingBackgroundId() && !attempt.response()?.backgroundInstall}>
+            <section class="iv-workbench iv-start-progress" data-testid="background-preparation-progress">
+              <InstallProgressCard
+                stage="preparing"
+                statusText={t(attempt.response()?.backgroundPreparation === "unknown"
+                  ? "installStore.progress.preparationUnknown" : "installStore.progress.preparingHuman")}
+                accepted={attempt.response()?.backgroundPreparation === "active"}
+                hint={attempt.response()?.backgroundPreparation === "unknown"
+                  ? t("installStore.progress.preparationUnknownHint") : undefined}
+                dataProgress={attempt.response()?.backgroundPreparation}
+                actions={attempt.backgroundReadFailed() ? <>
+                  <p role="alert">{t("installStore.progress.readFailed")}</p>
+                  <Button type="button" variant="secondary" busy={attempt.backgroundRetrying()}
+                    onClick={attempt.retryBackgroundRead}>{t("common.retry")}</Button>
+                </> : undefined}
+              />
+            </section>
+          </Match>
           <Match when={attempt.paidReplacementPending()}>
             <section class="iv-workbench" data-testid="install-paid-replacement-review">
               <h2 data-stage-heading tabindex="-1">{t("installStore.executionConsentTitle")}</h2>

@@ -4622,6 +4622,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const f = await detailFixture(page, base, false, false, "rated_zero", {
           runnerComputeProvider: "operator", combinedInstall: () => "create",
           variables: [], modules: [{ path, providers: [] }],
+          backgroundPreparation: () => "active",
           backgroundInstall: () => ready ? { stage: "complete", applyRunId: applyId } : { stage: "preparing" },
         });
         await page.setViewportSize({ width: 390, height: 844 });
@@ -4681,19 +4682,24 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           expect(f.attempts.log.answers).toHaveLength(0);
           return;
         }
-        await expect(page.getByTestId("background-install-progress")).toContainText("You can close this tab");
+        await expect(page.getByTestId("background-preparation-progress")).toContainText("You can close this tab");
         expect(lookups).toBe(stable ? 1 : 0);
         expect(f.attempts.log.creates).toHaveLength(1);
         expect(f.attempts.log.creates[0]).toMatchObject({
           source: { url: git, ref: commit }, options: { modulePath: path },
-          executionReview: { acknowledged: true, totalInstallMaximumMicros: 200_000, createWhenReady: true },
+          executionReview: { acknowledged: true, totalInstallMaximumMicros: 200_000,
+            createWhenReady: true, completeInBackground: true },
         });
         // The wire format omits the default source root. Only the module is nested.
         expect(f.attempts.log.creates[0]).not.toHaveProperty("source.path");
         expect(f.attempts.latest()?.source.path).toBe(".");
-        expect(f.attempts.log.answers).toHaveLength(1);
-        expect(f.attempts.log.answers[0]).toMatchObject({ continue: true, installWhenReady: true });
-        expect(f.attempts.log.answers[0]).not.toHaveProperty("planExecutionReview");
+        expect(f.attempts.log.answers).toHaveLength(0);
+        expect(f.attempts.log.reconciles).toBe(0);
+        await page.reload();
+        await expect(page.getByTestId("background-preparation-progress")).toBeVisible();
+        expect(f.attempts.log.answers).toHaveLength(0);
+        expect(f.attempts.log.reconciles).toBe(0);
+        f.attempts.settleBackgroundPreparation("install");
         await page.reload();
         await expect(page.getByTestId("background-install-progress")).toBeVisible();
         f.finish();
@@ -4703,8 +4709,77 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           .toHaveAttribute("href", "https://apps.example.test/inline-app");
         await expectNoHorizontalOverflow(page, "Open after first install");
         expect(f.attempts.log.creates).toHaveLength(1);
-        expect(f.attempts.log.answers).toHaveLength(1);
+        expect(f.attempts.log.answers).toHaveLength(0);
+        expect(f.attempts.log.reconciles).toBe(0);
         expect(f.mutations).not.toContain(applyMutation);
+      });
+    }
+
+    if (reviewedBuild) for (const scenario of ["candidate", "stable"] as const) {
+      test(`a Store unknown or missing background receipt stays GET-only until extra input needs a new click (${scenario})`, async ({ page }) => {
+        const store = "https://store.example.test";
+        const stable = scenario === "stable";
+        const slug = stable ? "beepbox" : "yurucommu";
+        const id = `tako/${slug}`;
+        const git = `https://github.com/takos-inc/${slug}`;
+        const path = "deploy/takoform-edge-v2";
+        const commit = stable ? "05403aceb4c81df39254204cbad820982f3e8e90" : "9c503f175147c39ae1d44eb7d13c506b282b8947";
+        const listing = { id, source: { git, path }, suggestedName: slug,
+          name: { en: slug }, createdAt: now, updatedAt: now };
+        const f = await detailFixture(page, base, false, false, "rated_zero", {
+          runnerComputeProvider: "operator", combinedInstall: () => "create",
+          modules: [{ path, providers: [] }],
+          variables: [{ name: "domain", type: "string", required: true, sensitive: false,
+            label: { en: "Domain", ja: "ドメイン" } }],
+          backgroundPreparation: () => stable ? undefined : "unknown",
+        });
+        await page.addInitScript((value) => localStorage.setItem("tcs.stores", JSON.stringify([value])), store);
+        await page.route(`${store}/tcs/v2/listings?**`, route => route.fulfill({ json: { items: [listing] } }));
+        await page.route(`${store}/tcs/v2/listings/${id}`, route => route.fulfill({ json: listing }));
+        await page.route(`${store}/tcs/v2/listings/${id}/reviews**`, route => route.fulfill({ json: { items: [] } }));
+        await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1",
+          route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+            runnerConnectionNames: { paid: "Takoserver" }, runnerPreference: { revision: 1, runnerProfileId: "paid" },
+            runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "quoted", totalInstallMaximumMicros: 200_000 } } } }));
+        await page.route(url => url.pathname === "/api/v1/source-ref-resolutions" ||
+          url.pathname.endsWith("/source-ref-resolutions/stable-semver"),
+        route => route.fulfill({ json: { tag: "v2.0.0", commit } }));
+        await page.goto(`/new?${new URLSearchParams({ tcsBase: store, tcsListing: id })}`);
+        await page.getByTestId("install-execution-consent").getByRole("button", {
+          name: "Install (up to $0.20)", exact: true,
+        }).click();
+        if (stable) f.attempts.settleBackgroundPreparation("manual");
+        else await expect(page.getByTestId("background-preparation-progress"))
+          .toContainText("Checking whether the request was accepted");
+        expect(f.attempts.log.creates).toHaveLength(1);
+        expect(f.attempts.log.creates[0]).toMatchObject({ executionReview: {
+          createWhenReady: true, completeInBackground: true,
+        } });
+        expect(f.attempts.log.reconciles).toBe(0);
+        expect(f.attempts.log.answers).toHaveLength(0);
+        if (!stable) {
+          await page.reload();
+          await expect(page.getByTestId("background-preparation-progress"))
+            .toContainText("same request without submitting another install");
+          expect(f.attempts.log.creates).toHaveLength(1);
+          expect(f.attempts.log.reconciles).toBe(0);
+          expect(f.attempts.log.answers).toHaveLength(0);
+          f.attempts.settleBackgroundPreparation("manual");
+        }
+        const sheet = installSheet(page);
+        await expect(sheet.getByRole("textbox", { name: "Domain" })).toBeVisible({ timeout: 15_000 });
+        expect(f.attempts.log.creates).toHaveLength(1);
+        expect(f.attempts.log.reconciles).toBe(0);
+        expect(f.attempts.log.answers).toHaveLength(0);
+        await page.reload();
+        await expect(sheet.getByRole("textbox", { name: "Domain" })).toBeVisible();
+        expect(f.attempts.log.answers).toHaveLength(0);
+        await sheet.getByRole("textbox", { name: "Domain" }).fill("example.test");
+        expect(f.attempts.log.answers).toHaveLength(0);
+        await sheet.getByRole("button", { name: "Review installation", exact: true }).click();
+        await expect.poll(() => f.attempts.log.answers.length).toBe(1);
+        expect(f.attempts.log.answers[0]).toMatchObject({ continue: true, variables: { domain: "example.test" } });
+        expect(f.attempts.log.creates).toHaveLength(1);
       });
     }
 
@@ -4736,6 +4811,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           priceReviewId: "price-prepare", acknowledged: true,
         } });
         expect(f.attempts.log.creates[0]).not.toHaveProperty("executionReview.createWhenReady");
+        expect(f.attempts.log.creates[0]).not.toHaveProperty("executionReview.completeInBackground");
         await expect(page.getByTestId("install-paid-plan-review")).toHaveCount(0);
         await expect(page.getByRole("dialog")).toHaveCount(0);
         const submissions = () => f.attempts.log.answers.filter((answer) => (answer as { continue?: boolean }).continue);

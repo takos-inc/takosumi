@@ -1028,7 +1028,8 @@ export default function AppInstallPage(props: {
           priceReviewId: verifiedDecision.priceReviewId,
           ...(verifiedDecision.totalInstallMaximumMicros === 200_000
             ? { totalInstallMaximumMicros: 200_000 as const,
-              ...(consent?.createWhenReady ? { createWhenReady: true as const } : {}) } : {}),
+              ...(consent?.createWhenReady ? { createWhenReady: true as const,
+                completeInBackground: true as const } : {}) } : {}),
           acknowledged: true as const,
         } } : {}),
         ...(customerConsent ? { customerExecutionConsent: customerConsent } : {}),

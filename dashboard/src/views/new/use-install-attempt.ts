@@ -404,9 +404,16 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const [backgroundReadFailed, setBackgroundReadFailed] = createSignal(false);
   const [backgroundRetrying, setBackgroundRetrying] = createSignal(false);
   const [backgroundRetry, setBackgroundRetry] = createSignal(0);
+  /** A successful POST without a preparation receipt gets one read-only check. */
+  const [backgroundReceiptUnconfirmedId, setBackgroundReceiptUnconfirmedId] = createSignal<string>();
   const pendingBackgroundId = createMemo(() => {
     const held = response();
-    return held?.backgroundInstall?.stage === "preparing" ? held.installPlan.id : undefined;
+    if (!held || held.invalidated || held.installPlan.phase === "discarded") return undefined;
+    if (held?.backgroundInstall) {
+      return held.backgroundInstall.stage === "preparing" ? held.installPlan.id : undefined;
+    }
+    return held.backgroundPreparation || backgroundReceiptUnconfirmedId() === held.installPlan.id
+      ? held.installPlan.id : undefined;
   });
   // Retain a billing action only for a definite refusal of this personal
   // install. A generic 403, a stale attempt and a Workspace-scoped start
@@ -785,6 +792,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   /** Everything this page view kept for one install, values included. */
   const forgetSession = () => {
     setDirectInstallId(undefined);
+    setBackgroundReceiptUnconfirmedId(undefined);
     forgetInputs();
     setSheet(undefined);
     setReviewSummary(undefined);
@@ -847,6 +855,15 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       return undefined;
     }
     if (held && next.installPlan.generation < held.installPlan.generation) return held;
+    if (next.backgroundPreparation !== undefined &&
+      next.backgroundPreparation !== "active" && next.backgroundPreparation !== "unknown") return undefined;
+    if (next.backgroundPreparation) {
+      // This receipt is the server's work. A later GET that asks for input
+      // must not inherit the browser's one-click authorization.
+      setArmed(false);
+      setAutoApplyArmed(false);
+      setDirectInstallId(undefined);
+    }
     const background = next.backgroundInstall;
     if (background) {
       const { installPlan, userAction } = next;
@@ -909,6 +926,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       }
     }
     setResponse(next);
+    if (backgroundReceiptUnconfirmedId() === next.installPlan.id) setBackgroundReceiptUnconfirmedId(undefined);
     rememberPrepared(next);
     setLoadFailed(false);
     return next;
@@ -943,7 +961,10 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     let polls = 0;
     const schedule = () => {
       if (document.hidden || !isCurrent() || backgroundReadFailed()) return;
-      timer = setTimeout(() => void read(), Math.min(1_000 + polls * 500, 5_000));
+      const preparing = response()?.backgroundPreparation !== undefined;
+      timer = setTimeout(() => void read(), preparing
+        ? Math.min(3_000 + polls * 1_000, 10_000)
+        : Math.min(1_000 + polls * 500, 5_000));
     };
     const read = async (retrying = false) => {
       if (!isCurrent() || document.hidden || reading || (backgroundReadFailed() && !retrying)) {
@@ -954,7 +975,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       try {
         const receipt = await getGitInstallPlan(id, { signal, isCurrent });
         if (!isCurrent()) return;
-        if (!receipt.backgroundInstall || !accept(receipt, expected)) {
+        if (!accept(receipt, expected)) {
           setBackgroundReadFailed(true);
           return;
         }
@@ -1060,7 +1081,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    */
   const drive = () => {
     const current = response();
-    if (driveRun || disposed || !current || !canAdvance(current)) return;
+    if (driveRun || disposed || backgroundReceiptUnconfirmedId() || !current || !canAdvance(current)) return;
     stopRequested = false;
     const expected = epoch;
     const controller = new AbortController();
@@ -1217,6 +1238,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       readonly latest?: ResolvedStoreVersion;
       readonly autoApply?: boolean;
       readonly reviewOnly?: boolean;
+      readonly backgroundRequested?: boolean;
     } = {},
   ): boolean => {
     if (disposed || expected !== epoch ||
@@ -1252,6 +1274,9 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     // An idempotent start may return the attempt after it already reached
     // its sheet. Adopt that sheet just as a later GET or PATCH response.
     if (created.userAction.kind === "provide_inputs") accept(created, expected);
+    if (adoptOptions.backgroundRequested && !created.backgroundPreparation && !created.backgroundInstall) {
+      setBackgroundReceiptUnconfirmedId(created.installPlan.id);
+    }
     if (created.userAction.kind !== "review_run") {
       setStartedInSessionId(created.installPlan.id);
       rememberPrepared(created);
@@ -1262,9 +1287,9 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       setAutoApplyArmed(true);
     }
     setLoadFailed(false);
-    setArmed(!adoptOptions.reviewOnly);
+    setArmed(!adoptOptions.reviewOnly && !adoptOptions.backgroundRequested && !created.backgroundPreparation);
     options.onStarted(created.installPlan.id, created.installPlan);
-    drive();
+    if (!adoptOptions.backgroundRequested) drive();
     return true;
   };
 
@@ -1287,8 +1312,11 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       const created = await postAttempt(workspaceId, request, isCurrent, latest, {
         key, replay: previousKey !== undefined, storageKey,
       });
-      if (!isCurrent() || !adoptNewAttempt(created, expected, { latest, autoApply, reviewOnly })) return false;
-      if (!previousKey && !reviewOnly && request.executionReview?.createWhenReady === true &&
+      if (!isCurrent() || !adoptNewAttempt(created, expected, { latest, autoApply, reviewOnly,
+        backgroundRequested: request.executionReview?.completeInBackground === true })) return false;
+      if (!previousKey && !reviewOnly && request.executionReview?.completeInBackground !== true &&
+        !created.backgroundPreparation &&
+        request.executionReview?.createWhenReady === true &&
         created.totalInstallMaximumMicros === 200_000 && created.installPlan.runnerComputeProvider === "operator" &&
         created.installPlan.source.ref === request.source.ref && created.installPlan.source.url === request.source.url &&
         created.installPlan.options.runnerProfileId === request.executionReview.runnerProfileId &&
@@ -1389,7 +1417,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * that failed, or try a Plan that failed again with the same answers.
    */
   const resume = () => {
-    if (mutating() || reviewHeld() || paidReplacementPending() || customerReplacementPending()) return;
+    if (mutating() || response()?.backgroundPreparation || backgroundReceiptUnconfirmedId() || reviewHeld() ||
+      paidReplacementPending() || customerReplacementPending()) return;
     setArmed(true);
     if (interfaceLinksToSend() !== undefined && response()?.userAction.kind === "provide_inputs") {
       setInterfaceSendBlocked(false);
@@ -1420,7 +1449,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     kind: "answer" | "continue",
   ): Promise<GitInstallPlanResponse | undefined> => {
     const current = response();
-    if (!current || mutating()) return undefined;
+    if (!current || current.backgroundPreparation || backgroundReceiptUnconfirmedId() || mutating()) return undefined;
     const expected = epoch;
     const sameSession = currentSessionCheck();
     const isCurrent = () => !disposed && expected === epoch && sameSession() &&
@@ -2505,6 +2534,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     submittingInstall,
     installDispatched,
     pendingBackgroundId,
+    backgroundReceiptUnconfirmedId,
     backgroundReadFailed,
     backgroundRetrying,
     retryBackgroundRead: () => {

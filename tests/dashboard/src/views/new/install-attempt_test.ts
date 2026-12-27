@@ -79,6 +79,11 @@ test("a selected Runner survives restart and replan independently of the destina
   const executionReview = { runnerProfileId, runnerPreferenceRevision: 3, payer: "operator" as const,
     priceReviewId: "price-3", acknowledged: true as const };
   expect(attemptCreateRequest({ ...candidate, runnerProfileId, executionReview }).executionReview).toEqual(executionReview);
+  const backgroundReview = { ...executionReview, totalInstallMaximumMicros: 200_000 as const,
+    createWhenReady: true as const, completeInBackground: true as const };
+  expect(attemptCreateRequest({ ...candidate, runnerProfileId, executionReview: backgroundReview }).executionReview)
+    .toEqual(backgroundReview);
+  expect(restartRequest(plan({ options: { runnerProfileId } })).executionReview).toBeUndefined();
   const customerExecutionConsent = { runnerProfileId, runnerPreferenceRevision: 4,
     registrationId: "reg", registrationRevision: 2, connectionId: "conn",
     connectionRevision: `sha256:${"a".repeat(64)}` as const, acceptedCustomerComputeCost: true as const };
@@ -493,6 +498,10 @@ describe("starting and starting over", () => {
 describe("following the coordinator", () => {
   test("reconcile is sent for wait and for a retry without restart only", () => {
     expect(canAdvance(respond({ kind: "wait", phase: "planning" }))).toBe(true);
+    expect(canAdvance({ ...respond({ kind: "wait", phase: "syncing_source" }),
+      backgroundPreparation: "active" })).toBe(false);
+    expect(canAdvance({ ...respond({ kind: "retry", code: "source_sync_failed", restart: false }),
+      backgroundPreparation: "unknown" })).toBe(false);
     expect(canAdvance(respond({ kind: "retry", code: "install_plan_reconcile_retryable", restart: false }))).toBe(true);
     expect(canAdvance(respond({ kind: "retry", code: "source_sync_failed", restart: true }))).toBe(false);
     expect(canAdvance(respond({ kind: "wait", phase: "planning" }, {}, "install_attempt_expired"))).toBe(false);

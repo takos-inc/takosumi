@@ -460,6 +460,8 @@ export interface InstallAttemptFixtureOptions {
   readonly runnerProfileIds?: () => readonly string[];
   /** Optional Run-side handoff for the first explicit install. */
   readonly backgroundInstall?: () => NonNullable<GitInstallPlanResponse["backgroundInstall"]>;
+  /** Server-owned first preparation, observed without browser reconciliation. */
+  readonly backgroundPreparation?: () => GitInstallPlanResponse["backgroundPreparation"];
   readonly workspaceId?: string;
   readonly createdBy?: string;
   readonly capsuleId?: string;
@@ -497,6 +499,7 @@ interface StoredAttempt {
   options: { modulePath?: string; runnerProfileId?: string; providerBindings?: readonly Record<string, unknown>[]; interfaceLinks?: readonly GitInstallPlanInterfaceLinkRequest[] };
   reviewedConnections?: GitInstallPlanReviewSummary["connections"];
   background?: boolean;
+  backgroundPreparation?: boolean;
   /** Test-only public values and value-free presence markers for the committed settings. */
   settings?: readonly { name: string; type: InstallAttemptFixtureVariable["type"]; required: boolean; sensitive: boolean; set: boolean; value?: unknown }[];
   phase: AttemptPhase;
@@ -704,6 +707,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
 
   const respond = (attempt: StoredAttempt, status = 200): InstallAttemptFixtureResponse => {
     const action = userAction(attempt);
+    const preparationStatus = attempt.backgroundPreparation ? options.backgroundPreparation?.() : undefined;
     return {
       status,
       json: {
@@ -732,7 +736,9 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           totalInstallMaximumMicros: 200_000,
           ...(action.kind === "provide_inputs" && options.combinedInstall?.() !== "changed"
             ? { planExecutionPreapproved: true,
-              ...(attempt.budget === "create" && options.combinedInstall?.() === "create"
+              ...(attempt.budget === "create" && options.combinedInstall?.() === "create" &&
+                !(options.variables ?? []).some((variable) => variable.required && variable.defaultValue === undefined) &&
+                (options.requirements ?? []).length === 0
                 ? { canCreateInBackground: true, canInstallInBackground: true } : {}) }
             : {}),
         } : {}),
@@ -744,6 +750,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
         nextAction: action.kind === "wait" ? "reconcile" : action.kind === "review_run" ? "review_run" : "none",
         userAction: action,
         ...(options.backgroundInstall && action.kind === "provide_inputs" ? { canInstallInBackground: true } : {}),
+        ...(preparationStatus ? { backgroundPreparation: preparationStatus } : {}),
         ...(attempt.background && action.kind === "review_run" ? { backgroundInstall: options.backgroundInstall!() } : {}),
         ...(attempt.invalidated ? { invalidated: attempt.invalidated } : {}),
         links: { self: `/api/v1/install-plans/${attempt.id}`, reconcile: `/api/v1/install-plans/${attempt.id}/reconcile` },
@@ -817,11 +824,14 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
     const bindings = Array.isArray(optionsBody?.providerBindings)
       ? optionsBody.providerBindings as Record<string, unknown>[]
       : undefined;
-    const reviewed = body.executionReview as { totalInstallMaximumMicros?: number; createWhenReady?: boolean } | undefined;
+    const reviewed = body.executionReview as { totalInstallMaximumMicros?: number;
+      createWhenReady?: boolean; completeInBackground?: boolean } | undefined;
     const attempt: StoredAttempt = {
       id,
       ...(options.combinedInstall && reviewed?.totalInstallMaximumMicros === 200_000
         ? { budget: reviewed.createWhenReady === true ? "create" as const : "both" as const } : {}),
+      ...(options.backgroundPreparation && reviewed?.createWhenReady === true &&
+        reviewed.completeInBackground === true ? { backgroundPreparation: true } : {}),
       sequence,
       idempotencyKey: key,
       workspaceId,
@@ -993,6 +1003,16 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
   return {
     handle,
     log,
+    settleBackgroundPreparation: (kind: "manual" | "install") => {
+      const attempt = [...attempts.values()].at(-1);
+      if (!attempt?.backgroundPreparation) return;
+      delete attempt.backgroundPreparation;
+      if (kind === "manual") move(attempt, "awaiting_input", "inputs");
+      else {
+        move(attempt, "reviewable");
+        attempt.background = true;
+      }
+    },
     /** The newest attempt, for assertions. */
     latest: () => [...attempts.values()].at(-1),
     /** Mark an attempt invalid, as the server does on read after expiry. */
