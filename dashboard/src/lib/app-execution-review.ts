@@ -77,12 +77,15 @@ export async function withAppExecutionReview<T>(request: AppExecutionReviewReque
     if (!request.isCurrent()) throw new AppExecutionReviewCancelled();
     if (billingReadOnly() || isTakosEmbeddedRuntime()) throw new Error(t("executionReview.webOnly"));
     const actionName = t(`executionReview.action.${review.action}`);
+    const destination = review.computeProvider === "operator" && review.destinationLabel.trim() !== "Takoserver"
+      ? `Takoserver (${review.destinationLabel.trim()})`
+      : review.destinationLabel;
     const accepted = await request.confirm({
       title: t("executionReview.title"),
       message: review.computeProvider === "operator"
         ? t(review.action === "configuration" ? "executionReview.operatorConfiguration" : "executionReview.operator",
-          { action: actionName, destination: review.destinationLabel })
-        : t("executionReview.customer", { action: actionName, destination: review.destinationLabel }),
+          { action: actionName, destination })
+        : t("executionReview.customer", { action: actionName, destination }),
       confirmText: t(review.computeProvider === "operator"
         ? review.action === "configuration"
           ? "executionReview.confirmOperatorConfiguration" : "executionReview.confirmOperator"

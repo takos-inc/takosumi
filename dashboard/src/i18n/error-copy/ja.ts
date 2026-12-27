@@ -5,6 +5,8 @@ export const jaErrorCopy = {
   "app.uninstall.replacementSettingsMismatch": "現在の接続は、アプリに適用したクラウドアカウントと設定に一致しません。元の構成に合う接続か確認してください。",
   "app.uninstall.replacementUnproven": "選んだ接続が元と同じクラウドアカウントと設定を使うことを確認できませんでした。",
   "app.uninstall.replacementVerifyFirst": "選んだ接続のクラウドアカウントを確認できません。クラウド接続で確認し直すか、元と同じアカウントの確認済み接続を選んでください。",
+  "controlError.executionReviewRequired": "実行料金の承認を確認できませんでした。実行先と上限額をもう一度確認してください。",
+  "controlError.executionReviewChanged": "承認の期限が切れたか、実行条件が変わりました。現在の実行先と料金を確認してください。",
   "controlError.appAccessDenied": "このアプリを管理する権限がありません。共有しているアカウントでサインインしてください。",
   "controlError.appOwnerOnly": "この操作はアプリの所有者だけが行えます。",
   "controlError.appOwnershipMutationsFrozen": "メンテナンス中のため、メンバーと所有者は変更できません。しばらくしてからもう一度お試しください。",

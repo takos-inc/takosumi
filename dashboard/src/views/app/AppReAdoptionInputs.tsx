@@ -153,7 +153,6 @@ export default function AppReAdoptionInputs(props: {
           const planId = await pending.submit();
           if (isCurrentSubmit()) {
             setCompletedPlanId(pending.completedPlanId() ?? planId);
-            setError(undefined);
             props.onChanged();
           }
           return planId;

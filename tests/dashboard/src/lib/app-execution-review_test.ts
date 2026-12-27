@@ -37,7 +37,7 @@ describe("manual app execution review", () => {
         confirmations++;
         expect(options.message).toContain("$0.10");
         expect(options.message).toContain("$0.01");
-        expect(options.message).toContain("Takoserver");
+        expect(options.message?.match(/Takoserver/gu)).toHaveLength(1);
         return true;
       },
       send: async (header) => {

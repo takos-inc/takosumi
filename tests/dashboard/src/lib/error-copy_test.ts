@@ -16,6 +16,17 @@ import {
 } from "../../../../dashboard/src/lib/error-copy.ts";
 import { runFailureHint } from "../../../../dashboard/src/lib/run-errors.ts";
 
+test("a lost or stale execution confirmation has a localized next step", () => {
+  for (const [code, key] of [
+    ["app_execution_review_required", "controlError.executionReviewRequired"],
+    ["app_execution_review_changed", "controlError.executionReviewChanged"],
+  ] as const) {
+    const error = new ControlApiError(409, code, "untranslated server explanation");
+    expect(friendlyError(error, k => ja[k]).message).toBe(ja[key]);
+    expect(friendlyError(error, k => en[k]).message).toBe(en[key]);
+  }
+});
+
 test("both stale state guards explain that another change was applied first", () => {
   for (const reason of ["state_version_mismatch", "state_generation_mismatch"]) {
     const error = new ControlApiError(409, "failed_precondition", "Internal StateVersion validation detail", {
