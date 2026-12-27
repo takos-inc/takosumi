@@ -134,9 +134,12 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
       expect(obs).toContain("if (!pageVisible()) return undefined;");
       expect(obs).toContain("onSseActive?: (active: boolean) => void;");
 
-      // Diagnostics open-once imperative ref.
-      expect(diag).toContain("let autoOpened = false;");
-      expect(diag).toContain("el.open = true;");
+      // The user controls technical details. New log rows, polling and failure
+      // transitions cannot reopen a panel the user already closed.
+      expect(diag).toContain('<details class="wb-disclosure">');
+      expect(diag).not.toContain(".open = true");
+      expect(runView).toContain("setDiagnosticsOpen(event.currentTarget.open)");
+      expect(runView).not.toContain("setDiagnosticsOpen(true)");
       expect(diag).not.toContain('open={props.runStatus === "running" || props.runStatus === "failed"}');
 
       // RunExpertDetails heading level h2 (no h1 -> h4 skip).
