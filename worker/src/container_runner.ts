@@ -562,7 +562,7 @@ export class CloudflareContainerOpenTofuRunner
   ): Promise<OpenTofuDestroyResult> {
     const result = await this.#runContainer(
       "destroy",
-      job.privateRunFiles?.length
+      this.env.TAKOSUMI_EXECUTION_HOST || job.privateRunFiles?.length
         ? job.applyRun.id
         : runnerRunIdFromPlanArtifact(job.planArtifact) ?? job.planRun.id,
       job,

@@ -18,6 +18,50 @@ const offer = {
 const settings = { accountId, runnerProfileId: profile };
 const run = { action: "source_sync", runId: "ssr_1", workspaceId: "ws_1" };
 
+test("app operation review pins Capsule and action without a future Plan id", async () => {
+  const { manager, requests, state } = await fixture();
+  const settings = { accountId, workspaceId: "ws_1", runnerProfileId: profile,
+    stage: "app_operation" as const, appOperation: "update" as const, capsuleId: "cap_1" };
+  const reviewed = await manager.review(settings);
+  if (reviewed.status !== "ready") throw new Error("Expected app review");
+  expect(await manager.review({ ...settings, planRunId: "plan_1" })).toEqual(reviewed);
+  expect(await manager.review({ ...settings, appOperation: "destroy" })).not.toEqual(reviewed);
+  state.approved = async () => ({ ...settings, phase: "plan", planRunId: "plan_1",
+    workId: "plan_1", appId: "cap_1", priceReviewId: reviewed.priceReviewId });
+  const lease = await manager.provision({ action: "plan", runId: "plan_1",
+    workspaceId: "ws_1", capsuleId: "cap_1" }, accountId);
+  const job = requests.find((request) => request.url.endsWith("/jobs"));
+  const body = await job?.clone().json() as Record<string, unknown> | undefined;
+  expect(body).toMatchObject({ workId: "plan_1", appId: "cap_1", phase: "plan",
+    planRunId: "plan_1", appOperation: "update", priceReviewId: offer.priceReviewId });
+  expect(body).not.toHaveProperty("revisionId");
+  expect(body).not.toHaveProperty("savedSnapshotOnly");
+  await lease.cleanup();
+});
+
+test("configuration compatibility uses its own Run identity without a Plan or revision", async () => {
+  const { manager, requests, state } = await fixture();
+  const settings = { accountId, workspaceId: "ws_1", runnerProfileId: profile,
+    stage: "app_operation" as const, appOperation: "update" as const, capsuleId: "cap_1" };
+  const reviewed = await manager.review(settings);
+  if (reviewed.status !== "ready") throw new Error("Expected app review");
+  state.approved = async () => ({ ...settings, phase: "compatibility_check",
+    workId: "ccr_1234567890abcdef", appId: "cap_1", savedSnapshotOnly: true,
+    priceReviewId: reviewed.priceReviewId });
+  const lease = await manager.provision({ action: "compatibility_check",
+    runId: "ccr_1234567890abcdef", workspaceId: "ws_1", capsuleId: "cap_1" }, accountId);
+  const review = requests.findLast((request) => request.url.endsWith("/review"));
+  expect(review?.headers.get("x-execution-work")).toBe("ccr_1234567890abcdef");
+  const job = requests.find((request) => request.url.endsWith("/jobs"));
+  const body = await job?.clone().json() as Record<string, unknown> | undefined;
+  expect(body).toMatchObject({ appOperation: "update", phase: "compatibility_check",
+    workId: "ccr_1234567890abcdef", appId: "cap_1", savedSnapshotOnly: true });
+  expect(body).not.toHaveProperty("planRunId");
+  expect(body).not.toHaveProperty("revisionId");
+  expect(body).not.toHaveProperty("installPlanId");
+  await lease.cleanup();
+});
+
 async function fixture(organizationScoped = false) {
   const store = new InMemoryOpenTofuControlStore();
   const vault = new StaticSecretConnectionVault({

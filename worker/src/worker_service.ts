@@ -62,6 +62,8 @@ import {
 } from "./takoform_ephemeral_runner.ts";
 import { approvedRevisionRun } from "./approved_revision_run.ts";
 import { approvedInstallRun } from "./approved_install_run.ts";
+import { approvedAppOperation } from "./approved_app_operation.ts";
+import { approvedAppCompatibility } from "./approved_app_compatibility.ts";
 import { approvedPreparation } from "./approved_preparation.ts";
 import { CloudflareContainerOpenTofuRunner } from "./container_runner.ts";
 import {
@@ -519,6 +521,26 @@ export async function createWorkerServiceApp(
             profile: defaultRunnerPresentation.profileId,
             vault: runnerVault,
             approved: async (input, actor) => {
+              if (input.action === "compatibility_check" ||
+                  input.action === "compatibility_check_mirror_only") {
+                const run = await opentofuControlStore.getCompatibilityCheckRun(input.runId);
+                if (run?.createdBy?.startsWith("capsule-configuration-plan:") && run.actorAccountId)
+                  return approvedAppCompatibility(env.TAKOSUMI_CONTROL_DB,
+                    { ...input, action: "compatibility_check" }, actor);
+              }
+              if (input.action === "plan" || input.action === "apply" || input.action === "destroy") {
+                const apply = input.action === "plan" ? undefined :
+                  await opentofuControlStore.getApplyRun(input.runId);
+                const plan = input.action === "plan"
+                  ? await opentofuControlStore.getPlanRun(input.runId)
+                  : apply && await opentofuControlStore.getPlanRun(apply.planRunId);
+                if (plan?.runnerAssignment?.appExecutionApproval ||
+                  plan?.origin?.kind === "configuration" || plan?.origin?.kind === "rollback" ||
+                  plan?.origin?.kind === "update" || plan?.origin?.kind === "scheduled_uninstall" ||
+                  plan?.operation === "destroy")
+                  return approvedAppOperation(opentofuControlStore, hasOriginalRunnerLease,
+                    input, actor, appOwnershipStore);
+              }
               const initial = input.action === "plan" || input.action === "apply"
                 ? await approvedInstallRun(opentofuControlStore, gitInstallPlanStore, hasOriginalRunnerLease, input, actor,
                     appOwnershipStore)
@@ -568,6 +590,12 @@ export async function createWorkerServiceApp(
         authorizeCompatibilityCheck: async (runId, workspaceId, leaseToken) => {
           if (!await hasOriginalRunnerLease(runId, "compatibility_check", leaseToken)) return undefined;
           const run = await opentofuControlStore.getCompatibilityCheckRun(runId);
+          if (run?.createdBy?.startsWith("capsule-configuration-plan:") && run.actorAccountId) {
+            const approved = await approvedAppCompatibility(env.TAKOSUMI_CONTROL_DB,
+              { action: "compatibility_check", runId, workspaceId,
+                runLease: { runId, leaseToken: leaseToken ?? "" } }, run.actorAccountId);
+            return approved?.accountId;
+          }
           if (!run || run.type !== "compatibility_check" || run.status !== "running" ||
             run.workspaceId !== workspaceId || !run.sourceId || !run.sourceSnapshotId ||
             !run.runnerProfileId || !run.actorAccountId || !run.ownerCapsuleId ||

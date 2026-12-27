@@ -7,7 +7,15 @@ import type { CloudflareWorkerEnv } from "./bindings.ts";
 import type { TakoformEphemeralRunnerLease, TakoformEphemeralRunnerProvisionInput } from "./takoform_ephemeral_runner.ts";
 
 type Binding = NonNullable<CloudflareWorkerEnv["TAKOSUMI_EXECUTION_HOST"]>;
-type Review = Parameters<NonNullable<import("../../core/bootstrap.ts").CreateTakosumiServiceOptions["readOperatorInstallExecutionReview"]>>[0];
+type BaseReview = Parameters<NonNullable<import("../../core/bootstrap.ts").CreateTakosumiServiceOptions["readOperatorInstallExecutionReview"]>>[0];
+type AppOperation = "create" | "update" | "destroy";
+type AppReview = Omit<BaseReview, "stage" | "appOperation"> & {
+  readonly stage: "app_operation";
+  readonly appOperation: AppOperation;
+  readonly workspaceId: string;
+  readonly capsuleId: string;
+};
+type Review = BaseReview | AppReview;
 export type ApprovedPreparation = Review & {
   readonly priceReviewId: string;
   readonly appId: string;
@@ -25,6 +33,18 @@ export type ApprovedPreparation = Review & {
   readonly capsuleId: string;
   readonly planRunId: string;
   readonly runnerPreferenceRevision: number;
+} | {
+  readonly stage: "app_operation";
+  readonly phase: "plan" | "apply" | "destroy";
+  readonly appOperation: AppOperation;
+  readonly capsuleId: string;
+  readonly planRunId: string;
+} | {
+  readonly stage: "app_operation";
+  readonly phase: "compatibility_check";
+  readonly appOperation: "create" | "update";
+  readonly capsuleId: string;
+  readonly savedSnapshotOnly: true;
 });
 type Options = {
   readonly binding?: Binding;
@@ -106,6 +126,8 @@ export function operatorExecution(options: Options) {
     if (input.stage === "plan_apply" &&
       (!input.installPlanId || !input.capsuleId || !input.planRunId || !input.runnerPreferenceRevision)) throw closed();
     if (input.stage === "revision" && (!input.workspaceId || !input.capsuleId)) throw closed();
+    if (input.stage === "app_operation" && (!input.workspaceId || !input.capsuleId ||
+      !["create", "update", "destroy"].includes(input.appOperation ?? ""))) throw closed();
     const conn = await options.select(input);
     if (!host || typeof host.fetch !== "function") throw closed();
     if (conn.status !== "verified" || conn.credentialRecipe?.id !== "takoform-v1" ||
@@ -126,7 +148,9 @@ export function operatorExecution(options: Options) {
         "x-execution-image": digest,
         accept: "application/json",
       };
-      const existing = input.planRunId ?? input.installPlanId;
+      const existing = input.planRunId ?? input.installPlanId ??
+        (input.stage === "app_operation" && "workId" in input &&
+          typeof input.workId === "string" ? input.workId : undefined);
       const data = await reply(await host.fetch(new Request(ENDPOINT + "/v1/compute/review", {
         redirect: "manual", headers: { ...headers, ...(existing ? { "x-execution-work": existing } : {}) },
         signal: AbortSignal.timeout(8_000),
@@ -150,6 +174,7 @@ export function operatorExecution(options: Options) {
         ...(input.stage === "plan_apply" ? [
           input.installPlanId, input.capsuleId, input.planRunId, input.runnerPreferenceRevision,
         ] : []),
+        ...(input.stage === "app_operation" ? [input.capsuleId, input.appOperation] : []),
       ]));
       return await use({ status: "ready", priceReviewId, offer: data.priceReviewId,
         ...(scope ? { organization: scope } : {}) }, host, headers);
@@ -173,6 +198,15 @@ export function operatorExecution(options: Options) {
           !(input.action === "compatibility_check_mirror_only" && approval.phase === "compatibility_check"))) {
         throw closed();
       }
+      if (approval.stage === "app_operation" &&
+        (approval.appId !== approval.capsuleId ||
+          (approval.phase === "compatibility_check"
+            ? approval.savedSnapshotOnly !== true ||
+              approval.workId !== input.runId || approval.planRunId !== undefined
+            : !ID.test(approval.planRunId) || approval.workId !== approval.planRunId ||
+              (approval.appOperation === "destroy"
+                ? approval.phase !== "plan" && approval.phase !== "destroy"
+                : approval.phase !== "plan" && approval.phase !== "apply")))) throw closed();
       try {
         return await withOffer(approval, async ({ priceReviewId, offer, organization }, host, headers) => {
           if (priceReviewId !== approval.priceReviewId) throw closed();
@@ -205,6 +239,10 @@ export function operatorExecution(options: Options) {
             latest.runnerProfileId !== approval.runnerProfileId || latest.phase !== approval.phase ||
             latest.stage !== approval.stage || latest.capsuleId !== approval.capsuleId ||
             latest.installPlanId !== approval.installPlanId || latest.planRunId !== approval.planRunId ||
+            (latest.stage === "app_operation" && approval.stage === "app_operation" &&
+              (latest.appOperation !== approval.appOperation ||
+                ("savedSnapshotOnly" in latest ? latest.savedSnapshotOnly : undefined) !==
+                  ("savedSnapshotOnly" in approval ? approval.savedSnapshotOnly : undefined))) ||
             (latest.stage === "revision" && approval.stage === "revision" &&
               latest.savedSnapshotOnly !== approval.savedSnapshotOnly) ||
             latest.priceReviewId !== priceReviewId || signal.aborted) throw closed();
@@ -216,6 +254,9 @@ export function operatorExecution(options: Options) {
               body: JSON.stringify({ taskId, attemptId, relayTokenHash,
                 workId: approval.workId, appId: approval.appId, phase: approval.phase, runId: input.runId,
                 ...(approval.planRunId ? { planRunId: approval.planRunId } : {}),
+                ...(approval.stage === "app_operation" ? { appOperation: approval.appOperation } : {}),
+                ...(approval.stage === "app_operation" && approval.phase === "compatibility_check"
+                  ? { savedSnapshotOnly: true } : {}),
                 ...(approval.stage === "revision" ? { revisionId: approval.installPlanId,
                   ...(approval.savedSnapshotOnly ? { savedSnapshotOnly: true } : {}) } : {}),
                 priceReviewId: offer }),

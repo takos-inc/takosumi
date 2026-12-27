@@ -237,9 +237,16 @@ test("only slot-bearing Apply and Destroy dispatch under the execution ID", asyn
   await runner.destroy(legacy);
   await runner.apply(privateFiles);
   await runner.destroy(privateFiles);
+  // The private Host settles work against the immutable ApplyRun identity,
+  // including a destroy whose saved plan has a runner-local artifact.
+  const hosted = new CloudflareContainerOpenTofuRunner({
+    ...env, TAKOSUMI_EXECUTION_HOST: { fetch: async () => new Response(null, { status: 404 }) },
+  });
+  await hosted.destroy(legacy);
   expect(calls).toEqual([
     "apply_deadline /runs/plan_deadline",
     "apply_deadline /runs/plan_deadline",
+    "apply_deadline /runs/apply_deadline",
     "apply_deadline /runs/apply_deadline",
     "apply_deadline /runs/apply_deadline",
   ]);
