@@ -170,14 +170,13 @@ async function detailFixture(
     } } });
     // A removed app is no longer one of the person's apps.
     if (path === "/api/v1/apps" && capsuleStatus === "destroyed") return route.fulfill({ json: { apps: [] } });
+    if (path === `/api/v1/capsules/${capId}/abandon` && request.method() === "POST") {
+      if (capsuleStatus !== "pending") return route.fulfill({ status: 409, json: { error: "already_applied" } });
+      capsuleStatus = "destroyed";
+      if (removalAnswerLost) return route.fulfill({ status: 503, json: { error: "fixture_answer_lost" } });
+      return route.fulfill({ status: 202, json: { capsule: capsule(), abandoned: true } });
+    }
     if (path === `/api/v1/capsules/${capId}`) {
-      if (request.method() === "DELETE" && capsuleStatus === "pending") {
-        // A never-applied app is abandoned at once, exactly as the control
-        // plane answers it: 202 with the destroyed Capsule and `abandoned`.
-        capsuleStatus = "destroyed";
-        if (removalAnswerLost) return route.fulfill({ status: 503, json: { error: "fixture_answer_lost" } });
-        return route.fulfill({ status: 202, json: { capsule: capsule(), abandoned: true } });
-      }
       if (request.method() === "DELETE") {
         if (capsuleStatus !== "uninstalled") {
           uninstallRecord = { id: "uninstall_inline", revision: (uninstallRecord?.revision ?? 0) + 1,
@@ -6634,7 +6633,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       // with its old content and an enabled Uninstall button, and Home must
       // not list it from the app list the page had just read.
       await expectHomeWithoutRemovedApp(page);
-      expect(f.mutations.filter((m) => m === `DELETE /api/v1/capsules/${capId}`)).toHaveLength(1);
+      expect(f.mutations).toEqual([`POST /api/v1/capsules/${capId}/abandon`]);
     });
     test("a removal whose answer is lost re-reads the app and still returns home", async ({ page }) => {
       const f = await detailFixture(page, base); f.loseRemovalAnswer();
@@ -6642,7 +6641,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       // The server committed the removal; the page re-reads the app instead of
       // keeping the removed app's old content on screen.
       await expectHomeWithoutRemovedApp(page);
-      expect(f.mutations.filter((m) => m === `DELETE /api/v1/capsules/${capId}`)).toHaveLength(1);
+      expect(f.mutations).toEqual([`POST /api/v1/capsules/${capId}/abandon`]);
     });
     test("uninstall confirmation does not claim retired app dependencies", async ({ page }) => {
       const f = await detailFixture(page, base); f.finish();
