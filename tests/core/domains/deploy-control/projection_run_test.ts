@@ -267,6 +267,22 @@ test("projectApplyRun maps create apply and a destroy apply", () => {
   expect(failed.status).toBe("failed");
 });
 
+test("a generic rejection after mutation handoff cannot offer an ordinary retry", () => {
+  for (const operation of ["create", "update", "destroy"] as const) {
+    const failed = applyRun({
+      operation, status: "failed",
+      diagnostics: [{ severity: "error", code: "runner_rejected", message: "relay failed" }],
+      auditEvents: [{ id: "failed", type: "apply.failed", at: 2000, data: { providerDispatched: true } }],
+    });
+    expect(projectApplyRun(failed).errorCode).toBe("runner_mutation_indeterminate");
+    expect(failed.diagnostics?.[0]?.code).toBe("runner_rejected");
+    expect(projectApplyRun({ ...failed, auditEvents: [] }).errorCode).toBe("runner_rejected");
+    expect(projectApplyRun({ ...failed, diagnostics: [{
+      severity: "error", code: "runner_mutation_not_dispatched", message: "no command",
+    }] }).errorCode).toBe("runner_mutation_not_dispatched");
+  }
+});
+
 test("projectApplyRun retains the Plan compatibility review pin", () => {
   const run = projectApplyRun(applyRun(), {
     sourceSnapshotId: "snap_1",
