@@ -109,6 +109,7 @@ import {
 } from "../../lib/app-url.ts";
 import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";
 import type { RetryPlanApi } from "../../lib/run-retry.ts";
+import { createRevisionRetry, type RetryRevisionOffer } from "./revision-offers.ts";
 import { ensurePageMessages, locale, t, type MessageKey } from "../../i18n/index.ts";
 import type { ReviewPurpose } from "../new/InstallExecution.tsx";
 import { AppSection } from "./app-ui.tsx";
@@ -1753,8 +1754,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       (registered && !displayed?.customerApprovalRequired)) {
       throw new ControlApiError(409, "runner_registration_unavailable", t("app.version.runnerUnavailable"));
     }
-    // Only the Version action passes the quote it displayed. Retries and
-    // revised inputs need confirmation before a write, even with a cached quote.
+    // The version and retry actions pass their visible terms. A hidden
+    // quote cannot authorize work from another screen.
     if (!inlineOffer && displayed) {
       if (operator && displayed.operatorExecutionReview?.status !== "ready") {
         throw new ControlApiError(409, "operator_revision_review_required", t("app.version.operatorUnavailable"));
@@ -1921,7 +1922,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   // configuration change, the installed version is planned again with the
   // current configuration — never the Source's default ref. The app is re-read
   // first.
-  const retry = (problem: CapsuleAppProblem | undefined) => {
+  const retry = (problem: CapsuleAppProblem | undefined, shownOffer?: RetryRevisionOffer) => {
     const runId = problem?.runId;
     const removal = problem?.runType === "destroy_plan" || problem?.runType === "destroy_apply";
     const purpose: ReviewPurpose = removal ? "uninstall" : applied() ? "apply" : "install";
@@ -1952,9 +1953,23 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       const versionPlanApi = defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope);
       const retryApi: RetryPlanApi = {
         ...versionPlanApi,
-        planRevision: (_capsuleId, ref, isCurrent) => createRevisionRun(ref, isCurrent),
+        planRevision: async (_capsuleId, ref, current) => {
+          if (shownOffer && (shownOffer.runId !== runId || run.id !== runId || shownOffer.ref !== ref ||
+            !matchesRetry(shownOffer, fresh))) {
+            throw new ControlApiError(409, "retry_plan_review_mismatch", t("controlError.sourceRevisionMismatch"));
+          }
+          try {
+            return await createRevisionRun(ref, current, shownOffer?.destination);
+          } catch (error) {
+            if (shownOffer && isCurrent() && error instanceof ControlApiError &&
+              (error.code === "operator_revision_review_changed" || error.code === "runner_registration_changed"))
+              recheck();
+            throw error;
+          }
+        },
       };
-      return await retryPlanForRun(run, fresh, retryApi, isCurrent, { confirm });
+      return await retryPlanForRun(run, fresh, retryApi, isCurrent, { confirm },
+        shownOffer ? { kind: "revision", ref: shownOffer.ref } : undefined);
     }, { action: "retry" });
   };
   // Continuing an install advances the install attempt that owns this app
@@ -1989,6 +2004,16 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       return previewRetryChange(run, inst);
     },
   );
+  const retryCandidate = () => {
+    const view = app();
+    const runId = view && primaryProblem(view)?.runId;
+    const inst = capsule();
+    if (!runId || !inst || !view?.applied || view.primaryAction !== "retry" ||
+      !appPrimaryAllowed(appRole(), view) || isTakosEmbeddedRuntime() || billingReadOnly() ||
+      (inst.customerApprovalRequired !== true && inst.operatorApprovalRequired !== true)) return;
+    return { runId, inst };
+  };
+  const { revisionRetry, matchesRetry, recheck } = createRevisionRetry(props, retryPreview, retryCandidate);
   const retryLabel = (view: CapsuleAppView): MessageKey => {
     if (view.primaryAction !== "retry" || !view.applied) return "app.problem.retry";
     if (!primaryProblem(view)?.runId) return "app.problem.retryInstalled";
@@ -2393,7 +2418,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         }
         return;
       case "retry":
-        retry(step.problem);
+        if (revisionRetry()) openSection("attention");
+        else retry(step.problem);
         return;
       case "retry_screen":
         void retryScreen(step.problem);
@@ -2708,8 +2734,12 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                       : {})}
                     switchableReviewId={switchableUninstallReview(view())?.runId}
                     review={reviewPanel("attention")}
+                    revisionRetry={revisionRetry()}
                     actions={{
                       retry,
+                      recheckRetry: () => {
+                        if (ownsPage() && !reviewBusy()) recheck();
+                      },
                       retryScreen: (problem) => void retryScreen(problem),
                       fixConnection,
                       fixInterfaceLink: () => openSection("links"),

@@ -13,7 +13,8 @@ import {
 
 import { queuedRevisionQuery } from "../../../../dashboard/src/lib/git-revision-plan.ts";
 import { readRevisionRunnerDestination } from "../../../../dashboard/src/lib/control-api-revision-runner.ts";
-import { defaultRetryPlanApi } from "../../../../dashboard/src/lib/run-retry.ts";
+import { defaultRetryPlanApi, retryPlanForRun } from "../../../../dashboard/src/lib/run-retry.ts";
+import type { Capsule, Run } from "../../../../dashboard/src/lib/control-api.ts";
 
 const realFetch = globalThis.fetch;
 
@@ -111,6 +112,31 @@ test("explicit revision action carries only its current execution consent", asyn
     { ref: "v2", operatorRevisionReview },
     { ref: "v3", customerExecutionConsent },
   ]);
+});
+
+test("a revision retry with an inline offer stops if its freshly read target changed", async () => {
+  const run = {
+    id: "apply_1", type: "apply", status: "failed", capsuleId: "cap_1", workspaceId: "ws_1",
+    planRunId: "plan_1", baseStateGeneration: 1,
+  } as Run;
+  const plan = {
+    id: "plan_1", type: "plan", status: "succeeded", capsuleId: "cap_1", workspaceId: "ws_1",
+    baseStateGeneration: 1, origin: { kind: "revision", ref: "release-b" },
+  } as Run;
+  const capsule = {
+    id: "cap_1", workspaceId: "ws_1", sourceId: "source_1", installConfigId: "config_1",
+    status: "installed", environment: "production", currentStateGeneration: 1,
+    currentStateVersionId: "state_1",
+  } as Capsule;
+  let writes = 0;
+  const api = {
+    getRun: async () => plan,
+    getStateVersion: async () => undefined,
+    planRevision: async () => { writes += 1; return "plan_run_2"; },
+  } as never;
+  await expect(retryPlanForRun(run, capsule, api, undefined, undefined, { kind: "revision", ref: "release-a" }))
+    .rejects.toMatchObject({ code: "retry_plan_review_mismatch" });
+  expect(writes).toBe(0);
 });
 
 test("revision coordinator sends one ref, reconciles, and stops at review_run", async () => {

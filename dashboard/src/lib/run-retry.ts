@@ -203,10 +203,16 @@ export async function retryPlanForRun(
   api: RetryPlanApi,
   isCurrent?: () => boolean,
   executionReview?: Pick<AppExecutionReviewRequest<unknown>, "confirm">,
-  inlineOffer?: InitialRetryOffer,
+  inlineOffer?: InitialRetryOffer | { readonly kind: "revision"; readonly ref: string },
 ): Promise<string | undefined> {
-  const change = await previewRetryChange(run, capsule, api, isCurrent, inlineOffer);
+  const change = await previewRetryChange(run, capsule, api, isCurrent,
+    inlineOffer?.kind === "revision" ? undefined : inlineOffer);
   if (isCurrent && !isCurrent()) return undefined;
+  if (inlineOffer?.kind === "revision") {
+    if (change.kind !== "revision" || change.ref !== inlineOffer.ref)
+      throw new ControlApiError(409, "retry_plan_review_mismatch", t("controlError.sourceRevisionMismatch"));
+    return await api.planRevision(capsule.id, change.ref, isCurrent);
+  }
   const capsuleId = capsule.id;
   if (inlineOffer) {
     if (change.kind !== "initial" || change.compatibilityReportId !== inlineOffer.compatibilityReportId ||

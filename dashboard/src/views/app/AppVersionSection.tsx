@@ -15,6 +15,7 @@ import type {
 import { versionLabel } from "../../lib/app-page.ts";
 import { repositoryLabel } from "../../lib/app-page-details.ts";
 import { isImeComposing } from "../../lib/ime.ts";
+import { revisionCostIssue } from "./revision-offers.ts";
 import { t } from "../../i18n/index.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
@@ -148,21 +149,7 @@ export default function AppVersionSection(props: {
     showAllPrevious() ? previous() : previous().slice(0, PREVIOUS_VERSIONS_SHOWN);
   createEffect(() => props.onShownVersions(shownPrevious().map((version) => version.id)));
   const review = props.review;
-  const operatorProblem = () => {
-    switch (props.operatorReviewStatus) {
-      case "ready": return undefined;
-      case "payment_required": return t("app.version.operatorContractRequired");
-      case "payment_method_required": return t("app.version.operatorCardRequired");
-      case "billing_permission_required": return t("app.version.operatorPermissionRequired");
-      case "spending_limit_reached": return t("app.version.operatorLimitReached");
-      case "connection_required":
-      case "connection_expired":
-      case "connection_unverified":
-      case "connection_ambiguous":
-      case "connection_host_mismatch": return t("app.version.operatorConnectionRequired");
-      default: return t("app.version.operatorUnavailable");
-    }
-  };
+  const operatorProblem = () => revisionCostIssue(props.operatorReviewStatus);
   const updateCost = () => (
     <>
       <Show when={props.customerRunnerDestination}>

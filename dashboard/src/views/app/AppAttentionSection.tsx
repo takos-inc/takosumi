@@ -20,6 +20,7 @@ import type {
   CapsuleAppView,
   RunType,
 } from "../../lib/control-api-core.ts";
+import type { RevisionRetry, RetryRevisionOffer } from "./revision-offers.ts";
 import {
   appVersionChangeBusy,
   appViewIncomplete,
@@ -50,7 +51,8 @@ import type { AppDangerActionKind } from "./AppDangerSection.tsx";
 export { consolidateAttentionProblems, problemKey };
 
 export interface AttentionActions {
-  readonly retry: (problem: CapsuleAppProblem) => void;
+  readonly retry: (problem: CapsuleAppProblem, offeredRevision?: RetryRevisionOffer) => void;
+  readonly recheckRetry: () => void;
   readonly retryScreen: (problem: CapsuleAppProblem) => void;
   readonly fixConnection: () => void;
   readonly fixInterfaceLink: () => void;
@@ -135,6 +137,8 @@ export default function AppAttentionSection(props: {
   /** The current removal Plan that the owner can open in place of the open review. */
   readonly switchableReviewId?: string;
   readonly review: JSX.Element;
+  /** The exact destination and target displayed beside the retry action. */
+  readonly revisionRetry?: RevisionRetry;
   readonly actions: AttentionActions;
 }): JSX.Element {
   const app = () => props.app;
@@ -385,18 +389,55 @@ export default function AppAttentionSection(props: {
             {t("app.problem.screenRetry")}
           </Button>
         );
-      default:
+      default: {
+        const retry = () => isPrimary(problem, "retry") && props.revisionRetry?.runId === problem.runId
+          ? props.revisionRetry : undefined;
+        const quote = () => {
+          const value = retry();
+          return value?.status === "ready" ? value : undefined;
+        };
+        const refusal = () => {
+          const value = retry();
+          return value?.status === "unavailable" ? value.reason : undefined;
+        };
+        const busy = () => props.startingAction === "retry";
+        const disabled = () => props.busy && !busy();
         return (
-          <Button
-            variant={variant}
-            type="button"
-            busy={props.startingAction === "retry"}
-            disabled={props.busy && props.startingAction !== "retry"}
-            onClick={() => props.actions.retry(problem)}
-          >
-            {t(!problem.runId && app().applied ? "app.problem.retryInstalled" : "app.problem.retry")}
-          </Button>
+          <Switch fallback={
+            <Button variant={variant} type="button" busy={busy()} disabled={disabled()}
+              onClick={() => props.actions.retry(problem)}>
+              {t(!problem.runId && app().applied ? "app.problem.retryInstalled" : "app.problem.retry")}
+            </Button>
+          }>
+            <Match when={retry()?.status === "checking"}>
+              <p role="status">{t("app.version.checkingCost")}</p>
+            </Match>
+            <Match when={refusal()}>
+              {(failed) => <>
+                <p role="alert">{failed()}</p>
+                <Button type="button" variant="secondary" disabled={props.busy}
+                  onClick={props.actions.recheckRetry}>
+                  {t("app.version.recheckDestination")}
+                </Button>
+              </>}
+            </Match>
+            <Match when={quote()}>
+              {(offer) => <div class="ap-retry-offer" data-testid="retry-revision-offer">
+                <p>{t("app.version.retryTarget")} · <bdi>{offer().ref}</bdi></p>
+                <Show when={offer().destination.customerExecutionDestination}
+                  fallback={<p>{t("app.version.operatorCostApproval")}</p>}>
+                  {(destination) => <p><bdi>{destination().destinationLabel}</bdi> · {t("app.version.runnerCostApproval")}</p>}
+                </Show>
+                <Button variant={variant} type="button" busy={busy()} disabled={disabled()}
+                  onClick={() => props.actions.retry(problem, offer())}>
+                  {t(offer().destination.customerApprovalRequired
+                    ? "app.version.retryCustomer" : "app.version.retryOperator")}
+                </Button>
+              </div>}
+            </Match>
+          </Switch>
         );
+      }
     }
   };
 

@@ -639,65 +639,93 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       });
     }
 
-    test("a paid version retry without an inline offer confirms the target and rechecks the price", async ({ page }) => {
-      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
-      const errors = pageErrors(page);
-      const base = `/api/v1/capsules/${CAPSULE_ID}`;
-      const writes: unknown[] = [];
-      const failed = lifecycleRun("r_failed_update", "plan", "failed", "2026-10-01T00:00:00.000Z", {
-        baseStateGeneration: 1, origin: { kind: "revision", ref: "v2.1.0" }, errorCode: "opentofu_plan_failed",
-      });
-      let priceReviewId = "first";
-      await page.route("**/api/v1/**", (route) => {
-        const request = route.request();
-        const path = new URL(request.url()).pathname;
-        if (shouldRecordControlPlaneMutation(mode, resolvePortableOrigin(), request.url(), request.method())) {
-          writes.push({ path, body: request.postDataJSON() });
-          return route.fulfill({ status: 409, json: { error: "revision_already_current" } });
+    for (const kind of ["operator", "customer"] as const) {
+      test(`a paid version retry on ${kind} shows terms once and stops on a changed quote`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        await page.setViewportSize({ width: 375, height: 812 });
+        const customer = kind === "customer";
+        const errors = pageErrors(page);
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const writes: unknown[] = [];
+        const failed = lifecycleRun("r_failed_update", "plan", "failed", "2026-10-01T00:00:00.000Z", {
+          baseStateGeneration: 1, origin: { kind: "revision", ref: "v2.1.0" }, errorCode: "opentofu_plan_failed",
+        });
+        let quote = 1;
+        let blocked = !customer;
+        const registration = () => ({
+          registrationId: "reg_sample", registrationRevision: quote, connectionId: "conn_example",
+          connectionRevision: `sha256:${"a".repeat(64)}`,
+        });
+        await page.route("**/api/v1/**", (route) => {
+          const request = route.request();
+          const path = new URL(request.url()).pathname;
+          if (shouldRecordControlPlaneMutation(mode, resolvePortableOrigin(), request.url(), request.method())) {
+            writes.push({ path, body: request.postDataJSON() });
+            return route.fulfill({ status: 409, json: { error: "revision_already_current" } });
+          }
+          if (path === base) return route.fulfill({ json: {
+            capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], currentStateVersionId: "sv_first" },
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+            operatorApprovalRequired: !customer, customerApprovalRequired: customer,
+          } });
+          if (path === `${base}/app`) return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            viewerRole: "owner", state: "needs_attention", primaryAction: "retry", latestRun: failed,
+            problems: [{ code: "run_failed", runType: failed.type, runId: failed.id, severity: "error",
+              errorCode: "opentofu_plan_failed" }],
+          }) } });
+          if (path === `/api/v1/runs/${failed.id}`) return route.fulfill({ json: { run: failed } });
+          if (path === `${base}/revision-plans`) return route.fulfill({ json: customer
+            ? { runnerProfileId: "owned", customerApprovalRequired: true,
+                customerExecutionDestination: { ...registration(), destinationLabel: "My test cloud" } }
+            : { runnerProfileId: "takoserver", customerApprovalRequired: false, operatorExecutionReview: {
+                runnerProfileId: "takoserver", capsuleId: CAPSULE_ID,
+                ...(blocked ? { status: "spending_limit_reached" } : { status: "ready", priceReviewId: "price_" + quote }),
+              } },
+          });
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        const card = page.getByTestId("app-problems");
+        const offer = card.getByTestId("retry-revision-offer");
+        if (blocked) {
+          await expect(card).toContainText("monthly spending limit");
+          await expect(offer).toHaveCount(0);
+          expect(writes).toEqual([]);
+          blocked = false;
+          await card.getByRole("button", { name: "Recheck destination and costs" }).click();
         }
-        if (path === base) return route.fulfill({ json: {
-          capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], currentStateVersionId: "sv_first" },
-          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
-          operatorApprovalRequired: true, customerApprovalRequired: false,
-        } });
-        if (path === `${base}/app`) return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
-          viewerRole: "owner", state: "needs_attention", primaryAction: "retry", latestRun: failed,
-          problems: [{ code: "run_failed", runType: failed.type, runId: failed.id, severity: "error",
-            errorCode: "opentofu_plan_failed" }],
-        }) } });
-        if (path === `/api/v1/runs/${failed.id}`) return route.fulfill({ json: { run: failed } });
-        if (path === `${base}/revision-plans`) return route.fulfill({ json: {
-          runnerProfileId: "takoserver", customerApprovalRequired: false,
-          operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver", capsuleId: CAPSULE_ID, priceReviewId },
-        } });
-        return route.fallback();
+        const retry = offer.getByRole("button", {
+          name: customer ? "Retry update on this cloud" : "Retry update (up to $0.20)", exact: true,
+        });
+        await expect(offer).toContainText("v2.1.0");
+        await expect(offer).toContainText(customer ? "My test cloud" : "Takoserver");
+        if (customer) await expect(offer).not.toContainText("$0.20");
+        else await expect(offer).toContainText("$0.20 total");
+        await expectNoHorizontalOverflow(page, "retry costs");
+        await expect(card.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+        expect(writes).toEqual([]);
+        // Changing the quote invalidates the visible action, even on the same destination.
+        quote++;
+        await retry.click();
+        await expect(card).toContainText("execution destination or connection changed");
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(retry).toBeEnabled();
+        expect(writes).toEqual([]);
+        await retry.click();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect.poll(() => writes).toEqual([{
+          path: `${base}/revision-plans`,
+          body: customer
+            ? { ref: "v2.1.0", customerExecutionConsent: {
+                ...registration(), runnerProfileId: "owned", acceptedCustomerComputeCost: true,
+              } }
+            : { ref: "v2.1.0", operatorRevisionReview: {
+                capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "price_2", payer: "operator", acknowledged: true,
+              } },
+        }]);
+        expect(errors).toEqual([]);
       });
-      await page.goto(`/apps/${CAPSULE_ID}`);
-      const card = page.getByTestId("app-problems");
-      const retry = card.getByRole("button", { name: "Try again", exact: true });
-      const dialog = page.getByRole("dialog");
-      const agree = dialog.getByRole("button", { name: "Approve execution costs and prepare update" });
-      await retry.click();
-      await expect(dialog).toContainText("$0.20 total");
-      await dialog.getByRole("button", { name: "Cancel" }).click();
-      await expect(retry).toBeEnabled();
-      expect(writes).toEqual([]);
-      await retry.click();
-      await expect(dialog).toContainText("Takoserver");
-      priceReviewId = "second";
-      await agree.click();
-      await expect(card).toContainText("execution destination or connection changed");
-      expect(writes).toEqual([]);
-      await retry.click();
-      await agree.click();
-      await expect.poll(() => writes).toEqual([{
-        path: `${base}/revision-plans`,
-        body: { ref: "v2.1.0", operatorRevisionReview: {
-          capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "second", payer: "operator", acknowledged: true,
-        } },
-      }]);
-      expect(errors).toEqual([]);
-    });
+    }
 
     test("a contradictory teardown or uncertain first Apply offers history without a retry or discard", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));

@@ -76,6 +76,7 @@
 .ap-problem-warn { border-color: var(--tg-warn-border); background: var(--tg-warn-soft); }
 .ap-problem-info { border-color: var(--tg-info-border); background: var(--tg-info-soft); }
 .ap-problem p { margin: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.6; }
+.ap-retry-offer { display: grid; justify-items: start; gap: var(--tg-s-2); min-width: 0; overflow-wrap: anywhere; }
 .ap-problem .ap-detail { font-size: var(--tg-fs-xs); }
 
 /* Facts (current version, source, applied). */
