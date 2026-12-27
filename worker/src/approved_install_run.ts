@@ -1,7 +1,4 @@
-import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
-import { normalizeInstallConfigSourceUrl } from "takosumi-contract/install-configs";
-import { sourceCreatorPlanMatchesSource } from "../../core/domains/sources/retirement_policy.ts";
-import { reviewedInstallAttemptId } from "./reviewed_install_identity.ts";
+import { reviewedInstallAttemptId, reviewedInstallSourceMatches } from "./reviewed_install_identity.ts";
 import type { AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import type { OpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
 import type { GitInstallPlanStore } from "../../core/domains/install-plans/store.ts";
@@ -63,6 +60,7 @@ export async function approvedInstallRun(
     planRun.appManagementEpoch !== initial.managementEpoch))) return;
 
   if (phase === "apply" && (!applyRun || applyRun.createdBy !== actor ||
+    planRun.policy?.status !== "passed" || !planRun.planDigest || !planRun.planArtifact?.digest ||
     applyRun.workspaceId !== planRun.workspaceId || applyRun.capsuleId !== planRun.capsuleId ||
     applyRun.operation !== "create" || applyRun.planRunId !== planRun.id ||
     applyRun.runnerProfileId !== planRun.runnerProfileId ||
@@ -109,19 +107,11 @@ export async function approvedInstallRun(
     accepted.confirmedGeneration >= plan.generation || !plan.workspaceManagementAuthority) return;
 
   if (!initial) {
-    if (!plan.sourceId || !plan.installConfigId || planRun.source.kind !== "git" ||
-      !plan.installModulePath || plan.installModulePath !== normalizeCompatibilityReportModulePath(planRun.source.modulePath) ||
-      planRun.compatibilityReportId !== plan.compatibilityReportId) return;
+    if (!plan.sourceId) return;
     const [source, snapshot] = await Promise.all([
       store.getSource(plan.sourceId), store.getSourceSnapshot(planRun.sourceSnapshotId),
     ]);
-    if (!source || source.status !== "active" || source.ownerCapsuleId !== planRun.capsuleId ||
-      !sourceCreatorPlanMatchesSource(source, plan) || !snapshot || snapshot.origin !== "git" ||
-      snapshot.id !== planRun.sourceSnapshotId || snapshot.workspaceId !== plan.workspaceId ||
-      snapshot.sourceId !== source.id || snapshot.ref !== plan.source.ref || snapshot.path !== plan.source.path ||
-      normalizeInstallConfigSourceUrl(snapshot.url) !== normalizeInstallConfigSourceUrl(plan.source.url) ||
-      normalizeInstallConfigSourceUrl(planRun.source.url) !== normalizeInstallConfigSourceUrl(snapshot.url) ||
-      !snapshot.resolvedCommit || planRun.source.commit !== snapshot.resolvedCommit) return;
+    if (!reviewedInstallSourceMatches(planRun, plan, source, snapshot)) return;
   }
 
   const [capsule, workspace, profile, management, currentOwnership, executionAuthorityEpoch] =

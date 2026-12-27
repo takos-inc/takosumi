@@ -146,6 +146,9 @@ function fixture(scope: "account" | "workspace" = "account") {
   const source = {
     id: "src_0123456789abcdef",
     createdByInstallPlanId: attemptId,
+    url: "https://git.example.org/account/app.git",
+    defaultRef: "v3.1.2",
+    defaultPath: ".",
     ownerCapsuleId: capsuleId,
     workspaceId,
     status: "active",
@@ -159,6 +162,8 @@ function fixture(scope: "account" | "workspace" = "account") {
     ref: "v3.1.2",
     path: ".",
     resolvedCommit: "1".repeat(40),
+    archiveRef: "test/archive",
+    archiveDigest: "sha256:" + "2".repeat(64),
   };
   const epochs = { ownershipEpoch: 3, managementEpoch: 4 };
   const store = {
@@ -370,6 +375,9 @@ test("a manual review cannot authorize another source, snapshot, owner generatio
     (f) => { f.source.createdByInstallPlanId = "gip_deadbeefdeadbeef"; },
     (f) => { f.source.ownerCapsuleId = "cap_deadbeefdeadbeef"; },
     (f) => { f.source.status = "retired"; },
+    (f) => { f.source.defaultPath = "different"; },
+    (f) => { f.snapshot.archiveDigest = "missing"; },
+    (f) => { f.source.url = "https://git.example.org/account/other"; },
     (f) => { f.snapshot.sourceId = "src_deadbeefdeadbeef"; },
     (f) => { f.snapshot.workspaceId = "ws-other"; },
     (f) => { f.snapshot.resolvedCommit = "2".repeat(40); },

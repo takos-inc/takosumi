@@ -31,7 +31,11 @@ function enrollmentFence(optionId: string | undefined, first: number, identity: 
       and (not exists (select 1 from customer_runner_task_approvals a
         where a.approval_id=?${first + 3})
         or exists (select 1 from customer_runner_task_approvals a
+          join workspaces aw on aw.id=r.space_id and aw.management_state='active'
           where a.approval_id=?${first + 3} and a.run_id=r.id
+            and json_extract(r.run_json,'$.workspaceManagementAuthority.workspaceId')=aw.id
+            and json_extract(r.run_json,'$.workspaceManagementAuthority.managementState')='active'
+            and json_extract(r.run_json,'$.workspaceManagementAuthority.managementEpoch')=aw.management_epoch
             and a.invocation_digest=?2 and a.registration_id=e.id
             and a.expires_at>cast(strftime('%s','now') as integer)*1000)))`;
 }

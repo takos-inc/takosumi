@@ -78,11 +78,13 @@ test("private customer owner reads a pre-approved SourceSync from current D1 aut
   const url = "https://example.test/app.git", archiveRef = "apps/cap_1/sources/src_1/snapshots/snap_1/source.tar.zst";
   const source = { id: sourceId, workspaceId, ownerCapsuleId: capsuleId,
     createdByInstallPlanId: planId, status: "active", url };
-  const plan = { id: planId, workspaceId, actorSubject: owner, createdBy: owner,
+  const plan = { id: planId, workspaceId, workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    actorSubject: owner, createdBy: owner,
     operation: "install", mode: "attempt", phase: "syncing_source", sourceId,
     source: { url, ref: "main", path: "." }, options: { runnerProfileId: f.profileId },
     expiresAt: new Date(Date.now()+60_000).toISOString() };
   const run = { id: runId, kind: "source_sync", status: "running", workspaceId, sourceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
     runnerProfileId: f.profileId, actorAccountId: owner, url, ref: "main", path: ".", archiveRef };
   await f.db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
     values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
@@ -164,11 +166,13 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
     workspaceId, runnerProfileId: f.profileId, registrationId: registration.id,
     registrationRevision: registration.revision, connectionId: connection.id,
     connectionRevision: option.expectedConnectionRevision };
-  const plan = { id: planId, workspaceId, actorSubject: owner, createdBy: owner,
+  const plan = { id: planId, workspaceId, workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    actorSubject: owner, createdBy: owner,
     operation: "install", mode: "attempt", phase: "syncing_source", sourceId,
     source: { url, ref: "main", path: "." }, options: { runnerProfileId: f.profileId },
     customerPreparationConsent: consent, expiresAt: new Date(Date.now()+60_000).toISOString() };
   const run = { id: runId, kind: "source_sync", status: "running", workspaceId, sourceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
     runnerProfileId: f.profileId, actorAccountId: owner, url, ref: "main", path: ".", archiveRef };
   await f.db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
     values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
@@ -298,6 +302,7 @@ test("private customer owner refuses an app Run after owner or lease change", as
     storageRoot: "apps/"+capsule.id });
   const runId = "plan_owner_1";
   const run = { id: runId, type: "plan", status: "running", workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
     capsuleId: capsule.id, createdBy: owner, runnerProfileId: f.profileId,
     ownershipEpoch: 1, appManagementEpoch: 0,
     runnerAssignment: { runnerProfileId: f.profileId, executorId: target.executorId,
@@ -349,11 +354,13 @@ test("customer app Plan needs the second explicit Plan/Apply consent", async () 
     registrationRevision: registration.revision, connectionId: connection.id,
     connectionRevision: option.expectedConnectionRevision, capsuleId: capsule.id,
     planRunId: runId, confirmedGeneration: 1 };
-  const plan = { id: planId, workspaceId, actorSubject: owner, createdBy: owner,
+  const plan = { id: planId, workspaceId, workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    actorSubject: owner, createdBy: owner,
     operation: "install", mode: "attempt", phase: "planning", generation: 2,
     capsuleId: capsule.id, options: { runnerProfileId: f.profileId },
     expiresAt: new Date(Date.now()+60_000).toISOString() };
   const run = { id: runId, type: "plan", status: "running", workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
     capsuleId: capsule.id, createdBy: owner, runnerProfileId: f.profileId,
     initialInstall: { attemptId: planId }, ownershipEpoch: 1, appManagementEpoch: 0,
     runnerAssignment: { runnerProfileId: f.profileId, executorId: target.executorId,
@@ -448,13 +455,16 @@ test("markerless manual create approves only its reviewed customer Plan and Appl
     registrationRevision: registration.revision, connectionId: connection.id,
     connectionRevision: option.expectedConnectionRevision, capsuleId, planRunId,
     confirmedGeneration: 1 };
-  const plan = { id: planId, workspaceId, actorSubject: owner, createdBy: owner,
+  const plan = { id: planId, workspaceId, workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    actorSubject: owner, createdBy: owner,
     operation: "install", mode: "attempt", phase: "planning", generation: 2,
     creationAttempted: true, capsuleId, sourceId, sourceSnapshotId: snapshotId,
+    installModulePath: "deploy/app", installConfigId: f.seeded.installConfig.id,
     source: { url: f.seeded.source.url, ref: f.seeded.source.defaultRef,
       path: f.seeded.source.defaultPath }, options: { runnerProfileId: f.profileId },
     runnerComputeProvider: "customer", customerPlanApplyConsent: consent };
   const planRun = { id: planRunId, type: "plan", status: "running", workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
     capsuleId, createdBy: owner, sourceSnapshotId: snapshotId,
     source: { kind: "git", url: f.seeded.snapshot.url,
       commit: f.seeded.snapshot.resolvedCommit, modulePath: "deploy/app" },
@@ -501,6 +511,7 @@ test("markerless manual create approves only its reviewed customer Plan and Appl
     .bind(JSON.stringify({ ...plan, phase: "reviewable", planRunId }), planId).run();
   const applyRunId = "apply_manual_customer";
   const applyRun = { id: applyRunId, type: "apply", status: "running", workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
     capsuleId, createdBy: owner, operation: "create", planRunId,
     runnerProfileId: f.profileId, expected: { planRunId, capsuleId,
       runnerProfileId: f.profileId, sourceDigest: succeededPlan.sourceDigest,
@@ -514,10 +525,29 @@ test("markerless manual create approves only its reviewed customer Plan and Appl
       "lease_manual_apply", Date.now(), JSON.stringify(applyRun)).run();
   const applyInvocation = { ...invocation, phase: "apply" as const, runId: applyRunId };
   const applyControl = { runLease: { runId: applyRunId, leaseToken: "lease_manual_apply" } };
-  expect((await writeD1CustomerRunnerApproval(f.options, host, applyInvocation, applyControl)).spendingApproved).toBe(true);
+  await f.db.prepare("update git_install_plans set record_json=? where id=?")
+    .bind(JSON.stringify({ ...plan, phase: "reviewable" }), planId).run();
+  await expect(writeD1CustomerRunnerApproval(f.options, host, applyInvocation, applyControl)).rejects.toThrow("unavailable");
+  await f.db.prepare("update git_install_plans set record_json=? where id=?")
+    .bind(JSON.stringify({ ...plan, phase: "reviewable", planRunId }), planId).run();
+  await f.db.prepare("update capsules set execution_authority_epoch=2 where id=?").bind(capsuleId).run();
+  await expect(writeD1CustomerRunnerApproval(f.options, host, applyInvocation, applyControl)).rejects.toThrow("unavailable");
+  await f.db.prepare("update capsules set execution_authority_epoch=1 where id=?").bind(capsuleId).run();
+  const approvedApply = await writeD1CustomerRunnerApproval(f.options, host, applyInvocation, applyControl);
+  expect(approvedApply.spendingApproved).toBe(true);
+  const checkClaim = await claimD1ConnectionLaunch(f.db, applyInvocation, applyControl, approvedApply, host.hostOptionId);
+  await checkClaim();
   await f.db.prepare("update runs set run_json=? where id=?")
     .bind(JSON.stringify({ ...applyRun, expected: { ...applyRun.expected, planDigest: "wrong" } }), applyRunId).run();
   expect(await reader(await stableJsonDigest(applyInvocation))).toBeUndefined();
+  await f.db.prepare("update runs set run_json=? where id=?")
+    .bind(JSON.stringify(applyRun), applyRunId).run();
+  expect(await reader(await stableJsonDigest(applyInvocation))).toBeDefined();
+  // A resumed Workspace is active, but its old approval is still invalid.
+  await f.db.prepare("update workspaces set management_epoch=management_epoch+1 where id=?").bind(workspaceId).run();
+  await expect(checkClaim()).rejects.toThrow("not admitted");
+  expect(await reader(await stableJsonDigest(applyInvocation))).toBeUndefined();
+  await expect(writeD1CustomerRunnerApproval(f.options, host, applyInvocation, applyControl)).rejects.toThrow("unavailable");
 });
 
 test("revision SourceSync selects the coordinator plan, never the Source creator", async () => {
@@ -545,7 +575,8 @@ test("revision SourceSync selects the coordinator plan, never the Source creator
     .bind(JSON.stringify({ ...source, ownerCapsuleId: capsule.id,
       createdByInstallPlanId: "gip_original000000" }),source.id).run();
   const planId = "grp_0123456789abcdef";
-  const plan = { id: planId, workspaceId, capsuleId: capsule.id, sourceId: source.id,
+  const plan = { id: planId, workspaceId, workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    capsuleId: capsule.id, sourceId: source.id,
     actorSubject: owner, createdBy: owner, operation: "revision", mode: "attempt",
     phase: "syncing_source", requestDigest: "sha256:"+"8".repeat(64),
     source: { url: source.url, ref: source.defaultRef, path: source.defaultPath },
@@ -561,6 +592,7 @@ test("revision SourceSync selects the coordinator plan, never the Source creator
   const evidence = await revisionSourceEvidence(plan as never);
   const archiveRef = "apps/revision-source.tar.zst";
   const run = { id: evidence.runId, kind: "source_sync", status: "running",
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
     workspaceId, sourceId: source.id, runnerProfileId: f.profileId,
     actorAccountId: owner, ownerCapsuleId: capsule.id, coordinatorPlanId: planId,
     ownershipEpoch: 1, appManagementEpoch: 0, url: source.url,
@@ -593,12 +625,14 @@ test("private customer owner pins compatibility snapshot, mirror policy and inst
   const archiveDigest = "sha256:"+"3".repeat(64);
   const source = { id: sourceId, workspaceId, ownerCapsuleId: capsuleId,
     createdByInstallPlanId: planId, status: "active", url: "https://example.test/repo.git" };
-  const plan = { id: planId, workspaceId, actorSubject: owner, createdBy: owner,
+  const plan = { id: planId, workspaceId, workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    actorSubject: owner, createdBy: owner,
     operation: "install", mode: "attempt", phase: "compiling_install", sourceId,
     sourceSnapshotId: snapshotId,
     source: { url: source.url, ref: "main", path: "." },
     options: { runnerProfileId: f.profileId }, expiresAt: new Date(Date.now()+60_000).toISOString() };
   const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
     sourceId, sourceSnapshotId: snapshotId, runnerProfileId: f.profileId, actorAccountId: owner,
     ownerCapsuleId: capsuleId, sourceArchiveRef: archiveRef, modulePath: ".",
     requireProviderMirror: true, allowedProviders: ["registry.terraform.io/hashicorp/random"],

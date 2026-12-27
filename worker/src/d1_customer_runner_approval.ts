@@ -13,12 +13,15 @@ import { currentCustomerRunnerRun, type CustomerRunnerApprovedTask, type Custome
 import { currentD1CustomerRunnerEnrollment, type D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
 import { verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
 import type { D1Database } from "./bindings.ts";
-import { reviewedInstallAttemptId } from "./reviewed_install_identity.ts";
+import type { StoredSource } from "../../core/domains/sources/stored_source.ts";
+import type { SourceSnapshot } from "takosumi-contract/sources";
+import { reviewedInstallAttemptId, reviewedInstallSourceMatches } from "./reviewed_install_identity.ts";
 
 type RunRow = { id: string; type: string; space_id: string; source_id: string | null;
   installation_id: string | null; status: string; lease_token: string | null;
   heartbeat_at: number | null; run_json: string };
-type PlanRow = { id: string; workspace_id: string; actor_subject: string; phase: string; record_json: string };
+type PlanRow = { id: string; workspace_id: string; actor_subject: string; phase: string;
+  record_json: string; management_epoch: number };
 type ApprovalRow = { invocation_digest: string; run_id: string; lease_digest: string;
   profile_id: string; registration_id: string; consent_digest: string; invocation_json: string;
   approval_id: string; expires_at: number };
@@ -71,12 +74,21 @@ async function approvedPlan(
     }
   }
   if (!planId) return;
-  const row = await db.prepare("select id,workspace_id,actor_subject,phase,record_json from git_install_plans where id=?")
+  const row = await db.prepare(`select p.id,p.workspace_id,p.actor_subject,p.phase,p.record_json,w.management_epoch
+    from git_install_plans p join workspaces w on w.id=p.workspace_id and w.management_state='active'
+    where p.id=?`)
     .bind(planId).first<PlanRow>();
   const plan = row && parse<StoredGitInstallPlan>(row.record_json);
+  const runAuthority = record.workspaceManagementAuthority as Record<string, unknown> | undefined;
   if (!row || !plan || row.id !== plan.id || row.workspace_id !== plan.workspaceId ||
+    runAuthority?.workspaceId !== run.space_id || runAuthority.managementState !== "active" ||
+    runAuthority.managementEpoch !== row.management_epoch ||
     row.actor_subject !== plan.actorSubject || row.phase !== plan.phase ||
     plan.id !== planId || plan.workspaceId !== invocation.workspaceId ||
+    plan.workspaceManagementAuthority?.workspaceId !== plan.workspaceId ||
+    plan.workspaceManagementAuthority.managementState !== "active" ||
+    !Number.isSafeInteger(row.management_epoch) || row.management_epoch < 1 ||
+    plan.workspaceManagementAuthority.managementEpoch !== row.management_epoch ||
     plan.actorSubject !== invocation.requestedBy || plan.createdBy !== invocation.requestedBy ||
     plan.createdBy !== invocation.ownerAccountId ||
     plan.options.runnerProfileId !== invocation.profileId ||
@@ -95,33 +107,28 @@ async function reviewedCreateProvenance(
   record: Record<string, unknown>, plan: StoredGitInstallPlan, planRun: PlanRun,
 ): Promise<boolean> {
   const sourceId = deterministicInstallSourceId(plan.id);
-  if (!plan.source || !planRun.source || typeof planRun.source !== "object" ||
-    !sourceId || plan.operation !== "install" || plan.mode !== "attempt" ||
+  if (plan.operation !== "install" || plan.mode !== "attempt" || !plan.installConfigId ||
     plan.creationAttempted !== true || plan.capsuleId !== invocation.capsuleId ||
-    plan.sourceId !== sourceId || plan.sourceSnapshotId !== planRun.sourceSnapshotId ||
+    plan.sourceId !== sourceId || !planRun.sourceSnapshotId || plan.sourceSnapshotId !== planRun.sourceSnapshotId ||
     plan.createdBy !== planRun.createdBy || plan.workspaceId !== planRun.workspaceId ||
-    planRun.source.kind !== "git" || planRun.source.url !== plan.source.url ||
-    (plan.installModulePath !== undefined && planRun.source.modulePath !== plan.installModulePath) ||
-    plan.runnerComputeProvider !== "customer" ||
-    (plan.planRunId !== undefined && plan.planRunId !== planRun.id) ||
-    (plan.phase !== (invocation.phase === "apply" ? "reviewable" : "planning") &&
-      !(invocation.phase === "plan" && plan.phase === "creating_capsule")) ||
-    plan.customerPlanApplyConsent?.planRunId !== planRun.id) return false;
-  const sourceRow = await db.prepare("select record_json from sources where id=? and space_id=?")
-    .bind(sourceId, plan.workspaceId).first<{ record_json: string }>();
-  const source = sourceRow && parse<Record<string, unknown>>(sourceRow.record_json);
-  if (!source || source.id !== sourceId || source.workspaceId !== plan.workspaceId ||
-    source.ownerCapsuleId !== invocation.capsuleId || source.createdByInstallPlanId !== plan.id ||
-    source.status !== "active" || source.url !== plan.source.url ||
-    source.defaultRef !== plan.source.ref || source.defaultPath !== plan.source.path) return false;
-  const snapshotRow = await db.prepare("select record_json from source_snapshots where id=? and source_id=?")
-    .bind(planRun.sourceSnapshotId, sourceId).first<{ record_json: string }>();
-  const snapshot = snapshotRow && parse<Record<string, unknown>>(snapshotRow.record_json);
-  if (!snapshot || snapshot.id !== planRun.sourceSnapshotId || snapshot.sourceId !== sourceId ||
-    snapshot.workspaceId !== plan.workspaceId || typeof snapshot.archiveRef !== "string" ||
-    typeof snapshot.archiveDigest !== "string" || !digest.test(snapshot.archiveDigest) || snapshot.url !== plan.source.url ||
-    snapshot.ref !== plan.source.ref || snapshot.path !== plan.source.path ||
-    snapshot.resolvedCommit !== planRun.source.commit) return false;
+    plan.runnerComputeProvider !== "customer" || plan.delegateCapsuleId !== undefined ||
+    plan.operatorPlanApplyApproval !== undefined || plan.operatorExecutionReview !== undefined ||
+    (plan.planRunId !== planRun.id && !(invocation.phase === "plan" && plan.planRunId === undefined)) ||
+    plan.phase !== (invocation.phase === "apply" ? "reviewable" : "planning") ||
+    plan.customerPlanApplyConsent?.planRunId !== planRun.id ||
+    !Number.isSafeInteger(planRun.capsuleExecutionAuthorityEpoch)) return false;
+  // Check the live source assignment and execution fence together. An
+  // approved lease alone cannot authorize an app after re-adoption.
+  const evidence = await db.prepare(`select s.record_json as source_json,t.record_json as snapshot_json
+    from capsules c join sources s on c.source_id=s.id and c.space_id=s.space_id
+    join source_snapshots t on t.source_id=s.id
+    where c.id=? and c.space_id=? and c.install_config_id=? and c.execution_authority_epoch=?
+      and c.status='pending' and c.current_state_generation=0 and c.current_state_version_id is null
+      and s.id=? and s.status='active' and t.id=?`)
+    .bind(invocation.capsuleId, plan.workspaceId, plan.installConfigId, planRun.capsuleExecutionAuthorityEpoch!,
+      sourceId, planRun.sourceSnapshotId).first<{ source_json: string; snapshot_json: string }>();
+  if (!evidence || !reviewedInstallSourceMatches(planRun, plan,
+    parse<StoredSource>(evidence.source_json), parse<SourceSnapshot>(evidence.snapshot_json))) return false;
   if (invocation.phase === "apply") {
     if (planRun.policy?.status !== "passed" || !planRun.planDigest || !planRun.planArtifact?.digest)
       return false;
@@ -272,7 +279,7 @@ export async function writeD1CustomerRunnerApproval(
     join git_install_plans g on g.id=? and g.record_json=? and g.phase=?
     join customer_runner_registrations e on e.id=? and e.status='active'
     join connections k on k.id=e.connection_id and k.status='verified'
-    join workspaces w on w.id=r.space_id and w.management_state='active'
+    join workspaces w on w.id=r.space_id and w.management_state='active' and w.management_epoch=?
     where r.id=? and r.status='running' and r.lease_token=? and r.run_json=?
       and r.space_id=? and r.heartbeat_at+? > ?
       and e.profile_id=? and e.revision=? and e.owner_account_id=?
@@ -285,7 +292,7 @@ export async function writeD1CustomerRunnerApproval(
     on conflict do nothing`)
     .bind(invocationDigest,invocation.runId,leaseDigest,invocation.profileId,
       enrollment.id,consentDigest,JSON.stringify(invocation),approval.approvalId,expiresAt,now,
-      found.row.id,found.row.record_json,found.row.phase,enrollment.id,
+      found.row.id,found.row.record_json,found.row.phase,enrollment.id,found.row.management_epoch,
       invocation.runId,leaseToken,run.run_json,invocation.workspaceId,RUN_HEARTBEAT_STALE_MS,now,
       invocation.profileId,enrollment.revision,invocation.ownerAccountId,
       invocation.connectionRevision,invocation.executorId,invocation.imageDigest,
