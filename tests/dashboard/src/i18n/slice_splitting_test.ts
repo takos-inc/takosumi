@@ -1401,7 +1401,24 @@ describe("browser i18n slice loader", () => {
 
     // 1b. /apps/:id (app-overview scope) and /new?git=... (install scope) never load runs slice.
     const runsSliceKeys = Object.keys(jaRuns);
-    expect(runsSliceKeys.length).toBe(162);
+    // Four connection recovery hints are also needed on app and install
+    // error cards. Keep the detail dictionary out of both of those pages.
+    const sharedHints = [
+      "run.summary.connectionChangedHint", "run.summary.connectionSetupHint",
+      "run.summary.connectionVerificationHint", "run.summary.credentialServiceHint",
+    ] as const;
+    expect(runsSliceKeys.length).toBe(162 - sharedHints.length);
+    for (const scope of ["app-manage", "install-execution"] as const) {
+      const h = createHarness({ initialLocale: "ja", pathname: "/" });
+      await h.loader.ensurePageMessages(scope);
+      expect(h.requested).not.toContain("ja:runs");
+      for (const key of sharedHints) {
+        expect(runsSliceKeys).not.toContain(key);
+        expect(h.getDictionary()[key]).toBe(ja[key]);
+        expect(runsHarness.getDictionary()[key]).toBe(en[key]);
+      }
+      expect(h.getDictionary()["runError.runtimeSafetyMismatch"]).toBe(ja["runError.runtimeSafetyMismatch"]);
+    }
     for (const [scope, pathname, search] of [
       ["app-overview", "/apps/cap_1", ""],
       ["install", "/new", "?git=https://github.com/example/app"],

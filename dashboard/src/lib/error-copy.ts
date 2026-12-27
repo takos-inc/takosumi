@@ -42,6 +42,7 @@ const REASON_MESSAGES: Readonly<Record<string, MessageKey>> = {
   // 409 failed_precondition while the operator pauses member/transfer writes.
   app_ownership_mutations_frozen: "controlError.appOwnershipMutationsFrozen",
   destroy_connection_recovery_unproven: "app.uninstall.replacementUnproven",
+  runtime_safety_mismatch: "runError.runtimeSafetyMismatch",
   state_generation_mismatch: "controlError.stateGenerationMismatch",
   state_version_mismatch: "controlError.stateGenerationMismatch",
   capsule_configuration_identity_conflict: "controlError.compatibilityStale",

@@ -128,6 +128,41 @@ test("only a structured plan denial explains the spending and Runner settings", 
   }
 });
 
+test("app and install failures explain the recovery step without guessing a payer", () => {
+  const previous = locale();
+  try {
+    for (const lang of ["en", "ja"] as const) {
+      setLocale(lang);
+      for (const [code, key] of [
+        ["runtime_safety_mismatch", "runError.runtimeSafetyMismatch"],
+        ["credential_service_unavailable", "run.summary.credentialServiceHint"],
+        ["provider_connection_setup_required", "run.summary.connectionSetupHint"],
+        ["provider_connection_changed", "run.summary.connectionChangedHint"],
+        ["provider_connection_not_ready", "run.summary.connectionVerificationHint"],
+        ["opentofu_plan_failed", "runError.planFailed"],
+        ["opentofu_init_failed", "runError.initFailed"],
+        ["source_build_failed", "runError.sourceBuildFailed"],
+        ["provider_checksum_mismatch", "runError.providerChecksumMismatch"],
+        ["provider_package_unavailable", "runError.providerUnavailable"],
+        ["provider_protocol_mismatch", "runError.providerIncompatible"],
+        ["provider_platform_binary_unavailable", "runError.providerIncompatible"],
+      ] as const) {
+        const hint = runFailureHint(code);
+        expect(hint).toBe(t(key));
+        expect(hint).not.toContain(code);
+        expect(hint).not.toBe(t("run.summary.failedHint"));
+        expect(isPlanBillingDenial(code)).toBe(false);
+      }
+      expect(runFailureHint("opentofu_plan_failed", [{ message: "402 Payment Required" }]))
+        .toBe(t("runError.allowanceExhausted"));
+      expect(runFailureHint("runtime_safety_mismatch", [{ message: "402 Payment Required" }]))
+        .toBe(t("runError.runtimeSafetyMismatch"));
+    }
+  } finally {
+    setLocale(previous);
+  }
+});
+
 test("a resource precondition points to the app's setup and connections", () => {
   const previous = locale();
   const code = "opentofu_resource_precondition_failed";

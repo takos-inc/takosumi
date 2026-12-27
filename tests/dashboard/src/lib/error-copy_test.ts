@@ -27,6 +27,17 @@ test("both stale state guards explain that another change was applied first", ()
   }
 });
 
+test("a safety refusal sends the owner to history and resources without leaking control identifiers", () => {
+  const error = new ControlApiError(409, "failed_precondition", "Capsule private_id does not permit ApplyRun private_run", {
+    error: { details: { reason: "runtime_safety_mismatch" } },
+  });
+  for (const dictionary of [en, ja]) {
+    const hint = friendlyError(error, (key) => dictionary[key]).message;
+    expect(hint).toBe(dictionary["runError.runtimeSafetyMismatch"]);
+    expect(hint).not.toContain("private_");
+  }
+});
+
 test("uninstall connection recovery explains the proven reason without showing server prose", () => {
   for (const [connectionRecoveryFailure, key] of [
     ["replacement_unverified", "app.uninstall.replacementVerifyFirst"],

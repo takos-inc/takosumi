@@ -8,7 +8,8 @@
  *
  * Provider-access issues (`provider_connection_*`,
  * `credential_service_unavailable`) are classified earlier by RunView's
- * dedicated access-issue layer. Host extensions must contribute their own UI;
+ * dedicated access-issue layer. App and install cards share its hints.
+ * Host extensions must contribute their own UI;
  * this shared client never infers behavior from an extension error-code prefix.
  */
 import { t } from "../i18n/index.ts";
@@ -61,6 +62,18 @@ const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   apply_output_projection_failed: "runError.outputProjectionFailed",
   opentofu_resource_precondition_failed: "runError.resourcePreconditionFailed",
   required_output_not_declared: "installStore.problem.requiredOutput",
+  provider_connection_not_ready: "run.summary.connectionVerificationHint",
+  provider_connection_setup_required: "run.summary.connectionSetupHint",
+  provider_connection_changed: "run.summary.connectionChangedHint",
+  credential_service_unavailable: "run.summary.credentialServiceHint",
+  runtime_safety_mismatch: "runError.runtimeSafetyMismatch",
+  provider_checksum_mismatch: "runError.providerChecksumMismatch",
+  provider_package_unavailable: "runError.providerUnavailable",
+  provider_platform_binary_unavailable: "runError.providerIncompatible",
+  provider_protocol_mismatch: "runError.providerIncompatible",
+  opentofu_init_failed: "runError.initFailed",
+  source_build_failed: "runError.sourceBuildFailed",
+  opentofu_plan_failed: "runError.planFailed",
   plan_failed: "runError.planFailed",
   apply_failed: "runError.applyFailed",
   run_failed: "runError.runFailed",
