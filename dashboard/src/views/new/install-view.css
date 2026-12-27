@@ -10,11 +10,21 @@
 .iv-section-head { display: grid; gap: var(--tg-s-1); margin-bottom: var(--tg-s-5); }
 .iv-workbench > .tg-btn:last-child { justify-self: start; margin-top: var(--tg-s-5); white-space: nowrap; }
 .iv-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-3); margin-top: var(--tg-s-5); }
+.iv-workbench .iv-plan-failure-help { margin-block: var(--tg-s-3); }
+.iv-plan-failure-help { display: grid; gap: var(--tg-s-2); min-width: 0; max-width: 100%; font-size: var(--tg-fs-sm); font-weight: 400; overflow-wrap: anywhere; }
+.iv-plan-failure-help p { margin: 0; }
+.iv-plan-run-link { min-width: 0; }
+.iv-plan-run-link .tg-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.iv-plan-failure-actions { display: flex; flex-wrap: wrap; gap: var(--tg-s-2); min-width: 0; }
+.iv-plan-failure-actions .tg-btn { min-width: 0; max-width: 100%; margin: 0; white-space: normal; overflow-wrap: anywhere; }
 
 @media (max-width: 39.99rem) {
   .iv-workbench { padding: var(--tg-s-4); }
   .iv-action-row { align-items: stretch; flex-direction: column; }
   .iv-action-row .tg-btn { width: 100%; justify-content: center; }
+  .iv-plan-failure-actions { flex-direction: column; }
+  .iv-plan-run-link .tg-btn { width: 100%; }
+  .iv-plan-failure-actions .tg-btn { width: 100%; }
 }
 
 /* One app before it is installed: its identity, provenance and one Install. */

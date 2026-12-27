@@ -33,6 +33,7 @@ import {
   type AppHandoff,
 } from "../../lib/app-handoff.ts";
 import { appPageHref } from "../../lib/app-url.ts";
+import { WORKSPACE_BILLING_ROUTE } from "../../lib/billing-return-url.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import {
   cancelDashboardRecovery,
@@ -818,6 +819,9 @@ function AttemptProblem(props: {
   const canShowDiscard = () => view().canDiscard || discarding();
   const diagnostic = () => props.attempt.response()?.installPlan.diagnostic;
   const code = () => view().invalidated ?? view().retryCode ?? diagnostic()?.code;
+  const planFailure = () => (view().stage === "failed" || view().stage === "retry") && code() === "plan_run_failed";
+  const planRunId = () => props.attempt.response()?.installPlan.planRunId;
+  const compute = () => props.attempt.response()?.installPlan.runnerComputeProvider;
   const billingDiagnostics = () => diagnostic() ? [diagnostic()!] : undefined;
   const readOnlyPayment = () => billingReadOnly() && isBillingOrPaymentFailure(code(), billingDiagnostics());
   const title = () => {
@@ -857,6 +861,35 @@ function AttemptProblem(props: {
           )}
         </Show>
       </div>
+      <Show when={planFailure()}>
+        <div class="iv-plan-failure-help" data-testid="install-plan-failure-help">
+          <Show when={planRunId()}>
+            {(runId) => {
+              const path = () => `/runs/${encodeURIComponent(runId())}`;
+              return <div class="iv-plan-run-link"><Button variant="secondary" href={appendAppHandoff(path(), props.handoff) ?? path()}
+                target="_blank" rel="noopener noreferrer" icon={<ExternalLink size={16} />}>
+                {t("installStore.problem.openRun")}
+              </Button></div>;
+            }}
+          </Show>
+          <p>{t(planRunId() ? "installStore.problem.planRunHint" : "installStore.problem.planNoRunHint")}</p>
+          <Show when={compute() === "operator"}><p>{t("installStore.problem.planSpendingOperator")}</p></Show>
+          <Show when={compute() === "customer"}><p>{t("installStore.problem.planSpendingCustomer")}</p></Show>
+          <div class="iv-plan-failure-actions">
+            <Button variant="ghost" href="/connections" target="_blank" rel="noopener noreferrer">
+              {t("installStore.problem.checkConnections")}
+            </Button>
+            <Button variant="ghost" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+              {t("installStore.runnerSettings")}
+            </Button>
+            <Show when={compute() === "operator"}>
+              <Button variant="ghost" href={WORKSPACE_BILLING_ROUTE} target="_blank" rel="noopener noreferrer">
+                {t("installStore.problem.checkUsage")}
+              </Button>
+            </Show>
+          </div>
+        </div>
+      </Show>
       <Show when={executionProblem(code())?.action === "connections"}>
         <Button href="/connections" variant="primary" target="_blank" rel="noopener noreferrer">
           {t("nav.connections")}
@@ -973,7 +1006,7 @@ function AttemptProblem(props: {
           <Button variant="ghost" href="/new">{t("installStore.chooseAnother")}</Button>
         </Show>
         {/* A failed Plan's reason and logs are on its run's page. */}
-        <Show when={view().stage === "failed" ? props.attempt.response()?.installPlan.planRunId : undefined}>
+        <Show when={view().stage === "failed" && !planFailure() ? planRunId() : undefined}>
           {(runId) => {
             const path = () => `/runs/${encodeURIComponent(runId())}`;
             return (

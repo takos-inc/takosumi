@@ -4940,6 +4940,133 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         options: { modulePath: ".", runnerProfileId: "portable-customer" },
       });
     });
+    test("failed Plan without a Run does not invent logs or a detail link", async ({ page }) => {
+      const f = await detailFixture(page, base, false, false, "not_applicable", {
+        failAt: { phase: "reviewable", code: "plan_run_failed", message: "private-fixture-diagnostic-must-not-render" },
+      });
+      let starts = 0;
+      await page.route("**/api/v1/install-plans", route => {
+        const request = route.request();
+        if (request.method() !== "POST") return route.fallback();
+        const reply = f.attempts.handle({ method: "POST", path: new URL(request.url()).pathname,
+          body: request.postDataJSON(), idempotencyKey: request.headers()["idempotency-key"] });
+        expect(reply?.status).toBe(201);
+        starts++;
+        return route.fulfill({ status: reply!.status, json: reply!.json });
+      });
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.goto(sourceUrl);
+      await page.getByRole("button", { name: "Install", exact: true }).click();
+      const help = page.getByTestId("install-plan-failure-help");
+      await expect(help).toBeVisible();
+      await expect(page.getByTestId("install-progress")).toContainText("We couldn't work out what this app would create");
+      await expect(help).toContainText("A task that never started has no logs");
+      await expect(help.getByRole("link", { name: "View Run failure reason" })).toHaveCount(0);
+      await expect(help.getByRole("link", { name: "Check connections" })).toHaveAttribute("href", "/connections");
+      await expect(help.getByRole("link", { name: "Open execution settings" })).toHaveAttribute("href", "/account#runner-settings");
+      await expect(help.getByRole("link", { name: "Check usage and limit" })).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(await page.locator("body").innerText()).not.toContain("private-fixture-diagnostic-must-not-render");
+      expect(f.mutations).not.toContain(applyMutation);
+      expect(starts).toBe(1);
+    });
+    test("opening a failed Plan Run keeps the same input sheet and never retries paid work", async ({ page }) => {
+      const f = await detailFixture(page, base, false, false, "not_applicable", {
+        failAt: { phase: "reviewable", code: "plan_run_failed", message: "private-runner-fixture" },
+      });
+      let starts = 0;
+      await page.route("**/api/v1/install-plans", route => {
+        const request = route.request();
+        if (request.method() !== "POST") return route.fallback();
+        const reply = f.attempts.handle({ method: "POST", path: new URL(request.url()).pathname,
+          body: request.postDataJSON(), idempotencyKey: request.headers()["idempotency-key"] });
+        expect(reply?.status).toBe(201);
+        starts++;
+        f.attempts.latest()!.planRunId = planId;
+        return route.fulfill({ status: reply!.status, json: reply!.json });
+      });
+      await page.goto(sourceUrl);
+      const sheet = await openInstallSheet(page);
+      const help = sheet.getByTestId("install-plan-failure-help");
+      await expect(help).toContainText("The Run details show why it failed");
+      let run = help.getByRole("link", { name: "View Run failure reason" });
+      await expect(run).toHaveAttribute("href", `/runs/${planId}`);
+      await expect(run).toHaveAttribute("target", "_blank");
+      await expect(run).toHaveAttribute("rel", /noopener noreferrer/u);
+      await page.getByRole("button", { name: "User menu" }).click();
+      await page.getByRole("button", { name: "日本語", exact: true }).click();
+      await page.getByRole("button", { name: "ユーザーメニュー" }).click();
+      run = help.getByRole("link", { name: "Run の失敗理由を見る" });
+      await expect(run).toBeVisible();
+      await expect(help).toContainText("処理開始前はログがない場合があります");
+      for (const [width, height, textSize] of [[854, 729, "200%"], [427, 365, "100%"]] as const) {
+        await page.setViewportSize({ width, height });
+        await page.evaluate((size) => { document.documentElement.style.fontSize = size; }, textSize);
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+          .toBeLessThanOrEqual(1);
+        const box = await run.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
+        if (width === 854) {
+          const tabsTop = await page.locator(".mobile-tabs").evaluate((tabs) => tabs.getBoundingClientRect().top);
+          expect(box!.y + box!.height).toBeLessThanOrEqual(tabsTop + 1);
+        }
+        await page.screenshot({ path: test.info().outputPath(`failed-plan-reason-${width}.png`) });
+      }
+      const before = [...f.mutations];
+      const popupPromise = page.waitForEvent("popup");
+      await run.click();
+      const popup = await popupPromise;
+      await expect(popup).toHaveURL(new RegExp(`/runs/${planId}$`, "u"));
+      await popup.close();
+      await expect(sheet).toBeVisible();
+      expect(starts).toBe(1);
+      expect(f.mutations).toEqual(before);
+      expect(f.mutations).not.toContain(applyMutation);
+      expect(await page.locator("body").innerText()).not.toContain("private-runner-fixture");
+    });
+    test("failed Takoserver Plan separates Run reason, execution settings and spending review", async ({ page }) => {
+      const f = await detailFixture(page, base, false, false, "estimated", {
+        runnerComputeProvider: "operator",
+        failAt: { phase: "reviewable", code: "plan_run_failed" },
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans" &&
+        url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
+          operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "failed-plan-price" } } } }));
+      await page.route("**/api/v1/install-plans", route => {
+        const request = route.request();
+        if (request.method() !== "POST") return route.fallback();
+        const reply = f.attempts.handle({ method: "POST", path: new URL(request.url()).pathname,
+          body: request.postDataJSON(), idempotencyKey: request.headers()["idempotency-key"] });
+        expect(reply?.status).toBe(201);
+        f.attempts.latest()!.planRunId = planId;
+        return route.fulfill({ status: reply!.status, json: reply!.json });
+      });
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      const preparation = page.getByTestId("install-execution-consent");
+      await expect(preparation).toContainText("$0.10");
+      expect(f.attempts.log.creates).toHaveLength(0);
+      await preparation.getByRole("button", { name: /Approve execution charges and continue/u }).click();
+      const planReview = page.getByTestId("install-paid-plan-review");
+      await expect(planReview).toContainText("$0.10");
+      await planReview.locator("..").getByRole("button", { name: /Approve execution charges and install/u }).click();
+      const help = page.getByTestId("install-plan-failure-help");
+      await expect(help).toContainText("Takoserver execution charges and your spending limit");
+      await expect(help.getByRole("link", { name: "View Run failure reason" }))
+        .toHaveAttribute("href", `/runs/${planId}`);
+      await expect(help.getByRole("link", { name: "Check usage and limit" }))
+        .toHaveAttribute("href", "/account/billing");
+      await expect(help.getByRole("link", { name: "Open execution settings" }))
+        .toHaveAttribute("href", "/account#runner-settings");
+      await expect(help.getByRole("link", { name: "Check connections" }))
+        .toHaveAttribute("href", "/connections");
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.mutations).not.toContain(applyMutation);
+    });
     test("a reopened attempt is read only until the person continues", async ({ page }) => {
       await page.clock.install();
       const mutationDispatches = await observeInstallMutationDispatches(page);

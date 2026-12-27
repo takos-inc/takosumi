@@ -36,6 +36,7 @@ import {
 } from "../../components/ui/index.ts";
 import { ensurePageMessages, locale, t, type MessageKey } from "../../i18n/index.ts";
 import { appendAppHandoff, type AppHandoff } from "../../lib/app-handoff.ts";
+import { WORKSPACE_BILLING_ROUTE } from "../../lib/billing-return-url.ts";
 import { appPageHref } from "../../lib/app-url.ts";
 import { appStateSentence } from "../../lib/app-page.ts";
 import { getCapsuleApp } from "../../lib/control-api-app-view.ts";
@@ -229,6 +230,9 @@ function ProgressLine(props: {
     kind !== "paused" && kind !== "replanPaused" && kind !== "failed";
   const showProgressCard = (kind: InstallProgress) =>
     !working(kind) || isActivelyWorking(props.attempt);
+  const planFailure = () => view().retryCode === "plan_run_failed";
+  const planRunId = () => props.attempt.response()?.installPlan.planRunId;
+  const compute = () => props.attempt.response()?.installPlan.runnerComputeProvider;
   return (
     <>
     <Show when={!props.hidden && (view().stage === "choose_module" || connectionOrLink(view().applyBlock))}>
@@ -248,6 +252,32 @@ function ProgressLine(props: {
               data-progress={kind()}
             >
               <span>{stoppedText(kind())}</span>
+              <Show when={kind() === "failed" && planFailure()}>
+                <div class="iv-plan-failure-help" data-testid="install-plan-failure-help">
+                  <Show when={planRunId()}>
+                    {(runId) => <div class="iv-plan-run-link"><Button variant="secondary" size="sm" href={runDetailsHref(runId(), props.handoff)}
+                      target="_blank" rel="noopener noreferrer" icon={<ExternalLink size={16} />}>
+                      {t("installStore.problem.openRun")}
+                    </Button></div>}
+                  </Show>
+                  <p>{t(planRunId() ? "installStore.problem.planRunHint" : "installStore.problem.planNoRunHint")}</p>
+                  <Show when={compute() === "operator"}><p>{t("installStore.problem.planSpendingOperator")}</p></Show>
+                  <Show when={compute() === "customer"}><p>{t("installStore.problem.planSpendingCustomer")}</p></Show>
+                  <div class="iv-plan-failure-actions">
+                    <Button variant="ghost" size="sm" href="/connections" target="_blank" rel="noopener noreferrer">
+                      {t("installStore.problem.checkConnections")}
+                    </Button>
+                    <Button variant="ghost" size="sm" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+                      {t("installStore.runnerSettings")}
+                    </Button>
+                    <Show when={compute() === "operator"}>
+                      <Button variant="ghost" size="sm" href={WORKSPACE_BILLING_ROUTE} target="_blank" rel="noopener noreferrer">
+                        {t("installStore.problem.checkUsage")}
+                      </Button>
+                    </Show>
+                  </div>
+                </div>
+              </Show>
               <Button
                 type="button"
                 variant="secondary"
@@ -267,7 +297,7 @@ function ProgressLine(props: {
                 {kind() === "failed" ? t("installStore.problem.retry") : t("installStore.continue")}
               </Button>
               {/* A failed Plan's reason and logs are on its run's page. */}
-              <Show when={kind() === "failed" ? props.attempt.response()?.installPlan.planRunId : undefined}>
+              <Show when={kind() === "failed" && !planFailure() ? planRunId() : undefined}>
                 {(runId) => (
                   <Button variant="ghost" size="sm" href={runDetailsHref(runId(), props.handoff)} icon={<ExternalLink size={16} />}>
                     {t("installStore.runDetails")}
