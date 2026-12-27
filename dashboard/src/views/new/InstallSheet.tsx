@@ -496,6 +496,17 @@ function PlanPreview(props: {
   const showInlineHint = () => showSubmitInstall() && !connectionOrLink(block()) &&
     (handoff() || !(props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
       view().readyToConfirm));
+  // Connection and Interface hints live above the form. A disabled
+  // Install action still needs their reason, alongside any visible price.
+  const installDescription = () => {
+    const hint = handoff() && view().readyToConfirm
+      ? "iv-background-note"
+      : (connectionOrLink(block()) || showInlineHint()) && block() && !view().progress
+      ? APPLY_REASON_ID : undefined;
+    const price = props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
+      (!included() || billingReadOnly()) ? "iv-install-price-summary" : undefined;
+    return [hint, price].filter(Boolean).join(" ") || undefined;
+  };
   const planned = () => (
     <details class="iv-disclosure iv-resource-disclosure" data-testid="install-planned-resources" ref={(element) => revealWhen(element, () => props.attempt.sheet()?.resources.some((resource) => !resource.allowed))}>
       <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>
@@ -555,11 +566,7 @@ function PlanPreview(props: {
                 variant="primary"
                 size="lg"
                 busy={props.attempt.submitPending() || props.attempt.confirming() || props.attempt.mutating() === "continue"}
-                aria-describedby={handoff() && view().readyToConfirm
-                  ? "iv-background-note"
-                  : props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
-                    (!included() || billingReadOnly()) ? "iv-install-price-summary"
-                  : showInlineHint() && block() && !view().progress ? APPLY_REASON_ID : undefined}
+                aria-describedby={installDescription()}
                 disabled={
                   props.composing ||
                   !view().readyToConfirm ||

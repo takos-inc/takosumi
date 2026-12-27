@@ -177,7 +177,10 @@ describe("attempt-driven install page", () => {
     expect(inputHint).toContain('style={{ visibility: inputHint() ? "visible" : "hidden" }}');
     expect(preview).toContain('id="iv-background-note"');
     expect(preview).toContain("const handoff = () => canHandOffInstall(props.attempt.response(), props.attempt.drafts())");
-    expect(preview).toContain("aria-describedby={handoff() && view().readyToConfirm");
+    expect(preview).toContain("aria-describedby={installDescription()}");
+    expect(preview).toContain("handoff() && view().readyToConfirm");
+    expect(preview).toContain("connectionOrLink(block()) || showInlineHint()");
+    expect(preview).toContain("[hint, price].filter(Boolean)");
     expect(preview).toContain('id="iv-install-price-summary"');
     expect(preview).toContain('? "iv-background-note"');
     expect(preview).toContain('? "iv-install-price-summary"');
