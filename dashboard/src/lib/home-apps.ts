@@ -7,17 +7,21 @@ import type { CapsuleAppReadOptions } from "./control-api-app-view.ts";
 import { currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "./workspace-state.ts";
 import { openableScreens, type AppState } from "./app-screens.ts";
 import { locale } from "../i18n/index.ts";
+import type { UnfinishedOwnerAttempt } from "./home-install-attempts.ts";
 
 const loadAppViewApi = routeModule(() => import("./control-api-app-view.ts"));
 
-export interface UnfinishedInstall {
+export type UnfinishedInstall = UnfinishedOwnerAttempt | {
+  readonly kind: "app";
   readonly id: string;
   readonly name: string;
   readonly state: "installing" | "needs_attention";
-}
+};
 
 /** Explicit Manage read. The launcher projection never supplies these rows. */
-export async function readUnfinishedInstalls(signal: AbortSignal, isCurrent: () => boolean): Promise<readonly UnfinishedInstall[]> {
+export async function readUnfinishedInstalls(
+  subject: string, signal: AbortSignal, isCurrent: () => boolean,
+): Promise<readonly UnfinishedInstall[]> {
   const candidates: AccessibleApp[] = [];
   const ids = new Set<string>();
   const cursors = new Set<string>();
@@ -58,9 +62,13 @@ export async function readUnfinishedInstalls(signal: AbortSignal, isCurrent: () 
       (view.state !== "installing" && view.state !== "needs_attention")) continue;
     const display = view.displayName;
     const name = (typeof display === "string" ? display : display?.[locale()] ?? display?.ja ?? display?.en)?.trim() || view.name;
-    checked.push({ id: view.capsuleId, name, state: view.state });
+    checked.push({ kind: "app", id: view.capsuleId, name, state: view.state });
   }
-  return checked;
+  if (!isCurrent()) return [];
+  const { readOwnerUnfinishedAttempts } = await import("./home-install-attempts.ts");
+  const attempts = await readOwnerUnfinishedAttempts(subject, signal, isCurrent);
+  if (!isCurrent()) return [];
+  return [...checked, ...attempts];
 }
 
 /** Home read model and compatibility adapter for older Takosumi servers. */

@@ -82,10 +82,10 @@ const STATE_MARK: Readonly<Partial<Record<AppState, { readonly label: MessageKey
 };
 
 export default function AppListView() {
-  return <Page title={t("apps.title")}>{() => <Inner />}</Page>;
+  return <Page title={t("apps.title")}>{(session) => <Inner subject={session().subject} />}</Page>;
 }
 
-function Inner() {
+function Inner(props: { readonly subject: string }) {
   const location = useLocation();
   const browse = useTabBrowse(location.state);
   const navigate = useNavigate();
@@ -362,7 +362,7 @@ function Inner() {
     setRecoveryFailed(false);
     setRecoveryLoading(true);
     try {
-      const rows = await readUnfinishedInstalls(controller.signal, isCurrent);
+      const rows = await readUnfinishedInstalls(props.subject, controller.signal, isCurrent);
       if (isCurrent()) setRecoveryRows(rows);
     } catch {
       if (isCurrent()) setRecoveryFailed(true);
@@ -636,9 +636,18 @@ function Inner() {
                   {(rows) => <Show when={rows().length > 0} fallback={<p role="status">{t("apps.unfinished.empty")}</p>}>
                     <ul>
                       <For each={rows()}>{(row) => <li>
-                        <span>{row.name} · {t(row.state === "needs_attention" ? "apps.state.needsAttention" : "apps.state.installing")}</span>{" "}
-                        <Button href={appPageHref(row.id)} variant="secondary" size="sm"
-                          aria-label={t("apps.manageAria", { name: row.name })}>{t("common.details")}</Button>
+                        <span>{row.name} · {t(row.kind === "attempt"
+                          ? row.state === "failed" ? "apps.unfinished.failed" : "apps.unfinished.paused"
+                          : row.state === "needs_attention" ? "apps.state.needsAttention" : "apps.state.installing")}</span>{" "}
+                        <Button href={row.kind === "attempt" ? `/new?installPlan=${encodeURIComponent(row.id)}` : appPageHref(row.id)}
+                          variant="secondary" size="sm"
+                          aria-label={`${t(row.kind === "attempt"
+                            ? row.action === "start_again" ? "apps.unfinished.startAgain" : "installStore.continue"
+                            : "common.details")}: ${row.name}`}>
+                          {t(row.kind === "attempt"
+                            ? row.action === "start_again" ? "apps.unfinished.startAgain" : "installStore.continue"
+                            : "common.details")}
+                        </Button>
                       </li>}</For>
                     </ul>
                   </Show>}

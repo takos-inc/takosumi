@@ -32,12 +32,19 @@ async function openHome(page: Page) {
   return page.getByTestId("home-apps");
 }
 
+async function emptyUnfinishedHistory(page: Page): Promise<void> {
+  await page.route(url => url.pathname === "/api/v1/install-plans" &&
+    url.searchParams.get("includeFailed") === "1", route =>
+    route.fulfill({ json: { includeFailed: true, installPlans: [] } }));
+}
+
 export function registerHomeSearchCases(mode: string): void {
   test.describe("Home server search", () => {
     test.skip(mode !== "portable", "synthetic account fixtures; no live account reads");
 
     test("Manage finds only reverified owner initial installs on request, across account pages", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await emptyUnfinishedHistory(page);
       await page.setViewportSize({ width: 375, height: 812 });
       const reads: string[] = [];
       const details: string[] = [];
@@ -82,7 +89,7 @@ export function registerHomeSearchCases(mode: string): void {
       await home.getByRole("button", { name: "Find unfinished installations" }).click();
       const recovery = home.getByTestId("home-unfinished-installs");
       await expect(recovery.getByText("Failed paid Plan", { exact: false })).toBeVisible();
-      await expect(recovery.getByRole("link", { name: "Manage Failed paid Plan" })).toHaveAttribute("href", "/apps/draft_owner");
+      await expect(recovery.getByRole("link", { name: "Details: Failed paid Plan" })).toHaveAttribute("href", "/apps/draft_owner");
       await expect(recovery).not.toContainText("Another account");
       await expect(recovery).not.toContainText("Role changed");
       await expect(recovery).not.toContainText("Access changed");
@@ -91,6 +98,91 @@ export function registerHomeSearchCases(mode: string): void {
       expect(writes).toEqual([]);
       await expect(home.getByTestId("home-app")).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    });
+
+    test("Manage reopens the owner's failed or paused pre-app setup without starting work", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const plan = (id: string, name: string, phase: string, createdBy = "sub_portable_e2e", capsuleId?: string) => ({
+        installPlan: { id, createdBy, phase, capsule: { name }, ...(capsuleId ? { capsuleId } : {}) },
+        userAction: phase === "failed" ? { kind: "retry", restart: true, code: "source_sync_failed" } : { kind: "provide_inputs" },
+      });
+      const failed = plan("gip_failed", "Failed Plan", "failed");
+      const paused = plan("gip_paused", "Paused Plan", "awaiting_input");
+      const transferred = plan("gip_transferred", "Other person", "failed", "another_account");
+      const attached = plan("gip_attached", "Has app", "reviewable", "sub_portable_e2e", "cap_attached");
+      const revoked = plan("gip_revoked", "Access removed", "failed");
+      const historyReads: string[] = [];
+      const exactReads: string[] = [];
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/"))
+          writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        ...(new URL(route.request().url()).searchParams.get("projection") === "home" ? { projection: "home" } : {}), apps: [],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/install-plans" &&
+        url.searchParams.get("includeFailed") === "1", route => {
+        const url = new URL(route.request().url());
+        historyReads.push(url.search);
+        return route.fulfill({ json: url.searchParams.has("cursor")
+          ? { includeFailed: true, installPlans: [revoked] }
+          : { includeFailed: true, installPlans: [failed, paused, transferred, attached], nextCursor: "next" } });
+      });
+      await page.route(url => /^\/api\/v1\/install-plans\/gip_/u.test(url.pathname), route => {
+        const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        exactReads.push(id);
+        if (id === "gip_revoked") return route.fulfill({ status: 403, json: { error: { code: "forbidden" } } });
+        const result = [failed, paused, transferred, attached].find((entry) => entry.installPlan.id === id);
+        return route.fulfill({ json: result ?? { error: { code: "not_found" } }, status: result ? 200 : 404 });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      expect(historyReads).toEqual([]);
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      const recovery = home.getByTestId("home-unfinished-installs");
+      await expect(recovery.getByRole("link", { name: "Review restart: Failed Plan" }))
+        .toHaveAttribute("href", "/new?installPlan=gip_failed");
+      await expect(recovery.getByRole("link", { name: "Continue: Paused Plan" }))
+        .toHaveAttribute("href", "/new?installPlan=gip_paused");
+      await expect(recovery).toContainText("Failed Plan · Failed");
+      await expect(recovery).toContainText("Paused Plan · Paused");
+      await expect(recovery).not.toContainText("Other person");
+      await expect(recovery).not.toContainText("Has app");
+      await expect(recovery).not.toContainText("Access removed");
+      expect(historyReads).toEqual(["?open=1&includeFailed=1", "?open=1&includeFailed=1&cursor=next"]);
+      expect(exactReads).toEqual(["gip_failed", "gip_paused", "gip_revoked"]);
+      expect(writes).toEqual([]);
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+    });
+
+    test("Manage refuses an unacknowledged or repeated pre-app history page", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const plan = { installPlan: { id: "gip_repeat", createdBy: "sub_portable_e2e", phase: "failed",
+        capsule: { name: "Repeated setup" } }, userAction: { kind: "retry", restart: true } };
+      let acknowledged = false;
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        ...(new URL(route.request().url()).searchParams.get("projection") === "home" ? { projection: "home" } : {}), apps: [],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/install-plans" &&
+        url.searchParams.get("includeFailed") === "1", route => {
+        const cursor = new URL(route.request().url()).searchParams.get("cursor");
+        return route.fulfill({ json: acknowledged
+          ? { includeFailed: true, installPlans: [plan], ...(cursor ? {} : { nextCursor: "next" }) }
+          : { installPlans: [] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans/gip_repeat", route =>
+        route.fulfill({ json: plan }));
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      const recovery = home.getByTestId("home-unfinished-installs");
+      await expect(recovery.getByRole("alert")).toBeVisible();
+      await expect(recovery.getByRole("link")).toHaveCount(0);
+      acknowledged = true;
+      await recovery.getByRole("button", { name: "Retry" }).click();
+      await expect(recovery.getByRole("alert")).toBeVisible();
+      await expect(recovery.getByRole("link")).toHaveCount(0);
     });
 
     test("Manage refuses a duplicate account page instead of showing a stale recovery link", async ({ page }) => {
@@ -113,6 +205,7 @@ export function registerHomeSearchCases(mode: string): void {
 
     test("Manage keeps installed tiles and defers unfinished history until Find is pressed", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await emptyUnfinishedHistory(page);
       let historyReads = 0;
       await page.route(url => url.pathname === "/api/v1/apps", route => {
         const url = new URL(route.request().url());
