@@ -1190,15 +1190,23 @@ test("CloudflareContainerDriver fails closed on operator compute, untrusted imag
         { ...control, runLease: { runId: "apply_1", leaseToken: "lease_apply_1" } },
         approval,
         async (_receipt, transport) => {
+          await transport.fetch(new Request("https://opentofu-runner.internal/runs/plan_1/provider-lockfile/restore", {
+            method: "PUT", headers: { "content-type": "application/vnd.opentofu.lock.hcl" }, body: "lock-file",
+          }));
           await transport.fetch(
             new Request("https://opentofu-runner.internal/runs/apply_1", {
-              method: "POST",
+              method: "POST", headers: { "x-takosumi-provider-lock-restore-digest": `sha256:${"c".repeat(64)}` },
               body: "{}",
             }),
           );
         },
       ),
     ).rejects.toThrow("relay request failed");
+    expect(mock.relayCalls.some(call => call.method === "PUT" &&
+      call.path === "/runs/plan_1/provider-lockfile/restore" &&
+      call.headers["x-takosumi-provider-lock-restore-digest"] === undefined)).toBe(true);
+    expect(mock.relayCalls.some(call => call.method === "POST" && call.path === "/runs/apply_1" &&
+      call.headers["x-takosumi-provider-lock-restore-digest"] === `sha256:${"c".repeat(64)}`)).toBe(true);
     // Must NOT delete prematurely on indeterminate apply; stays available for reconciliation.
     expect(mock.retiredIds).toEqual([]);
     expect(mock.instances.size).toBe(1);

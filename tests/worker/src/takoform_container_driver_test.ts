@@ -672,6 +672,40 @@ test("customer Container host relays only exact source and compatibility read ro
   }
 });
 
+test("Takoform mutation relay permits lock preparation and forwards its marker only on Apply", async () => {
+  const profileId = "oci-" + "d".repeat(64);
+  const nowMs = Date.now();
+  const host = createMockTakoformV2Host();
+  const relayed: { method: string; path: string; digest: string | null }[] = [];
+  const driver = createTakoformContainerDriver({
+    hostOrigin: HOST_ORIGIN, profileId, imageRef: IMAGE_REF, imageDigest: IMAGE_DIGEST,
+    relayOrigin: RELAY_ORIGIN, imagePolicy: makeImagePolicy(),
+    contextForRun: async () => ({ storage: new FakeDoStorage() }),
+    resolveCredentials: async () => ({ connection: makeTakoformConnection(), token: HOST_API_TOKEN,
+      relayToken: RELAY_BEARER_TOKEN }),
+    hostFetch: host.hostFetch,
+    relayFetch: { async fetch(request) {
+      relayed.push({ method: request.method, path: new URL(request.url).pathname,
+        digest: request.headers.get("x-takosumi-provider-lock-restore-digest") });
+      return new Response("ok", { status: 200 });
+    } },
+    now: () => nowMs,
+  });
+  const invocation = makeInvocation(profileId, { phase: "apply", runId: "apply_1", planRunId: "plan_1" });
+  await driver.withTask(invocation, makeControl(invocation.runId, nowMs), makeApproval(nowMs), async (_receipt, transport) => {
+    expect((await transport.fetch(new Request("https://opentofu-runner.internal/runs/plan_1/provider-lockfile/restore", {
+      method: "PUT", headers: { "content-type": "application/vnd.opentofu.lock.hcl" }, body: "lock-file",
+    }))).status).toBe(200);
+    expect((await transport.fetch(new Request("https://opentofu-runner.internal/runs/plan_1", {
+      method: "POST", headers: { "x-takosumi-provider-lock-restore-digest": `sha256:${"e".repeat(64)}` }, body: "{}",
+    }))).status).toBe(200);
+  });
+  expect(relayed).toEqual([
+    { method: "PUT", path: "/v1/containers/cnt_1/runs/plan_1/provider-lockfile/restore", digest: null },
+    { method: "POST", path: "/v1/containers/cnt_1/runs/plan_1", digest: `sha256:${"e".repeat(64)}` },
+  ]);
+});
+
 test("TakoformContainerDriver launches private Container/2.0.0/ (async 202 + poll), enforces secret hygiene, and guarantees teardown", async () => {
   const nowMs = Date.parse(TIME);
   const profileId = "oci-" + "b".repeat(64);

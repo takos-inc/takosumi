@@ -35,6 +35,7 @@ import { createCloudflareD1OpenTofuControlStore } from "./d1_opentofu_store.ts";
 import { executionEvidenceAuthorityFromEnv } from "./deploy_control_seam.ts";
 import { runOwnerReceiptContext } from "./run_owner_receipts.ts";
 import { readBoundedResponseBytes } from "./runner_artifact_reads.ts";
+import { RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER } from "../../deploy/shared/runner-task-protocol.ts";
 import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
 import { STORED_RUN_LEASE_HEADER } from "./stored-service-owner-context.ts";
 
@@ -539,6 +540,8 @@ function allowedRelayPath(
   if (method === "GET" && /^\/artifacts\/(tfplan|tfplan-json|tf-lockfile|tfstate)$/u.test(suffix)) {
     return true;
   }
+  if ((invocation.phase === "apply" || invocation.phase === "destroy") && method === "PUT" &&
+      suffix === "/provider-lockfile/restore") return true;
   if (
     method === "PUT" &&
     ["/source-archive/restore", "/artifacts/tfplan", "/artifacts/tfstate"].includes(suffix)
@@ -1510,6 +1513,7 @@ export function createTakoformContainerDriver(
 
       // 6. Relay single-run OpenTofu traffic and guarantee Container/2.0.0/ teardown on finish or error.
       let submitted = false;
+      let providerLockRestoreAttempted = false;
       try {
         await control.checkClaim();
         const receipt: ContainerReceipt = Object.freeze({
@@ -1543,10 +1547,25 @@ export function createTakoformContainerDriver(
             if (isRunSubmit && submitted) {
               throw new TakoformContainerDriverError("relay_unavailable", "Duplicate run submission refused");
             }
+            if (request.method === "PUT" && path.endsWith("/provider-lockfile/restore") &&
+              ((invocation.phase !== "apply" && invocation.phase !== "destroy") || submitted || providerLockRestoreAttempted ||
+                request.headers.has(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER))) {
+              throw new TakoformContainerDriverError("relay_unavailable", "Provider lock restore is not an admitted preparation");
+            }
             const headers = new Headers();
             for (const name of SAFE_RELAY_HEADERS) {
               const value = request.headers.get(name);
               if (value !== null) headers.set(name, value);
+            }
+            headers.delete(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER);
+            const lockDigest = isRunSubmit &&
+              (invocation.phase === "apply" || invocation.phase === "destroy")
+              ? request.headers.get(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER) : null;
+            if (lockDigest !== null) {
+              if (!/^sha256:[a-f0-9]{64}$/u.test(lockDigest)) {
+                throw new TakoformContainerDriverError("relay_unavailable", "Provider lock restore marker is invalid");
+              }
+              headers.set(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER, lockDigest);
             }
             // Only the distinct relay bearer crosses to the private relay;
             // the customer's Takoform Host token never leaves the controller.
@@ -1567,6 +1586,9 @@ export function createTakoformContainerDriver(
             );
             if (isRunSubmit) {
               submitted = true;
+            }
+            if (request.method === "PUT" && path.endsWith("/provider-lockfile/restore")) {
+              providerLockRestoreAttempted = true;
             }
             let response: Response;
             try {

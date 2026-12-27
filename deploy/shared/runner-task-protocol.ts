@@ -15,6 +15,8 @@ const digest = /^sha256:[a-f0-9]{64}$/u;
 const id = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 const ticketKeys = "approvalDigest,expiresAt,imageDigest,phase,planRunId,profileId,runId";
 const phases: readonly string[] = ["plan", "apply", "destroy", "source_sync", "compatibility_check"];
+export const RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER =
+  "x-takosumi-provider-lock-restore-digest";
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -74,6 +76,8 @@ export function runnerTaskRoute(
   if (ticket.phase === "compatibility_check")
     return method === "PUT" && suffix === "/source-archive/restore" ? "prepare" : undefined;
   if (method === "GET" && /^\/artifacts\/(tfplan|tfplan-json|tf-lockfile|tfstate)$/u.test(suffix)) return "read";
+  if ((ticket.phase === "apply" || ticket.phase === "destroy") && method === "PUT" &&
+    suffix === "/provider-lockfile/restore") return "prepare";
   if (method === "PUT" && ["/source-archive/restore", "/artifacts/tfplan", "/artifacts/tfstate"].includes(suffix)) return "prepare";
   if (method === "POST" && suffix === "/plan-state-metadata" && ticket.phase !== "plan") return "prepare";
   return undefined;
@@ -91,6 +95,28 @@ export function runnerTaskJobMatches(
   if (sourceTaskPhase(ticket.phase))
     return value.runId === ticket.runId && sourceJobMatches(ticket, value.action, job, approved);
   return appJobMatches(ticket, value.action, job);
+}
+
+/** The private host forwards a marker only for a reviewed object-backed lock. */
+export function reviewedProviderLockDigest(envelope: unknown): string | undefined | null {
+  if (!record(envelope) || !record(envelope.request) || !record(envelope.request.planRun)) return null;
+  const plan = envelope.request.planRun;
+  const artifact = plan.providerLockArtifact;
+  if (artifact === undefined) return undefined;
+  if (artifact === null) return plan.providerLockDigest === undefined ? undefined : null;
+  if (!record(artifact) || artifact.kind !== "object-storage" || typeof artifact.digest !== "string" ||
+    !digest.test(artifact.digest) || plan.providerLockDigest !== artifact.digest) return null;
+  return artifact.digest;
+}
+
+/** Guest workspace is Plan-scoped unless private Run files require Apply-scoping. */
+export function runnerTaskGuestRunId(
+  ticket: RunnerTaskTicket, job: Record<string, unknown>,
+): string | undefined {
+  if (ticket.phase !== "apply" && ticket.phase !== "destroy") return ticket.runId;
+  const files = job.privateRunFiles;
+  if (files !== undefined && !Array.isArray(files)) return undefined;
+  return Array.isArray(files) && files.length > 0 ? ticket.runId : ticket.planRunId;
 }
 
 function appJobMatches(ticket: RunnerTaskTicket, action: unknown, job: Record<string, unknown>): boolean {

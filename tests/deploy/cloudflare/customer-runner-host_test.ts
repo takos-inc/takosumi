@@ -24,6 +24,7 @@ function setup(options: { revoked?: boolean; wrongImage?: boolean; wrongNonce?: 
   let starts = 0;
   let destroys = 0;
   let portCalls = 0;
+  const portRequests: { path: string; method: string; lockDigest: string | null }[] = [];
   let revoked = options.revoked ?? false;
   const account = "a".repeat(32);
   const image = `registry.cloudflare.com/${options.privateAuthority
@@ -36,6 +37,8 @@ function setup(options: { revoked?: boolean; wrongImage?: boolean; wrongNonce?: 
       expect(port).toBe(8080);
       return { async fetch(request: Request) {
         portCalls += 1;
+        portRequests.push({ path: new URL(request.url).pathname, method: request.method,
+          lockDigest: request.headers.get("x-takosumi-provider-lock-restore-digest") });
         return new Response(new URL(request.url).pathname === "/healthz" ? "ok" : "stored", { status: 200 });
       } };
     },
@@ -78,7 +81,7 @@ function setup(options: { revoked?: boolean; wrongImage?: boolean; wrongNonce?: 
   const context: CustomerRunnerHostContext = { container, storage };
   const host = new Host(context, env);
   return { host, Host, context, env, rows, container, setRevoked: (value: boolean) => { revoked = value; },
-    counters: () => ({ starts, destroys, portCalls, alarmAt }) };
+    counters: () => ({ starts, destroys, portCalls, alarmAt }), portRequests };
 }
 
 test("private owner enrollment, per-run approval and exact named Container govern one task", async () => {
@@ -334,4 +337,57 @@ test("source sync rejects missing authority and a different source ref before gu
   }))).status).toBe(400);
   expect(fixture.counters().portCalls).toBe(before);
   expect((await fixture.host.fetch(post("/relay/runs/run_1", envelope))).status).toBe(200);
+});
+
+test("provider lock restore is limited to Apply/Destroy task paths and marker follows the reviewed lock", async () => {
+  const digestValue = `sha256:${"c".repeat(64)}`;
+  for (const privateFiles of [false, true]) {
+    const applyInvocation: ConnectionRunnerInvocation = {
+      ...invocation, runId: privateFiles ? "apply_private_1" : "apply_ordinary_1",
+      planRunId: "plan_1", phase: "apply",
+    };
+    const fixture = setup({ taskInvocation: applyInvocation });
+    const invocationDigest = await stableJsonDigest(applyInvocation);
+    const ticket = { profileId, imageDigest, runId: applyInvocation.runId,
+      planRunId: applyInvocation.planRunId, phase: applyInvocation.phase,
+      expiresAt: Date.now() + 300_000, approvalDigest: await stableJsonDigest(approvalId) };
+    const root = `https://customer-runner.internal/v1/tasks/${invocationDigest.slice(7)}`;
+    const post = (path: string, body: unknown, headers: Record<string, string> = {}) => new Request(root + path, {
+      method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+    });
+    expect((await fixture.host.fetch(post("/open", ticket))).status).toBe(201);
+    const guestRunId = privateFiles ? applyInvocation.runId : applyInvocation.planRunId;
+    const restorePath = `/relay/runs/${guestRunId}/provider-lockfile/restore`;
+    expect((await fixture.host.fetch(new Request(root + restorePath, { method: "PUT",
+      headers: { "content-type": "application/vnd.opentofu.lock.hcl" }, body: "lock-bytes" }))).status).toBe(200);
+    const envelope = { kind: "takosumi.opentofu-run@v1", action: "apply", runId: guestRunId,
+      requestedAt: Date.now(), request: {
+        planRun: { id: "plan_1", runnerProfileId: profileId, operation: "create",
+          runnerAssignment: { selfManaged: true, connectionBacked: true },
+          providerLockDigest: digestValue,
+          providerLockArtifact: { kind: "object-storage", digest: digestValue } },
+        runnerProfile: { id: profileId, executionEvidenceAuthority: { executorArtifact: { digest: imageDigest } } },
+        applyRun: { id: applyInvocation.runId, planRunId: "plan_1", runnerProfileId: profileId, operation: "create" },
+        ...(privateFiles ? { privateRunFiles: [{ slot: "checkpoint" }] } : {}),
+      } };
+    const beforeMismatch = fixture.counters().portCalls;
+    const mismatched = await fixture.host.fetch(post(`/relay/runs/${guestRunId}`, envelope,
+      { "x-takosumi-provider-lock-restore-digest": `sha256:${"d".repeat(64)}` }));
+    expect(mismatched.status).toBe(400);
+    expect(fixture.counters().portCalls).toBe(beforeMismatch);
+    const accepted = await fixture.host.fetch(post(`/relay/runs/${guestRunId}`, envelope,
+      { "x-takosumi-provider-lock-restore-digest": digestValue }));
+    expect(accepted.status).toBe(200);
+    expect(fixture.portRequests.at(-1)).toEqual({ path: `/runs/${guestRunId}`, method: "POST", lockDigest: digestValue });
+  }
+  const plan = setup();
+  const planDigest = await stableJsonDigest(invocation);
+  const ticket = { profileId, imageDigest, runId: invocation.runId, planRunId: invocation.planRunId,
+    phase: invocation.phase, expiresAt: Date.now() + 300_000, approvalDigest: await stableJsonDigest(approvalId) };
+  const root = `https://customer-runner.internal/v1/tasks/${planDigest.slice(7)}`;
+  expect((await plan.host.fetch(new Request(root + "/open", { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify(ticket) }))).status).toBe(201);
+  expect((await plan.host.fetch(new Request(root + "/relay/runs/run_1/provider-lockfile/restore", {
+    method: "PUT", headers: { "content-type": "application/vnd.opentofu.lock.hcl" }, body: "lock-bytes",
+  }))).status).toBe(404);
 });

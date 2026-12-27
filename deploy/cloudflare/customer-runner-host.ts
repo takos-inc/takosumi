@@ -2,6 +2,10 @@ import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import {
   runnerTaskJobMatches,
   runnerTaskRoute,
+  reviewedProviderLockDigest,
+  runnerTaskGuestRunId,
+  sourceTaskPhase,
+  RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER,
   validRunnerTaskTicket,
   verifiedCompatibilityAttachment,
   type RunnerTaskTicket,
@@ -291,9 +295,24 @@ export function createCustomerRunnerHost(Base: new (ctx: CustomerRunnerHostConte
           const path = action.slice("relay".length);
           const kind = runnerTaskRoute(ticket, path, request.method);
           if (!kind) refuse(404);
+          let submittedLockDigest: string | undefined;
           if (kind === "submit") {
             const envelope = await readBoundedJson(request.clone(), MAX_JOB_BYTES);
             if (!runnerTaskJobMatches(ticket, path, envelope, task.invocation)) refuse(400);
+            if (!sourceTaskPhase(ticket.phase)) {
+              const digestValue = reviewedProviderLockDigest(envelope);
+              const marker = request.headers.get(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER);
+              const job = (envelope as { request: Record<string, unknown> }).request;
+              const guestRunId = runnerTaskGuestRunId(ticket, job);
+              const restorePath = guestRunId && `PUT /runs/${guestRunId}/provider-lockfile/restore`;
+              const restoreAttempts = state.attempted.filter(item => item.endsWith("/provider-lockfile/restore"));
+              if (!guestRunId || (envelope as { runId?: unknown }).runId !== guestRunId || path !== `/runs/${guestRunId}` ||
+                digestValue === null || (digestValue === undefined
+                  ? marker !== null || restoreAttempts.length !== 0
+                  : marker !== digestValue || !restorePath || restoreAttempts.length !== 1 ||
+                    !state.attempted.includes(restorePath))) refuse(400);
+              submittedLockDigest = digestValue ?? undefined;
+            }
           }
           let attachment: Uint8Array | undefined;
           if (kind === "prepare" && ticket.phase === "compatibility_check" &&
@@ -321,6 +340,8 @@ export function createCustomerRunnerHost(Base: new (ctx: CustomerRunnerHostConte
             const value = request.headers.get(key);
             if (value !== null) headers.set(key, value);
           }
+          headers.delete(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER);
+          if (submittedLockDigest) headers.set(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER, submittedLockDigest);
           const signal = AbortSignal.any([request.signal,
             AbortSignal.timeout(Math.max(1, ticket.expiresAt - Date.now()))]);
           const target = new Request(`http://container${path}`, {
