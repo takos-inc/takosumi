@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { stagingInstallReleases, reviewedStoreCreation } from "../../../deploy/platform/reviewed-store-installations.ts";
 import { operatorExecution, type ApprovedPreparation } from "../../../worker/src/operator_execution.ts";
 import { InMemoryOpenTofuControlStore } from "../../../core/domains/deploy-control/store.ts";
 import { PartitionedSecretBoundaryCrypto } from "../../../core/adapters/secret-store/memory.ts";
@@ -41,6 +42,33 @@ test("combined install review pins both distinct work prices to one current Host
   expect(await manager.reviewInitialInstallBudget(scope)).toEqual({ status: "unavailable" });
   expect(await manager.reviewInitialInstallBudget({ ...scope, capsuleId: "cap_wrong" }))
     .toEqual({ status: "unavailable" });
+  expect(requests.every((request) => request.method === "GET")).toBe(true);
+});
+
+test("a reviewed first install can create only its pinned resources with the current Host connection", async () => {
+  const { manager, requests } = await fixture(false, "staging");
+  const installPlanId = "gip_0123456789abcdef";
+  const release = stagingInstallReleases.find(item => item.listing === "tako/yurucommu")!;
+  const source = { url: release.git, ref: release.commit, path: ".", modulePath: release.path };
+  const args = { accountId, runnerProfileId: profile, runnerPreferenceRevision: 1, installPlanId,
+    capsuleId: deterministicInitialCapsuleId(installPlanId), planRunId: deterministicPlanRunId(installPlanId) };
+  const reviewed = await manager.reviewInitialInstallBudget({ ...args, installSource: source });
+  if (reviewed.status !== "ready") throw new Error("Expected reviewed Store install");
+  expect(reviewed.createScope).toMatchObject({ runnerProfileId: profile, sourceCommit: release.commit,
+    connectionId: "conn_1", maxAdditions: 12 });
+  expect(reviewed.createScope?.allowedResources).toContainEqual({
+    type: "edge_worker", providerSource: "registry.opentofu.org/takos-inc/edge",
+  });
+  expect(reviewed.createScope?.allowedResources).toContainEqual({
+    type: "random_bytes", providerSource: "registry.opentofu.org/hashicorp/random",
+  });
+  expect(await manager.reviewInitialInstallBudget(args)).not.toHaveProperty("createScope");
+  for (const change of [{ ref: "main" }, { url: source.url + "-copy" }, { path: "nested" },
+    { modulePath: "." }, { ref: "0".repeat(40) }]) {
+    expect(reviewedStoreCreation("staging", endpoint, { ...source, ...change })).toBeUndefined();
+  }
+  expect(reviewedStoreCreation("production", endpoint, source)).toBeUndefined();
+  expect(reviewedStoreCreation("staging", "https://another.example", source)).toBeUndefined();
   expect(requests.every((request) => request.method === "GET")).toBe(true);
 });
 
@@ -88,7 +116,7 @@ test("configuration compatibility uses its own Run identity without a Plan or re
   await lease.cleanup();
 });
 
-async function fixture(organizationScoped = false) {
+async function fixture(organizationScoped = false, environment?: string) {
   const store = new InMemoryOpenTofuControlStore();
   const vault = new StaticSecretConnectionVault({
     store, newId: () => "conn_1",
@@ -110,7 +138,7 @@ async function fixture(organizationScoped = false) {
     approved: async (): Promise<ApprovedPreparation|undefined> => undefined,
   };
   const manager = operatorExecution({
-    profile, image: "ghcr.io/test/runner@" + digest, endpoint, vault, organizationScoped,
+    profile, image: "ghcr.io/test/runner@" + digest, endpoint, vault, organizationScoped, environment,
     endpointEnv: "TAKOFORM_ENDPOINT", tokenEnv: "TAKOFORM_TOKEN",
     select: async () => conn, approved: () => state.approved(),
     binding: { fetch: async (req: Request) => {

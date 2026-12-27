@@ -449,7 +449,8 @@ export async function connectionRequirements(
   operations: ControlPlaneOperations,
   plan: Pick<
     StoredGitInstallPlan,
-    "workspaceId" | "createdBy" | "options" | "attemptFacts" | "creationAttempted" | "autoSelectedProviderBindings"
+    "workspaceId" | "createdBy" | "options" | "attemptFacts" | "creationAttempted" | "autoSelectedProviderBindings" |
+    "operatorExecutionReview"
   >,
   personalOwner?: string,
 ): Promise<readonly GitInstallPlanConnectionRequirement[]> {
@@ -498,9 +499,16 @@ export async function connectionRequirements(
     const answer = explicit.find((binding) => sameRequirement(requirement, binding));
     // A missing declaration is not evidence of compatibility. Filtering out
     // an incompatible sibling must never promote an unproven connection.
-    const only = eligible.length === 1 ? eligible[0] : undefined;
-    const automatic = only && (!pinned || isProviderRuntimeInputs(only.credentialRecipe?.runtimeInputs));
-    const selected = answer?.connectionId ?? (automatic ? only.id : undefined);
+    // A new one-click install explicitly names the same deployment Host.
+    // Match its verified connection even if another compatible Host exists.
+    // Never silently swap to the last remaining candidate if the pin disappears.
+    const requested = plan.operatorExecutionReview?.installBudget?.createWhenReady?.scope;
+    const automatic = requested
+      ? eligible.find((connection) => connection.id === requested.connectionId &&
+        requested.allowedResources.some((resource) => sameProviderSource(resource.providerSource, requirement.provider)))
+      : eligible.length === 1 ? eligible[0] : undefined;
+    const trusted = automatic && (!pinned || isProviderRuntimeInputs(automatic.credentialRecipe?.runtimeInputs));
+    const selected = answer?.connectionId ?? (trusted ? automatic.id : undefined);
     return {
       ...(pinned ? { runtimeInputProviderVersion: version } : {}),
       ...(eligible.length < offered.length ? { incompatibleConnectionsHidden: true as const } : {}),

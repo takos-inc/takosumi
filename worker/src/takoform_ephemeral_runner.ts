@@ -396,6 +396,7 @@ export function createTakoformEphemeralRunnerManager(
 
   const reviewed = runnerHost && options.reviewedExecution ? operatorExecution({
     ...options.reviewedExecution,
+    environment: options.env.TAKOSUMI_ENVIRONMENT,
     organizationScoped: options.env.TAKOSUMI_ENVIRONMENT === "production",
     ...takoformV1EnvNames(),
     image: pinnedImage.imageRef,

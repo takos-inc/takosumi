@@ -1544,7 +1544,20 @@ test("combined first-create consent hands one fixed release and chosen connectio
     async () => "current" as const,
   );
   const beforeChoice = await sessionRequest("GET");
-  expect((await beforeChoice.json()).canCreateInBackground).toBeUndefined();
+  const offered = await beforeChoice.json();
+  expect(offered.canCreateInBackground).toBe(true);
+  expect(offered.userAction.connections[0]).toMatchObject({
+    selectedConnectionId: "conn_cloudflare01", autoSelected: true,
+  });
+  expect(offered.userAction.connections[0].candidates).toHaveLength(2);
+  expect(fixture.counts.capsule).toBe(0);
+  const list = fixture.operations.connections.listProviderConnections;
+  fixture.operations.connections.listProviderConnections = async () => [providerConnection(CLOUDFLARE, "conn_cloudflare02")];
+  const replaced = await (await sessionRequest("GET")).json();
+  expect(replaced.canCreateInBackground).toBeUndefined();
+  expect(replaced.userAction.connections[0].selectedConnectionId).toBeUndefined();
+  expect(replaced.userAction.connections[0].candidates).toHaveLength(1);
+  fixture.operations.connections.listProviderConnections = list;
   const other = await sessionRequest("PATCH", {
     expectedGeneration: paused.installPlan.generation, continue: true, installWhenReady: true,
     providerBindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare",

@@ -1,3 +1,4 @@
+import { reviewedStoreCreation } from "../../deploy/platform/reviewed-store-installations.ts";
 import type { OperatorInstallExecutionReview, OperatorInitialInstallBudgetReview, OperatorInitialInstallBudgetReviewInput } from "takosumi-contract";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import type { StaticSecretConnectionVault } from "../../core/adapters/vault/mod.ts";
@@ -48,6 +49,7 @@ export type ApprovedPreparation = Review & {
   readonly savedSnapshotOnly: true;
 });
 type Options = {
+  readonly environment?: string;
   readonly binding?: Binding;
   readonly organizationScoped?: boolean;
   readonly endpoint: string;
@@ -208,8 +210,11 @@ export function operatorExecution(options: Options) {
         if (preparation.offer !== planApply.offer || preparation.organization !== planApply.organization ||
           preparation.connectionId !== planApply.connectionId ||
           preparation.connectionUpdatedAt !== planApply.connectionUpdatedAt) throw closed();
+        const release = reviewedStoreCreation(options.environment, options.endpoint, input.installSource);
         return { status: "ready", preparationPriceReviewId: preparation.priceReviewId,
-          planApplyPriceReviewId: planApply.priceReviewId, totalInstallMaximumMicros: 200_000 };
+          planApplyPriceReviewId: planApply.priceReviewId, totalInstallMaximumMicros: 200_000,
+          ...(release ? { createScope: { ...release, runnerProfileId: input.runnerProfileId,
+            connectionId: planApply.connectionId } } : {}) };
       } catch (error) {
         return { status: reason(error) };
       }
