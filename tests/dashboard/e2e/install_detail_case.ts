@@ -2701,6 +2701,33 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.attempts.log.answers).toHaveLength(1);
     });
 
+    test("a slow destination check does not flash an error or an unrelated install action", async ({ page }) => {
+      const fixture = await detailFixture(page, base, false, false, "estimated", {
+        runnerComputeProvider: "operator",
+      });
+      const pending = Promise.withResolvers<void>();
+      await page.route(url => url.pathname === "/api/v1/install-plans" &&
+        url.searchParams.get("runnerProfiles") === "1", async route => {
+        await pending.promise;
+        return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
+          operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 1, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "first-price" } } } });
+      });
+      try {
+        await page.goto(sourceUrl, { waitUntil: "domcontentloaded" });
+        await expect(page.getByText("Checking the destination and execution price…")).toBeVisible();
+        await expect(page.getByTestId("runner-settings-required")).toHaveCount(0);
+        await expect(page.getByTestId("install-execution-blocked")).toHaveCount(0);
+        await expect(page.locator("#install-start-form button[type=submit]")).toHaveCount(0);
+      } finally {
+        pending.resolve();
+      }
+      await expect(page.getByRole("button", { name: "Prepare (up to $0.10)" })).toBeEnabled();
+      await expect(page.getByTestId("runner-settings-required")).toHaveCount(0);
+      expect(fixture.attempts.log.creates).toHaveLength(0);
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("execution destination read outage recovers by Retry before an explicit priced install", async ({ page }) => {
       const fixture = await detailFixture(page, base, false, false, "estimated", {
         runnerComputeProvider: "operator",

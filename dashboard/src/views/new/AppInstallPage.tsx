@@ -570,7 +570,7 @@ export default function AppInstallPage(props: {
       saved.localRevision === preference.revision() ? saved : undefined;
   });
   const [candidateRunnerSettings, setCandidateRunnerSettings] = createSignal<InstallRunnerSettings>();
-  const [runnerSettingsLoading, setRunnerSettingsLoading] = createSignal(false);
+  const [runnerSettingsLoading, setRunnerSettingsLoading] = createSignal(true);
   const [runnerReviewProblem, setRunnerReviewProblem] = createSignal<string>();
   const runnerProfile = () => restoredRunner()?.id || preference.value() ||
     candidateRunnerSettings()?.preference?.runnerProfileId || "";
@@ -596,9 +596,15 @@ export default function AppInstallPage(props: {
     const workspace = currentWorkspaceId();
     const key = preference.key();
     const revision = preference.revision();
-    const isCurrent = () => !disposed && sameSession() && stage() === "candidate" &&
+    // Returning to the same Workspace can give two reads identical keys.
+    // Only the current visit can resolve the loading state or quote a price.
+    let currentVisit = true;
+    onCleanup(() => { currentVisit = false; });
+    const isCurrent = () => currentVisit && !disposed && sameSession() && stage() === "candidate" &&
       currentWorkspaceId() === workspace && preference.key() === key && preference.revision() === revision;
     setRunnerSettingsLoading(true);
+    setCandidateRunnerSettings(undefined);
+    setRunnerReviewProblem(undefined);
     void verifyRunner(workspace, isCurrent).then((settings) => {
       if (isCurrent()) {
         setCandidateRunnerSettings(settings);
@@ -1696,7 +1702,7 @@ export default function AppInstallPage(props: {
                     </aside>
                   )}
                 </Show>
-                <Show when={missingRunner()}>
+                <Show when={!runnerSettingsLoading() && missingRunner()}>
                   <section class="install-status-notice iv-runner-settings-required" data-testid="runner-settings-required">
                     <p role="alert">{t(preference.value() === null
                       ? "installStore.runnerStorageUnavailable" : "installStore.runnerProfileUnavailable")}</p>
@@ -1730,7 +1736,7 @@ export default function AppInstallPage(props: {
                     {t("installStore.runnerReadOnly")}
                   </p>
                 </Show>
-                <Show when={!missingRunner() && !activeExecutionOffer() && !paidReadOnly() && restoredRunner()}>
+                <Show when={!runnerSettingsLoading() && !missingRunner() && !activeExecutionOffer() && !paidReadOnly() && restoredRunner()}>
                   {(profile) => <p role="status" class="iv-setup-note" data-testid="runner-settings-restored">
                     {t("installStore.runnerProfile")} · <bdi style={{ "overflow-wrap": "anywhere" }}>{profile().label}</bdi>
                     <Show when={profile().compute}>
@@ -1780,7 +1786,7 @@ export default function AppInstallPage(props: {
                     if (!activeExecutionOffer()) install();
                   }}
                 >
-                  <Show when={!activeExecutionOffer()} fallback={
+                  <Show when={!runnerSettingsLoading() && !activeExecutionOffer()} fallback={
                     <Show when={existingApps().length}><ExistingInstances /></Show>
                   }>
                     <Show
