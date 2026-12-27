@@ -662,6 +662,25 @@ export function prepareReplanRequest(
 
 // --- Following the coordinator -----------------------------------------------------
 
+/** Only the current server response may link a second-stage quote to the
+ * amount accepted earlier. A cached choice or matching cap alone is insufficient. */
+export function planIncludedInInstall(response: GitInstallPlanResponse | undefined): boolean {
+  return response?.installPlan.runnerComputeProvider === "operator" &&
+    response.userAction.kind === "provide_inputs" && !response.invalidated &&
+    response.totalInstallMaximumMicros === 200_000 &&
+    response.planExecutionPreapproved === true && response.planExecutionReview?.status === "ready";
+}
+
+/** User-supplied configuration is reviewed separately from an unchanged release. */
+export function canHandOffInstall(response: GitInstallPlanResponse | undefined, drafts: VariableDrafts): boolean {
+  if (!response?.canInstallInBackground || response.invalidated ||
+    response.userAction.kind !== "provide_inputs") return false;
+  if (response.installPlan.runnerComputeProvider !== "operator") return true;
+  if (response.canCreateInBackground !== true || !planIncludedInInstall(response)) return false;
+  const payload = continueVariables(response.userAction, drafts);
+  return payload.ok && Object.keys(payload.variables).length === 0;
+}
+
 /**
  * Whether the page may send the reconcile command now: the coordinator is
  * working on its own (`wait`), or a step could not be confirmed and the
@@ -1035,7 +1054,8 @@ export function deriveInstallView(
       if (view.invalidVariables.length > 0 || view.nameProblem) return { ...view, applyBlock: "invalid" };
       // Continue cannot supply the cost approval required by these destinations.
       if (!local.confirming && response?.installPlan.runnerComputeProvider === "operator") {
-        return response.planExecutionReview?.status === "ready" ? { ...view, applyBlock: "approval" } : view;
+        return response.planExecutionReview?.status === "ready" && !planIncludedInInstall(response)
+          ? { ...view, applyBlock: "approval" } : view;
       }
       if (!local.confirming && response?.installPlan.customerApprovalRequired) return view;
       // A supported sheet needs a deliberate Install tap, not an automatic
@@ -1061,6 +1081,7 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
     case "paid_execution_review_required":
     case "paid_execution_review_changed":
     case "paid_plan_review_required":
+    case "paid_install_budget_changed":
     case "paid_plan_review_changed":
     case "paid_plan_review_not_applicable":
     case "runner_preference_conflict":

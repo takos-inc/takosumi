@@ -455,6 +455,7 @@ export interface InstallAttemptFixtureOptions {
   readonly customerApprovalRequired?: true;
   readonly runnerPreference?: () => { readonly revision: number; readonly runnerProfileId: string | null };
   readonly planExecutionReviewId?: () => string;
+  readonly combinedInstall?: () => "included" | "changed" | "create";
   readonly runnerConnectionNames?: Record<string, string>;
   readonly runnerProfileIds?: () => readonly string[];
   /** Optional Run-side handoff for the first explicit install. */
@@ -486,6 +487,7 @@ export interface InstallAttemptFixtureOptions {
 
 interface StoredAttempt {
   id: string;
+  budget?: "both" | "create";
   sequence: number;
   idempotencyKey: string;
   workspaceId: string;
@@ -726,6 +728,14 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           createdAt: attempt.createdAt,
           updatedAt: attempt.updatedAt,
         },
+        ...(attempt.budget ? {
+          totalInstallMaximumMicros: 200_000,
+          ...(action.kind === "provide_inputs" && options.combinedInstall?.() !== "changed"
+            ? { planExecutionPreapproved: true,
+              ...(attempt.budget === "create" && options.combinedInstall?.() === "create"
+                ? { canCreateInBackground: true, canInstallInBackground: true } : {}) }
+            : {}),
+        } : {}),
         ...(options.runnerComputeProvider === "operator" && action.kind === "provide_inputs"
           ? { planExecutionReview: { status: "ready", priceReviewId: options.planExecutionReviewId?.() ?? "plan-price-fixture",
               capsuleId: options.capsuleId ?? "cap_provider_destination_e2e",
@@ -807,8 +817,11 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
     const bindings = Array.isArray(optionsBody?.providerBindings)
       ? optionsBody.providerBindings as Record<string, unknown>[]
       : undefined;
+    const reviewed = body.executionReview as { totalInstallMaximumMicros?: number; createWhenReady?: boolean } | undefined;
     const attempt: StoredAttempt = {
       id,
+      ...(options.combinedInstall && reviewed?.totalInstallMaximumMicros === 200_000
+        ? { budget: reviewed.createWhenReady === true ? "create" as const : "both" as const } : {}),
       sequence,
       idempotencyKey: key,
       workspaceId,

@@ -12,7 +12,7 @@ export type InstallExecutionDecision =
   | { readonly kind: "customer"; readonly id: string; readonly revision: number; readonly label: string;
       readonly approvalRequired: boolean }
   | { readonly kind: "operator"; readonly id: string; readonly revision: number; readonly label: string;
-      readonly priceReviewId: string }
+      readonly priceReviewId: string; readonly totalInstallMaximumMicros?: 200_000 }
   | { readonly kind: "blocked"; readonly reason: string };
 
 /** A profile, payer and revision must all come from one current server read. */
@@ -26,7 +26,8 @@ export function installExecutionDecision(id: string, settings: InstallRunnerSett
     if (!review || review.status !== "ready") {
       return { kind: "blocked", reason: review?.status ?? "unavailable" };
     }
-    return { kind: "operator", id, revision, label, priceReviewId: review.priceReviewId };
+    return { kind: "operator", id, revision, label, priceReviewId: review.priceReviewId,
+      ...(review.totalInstallMaximumMicros === 200_000 ? { totalInstallMaximumMicros: 200_000 } : {}) };
   }
   if (!profile.connectionName) return { kind: "blocked", reason: "unavailable" };
   return { kind: "customer", id, revision, label,

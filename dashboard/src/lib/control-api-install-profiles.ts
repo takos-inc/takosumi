@@ -60,7 +60,9 @@ export async function readInstallRunnerSettings(
     if (value.status === "ready") {
       if (typeof value.priceReviewId !== "string" || !value.priceReviewId ||
         value.priceReviewId.length > 256 || /[\s\0]/u.test(value.priceReviewId)) continue;
-      reviews[id] = { status: "ready", priceReviewId: value.priceReviewId };
+      if (value.totalInstallMaximumMicros !== undefined && value.totalInstallMaximumMicros !== 200_000) continue;
+      reviews[id] = { status: "ready", priceReviewId: value.priceReviewId,
+        ...(value.totalInstallMaximumMicros === 200_000 ? { totalInstallMaximumMicros: 200_000 } : {}) };
     } else if (reviewStatuses.has(value.status)) {
       reviews[id] = { status: value.status } as ExecutionReview;
     }

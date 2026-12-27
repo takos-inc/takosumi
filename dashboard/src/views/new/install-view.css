@@ -357,6 +357,46 @@
   .iv-meta-strip-item dd { font-size: var(--tg-fs-xs); }
 }
 
+/* A single reading order keeps the total, terms and action together. */
+.iv-app-surface > .iv-start > .iv-execution-consent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  align-items: start;
+  gap: var(--tg-s-2);
+  max-width: 36rem;
+}
+.iv-app-surface > .iv-start > .iv-execution-consent > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.iv-app-surface > .iv-start > .iv-execution-consent > .tg-btn-primary {
+  white-space: normal;
+  min-height: 44px;
+}
+
+.iv-destination-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--tg-s-3);
+}
+.iv-destination-row h3 { margin: 0; }
+.iv-destination-switch {
+  color: var(--tg-accent-text);
+  border: none;
+  background: none;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+  font-size: var(--tg-fs-sm);
+}
+.iv-destination-switch:focus-visible { outline: 2px solid currentColor; }
+
 /* Large text and short mobile viewports cannot fit the full execution-cost
    explanation and the next action above navigation. Keep the complete
    explanation in normal reading order and pin only the action above the tabs;

@@ -869,12 +869,20 @@ export default function AppInstallPage(props: {
     selectedSourceAuth()?.id, choosingStoreConfiguration(), runnerProfile()]);
   // The price lookup never authorizes work. Render the terms before the
   // first click and bind that click to the exact visible app, cost and payer.
+  // The default action names its deployment Host. Choosing a different
+  // connection keeps the execution quote, but does not opt into auto-create.
+  const [chooseDeployment, setChooseDeployment] = createSignal(false);
+  const reviewedStoreInstall = () => Boolean(fromStore() && candidateCommit() &&
+    ref().trim() === candidateCommit() && !selectedSourceAuth() && candidateSourcePath() === "." &&
+    candidateModulePath() && !existingApps().length && !related().length && !partialInventory());
   const activeExecutionOffer = createMemo(() => {
     const decision = candidateExecutionDecision();
     if (decision.kind !== "operator" || missingRunner() || runnerSettingsLoading() ||
       runnerRetryFailed() || paidReadOnly() || !sameSession() || installedApps.state !== "ready") return;
     return {
       id: decision.id, revision: decision.revision, priceReviewId: decision.priceReviewId,
+      totalInstallMaximumMicros: decision.totalInstallMaximumMicros,
+      createWhenReady: decision.totalInstallMaximumMicros === 200_000 && reviewedStoreInstall() && !chooseDeployment(),
       label: decision.label, intent: installIntent(), workspaceId: currentWorkspaceId(),
       preferenceKey: preference.key(), localRevision: preference.revision(), separateFrom: relatedIds(),
     };
@@ -954,6 +962,8 @@ export default function AppInstallPage(props: {
           if (billingReadOnly()) return;
           if (!consent || consent.id !== decision.id || consent.revision !== decision.revision ||
             consent.priceReviewId !== decision.priceReviewId || consent.label !== decision.label ||
+            consent.totalInstallMaximumMicros !== decision.totalInstallMaximumMicros ||
+            consent.createWhenReady !== (decision.totalInstallMaximumMicros === 200_000 && reviewedStoreInstall() && !chooseDeployment()) ||
             consent.intent !== clicked || consent.workspaceId !== workspaceId ||
             consent.preferenceKey !== preference.key() || consent.localRevision !== preference.revision() ||
             consent.separateFrom !== separateFrom) {
@@ -1004,6 +1014,9 @@ export default function AppInstallPage(props: {
           runnerPreferenceRevision: verifiedDecision.revision,
           payer: "operator" as const,
           priceReviewId: verifiedDecision.priceReviewId,
+          ...(verifiedDecision.totalInstallMaximumMicros === 200_000
+            ? { totalInstallMaximumMicros: 200_000 as const,
+              ...(consent?.createWhenReady ? { createWhenReady: true as const } : {}) } : {}),
           acknowledged: true as const,
         } } : {}),
         ...(customerConsent ? { customerExecutionConsent: customerConsent } : {}),
@@ -1755,12 +1768,23 @@ export default function AppInstallPage(props: {
                 </Show>
                 <Show when={activeExecutionOffer()}>
                   {(offer) => <section class="install-status-notice iv-execution-consent" data-testid="install-execution-consent">
-                    <h3>{t("installStore.executionConsentTitle")}</h3>
+                    <div class="iv-destination-row">
+                      <h3>{t(offer().createWhenReady ? "installStore.combinedTitle" : "installStore.executionConsentTitle")}</h3>
+                      <Show when={offer().totalInstallMaximumMicros === 200_000 && reviewedStoreInstall()}>
+                        <button type="button" class="iv-destination-switch" disabled={verifyingInstalled()}
+                          onClick={() => setChooseDeployment(!chooseDeployment())}>
+                          {t(chooseDeployment() ? "installStore.useSameHost" : "installStore.chooseOtherHost")}
+                        </button>
+                      </Show>
+                    </div>
                     <Show when={offer().label !== "Takoserver"}>
                       <p>{t("installStore.runnerProfile")} · <bdi>{offer().label}</bdi></p>
                     </Show>
-                    <p id="iv-preparation-price">{t("installStore.executionConsentCap")}</p>
-                    <p id="iv-install-price">{t("installStore.executionConsentHint")}</p>
+                    <p id="iv-preparation-price">{t(offer().totalInstallMaximumMicros === 200_000
+                      ? "installStore.combinedCap" : "installStore.executionConsentCap")}</p>
+                    <p id="iv-install-price">{t(offer().createWhenReady ? "installStore.createIfReady" :
+                      offer().totalInstallMaximumMicros === 200_000
+                      ? "installStore.combinedHint" : "installStore.executionConsentHint")}</p>
                     <Show when={existingApps().length > 0 || related().length > 0 || partialInventory()}>
                       <p>{t("installStore.installAnotherHint")}</p>
                     </Show>
@@ -1772,7 +1796,9 @@ export default function AppInstallPage(props: {
                       <Button type="button" variant="primary" busy={verifyingInstalled()} disabled={!canStartInstall() || verifyingInstalled()}
                         aria-describedby="iv-preparation-price iv-install-price"
                         onClick={() => install(offer().separateFrom, undefined, offer())}>
-                        {t("installStore.executionConsentButton")}
+                        {t(offer().createWhenReady ? "installStore.installNowButton" :
+                          offer().totalInstallMaximumMicros === 200_000
+                          ? "installStore.combinedButton" : "installStore.executionConsentButton")}
                       </Button>
                     </Show>
                   </section>}

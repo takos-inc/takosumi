@@ -66,6 +66,8 @@ import InstallProgressCard from "./InstallProgressCard.tsx";
 import {
   appNameValue,
   attemptPastInputs,
+  planIncludedInInstall,
+  canHandOffInstall,
   attemptProblemKey,
   awaitingResubmission,
   connectionKey,
@@ -448,6 +450,8 @@ function PlanPreview(props: {
   const view = () => props.attempt.view();
   const block = () => view().applyBlock;
   const isWorking = () => isActivelyWorking(props.attempt);
+  const included = () => planIncludedInInstall(props.attempt.response());
+  const handoff = () => canHandOffInstall(props.attempt.response(), props.attempt.drafts());
   const customerApprovalScope = createMemo(() => {
     const plan = props.attempt.response()?.installPlan;
     return plan?.customerApprovalRequired && plan.options.runnerProfileId
@@ -495,7 +499,7 @@ function PlanPreview(props: {
           {/* A hint above the fields moving away on blur would move Install
               between pointerdown and click. Use one line by the action. */}
           <Show when={showSubmitInstall() && !connectionOrLink(block())}>
-            <Show when={props.attempt.response()?.canInstallInBackground && view().readyToConfirm}
+            <Show when={handoff() && view().readyToConfirm}
               fallback={<InputHint attempt={props.attempt} />}>
               <p class="iv-input-hint" role="status" id="iv-background-note">{t("installStore.progress.handoff")}</p>
             </Show>
@@ -513,7 +517,8 @@ function PlanPreview(props: {
                   <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
                 </div>
               </Show>
-              <Show when={props.attempt.response()?.installPlan.runnerComputeProvider === "operator"}>
+              <Show when={props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
+                (!included() || billingReadOnly())}>
                 <div class="iv-setup-note" data-testid="install-paid-plan-review">
                   <p>{t("installStore.planExecutionConsentCap")}</p>
                   <Show when={props.attempt.response()?.planExecutionReview?.status !== "ready"}>
@@ -529,7 +534,7 @@ function PlanPreview(props: {
                 variant="primary"
                 size="lg"
                 busy={props.attempt.submitPending() || props.attempt.confirming() || props.attempt.mutating() === "continue"}
-                aria-describedby={props.attempt.response()?.canInstallInBackground && view().readyToConfirm
+                aria-describedby={handoff() && view().readyToConfirm
                   ? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}
                 disabled={
                   props.composing ||
@@ -543,8 +548,10 @@ function PlanPreview(props: {
                 }
                 onClick={() => void props.attempt.submitInstall()}
               >
-                {t(props.attempt.response()?.installPlan.runnerComputeProvider === "operator"
-                  ? "installStore.planExecutionConsentButton" : "installStore.allowInstall")}
+                {t(included() && handoff()
+                  ? "installStore.allowInstall" : included() ? "installStore.reviewInputs" :
+                  props.attempt.response()?.installPlan.runnerComputeProvider === "operator"
+                    ? "installStore.planExecutionConsentButton" : "installStore.allowInstall")}
               </Button>
             </Show>
             <StopButton attempt={props.attempt} />
@@ -1847,7 +1854,8 @@ export function InstallScreen(props: {
             <DestinationHint attempt={props.attempt} providers={selectedTargets().map(row => row.provider)} />
           </div>
         </Show>
-        <Show when={!locked() && !moduleAction() && runnerCostHint(props.attempt)}>
+        <Show when={!locked() && !moduleAction() && !planIncludedInInstall(props.attempt.response()) &&
+          runnerCostHint(props.attempt)}>
           {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
         </Show>
         <Show when={showPrimaryInterfaces()}>
