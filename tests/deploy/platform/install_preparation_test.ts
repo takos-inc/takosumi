@@ -112,7 +112,7 @@ test("a crash after dispatch cannot authorize redelivery even when the D1 lease 
   expect(await f.restart().status(id, subject)).toBe("active");
   f.tick();
   await f.restart().alarm();
-  expect(await f.restart().status(id, subject)).toBeUndefined();
+  expect(await f.restart().status(id, subject)).toBe("unknown");
   expect(f.state()).not.toContain(sid);
   expect(calls).toBe(1);
 });
@@ -149,6 +149,9 @@ test("wrong app, stale start, changed origin, unexpected data and live grant rep
   expect(f.state()).toBe(stored);
   f.tick(created + 12 * 60_000);
   await f.restart().alarm();
+  expect(await f.restart().status(id, subject)).toBe("unknown");
+  f.tick();
+  await f.restart().alarm();
   expect(f.state()).toBe("[]");
 });
 
@@ -166,6 +169,8 @@ test("a pause or unknown coordinator result immediately drops authority and bloc
     await f.restart().alarm();
     expect(turns).toBe(1);
     expect(f.state()).not.toContain(sid);
+    expect(await f.restart().status(id, subject)).toBe(lost ? "unknown" : "paused");
+    expect(await f.restart().status(id, "tsub_another")).toBe("unknown");
   }
 });
 

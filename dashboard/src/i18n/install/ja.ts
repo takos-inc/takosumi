@@ -169,6 +169,7 @@ export const jaInstall = {
   "installStore.progress.preparingHuman": "アプリを準備しています…",
   "installStore.progress.preparationUnknown": "受付状況を確認しています…",
   "installStore.progress.preparationUnknownHint": "結果がまだ確認できません。同じ導入を送り直さず、状況を照会しています。この画面を閉じても、あとで同じ導入を確認できます。",
+  "installStore.progress.preparationPausedHint": "準備が途中で止まりました。ここから続きを進められます。",
   "installStore.progress.readFailed": "インストール状況を確認できませんでした。",
   "installStore.progress.receiptPending": "受付後はタブを閉じても続きます。",
   "installStore.progress.replanPaused": "内容を作り直せませんでした。「続ける」でもう一度試します。",

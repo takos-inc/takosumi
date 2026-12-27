@@ -4780,7 +4780,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           expect(f.attempts.log.creates).toHaveLength(1);
           expect(f.attempts.log.reconciles).toBe(0);
           expect(f.attempts.log.answers).toHaveLength(0);
-          f.attempts.settleBackgroundPreparation("manual");
+          f.attempts.settleBackgroundPreparation("paused");
+          await expect(page.getByTestId("background-preparation-paused")).toContainText(
+            "You can continue from here", { timeout: 15_000 },
+          );
+          await expect(page.getByTestId("background-preparation-progress")).toHaveCount(0);
         }
         const sheet = installSheet(page);
         await expect(sheet.getByRole("textbox", { name: "Domain" })).toBeVisible({ timeout: 15_000 });
@@ -4795,6 +4799,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await sheet.getByRole("button", { name: "Review installation", exact: true }).click();
         await expect.poll(() => f.attempts.log.answers.length).toBe(1);
         expect(f.attempts.log.answers[0]).toMatchObject({ continue: true, variables: { domain: "example.test" } });
+        expect(f.attempts.log.answers[0]).not.toHaveProperty("installWhenReady");
         expect(f.attempts.log.creates).toHaveLength(1);
       });
     }

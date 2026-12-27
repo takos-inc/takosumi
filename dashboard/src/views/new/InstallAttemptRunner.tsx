@@ -549,6 +549,11 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
       <span class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="install-stage-status">
         {stageAnnouncement()}
       </span>
+      <Show when={attempt.response()?.backgroundPreparation === "paused"}>
+        <p role="status" data-testid="background-preparation-paused">
+          {t("installStore.progress.preparationPausedHint")}
+        </p>
+      </Show>
       <Show when={sourceMismatch() ? undefined : completed()} fallback={
         <Switch>
           <Match when={sourceMismatch()}>

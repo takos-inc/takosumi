@@ -130,7 +130,9 @@ export interface InstallPreparationInput {
   readonly createdAt: string;
 }
 
-export type InstallPreparationStatus = "active" | "unknown" | undefined;
+/** Paused is an affirmative stop before another autonomous command; unknown
+ * may have lost a command acknowledgement and permits reads only. */
+export type InstallPreparationStatus = "active" | "paused" | "unknown" | undefined;
 
 export interface InstallPreparationPort {
   start(input: InstallPreparationInput): Promise<InstallPreparationStatus>;

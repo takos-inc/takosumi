@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { connectionRequirements, userActionFor } from "../../../../accounts/service/src/control/install-attempt-facts.ts";
 import { handleAuthenticatedControlRoute } from "../../../../accounts/service/src/control-routes.ts";
-import { advanceReviewedInstallPreparation } from "../../../../accounts/service/src/control/install-plans.ts";
+import { advanceReviewedInstallPreparation, reviewedPreparationNextStep } from "../../../../accounts/service/src/control/install-plans.ts";
 import type { ControlDispatchContext, InstallPreparationPort } from "../../../../accounts/service/src/control/shared.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { defaultCapsuleInstallConfig } from "../../../../core/domains/capsules/default_install_config.ts";
@@ -1600,6 +1600,23 @@ test("combined first-create consent hands one fixed release and chosen connectio
   expect(fixture.applyCalls).toBe(0);
 });
 
+test("confirmed background preparation pauses at user choices and diagnostics", () => {
+  const base = { creationAttempted: false, capsuleId: undefined, planRunId: undefined,
+    diagnostic: undefined } as const;
+  expect(reviewedPreparationNextStep({ ...base, phase: "awaiting_input", awaitingInput: "module" })).toBe("paused");
+  expect(reviewedPreparationNextStep({ ...base, phase: "awaiting_input", awaitingInput: "inputs" })).toBe("pending");
+  expect(reviewedPreparationNextStep({ ...base, phase: "awaiting_input", awaitingInput: "inputs",
+    diagnostic: { code: "provider_binding_invalid", message: "Choose a connection" } })).toBe("paused");
+  expect(reviewedPreparationNextStep({ ...base, phase: "syncing_source", awaitingInput: undefined,
+    diagnostic: { code: "source_sync_failed", message: "Source unavailable" } })).toBe("paused");
+  expect(reviewedPreparationNextStep({ ...base, phase: "failed", awaitingInput: undefined,
+    diagnostic: { code: "source_sync_failed", message: "Source unavailable" } })).toBe("paused");
+  expect(reviewedPreparationNextStep({ ...base, phase: "awaiting_input", awaitingInput: "module",
+    creationAttempted: true })).toBe("unknown");
+  expect(reviewedPreparationNextStep({ ...base, phase: "awaiting_input", awaitingInput: "module",
+    capsuleId: "cap_started" })).toBe("unknown");
+});
+
 test("a newly reviewed store install starts preparation once and a trusted owner step can finish it", async () => {
   const fixture = attemptFixture({ compatibilityRootModuleVariableDeclarations: [] });
   const profile = "opentofu-default";
@@ -1621,7 +1638,7 @@ test("a newly reviewed store install starts preparation once and a trusted owner
   fixture.operations.readOperatorInitialInstallBudgetReview = async () => ({ status: "ready",
     preparationPriceReviewId: "review-source-01", planApplyPriceReviewId: "review-plan-01",
     totalInstallMaximumMicros: 200_000, createScope });
-  let background: "active" | "unknown" | undefined;
+  let background: "active" | "paused" | "unknown" | undefined;
   const starts: { installPlanId: string; requestDigest: string; createdAt: string }[] = [];
   let statusReads = 0;
   const preparation: InstallPreparationPort = {
@@ -1741,7 +1758,9 @@ test("a newly reviewed store install starts preparation once and a trusted owner
     expect((await waiting.json()).backgroundPreparation).toBe("unknown");
     Date.now = () => expires + GIT_INSTALL_PLAN_RECONCILE_LEASE_MS;
     const stopped = await sharedRequest("/api/v1/install-plans/" + secondId, "GET");
-    expect((await stopped.json()).backgroundPreparation).toBeUndefined();
+    const stoppedBody = await stopped.json();
+    expect(stoppedBody.backgroundPreparation).toBeUndefined();
+    expect(stoppedBody.canInstallInBackground).toBeUndefined();
   } finally {
     Date.now = clock;
   }
@@ -1749,16 +1768,40 @@ test("a newly reviewed store install starts preparation once and a trusted owner
   expect((await sharedRequest(`/api/v1/install-plans/${secondId}/reconcile`, "POST")).status).toBe(200);
   expect((await fixture.planStore.get(secondId))?.backgroundPreparationCutoff).toBe(true);
   expect(await advanceReviewedInstallPreparation(internal, starts[1]!)).toBe("paused");
+  const paused = await sharedRequest(endpoint, "POST", request, "background-store-paused");
+  expect(paused.status).toBe(201);
+  const pausedId = (await paused.json()).installPlan.id as string;
+  background = "paused";
+  const pausedRead = await sharedRequest(`/api/v1/install-plans/${pausedId}`, "GET");
+  const pausedBody = await pausedRead.json();
+  expect(pausedBody.backgroundPreparation).toBe("paused");
+  expect(pausedBody.canInstallInBackground).toBeUndefined();
+  const resumed = await sharedRequest(`/api/v1/install-plans/${pausedId}/reconcile`, "POST");
+  expect(resumed.status).toBe(200);
+  expect((await fixture.planStore.get(pausedId))?.backgroundPreparationCutoff).toBe(true);
+  await sharedRequest(`/api/v1/install-plans/${pausedId}/reconcile`, "POST");
+  fixture.succeedSourceSync();
+  let manuallyReady: any;
+  for (let step = 0; step < 6; step++) {
+    manuallyReady = await (await sharedRequest(`/api/v1/install-plans/${pausedId}/reconcile`, "POST")).json();
+    if (manuallyReady.installPlan.phase === "awaiting_input") break;
+  }
+  expect(manuallyReady.installPlan.phase).toBe("awaiting_input");
+  const noRearm = await sharedRequest(`/api/v1/install-plans/${pausedId}`, "PATCH", {
+    expectedGeneration: manuallyReady.installPlan.generation, continue: true, installWhenReady: true,
+  });
+  expect([noRearm.status, (await noRearm.json()).error.code]).toEqual([403, "forbidden"]);
+  expect(starts).toHaveLength(3);
   const olderConsent = await sharedRequest(endpoint, "POST", {
     ...request, executionReview: { ...request.executionReview, completeInBackground: undefined },
   }, "legacy-two-click-consent");
   expect(olderConsent.status).toBe(201);
-  expect(starts).toHaveLength(2);
+  expect(starts).toHaveLength(3);
   const unsupportedComposition = await fixture.requestAsSession(endpoint, "POST", request,
     subject, async () => "current", "background-without-hosted-owner");
   expect(unsupportedComposition.status).toBe(201);
   expect((await unsupportedComposition.json()).backgroundPreparation).toBeUndefined();
-  expect(starts).toHaveLength(2);
+  expect(starts).toHaveLength(3);
 });
 
 test("paid confirmation adopts lost Capsule and Plan acknowledgements without launching replacement work", async () => {

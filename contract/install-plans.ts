@@ -673,9 +673,10 @@ export interface GitInstallPlanReviewSummary {
 }
 
 export interface GitInstallPlanResponse {
-  /** Server-owned source preparation. Observe via GET only while set.
-   * Unknown means receipt or progress could not be confirmed. Never resend. */
-  readonly backgroundPreparation?: "active" | "unknown";
+  /** Server-owned source preparation. Active/unknown permit reads only.
+   * Paused proves the owner stopped without authorizing another automatic
+   * command; the existing attempt can use its ordinary manual actions. */
+  readonly backgroundPreparation?: "active" | "paused" | "unknown";
   /** Saved opt-in consent; present after POST replay and subsequent reads. */
   readonly totalInstallMaximumMicros?: 200_000;
   /** Current second-stage offer still matches the saved combined consent. */

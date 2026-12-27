@@ -294,8 +294,9 @@ describe("attempt-driven install page", () => {
     expect(controller).toContain("request.executionReview?.createWhenReady === true");
     expect(controller).toContain("request.executionReview?.completeInBackground !== true");
     expect(controller).toContain("if (!adoptOptions.backgroundRequested) drive();");
-    expect(eligibility).toContain("response.invalidated || response.backgroundPreparation");
-    expect(controller).toContain("if (!current || current.backgroundPreparation || backgroundReceiptUnconfirmedId() || mutating()) return undefined;");
+    expect(eligibility).toContain('response.backgroundPreparation === "active"');
+    expect(controller).toContain('current.backgroundPreparation !== "paused"');
+    expect(runnerView).toContain("background-preparation-paused");
     expect(sheet.match(/\.confirm\(/gu)).toBeNull();
   });
 

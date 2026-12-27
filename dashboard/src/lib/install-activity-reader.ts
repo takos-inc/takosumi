@@ -306,7 +306,9 @@ export function followInstallActivity(
           !plan.planRunId) {
           // The owner may already be at its internal, zero-input handoff.
           // While it still holds the job, do not offer a second action.
-          verifiedStage = result.backgroundPreparation === "active" ? "preparing" : "checking";
+          verifiedStage = result.backgroundPreparation === "paused" ? "setup"
+            : result.backgroundPreparation === "active" ? "preparing" : "checking";
+          if (result.backgroundPreparation === "paused") done.add(attemptId);
         } else if (plan.operation === "install" && !plan.planRunId &&
           plan.runnerComputeProvider === "operator" && result.totalInstallMaximumMicros === 200_000 &&
           (plan.phase === "syncing_source" || plan.phase === "compiling_install" ||

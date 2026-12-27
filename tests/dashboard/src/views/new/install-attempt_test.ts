@@ -502,6 +502,8 @@ describe("following the coordinator", () => {
       backgroundPreparation: "active" })).toBe(false);
     expect(canAdvance({ ...respond({ kind: "retry", code: "source_sync_failed", restart: false }),
       backgroundPreparation: "unknown" })).toBe(false);
+    expect(canAdvance({ ...respond({ kind: "wait", phase: "syncing_source" }),
+      backgroundPreparation: "paused" })).toBe(true);
     expect(canAdvance(respond({ kind: "retry", code: "install_plan_reconcile_retryable", restart: false }))).toBe(true);
     expect(canAdvance(respond({ kind: "retry", code: "source_sync_failed", restart: true }))).toBe(false);
     expect(canAdvance(respond({ kind: "wait", phase: "planning" }, {}, "install_attempt_expired"))).toBe(false);

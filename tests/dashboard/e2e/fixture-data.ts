@@ -499,7 +499,7 @@ interface StoredAttempt {
   options: { modulePath?: string; runnerProfileId?: string; providerBindings?: readonly Record<string, unknown>[]; interfaceLinks?: readonly GitInstallPlanInterfaceLinkRequest[] };
   reviewedConnections?: GitInstallPlanReviewSummary["connections"];
   background?: boolean;
-  backgroundPreparation?: boolean;
+  backgroundPreparation?: true | "paused";
   /** Test-only public values and value-free presence markers for the committed settings. */
   settings?: readonly { name: string; type: InstallAttemptFixtureVariable["type"]; required: boolean; sensitive: boolean; set: boolean; value?: unknown }[];
   phase: AttemptPhase;
@@ -707,7 +707,8 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
 
   const respond = (attempt: StoredAttempt, status = 200): InstallAttemptFixtureResponse => {
     const action = userAction(attempt);
-    const preparationStatus = attempt.backgroundPreparation ? options.backgroundPreparation?.() : undefined;
+    const preparationStatus = attempt.backgroundPreparation === "paused" ? "paused"
+      : attempt.backgroundPreparation ? options.backgroundPreparation?.() : undefined;
     return {
       status,
       json: {
@@ -882,6 +883,7 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
     if (attempt.phase !== "awaiting_input") {
       return attemptError(409, "install_plan_not_awaiting_input", "This install plan is not waiting for an answer.");
     }
+    if (attempt.backgroundPreparation === "paused") delete attempt.backgroundPreparation;
     if (body.variables !== undefined && body.continue !== true) {
       return attemptError(400, "invalid_request", "variables are accepted only with continue.");
     }
@@ -1003,11 +1005,12 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
   return {
     handle,
     log,
-    settleBackgroundPreparation: (kind: "manual" | "install") => {
+    settleBackgroundPreparation: (kind: "manual" | "paused" | "install") => {
       const attempt = [...attempts.values()].at(-1);
       if (!attempt?.backgroundPreparation) return;
-      delete attempt.backgroundPreparation;
-      if (kind === "manual") move(attempt, "awaiting_input", "inputs");
+      if (kind === "paused") attempt.backgroundPreparation = "paused";
+      else delete attempt.backgroundPreparation;
+      if (kind !== "install") move(attempt, "awaiting_input", "inputs");
       else {
         move(attempt, "reviewable");
         attempt.background = true;

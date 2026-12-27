@@ -361,7 +361,7 @@ export async function handleWorkspaceInstallPlans(
     // uncertain create result must never schedule a second preparation.
     const wantsBackgroundPreparation = created.status === "created" &&
       created.plan.operatorExecutionReview?.installBudget?.createWhenReady?.completeInBackground === true;
-    let acceptedPreparation: "active" | "unknown" | null | undefined =
+    let acceptedPreparation: "active" | "paused" | "unknown" | null | undefined =
       wantsBackgroundPreparation ? null : undefined;
     if (created.status === "created" && created.plan.id === attemptPlan.id &&
       created.plan.requestDigest === attemptPlan.requestDigest &&
@@ -655,8 +655,9 @@ export async function handleInstallPlans(
       ctx.request,
     );
   }
-  if ((method === "PATCH" || segments[2] === "reconcile") &&
-    await backgroundPreparationStatus(ctx, plan)) {
+  const preparation = (method === "PATCH" || segments[2] === "reconcile")
+    ? await backgroundPreparationStatus(ctx, plan) : undefined;
+  if (preparation === "active" || preparation === "unknown") {
     return errorJson("install_preparation_in_progress",
       "Preparation is still running or its result is unknown. Read this install before continuing.",
       409, ctx.request);
@@ -1932,7 +1933,11 @@ async function answerInstallAttempt(
   }
   const invalidation = await attemptInvalidation(ctx, observed);
   if (invalidation) return await discardInvalidAttempt(ctx, observed, invalidation);
-  if (patch.installWhenReady && !canRequestBackgroundInstall(ctx, observed)) {
+  // A new Store click may request this only when the attempt is first
+  // created. A paused owner cannot be rearmed by a later browser PATCH.
+  if (patch.installWhenReady &&
+    (observed.operatorExecutionReview?.installBudget?.createWhenReady?.completeInBackground ||
+      !canRequestBackgroundInstall(ctx, observed))) {
     return errorJson("forbidden", "This install cannot continue in the background.", 403, ctx.request);
   }
   const authority = observed.workspaceManagementAuthority!;
@@ -2654,7 +2659,7 @@ async function reconcileInstallPlan(
 /** One grant-rechecked step for the trusted preparation owner. Never an HTTP route. */
 export async function advanceReviewedInstallPreparation(
   ctx: ControlDispatchContext, input: InstallPreparationInput,
-): Promise<"pending" | "finished" | "paused"> {
+): Promise<"pending" | "finished" | "paused" | "unknown"> {
   const session = ctx.session;
   if (session.credential !== "session" || session.requireCurrentMembership !== true ||
     session.requiredAccess !== "write" || !session.reauthorizeBearer ||
@@ -2679,9 +2684,9 @@ export async function advanceReviewedInstallPreparation(
     attemptIsExpired(plan, Date.now())) return "paused";
   if (plan.phase === "reviewable") {
     return plan.capsuleId === deterministicInitialCapsuleId(plan.id) &&
-        plan.planRunId === deterministicPlanRunId(plan.id) ? "finished" : "paused";
+        plan.planRunId === deterministicPlanRunId(plan.id) ? "finished" : "unknown";
   }
-  if (plan.creationAttempted || plan.capsuleId || plan.planRunId) return "paused";
+  if (plan.creationAttempted || plan.capsuleId || plan.planRunId) return "unknown";
   if (plan.phase !== "syncing_source" && plan.phase !== "compiling_install" &&
     plan.phase !== "analyzing_compatibility" && plan.phase !== "awaiting_input") return "paused";
   try {
@@ -2714,18 +2719,29 @@ export async function advanceReviewedInstallPreparation(
     }
     // A lost acknowledgement, lease conflict, or retryable outcome is not
     // permission for an autonomous retry. The person can inspect it safely.
-    if (result.status !== 200 || await session.reauthorizeBearer() !== "current") return "paused";
+    if (result.status !== 200 || await session.reauthorizeBearer() !== "current") return "unknown";
     const updated = await ctx.operations.gitInstallPlans.get(plan.id);
     if (!updated || updated.createdAt !== input.createdAt ||
-      updated.requestDigest !== input.requestDigest || updated.actorSubject !== session.subject) return "paused";
+      updated.requestDigest !== input.requestDigest || updated.actorSubject !== session.subject) return "unknown";
     if (updated.phase === "reviewable") return "finished";
-    if (updated.phase === "syncing_source" || updated.phase === "compiling_install" ||
-      updated.phase === "analyzing_compatibility") return "pending";
-    return updated.phase === "awaiting_input" && updated.awaitingInput === "inputs" &&
-        !updated.creationAttempted ? "pending" : "paused";
+    return reviewedPreparationNextStep(updated);
   } catch {
-    return "paused";
+    return "unknown";
   }
+}
+
+/** A confirmed 200 with no app mutation can stop at an actual user choice.
+ * Only the exact, still automatic input sheet authorizes another alarm turn. */
+export function reviewedPreparationNextStep(
+  plan: Pick<StoredGitInstallPlan,
+    "phase" | "awaitingInput" | "diagnostic" | "creationAttempted" | "capsuleId" | "planRunId">,
+): "pending" | "paused" | "unknown" {
+  if (plan.creationAttempted || plan.capsuleId || plan.planRunId) return "unknown";
+  if (plan.diagnostic) return "paused";
+  if (plan.phase === "awaiting_input") return plan.awaitingInput === "inputs" ? "pending" : "paused";
+  if (plan.phase === "syncing_source" || plan.phase === "compiling_install" ||
+    plan.phase === "analyzing_compatibility") return "pending";
+  return "unknown";
 }
 
 interface AdvanceOutcome {
@@ -4147,7 +4163,7 @@ function canRequestBackgroundInstall(ctx: ControlDispatchContext, plan: StoredGi
 /** A private status read. Neither a GET nor a keyed replay can wake a job. */
 async function backgroundPreparationStatus(
   ctx: ControlDispatchContext, plan: StoredGitInstallPlan,
-): Promise<"active" | "unknown" | undefined> {
+): Promise<"active" | "paused" | "unknown" | undefined> {
   // If the preparation owner is unavailable, wait for the last possible
   // D1 lease to expire before offering manual review again.
   if (!plan.operatorExecutionReview?.installBudget?.createWhenReady?.completeInBackground ||
@@ -4164,7 +4180,7 @@ async function backgroundPreparationStatus(
   try {
     const status = await ctx.session.installPreparation.status(plan.id);
     if (await ctx.session.reauthorizeBearer() !== "current") return undefined;
-    return status === "active" || status === "unknown" ? status : undefined;
+    return status === "active" || status === "paused" || status === "unknown" ? status : undefined;
   } catch {
     return "unknown";
   }
@@ -5482,7 +5498,7 @@ async function installPlanJson(
   ctx: ControlDispatchContext,
   stored: StoredGitInstallPlan,
   status = 200,
-  acceptedPreparation?: "active" | "unknown" | null,
+  acceptedPreparation?: "active" | "paused" | "unknown" | null,
 ): Promise<Response> {
   // A fresh receipt describes the accepted command. Do not race its
   // first alarm with a second read or replace it with a later observation.
@@ -5550,7 +5566,7 @@ async function installPlanResponseFor(
   stored: StoredGitInstallPlan,
   direct = false,
   includePlanReview = true,
-  acceptedPreparation?: "active" | "unknown" | null,
+  acceptedPreparation?: "active" | "paused" | "unknown" | null,
 ): Promise<GitInstallPlanResponse> {
   const invalidated = await attemptInvalidation(ctx, stored);
   const backgroundInstall = direct && !invalidated && stored.backgroundPlanAccepted &&
@@ -5590,7 +5606,12 @@ async function installPlanResponseFor(
     ? { ...budgeted, backgroundPreparation } : budgeted;
   if (backgroundInstall) return { ...withPreparation, backgroundInstall };
   if (backgroundPreparation) return withPreparation;
-  if (direct && !invalidated && canRequestBackgroundInstall(ctx, stored)) {
+  // A one-click preparation was requested only at creation. Once its owner
+  // has stopped, this attempt may use ordinary manual review, never another
+  // automatic handoff on the old spending consent.
+  if (direct && !invalidated &&
+    !stored.operatorExecutionReview?.installBudget?.createWhenReady?.completeInBackground &&
+    canRequestBackgroundInstall(ctx, stored)) {
     if (!stored.options.runnerProfileId) return { ...withPreparation, canInstallInBackground: true };
     if (planExecutionReview?.status === "ready" &&
       planExecutionReview.priceReviewId === budget?.planApplyPriceReviewId &&

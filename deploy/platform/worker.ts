@@ -554,7 +554,7 @@ export async function advancePlatformInstallPreparation(
     readonly operations?: () => Promise<ControlPlaneOperations>;
     readonly advance?: typeof advanceReviewedInstallPreparation;
   } = {},
-): Promise<"pending" | "finished" | "paused"> {
+): Promise<"pending" | "finished" | "paused" | "unknown"> {
   if (env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== undefined ||
     !externalOidcConfigured(env) || !sharedDashboardSessionEnabled(work.origin, env) ||
     parseAppOwnershipMutationsFrozen(env.TAKOSUMI_APP_OWNERSHIP_MUTATIONS) ||

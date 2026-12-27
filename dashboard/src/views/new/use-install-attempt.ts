@@ -412,7 +412,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     if (held?.backgroundInstall) {
       return held.backgroundInstall.stage === "preparing" ? held.installPlan.id : undefined;
     }
-    return held.backgroundPreparation || backgroundReceiptUnconfirmedId() === held.installPlan.id
+    return (held.backgroundPreparation && held.backgroundPreparation !== "paused") ||
+      backgroundReceiptUnconfirmedId() === held.installPlan.id
       ? held.installPlan.id : undefined;
   });
   // Retain a billing action only for a definite refusal of this personal
@@ -861,7 +862,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     }
     if (held && next.installPlan.generation < held.installPlan.generation) return held;
     if (next.backgroundPreparation !== undefined &&
-      next.backgroundPreparation !== "active" && next.backgroundPreparation !== "unknown") return undefined;
+      next.backgroundPreparation !== "active" && next.backgroundPreparation !== "paused" &&
+      next.backgroundPreparation !== "unknown") return undefined;
     if (next.backgroundPreparation) {
       // This receipt is the server's work. A later GET that asks for input
       // must not inherit the browser's one-click authorization.
@@ -1422,7 +1424,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * that failed, or try a Plan that failed again with the same answers.
    */
   const resume = () => {
-    if (mutating() || response()?.backgroundPreparation || backgroundReceiptUnconfirmedId() || reviewHeld() ||
+    if (mutating() || (response()?.backgroundPreparation && response()?.backgroundPreparation !== "paused") ||
+      backgroundReceiptUnconfirmedId() || reviewHeld() ||
       paidReplacementPending() || customerReplacementPending()) return;
     setArmed(true);
     if (interfaceLinksToSend() !== undefined && response()?.userAction.kind === "provide_inputs") {
@@ -1454,7 +1457,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     kind: "answer" | "continue",
   ): Promise<GitInstallPlanResponse | undefined> => {
     const current = response();
-    if (!current || current.backgroundPreparation || backgroundReceiptUnconfirmedId() || mutating()) return undefined;
+    if (!current || (current.backgroundPreparation && current.backgroundPreparation !== "paused") ||
+      backgroundReceiptUnconfirmedId() || mutating()) return undefined;
     const expected = epoch;
     const sameSession = currentSessionCheck();
     const isCurrent = () => !disposed && expected === epoch && sameSession() &&

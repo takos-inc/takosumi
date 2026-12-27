@@ -687,7 +687,8 @@ export function canHandOffInstall(response: GitInstallPlanResponse | undefined, 
  * contract says to call reconcile again (`retry` without `restart`).
  */
 export function canAdvance(response: GitInstallPlanResponse): boolean {
-  if (response.invalidated || response.backgroundPreparation) return false;
+  if (response.invalidated || response.backgroundPreparation === "active" ||
+    response.backgroundPreparation === "unknown") return false;
   const action = response.userAction;
   return action.kind === "wait" || (action.kind === "retry" && !action.restart);
 }

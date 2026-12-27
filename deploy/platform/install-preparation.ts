@@ -30,7 +30,12 @@ type Work = {
   readonly due: number;
   readonly inFlight?: true;
 };
-type Closed = { readonly closedUntil: number };
+type Closed = {
+  readonly closedUntil: number;
+  readonly installPlanId: string;
+  readonly subject: string;
+  readonly outcome: "finished" | "paused" | "unknown";
+};
 type RecordState = Work | Closed;
 
 interface Transaction {
@@ -75,7 +80,8 @@ export function installPreparationPort(
       const name = INSTALL_OWNER_PREFIX + id;
       const stub = ns.get(ns.idFromName(name)) as unknown as PreparationStub;
       const status = await invoke(stub);
-      return status === undefined || status === "active" ? status : "unknown";
+      return status === undefined || status === "active" || status === "paused" || status === "unknown"
+        ? status : "unknown";
     } catch {
       // An unanswered RPC does not tell us whether the owner committed.
       return "unknown";
@@ -90,7 +96,7 @@ export function installPreparationPort(
 }
 
 export type PreparationAdvance = (work: PreparationWork, deadline: number) =>
-  Promise<"pending" | "finished" | "paused">;
+  Promise<"pending" | "finished" | "paused" | "unknown">;
 
 // The coordinator remains the only writer of application state. This owner
 // holds a short-lived wake-up and the reference needed to recheck its caller.
@@ -98,12 +104,15 @@ export function installPreparationOwner(
   storage: PreparationStorage, origin: string, matches: (id: string) => boolean,
   advance: PreparationAdvance, now: () => number = Date.now,
 ) {
-  async function close(tx: Transaction, work: PreparationWork) {
+  async function close(tx: Transaction, work: PreparationWork, outcome: Closed["outcome"]) {
     // A late duplicate start must not revive a paused or completed job. Drop
-    // the grant immediately. Once starts have expired, drop the marker too.
-    const closedUntil = Date.parse(work.createdAt) + START_WINDOW;
+    // the grant immediately; retain only a bounded outcome until the last
+    // possible coordinator lease expires.
+    const closedUntil = Date.parse(work.createdAt) + GIT_INSTALL_PREPARATION_WINDOW_MS +
+      GIT_INSTALL_PLAN_RECONCILE_LEASE_MS;
     if (now() < closedUntil) {
-      await tx.put<Closed>(KEY, { closedUntil });
+      await tx.put<Closed>(KEY, { closedUntil, installPlanId: work.installPlanId,
+        subject: work.subject, outcome });
       await tx.setAlarm(closedUntil);
     } else {
       await tx.delete(KEY);
@@ -132,7 +141,9 @@ export function installPreparationOwner(
     async status(id: string, subject: string): Promise<InstallPreparationStatus> {
       if (!validPlan(id) || !matches(id)) return "unknown";
       const row = await storage.get<RecordState>(KEY);
-      if (!row || "closedUntil" in row) return;
+      if (!row) return;
+      if ("closedUntil" in row) return row.installPlanId === id && row.subject === subject
+        ? row.outcome === "finished" ? undefined : row.outcome : "unknown";
       return row.work.installPlanId === id && row.work.subject === subject ? "active" : "unknown";
     },
     async alarm(): Promise<void> {
@@ -150,14 +161,14 @@ export function installPreparationOwner(
           return;
         }
         const deadline = Date.parse(row.work.createdAt) + GIT_INSTALL_PREPARATION_WINDOW_MS;
-        if (time >= deadline) return close(tx, row.work);
+        if (time >= deadline) return close(tx, row.work, "unknown");
         if (time < row.due) {
           await tx.setAlarm(row.due);
           return;
         }
         // A crash can hide a completed side effect. The watchdog only
         // releases authority: it never calls the coordinator again.
-        if (row.inFlight) return close(tx, row.work);
+        if (row.inFlight) return close(tx, row.work, "unknown");
         const next = { work: row.work, turn: row.turn + 1, due: time + WATCHDOG, inFlight: true as const };
         await tx.put<Work>(KEY, next);
         await tx.setAlarm(next.due);
@@ -166,12 +177,13 @@ export function installPreparationOwner(
       if (!claim) return;
       // Never replay an uncertain command here. Only an affirmative pending
       // result authorizes another turn. Failure returns control to the owner.
-      const state = await advance(claim.work, claim.deadline).catch(() => "paused");
+      const state = await advance(claim.work, claim.deadline).catch(() => "unknown" as const);
       await storage.transaction(async tx => {
         const row = await tx.get<RecordState>(KEY);
         if (!row || "closedUntil" in row || !row.inFlight || row.turn !== claim.turn) return;
         const time = now();
-        if (state !== "pending" || time >= claim.deadline) return close(tx, row.work);
+        if (state !== "pending" || time >= claim.deadline) return close(tx, row.work,
+          time >= claim.deadline || state === "pending" ? "unknown" : state);
         const due = Math.min(time + Math.min(5_000, 500 * row.turn), claim.deadline);
         await tx.put<Work>(KEY, { work: row.work, turn: row.turn, due });
         await tx.setAlarm(due);

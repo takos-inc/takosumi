@@ -171,6 +171,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.progress.preparingHuman": "Preparing this app…",
   "installStore.progress.preparationUnknown": "Checking whether the request was accepted…",
   "installStore.progress.preparationUnknownHint": "The outcome is not confirmed. We are checking the same request without submitting another install. You can close this tab and check this attempt later.",
+  "installStore.progress.preparationPausedHint": "Setup paused. You can continue from here.",
   "installStore.progress.readFailed": "Couldn’t check the installation. Try checking again.",
   "installStore.progress.receiptPending": "Wait for confirmation before closing this tab.",
   "installStore.progress.replanPaused": "The install couldn't be prepared again. Continue tries it again.",
