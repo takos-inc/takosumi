@@ -508,9 +508,10 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       expect(approvalPanel).toContain("onTouchStart={props.preloadDecisionActions}");
       // No eager createEffect fetching run-decision-actions on cold running/failed/plan loads.
       const effectsTail = runView.slice(
-        runView.indexOf("createEffect(() => {\n    const status = runLatest()?.status;"),
+        runView.indexOf("const diagnosticsChunkNeeded = createMemo("),
         runView.indexOf("return installConsole();"),
       );
+      expect(effectsTail).toContain("const diagnosticsChunkNeeded = createMemo(");
       expect(effectsTail).toContain("RunDiagnosticsSection.preload");
       expect(effectsTail).not.toContain("ensureDecisionActions");
 
@@ -560,7 +561,7 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       expect(runView).toContain("const shouldSurface = surfaceDecisionLoadError;");
       const preloadRetryBlock = runView.slice(
         runView.indexOf("const preloadRetryActions = () => {"),
-        runView.indexOf("createEffect(() => {\n    const status = runLatest()?.status;"),
+        runView.indexOf("const diagnosticsChunkNeeded = createMemo("),
       );
       expect(preloadRetryBlock).toContain("ensureDecisionActions({ surfaceError: false })");
       expect(preloadRetryBlock).toContain("actions?.preloadRetryActions()");

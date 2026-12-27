@@ -689,8 +689,12 @@ if (Bun.env.TAKOSUMI_WAVE17C_CLIENT === "1") {
       const runsManage = readSrc("lib/control-api-runs-manage.ts");
 
       // Disclosure-gated diagnostics & narrow preload effect.
+      expect(runView).toContain("const [diagnosticsOpen, setDiagnosticsOpen] = createSignal(false)");
+      expect(runView).not.toContain("setDiagnosticsOpen(true)");
+      expect(runView).toContain("open={diagnosticsOpen()}");
+      expect(runView).toContain("onToggle={(event) => setDiagnosticsOpen(event.currentTarget.open)}");
       expect(runView).toMatch(
-        /status === "failed" \|\|\s*\(status === "running" && diagnosticRows\(\)\.length > 0\)/u,
+        /const diagnosticsChunkNeeded = createMemo\(\s*\(\) => diagnosticsOpen\(\) \|\| connectionVerificationRequired\(\),?\s*\);/u,
       );
       expect(runView).toContain("onPointerEnter={preloadDiagnosticsSection}");
       expect(runView).toContain("onFocus={preloadDiagnosticsSection}");
