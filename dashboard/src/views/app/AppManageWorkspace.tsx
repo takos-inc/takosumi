@@ -29,7 +29,7 @@ import {
   type JSX,
 } from "solid-js";
 import { useIsRouting, useLocation, useNavigate } from "@solidjs/router";
-import type { DestroyProviderConnectionReplacement, GitRevisionPlan } from "takosumi-contract";
+import { installedReleaseRef, type DestroyProviderConnectionReplacement, type GitRevisionPlan } from "takosumi-contract";
 import LazySectionError from "../../components/LazySectionError.tsx";
 import { Button, Toast } from "../../components/ui/index.ts";
 import {
@@ -1693,19 +1693,20 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   const releaseLookup = createMemo(() => {
     if (!ownsPage() || activeSection() !== "version" || !managed()) return undefined;
     const view = app();
-    if (view?.state !== "installed" || appViewIncomplete(view, "version")) return undefined;
+    if (!view || !view.applied || appViewIncomplete(view, "version")) return undefined;
     const { current, repository, savedReAdoption, stale, updateAvailable } = view.version;
-    if (!repository?.publicStableLookup || !current || savedReAdoption || stale || updateAvailable ||
-      !/^[0-9a-f]{40}$/iu.test(current.ref) || current.ref.toLowerCase() !== current.commit.toLowerCase()) return undefined;
+    if (!repository?.publicStableLookup || !current || savedReAdoption || stale || updateAvailable) return undefined;
+    const ref = installedReleaseRef(current.ref, current.commit);
+    if (!ref) return undefined;
     return {
       key: JSON.stringify([props.accountId, props.principalId, workspaceId(), capsuleId(), capsule()?.sourceId,
-        capsule()?.currentStateVersionId, current.sourceSnapshotId, repository.url, current.commit]),
-      url: repository.url, commit: current.commit,
+        capsule()?.currentStateVersionId, current.sourceSnapshotId, repository.url, current.commit, ref]),
+      url: repository.url, commit: current.commit, ref,
     };
   }, undefined, { equals: (a, b) => a?.key === b?.key });
   const [release, { refetch: refreshRelease, mutate: showRelease }] = createResource(
     releaseLookup,
-    (source) => checkPinnedStableRelease(source.url, source.commit),
+    (source) => checkPinnedStableRelease(source.url, source.commit, source.ref),
   );
   const seenRelease = (): StableReleaseCheck | undefined => releaseLookup()
     ? readyOrUndefined(release) ?? { status: "checking" } : undefined;
@@ -1845,7 +1846,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       // version label is unchanged. The Plan only receives the verified SHA.
       const sameSource = () => isCurrent() && releaseLookup()?.key === source.key;
       if (!sameSource()) return null;
-      const fresh = await checkPinnedStableRelease(source.url, source.commit);
+      const fresh = await checkPinnedStableRelease(source.url, source.commit, source.ref);
       if (!sameSource()) return null;
       if (fresh.status !== "available" || fresh.commit !== shown.commit ||
         fresh.tag !== shown.tag || fresh.currentTag !== shown.currentTag) {
@@ -2862,6 +2863,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                   versionLabels={versionLabels()}
                   revisionReady={revisionReady()}
                   release={seenRelease()}
+                  signInNeedsMigration={view().problems.some((problem) => problem.code === "oidc_issuer_mismatch")}
                   releaseChanged={Boolean(changedRelease() && changedRelease() === releaseLookup()?.key)}
                   onRecheckRelease={recheckRelease}
                   customerRunnerDestination={revisionRunnerApproval()?.customerApprovalRequired

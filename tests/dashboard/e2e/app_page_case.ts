@@ -418,6 +418,57 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(parsed.searchParams.get("icon")!.length).toBeLessThanOrEqual(16 * 1024);
     });
 
+    test("a tagged app can check a release while sign-in needs repair without starting a paid update", async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const repository = { url: "https://example.test/repo.git", defaultRef: "v1.0.0", publicStableLookup: true };
+      const current = { sourceSnapshotId: "snap_tag", ref: repository.defaultRef, path: ".", commit: PORTABLE_SOURCE_COMMIT };
+      const writes: string[] = [];
+      let checks = 0;
+      await page.route("**/api/v1/**", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (request.method() !== "GET") {
+          writes.push(url.pathname);
+          return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
+        }
+        if (url.pathname === base) return route.fulfill({ json: { capsule: PORTABLE_CAPSULES.ws_alpha[0],
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+          operatorApprovalRequired: true, customerApprovalRequired: false } });
+        if (url.pathname === `${base}/app`) return route.fulfill({ json: {
+          app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            viewerRole: "owner", state: "needs_attention", primaryAction: "none",
+            problems: [{ code: "oidc_issuer_mismatch", severity: "error" }],
+            version: { repository, current, updateAvailable: false, stale: false, autoUpdate: false },
+          }),
+        } });
+        if (url.pathname === "/api/v1/source-ref-resolutions") {
+          checks++;
+          expect(url.searchParams.get("metadataOnly")).toBe("1");
+          return route.fulfill({ json: { tag: "v2.0.0", commit: NEW_COMMIT,
+            currentTag: checks === 1 ? "v0.9.0" : "v1.0.0", newerThanCurrent: true } });
+        }
+        if (url.pathname === `${base}/revision-plans`) return route.fulfill({ json: {
+          runnerProfileId: "takoserver", customerApprovalRequired: false,
+          operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+            capsuleId: CAPSULE_ID, priceReviewId: "price" },
+        } });
+        return route.fallback();
+      });
+      await page.goto(`/apps/${CAPSULE_ID}#version`);
+      const update = page.getByTestId("app-update");
+      await expect(page.getByTestId("app-release-sign-in")).toContainText("以前のログイン設定");
+      await expect(update.getByTestId("app-release-status")).toContainText("バージョンを指定");
+      await expect(update).not.toContainText("$0.20");
+      await update.getByRole("button", { name: "もう一度確認" }).click();
+      await expect(update.getByTestId("app-new-version")).toContainText("v2.0.0");
+      await expect(update.getByRole("button", { name: "更新を準備（上限 $0.20）" })).toBeVisible();
+      await expectNoHorizontalOverflow(page, "Japanese tagged update at mobile width");
+      expect(checks).toBe(2);
+      expect(writes).toEqual([]);
+    });
+
     test("pinned public release checks stay read-only until a fresh paid update click", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const errors = pageErrors(page);

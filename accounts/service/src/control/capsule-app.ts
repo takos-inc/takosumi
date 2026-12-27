@@ -55,6 +55,7 @@ import {
 } from "takosumi-contract/runs";
 import {
   hasCredentialQueryParams,
+  installedReleaseRef,
   isValidInterfaceName,
   parseInterfaceClients,
   parseInterfaceDisplay,
@@ -416,12 +417,18 @@ export async function readCapsuleAppView(
     problems.some((problem) => problem.code === "connection_unavailable") ||
     latestRun?.type === "destroy_plan" || latestRun?.type === "destroy_apply"
   );
+  // Credentials needed to sign in or deploy do not affect a public Git
+  // read. Leave the app problem and all mutation checks in place.
+  const releaseReadable = overview.view.state === "installed" ||
+    (overview.view.state === "needs_attention" && problems.length > 0 && problems.every(
+      (problem) => problem.code === "oidc_issuer_mismatch" || problem.code === "connection_unavailable",
+    ));
   const readInstallConfigPort = () => ctx.operations.capsules;
   const [version, displays, destroyIds] = await Promise.all([
     readVersion(operations, capsule, {
       source: source.value, adopted: adopted.value, installConfig: installConfig.value,
       allowPublicStableLookup: applied && (capsule.status === "active" || capsule.status === "stale") &&
-        overview.view.state === "installed" && !overview.view.progress.revisionPreparing &&
+        releaseReadable && !overview.view.progress.revisionPreparing &&
         !overview.view.progress.run && !overview.view.progress.review &&
         operations.canReadStableSourceTagWithoutRun?.() === true,
       onIncomplete: () => incomplete.add("version"),
@@ -1459,9 +1466,7 @@ async function readVersion(
     input.source.status === "active" &&
     input.source.authConnectionId === undefined &&
     publicStableLookupRepositoryUrl(input.source.url, repositoryUrl) &&
-    /^[0-9a-f]{40}$/iu.test(current.ref) &&
-    /^[0-9a-f]{40}$/iu.test(current.resolvedCommit) &&
-    current.ref.toLowerCase() === current.resolvedCommit.toLowerCase()
+    installedReleaseRef(current.ref, current.resolvedCommit) !== undefined
   );
   return {
     ...(repositoryUrl && input.source

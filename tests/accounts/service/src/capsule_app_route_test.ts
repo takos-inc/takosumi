@@ -1461,12 +1461,14 @@ test("public stable lookup needs explicit metadata-only capability and exact pub
     readonly sourceOwnerCapsuleId?: string;
     readonly sourceWorkspaceId?: string;
     readonly capsuleStatus?: "active" | "stale";
+    readonly oldIssuer?: boolean;
     readonly inFlight?: boolean;
     readonly awaitingReview?: boolean;
   } = {}) => {
     const ref = options.ref ?? commit;
     const h = await fixture({
       sourceUrl: options.sourceUrl ?? "https://git.example.com/example/app.git",
+      ...(options.oldIssuer ? { appSignInIssuer: "https://auth.example.test" } : {}),
       currentStateVersionId: "sv_app_route",
       overrides: {
         canReadStableSourceTagWithoutRun: () => options.capability === true,
@@ -1481,12 +1483,13 @@ test("public stable lookup needs explicit metadata-only capability and exact pub
       if (id !== h.seeded.capsule.sourceId) return result;
       return { source: {
         ...result.source,
-      ownerCapsuleId: options.sourceOwnerCapsuleId ?? CAPSULE,
-      ...(options.authConnectionId ? { authConnectionId: options.authConnectionId } : {}),
-      ...(options.sourceStatus ? { status: options.sourceStatus } : {}),
-      ...(options.sourceWorkspaceId ? { workspaceId: options.sourceWorkspaceId } : {}),
+        ownerCapsuleId: options.sourceOwnerCapsuleId ?? CAPSULE,
+        ...(options.authConnectionId ? { authConnectionId: options.authConnectionId } : {}),
+        ...(options.sourceStatus ? { status: options.sourceStatus } : {}),
+        ...(options.sourceWorkspaceId ? { workspaceId: options.sourceWorkspaceId } : {}),
       } };
     };
+    if (options.oldIssuer) await configureManagedOidc(h, "https://app.example.test");
     const currentSnapshot = await h.ledger.getSourceSnapshot("snap_app_route");
     await h.ledger.putSourceSnapshot({ ...currentSnapshot!, ref, resolvedCommit: commit });
     if (options.capsuleStatus === "stale") {
@@ -1507,9 +1510,20 @@ test("public stable lookup needs explicit metadata-only capability and exact pub
     publicStableLookup: true,
   });
 
+  for (const ref of ["v2.0.0", "refs/tags/2.0.0"]) {
+    const tagged = await makeApp({ capability: true, ref });
+    expect(tagged.version.repository?.publicStableLookup).toBe(true);
+  }
+  const old = await makeApp({ capability: true, oldIssuer: true });
+  expect(old.problems.map((p) => p.code)).toContain("oidc_issuer_mismatch");
+  expect(old.version.repository?.publicStableLookup).toBe(true);
+
   for (const app of [
     await makeApp(),
     await makeApp({ capability: false }),
+    await makeApp({ capability: true, ref: "refs/heads/v2.0.0" }),
+    await makeApp({ capability: true, ref: "v2.0.0-beta.1" }),
+    await makeApp({ capability: true, ref: "b".repeat(40) }),
     await makeApp({ capability: true, ref: "main" }),
     await makeApp({ capability: true, authConnectionId: "source_git_private" }),
     await makeApp({ capability: true, sourceStatus: "disabled" }),

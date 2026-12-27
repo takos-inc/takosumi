@@ -41,6 +41,7 @@ export type StableReleaseCheck =
 export async function checkPinnedStableRelease(
   repositoryUrl: string,
   currentCommit: string,
+  ref: string = currentCommit.toLowerCase(),
 ): Promise<StableReleaseCheck> {
   try {
     const tags = await readTags(repositoryUrl, currentCommit, true);
@@ -48,6 +49,9 @@ export async function checkPinnedStableRelease(
       !/^[0-9a-f]{40}$/iu.test(tags.commit)) return { status: "failed" };
     if (tags.currentTag === undefined && tags.newerThanCurrent === undefined) return { status: "manual" };
     if (!tags.currentTag) return { status: "failed" };
+    // A tag that moved, disappeared or no longer identifies this exact
+    // installation must never transfer the user's approval to another commit.
+    if (ref !== currentCommit.toLowerCase() && ref !== tags.currentTag) return { status: "manual" };
     if (tags.newerThanCurrent === false && tags.commit.toLowerCase() === currentCommit.toLowerCase() &&
       tags.tag === tags.currentTag && stableVersion(tags.currentTag)) {
       return { status: "current", currentTag: tags.currentTag };

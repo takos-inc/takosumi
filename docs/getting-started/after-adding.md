@@ -15,8 +15,9 @@ the page or cancelling a confirmation leaves the change unapproved.
 
 ## Update to a new version
 
-Open **Version**. For supported public Git sources pinned to a commit, Takosumi checks
-stable release tags without starting paid work. If you are up to date, **Check again**
+Open **Version**. For supported public Git sources installed from a commit or stable
+release tag, Takosumi checks stable release tags without starting paid work. A tag
+must still point to the installed commit before it can be used for a comparison. If you are up to date, **Check again**
 refreshes the result for free. When an update is available, compare the versions and
 the execution cost, then press **Prepare update**. If the tag moves, Takosumi shows the
 changed target and waits for a new request. The version check never approves a different commit.

@@ -27,6 +27,17 @@ export interface ListInstalledAppsResponse {
 
 export const INSTALLED_APP_PROJECTION = "installed";
 
+/**
+ * Coordinates for a metadata-only release comparison, never a mutable update
+ * target. A version-shaped ref also needs an exact tag-to-commit match from Git.
+ */
+export function installedReleaseRef(ref: string, commit: string): string | undefined {
+  if (typeof ref !== "string" || typeof commit !== "string" || !/^[0-9a-f]{40}$/iu.test(commit)) return undefined;
+  if (ref.toLowerCase() === commit.toLowerCase()) return commit.toLowerCase();
+  const tag = ref.replace(/^refs\/tags\//u, "");
+  return /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.test(tag) ? tag : undefined;
+}
+
 export interface InstalledAppPage extends ListInstalledAppsResponse {
   readonly projection: typeof INSTALLED_APP_PROJECTION;
   readonly installedApps: readonly (InstalledAppSummary & { readonly updateAvailable?: true })[];

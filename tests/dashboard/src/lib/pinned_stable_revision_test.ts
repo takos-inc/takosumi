@@ -61,6 +61,8 @@ test("free discovery never falls back to a job after refusal or an unverified ta
       Response.json({ ...tag, ...current, newerThanCurrent: false }),
       Response.json({ ...tag, ...current, commit: installed }),
       Response.json({ ...tag, ...current }),
+      Response.json({ ...tag, ...current }),
+      Response.json({ ...tag, ...current }),
       Response.json({ ...current, tag: current.currentTag, commit: installed, newerThanCurrent: false }),
     ];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -76,6 +78,9 @@ test("free discovery never falls back to a job after refusal or an unverified ta
     }
     expect(await checkPinnedStableRelease(repository, installed))
       .toEqual({ status: "available", currentTag: current.currentTag, ...tag });
+    expect(await checkPinnedStableRelease(repository, installed, "v1.0.0"))
+      .toEqual({ status: "available", currentTag: current.currentTag, ...tag });
+    expect(await checkPinnedStableRelease(repository, installed, "v0.9.0")).toEqual({ status: "manual" });
     expect(await checkPinnedStableRelease(repository, installed))
       .toEqual({ status: "current", currentTag: current.currentTag });
     for (const url of ["http://example.test/a", "https://a:b@example.test/a", repository + "?other"]) {
