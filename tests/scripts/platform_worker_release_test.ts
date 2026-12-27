@@ -56,7 +56,7 @@ import {
   waitForPlatformContainerReadback,
   withPlatformForwardContainerPreflight,
 } from "../../scripts/platform-worker-release.ts";
-import { assertCustomerRunnerDependencyVersions, customerRunnerPinFromConfig,
+import { assertCustomerRunnerDependencyVersions, customerRunnerPinFromConfig, customerRunnerPinsFromConfig,
   customerRunnerPlatformControlDatabase } from "../../scripts/platform-customer-runner.ts";
 import { verifyPlatformLoginStart } from "../../scripts/platform-login-admission.ts";
 import { platformReleaseSourceAuthorityDigest } from "../../scripts/lib/platform-release-source.ts";
@@ -2452,6 +2452,53 @@ function customerRunnerFixture() {
   return { previous, target, pin };
 }
 
+function customerRunnerAccountFixture() {
+  const original = customerRunnerFixture();
+  const accountPin = { ...original.pin, profileId: `oci-${"b".repeat(64)}`,
+    executorId: "customer.cloudflare.account", registrationScope: "account" } as const;
+  const target = original.target
+    .replace(JSON.stringify([original.pin]), JSON.stringify([original.pin, accountPin]))
+    .replace(`opentofu-default,${original.pin.profileId}"`,
+      `opentofu-default,${original.pin.profileId},${accountPin.profileId}"`);
+  return { previous: original.target, target, workspacePin: original.pin, accountPin };
+}
+
+test("customer Runner personal extension preserves the exact Workspace pin and private Host", () => {
+  const { previous, target, workspacePin, accountPin } = customerRunnerAccountFixture();
+  expect(customerRunnerPredecessorSource(target, previous)).toBe(previous);
+  expect(customerRunnerPinsFromConfig(Bun.TOML.parse(target), "staging")).toEqual([workspacePin, accountPin]);
+  expect(customerRunnerPinFromConfig(Bun.TOML.parse(target), "staging")).toEqual(workspacePin);
+  for (const changed of [
+    { ...accountPin, connectionId: "conn_other" },
+    { ...accountPin, workspaceId: "ws_other" },
+    { ...accountPin, ownerAccountId: "owner_other" },
+    { ...accountPin, accountId: "d".repeat(32) },
+    { ...accountPin, imageDigest: `sha256:${"f".repeat(64)}` },
+    { ...accountPin, instance: "standard-2" },
+    { ...accountPin, label: "Other" },
+    { ...accountPin, serviceBindingName: "CUSTOMER_RUNNER_OTHER" },
+    { ...accountPin, launchAuthority: "other" },
+    { ...accountPin, executorId: "customer.cloudflare" },
+    { ...accountPin, registrationScope: "workspace" },
+    { ...accountPin, profileId: workspacePin.profileId },
+    { ...accountPin, extra: true },
+  ]) {
+    const mutated = target.replace(JSON.stringify(accountPin), JSON.stringify(changed));
+    expect(() => customerRunnerPredecessorSource(mutated, previous)).toThrow();
+  }
+  for (const mutated of [
+    target.replace(`opentofu-default,${workspacePin.profileId},${accountPin.profileId}`,
+      `opentofu-default,${accountPin.profileId},${workspacePin.profileId}`),
+    target.replace('service = "takosumi-customer-container-staging"', 'service = "foreign-host"'),
+    target.replace(JSON.stringify(workspacePin), JSON.stringify({ ...workspacePin, connectionId: "conn_other" })),
+    target.replace('[vars]\n', '[vars]\nEXTRA = "unexpected"\n'),
+    target.replace(JSON.stringify([workspacePin, accountPin]), JSON.stringify([accountPin, workspacePin])),
+    target.replace(JSON.stringify([workspacePin, accountPin]), JSON.stringify([workspacePin])),
+  ]) expect(() => customerRunnerPredecessorSource(mutated, previous)).toThrow();
+  expect(() => customerRunnerPredecessorSource(target, target)).toThrow();
+  expect(() => customerRunnerPinFromConfig(Bun.TOML.parse(target), "production")).toThrow();
+});
+
 test("customer Runner staging proposal permits only one closed pin and one default-fetch service", () => {
   const { previous, target, pin } = customerRunnerFixture();
   assertConfigTargetsSource(target, "staging");
@@ -2523,6 +2570,17 @@ test("customer Runner dependency versions match both serving Workers and the Pla
   ] } };
   const proof = { host, hostVersion, authority, authorityVersion, pin, controlDatabaseId };
   expect(() => assertCustomerRunnerDependencyVersions(proof)).not.toThrow();
+  const account = customerRunnerAccountFixture();
+  const pairedPins = [account.workspacePin, account.accountPin] as const;
+  const pairedAuthority = { ...authority, resources: { ...authority.resources,
+    bindings: authority.resources.bindings.map(entry => entry.name === "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER"
+      ? { ...entry, text: JSON.stringify(pairedPins) } : entry) } };
+  const pairedProof = { ...proof, pin: pairedPins, authority: pairedAuthority };
+  expect(() => assertCustomerRunnerDependencyVersions(pairedProof)).not.toThrow();
+  expect(() => assertCustomerRunnerDependencyVersions({ ...pairedProof, authority }))
+    .toThrow("dependency_invalid");
+  expect(() => assertCustomerRunnerDependencyVersions({ ...pairedProof,
+    pin: [account.accountPin, account.workspacePin] as const })).toThrow("dependency_invalid");
   for (const wrong of [
     { ...proof, host: { ...host, resources: { ...host.resources, script_runtime: {
       containers: [{ ...host.resources.script_runtime.containers[0], images: { runner: "foreign" } }],
@@ -2571,6 +2629,14 @@ test("customer Runner attach checks both immutable serving dependencies before t
     { name: "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST", type: "plain_text",
       text: executionHostFixture().reviewedImage.split("@")[1] },
   );
+  const accountCandidate = version(customerRunnerAccountFixture().target,
+    "88888888-8888-4888-8888-888888888888", `tks-stg-code-${"3".repeat(32)}`);
+  accountCandidate.resources.bindings.push(...candidate.resources.bindings.filter((binding: { name: string }) =>
+    ["TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", "TAKOSUMI_RUNNER_ARTIFACT_DIGEST",
+      "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST"].includes(binding.name)));
+  expect(() => assertPlatformWorkerCodeVersionMatchesConfig(JSON.stringify(accountCandidate),
+    customerRunnerAccountFixture().target, "takosumi-hosted-staging", CODE_SECRETS,
+    { allowPriorPins: true })).not.toThrow();
   const nextVersionId = "77777777-7777-4777-8777-777777777777";
   const nextCandidate = version(target, nextVersionId, `tks-stg-code-${"2".repeat(32)}`);
   nextCandidate.resources.bindings.push(...candidate.resources.bindings.filter((binding: { name: string }) =>
@@ -2697,6 +2763,12 @@ test("customer Runner attach checks both immutable serving dependencies before t
       .toThrow("binding_mismatch");
     await expect(runPlatformCustomerRunnerActivation([...apply, "--environment", "production"], runtime))
       .rejects.toThrow("arguments_invalid");
+    writeFileSync(priorPath, target, { mode: 0o600 });
+    writeFileSync(configPath, customerRunnerAccountFixture().target, { mode: 0o600 });
+    await runPlatformCustomerRunnerActivation(["plan", "--config", configPath,
+      "--previous-config", priorPath, "--predecessor", nextVersionId,
+      "--host-version", hostVersion, "--authority-version", authorityVersion], runtime);
+    expect(uploadCount).toBe(2);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

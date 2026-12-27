@@ -34,6 +34,7 @@ import { lineageVerdict } from "./lib/deploy-lineage.ts";
 import {
   assertCustomerRunnerDependencyVersions,
   customerRunnerPinFromConfig,
+  customerRunnerPinsFromConfig,
   customerRunnerPlatformControlDatabase,
   customerRunnerPredecessorSource,
   CUSTOMER_RUNNER_AUTHORITY_SERVICE,
@@ -3739,7 +3740,8 @@ async function runPlatformWorkerCodePublication(
   );
   assertConfigTargetsSource(configSource, environment);
   const customerConfig = customerRunner ? Bun.TOML.parse(configSource) as Record<string, unknown> : undefined;
-  const customerPin = customerConfig ? customerRunnerPinFromConfig(customerConfig, "staging") : undefined;
+  const customerPins = customerConfig ? customerRunnerPinsFromConfig(customerConfig, "staging") : undefined;
+  const customerPin = customerPins?.[0];
   const customerControlDatabase = customerConfig ? customerRunnerPlatformControlDatabase(customerConfig) : undefined;
   const requiresLoginAdmission = assertPlatformLoginAdmission(configSource);
   const predecessorSource = addLoginAdmission
@@ -3819,7 +3821,7 @@ async function runPlatformWorkerCodePublication(
     const assertActivationDependency = async () => {
       if (!activation || activation.kind === "install-limits") return;
       if (customerRunner) {
-        if (!issuerVersionPath || !activation.authorityVersion || !customerPin || !customerControlDatabase) {
+        if (!issuerVersionPath || !activation.authorityVersion || !customerPins || !customerPin || !customerControlDatabase) {
           throw new Error(activationError("config_invalid"));
         }
         const authorityPath = `/workers/scripts/${CUSTOMER_RUNNER_AUTHORITY_SERVICE}/versions/${activation.authorityVersion}`;
@@ -3830,7 +3832,7 @@ async function runPlatformWorkerCodePublication(
         try {
           assertCustomerRunnerDependencyVersions({ host: host.result,
             hostVersion: activation.dependencyVersion, authority: authority.result,
-            authorityVersion: activation.authorityVersion, pin: customerPin,
+            authorityVersion: activation.authorityVersion, pin: customerPins.length === 1 ? customerPin : customerPins,
             controlDatabaseId: customerControlDatabase });
         } catch { throw new Error(activationError("dependency_invalid")); }
         const live = (value: unknown, version: string): boolean => record(value) &&
