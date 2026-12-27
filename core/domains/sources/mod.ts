@@ -29,12 +29,15 @@ import type {
   SourceSyncRun,
 } from "takosumi-contract/sources";
 import type {
+  AppExecutionApproval,
   Capsule,
   CapsuleCompatibilityReport,
   CapsuleCompatibilityReportResponse,
   CreateSourceCompatibilityCheckRequest,
 } from "takosumi-contract/capsules";
 import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
+import { assertAppExecutionApproval } from "../deploy-control/app_execution_approval.ts";
+import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../deploy-control/runner_profiles.ts";
 import type { PolicyConfig } from "takosumi-contract/install-configs";
 import { timingSafeEqualHex } from "takosumi-contract/internal/crypto";
 import {
@@ -162,6 +165,8 @@ export type CompatibilityCheckManagementContext =
       readonly kind: "captured";
       /** Missing original authority permits only exact terminal evidence reads. */
       readonly authority: WorkspaceManagementAuthority | null;
+      /** Private Accounts review for an app-owned configuration check. */
+      readonly appExecutionApproval?: AppExecutionApproval;
     };
 
 export type InstallPlanCompatibilityCheckRequest =
@@ -1507,6 +1512,9 @@ export class SourcesService {
       ...(context.policy ? { policy: context.policy } : {}),
       ...(context.commandCeiling ? { commandCeiling: context.commandCeiling } : {}),
       ...(installPlanIdentity ? { installPlanIdentity } : {}),
+      ...(managementContext.kind === "captured" && managementContext.appExecutionApproval
+        ? { appExecutionApproval: managementContext.appExecutionApproval } : {}),
+      ...(request.installConfigId ? { installConfigId: request.installConfigId } : {}),
       authority,
       allowRunningRecovery: managementContext.kind === "captured" && installPlanIdentity !== undefined,
     });
@@ -1521,27 +1529,98 @@ export class SourcesService {
     readonly modulePath?: string;
     readonly policy?: PolicyConfig;
     readonly installPlanIdentity?: InstallPlanCompatibilityIdentity;
-  }, runId: string): Promise<{ readonly fields: Partial<Run>; readonly leaseToken?: string }> {
+    readonly installConfigId?: string;
+    readonly appExecutionApproval?: AppExecutionApproval;
+    readonly authority?: WorkspaceManagementAuthority;
+  }, runId: string): Promise<{
+    readonly fields: Partial<Run> & {
+      readonly appExecutionApproval?: AppExecutionApproval;
+      readonly capsuleExecutionAuthorityEpoch?: number;
+    };
+    readonly leaseToken?: string;
+  }> {
     const source = await this.#store.getSource(input.sourceId);
     if (!source || source.workspaceId !== input.workspaceId || source.status !== "active") {
       throw new OpenTofuControllerError("failed_precondition", "Compatibility Source changed before execution.",
         { reason: "source_identity_changed" });
     }
     const capsule = source.ownerCapsuleId ? await this.#store.getCapsule(source.ownerCapsuleId) : undefined;
+    if (input.appExecutionApproval && !capsule) {
+      throw new OpenTofuControllerError("failed_precondition", "App compatibility authority changed.",
+        { reason: "runner_profile_unavailable" });
+    }
     let runnerProfileId: string | undefined;
     let actorAccountId: string | undefined;
     let installPlanId: string | undefined;
     let ownershipEpoch: number | undefined;
     let appManagementEpoch: number | undefined;
+    let capsuleExecutionAuthorityEpoch: number | undefined;
     if (capsule) {
       const [ownership, config] = await Promise.all([
         this.#appOwnership?.getOwnership(capsule.id),
         this.#store.getInstallConfig(capsule.installConfigId),
       ]);
-      runnerProfileId = config?.runnerId;
+      runnerProfileId = config?.runnerId ??
+        (input.appExecutionApproval ? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID : undefined);
+      if (input.appExecutionApproval) {
+        const approval = input.appExecutionApproval;
+        const configuration = approval.configuration;
+        const suffix = runId.replace(/^ccr_/u, "");
+        const [workspace, management, executionEpoch] = await Promise.all([
+          this.#store.getWorkspace(input.workspaceId),
+          this.#store.getWorkspaceManagement(input.workspaceId),
+          this.#store.getCapsuleExecutionAuthorityEpoch(capsule.id),
+        ]);
+        if (!input.installPlanIdentity || input.capsuleId !== undefined ||
+          approval.action !== "configuration" || !configuration ||
+          input.installPlanIdentity.createdBy !==
+            `capsule-configuration-plan:${configuration.targetInstallConfigId}:${suffix}` ||
+          configuration.sourceSnapshotId !== input.snapshot.id ||
+          configuration.modulePath !== normalizeCompatibilityReportModulePath(input.modulePath) ||
+          configuration.compatibilityRunId !== runId ||
+          configuration.planRunId !== `plan_${suffix}` ||
+          input.installConfigId !== capsule.installConfigId ||
+          !input.authority || !management || management.managementState !== "active" ||
+          input.authority.workspaceId !== input.workspaceId ||
+          input.authority.managementEpoch !== management.managementEpoch ||
+          !workspace || workspace.archivedAt !== undefined ||
+          !ownership || ownership.ownerAccountId !== approval.actor ||
+          ownership.managementState !== "active" ||
+          source.ownerCapsuleId !== capsule.id ||
+          capsule.sourceId !== source.id || capsule.workspaceId !== input.workspaceId ||
+          capsule.status === "destroyed" || capsule.status === "uninstalled" ||
+          input.snapshot.sourceId !== source.id ||
+          input.snapshot.workspaceId !== input.workspaceId ||
+          input.snapshot.origin !== "git" || input.snapshot.url !== source.url ||
+          !config || config.id !== input.installConfigId ||
+          (config.workspaceId !== undefined && config.workspaceId !== input.workspaceId) ||
+          !runnerProfileId || runnerProfileId !== approval.runnerProfileId ||
+          !Number.isSafeInteger(executionEpoch) || (executionEpoch ?? 0) < 1) {
+          throw new OpenTofuControllerError("failed_precondition", "App compatibility authority changed.",
+            { reason: "runner_profile_unavailable" });
+        }
+        assertAppExecutionApproval(approval, {
+          actor: approval.actor, workspaceId: input.workspaceId,
+          workspaceManagementEpoch: management.managementEpoch,
+          capsuleId: capsule.id, ownerAccountId: ownership.ownerAccountId,
+          ownershipEpoch: ownership.ownershipEpoch,
+          appManagementEpoch: ownership.managementEpoch,
+          managementState: ownership.managementState,
+          operation: capsule.currentStateGeneration === 0 ? "create" : "update",
+          origin: { kind: "configuration" },
+          runnerProfileId, computeProvider: approval.computeProvider,
+          baseStateGeneration: capsule.currentStateGeneration,
+          currentStateVersionId: capsule.currentStateVersionId ?? null,
+        });
+        actorAccountId = approval.actor;
+        ownershipEpoch = ownership.ownershipEpoch;
+        appManagementEpoch = ownership.managementEpoch;
+        capsuleExecutionAuthorityEpoch = executionEpoch;
+      }
       if (runnerProfileId) {
         if (!ownership || ownership.managementState !== "active" ||
-          input.capsuleId !== capsule.id || capsule.workspaceId !== source.workspaceId || capsule.sourceId !== source.id ||
+          (input.appExecutionApproval === undefined && input.capsuleId !== capsule.id) ||
+          capsule.workspaceId !== source.workspaceId || capsule.sourceId !== source.id ||
           capsule.status === "destroyed" || config?.id !== capsule.installConfigId) {
           throw new OpenTofuControllerError("failed_precondition", "App execution authority changed.",
             { reason: "runner_profile_unavailable" });
@@ -1598,6 +1677,8 @@ export class SourcesService {
           this.#operatorProviderPolicy?.requireMirror === true,
         ...(allowedProviders !== undefined ? { allowedProviders: [...new Set(allowedProviders)].sort() } : {}),
         ...(installPlanId ? { installPlanId } : {}),
+        ...(input.appExecutionApproval ? { appExecutionApproval: input.appExecutionApproval,
+          capsuleExecutionAuthorityEpoch } : {}),
         heartbeatAt: this.#now().getTime(),
       },
     };
@@ -1613,6 +1694,8 @@ export class SourcesService {
     readonly policy?: PolicyConfig;
     readonly commandCeiling?: OperatorProviderPolicyCeiling;
     readonly installPlanIdentity?: InstallPlanCompatibilityIdentity;
+    readonly installConfigId?: string;
+    readonly appExecutionApproval?: AppExecutionApproval;
     readonly authority: WorkspaceManagementAuthority | undefined;
     readonly allowRunningRecovery: boolean;
   }): Promise<CapsuleCompatibilityReportResponse> {
@@ -1643,7 +1726,10 @@ export class SourcesService {
 
     const nowIso = this.#now().toISOString();
     const execution = await this.#compatibilityExecution(input, runId);
-    const runningRun: Run = {
+    const runningRun: Run & {
+      readonly appExecutionApproval?: AppExecutionApproval;
+      readonly capsuleExecutionAuthorityEpoch?: number;
+    } = {
       id: runId,
       workspaceId,
       sourceId: input.sourceId,

@@ -10,6 +10,10 @@ import {
 } from "../../../../core/adapters/storage/artifact-references.ts";
 import {
   InMemoryOpenTofuControlStore,
+  compatibilityCheckRunAdmissionMatches,
+  preserveStoredRunManagementAuthority,
+  publicStoredRun,
+  storeRunManagementAuthority,
   WorkspaceManagementAdmissionConflictError,
   type TransitionRunInput,
   type TransitionRunResult,
@@ -22,7 +26,8 @@ import type {
   ApplyRun,
   PlanRun,
 } from "@takosumi/internal/deploy-control-api";
-import type { Capsule } from "takosumi-contract/capsules";
+import type { AppExecutionApproval, Capsule } from "takosumi-contract/capsules";
+import type { Run } from "takosumi-contract/runs";
 import type { SourceSnapshot } from "takosumi-contract/sources";
 import type { StateVersion } from "takosumi-contract/state-versions";
 import { seedCapsuleModel } from "../../../helpers/deploy-control/model_fixture.ts";
@@ -3192,4 +3197,113 @@ test("a Source for an app not created yet takes only its installer's connection 
     authConnectionId: legacy.id, installingAccountId: "user_1",
   }));
   expect(ownersLegacy.source.authConnectionId).toBe(legacy.id);
+});
+
+test("configuration compatibility pins app approval privately without changing report scope", async () => {
+  const { store, service } = makeService({
+    readCapsuleSourceFiles: async () => [],
+    compatibilityAnalyzer: { async analyze() {
+      return {
+        level: "ready", findings: [], providerPackages: [], rootProviderRequirements: [],
+        resources: [], dataSources: [], provisioners: [], rootModuleVariables: [],
+        rootModuleVariableDeclarations: [], rootModuleOutputs: [],
+      };
+    } },
+  });
+  const profile = createDefaultRunnerProfiles(1_000)[0]!;
+  await store.putRunnerProfile(profile);
+  const seeded = await seedCapsuleModel(store, {
+    workspaceId: "workspace_1", sourceId: "src_config_approval",
+    capsuleId: "cap_config_approval", installConfigId: "icfg_0123456789abcdef",
+    installConfig: { runnerId: profile.id, modulePath: "." },
+  });
+  await store.putWorkspace({ ...seeded.workspace, ownerUserId: "workspace_owner" });
+  expect(store.setCapsuleOwnership({ capsuleId: seeded.capsule.id,
+    ownerAccountId: "user_test", ownershipEpoch: 0, managementState: "active",
+    managementEpoch: 0, storageRoot: `apps/${seeded.capsule.id}` })).toBe(true);
+  const approval: AppExecutionApproval = {
+    reviewId: `aer_1234567890123_${"a".repeat(32)}_${"b".repeat(64)}`,
+    action: "configuration", operation: "create", actor: "user_test",
+    workspaceId: seeded.workspace.id, workspaceManagementEpoch: 1,
+    capsuleId: seeded.capsule.id, ownershipEpoch: 0, appManagementEpoch: 0,
+    runnerProfileId: profile.id, baseStateGeneration: 0, currentStateVersionId: null,
+    computeProvider: "operator", priceReviewId: `prep_${"c".repeat(64)}`,
+    configuration: { targetInstallConfigId: "icfg_fedcba9876543210",
+      sourceSnapshotId: seeded.snapshot.id, modulePath: ".",
+      compatibilityRunId: "ccr_0011223344556677",
+      planRunId: "plan_0011223344556677" },
+  };
+  const identity = {
+    runId: "ccr_0011223344556677", reportId: "caprep_0011223344556677",
+    createdBy: "capsule-configuration-plan:icfg_fedcba9876543210:0011223344556677",
+  };
+  const request = { sourceSnapshotId: seeded.snapshot.id,
+    installConfigId: seeded.installConfig.id, modulePath: ".", installPlanIdentity: identity };
+  const authority = { workspaceId: seeded.workspace.id, managementState: "active" as const,
+    managementEpoch: 1 };
+  await expect(service.createCompatibilityCheck(seeded.source.id, request, {
+    kind: "captured", authority, appExecutionApproval: { ...approval, actor: "other" },
+  })).rejects.toMatchObject({ details: { reason: "runner_profile_unavailable" } });
+  for (const configuration of [
+    undefined,
+    { ...approval.configuration!, targetInstallConfigId: "icfg_0000000000000000" },
+    { ...approval.configuration!, planRunId: "plan_0000000000000000" },
+    { ...approval.configuration!, sourceSnapshotId: "snap_other" },
+  ]) {
+    await expect(service.createCompatibilityCheck(seeded.source.id, request, {
+      kind: "captured", authority, appExecutionApproval: { ...approval, configuration },
+    })).rejects.toMatchObject({ details: { reason: "runner_profile_unavailable" } });
+  }
+  expect(await store.getCompatibilityCheckRun(identity.runId)).toBeUndefined();
+
+  const result = await service.createCompatibilityCheck(seeded.source.id, request, {
+    kind: "captured", authority, appExecutionApproval: approval,
+  });
+  expect(result.run).toMatchObject({ id: identity.runId, ownerCapsuleId: seeded.capsule.id,
+    actorAccountId: approval.actor, runnerProfileId: profile.id, ownershipEpoch: 0,
+    appManagementEpoch: 0 });
+  expect(result.run).not.toHaveProperty("capsuleId");
+  expect(result.run).not.toHaveProperty("appExecutionApproval");
+  expect(result.run).not.toHaveProperty("capsuleExecutionAuthorityEpoch");
+  expect(result.report.capsuleId).toBeUndefined();
+  expect(await store.getCompatibilityCheckRun(identity.runId)).not.toHaveProperty("appExecutionApproval");
+});
+
+test("compatibility storage retains only original private app approval on terminal commit", () => {
+  const approval: AppExecutionApproval = {
+    reviewId: `aer_1234567890123_${"a".repeat(32)}_${"b".repeat(64)}`,
+    action: "configuration", operation: "create", actor: "user_test",
+    workspaceId: "workspace_1", workspaceManagementEpoch: 1,
+    capsuleId: "cap_1", ownershipEpoch: 0, appManagementEpoch: 0,
+    runnerProfileId: "opentofu-default", baseStateGeneration: 0,
+    currentStateVersionId: null, computeProvider: "operator",
+    priceReviewId: `prep_${"c".repeat(64)}`,
+  };
+  const authority = { workspaceId: "workspace_1", managementState: "active" as const,
+    managementEpoch: 1 };
+  const running: Run & { appExecutionApproval: AppExecutionApproval;
+    capsuleExecutionAuthorityEpoch: number } = {
+    id: "ccr_private", type: "compatibility_check", status: "running",
+    workspaceId: "workspace_1", sourceId: "src_1", sourceSnapshotId: "snap_1",
+    createdBy: "capsule-configuration-plan:icfg_0123456789abcdef:0011223344556677",
+    createdAt: "2026-06-06T00:00:00.000Z", startedAt: "2026-06-06T00:00:00.000Z",
+    runnerProfileId: approval.runnerProfileId, actorAccountId: approval.actor,
+    ownerCapsuleId: approval.capsuleId, ownershipEpoch: 0, appManagementEpoch: 0,
+    sourceArchiveRef: "archive", modulePath: ".", requireProviderMirror: false,
+    heartbeatAt: 1, appExecutionApproval: approval, capsuleExecutionAuthorityEpoch: 1,
+  };
+  const stored = storeRunManagementAuthority(running, authority);
+  expect(stored.appExecutionApproval).toEqual(approval);
+  expect(publicStoredRun(stored)).not.toHaveProperty("appExecutionApproval");
+  expect(publicStoredRun(stored)).not.toHaveProperty("capsuleExecutionAuthorityEpoch");
+  expect(compatibilityCheckRunAdmissionMatches(stored, running, authority)).toBe(true);
+  expect(compatibilityCheckRunAdmissionMatches(stored,
+    { ...running, appExecutionApproval: { ...approval, reviewId: approval.reviewId.replace(/b/u, "d") } },
+    authority)).toBe(false);
+  const terminal = preserveStoredRunManagementAuthority({ ...running,
+    status: "succeeded", finishedAt: "2026-06-06T00:00:01.000Z",
+    appExecutionApproval: { ...approval, actor: "forged" }, capsuleExecutionAuthorityEpoch: 9,
+  }, stored);
+  expect((terminal as typeof running).appExecutionApproval).toEqual(approval);
+  expect((terminal as typeof running).capsuleExecutionAuthorityEpoch).toBe(1);
 });

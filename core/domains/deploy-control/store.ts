@@ -227,6 +227,7 @@ export {
   applyRunRunnerUsagePending,
 } from "./run_finalization.ts";
 import type {
+  AppExecutionApproval,
   CapsuleCompatibilityLevel,
   CapsuleCompatibilityReport,
   CapsulePublicOriginReservation,
@@ -3123,6 +3124,8 @@ type RunManagementMetadata = {
   readonly sourceSyncAutoUpdateTargets?: readonly SourceSyncAutoUpdateTarget[];
   readonly sourceSyncPlanPreparation?: SourceSyncPlanPreparation;
   readonly scheduledSystemOrigin?: true;
+  readonly appExecutionApproval?: AppExecutionApproval;
+  readonly capsuleExecutionAuthorityEpoch?: number;
 };
 export type StoredManagedRun = StoredRunRecord & RunManagementMetadata;
 export type StoredSourceSyncRun = SourceSyncRun & StoredManagedRun;
@@ -3271,8 +3274,14 @@ export function publicStoredRun<T extends StoredRunRecord>(run: T): T {
     sourceSyncAutoUpdateTargets: _sourceSyncAutoUpdateTargets,
     sourceSyncPlanPreparation: _sourceSyncPlanPreparation,
     scheduledSystemOrigin: _scheduledSystemOrigin,
+    appExecutionApproval: _appExecutionApproval,
     ...publicRun
   } = run as StoredManagedRun;
+  if (isPublicRunRecord(run) && run.type === "compatibility_check") {
+    const { capsuleExecutionAuthorityEpoch: _capsuleExecutionAuthorityEpoch, ...compatibilityPublicRun } =
+      publicRun as Run & RunManagementMetadata;
+    return compatibilityPublicRun as T;
+  }
   return publicRun as T;
 }
 
@@ -3305,6 +3314,15 @@ export function preserveStoredRunManagementAuthority<T extends StoredRunRecord>(
     ...((current as StoredManagedRun).sourceSyncPlanPreparation !== undefined
       ? { sourceSyncPlanPreparation: (current as StoredManagedRun).sourceSyncPlanPreparation }
       : {}),
+    ...(isPublicRunRecord(current) && current.type === "compatibility_check" &&
+        (current as StoredManagedRun).appExecutionApproval !== undefined
+      ? { appExecutionApproval: (current as StoredManagedRun).appExecutionApproval }
+      : {}),
+    ...(isPublicRunRecord(current) && current.type === "compatibility_check" &&
+        (current as StoredManagedRun).appExecutionApproval !== undefined &&
+        (current as StoredManagedRun).capsuleExecutionAuthorityEpoch !== undefined
+      ? { capsuleExecutionAuthorityEpoch: (current as StoredManagedRun).capsuleExecutionAuthorityEpoch }
+      : {}),
     ...(scheduledSystemOrigin ? { scheduledSystemOrigin: true as const } : {}),
   } as T;
 }
@@ -3329,6 +3347,11 @@ export function storeRunManagementAuthority<T extends StoredRunRecord>(
   assertWorkspaceManagementAuthorityInput(authority, run.workspaceId);
   return {
     ...publicStoredRun(run),
+    ...(isPublicRunRecord(run) && run.type === "compatibility_check" &&
+        (run as StoredManagedRun).appExecutionApproval !== undefined
+      ? { appExecutionApproval: (run as StoredManagedRun).appExecutionApproval,
+        capsuleExecutionAuthorityEpoch: (run as StoredManagedRun).capsuleExecutionAuthorityEpoch }
+      : {}),
     workspaceManagementAuthority: {
       workspaceId: authority.workspaceId,
       managementState: "active",
@@ -3383,6 +3406,22 @@ function assertRunningCompatibilityCheckRun(run: Run): void {
           !Number.isSafeInteger(run.appManagementEpoch) || run.appManagementEpoch! < 0)))) {
     throw new TypeError("Compatibility Runner authority is incomplete");
   }
+  const privateRun = run as Run & RunManagementMetadata;
+  if (privateRun.appExecutionApproval !== undefined &&
+    (run.runnerProfileId === undefined || run.capsuleId !== undefined ||
+      run.ownerCapsuleId !== privateRun.appExecutionApproval.capsuleId ||
+      run.actorAccountId !== privateRun.appExecutionApproval.actor ||
+      run.runnerProfileId !== privateRun.appExecutionApproval.runnerProfileId ||
+      run.ownershipEpoch !== privateRun.appExecutionApproval.ownershipEpoch ||
+      run.appManagementEpoch !== privateRun.appExecutionApproval.appManagementEpoch ||
+      !Number.isSafeInteger(privateRun.capsuleExecutionAuthorityEpoch) ||
+      (privateRun.capsuleExecutionAuthorityEpoch ?? 0) < 1)) {
+    throw new TypeError("Compatibility app execution approval is incomplete");
+  }
+  if (privateRun.appExecutionApproval === undefined &&
+    privateRun.capsuleExecutionAuthorityEpoch !== undefined) {
+    throw new TypeError("Compatibility execution epoch has no approval");
+  }
 }
 
 /** Adopt only the same started analysis and its stored original authority. */
@@ -3415,7 +3454,11 @@ export function compatibilityCheckRunAdmissionMatches(
     current.requireProviderMirror === candidate.requireProviderMirror &&
     stableStringify(current.allowedProviders ?? []) === stableStringify(candidate.allowedProviders ?? []) &&
     current.installPlanId === candidate.installPlanId &&
-    current.createdBy === candidate.createdBy;
+    current.createdBy === candidate.createdBy &&
+    stableStringify((current as StoredManagedRun).appExecutionApproval ?? null) ===
+      stableStringify((candidate as StoredManagedRun).appExecutionApproval ?? null) &&
+    (current as StoredManagedRun).capsuleExecutionAuthorityEpoch ===
+      (candidate as StoredManagedRun).capsuleExecutionAuthorityEpoch;
 }
 
 export interface CommitCompatibilityCheckRunInput {
