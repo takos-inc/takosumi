@@ -21,6 +21,7 @@ import { useLocation } from "@solidjs/router";
 import { AlertCircle, Wifi, WifiOff } from "lucide-solid";
 import { Button, EmptyState } from "./ui/index.ts";
 import { cancelDashboardRecovery, checkingDashboardAsset, reloadDashboard, reloadForStaleAsset } from "../lib/chunk-reload.ts";
+import { replacementEntryAvailable } from "../lib/retired-route-entry.ts";
 import { failedRouteModule } from "../lib/route-module.ts";
 import { createOfflineState, OfflineRouteError } from "../lib/offline.ts";
 import { t } from "../i18n/index.ts";
@@ -59,7 +60,7 @@ function RouteErrorFallback(props: {
   // Only a known preload can be verified. Without one keep the current
   // document usable and leave the explicit reload to the person.
   if (interrupted && !offline()) {
-    const frame = requestAnimationFrame(() => reloadForStaleAsset(props.error, true));
+    const frame = requestAnimationFrame(() => reloadForStaleAsset(props.error, replacementEntryAvailable));
     onCleanup(() => cancelAnimationFrame(frame));
   }
   // Leaving the broken page must not strand the user on its error card.
