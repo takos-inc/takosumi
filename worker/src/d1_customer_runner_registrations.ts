@@ -41,9 +41,12 @@ const profileId = /^oci-[a-f0-9]{64}$/u;
 const optionId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 function unavailable(): never { throw new Error("Customer Runner destination unavailable"); }
 
-async function schema(db: D1Database): Promise<void> {
+async function schema(db: D1Database): Promise<83 | 84> {
   await verifyD1OpenTofuLedgerSchemaPredeployed(db);
-  if (!await db.prepare("select version from schema_migrations where version=84").first()) unavailable();
+  const row = await db.prepare("select max(version) as version from schema_migrations where version in (83,84)")
+    .first<{ version: number | null }>();
+  if (row?.version !== 83 && row?.version !== 84) unavailable();
+  return row.version;
 }
 
 async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, subject: string) {
@@ -138,7 +141,7 @@ export function createD1CustomerRunnerRegistrationPort(
       return profile !== DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
     },
     async list(subject, workspaceId) {
-      await schema(db);
+      const head = await schema(db);
       if (!subject) unavailable();
       const options: RunnerHostOption[] = [];
       const checked = new Map<string, Awaited<ReturnType<typeof verifiedOption>>>();
@@ -149,16 +152,20 @@ export function createD1CustomerRunnerRegistrationPort(
         return checked.get(host.hostOptionId);
       }
       for (const host of hosts) {
+        if (head === 83 && host.registrationScope === "account") continue;
         if ((host.registrationScope === "account") !== (workspaceId === undefined) ||
           (workspaceId && host.target.workspaceId !== workspaceId) ||
           host.target.ownerAccountId !== subject) continue;
         const current = await check(host);
         if (current) options.push(current.published);
       }
-      const result = await db.prepare(`select id,profile_id,owner_account_id,workspace_id,scope_kind,connection_id,
+      const result = await db.prepare(`select id,profile_id,owner_account_id,workspace_id,
+        ${head === 84 ? "scope_kind" : "'workspace' as scope_kind"},connection_id,
         connection_revision,host_option_id,executor_id,image_digest,revision,status
         from customer_runner_registrations where owner_account_id=? and status='active'
-          and (? is null or (scope_kind='workspace' and workspace_id=?)) order by created_at,id`)
+          and (? is null or ${head === 84 ? "(scope_kind='workspace' and workspace_id=?)" : "workspace_id=?"})
+          and (select max(version) from schema_migrations)=${head}
+        order by created_at,id`)
         .bind(subject, workspaceId ?? null, workspaceId ?? null).all<EnrollmentRow>();
       const registrations: RunnerRegistration[] = [];
       for (const row of result.results ?? []) {
@@ -171,12 +178,15 @@ export function createD1CustomerRunnerRegistrationPort(
           row.connection_revision === current.published.expectedConnectionRevision;
         registrations.push(project(row, host, active));
       }
+      if (head === 83 && (await db.prepare("select max(version) as version from schema_migrations")
+        .first<{ version: number | null }>())?.version !== 83) unavailable();
       return { options, registrations };
     },
     async register(input) {
-      await schema(db);
+      const head = await schema(db);
       const host = catalog.get(input.hostOptionId);
-      if (!host || input.acceptedCustomerComputeCost !== true ||
+      if (!host || (head === 83 && host.registrationScope === "account") ||
+        input.acceptedCustomerComputeCost !== true ||
         (host.registrationScope === "account" ? input.workspaceId !== undefined :
           !input.workspaceId || input.workspaceId !== host.target.workspaceId) ||
         input.connectionId !== host.target.connectionId) unavailable();
@@ -189,9 +199,9 @@ export function createD1CustomerRunnerRegistrationPort(
       const id = `crr_${crypto.randomUUID().replaceAll("-", "")}`;
       const now = new Date().toISOString();
       const inserted = await db.prepare(`insert into customer_runner_registrations
-        (id,profile_id,owner_account_id,workspace_id,scope_kind,connection_id,connection_revision,
+        (id,profile_id,owner_account_id,workspace_id,${head === 84 ? "scope_kind," : ""}connection_id,connection_revision,
           host_option_id,executor_id,image_digest,revision,status,created_at,updated_at)
-        select ?,?,?,?,?,?,?,?,?,?,1,'active',?,? from connections k
+        select ?,?,?,?,${head === 84 ? "?," : ""}?,?,?,?,?,1,'active',?,? from connections k
         join workspaces w on w.id=? and w.management_state='active'
         join runner_profiles p on p.id=?
         where k.id=? and k.owner_account_id=? and k.status='verified'
@@ -209,8 +219,10 @@ export function createD1CustomerRunnerRegistrationPort(
           and json_extract(p.record_json,'$.executorId')=?
           and exists (select 1 from _takosumi_control_schema_maintenance
             where singleton=1 and active=0 and migration_bypass=0)
+          and (select max(version) from schema_migrations)=${head}
         on conflict do nothing returning id`)
-        .bind(id,host.profileId,input.subject,physicalWorkspaceId,scopeKind,input.connectionId,
+        .bind(id,host.profileId,input.subject,physicalWorkspaceId,
+          ...(head === 84 ? [scopeKind] : []),input.connectionId,
           input.expectedConnectionRevision,input.hostOptionId,host.target.executorId,
           host.target.imageDigest,now,now,physicalWorkspaceId,host.profileId,
           input.connectionId,input.subject,current.physical.connection_json,
@@ -243,12 +255,15 @@ export function createD1CustomerRunnerRegistrationPort(
 export async function currentD1CustomerRunnerEnrollment(
   db: D1Database, host: D1CustomerRunnerHostOption,
 ): Promise<RunnerRegistration | undefined> {
-  await schema(db);
+  const head = await schema(db);
+  if (head === 83 && host.registrationScope === "account") return;
   const current = await currentOption(db, host, host.target.ownerAccountId);
   if (!current) return;
-  const row = await db.prepare(`select id,profile_id,owner_account_id,workspace_id,scope_kind,
+  const row = await db.prepare(`select id,profile_id,owner_account_id,workspace_id,
+    ${head === 84 ? "scope_kind" : "'workspace' as scope_kind"},
     connection_id,connection_revision,host_option_id,executor_id,image_digest,revision,status
-    from customer_runner_registrations where profile_id=? and status='active'`)
+    from customer_runner_registrations where profile_id=? and status='active'
+      and (select max(version) from schema_migrations)=${head}`)
     .bind(host.profileId).first<EnrollmentRow>();
   if (!row || row.host_option_id !== host.hostOptionId ||
     row.scope_kind !== (host.registrationScope ?? "workspace") ||

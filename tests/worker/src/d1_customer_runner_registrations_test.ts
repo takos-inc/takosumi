@@ -6,12 +6,13 @@ import { createCloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } 
 import { acquireControlD1MaintenanceFence, releaseControlD1MaintenanceFence } from "../../../worker/src/d1_schema_maintenance.ts";
 import { proposeD1CustomerRunner } from "../../../worker/src/d1_connection_runner.ts";
 import { createD1CustomerRunnerRegistrationPort, currentD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_runner_registrations.ts";
+import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { currentCustomerRunnerAdmission } from "../../../accounts/service/src/control/customer-runner-consent.ts";
 import type { ControlPlaneOperations } from "../../../accounts/service/src/control-operations.ts";
 
 test("customer Runner enrollment is pinned and does not authorize a Run", async () => {
   const db = new SqliteFakeD1();
-  await ensureD1OpenTofuLedgerSchema(db);
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 83 });
   const fence = await acquireControlD1MaintenanceFence(db, {
     sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
     environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
@@ -109,7 +110,7 @@ test("customer Runner enrollment is pinned and does not authorize a Run", async 
 
 test("personal Cloudflare host registration stays account-scoped and follows the current owner membership", async () => {
   const db = new SqliteFakeD1();
-  await ensureD1OpenTofuLedgerSchema(db);
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 83 });
   const fence = await acquireControlD1MaintenanceFence(db, {
     sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
     environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
@@ -144,6 +145,13 @@ test("personal Cloudflare host registration stays account-scoped and follows the
     destinationLabel: "My Cloudflare", target, profileId: proposal.profileId,
     imagePolicy, canRunInWorkspace: access };
   const port = createD1CustomerRunnerRegistrationPort(db, [host]);
+  expect((await port.list(owner)).options).toEqual([]);
+  await expect(port.register({ subject: owner, connectionId: connection.id,
+    hostOptionId: host.hostOptionId, expectedConnectionRevision: await stableJsonDigest(connection) as `sha256:${string}`,
+    acceptedCustomerComputeCost: true })).rejects.toThrow("unavailable");
+  expect(await currentD1CustomerRunnerEnrollment(db, host)).toBeUndefined();
+  expect(await db.prepare("select count(*) as n from customer_runner_registrations").first()).toEqual({ n: 0 });
+  await ensureD1OpenTofuLedgerSchema(db);
   expect((await port.list(owner, workspaceId)).options).toEqual([]);
   const option = (await port.list(owner)).options[0];
   expect(option?.connectionId).toBe(connection.id);

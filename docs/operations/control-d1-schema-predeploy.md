@@ -47,9 +47,10 @@ the shared database.
 For v84, `customer_runner_registrations.scope_kind` defaults every v83 row to
 `workspace`. It does not promote an existing registration to personal account
 scope. The current v83 platform and issuer schema verifiers reject a v84 head,
-so stage compatible readers before the staging schema apply. The new Runner
-registration and private approval ports refuse registration/launch until v84
-is present; ordinary reads can continue on v83 during that short transition.
+so stage compatible readers before the staging schema apply. At v83 the new
+Runner ports retain Workspace registration, listing and approval against the
+verified v83 table; account registration and launch remain unavailable until
+v84. At v84 every enrollment is checked against its stored scope.
 Use the staging owner surface above: `plan`, then `apply` with its reviewed
 manifest while the maintenance fence is retained, read back the compatible
 platform and issuer Versions, and only then `release` and `verify`. The schema

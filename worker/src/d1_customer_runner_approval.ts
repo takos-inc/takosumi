@@ -29,9 +29,12 @@ const digest = /^sha256:[a-f0-9]{64}$/u;
 function deny(): never { throw new Error("Customer Runner approval unavailable"); }
 function parse<T>(raw: string): T | undefined { try { return JSON.parse(raw) as T; } catch { return; } }
 
-async function schema(db: D1Database): Promise<void> {
+async function schema(db: D1Database): Promise<83 | 84> {
   await verifyD1OpenTofuLedgerSchemaPredeployed(db);
-  if (!await db.prepare("select version from schema_migrations where version=84").first()) deny();
+  const row = await db.prepare("select max(version) as version from schema_migrations where version in (83,84)")
+    .first<{ version: number | null }>();
+  if (row?.version !== 83 && row?.version !== 84) deny();
+  return row.version;
 }
 
 async function approvedPlan(
@@ -198,12 +201,13 @@ async function planProvenance(
 async function currentConsent(
   db: D1Database, invocation: ConnectionRunnerInvocation, plan: StoredGitInstallPlan,
   enrollment: NonNullable<Awaited<ReturnType<typeof currentD1CustomerRunnerEnrollment>>>,
+  head: 83 | 84,
 ) {
   const preparation = invocation.phase === "source_sync" || invocation.phase === "compatibility_check";
   const consent = preparation || plan.operation === "revision"
     ? plan.customerPreparationConsent : plan.customerPlanApplyConsent;
   if (!consent || consent.actorAccountId !== invocation.requestedBy ||
-    consent.scope !== (enrollment.workspaceId === undefined ? "account" : "workspace") ||
+    (head === 84 && consent.scope !== (enrollment.workspaceId === undefined ? "account" : "workspace")) ||
     consent.workspaceId !== invocation.workspaceId ||
     consent.runnerProfileId !== invocation.profileId ||
     consent.registrationId !== enrollment.id ||
@@ -236,7 +240,8 @@ export async function writeD1CustomerRunnerApproval(
   invocation: ConnectionRunnerInvocation, control: RunExecutionControl,
 ): Promise<LaunchApproval> {
   const db = options.db;
-  await schema(db);
+  const head = await schema(db);
+  if (head === 83 && host.registrationScope === "account") deny();
   const leaseToken = control.runLease?.leaseToken;
   const now = options.now?.() ?? Date.now();
   if (!leaseToken || control.runLease?.runId !== invocation.runId ||
@@ -263,7 +268,7 @@ export async function writeD1CustomerRunnerApproval(
     (app.approval.registrationId !== enrollment.id ||
       app.approval.registrationRevision !== enrollment.revision)) deny();
   const consent = app.kind === "current" ? app.approval :
-    found && await currentConsent(db, invocation, found.plan, enrollment);
+    found && await currentConsent(db, invocation, found.plan, enrollment, head);
   if (!consent) deny();
   const expiresAt = Math.min(now + 60_000, run.heartbeat_at! + RUN_HEARTBEAT_STALE_MS,
     control.deadlineAt ?? Number.MAX_SAFE_INTEGER,
@@ -280,6 +285,9 @@ export async function writeD1CustomerRunnerApproval(
     .bind(invocation.connectionId, invocation.ownerAccountId).first<{ connection_json: string }>();
   if (!connection || !digest.test(invocationDigest) || !digest.test(leaseDigest) ||
     !digest.test(consentDigest)) deny();
+  const enrollmentScopeFence = head === 84
+    ? `e.scope_kind='${host.registrationScope === "account" ? "account" : "workspace"}'`
+    : "1=1";
   if (app.kind === "current" && invocation.phase === "compatibility_check") {
     await db.prepare(`insert into customer_runner_task_approvals
       (invocation_digest,run_id,lease_digest,profile_id,registration_id,consent_digest,
@@ -316,6 +324,8 @@ export async function writeD1CustomerRunnerApproval(
               else json_extract(used.invocation_json,'$.planRunId') end) is not ?)
         and exists (select 1 from _takosumi_control_schema_maintenance
           where singleton=1 and active=0 and migration_bypass=0)
+        and (select max(version) from schema_migrations)=${head}
+        and ${enrollmentScopeFence}
       on conflict do nothing`)
       .bind(invocationDigest,invocation.runId,leaseDigest,invocation.profileId,
         enrollment.id,consentDigest,JSON.stringify(invocation),approval.approvalId,expiresAt,now,
@@ -369,6 +379,8 @@ export async function writeD1CustomerRunnerApproval(
               else json_extract(used.invocation_json,'$.planRunId') end) is not ?)
         and exists (select 1 from _takosumi_control_schema_maintenance
           where singleton=1 and active=0 and migration_bypass=0)
+        and (select max(version) from schema_migrations)=${head}
+        and ${enrollmentScopeFence}
       on conflict do nothing`)
       .bind(invocationDigest,invocation.runId,leaseDigest,invocation.profileId,
         enrollment.id,consentDigest,JSON.stringify(invocation),approval.approvalId,expiresAt,now,
@@ -401,6 +413,8 @@ export async function writeD1CustomerRunnerApproval(
       and (k.space_id is null or k.space_id=r.space_id)
       and exists (select 1 from _takosumi_control_schema_maintenance
         where singleton=1 and active=0 and migration_bypass=0)
+      and (select max(version) from schema_migrations)=${head}
+      and ${enrollmentScopeFence}
     on conflict do nothing`)
     .bind(invocationDigest,invocation.runId,leaseDigest,invocation.profileId,
       enrollment.id,consentDigest,JSON.stringify(invocation),approval.approvalId,expiresAt,now,
@@ -413,7 +427,7 @@ export async function writeD1CustomerRunnerApproval(
   const row = await db.prepare(`select invocation_digest,run_id,lease_digest,profile_id,
     registration_id,consent_digest,invocation_json,approval_id,expires_at
     from customer_runner_task_approvals where run_id=?`).bind(invocation.runId).first<ApprovalRow>();
-  if (!row || row.invocation_digest !== invocationDigest || row.lease_digest !== leaseDigest ||
+  if (await schema(db) !== head || !row || row.invocation_digest !== invocationDigest || row.lease_digest !== leaseDigest ||
     row.profile_id !== invocation.profileId || row.registration_id !== enrollment.id ||
     row.consent_digest !== consentDigest || row.invocation_json !== JSON.stringify(invocation) ||
     row.expires_at <= now || !await currentD1CustomerRunnerEnrollment(db, host)) deny();
@@ -430,7 +444,8 @@ export function readD1CustomerRunnerApprovedTask(
   return async (invocationDigest) => {
     try {
       const db = options.db;
-      await schema(db);
+      const head = await schema(db);
+      if (head === 83 && host.registrationScope === "account") return;
       if (!digest.test(invocationDigest)) return;
       const row = await db.prepare(`select invocation_digest,run_id,lease_digest,profile_id,
         registration_id,consent_digest,invocation_json,approval_id,expires_at
@@ -446,6 +461,7 @@ export function readD1CustomerRunnerApprovedTask(
       if (!run?.lease_token || await stableJsonDigest(run.lease_token) !== row.lease_digest) return;
       const enrollment = await currentD1CustomerRunnerEnrollment(db, host);
       if (!enrollment || enrollment.id !== row.registration_id) return;
+      if (await schema(db) !== head) return;
       const configuration = await currentConfigurationCompatibilityApproval(db, invocation);
       const app = configuration.kind === "absent" ? await currentAppExecutionApproval(db, invocation) : configuration;
       if (app.kind === "invalid") return;
@@ -453,12 +469,12 @@ export function readD1CustomerRunnerApprovedTask(
       const consent = app.kind === "current"
         ? app.approval.registrationId === enrollment.id &&
           app.approval.registrationRevision === enrollment.revision ? app.approval : undefined
-        : found && await currentConsent(db, invocation, found.plan, enrollment);
+        : found && await currentConsent(db, invocation, found.plan, enrollment, head);
       if (!consent || await stableJsonDigest(consent) !== row.consent_digest) return;
       const approval: LaunchApproval = { executionApproved: true, spendingApproved: true,
         approvalId: row.approval_id, expiresAt: row.expires_at };
       const approved = { invocation, leaseToken: run.lease_token, approval };
-      return await currentCustomerRunnerRun(options, approved) ? approved : undefined;
+      return await currentCustomerRunnerRun(options, approved) && await schema(db) === head ? approved : undefined;
     } catch { return; }
   };
 }

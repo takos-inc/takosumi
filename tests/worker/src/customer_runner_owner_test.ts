@@ -451,10 +451,12 @@ test("private Cloudflare owner profile accepts verified deployment account only 
   expect((await profile(pin)).status).toBe(403);
 });
 
-async function fixture(seed: SeedCapsuleModelOptions = {}) {
+async function fixture(seed: SeedCapsuleModelOptions = {}, throughMigrationVersion?: number) {
   const db = new SqliteFakeD1();
-  await ensureD1OpenTofuLedgerSchema(db);
-  const store = createCloudflareD1OpenTofuControlStore(db);
+  await ensureD1OpenTofuLedgerSchema(db, throughMigrationVersion === undefined
+    ? {} : { throughMigrationVersion });
+  const store = createCloudflareD1OpenTofuControlStore(db,
+    throughMigrationVersion === undefined ? {} : { schemaMode: "predeployed" });
   const seeded = await seedCapsuleModel(store, { workspaceId, requiredProviders: [], ...seed });
   await store.putConnection(connection);
   const revision = await stableJsonDigest(connection);
@@ -544,7 +546,7 @@ test("private customer owner reads a pre-approved SourceSync from current D1 aut
 });
 
 test("customer owner mints one SourceSync approval only from explicit persisted Run consent", async () => {
-  const f = await fixture();
+  const f = await fixture({}, 83);
   const fence = await acquireControlD1MaintenanceFence(f.db, {
     sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
     environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
@@ -554,12 +556,12 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
   await f.store.putWorkspaceMember({ id: "wsm_cf_authority", workspaceId,
     accountId: owner, roles: ["owner"], status: "active",
     createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
-  const host = { registrationScope: "account" as const, hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
     profileId: f.profileId, imagePolicy: f.options.imagePolicy,
     canRunInWorkspace: f.options.canRunInWorkspace };
   const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
-  const option = (await port.list(owner)).options[0]!;
-  const registration = (await port.register({ subject: owner,
+  const option = (await port.list(owner, workspaceId)).options[0]!;
+  const registration = (await port.register({ subject: owner, workspaceId,
     hostOptionId: host.hostOptionId, connectionId: connection.id,
     expectedConnectionRevision: option.expectedConnectionRevision,
     acceptedCustomerComputeCost: true })).registration;
@@ -601,7 +603,7 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
   await expect(writeD1CustomerRunnerApproval(f.options, host, invocation, control)).rejects.toThrow("unavailable");
   await f.db.prepare("update git_install_plans set record_json=? where id=?")
     .bind(JSON.stringify(plan),planId).run();
-  const cloudflarePin = { kind: "cloudflare", registrationScope: "account", profileId: f.profileId,
+  const cloudflarePin = { kind: "cloudflare", profileId: f.profileId,
     connectionId: connection.id, ownerAccountId: owner, workspaceId,
     executorId: target.executorId, imageDigest: target.imageDigest, accountId,
     imageName: "CustomerRunner", instance: "lite",
