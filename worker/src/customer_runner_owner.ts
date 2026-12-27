@@ -9,6 +9,7 @@ import { CUSTOMER_RUNNER_OWNER_ORIGIN, type CustomerRunnerInstance } from "../..
 import { createCloudflareD1OpenTofuControlStore } from "./d1_opentofu_store.ts";
 import { proposeD1CustomerRunner } from "./d1_connection_runner.ts";
 import type { D1Database } from "./bindings.ts";
+import type { AppExecutionApproval } from "../../contract/capsules.ts";
 
 const profilePattern = /^oci-[a-f0-9]{64}$/u;
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
@@ -51,6 +52,295 @@ function json(value: object): Response {
 }
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function currentWorkspaceMembership(db: D1Database, workspaceId: string, actor: string): Promise<boolean> {
+  const row = await db.prepare("select status,record_json from workspace_members where workspace_id=? and account_id=?")
+    .bind(workspaceId,actor).first<{ status: string; record_json: string }>();
+  if (row?.status !== "active") return false;
+  let member: Record<string, unknown>;
+  try { member = JSON.parse(row.record_json) as Record<string, unknown>; }
+  catch { return false; }
+  return record(member) && member.workspaceId === workspaceId && member.accountId === actor &&
+    member.status === "active" && Array.isArray(member.roles) &&
+    member.roles.some(role => role === "owner" || role === "admin" || role === "member");
+}
+
+export type CurrentAppExecutionApproval =
+  | { readonly kind: "absent" | "invalid" }
+  | {
+    readonly kind: "current";
+    readonly approval: AppExecutionApproval & { readonly computeProvider: "customer" };
+    readonly planJson: string;
+    readonly runJson: string;
+    readonly capsuleJson: string;
+    readonly workspaceEpoch: number;
+    readonly scopePlanId: string;
+  };
+
+/** The app review is private Plan provenance, never an HTTP-supplied grant. */
+export async function currentAppExecutionApproval(
+  db: D1Database, input: ConnectionRunnerInvocation,
+): Promise<CurrentAppExecutionApproval> {
+  if (input.phase === "source_sync" || input.phase === "compatibility_check") return { kind: "absent" };
+  const planRow = await db.prepare(`select id,type,space_id,installation_id,status,run_json
+    from runs where id=?`).bind(input.planRunId).first<PhysicalRunRow>();
+  if (!planRow) return { kind: "invalid" };
+  let plan: Record<string, unknown>;
+  try { plan = JSON.parse(planRow.run_json) as Record<string, unknown>; }
+  catch { return { kind: "invalid" }; }
+  const assignment = record(plan) && record(plan.runnerAssignment) ? plan.runnerAssignment : undefined;
+  if (!assignment || !Object.hasOwn(assignment, "appExecutionApproval")) return { kind: "absent" };
+  const runRow = input.runId === input.planRunId ? planRow : await db.prepare(`select id,type,space_id,installation_id,status,run_json
+    from runs where id=?`).bind(input.runId).first<PhysicalRunRow>();
+  let run: Record<string, unknown>;
+  try { run = JSON.parse(runRow?.run_json ?? "") as Record<string, unknown>; }
+  catch { return { kind: "invalid" }; }
+  const approval = assignment.appExecutionApproval;
+  const authority = record(plan.workspaceManagementAuthority) ? plan.workspaceManagementAuthority : undefined;
+  if (!record(approval) || approval.computeProvider !== "customer" ||
+    typeof approval.reviewId !== "string" ||
+    !/^aer_[0-9]{13}_[a-f0-9]{32}_[a-f0-9]{64}$/u.test(approval.reviewId) ||
+    !["retry-initial", "plan", "configuration", "rollback", "destroy-plan", "uninstall", "remove-now"].includes(String(approval.action)) ||
+    !["create", "update", "destroy"].includes(String(approval.operation)) ||
+    typeof approval.actor !== "string" || !approval.actor ||
+    typeof approval.registrationId !== "string" || !approval.registrationId ||
+    typeof approval.registrationRevision !== "number" || !Number.isSafeInteger(approval.registrationRevision) || approval.registrationRevision < 1 ||
+    typeof approval.connectionId !== "string" || approval.connectionId !== input.connectionId ||
+    approval.connectionRevision !== input.connectionRevision ||
+    approval.actor !== input.requestedBy || approval.actor !== input.ownerAccountId ||
+    approval.workspaceId !== input.workspaceId || approval.capsuleId !== input.capsuleId ||
+    approval.runnerProfileId !== input.profileId ||
+    typeof approval.workspaceManagementEpoch !== "number" || !Number.isSafeInteger(approval.workspaceManagementEpoch) || approval.workspaceManagementEpoch < 0 ||
+    typeof approval.ownershipEpoch !== "number" || !Number.isSafeInteger(approval.ownershipEpoch) || approval.ownershipEpoch < 0 ||
+    typeof approval.appManagementEpoch !== "number" || !Number.isSafeInteger(approval.appManagementEpoch) || approval.appManagementEpoch < 0 ||
+    typeof approval.baseStateGeneration !== "number" || !Number.isSafeInteger(approval.baseStateGeneration) || approval.baseStateGeneration < 0 ||
+    (approval.currentStateVersionId !== null &&
+      (typeof approval.currentStateVersionId !== "string" || !approval.currentStateVersionId)) ||
+    planRow.id !== input.planRunId || planRow.space_id !== input.workspaceId ||
+    planRow.installation_id !== input.capsuleId ||
+    plan.id !== planRow.id || plan.status !== planRow.status ||
+    plan.workspaceId !== input.workspaceId || plan.capsuleId !== input.capsuleId ||
+    plan.createdBy !== approval.actor || plan.operation !== approval.operation ||
+    plan.runnerProfileId !== input.profileId || assignment.runnerProfileId !== input.profileId ||
+    assignment.executorId !== input.executorId || assignment.selfManaged !== true ||
+    assignment.connectionBacked !== true ||
+    plan.ownershipEpoch !== approval.ownershipEpoch ||
+    plan.appManagementEpoch !== approval.appManagementEpoch ||
+    plan.baseStateGeneration !== approval.baseStateGeneration ||
+    (plan.capsuleCurrentStateVersionId ?? null) !== approval.currentStateVersionId ||
+    authority?.workspaceId !== input.workspaceId || authority.managementState !== "active" ||
+    authority.managementEpoch !== approval.workspaceManagementEpoch ||
+    (input.phase === "plan" && (planRow.id !== input.runId || planRow.status !== "running")) ||
+    (input.phase !== "plan" && (planRow.status !== "succeeded" || plan.appliedApplyRunId !== undefined)))
+    return { kind: "invalid" };
+  if (!runRow || !record(run) || runRow.id !== input.runId ||
+    runRow.space_id !== input.workspaceId || runRow.installation_id !== input.capsuleId ||
+    runRow.status !== "running" || run.id !== input.runId || run.status !== runRow.status ||
+    run.workspaceId !== input.workspaceId || run.capsuleId !== input.capsuleId ||
+    run.createdBy !== approval.actor || run.runnerProfileId !== input.profileId ||
+    !record(run.workspaceManagementAuthority) ||
+    run.workspaceManagementAuthority.workspaceId !== input.workspaceId ||
+    run.workspaceManagementAuthority.managementState !== "active" ||
+    run.workspaceManagementAuthority.managementEpoch !== approval.workspaceManagementEpoch ||
+    (input.phase === "plan" && !["plan", "destroy_plan", "drift_check"].includes(runRow.type)))
+    return { kind: "invalid" };
+  if (input.phase !== "plan") {
+    const expected = record(run.expected) ? run.expected : undefined;
+    const artifact = record(plan.planArtifact) ? plan.planArtifact : undefined;
+    if (run.planRunId !== input.planRunId || run.operation !== plan.operation ||
+      runRow.type !== (input.phase === "apply" ? "apply" : "destroy_apply") ||
+      (plan.operation === "destroy") !== (input.phase === "destroy") ||
+      !expected || !record(plan.policy) || plan.policy.status !== "passed" ||
+      typeof plan.planDigest !== "string" || !artifact ||
+      expected.planRunId !== input.planRunId || expected.capsuleId !== input.capsuleId ||
+      expected.runnerProfileId !== input.profileId ||
+      expected.sourceDigest !== plan.sourceDigest ||
+      expected.variablesDigest !== plan.variablesDigest ||
+      expected.policyDecisionDigest !== plan.policyDecisionDigest ||
+      expected.planDigest !== plan.planDigest ||
+      expected.planArtifactDigest !== artifact.digest ||
+      (expected.currentStateVersionId ?? null) !== approval.currentStateVersionId ||
+      expected.capsuleExecutionAuthorityEpoch !== plan.capsuleExecutionAuthorityEpoch ||
+      (plan.requiresApproval === true && !record(run.approval))) return { kind: "invalid" };
+  }
+  const action = approval.action;
+  const origin = record(plan.origin) ? plan.origin : undefined;
+  if (input.planRunId !== (action === "configuration"
+    ? (record(approval.configuration) ? approval.configuration.planRunId : undefined)
+    : `plan_${String(approval.reviewId).slice(-64)}`)) return { kind: "invalid" };
+  if ((action === "retry-initial" && (approval.operation !== "create" || approval.baseStateGeneration !== 0 || approval.currentStateVersionId !== null)) ||
+    (action === "plan" && approval.operation !== "create" && approval.operation !== "update") ||
+    (action === "rollback" && approval.operation !== "update") ||
+    (action === "configuration" && approval.operation !== "create" && approval.operation !== "update") ||
+    (action === "configuration" && approval.operation === "create" &&
+      (approval.baseStateGeneration !== 0 || approval.currentStateVersionId !== null)) ||
+    (["destroy-plan", "uninstall", "remove-now"].includes(String(action)) && approval.operation !== "destroy") ||
+    (action === "configuration" && origin?.kind !== "configuration") ||
+    (action !== "configuration" && origin?.kind === "configuration") ||
+    (action === "rollback" && origin?.kind !== "rollback") ||
+    (action !== "rollback" && origin?.kind === "rollback") ||
+    (action === "uninstall" && origin?.kind !== "scheduled_uninstall") ||
+    (action !== "uninstall" && origin?.kind === "scheduled_uninstall")) return { kind: "invalid" };
+  if (action === "configuration") {
+    const configuration = record(approval.configuration) ? approval.configuration : undefined;
+    const source = record(plan.source) ? plan.source : undefined;
+    if (!configuration || !/^icfg_[a-f0-9]{16}$/u.test(String(configuration.targetInstallConfigId)) ||
+      !/^ccr_[a-f0-9]{16}$/u.test(String(configuration.compatibilityRunId)) ||
+      configuration.planRunId !== input.planRunId ||
+      configuration.sourceSnapshotId !== plan.sourceSnapshotId ||
+      configuration.modulePath !== source?.modulePath) return { kind: "invalid" };
+    const prior = await db.prepare("select status,run_json from runs where id=? and type='compatibility_check'")
+      .bind(configuration.compatibilityRunId).first<{ status: string; run_json: string }>();
+    let priorRun: Record<string, unknown>;
+    try { priorRun = JSON.parse(prior?.run_json ?? "") as Record<string, unknown>; }
+    catch { return { kind: "invalid" }; }
+    if (!prior || prior.status !== "succeeded" || !record(priorRun) ||
+      priorRun.id !== configuration.compatibilityRunId ||
+      priorRun.createdBy !== `capsule-configuration-plan:${configuration.targetInstallConfigId}:${String(configuration.compatibilityRunId).slice(4)}` ||
+      priorRun.sourceSnapshotId !== configuration.sourceSnapshotId ||
+      priorRun.modulePath !== configuration.modulePath ||
+      JSON.stringify(priorRun.appExecutionApproval) !== JSON.stringify(approval))
+      return { kind: "invalid" };
+  } else if (approval.configuration !== undefined) return { kind: "invalid" };
+  const current = await db.prepare(`select c.id,c.space_id,c.owner_account_id,c.management_state,
+      c.status,c.ownership_epoch,c.management_epoch,c.execution_authority_epoch,
+      c.current_state_generation,c.current_state_version_id,c.install_config_id,c.environment,c.record_json,
+      w.management_state as workspace_state,w.management_epoch as workspace_epoch,
+      w.record_json as workspace_json
+    from capsules c join workspaces w on w.id=c.space_id where c.id=?`)
+    .bind(input.capsuleId).first<Record<string, unknown>>();
+  if (!current || current.space_id !== input.workspaceId ||
+    current.owner_account_id !== approval.actor || current.management_state !== "active" ||
+    current.status === "destroyed" ||
+    (action === "uninstall" ? current.status !== "uninstalled" : current.status === "uninstalled" && action !== "remove-now") ||
+    current.ownership_epoch !== approval.ownershipEpoch ||
+    current.management_epoch !== approval.appManagementEpoch ||
+    current.current_state_generation !== approval.baseStateGeneration ||
+    current.current_state_version_id !== approval.currentStateVersionId ||
+    (action === "configuration" && current.install_config_id !==
+      (approval.configuration as { targetInstallConfigId: string }).targetInstallConfigId) ||
+    current.execution_authority_epoch !== plan.capsuleExecutionAuthorityEpoch ||
+    current.workspace_state !== "active" || current.workspace_epoch !== approval.workspaceManagementEpoch ||
+    !await currentWorkspaceMembership(db,input.workspaceId,input.requestedBy))
+    return { kind: "invalid" };
+  let capsule: Record<string, unknown>, workspace: Record<string, unknown>;
+  try {
+    capsule = JSON.parse(current.record_json as string) as Record<string, unknown>;
+    workspace = JSON.parse(current.workspace_json as string) as Record<string, unknown>;
+  } catch { return { kind: "invalid" }; }
+  if (!record(capsule) || !record(workspace) ||
+    capsule.id !== input.capsuleId || capsule.workspaceId !== input.workspaceId ||
+    capsule.currentStateGeneration !== approval.baseStateGeneration ||
+    (capsule.currentStateVersionId ?? null) !== approval.currentStateVersionId ||
+    capsule.status !== current.status || workspace.id !== input.workspaceId ||
+    workspace.archivedAt !== undefined) return { kind: "invalid" };
+  if (action === "uninstall") {
+    const uninstall = record(capsule.uninstall) ? capsule.uninstall : undefined;
+    const requester = uninstall && record(uninstall.requester) ? uninstall.requester : undefined;
+    if (!uninstall || !requester || uninstall.id !== origin?.uninstallId ||
+      uninstall.destroyPlanRunId !== input.planRunId ||
+      (uninstall.phase !== "scheduled" && uninstall.phase !== "destroying") ||
+      uninstall.blockedReason !== undefined || requester.subject !== approval.actor ||
+      JSON.stringify(requester.appExecutionApproval) !== JSON.stringify(approval))
+      return { kind: "invalid" };
+  }
+  if (approval.currentStateVersionId !== null) {
+    const state = await db.prepare(`select id,space_id,installation_id,environment,generation
+      from state_versions where id=?`).bind(approval.currentStateVersionId).first<Record<string, unknown>>();
+    if (!state || state.space_id !== input.workspaceId || state.installation_id !== input.capsuleId ||
+      state.environment !== current.environment || state.generation !== approval.baseStateGeneration)
+      return { kind: "invalid" };
+  } else if (approval.baseStateGeneration !== 0) return { kind: "invalid" };
+  return { kind: "current", approval: approval as AppExecutionApproval & { computeProvider: "customer" },
+    planJson: planRow.run_json, runJson: runRow.run_json, capsuleJson: current.record_json as string,
+    workspaceEpoch: current.workspace_epoch as number, scopePlanId: input.planRunId };
+}
+
+/** Configuration has one source-scoped compatibility Run before its Plan exists. */
+export async function currentConfigurationCompatibilityApproval(
+  db: D1Database, input: ConnectionRunnerInvocation,
+): Promise<CurrentAppExecutionApproval> {
+  if (input.phase !== "compatibility_check") return { kind: "absent" };
+  const row = await db.prepare(`select id,type,space_id,installation_id,status,run_json
+    from runs where id=?`).bind(input.runId).first<PhysicalRunRow>();
+  let run: Record<string, unknown>;
+  try { run = JSON.parse(row?.run_json ?? "") as Record<string, unknown>; }
+  catch { return { kind: "invalid" }; }
+  if (!record(run)) return { kind: "invalid" };
+  if (!Object.hasOwn(run, "appExecutionApproval")) return String(run.createdBy).startsWith("capsule-configuration-plan:")
+    ? { kind: "invalid" } : { kind: "absent" };
+  const approval = run.appExecutionApproval;
+  const suffix = /^ccr_([a-f0-9]{16})$/u.exec(input.runId)?.[1];
+  const createdBy = /^capsule-configuration-plan:(icfg_[a-f0-9]{16}):([a-f0-9]{16})$/u.exec(String(run.createdBy));
+  const authority = record(run.workspaceManagementAuthority) ? run.workspaceManagementAuthority : undefined;
+  const configuration = record(approval) && record(approval.configuration) ? approval.configuration : undefined;
+  if (!suffix || createdBy?.[2] !== suffix || input.planRunId !== input.runId ||
+    !row || row.type !== "compatibility_check" || row.status !== "running" ||
+    row.space_id !== input.workspaceId || (row.installation_id !== null && row.installation_id !== input.capsuleId) ||
+    !record(approval) || approval.computeProvider !== "customer" ||
+    approval.action !== "configuration" ||
+    (approval.operation !== "create" && approval.operation !== "update") ||
+    (approval.operation === "create" &&
+      (approval.baseStateGeneration !== 0 || approval.currentStateVersionId !== null)) ||
+    typeof approval.reviewId !== "string" ||
+    !/^aer_[0-9]{13}_[a-f0-9]{32}_[a-f0-9]{64}$/u.test(approval.reviewId) ||
+    !configuration || configuration.targetInstallConfigId !== createdBy[1] ||
+    configuration.compatibilityRunId !== input.runId ||
+    configuration.planRunId !== `plan_${suffix}` ||
+    configuration.sourceSnapshotId !== input.sourceSnapshotId ||
+    configuration.modulePath !== input.modulePath ||
+    approval.actor !== input.requestedBy || approval.actor !== input.ownerAccountId ||
+    approval.workspaceId !== input.workspaceId || approval.capsuleId !== input.capsuleId ||
+    approval.runnerProfileId !== input.profileId || approval.connectionId !== input.connectionId ||
+    approval.connectionRevision !== input.connectionRevision ||
+    typeof approval.registrationId !== "string" || !approval.registrationId ||
+    typeof approval.registrationRevision !== "number" || !Number.isSafeInteger(approval.registrationRevision) || approval.registrationRevision < 1 ||
+    typeof approval.workspaceManagementEpoch !== "number" || !Number.isSafeInteger(approval.workspaceManagementEpoch) ||
+    typeof approval.ownershipEpoch !== "number" || !Number.isSafeInteger(approval.ownershipEpoch) ||
+    typeof approval.appManagementEpoch !== "number" || !Number.isSafeInteger(approval.appManagementEpoch) ||
+    typeof approval.baseStateGeneration !== "number" || !Number.isSafeInteger(approval.baseStateGeneration) ||
+    (approval.currentStateVersionId !== null && typeof approval.currentStateVersionId !== "string") ||
+    run.id !== input.runId || run.workspaceId !== input.workspaceId ||
+    run.ownerCapsuleId !== input.capsuleId || run.actorAccountId !== input.requestedBy ||
+    run.runnerProfileId !== input.profileId || run.status !== "running" ||
+    run.ownershipEpoch !== approval.ownershipEpoch ||
+    run.appManagementEpoch !== approval.appManagementEpoch ||
+    !Number.isSafeInteger(run.capsuleExecutionAuthorityEpoch) ||
+    authority?.workspaceId !== input.workspaceId || authority.managementState !== "active" ||
+    authority.managementEpoch !== approval.workspaceManagementEpoch) return { kind: "invalid" };
+  const targetConfig = await db.prepare("select id from install_configs where id=? and space_id=?")
+    .bind(configuration.targetInstallConfigId,input.workspaceId).first<{ id: string }>();
+  if (!targetConfig) return { kind: "invalid" };
+  const current = await db.prepare(`select c.id,c.space_id,c.owner_account_id,c.management_state,
+      c.status,c.ownership_epoch,c.management_epoch,c.execution_authority_epoch,
+      c.current_state_generation,c.current_state_version_id,c.environment,c.record_json,
+      w.management_state as workspace_state,w.management_epoch as workspace_epoch,w.record_json as workspace_json
+    from capsules c join workspaces w on w.id=c.space_id where c.id=?`)
+    .bind(input.capsuleId).first<Record<string, unknown>>();
+  if (!current || current.space_id !== input.workspaceId || current.owner_account_id !== approval.actor ||
+    current.management_state !== "active" || current.status === "destroyed" || current.status === "uninstalled" ||
+    current.ownership_epoch !== approval.ownershipEpoch || current.management_epoch !== approval.appManagementEpoch ||
+    current.execution_authority_epoch !== run.capsuleExecutionAuthorityEpoch ||
+    current.current_state_generation !== approval.baseStateGeneration ||
+    current.current_state_version_id !== approval.currentStateVersionId ||
+    current.workspace_state !== "active" || current.workspace_epoch !== approval.workspaceManagementEpoch ||
+    !await currentWorkspaceMembership(db,input.workspaceId,input.requestedBy)) return { kind: "invalid" };
+  let workspace: Record<string, unknown>;
+  try { workspace = JSON.parse(current.workspace_json as string) as Record<string, unknown>; }
+  catch { return { kind: "invalid" }; }
+  if (!record(workspace) || workspace.id !== input.workspaceId || workspace.archivedAt !== undefined)
+    return { kind: "invalid" };
+  const stateId = approval.currentStateVersionId;
+  if (stateId !== null) {
+    const state = await db.prepare(`select space_id,installation_id,environment,generation from state_versions where id=?`)
+      .bind(stateId).first<Record<string, unknown>>();
+    if (!state || state.space_id !== input.workspaceId || state.installation_id !== input.capsuleId ||
+      state.environment !== current.environment || state.generation !== approval.baseStateGeneration) return { kind: "invalid" };
+  } else if (approval.baseStateGeneration !== 0) return { kind: "invalid" };
+  return { kind: "current", approval: approval as AppExecutionApproval & { computeProvider: "customer" },
+    planJson: row.run_json, runJson: row.run_json, capsuleJson: current.record_json as string,
+    workspaceEpoch: current.workspace_epoch as number, scopePlanId: `plan_${suffix}` };
 }
 
 async function inputBody(request: Request, fields: readonly string[]): Promise<Record<string, string> | undefined> {
@@ -146,14 +436,18 @@ export async function currentCustomerRunnerRun(options: CustomerRunnerRunAuthori
   if (!record(run) || run.id !== row.id || run.status !== row.status ||
     run.workspaceId !== row.space_id ||
     (sourceTaskPhase(invocation.phase) && !validRunnerTaskSourceInvocation(invocation))) return false;
-  if (invocation.phase === "source_sync" || invocation.phase === "compatibility_check")
-    return currentSourceRun(options, invocation, row, run, now);
+  if (invocation.phase === "source_sync" || invocation.phase === "compatibility_check") {
+    const configuration = await currentConfigurationCompatibilityApproval(options.db, invocation);
+    if (configuration.kind === "invalid") return false;
+    return currentSourceRun(options, invocation, row, run, now, configuration.kind === "current");
+  }
   return currentAppRun(options, invocation, row, run);
 }
 
 async function currentSourceRun(
   options: CustomerRunnerRunAuthority, input: ConnectionRunnerInvocation,
   row: PhysicalRunRow, run: Record<string, unknown>, now: number,
+  configurationCompatibility = false,
 ): Promise<boolean> {
   if (!input.sourceId || row.source_id !== input.sourceId ||
     run.sourceId !== input.sourceId || run.runnerProfileId !== input.profileId ||
@@ -191,7 +485,8 @@ async function currentSourceRun(
   const capsule = await options.db.prepare(`select id,space_id,source_id,owner_account_id,
     management_state,status,ownership_epoch,management_epoch from capsules where id=?`)
     .bind(input.capsuleId).first<Record<string, unknown>>();
-  if (capsule) return row.installation_id === (input.phase === "compatibility_check" ? input.capsuleId : null) &&
+  if (capsule) return (row.installation_id === (input.phase === "compatibility_check" ? input.capsuleId : null) ||
+    (configurationCompatibility && row.installation_id === null)) &&
     capsule.space_id === input.workspaceId && capsule.source_id === input.sourceId &&
     capsule.owner_account_id === input.ownerAccountId && capsule.management_state === "active" &&
     capsule.status !== "destroyed" && capsule.ownership_epoch === input.ownershipEpoch &&
@@ -264,6 +559,31 @@ async function currentAppRun(
     (input.phase !== "plan" && (run.planRunId !== plan.id ||
       run.operation !== plan.operation ||
       (plan.operation === "destroy") !== (input.phase === "destroy")))) return false;
+  const app = await currentAppExecutionApproval(options.db, input);
+  if (app.kind === "invalid") return false;
+  if (app.kind === "current") {
+    const runAuthority = record(run.workspaceManagementAuthority) ? run.workspaceManagementAuthority : undefined;
+    if (runAuthority?.workspaceId !== input.workspaceId ||
+      runAuthority.managementState !== "active" ||
+      runAuthority.managementEpoch !== app.workspaceEpoch ||
+      (input.phase === "plan" && run.id !== input.planRunId)) return false;
+    if (input.phase !== "plan") {
+      const expected = record(run.expected) ? run.expected : undefined;
+      const artifact = record(plan.planArtifact) ? plan.planArtifact : undefined;
+      if (!expected || !record(plan.policy) || plan.policy.status !== "passed" ||
+        typeof plan.planDigest !== "string" || !artifact ||
+        expected.planRunId !== input.planRunId || expected.capsuleId !== input.capsuleId ||
+        expected.runnerProfileId !== input.profileId ||
+        expected.sourceDigest !== plan.sourceDigest ||
+        expected.variablesDigest !== plan.variablesDigest ||
+        expected.policyDecisionDigest !== plan.policyDecisionDigest ||
+        expected.planDigest !== plan.planDigest ||
+        expected.planArtifactDigest !== artifact.digest ||
+        (expected.currentStateVersionId ?? null) !== app.approval.currentStateVersionId ||
+        expected.capsuleExecutionAuthorityEpoch !== plan.capsuleExecutionAuthorityEpoch ||
+        (plan.requiresApproval === true && !record(run.approval))) return false;
+    }
+  }
   const capsule = await options.db.prepare(`select id,space_id,owner_account_id,management_state,status,
     ownership_epoch,management_epoch from capsules where id=?`).bind(input.capsuleId)
     .first<Record<string, unknown>>();

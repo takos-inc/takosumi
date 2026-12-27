@@ -9,7 +9,7 @@ import { deterministicPlanRunId, deterministicInstallSourceId } from "../../core
 import { revisionSourceEvidence, revisionCompatibilityEvidence } from "../../core/domains/install-plans/revision-evidence.ts";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { RUN_HEARTBEAT_STALE_MS } from "../../core/domains/deploy-control/run_lifecycle.ts";
-import { currentCustomerRunnerRun, type CustomerRunnerApprovedTask, type CustomerRunnerRunAuthority } from "./customer_runner_owner.ts";
+import { currentAppExecutionApproval, currentConfigurationCompatibilityApproval, currentCustomerRunnerRun, type CustomerRunnerApprovedTask, type CustomerRunnerRunAuthority } from "./customer_runner_owner.ts";
 import { currentD1CustomerRunnerEnrollment, type D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
 import { verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
 import type { D1Database } from "./bindings.ts";
@@ -253,13 +253,20 @@ export async function writeD1CustomerRunnerApproval(
     .bind(invocation.runId).first<RunRow>();
   if (!run || run.status !== "running" || run.lease_token !== leaseToken ||
     !Number.isSafeInteger(run.heartbeat_at) || run.heartbeat_at! + RUN_HEARTBEAT_STALE_MS <= now) deny();
-  const found = await approvedPlan(db, invocation, run);
-  if (!found) deny();
-  const consent = await currentConsent(db, invocation, found.plan, enrollment);
+  const configuration = await currentConfigurationCompatibilityApproval(db, invocation);
+  const app = configuration.kind === "absent" ? await currentAppExecutionApproval(db, invocation) : configuration;
+  if (app.kind === "invalid") deny();
+  const found = app.kind === "absent" ? await approvedPlan(db, invocation, run) : undefined;
+  if (app.kind === "absent" && !found) deny();
+  if (app.kind === "current" &&
+    (app.approval.registrationId !== enrollment.id ||
+      app.approval.registrationRevision !== enrollment.revision)) deny();
+  const consent = app.kind === "current" ? app.approval :
+    found && await currentConsent(db, invocation, found.plan, enrollment);
   if (!consent) deny();
   const expiresAt = Math.min(now + 60_000, run.heartbeat_at! + RUN_HEARTBEAT_STALE_MS,
     control.deadlineAt ?? Number.MAX_SAFE_INTEGER,
-    found.plan.expiresAt === undefined ? Number.MAX_SAFE_INTEGER : Date.parse(found.plan.expiresAt));
+    found?.plan.expiresAt === undefined ? Number.MAX_SAFE_INTEGER : Date.parse(found.plan.expiresAt));
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) deny();
   const approval: LaunchApproval = { executionApproved: true, spendingApproved: true,
     approvalId: `cra_${crypto.randomUUID().replaceAll("-", "")}`, expiresAt };
@@ -272,6 +279,110 @@ export async function writeD1CustomerRunnerApproval(
     .bind(invocation.connectionId, invocation.ownerAccountId).first<{ connection_json: string }>();
   if (!connection || !digest.test(invocationDigest) || !digest.test(leaseDigest) ||
     !digest.test(consentDigest)) deny();
+  if (app.kind === "current" && invocation.phase === "compatibility_check") {
+    await db.prepare(`insert into customer_runner_task_approvals
+      (invocation_digest,run_id,lease_digest,profile_id,registration_id,consent_digest,
+        invocation_json,approval_id,expires_at,created_at)
+      select ?,?,?,?,?,?,?,?,?,? from runs r
+      join capsules c on c.id=? and c.space_id=r.space_id and c.record_json=?
+      join workspaces w on w.id=r.space_id and w.management_state='active' and w.management_epoch=?
+        and json_extract(w.record_json,'$.archivedAt') is null
+      join customer_runner_registrations e on e.id=? and e.status='active'
+      join connections k on k.id=e.connection_id and k.status='verified'
+      where r.id=? and r.type='compatibility_check' and r.status='running'
+        and r.lease_token=? and r.run_json=? and r.space_id=? and r.heartbeat_at+? > ?
+        and (r.installation_id is null or r.installation_id=c.id)
+        and c.owner_account_id=? and c.management_state='active' and c.status<>'destroyed'
+        and c.ownership_epoch=? and c.management_epoch=?
+        and c.current_state_generation=? and c.current_state_version_id is ?
+        and c.execution_authority_epoch=json_extract(r.run_json,'$.capsuleExecutionAuthorityEpoch')
+        and exists (select 1 from install_configs i where i.id=
+          json_extract(r.run_json,'$.appExecutionApproval.configuration.targetInstallConfigId')
+          and i.space_id=r.space_id)
+        and e.profile_id=? and e.revision=? and e.owner_account_id=?
+        and e.workspace_id=r.space_id and e.connection_revision=?
+        and e.executor_id=? and e.image_digest=?
+        and k.owner_account_id=e.owner_account_id and k.connection_json=?
+        and (k.space_id is null or k.space_id=r.space_id)
+        and exists (select 1 from workspace_members wm where wm.workspace_id=w.id
+          and wm.account_id=? and wm.status='active'
+          and exists (select 1 from json_each(wm.record_json,'$.roles') role
+            where role.value in ('owner','admin','member')))
+        and not exists (select 1 from customer_runner_task_approvals used
+          where used.consent_digest=? and
+            (case when json_extract(used.invocation_json,'$.phase')='compatibility_check'
+              then 'plan_' || substr(json_extract(used.invocation_json,'$.runId'),5)
+              else json_extract(used.invocation_json,'$.planRunId') end) is not ?)
+        and exists (select 1 from _takosumi_control_schema_maintenance
+          where singleton=1 and active=0 and migration_bypass=0)
+      on conflict do nothing`)
+      .bind(invocationDigest,invocation.runId,leaseDigest,invocation.profileId,
+        enrollment.id,consentDigest,JSON.stringify(invocation),approval.approvalId,expiresAt,now,
+        invocation.capsuleId,app.capsuleJson,app.workspaceEpoch,enrollment.id,
+        invocation.runId,leaseToken,app.runJson,invocation.workspaceId,RUN_HEARTBEAT_STALE_MS,now,
+        invocation.ownerAccountId,app.approval.ownershipEpoch,app.approval.appManagementEpoch,
+        app.approval.baseStateGeneration,app.approval.currentStateVersionId,
+        invocation.profileId,enrollment.revision,invocation.ownerAccountId,
+        invocation.connectionRevision,invocation.executorId,invocation.imageDigest,
+        connection.connection_json,invocation.requestedBy,consentDigest,app.scopePlanId).run();
+  } else if (app.kind === "current") {
+    await db.prepare(`insert into customer_runner_task_approvals
+      (invocation_digest,run_id,lease_digest,profile_id,registration_id,consent_digest,
+        invocation_json,approval_id,expires_at,created_at)
+      select ?,?,?,?,?,?,?,?,?,? from runs r
+      join runs p on p.id=? and p.run_json=? and p.space_id=r.space_id
+        and p.installation_id=r.installation_id
+      join capsules c on c.id=r.installation_id and c.space_id=r.space_id and c.record_json=?
+      join workspaces w on w.id=r.space_id and w.management_state='active' and w.management_epoch=?
+        and json_extract(w.record_json,'$.archivedAt') is null
+      join customer_runner_registrations e on e.id=? and e.status='active'
+      join connections k on k.id=e.connection_id and k.status='verified'
+      where r.id=? and r.status='running' and r.lease_token=? and r.run_json=?
+        and r.space_id=? and r.installation_id=? and r.heartbeat_at+? > ?
+        and c.owner_account_id=? and c.management_state='active' and c.status<>'destroyed'
+        and c.status=json_extract(c.record_json,'$.status')
+        and (json_extract(p.run_json,'$.runnerAssignment.appExecutionApproval.action')<>'configuration'
+          or (c.install_config_id=json_extract(p.run_json,'$.runnerAssignment.appExecutionApproval.configuration.targetInstallConfigId')
+            and exists (select 1 from runs prior where prior.id=
+              json_extract(p.run_json,'$.runnerAssignment.appExecutionApproval.configuration.compatibilityRunId')
+              and prior.status='succeeded' and json_extract(prior.run_json,'$.appExecutionApproval.reviewId')=
+                json_extract(p.run_json,'$.runnerAssignment.appExecutionApproval.reviewId'))))
+        and c.ownership_epoch=? and c.management_epoch=?
+        and c.current_state_generation=? and c.current_state_version_id is ?
+        and (? is null or exists (select 1 from state_versions sv where sv.id=?
+          and sv.space_id=r.space_id and sv.installation_id=c.id
+          and sv.environment=c.environment and sv.generation=?))
+        and e.profile_id=? and e.revision=? and e.owner_account_id=?
+        and e.workspace_id=r.space_id and e.connection_revision=?
+        and e.executor_id=? and e.image_digest=?
+        and k.owner_account_id=e.owner_account_id and k.connection_json=?
+        and (k.space_id is null or k.space_id=r.space_id)
+        and exists (select 1 from workspace_members wm where wm.workspace_id=w.id
+          and wm.account_id=? and wm.status='active'
+          and exists (select 1 from json_each(wm.record_json,'$.roles') role
+            where role.value in ('owner','admin','member')))
+        and not exists (select 1 from customer_runner_task_approvals used
+          where used.consent_digest=? and
+            (case when json_extract(used.invocation_json,'$.phase')='compatibility_check'
+              then 'plan_' || substr(json_extract(used.invocation_json,'$.runId'),5)
+              else json_extract(used.invocation_json,'$.planRunId') end) is not ?)
+        and exists (select 1 from _takosumi_control_schema_maintenance
+          where singleton=1 and active=0 and migration_bypass=0)
+      on conflict do nothing`)
+      .bind(invocationDigest,invocation.runId,leaseDigest,invocation.profileId,
+        enrollment.id,consentDigest,JSON.stringify(invocation),approval.approvalId,expiresAt,now,
+        invocation.planRunId,app.planJson,app.capsuleJson,app.workspaceEpoch,
+        enrollment.id,invocation.runId,leaseToken,run.run_json,invocation.workspaceId,
+        invocation.capsuleId,RUN_HEARTBEAT_STALE_MS,now,invocation.ownerAccountId,
+        app.approval.ownershipEpoch,app.approval.appManagementEpoch,
+        app.approval.baseStateGeneration,app.approval.currentStateVersionId,
+        app.approval.currentStateVersionId,app.approval.currentStateVersionId,
+        app.approval.baseStateGeneration,
+        invocation.profileId,enrollment.revision,invocation.ownerAccountId,
+        invocation.connectionRevision,invocation.executorId,invocation.imageDigest,
+        connection.connection_json,invocation.requestedBy,consentDigest,app.scopePlanId).run();
+  } else {
+  if (!found) deny();
   await db.prepare(`insert into customer_runner_task_approvals
     (invocation_digest,run_id,lease_digest,profile_id,registration_id,consent_digest,
       invocation_json,approval_id,expires_at,created_at)
@@ -297,6 +408,7 @@ export async function writeD1CustomerRunnerApproval(
       invocation.profileId,enrollment.revision,invocation.ownerAccountId,
       invocation.connectionRevision,invocation.executorId,invocation.imageDigest,
       connection.connection_json).run();
+  }
   const row = await db.prepare(`select invocation_digest,run_id,lease_digest,profile_id,
     registration_id,consent_digest,invocation_json,approval_id,expires_at
     from customer_runner_task_approvals where run_id=?`).bind(invocation.runId).first<ApprovalRow>();
@@ -333,8 +445,14 @@ export function readD1CustomerRunnerApprovedTask(
       if (!run?.lease_token || await stableJsonDigest(run.lease_token) !== row.lease_digest) return;
       const enrollment = await currentD1CustomerRunnerEnrollment(db, host);
       if (!enrollment || enrollment.id !== row.registration_id) return;
-      const found = await approvedPlan(db, invocation, run);
-      const consent = found && await currentConsent(db, invocation, found.plan, enrollment);
+      const configuration = await currentConfigurationCompatibilityApproval(db, invocation);
+      const app = configuration.kind === "absent" ? await currentAppExecutionApproval(db, invocation) : configuration;
+      if (app.kind === "invalid") return;
+      const found = app.kind === "absent" ? await approvedPlan(db, invocation, run) : undefined;
+      const consent = app.kind === "current"
+        ? app.approval.registrationId === enrollment.id &&
+          app.approval.registrationRevision === enrollment.revision ? app.approval : undefined
+        : found && await currentConsent(db, invocation, found.plan, enrollment);
       if (!consent || await stableJsonDigest(consent) !== row.consent_digest) return;
       const approval: LaunchApproval = { executionApproved: true, spendingApproved: true,
         approvalId: row.approval_id, expiresAt: row.expires_at };

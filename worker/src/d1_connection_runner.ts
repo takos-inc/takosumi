@@ -62,6 +62,42 @@ export async function claimD1ConnectionLaunch(
     return claimD1ConnectionCompatibilityLaunch(db, input, control,
       { lease, approvalDigest, invocationDigest, deadline }, row.connection_json, enrollmentOptionId, approval.approvalId);
   }
+  const { currentAppExecutionApproval } = await import("./customer_runner_owner.ts");
+  const app = await currentAppExecutionApproval(db, input);
+  if (app.kind === "invalid" || (app.kind === "current" && !enrollmentOptionId)) refused();
+  const appConsentDigest = app.kind === "current" ? await stableJsonDigest(app.approval) : undefined;
+  const appFence = app.kind === "current" ? `p.run_json=?22 and r.run_json=?23
+      and c.record_json=?24 and c.status=json_extract(c.record_json,'$.status')
+      and (json_extract(p.run_json,'$.runnerAssignment.appExecutionApproval.action')<>'configuration'
+        or (c.install_config_id=json_extract(p.run_json,'$.runnerAssignment.appExecutionApproval.configuration.targetInstallConfigId')
+          and exists (select 1 from runs prior where prior.id=json_extract(p.run_json,'$.runnerAssignment.appExecutionApproval.configuration.compatibilityRunId')
+            and prior.status='succeeded' and json_extract(prior.run_json,'$.appExecutionApproval.reviewId')=
+              json_extract(p.run_json,'$.runnerAssignment.appExecutionApproval.reviewId'))))
+      and c.current_state_generation=?26 and c.current_state_version_id is ?27
+      and c.ownership_epoch=?28 and c.management_epoch=?29
+      and c.execution_authority_epoch=json_extract(p.run_json,'$.capsuleExecutionAuthorityEpoch')
+      and exists (select 1 from customer_runner_registrations app_registration
+        where app_registration.id=json_extract(p.run_json,'$.runnerAssignment.appExecutionApproval.registrationId')
+        and app_registration.revision=json_extract(p.run_json,'$.runnerAssignment.appExecutionApproval.registrationRevision')
+        and app_registration.status='active')
+      and exists (select 1 from workspaces w where w.id=r.space_id
+        and w.management_state='active' and w.management_epoch=?25
+        and json_extract(w.record_json,'$.archivedAt') is null
+        and exists (select 1 from workspace_members wm where wm.workspace_id=w.id
+          and wm.account_id=?11 and wm.status='active'
+          and exists (select 1 from json_each(wm.record_json,'$.roles') role
+            where role.value in ('owner','admin','member'))))
+      and (?27 is null or exists (select 1 from state_versions sv where sv.id=?27
+        and sv.space_id=r.space_id and sv.installation_id=c.id
+        and sv.environment=c.environment and sv.generation=?26))
+      and exists (select 1 from customer_runner_task_approvals a where a.run_id=r.id
+        and a.invocation_digest=?2 and a.consent_digest=?30 and a.approval_id=?21)
+      and not exists (select 1 from customer_runner_task_approvals used
+        where used.consent_digest=?30 and
+          (case when json_extract(used.invocation_json,'$.phase')='compatibility_check'
+            then 'plan_' || substr(json_extract(used.invocation_json,'$.runId'),5)
+            else json_extract(used.invocation_json,'$.planRunId') end) is not ?31)`
+    : "json_type(p.run_json,'$.runnerAssignment.appExecutionApproval') is null";
   const eligible = `from runs r join runs p on p.id=?3 and p.space_id=r.space_id and p.installation_id=r.installation_id
       join capsules c on c.id=r.installation_id and c.space_id=r.space_id
       join connections k on k.id=?4 and k.owner_account_id=c.owner_account_id
@@ -80,6 +116,7 @@ export async function claimD1ConnectionLaunch(
       and json_extract(p.run_json,'$.runnerAssignment.executorId')=?13
       and json_type(p.run_json,'$.runnerAssignment.connectionBacked')='true'
       and json_type(p.run_json,'$.runnerAssignment.selfManaged')=?14
+      and ${appFence}
       and ${enrollmentFence(enrollmentOptionId, 18,
         { profile: 12, owner: 6, workspace: 9, connection: 4, executor: 13 })}
       and ((?15='plan' and r.id=p.id and p.type in ('plan','destroy_plan','drift_check'))
@@ -98,7 +135,11 @@ export async function claimD1ConnectionLaunch(
       input.ownerAccountId, input.runId, leaseToken, input.workspaceId, input.capsuleId, input.requestedBy,
       input.profileId, input.executorId, input.computeProvider === "operator" ? "false" : "true",
       input.phase, Math.floor(deadline), RUN_HEARTBEAT_STALE_MS,
-      ...(enrollmentOptionId === undefined ? [] : [enrollmentOptionId, input.connectionRevision, input.imageDigest, approval.approvalId])] as const;
+      ...(enrollmentOptionId === undefined ? [] : [enrollmentOptionId, input.connectionRevision, input.imageDigest, approval.approvalId]),
+      ...(app.kind === "current" ? [app.planJson, app.runJson, app.capsuleJson,
+        app.workspaceEpoch, app.approval.baseStateGeneration, app.approval.currentStateVersionId,
+        app.approval.ownershipEpoch, app.approval.appManagementEpoch,
+        appConsentDigest, input.planRunId] : [])] as const;
   const claimed = await db.prepare(`insert into connection_runner_launches(run_id, approval_digest, invocation_digest)
     select r.id, ?1, ?2 ${eligible} on conflict do nothing returning run_id`)
     .bind(...params).first<{run_id:string}>();
@@ -153,6 +194,9 @@ async function claimD1ConnectionCompatibilityLaunch(
     snapshot.archiveDigest !== input.sourceArchiveDigest || source.id !== input.sourceId ||
     source.workspaceId !== input.workspaceId || source.ownerCapsuleId !== input.capsuleId ||
     source.status !== "active") refused();
+  const { currentConfigurationCompatibilityApproval } = await import("./customer_runner_owner.ts");
+  const configuration = await currentConfigurationCompatibilityApproval(db, input);
+  if (configuration.kind === "invalid" || (configuration.kind === "current" && !enrollmentOptionId)) refused();
   const appOwned = input.ownershipEpoch !== undefined;
   let planJson: string | null = null;
   if (appOwned) {
@@ -187,6 +231,38 @@ async function claimD1ConnectionCompatibilityLaunch(
   }
   const { lease, approvalDigest, invocationDigest, deadline } = prepared;
   const leaseToken = lease.leaseToken;
+  const configurationDigest = configuration.kind === "current" ? await stableJsonDigest(configuration.approval) : undefined;
+  const configurationFence = configuration.kind === "current" ? `
+      and r.run_json=?31 and r.installation_id is null
+      and json_extract(r.run_json,'$.appExecutionApproval.action')='configuration'
+      and exists (select 1 from customer_runner_registrations app_registration
+        where app_registration.id=json_extract(r.run_json,'$.appExecutionApproval.registrationId')
+        and app_registration.revision=json_extract(r.run_json,'$.appExecutionApproval.registrationRevision')
+        and app_registration.status='active')
+      and exists (select 1 from install_configs i where i.id=
+        json_extract(r.run_json,'$.appExecutionApproval.configuration.targetInstallConfigId')
+        and i.space_id=r.space_id)
+      and exists (select 1 from capsules c where c.id=?17 and c.space_id=r.space_id
+        and c.source_id=s.id and c.record_json=?32 and c.owner_account_id=?8
+        and c.management_state='active' and c.status not in ('destroyed','uninstalled')
+        and c.current_state_generation=?34 and c.current_state_version_id is ?35
+        and c.execution_authority_epoch=json_extract(r.run_json,'$.capsuleExecutionAuthorityEpoch'))
+      and (?35 is null or exists (select 1 from state_versions sv where sv.id=?35
+        and sv.space_id=r.space_id and sv.installation_id=?17
+        and sv.generation=?34 and sv.environment=(select c2.environment from capsules c2 where c2.id=?17)))
+      and w.management_epoch=?33
+      and json_extract(w.record_json,'$.archivedAt') is null
+      and exists (select 1 from workspace_members wm where wm.workspace_id=w.id
+        and wm.account_id=?8 and wm.status='active'
+        and exists (select 1 from json_each(wm.record_json,'$.roles') role
+          where role.value in ('owner','admin','member')))
+      and exists (select 1 from customer_runner_task_approvals a where a.run_id=r.id
+        and a.invocation_digest=?2 and a.consent_digest=?36 and a.approval_id=?30)
+      and not exists (select 1 from customer_runner_task_approvals used
+        where used.consent_digest=?36 and
+          (case when json_extract(used.invocation_json,'$.phase')='compatibility_check'
+            then 'plan_' || substr(json_extract(used.invocation_json,'$.runId'),5)
+            else json_extract(used.invocation_json,'$.planRunId') end) is not ?37)` : "";
   const eligible = `from runs r
     join sources s on s.id=r.source_id and s.space_id=r.space_id
     join source_snapshots ss on ss.id=json_extract(r.run_json,'$.sourceSnapshotId') and ss.source_id=s.id
@@ -220,7 +296,9 @@ async function claimD1ConnectionCompatibilityLaunch(
         ? `exists (select 1 from capsules c where c.id=?17 and c.space_id=r.space_id
             and c.source_id=s.id and c.owner_account_id=?8 and c.management_state='active'
             and c.status<>'destroyed' and c.ownership_epoch=?25 and c.management_epoch=?26)
-          and r.installation_id=?17 and json_extract(r.run_json,'$.capsuleId')=?17
+          and ${configuration.kind === "current"
+            ? `r.installation_id is null and json_extract(r.run_json,'$.ownerCapsuleId')=?17`
+            : `r.installation_id=?17 and json_extract(r.run_json,'$.capsuleId')=?17`}
           and json_extract(r.run_json,'$.ownershipEpoch')=?25
           and json_extract(r.run_json,'$.appManagementEpoch')=?26`
         : `json_type(r.run_json,'$.ownershipEpoch') is null
@@ -242,7 +320,8 @@ async function claimD1ConnectionCompatibilityLaunch(
             and ((g.phase='compiling_install' and json_extract(g.record_json,'$.compatibilityCheckRunId') is null)
               or (g.phase='analyzing_compatibility' and json_extract(g.record_json,'$.compatibilityCheckRunId')=r.id))
             and json_extract(g.record_json,'$.creationAttempted') is null
-            and json_extract(g.record_json,'$.expiresAt')>strftime('%Y-%m-%dT%H:%M:%fZ','now'))`}`;
+            and json_extract(g.record_json,'$.expiresAt')>strftime('%Y-%m-%dT%H:%M:%fZ','now'))`}
+      ${configurationFence}`;
   const params = [approvalDigest, invocationDigest, input.runId, input.sourceId,
     input.workspaceId, input.connectionId, connectionJson, input.ownerAccountId,
     leaseToken, input.profileId, input.executorId, "true", Math.floor(deadline),
@@ -252,7 +331,11 @@ async function claimD1ConnectionCompatibilityLaunch(
     input.allowedProviders === undefined ? null : JSON.stringify(input.allowedProviders),
     input.installPlanId ?? null, planJson,
     ...(appOwned ? [input.ownershipEpoch, input.appManagementEpoch] : []),
-    ...(enrollmentOptionId === undefined ? [] : [enrollmentOptionId, input.connectionRevision, input.imageDigest, approvalId])];
+    ...(enrollmentOptionId === undefined ? [] : [enrollmentOptionId, input.connectionRevision, input.imageDigest, approvalId]),
+    ...(configuration.kind === "current" ? [configuration.runJson, configuration.capsuleJson,
+      configuration.workspaceEpoch, configuration.approval.baseStateGeneration,
+      configuration.approval.currentStateVersionId, configurationDigest,
+      configuration.scopePlanId] : [])];
   const claimed = await db.prepare(`insert into connection_runner_launches(run_id, approval_digest, invocation_digest)
     select r.id, ?1, ?2 ${eligible} on conflict do nothing returning run_id`)
     .bind(...params).first<{ run_id: string }>();

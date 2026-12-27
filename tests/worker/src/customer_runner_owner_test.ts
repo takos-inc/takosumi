@@ -26,6 +26,150 @@ import { withD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_
 import { revisionSourceEvidence } from "../../../core/domains/install-plans/revision-evidence.ts";
 import { acquireControlD1MaintenanceFence, releaseControlD1MaintenanceFence } from "../../../worker/src/d1_schema_maintenance.ts";
 
+test("registered customer app review admits one exact retry Plan without a Git coordinator", async () => {
+  const f = await fixture();
+  const fence = await acquireControlD1MaintenanceFence(f.db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
+  await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  await f.store.putWorkspaceMember({ id: "wsm_cf_authority", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const capsule = f.seeded.capsule;
+  await new D1AppOwnershipStore(f.db, f.store).initializeOwnershipIfMissing({
+    capsuleId: capsule.id, ownerAccountId: owner, ownershipEpoch: 1,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${capsule.id}`,
+  });
+  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+    profileId: f.profileId, imagePolicy: f.options.imagePolicy,
+    canRunInWorkspace: f.options.canRunInWorkspace };
+  const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
+  const option = (await port.list(owner, workspaceId)).options[0]!;
+  const registration = (await port.register({ subject: owner, workspaceId,
+    hostOptionId: host.hostOptionId, connectionId: connection.id,
+    expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true })).registration;
+  const management = await f.store.getWorkspaceManagement(workspaceId);
+  const physical = await f.db.prepare("select execution_authority_epoch from capsules where id=?")
+    .bind(capsule.id).first<{ execution_authority_epoch: number }>();
+  const planRunId = `plan_${"b".repeat(64)}`;
+  const appExecutionApproval = { reviewId: `aer_${Date.now()}_${"a".repeat(32)}_${"b".repeat(64)}`,
+    action: "retry-initial", operation: "create", actor: owner, workspaceId,
+    workspaceManagementEpoch: management!.managementEpoch,
+    capsuleId: capsule.id, ownershipEpoch: 1, appManagementEpoch: 0,
+    runnerProfileId: f.profileId, baseStateGeneration: 0, currentStateVersionId: null,
+    computeProvider: "customer", registrationId: registration.id,
+    registrationRevision: registration.revision, connectionId: connection.id,
+    connectionRevision: option.expectedConnectionRevision };
+  const plan = { id: planRunId, type: "plan", status: "running", workspaceId,
+    workspaceManagementAuthority: management, capsuleId: capsule.id, createdBy: owner,
+    operation: "create", runnerProfileId: f.profileId, ownershipEpoch: 1,
+    appManagementEpoch: 0, baseStateGeneration: 0, capsuleCurrentStateVersionId: null,
+    sourceDigest: `sha256:${"1".repeat(64)}`, variablesDigest: `sha256:${"2".repeat(64)}`,
+    policyDecisionDigest: `sha256:${"3".repeat(64)}`,
+    capsuleExecutionAuthorityEpoch: physical!.execution_authority_epoch,
+    runnerAssignment: { runnerProfileId: f.profileId, executorId: target.executorId,
+      selfManaged: true, connectionBacked: true, appExecutionApproval } };
+  const leaseToken = "lease_app_retry_once";
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(planRunId, workspaceId, capsule.id, "plan", "running",
+      leaseToken, Date.now(), JSON.stringify(plan)).run();
+  const invocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: option.expectedConnectionRevision, capsuleId: capsule.id,
+    runId: planRunId, planRunId, requestedBy: owner, phase: "plan" };
+  const control = { runLease: { runId: planRunId, leaseToken } };
+  const issued = await writeD1CustomerRunnerApproval(f.options, host, invocation, control);
+  expect(issued.spendingApproved).toBe(true);
+  const reader = readD1CustomerRunnerApprovedTask(f.options, host);
+  expect(await reader(await stableJsonDigest(invocation))).toBeDefined();
+  const check = await claimD1ConnectionLaunch(f.db, invocation, control, issued, host.hostOptionId);
+  await check();
+  const succeeded = { ...plan, status: "succeeded", policy: { status: "passed" },
+    planDigest: `sha256:${"4".repeat(64)}`,
+    planArtifact: { kind: "runner-local", ref: "opaque", digest: `sha256:${"5".repeat(64)}` } };
+  await f.db.prepare("update runs set status='succeeded',run_json=? where id=?")
+    .bind(JSON.stringify(succeeded),planRunId).run();
+  const applyRunId = "apply_app_retry_once";
+  const apply = { id: applyRunId, type: "apply", status: "running", workspaceId,
+    workspaceManagementAuthority: management, capsuleId: capsule.id, createdBy: owner,
+    operation: "create", runnerProfileId: f.profileId, planRunId,
+    expected: { planRunId, capsuleId: capsule.id, runnerProfileId: f.profileId,
+      sourceDigest: succeeded.sourceDigest, variablesDigest: succeeded.variablesDigest,
+      policyDecisionDigest: succeeded.policyDecisionDigest, planDigest: succeeded.planDigest,
+      planArtifactDigest: succeeded.planArtifact.digest, currentStateVersionId: null,
+      capsuleExecutionAuthorityEpoch: succeeded.capsuleExecutionAuthorityEpoch } };
+  const applyLease = "lease_app_apply_once";
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(applyRunId,workspaceId,capsule.id,"apply","running",
+      applyLease,Date.now(),JSON.stringify(apply)).run();
+  const applyInvocation = { ...invocation, phase: "apply" as const, runId: applyRunId };
+  const applyControl = { runLease: { runId: applyRunId, leaseToken: applyLease } };
+  const applyApproval = await writeD1CustomerRunnerApproval(f.options, host, applyInvocation, applyControl);
+  expect((await reader(await stableJsonDigest(applyInvocation)))?.approval.approvalId).toBe(applyApproval.approvalId);
+  const checkApply = await claimD1ConnectionLaunch(f.db, applyInvocation, applyControl,
+    applyApproval, host.hostOptionId);
+  await checkApply();
+  await f.db.prepare("update customer_runner_registrations set revision=revision+1 where id=?")
+    .bind(registration.id).run();
+  expect(await reader(await stableJsonDigest(applyInvocation))).toBeUndefined();
+  await expect(checkApply()).rejects.toThrow("not admitted");
+  await f.db.prepare("update customer_runner_registrations set revision=? where id=?")
+    .bind(registration.revision,registration.id).run();
+  await f.db.prepare("update workspace_members set status='revoked' where account_id=? and workspace_id=?")
+    .bind(owner,workspaceId).run();
+  expect(await reader(await stableJsonDigest(applyInvocation))).toBeUndefined();
+  await expect(checkApply()).rejects.toThrow("not admitted");
+  await f.db.prepare("update workspace_members set status='active' where account_id=? and workspace_id=?")
+    .bind(owner,workspaceId).run();
+  const copiedPlanId = `plan_${"e".repeat(64)}`;
+  const copiedPlan = { ...plan, id: copiedPlanId };
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(copiedPlanId,workspaceId,capsule.id,"plan","running",
+      "lease_app_retry_copy",Date.now(),JSON.stringify(copiedPlan)).run();
+  await expect(writeD1CustomerRunnerApproval(f.options, host,
+    { ...invocation, runId: copiedPlanId, planRunId: copiedPlanId },
+    { runLease: { runId: copiedPlanId, leaseToken: "lease_app_retry_copy" } }))
+    .rejects.toThrow("unavailable");
+  await f.db.prepare("update capsules set management_epoch=management_epoch+1 where id=?")
+    .bind(capsule.id).run();
+  expect(await reader(await stableJsonDigest(applyInvocation))).toBeUndefined();
+  await expect(checkApply()).rejects.toThrow("not admitted");
+  await f.db.prepare("update capsules set management_epoch=0 where id=?").bind(capsule.id).run();
+  const stateId = "state_app_update_1";
+  await f.db.prepare(`insert into state_versions
+    (id,space_id,installation_id,environment,generation,object_key,digest,created_by_run_id,created_at)
+    values (?,?,?,?,?,?,?,?,?)`).bind(stateId,workspaceId,capsule.id,capsule.environment,1,
+      "state/synthetic",`sha256:${"a".repeat(64)}`,applyRunId,time).run();
+  await f.db.prepare(`update capsules set status='active',current_state_generation=1,
+    current_state_version_id=?,record_json=json_set(record_json,'$.status','active',
+      '$.currentStateGeneration',1,'$.currentStateVersionId',?) where id=?`)
+    .bind(stateId,stateId,capsule.id).run();
+  const updatePlanId = `plan_${"f".repeat(64)}`;
+  const updateReview = { ...appExecutionApproval,
+    reviewId: `aer_${Date.now()}_${"c".repeat(32)}_${"f".repeat(64)}`,
+    action: "plan", operation: "update", baseStateGeneration: 1,
+    currentStateVersionId: stateId };
+  const updatePlan = { ...plan, id: updatePlanId, operation: "update",
+    baseStateGeneration: 1, capsuleCurrentStateVersionId: stateId,
+    runnerAssignment: { ...plan.runnerAssignment, appExecutionApproval: updateReview } };
+  const updateLease = "lease_app_update_once";
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(updatePlanId,workspaceId,capsule.id,"plan","running",
+      updateLease,Date.now(),JSON.stringify(updatePlan)).run();
+  const updateInvocation = { ...invocation, runId: updatePlanId, planRunId: updatePlanId };
+  const updateControl = { runLease: { runId: updatePlanId, leaseToken: updateLease } };
+  const updateApproval = await writeD1CustomerRunnerApproval(f.options, host,
+    updateInvocation, updateControl);
+  const checkUpdate = await claimD1ConnectionLaunch(f.db, updateInvocation,
+    updateControl, updateApproval, host.hostOptionId);
+  await checkUpdate();
+  await f.db.prepare("delete from state_versions where id=?").bind(stateId).run();
+  expect(await reader(await stableJsonDigest(updateInvocation))).toBeUndefined();
+  await expect(checkUpdate()).rejects.toThrow("not admitted");
+});
+
 const owner = "owner_1", workspaceId = "workspace_owner_1";
 const accountId = "a".repeat(32), subdomain = "customer";
 const time = "2026-12-17T00:00:00Z";
@@ -43,6 +187,210 @@ const connection = {
 };
 const target = { connectionId: connection.id, ownerAccountId: owner, workspaceId,
   executorId: "cloudflare.customer", imageDigest: authority.executorArtifact.digest };
+
+test("configuration compatibility uses one registered app review without a Git plan", async () => {
+  const f = await fixture();
+  const fence = await acquireControlD1MaintenanceFence(f.db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
+  await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  await f.store.putWorkspaceMember({ id: "wsm_cf_authority", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const capsule = f.seeded.capsule, source = f.seeded.source, snapshot = f.seeded.snapshot;
+  await new D1AppOwnershipStore(f.db, f.store).initializeOwnershipIfMissing({
+    capsuleId: capsule.id, ownerAccountId: owner, ownershipEpoch: 1,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${capsule.id}`,
+  });
+  await f.db.prepare("update sources set record_json=? where id=?")
+    .bind(JSON.stringify({ ...source, ownerCapsuleId: capsule.id }), source.id).run();
+  const archiveRef = `apps/${capsule.id}/source.tar.zst`;
+  const archiveDigest = `sha256:${"3".repeat(64)}`;
+  await f.db.prepare("update source_snapshots set record_json=? where id=?")
+    .bind(JSON.stringify({ ...snapshot, archiveRef, archiveDigest }), snapshot.id).run();
+  const targetConfigId = "icfg_aaaaaaaaaaaaaaaa";
+  await f.store.putInstallConfig({ ...f.seeded.installConfig, id: targetConfigId });
+  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+    profileId: f.profileId, imagePolicy: f.options.imagePolicy,
+    canRunInWorkspace: f.options.canRunInWorkspace };
+  const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
+  const option = (await port.list(owner, workspaceId)).options[0]!;
+  const registration = (await port.register({ subject: owner, workspaceId,
+    hostOptionId: host.hostOptionId, connectionId: connection.id,
+    expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true })).registration;
+  const runId = "ccr_0123456789abcdef", planId = "plan_0123456789abcdef";
+  const physical = await f.db.prepare("select execution_authority_epoch from capsules where id=?")
+    .bind(capsule.id).first<{ execution_authority_epoch: number }>();
+  const appExecutionApproval = { reviewId: `aer_${Date.now()}_${"a".repeat(32)}_${"b".repeat(64)}`,
+    action: "configuration", operation: "create", actor: owner, workspaceId,
+    workspaceManagementEpoch: (await f.store.getWorkspaceManagement(workspaceId))!.managementEpoch,
+    capsuleId: capsule.id, ownershipEpoch: 1, appManagementEpoch: 0,
+    runnerProfileId: f.profileId, baseStateGeneration: 0, currentStateVersionId: null,
+    computeProvider: "customer", registrationId: registration.id,
+    registrationRevision: registration.revision, connectionId: connection.id,
+    connectionRevision: option.expectedConnectionRevision,
+    configuration: { targetInstallConfigId: targetConfigId, sourceSnapshotId: snapshot.id,
+      modulePath: ".", compatibilityRunId: runId, planRunId: planId } };
+  const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    sourceId: source.id, sourceSnapshotId: snapshot.id, runnerProfileId: f.profileId,
+    actorAccountId: owner, ownerCapsuleId: capsule.id,
+    ownershipEpoch: 1, appManagementEpoch: 0,
+    capsuleExecutionAuthorityEpoch: physical!.execution_authority_epoch,
+    sourceArchiveRef: archiveRef, modulePath: ".", requireProviderMirror: false,
+    allowedProviders: [], createdBy: `capsule-configuration-plan:${targetConfigId}:${runId.slice(4)}`,
+    appExecutionApproval };
+  const leaseToken = "lease_configuration_compat";
+  await f.db.prepare(`insert into runs(id,space_id,source_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, workspaceId, source.id, "compatibility_check", "running",
+      leaseToken, Date.now(), JSON.stringify(run)).run();
+  const invocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: option.expectedConnectionRevision, capsuleId: capsule.id,
+    runId, planRunId: runId, requestedBy: owner, phase: "compatibility_check",
+    sourceId: source.id, sourceSnapshotId: snapshot.id, sourceArchiveRef: archiveRef,
+    sourceArchiveDigest: archiveDigest, modulePath: ".", requireProviderMirror: false,
+    allowedProviders: [], ownershipEpoch: 1, appManagementEpoch: 0 };
+  const control = { runLease: { runId, leaseToken } };
+  const issued = await writeD1CustomerRunnerApproval(f.options, host, invocation, control);
+  expect(issued.executionApproved).toBe(true);
+  const reader = readD1CustomerRunnerApprovedTask(f.options, host);
+  expect(await reader(await stableJsonDigest(invocation))).toBeDefined();
+  const check = await claimD1ConnectionLaunch(f.db, invocation, control, issued, host.hostOptionId);
+  await check();
+  await f.db.prepare("update runs set status='succeeded',run_json=? where id=?")
+    .bind(JSON.stringify({ ...run, status: "succeeded" }),runId).run();
+  await f.db.prepare("update capsules set install_config_id=?,record_json=json_set(record_json,'$.installConfigId',?) where id=?")
+    .bind(targetConfigId,targetConfigId,capsule.id).run();
+  const plan = { id: planId, type: "plan", status: "running", workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    capsuleId: capsule.id, createdBy: owner, operation: "create", runnerProfileId: f.profileId,
+    ownershipEpoch: 1, appManagementEpoch: 0, baseStateGeneration: 0,
+    capsuleCurrentStateVersionId: null,
+    capsuleExecutionAuthorityEpoch: physical!.execution_authority_epoch,
+    sourceSnapshotId: snapshot.id, source: { kind: "git", modulePath: "." },
+    origin: { kind: "configuration" },
+    runnerAssignment: { runnerProfileId: f.profileId, executorId: target.executorId,
+      selfManaged: true, connectionBacked: true, appExecutionApproval } };
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(planId,workspaceId,capsule.id,"plan","running",
+      "lease_configuration_plan",Date.now(),JSON.stringify(plan)).run();
+  const planInvocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: option.expectedConnectionRevision, capsuleId: capsule.id,
+    runId: planId, planRunId: planId, requestedBy: owner, phase: "plan" };
+  const planControl = { runLease: { runId: planId, leaseToken: "lease_configuration_plan" } };
+  const planApproval = await writeD1CustomerRunnerApproval(f.options, host, planInvocation, planControl);
+  expect((await reader(await stableJsonDigest(planInvocation)))?.approval.approvalId)
+    .toBe(planApproval.approvalId);
+  const planCheck = await claimD1ConnectionLaunch(f.db, planInvocation, planControl,
+    planApproval, host.hostOptionId);
+  await planCheck();
+  await f.db.prepare("update capsules set execution_authority_epoch=execution_authority_epoch+1 where id=?")
+    .bind(capsule.id).run();
+  expect(await reader(await stableJsonDigest(planInvocation))).toBeUndefined();
+  await expect(planCheck()).rejects.toThrow("not admitted");
+});
+
+test("scheduled uninstall review is bound to its one reservation and cancellation revokes the launch", async () => {
+  const f = await fixture();
+  const fence = await acquireControlD1MaintenanceFence(f.db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
+  await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  await f.store.putWorkspaceMember({ id: "wsm_cf_authority", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const capsule = f.seeded.capsule;
+  await new D1AppOwnershipStore(f.db, f.store).initializeOwnershipIfMissing({
+    capsuleId: capsule.id, ownerAccountId: owner, ownershipEpoch: 1,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${capsule.id}`,
+  });
+  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+    profileId: f.profileId, imagePolicy: f.options.imagePolicy,
+    canRunInWorkspace: f.options.canRunInWorkspace };
+  const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
+  const option = (await port.list(owner, workspaceId)).options[0]!;
+  const registration = (await port.register({ subject: owner, workspaceId,
+    hostOptionId: host.hostOptionId, connectionId: connection.id,
+    expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true })).registration;
+  const planRunId = `plan_${"d".repeat(64)}`, uninstallId = "uninstall_app_once";
+  const physical = await f.db.prepare("select execution_authority_epoch from capsules where id=?")
+    .bind(capsule.id).first<{ execution_authority_epoch: number }>();
+  const appExecutionApproval = { reviewId: `aer_${Date.now()}_${"c".repeat(32)}_${"d".repeat(64)}`,
+    action: "uninstall", operation: "destroy", actor: owner, workspaceId,
+    workspaceManagementEpoch: (await f.store.getWorkspaceManagement(workspaceId))!.managementEpoch,
+    capsuleId: capsule.id, ownershipEpoch: 1, appManagementEpoch: 0,
+    runnerProfileId: f.profileId, baseStateGeneration: 0, currentStateVersionId: null,
+    computeProvider: "customer", registrationId: registration.id,
+    registrationRevision: registration.revision, connectionId: connection.id,
+    connectionRevision: option.expectedConnectionRevision };
+  const uninstall = { id: uninstallId, revision: 1, phase: "scheduled",
+    requester: { subject: owner, appExecutionApproval }, destroyPlanRunId: planRunId };
+  await f.db.prepare(`update capsules set status='uninstalled',
+    record_json=json_set(record_json,'$.status','uninstalled','$.uninstall',json(?)) where id=?`)
+    .bind(JSON.stringify(uninstall),capsule.id).run();
+  const plan = { id: planRunId, type: "destroy_plan", status: "running", workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    capsuleId: capsule.id, createdBy: owner, operation: "destroy", runnerProfileId: f.profileId,
+    ownershipEpoch: 1, appManagementEpoch: 0, baseStateGeneration: 0,
+    capsuleCurrentStateVersionId: null,
+    capsuleExecutionAuthorityEpoch: physical!.execution_authority_epoch,
+    sourceDigest: `sha256:${"1".repeat(64)}`, variablesDigest: `sha256:${"2".repeat(64)}`,
+    policyDecisionDigest: `sha256:${"3".repeat(64)}`,
+    origin: { kind: "scheduled_uninstall", uninstallId },
+    runnerAssignment: { runnerProfileId: f.profileId, executorId: target.executorId,
+      selfManaged: true, connectionBacked: true, appExecutionApproval } };
+  const leaseToken = "lease_app_uninstall_once";
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(planRunId,workspaceId,capsule.id,"destroy_plan","running",
+      leaseToken,Date.now(),JSON.stringify(plan)).run();
+  const invocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: option.expectedConnectionRevision, capsuleId: capsule.id,
+    runId: planRunId, planRunId, requestedBy: owner, phase: "plan" };
+  const control = { runLease: { runId: planRunId, leaseToken } };
+  const issued = await writeD1CustomerRunnerApproval(f.options, host, invocation, control);
+  const reader = readD1CustomerRunnerApprovedTask(f.options, host);
+  expect(await reader(await stableJsonDigest(invocation))).toBeDefined();
+  const check = await claimD1ConnectionLaunch(f.db, invocation, control, issued, host.hostOptionId);
+  await check();
+  const succeeded = { ...plan, status: "succeeded", policy: { status: "passed" },
+    planDigest: `sha256:${"4".repeat(64)}`,
+    planArtifact: { kind: "runner-local", ref: "opaque", digest: `sha256:${"5".repeat(64)}` } };
+  await f.db.prepare("update runs set status='succeeded',run_json=? where id=?")
+    .bind(JSON.stringify(succeeded),planRunId).run();
+  await f.db.prepare("update capsules set record_json=json_set(record_json,'$.uninstall.phase','destroying') where id=?")
+    .bind(capsule.id).run();
+  const destroyRunId = "destroy_app_uninstall_once";
+  const destroy = { id: destroyRunId, type: "destroy_apply", status: "running", workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    capsuleId: capsule.id, createdBy: owner, operation: "destroy",
+    runnerProfileId: f.profileId, planRunId,
+    expected: { planRunId, capsuleId: capsule.id, runnerProfileId: f.profileId,
+      sourceDigest: succeeded.sourceDigest, variablesDigest: succeeded.variablesDigest,
+      policyDecisionDigest: succeeded.policyDecisionDigest, planDigest: succeeded.planDigest,
+      planArtifactDigest: succeeded.planArtifact.digest, currentStateVersionId: null,
+      capsuleExecutionAuthorityEpoch: succeeded.capsuleExecutionAuthorityEpoch } };
+  const destroyLease = "lease_app_destroy_once";
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(destroyRunId,workspaceId,capsule.id,"destroy_apply","running",
+      destroyLease,Date.now(),JSON.stringify(destroy)).run();
+  const destroyInvocation = { ...invocation, runId: destroyRunId, phase: "destroy" as const };
+  const destroyControl = { runLease: { runId: destroyRunId, leaseToken: destroyLease } };
+  const destroyApproval = await writeD1CustomerRunnerApproval(f.options, host,
+    destroyInvocation, destroyControl);
+  const checkDestroy = await claimD1ConnectionLaunch(f.db, destroyInvocation,
+    destroyControl, destroyApproval, host.hostOptionId);
+  await checkDestroy();
+  await f.db.prepare(`update capsules set record_json=json_set(record_json,'$.uninstall.phase','cancelled') where id=?`)
+    .bind(capsule.id).run();
+  expect(await reader(await stableJsonDigest(destroyInvocation))).toBeUndefined();
+  await expect(checkDestroy()).rejects.toThrow("not admitted");
+});
 
 async function fixture(seed: SeedCapsuleModelOptions = {}) {
   const db = new SqliteFakeD1();
