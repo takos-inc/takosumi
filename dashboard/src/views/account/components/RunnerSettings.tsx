@@ -1,52 +1,120 @@
-import { createEffect, createResource, createSignal, For, Show, onMount } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Show, on, onMount } from "solid-js";
 import type { RunnerHostOption, RunnerRegistration } from "takosumi-contract";
 import type { InstallRunnerSettings } from "../../../lib/control-api-install-profiles.ts";
+import { appOwnershipAvailable, listWorkspacePage, type Workspace } from "../../../lib/control-api-core.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import { t } from "../../../i18n/index.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
 import { createRunnerPreference } from "../../../lib/runner-preference.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
+import { workspaceName } from "../../../lib/workspace-labels.ts";
 import { readRunnerRegistrations, registerRunnerDestination, removeRunnerDestination } from "../../../lib/control-api-runner-registrations.ts";
 import { currentSessionCheck, type SessionRecord } from "../lib/session.ts";
+import { runnerSettingsWorkspaceId } from "./runner-workspace-selection.ts";
+
+async function availableWorkspaces(isCurrent: () => boolean): Promise<readonly Workspace[]> {
+  const rows: Workspace[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let pageNumber = 0; pageNumber < 20 && isCurrent(); pageNumber += 1) {
+    const page = await listWorkspacePage({ cursor }, { isCurrent });
+    if (!isCurrent()) return [];
+    if (!Array.isArray(page.workspaces)) throw new Error("Invalid Workspace list");
+    rows.push(...page.workspaces.filter((row) => !row.archivedAt));
+    if (!page.nextCursor) {
+      if (page.truncated) throw new Error("Incomplete Workspace list");
+      return rows;
+    }
+    if (seen.has(page.nextCursor)) throw new Error("Repeated Workspace cursor");
+    seen.add(page.nextCursor);
+    cursor = page.nextCursor;
+  }
+  if (!isCurrent()) return [];
+  throw new Error("Workspace list exceeds the safe page limit");
+}
 
 export default function RunnerSettings(props: { readonly session: SessionRecord }) {
-  const preference = createRunnerPreference(() => ({
-    subject: props.session.subject, accountId: props.session.primaryAccountId ?? props.session.subject,
-    workspaceId: currentWorkspaceId(),
-  }));
   const [expanded, setExpanded] = createSignal(window.location.hash === "#runner-settings");
+  const identity = createMemo(() => JSON.stringify([props.session.subject,
+    props.session.primaryAccountId ?? props.session.subject]));
+  const [workspaceChoice, setWorkspaceChoice] = createSignal("");
+  createEffect(on(identity, () => setWorkspaceChoice(""), { defer: true }));
+  const workspaceSource = () => expanded() ? identity() : undefined;
+  const [workspaceList, { refetch: refetchWorkspaces }] = createResource(workspaceSource, async (key) => {
+    const sameSession = currentSessionCheck();
+    const isCurrent = () => sameSession() && workspaceSource() === key;
+    return { key, rows: await availableWorkspaces(isCurrent) };
+  });
+  const workspaces = () => {
+    const list = readyOrUndefined(workspaceList);
+    return list && list.key === workspaceSource() ? list.rows : [];
+  };
+  const workspaceId = () => runnerSettingsWorkspaceId(workspaces(), workspaceChoice(),
+    currentWorkspaceId(), props.session.subject);
+  const [accountOwnership] = createResource(workspaceSource, async (key) => {
+    const sameSession = currentSessionCheck();
+    const value = await appOwnershipAvailable(undefined, { probeOnly: true });
+    return { key, value: sameSession() && workspaceSource() === key && value };
+  });
+  const accountOwned = () => {
+    const read = readyOrUndefined(accountOwnership);
+    return Boolean(read && read.key === workspaceSource() && read.value === true);
+  };
+  const registrationScopeKey = createMemo(() => expanded() && workspaceId()
+    ? JSON.stringify([identity(), workspaceId()]) : undefined);
+  const runnerScopeKey = createMemo(() => expanded() && (workspaceId() || accountOwned())
+    ? JSON.stringify([identity(), workspaceId() || null]) : undefined);
   const [failed, setFailed] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [enrolling, setEnrolling] = createSignal<string | null>(null);
   const [enrollmentFailed, setEnrollmentFailed] = createSignal(false);
   const [acceptedOptionId, setAcceptedOptionId] = createSignal<string | null>(null);
   createEffect(() => {
-    preference.key();
+    registrationScopeKey();
     setAcceptedOptionId(null);
     setEnrollmentFailed(false);
   });
   const [enrollments, { refetch: refetchEnrollments }] = createResource(
-    () => expanded() && preference.key(),
+    registrationScopeKey,
     async (key) => {
+      const selectedWorkspace = workspaceId();
       const sameSession = currentSessionCheck();
-      const isCurrent = () => sameSession() && preference.key() === key;
-      if (!isCurrent()) return { options: [], registrations: [] } as const;
-      return readRunnerRegistrations(currentWorkspaceId() || undefined, { isCurrent });
+      const isCurrent = () => sameSession() && registrationScopeKey() === key && workspaceId() === selectedWorkspace;
+      if (!isCurrent()) return { key, value: { options: [], registrations: [] } as const };
+      const value = await readRunnerRegistrations(selectedWorkspace, { isCurrent });
+      if (value.registrations.some((registration) => registration.workspaceId !== undefined &&
+        registration.workspaceId !== selectedWorkspace)) throw new Error("Runner registration scope changed");
+      return { key, value };
     },
   );
   const [runners, { refetch, mutate }] = createResource(
-    () => expanded() && preference.key(),
-    async (key): Promise<InstallRunnerSettings> => {
+    runnerScopeKey,
+    async (key): Promise<{ readonly key: string; readonly value: InstallRunnerSettings }> => {
+      const selectedWorkspace = workspaceId();
       const sameSession = currentSessionCheck();
-      const isCurrent = () => sameSession() && preference.key() === key;
-      const workspace = currentWorkspaceId();
+      const isCurrent = () => sameSession() && runnerScopeKey() === key && workspaceId() === selectedWorkspace;
       const { readInstallRunnerSettings } = await import("../../../lib/control-api-install-profiles.ts");
-      if (!isCurrent()) return { profiles: [] } as const;
-      return await readInstallRunnerSettings(workspace || undefined, { isCurrent });
+      if (!isCurrent()) return { key, value: { profiles: [] } };
+      const value = await readInstallRunnerSettings(selectedWorkspace || undefined, { isCurrent });
+      if (value.registrationWorkspaceId && value.registrationWorkspaceId !== selectedWorkspace)
+        throw new Error("Runner settings scope changed");
+      return { key, value };
     },
   );
-  const catalog = () => readyOrUndefined(runners);
-  const enrollmentCatalog = () => readyOrUndefined(enrollments);
+  const catalog = () => {
+    const read = readyOrUndefined(runners);
+    return read && read.key === runnerScopeKey() ? read.value : undefined;
+  };
+  // Keep the install screen's browser preference scope for account-owned
+  // settings. Legacy Workspace preferences use the server-resolved scope.
+  const preference = createRunnerPreference(() => ({
+    subject: props.session.subject, accountId: props.session.primaryAccountId ?? props.session.subject,
+    workspaceId: catalog()?.registrationWorkspaceId ?? currentWorkspaceId(),
+  }));
+  const enrollmentCatalog = () => {
+    const read = readyOrUndefined(enrollments);
+    return read && read.key === registrationScopeKey() ? read.value : undefined;
+  };
   const availableOptions = () => (enrollmentCatalog()?.options ?? []).filter((option) =>
     !enrollmentCatalog()?.registrations.some((registration) =>
       registration.connectionId === option.connectionId &&
@@ -68,11 +136,18 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const needsChoice = () => noDefault() && selected() === "" && destinations().length > 0;
   const missing = () => selected() === null ||
     Boolean(selected() && !options().some((item) => item.id === selected()));
+  const workspaceLabel = (workspace: Workspace) => {
+    const name = workspaceName(workspace);
+    return workspaces().filter((row) => workspaceName(row) === name).length > 1
+      ? `${name} · ${workspace.id}` : name;
+  };
   const enroll = async (option: RunnerHostOption) => {
-    if (enrolling() || acceptedOptionId() !== optionKey(option)) return;
-    const key = preference.key();
+    const selectedWorkspace = workspaceId();
+    const key = registrationScopeKey();
+    if (!selectedWorkspace || !key || enrolling() || acceptedOptionId() !== optionKey(option) ||
+      !availableOptions().includes(option)) return;
     const sameSession = currentSessionCheck();
-    const isCurrent = () => sameSession() && key === preference.key();
+    const isCurrent = () => sameSession() && key === registrationScopeKey() && workspaceId() === selectedWorkspace;
     setEnrollmentFailed(false);
     setEnrolling(option.hostOptionId);
     try {
@@ -80,7 +155,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
         connectionId: option.connectionId,
         hostOptionId: option.hostOptionId,
         expectedConnectionRevision: option.expectedConnectionRevision,
-        ...(currentWorkspaceId() ? { workspaceId: currentWorkspaceId() } : {}),
+        workspaceId: selectedWorkspace,
         acceptedCustomerComputeCost: true,
       }, { isCurrent });
       if (!isCurrent()) return;
@@ -90,10 +165,13 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     finally { setEnrolling(null); }
   };
   const unenroll = async (registration: RunnerRegistration) => {
-    if (enrolling()) return;
-    const key = preference.key();
+    const selectedWorkspace = workspaceId();
+    const key = registrationScopeKey();
+    if (!selectedWorkspace || !key || enrolling() ||
+      !enrollmentCatalog()?.registrations.includes(registration) ||
+      (registration.workspaceId && registration.workspaceId !== selectedWorkspace)) return;
     const sameSession = currentSessionCheck();
-    const isCurrent = () => sameSession() && key === preference.key();
+    const isCurrent = () => sameSession() && key === registrationScopeKey() && workspaceId() === selectedWorkspace;
     setEnrollmentFailed(false);
     setEnrolling(registration.id);
     try {
@@ -105,10 +183,12 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   };
   const save = async (next: string, clear = false) => {
     const settings = catalog();
-    if (!settings || saving() || (!next && noDefault() && !clear) || (next && !settings.profiles.some((item) => item.id === next))) return;
-    const key = preference.key();
+    const key = runnerScopeKey();
+    const preferenceKey = preference.key();
+    if (!key || !settings || saving() || (!next && noDefault() && !clear) ||
+      (next && !settings.profiles.some((item) => item.id === next))) return;
     const session = currentSessionCheck();
-    const isCurrent = () => session() && key === preference.key() && catalog() === settings;
+    const isCurrent = () => session() && key === runnerScopeKey() && preferenceKey === preference.key() && catalog() === settings;
     setFailed(false);
     if (!settings.preference || !settings.save) {
       setFailed(!preference.save(next));
@@ -120,7 +200,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       if (!isCurrent()) return;
       // A synchronized setting supersedes this browser's legacy override.
       preference.synchronized(saved.revision);
-      mutate({ ...settings, preference: saved });
+      mutate({ key, value: { ...settings, preference: saved } });
     } catch {
       if (isCurrent()) {
         setFailed(true);
@@ -138,6 +218,29 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       <summary class="tg-settings-heading">{t("account.runner.title")}</summary>
       <p class="tg-settings-note">{t("account.runner.destinations")}</p>
       <p class="tg-settings-note">{t(catalog()?.preference ? "account.runner.synced" : "account.runner.hint")}</p>
+      <Show when={workspaceList.error}>
+        <p class="tg-settings-note" role="alert">{t("account.runner.workspaceUnavailable")}</p>
+        <Button type="button" variant="secondary" size="sm" onClick={() => void refetchWorkspaces()}>{t("common.retry")}</Button>
+      </Show>
+      <Show when={!workspaceList.error && workspaceList.state === "ready" && workspaces().length === 0}>
+        <p class="tg-settings-note" role="status">{t("account.runner.workspaceNone")}</p>
+      </Show>
+      <Show when={workspaces().length > 0}>
+        <label class="tg-settings-row tg-settings-row-wrap">
+          <span class="tg-settings-label">{t("account.runner.workspaceLabel")}</span>
+          <Select class="tg-settings-select" aria-label={t("account.runner.workspaceLabel")}
+            value={workspaceId()} disabled={saving() || Boolean(enrolling())}
+            onChange={(event) => {
+              const next = event.currentTarget.value;
+              if (workspaces().some((row) => row.id === next)) setWorkspaceChoice(next);
+              else event.currentTarget.value = workspaceId();
+            }}>
+            <option value="" disabled={Boolean(workspaceId())}>{t("account.runner.chooseWorkspace")}</option>
+            <For each={workspaces()}>{(workspace) =>
+              <option value={workspace.id}>{workspaceLabel(workspace)}</option>}</For>
+          </Select>
+        </label>
+      </Show>
       <label class="tg-settings-row tg-settings-row-wrap">
         <span class="tg-settings-label">{t("account.runner.label")}</span>
         <Select class="tg-settings-select" aria-label={t("account.runner.label")}
@@ -186,7 +289,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
         <Show when={enrollmentCatalog() && !enrollments.error}>
           <Show when={availableOptions().length > 0} fallback={
             <Show when={(enrollmentCatalog()?.registrations.length ?? 0) === 0}>
-              <p class="tg-settings-note">{t(currentWorkspaceId()
+              <p class="tg-settings-note">{t(workspaceId()
                 ? "account.runner.noApprovedOptions" : "account.runner.chooseWorkspace")}</p>
             </Show>
           }>

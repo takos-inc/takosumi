@@ -315,6 +315,12 @@ async function openInstallSheet(page: Page): Promise<Locator> {
   return sheet;
 }
 
+async function chooseRunnerSettingsSpace(page: Page): Promise<void> {
+  const choice = page.locator("#runner-settings").getByRole("combobox", { name: "Workspace for execution destinations" });
+  await expect(choice).toBeVisible();
+  await choice.selectOption("ws_alpha");
+}
+
 /**
  * Wait for the Plan: once nothing is missing the screen makes it on its own.
  * Install is the only Apply consent.
@@ -4091,6 +4097,122 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.answers).toHaveLength(1);
     });
 
+    test("fresh Runner settings find the sole authorized Space without writing until registration", async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.addInitScript(() => localStorage.removeItem("takosumi.currentWorkspaceId"));
+      await detailFixture(page, base);
+      const workspace = { id: "ws_alpha", handle: "alpha", displayName: "My Space", type: "personal",
+        ownerUserId: "sub_portable_e2e", createdAt: now, updatedAt: now };
+      const digest = `sha256:${"a".repeat(64)}`;
+      const option = { hostOptionId: "cloud-host", connectionId: "cloud-connection", connectionName: "Private Cloudflare",
+        destinationLabel: "Cloudflare Containers", providerSource: cloudflare, standardImageDigest: digest,
+        expectedConnectionRevision: digest, costOwner: "customer" };
+      const reads: string[] = [];
+      const writes: unknown[] = [];
+      const mutations: string[] = [];
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && ["/api/v1/runner-registrations",
+          "/api/v1/install-plans/runner-preference"].includes(path)) mutations.push(`${request.method()} ${path}`);
+      });
+      let registered = false;
+      await page.route(url => url.pathname === "/api/v1/workspaces", route => route.fulfill({ json: {
+        workspaces: [workspace], returned: 1, limit: 50, truncated: false,
+      } }));
+      await page.route(url => url.pathname === "/api/v1/runner-registrations", route => {
+        const request = route.request();
+        if (request.method() === "GET") {
+          reads.push(new URL(request.url()).search);
+          return route.fulfill({ json: { options: [option], registrations: registered ? [{
+            id: "registration-a", profileId: "cloud-profile", connectionId: option.connectionId,
+            hostOptionId: option.hostOptionId, workspaceId: workspace.id,
+            destinationLabel: option.destinationLabel, imageDigest: digest, revision: 1, status: "active",
+          }] : [] } });
+        }
+        writes.push(request.postDataJSON());
+        registered = true;
+        return route.fulfill({ status: 201, json: { registration: {
+          id: "registration-a", profileId: "cloud-profile", connectionId: option.connectionId,
+          hostOptionId: option.hostOptionId, workspaceId: workspace.id,
+          destinationLabel: option.destinationLabel, imageDigest: digest, revision: 1, status: "active",
+        } } });
+      });
+      await page.goto("/account#runner-settings");
+      const panel = page.locator("#runner-settings");
+      await expect(panel.getByRole("combobox", { name: "Workspace for execution destinations" })).toHaveValue("ws_alpha");
+      await expect(panel).toContainText("Cloudflare Containers · Private Cloudflare");
+      expect(reads).toEqual(["?workspaceId=ws_alpha"]);
+      expect(writes).toEqual([]);
+      expect(mutations).toEqual([]);
+      await expectNoHorizontalOverflow(page, "fresh Runner settings on a phone");
+      await panel.getByRole("checkbox", { name: /I understand that I cover/u }).check();
+      await panel.getByRole("button", { name: "Register this connection for execution" }).click();
+      await expect.poll(() => writes).toEqual([{ connectionId: option.connectionId, hostOptionId: option.hostOptionId,
+        expectedConnectionRevision: digest, workspaceId: "ws_alpha", acceptedCustomerComputeCost: true }]);
+      expect(mutations).toEqual(["POST /api/v1/runner-registrations"]);
+    });
+
+    test("Runner settings require an explicit Space among peers and discard delayed old-scope reads", async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.addInitScript(() => localStorage.removeItem("takosumi.currentWorkspaceId"));
+      await detailFixture(page, base);
+      const spaces = ["ws_first", "ws_second"].map((id) => ({ id, handle: id, displayName: "Team Space",
+        type: "personal", ownerUserId: "sub_portable_e2e", createdAt: now, updatedAt: now }));
+      const digest = `sha256:${"b".repeat(64)}`;
+      const reads: string[] = [];
+      const writes: string[] = [];
+      const mutations: string[] = [];
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && ["/api/v1/runner-registrations",
+          "/api/v1/install-plans/runner-preference"].includes(path)) mutations.push(`${request.method()} ${path}`);
+      });
+      let releaseFirst!: () => void;
+      const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+      await page.route(url => url.pathname === "/api/v1/workspaces", route => {
+        const cursor = new URL(route.request().url()).searchParams.get("cursor");
+        return route.fulfill({ json: cursor === null
+          ? { workspaces: [spaces[0]], returned: 1, limit: 50, truncated: true, nextCursor: "next" }
+          : { workspaces: [spaces[1]], returned: 1, limit: 50, truncated: false } });
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"),
+        route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["takoserver"],
+          operatorRunnerProfileIds: ["takoserver"], runnerConnectionNames: { takoserver: "Takoserver" },
+          runnerPreference: { revision: 3, runnerProfileId: "takoserver" } } }));
+      await page.route(url => url.pathname === "/api/v1/runner-registrations", async route => {
+        const request = route.request();
+        if (request.method() !== "GET") { writes.push(request.method()); return route.fulfill({ status: 409 }); }
+        const workspace = new URL(request.url()).searchParams.get("workspaceId") ?? "";
+        reads.push(workspace);
+        if (workspace === "ws_first") await firstHeld;
+        return route.fulfill({ json: { options: [{ hostOptionId: `host-${workspace}`,
+          connectionId: `connection-${workspace}`, connectionName: workspace,
+          destinationLabel: `Destination ${workspace}`, providerSource: cloudflare,
+          standardImageDigest: digest, expectedConnectionRevision: digest, costOwner: "customer" }], registrations: [] } });
+      });
+      await page.goto("/account#runner-settings");
+      const panel = page.locator("#runner-settings");
+      const choice = panel.getByRole("combobox", { name: "Workspace for execution destinations" });
+      await expect(choice).toHaveValue("");
+      await expect(panel.getByRole("combobox", { name: "Run installations on" })).toHaveValue("takoserver");
+      await expect(choice.locator("option")).toContainText(["Select a Workspace for this execution destination.",
+        "Team Space · ws_first", "Team Space · ws_second"]);
+      expect(reads).toEqual([]);
+      await choice.selectOption("ws_first");
+      await expect.poll(() => reads).toEqual(["ws_first"]);
+      await choice.selectOption("ws_second");
+      await expect(panel).toContainText("Destination ws_second · ws_second");
+      releaseFirst();
+      await expect(choice).toHaveValue("ws_second");
+      await expect(panel.getByRole("combobox", { name: "Run installations on" })).toHaveValue("takoserver");
+      await expect(panel).not.toContainText("Destination ws_first · ws_first");
+      expect(reads).toEqual(["ws_first", "ws_second"]);
+      expect(writes).toEqual([]);
+      expect(mutations).toEqual([]);
+      expect(await page.evaluate(() => localStorage.getItem("takosumi.currentWorkspaceId"))).toBeNull();
+      await expectNoHorizontalOverflow(page, "Runner settings Space switch on a phone");
+    });
+
     test("Runner settings group reviewed images by destination and preserve a withdrawn choice", async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       const fixture = await detailFixture(page, base);
@@ -4111,6 +4233,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         return route.fulfill({ json: { runnerPreference: current } });
       });
       await page.goto("/account#runner-settings");
+      await chooseRunnerSettingsSpace(page);
       const destination = page.getByRole("combobox", { name: "Run installations on" });
       await expect(destination).toHaveValue("base");
       await expect(destination.locator("option")).toHaveCount(3);
@@ -4127,12 +4250,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(destination).toHaveValue("base");
       expect(writes).toEqual([{ runnerProfileId: "extra", expectedRevision: 1 }]);
       await page.reload();
+      await chooseRunnerSettingsSpace(page);
       await expect(destination).toHaveValue("base");
       await details.locator("summary").click();
       await expect(images).toHaveValue("extra");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       available = false;
       await page.reload();
+      await chooseRunnerSettingsSpace(page);
       await expect(destination).toHaveValue("extra");
       await expect(page.getByRole("alert").filter({ hasText: "The selected destination is unavailable." })).toBeVisible();
       await expect(details).toHaveCount(0);
@@ -4154,9 +4279,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         saved = { revision: saved.revision + 1, runnerProfileId: next };
         return route.fulfill({ json: { runnerPreference: saved } });
       });
-      await page.route("**/api/v1/runner-registrations", route =>
+      await page.route(url => url.pathname === "/api/v1/runner-registrations", route =>
         route.fulfill({ json: { options: [], registrations: [] } }));
       await page.goto("/account#runner-settings");
+      await chooseRunnerSettingsSpace(page);
       const panel = page.locator("#runner-settings");
       const choices = panel.getByRole("combobox", { name: "Run installations on" });
       await expect(panel.getByRole("alert").filter({ hasText: "No execution destination is available" }))
@@ -4174,6 +4300,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(choices).toHaveValue("home");
       await expect(panel.getByRole("alert")).toHaveCount(0);
       await page.reload();
+      await chooseRunnerSettingsSpace(page);
       await expect(choices).toHaveValue("home");
       await panel.getByRole("button", { name: "Clear the execution destination for new app installs" }).click();
       await expect(choices).toHaveValue("");
@@ -4199,6 +4326,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         return route.fulfill({ json: { runnerPreference: saved } });
       });
       await page.goto("/account#runner-settings");
+      await chooseRunnerSettingsSpace(page);
       const choices = page.getByRole("combobox", { name: "Run installations on" });
       await choices.selectOption("home");
       await expect(choices).toHaveValue("home");
@@ -4207,6 +4335,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         for (const key of Object.keys(localStorage)) if (key.startsWith("takosumi.runner.")) localStorage.removeItem(key);
       });
       await page.reload();
+      await chooseRunnerSettingsSpace(page);
       await expect(choices).toHaveValue("home");
       saved = { revision: 2, runnerProfileId: "other" };
       await choices.selectOption("");
@@ -4628,6 +4757,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       };
       await page.route("**/api/v1/install-plans/runner-preference", savePreference);
       await page.goto("/account#runner-settings");
+      await chooseRunnerSettingsSpace(page);
       const choices = page.getByRole("combobox", { name: "Run installations on" });
       await expect(choices).toHaveValue("");
       await expect(choices.locator('option[value="team-a"]')).toHaveText("Existing cloud (team-a)");
@@ -4736,6 +4866,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       };
       await page.route("**/api/v1/install-plans/runner-preference", savePreference);
       await page.goto("/account#runner-settings");
+      await chooseRunnerSettingsSpace(page);
       const choices = page.getByRole("combobox", { name: "Run installations on" });
       await choices.selectOption("team-a");
       ids = [];
@@ -4751,9 +4882,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await f.attach(settings);
       await settings.route("**/api/v1/install-plans/runner-preference", savePreference);
       await settings.goto("/account#runner-settings");
+      await chooseRunnerSettingsSpace(settings);
       const reset = settings.getByRole("combobox", { name: "Run installations on" });
       await expect(reset).toHaveValue("team-a");
       await reset.selectOption("team-b");
+      await expect.poll(() => preference.runnerProfileId).toBe("team-b");
       await settings.close();
       await page.reload();
       await expect(start).toBeEnabled();
