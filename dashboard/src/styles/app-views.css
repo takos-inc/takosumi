@@ -678,7 +678,7 @@
     color var(--tg-dur) var(--tg-ease);
 }
 /* Reserve the width of the localized action without exposing a control
-   before the first list has supplied any apps. */
+   while the first list is pending. A loaded empty library supports recovery. */
 .av-home-manage-toggle:disabled { visibility: hidden; }
 .av-home-grid[aria-hidden="true"] { height: auto; pointer-events: none; }
 .av-home-manage-toggle[aria-pressed="true"] {

@@ -483,6 +483,7 @@ function Inner(props: { readonly subject: string }) {
               <div class="av-home-toolbar">
                 <button
                   ref={manageToggle}
+                  disabled={!managing() && firstPagePending()}
                   type="button"
                   class="av-home-manage-toggle"
                   data-testid="home-manage-toggle"
