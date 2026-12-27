@@ -1,3 +1,7 @@
+import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
+import { normalizeInstallConfigSourceUrl } from "takosumi-contract/install-configs";
+import { sourceCreatorPlanMatchesSource } from "../../core/domains/sources/retirement_policy.ts";
+import { reviewedInstallAttemptId } from "./reviewed_install_identity.ts";
 import type { AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import type { OpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
 import type { GitInstallPlanStore } from "../../core/domains/install-plans/store.ts";
@@ -12,6 +16,8 @@ type Store = Pick<OpenTofuControlStore,
   | "getPlanRun"
   | "getApplyRun"
   | "getCapsule"
+  | "getSource"
+  | "getSourceSnapshot"
   | "getCapsuleExecutionAuthorityEpoch"
   | "getWorkspace"
   | "getWorkspaceMember"
@@ -43,10 +49,18 @@ export async function approvedInstallRun(
   if (!planRun || planRun.capsuleId !== input.capsuleId || planRun.workspaceId !== input.workspaceId ||
     planRun.id !== (phase === "plan" ? input.runId : applyRun?.planRunId) ||
     planRun.status !== (phase === "plan" ? "running" : "succeeded") ||
-    planRun.operation !== "create" || !planRun.initialInstall ||
-    !initialInstallPlanIdentityMatches(planRun) || planRun.sourceSnapshotId === undefined ||
+    planRun.operation !== "create" || planRun.sourceSnapshotId === undefined ||
     planRun.capsuleCurrentStateVersionId !== null || planRun.baseStateGeneration !== 0 ||
     planRun.appliedApplyRunId !== undefined) return;
+
+  // A manual create never receives initialInstall: that marker authorizes
+  // automatic continuation in Core. Never fall back from a broken marker.
+  const initial = planRun.initialInstall;
+  const attemptId = initial === undefined ? reviewedInstallAttemptId(planRun)
+    : initial && initialInstallPlanIdentityMatches(planRun) ? initial.attemptId : undefined;
+  if (!attemptId || (initial && (initial.ownerAccountId !== actor ||
+    planRun.ownershipEpoch !== initial.ownershipEpoch ||
+    planRun.appManagementEpoch !== initial.managementEpoch))) return;
 
   if (phase === "apply" && (!applyRun || applyRun.createdBy !== actor ||
     applyRun.workspaceId !== planRun.workspaceId || applyRun.capsuleId !== planRun.capsuleId ||
@@ -62,38 +76,53 @@ export async function approvedInstallRun(
     applyRun.expected.currentStateVersionId !== null ||
     applyRun.expected.capsuleExecutionAuthorityEpoch !== planRun.capsuleExecutionAuthorityEpoch)) return;
 
-  const plan = await plans.get(planRun.initialInstall.attemptId);
+  const plan = await plans.get(attemptId);
   const accepted = plan?.operatorPlanApplyApproval;
   const prepared = plan?.operatorExecutionReview;
-  const creatingBeforePlanLink = phase === "plan" && plan?.phase === "creating_capsule";
-  const planLinkMatches = plan && (creatingBeforePlanLink
-    ? (plan.planRunId === undefined || plan.planRunId === planRun.id) &&
-      (plan.capsuleId === undefined || plan.capsuleId === planRun.capsuleId)
-    : plan.planRunId === planRun.id && plan.capsuleId === planRun.capsuleId);
-  if (!plan || !accepted || !prepared || plan.id !== planRun.initialInstall.attemptId ||
+  const creatingBeforePlanLink = !!initial && phase === "plan" && plan?.phase === "creating_capsule";
+  // A queued Run may start before the coordinator stores its committed id.
+  // The manual path already pins the Capsule and both approved ids.
+  const linkingPlan = phase === "plan" && (creatingBeforePlanLink || (!initial && plan?.phase === "planning"));
+  if (!plan || !accepted || !prepared || plan.id !== attemptId || plan.workspaceId !== planRun.workspaceId ||
+    (plan.planRunId !== planRun.id && !(linkingPlan && plan.planRunId === undefined)) ||
+    (plan.capsuleId !== planRun.capsuleId && !(creatingBeforePlanLink && plan.capsuleId === undefined)) ||
+    accepted.capsuleId !== planRun.capsuleId || accepted.planRunId !== planRun.id ||
     plan.mode !== "attempt" || plan.operation !== "install" || plan.creationAttempted !== true ||
     (phase === "plan"
       ? plan.phase !== "planning" && !creatingBeforePlanLink
       : plan.phase !== "reviewable") ||
-    !planLinkMatches ||
     plan.sourceSnapshotId !== planRun.sourceSnapshotId || plan.delegateCapsuleId !== undefined ||
     plan.createdBy !== actor || plan.actorSubject !== actor || plan.runnerComputeProvider !== "operator" ||
     plan.options.runnerProfileId !== accepted.runnerProfileId ||
-    planRun.createdBy !== actor || planRun.initialInstall.ownerAccountId !== actor ||
-    planRun.initialInstall.attemptId !== plan.id ||
-    planRun.initialInstall.ownershipEpoch < 0 || planRun.initialInstall.managementEpoch < 1 ||
-    planRun.ownershipEpoch !== planRun.initialInstall.ownershipEpoch ||
-    planRun.appManagementEpoch !== planRun.initialInstall.managementEpoch ||
+    planRun.createdBy !== actor || plan.customerPlanApplyConsent !== undefined ||
+    plan.customerPreparationConsent !== undefined || plan.customerApprovalRequired === true ||
     planRun.runnerProfileId !== accepted.runnerProfileId ||
     planRun.runnerAssignment?.runnerProfileId !== accepted.runnerProfileId ||
     planRun.runnerAssignment.executorId !== DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID ||
     planRun.runnerAssignment.selfManaged !== false ||
+    (accepted.scope !== "workspace" && accepted.scope !== "account") ||
     accepted.scope !== prepared.scope || accepted.runnerProfileId !== prepared.runnerProfileId ||
     accepted.runnerPreferenceRevision !== prepared.runnerPreferenceRevision ||
     accepted.runnerPreferenceRevision < 1 || accepted.priceReviewId === prepared.priceReviewId ||
     !/^prep_[0-9a-f]{64}$/u.test(accepted.priceReviewId) ||
     !Number.isSafeInteger(accepted.confirmedGeneration) || accepted.confirmedGeneration < 0 ||
     accepted.confirmedGeneration >= plan.generation || !plan.workspaceManagementAuthority) return;
+
+  if (!initial) {
+    if (!plan.sourceId || !plan.installConfigId || planRun.source.kind !== "git" ||
+      !plan.installModulePath || plan.installModulePath !== normalizeCompatibilityReportModulePath(planRun.source.modulePath) ||
+      planRun.compatibilityReportId !== plan.compatibilityReportId) return;
+    const [source, snapshot] = await Promise.all([
+      store.getSource(plan.sourceId), store.getSourceSnapshot(planRun.sourceSnapshotId),
+    ]);
+    if (!source || source.status !== "active" || source.ownerCapsuleId !== planRun.capsuleId ||
+      !sourceCreatorPlanMatchesSource(source, plan) || !snapshot || snapshot.origin !== "git" ||
+      snapshot.id !== planRun.sourceSnapshotId || snapshot.workspaceId !== plan.workspaceId ||
+      snapshot.sourceId !== source.id || snapshot.ref !== plan.source.ref || snapshot.path !== plan.source.path ||
+      normalizeInstallConfigSourceUrl(snapshot.url) !== normalizeInstallConfigSourceUrl(plan.source.url) ||
+      normalizeInstallConfigSourceUrl(planRun.source.url) !== normalizeInstallConfigSourceUrl(snapshot.url) ||
+      !snapshot.resolvedCommit || planRun.source.commit !== snapshot.resolvedCommit) return;
+  }
 
   const [capsule, workspace, profile, management, currentOwnership, executionAuthorityEpoch] =
     await Promise.all([
@@ -111,8 +140,8 @@ export async function approvedInstallRun(
     capsule.currentStateVersionId !== undefined || !workspace || workspace.id !== planRun.workspaceId ||
     !currentOwnership || currentOwnership.capsuleId !== capsule.id || currentOwnership.ownerAccountId !== actor ||
     currentOwnership.managementState !== "active" ||
-    currentOwnership.ownershipEpoch !== planRun.initialInstall.ownershipEpoch ||
-    currentOwnership.managementEpoch !== planRun.initialInstall.managementEpoch ||
+    currentOwnership.ownershipEpoch !== planRun.ownershipEpoch ||
+    currentOwnership.managementEpoch !== planRun.appManagementEpoch || workspace.archivedAt ||
     !Number.isSafeInteger(executionAuthorityEpoch) ||
     executionAuthorityEpoch !== planRun.capsuleExecutionAuthorityEpoch ||
     !profile || profile.id !== accepted.runnerProfileId ||

@@ -143,7 +143,27 @@ function fixture(scope: "account" | "workspace" = "account") {
     createdAt: "2026-12-26T00:00:00.000Z",
     updatedAt: "2026-12-26T00:00:00.000Z",
   };
+  const source = {
+    id: "src_0123456789abcdef",
+    createdByInstallPlanId: attemptId,
+    ownerCapsuleId: capsuleId,
+    workspaceId,
+    status: "active",
+  };
+  const snapshot = {
+    id: planRun.sourceSnapshotId,
+    sourceId: source.id,
+    workspaceId,
+    origin: "git",
+    url: "https://git.example.org/account/app",
+    ref: "v3.1.2",
+    path: ".",
+    resolvedCommit: "1".repeat(40),
+  };
+  const epochs = { ownershipEpoch: 3, managementEpoch: 4 };
   const store = {
+    getSource: async (id: string) => id === source.id ? source : undefined,
+    getSourceSnapshot: async (id: string) => id === snapshot.id ? snapshot : undefined,
     getPlanRun: async (id: string) => id === planRunId ? { ...planRun, status: runStatus } : undefined,
     getApplyRun: async (id: string) => id === applyRunId ? applyRun : undefined,
     getCapsule: async (id: string) => id === capsuleId && activeOwner ? capsule : undefined,
@@ -175,9 +195,8 @@ function fixture(scope: "account" | "workspace" = "account") {
     getOwnership: async () => activeOwner ? {
       capsuleId,
       ownerAccountId: actor,
-      ownershipEpoch: 3,
+      ...epochs,
       managementState: "active" as const,
-      managementEpoch: 4,
       storageRoot: "root",
     } : undefined,
   };
@@ -201,7 +220,19 @@ function fixture(scope: "account" | "workspace" = "account") {
       owners as never,
     );
   return {
-    admit,
+    admit, planRun, applyRun, plan, capsule, source, snapshot, epochs,
+    manual() {
+      Object.assign(planRun, {
+        initialInstall: undefined, ownershipEpoch: 0, appManagementEpoch: 0,
+        source: { kind: "git", url: snapshot.url, commit: snapshot.resolvedCommit, modulePath: "deploy/edge" },
+      });
+      Object.assign(plan, {
+        sourceId: source.id, installModulePath: "deploy/edge",
+        source: { url: snapshot.url, ref: snapshot.ref, path: snapshot.path },
+      });
+      Object.assign(capsule, { sourceId: source.id });
+      Object.assign(epochs, { ownershipEpoch: 0, managementEpoch: 0 });
+    },
     setPhase(next: "plan" | "apply") {
       phase = next;
       runStatus = next === "plan" ? "running" : "succeeded";
@@ -317,4 +348,63 @@ test("approved install run refuses wrong phase, wrong actor, mismatched lease, a
     actor,
     {} as never,
   )).toBeUndefined();
+});
+
+test("explicitly reviewed initial Plan and Apply use live ownership at generation zero without auto-continuation", async () => {
+  const f = fixture();
+  f.manual();
+  Object.assign(f.plan, { planRunId: undefined });
+  expect(await f.admit()).toMatchObject({ phase: "plan", workId: planRunId, priceReviewId: acceptedPrice });
+  expect(f.planRun.initialInstall).toBeUndefined();
+  expect(f.planRun.autoApplyRequested).toBeUndefined();
+  f.setPhase("apply");
+  expect(await f.admit()).toBeUndefined();
+  Object.assign(f.plan, { planRunId });
+  expect(await f.admit()).toMatchObject({ phase: "apply", workId: planRunId, priceReviewId: acceptedPrice });
+  Object.assign(f.applyRun.expected, { planArtifactDigest: "sha256:" + "f".repeat(64) });
+  expect(await f.admit()).toBeUndefined();
+});
+
+test("a manual review cannot authorize another source, snapshot, owner generation, actor or approval", async () => {
+  const changes: ((f: ReturnType<typeof fixture>) => void)[] = [
+    (f) => { f.source.createdByInstallPlanId = "gip_deadbeefdeadbeef"; },
+    (f) => { f.source.ownerCapsuleId = "cap_deadbeefdeadbeef"; },
+    (f) => { f.source.status = "retired"; },
+    (f) => { f.snapshot.sourceId = "src_deadbeefdeadbeef"; },
+    (f) => { f.snapshot.workspaceId = "ws-other"; },
+    (f) => { f.snapshot.resolvedCommit = "2".repeat(40); },
+    (f) => Object.assign(f.plan, { installModulePath: "other" }),
+    (f) => { f.epochs.ownershipEpoch++; },
+    (f) => { f.epochs.managementEpoch++; },
+    (f) => Object.assign(f.plan, { actorSubject: "other" }),
+    (f) => Object.assign(f.plan, { workspaceId: "ws-other" }),
+    (f) => Object.assign(f.plan, { planRunId: "plan_deadbeefdeadbeef" }),
+    (f) => Object.assign(f.plan.operatorPlanApplyApproval!, { planRunId: "plan_deadbeefdeadbeef" }),
+    (f) => Object.assign(f.plan.operatorPlanApplyApproval!, { capsuleId: "cap_deadbeefdeadbeef" }),
+    (f) => Object.assign(f.plan, { operatorPlanApplyApproval: undefined }),
+    (f) => f.setCreatingBeforePlanLink(),
+    (f) => f.setLeaseValid(false),
+    (f) => f.setPreference({ runnerProfileId: profileId, revision: 8 }),
+  ];
+  for (const change of changes) {
+    const f = fixture();
+    f.manual();
+    change(f);
+    expect(await f.admit()).toBeUndefined();
+  }
+});
+
+test("only a plain manual initial create is eligible for lookup, never a malformed continuation or update", async () => {
+  for (const mutation of [
+    { initialInstall: { attemptId } }, { initialInstall: null }, { autoApplyRequested: true },
+    { pendingAutoApplyRunId: applyRunId }, { origin: { kind: "revision" } }, { refreshOnly: true },
+    { driftCheck: true }, { operation: "update" }, { rollbackInstallConfig: { id: "old" } },
+    { ownershipEpoch: -1 }, { appManagementEpoch: undefined }, { baseStateGeneration: 1 },
+    { sourceSnapshotId: "" }, { capsuleCurrentStateVersionId: "sv-old" }, { appliedApplyRunId: applyRunId },
+  ]) {
+    const f = fixture();
+    f.manual();
+    Object.assign(f.planRun, mutation);
+    expect(await f.admit()).toBeUndefined();
+  }
 });
