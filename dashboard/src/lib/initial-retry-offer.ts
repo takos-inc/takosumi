@@ -1,7 +1,7 @@
 /** Read-only quote for the same saved source. Never POST the execution route on render. */
 import { BASE, ControlApiError, type Capsule, type Run } from "./control-api-core.ts";
 import { controlFetch, withControlDeadline } from "./control-transport.ts";
-import { parseExecutionReview, type ExecutionReview } from "./app-execution-review.ts";
+import { parseExecutionReview, type ExecutionReview } from "./execution-review-data.ts";
 import { initialPlanRetryReport } from "./initial-plan-retry.ts";
 import { billingReadOnly } from "../views/account/lib/billing-display.ts";
 import { isTakosEmbeddedRuntime } from "./runtime-capabilities.ts";

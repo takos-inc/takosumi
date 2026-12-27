@@ -20,6 +20,19 @@ export function isReviewRun(run: Run): boolean {
   return run.type === "plan" || run.type === "destroy_plan";
 }
 
+/** Presentation only. A fully enumerated, create-only first install can
+ * show its resource list on demand. Any uncertainty keeps the full review. */
+export function isFirstInstallReview(run: Run): boolean {
+  const changes = run.planResources;
+  return run.type === "plan" && run.status === "succeeded" && run.policyStatus === "pass" &&
+    !!run.capsuleId && run.baseStateGeneration === 0 && !run.origin && !run.requiresApproval &&
+    !!run.summary && run.summary.change === 0 && run.summary.destroy === 0 &&
+    typeof run.summary.add === "number" && Number.isSafeInteger(run.summary.add) && run.summary.add > 0 &&
+    Array.isArray(changes) && changes.length === run.summary.add && changes.every((change) =>
+      Array.isArray(change?.actions) && change.actions.length === 1 && change.actions[0] === "create"
+    );
+}
+
 /** Explicit approval is available for Plans awaiting review. */
 export function canApproveRun(run: Run | undefined): boolean {
   return run !== undefined && isReviewRun(run) && run.status === "waiting_approval";

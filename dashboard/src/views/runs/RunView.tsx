@@ -6,8 +6,8 @@
  * about what is happening and the single next action (approve / deploy /
  * retry), plus the create/update/delete counts and any cost notice. Expert
  * material (snapshot ids, digests, policy, inputs, connections, audit trail)
- * lives in folded detail sections below — except diagnostics, which unfold
- * automatically when the run failed.
+ * and technical diagnostics stay behind a disclosure. Recovery actions and
+ * connection requirements remain visible without opening the log.
  *
  * Poll while non-terminal, approve a plan awaiting review, and apply a
  * finished policy-passed plan. Destructive plans need an explicit second
@@ -68,6 +68,7 @@ import {
   awaitsDeployApproval,
   canApproveRun,
   isDeployApprovalCandidate,
+  isFirstInstallReview,
   isReviewRun,
 } from "../../lib/run-approval.ts";
 import { canCancelRun } from "../../lib/run-cancel.ts";
@@ -1323,25 +1324,9 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   const [needsConfirm, setNeedsConfirm] = createSignal(false);
   const [stalePlanId, setStalePlanId] = createSignal<string>();
   const [changesDetailsOpen, setChangesDetailsOpen] = createSignal(false);
-  const [diagnosticsDetailsEl, setDiagnosticsDetailsEl] = createSignal<HTMLDetailsElement>();
   const [diagnosticsOpen, setDiagnosticsOpen] = createSignal(false);
-  let diagnosticsAutoOpened = false;
-  let appliedDiagnosticsAutoOpenEl: HTMLDetailsElement | undefined;
   const [expertDetailsOpen, setExpertDetailsOpen] = createSignal(false);
   const [providerAttentionOpen, setProviderAttentionOpen] = createSignal(false);
-  createEffect(() => {
-    const current = runLatest();
-    if (!current || diagnosticRows().length === 0) return;
-    if (!diagnosticsAutoOpened && (current.status === "failed" || current.status === "running")) {
-      diagnosticsAutoOpened = true;
-      setDiagnosticsOpen(true);
-    }
-    const el = diagnosticsDetailsEl();
-    if (el && diagnosticsAutoOpened && appliedDiagnosticsAutoOpenEl !== el) {
-      appliedDiagnosticsAutoOpenEl = el;
-      el.open = true;
-    }
-  });
   const stalePlan = () => runId() === stalePlanId();
   const unconfirmedApply = () => decisionActions()?.unconfirmedApply();
   const checkingApply = () => Boolean(decisionActions()?.checkingApply());
@@ -1514,6 +1499,9 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       r.requiresApproval === true ||
       changeCounts().delete > 0 ||
       !changeCountsKnown());
+
+  const compactInstallReview = (r: Run) => isFirstInstallReview(r) &&
+    isDeployableRun(r) && changeCountsTrustworthy() && !requiresDestructiveConfirmation(r);
 
   const finishApply = async (applyRun: Run, attempt: ApplyAttempt) => {
     if (!ownsApply(attempt)) return;
@@ -1712,8 +1700,6 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     setNeedsConfirm(false);
     setStalePlanId(undefined);
     setChangesDetailsOpen(false);
-    diagnosticsAutoOpened = false;
-    appliedDiagnosticsAutoOpenEl = undefined;
     setDiagnosticsOpen(false);
     setExpertDetailsOpen(false);
     setProviderAttentionOpen(false);
@@ -1937,6 +1923,12 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                 delete: counts.delete,
               })
             : undefined;
+          if (compactInstallReview(r) && name) {
+            return { kind: "action",
+              text: t("run.summary.readyInstall", { name }),
+              sub: t("run.summary.installResources", { count: counts.create }),
+            };
+          }
           return r.type === "destroy_plan"
             ? {
                 kind: "danger",
@@ -2031,6 +2023,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   const pageTitle = () => {
     const r = runLatest();
     if (!r) return t("run.title.other");
+    if (compactInstallReview(r)) return t("op.create");
     if (r.type === "apply") return t("run.title.apply");
     if (r.type === "destroy_apply" || r.type === "destroy_plan")
       return t("run.title.destroy");
@@ -2070,29 +2063,9 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
 
   const hasRunLatest = createMemo(() => Boolean(runLatest()));
 
-  const autoOpensDiagnostics = (r: Run | undefined): boolean =>
-    Boolean(
-      r &&
-        (r.status === "failed" || r.status === "running") &&
-        diagnosticRows().length > 0,
-    );
-
   const diagnosticsChunkNeeded = createMemo(
-    () =>
-      diagnosticsOpen() ||
-      autoOpensDiagnostics(runLatest()) ||
-      connectionVerificationRequired(),
+    () => diagnosticsOpen() || connectionVerificationRequired(),
   );
-
-  createEffect(() => {
-    const status = runLatest()?.status;
-    if (
-      status === "failed" ||
-      (status === "running" && diagnosticRows().length > 0)
-    ) {
-      preloadOnline(RunDiagnosticsSection.preload);
-    }
-  });
 
   createEffect(() => {
     if (!diagnosticsChunkNeeded() || diagnosticsChunkSettled()) return;
@@ -2116,7 +2089,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
 
   // Hold `data-route-pending` until initial cold run + secondary view state
   // (logs, owning capsule, deploy ledger/cost, provider names, and any
-  // auto-opened diagnostics chunk) settle so `footer.app-shell-footer` never
+  // requested diagnostics chunk) settle so `footer.app-shell-footer` never
   // paints inside the mobile viewport and jumps offscreen (C11B-02). Once
   // settled for a runId, background polling never re-hides the footer.
   const initialSecondaryPending = createMemo(() => {
@@ -2539,7 +2512,10 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                 <Show
                   when={
                     runLatest()?.type !== "compatibility_check" &&
-                    runLatest()?.type !== "source_sync"
+                    runLatest()?.type !== "source_sync" &&
+                    !compactInstallReview(r()) &&
+                    !(r().status === "failed" && !changeCountsRecorded() &&
+                      (r().errorCode === "runner_mutation_not_dispatched" || runApplyRequiresRecovery(r())))
                   }
                 >
                   <Card>
@@ -2608,7 +2584,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                   </Card>
                 </Show>
 
-                {/* ===== change detail — surfaced by default, not buried ===== */}
+                {/* Changes to existing resources stay visible before approval. */}
                 <Show
                   when={planResources().some((resource) =>
                     resource.actions.some((action) => action !== "no-op"),
@@ -2617,7 +2593,12 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                   <Card>
                     <ErrorBoundary fallback={lazySectionFallback}>
                       <Suspense fallback={<Skeleton variant="row" count={2} />}>
-                        <PlanResourceList resources={planResources()} />
+                        <Show when={compactInstallReview(r())} fallback={<PlanResourceList resources={planResources()} />}>
+                          <details class="wb-disclosure" data-testid="install-resource-details">
+                            <summary>{t("run.installResourceDetails", { count: planResources().length })}</summary>
+                            <PlanResourceList resources={planResources()} />
+                          </details>
+                        </Show>
                       </Suspense>
                     </ErrorBoundary>
                   </Card>
@@ -2680,7 +2661,9 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                 {/* ===== diagnostics — shown only when there is signal ===== */}
                 <Show when={showDiagnosticsPanel()}>
                   <Card>
-                    <CardHeader title={t("run.diagnostics.logs")} />
+                    <Show when={connectionVerificationRequired() || diagnosticRows().length === 0}>
+                      <CardHeader title={t("run.diagnostics.logs")} />
+                    </Show>
                     <Show
                       when={
                         logs.error &&
@@ -2750,21 +2733,11 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                         </ErrorBoundary>
                       </Match>
                       <Match when={diagnosticRows().length > 0}>
-                        <Show
-                          when={
-                            r().status === "failed" &&
-                            runAccessIssue() === undefined
-                          }
-                        >
-                          <p class="wa-error">{t("run.diagnostics.failed")}</p>
-                        </Show>
                         <details
                           class="wb-disclosure"
                           data-testid="run-diagnostics-disclosure"
-                          ref={setDiagnosticsDetailsEl}
-                          onToggle={(event) => {
-                            if (event.currentTarget.open) setDiagnosticsOpen(true);
-                          }}
+                          open={diagnosticsOpen()}
+                          onToggle={(event) => setDiagnosticsOpen(event.currentTarget.open)}
                         >
                           <summary
                             ref={diagnosticsSummaryRef}

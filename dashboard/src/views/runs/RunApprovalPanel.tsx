@@ -32,6 +32,7 @@ import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.t
 import {
   canApproveRun,
   isDeployApprovalCandidate,
+  isFirstInstallReview,
 } from "../../lib/run-approval.ts";
 import { canCancelRun } from "../../lib/run-cancel.ts";
 import { operationLabel } from "../../lib/labels.ts";
@@ -384,7 +385,7 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
               ? t("run.deploying")
               : props.costBlocked()
                 ? t("run.deployBlocked")
-                : t("run.deploy")}
+                : t(isFirstInstallReview(r()) ? "op.create" : "run.deploy")}
           </Button>
         </Show>
 

@@ -5,24 +5,8 @@ import { ensurePageMessages, t } from "../i18n/index.ts";
 import { billingReadOnly } from "../views/account/lib/billing-display.ts";
 import { isTakosEmbeddedRuntime } from "./runtime-capabilities.ts";
 
-export type AppExecutionAction =
-  | "retry-initial" | "plan" | "configuration" | "rollback"
-  | "destroy-plan" | "uninstall" | "remove-now";
-
-export interface ExecutionReview {
-  readonly reviewId: string;
-  readonly action: AppExecutionAction;
-  readonly capsuleId: string;
-  readonly runnerProfileId: string;
-  readonly computeProvider: "operator" | "customer";
-  readonly destinationLabel: string;
-}
-
-const reviewIdPattern = /^aer_\d{13}_[a-f0-9]{32}_[a-f0-9]{64}$/u;
-const opaqueIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const validLabel = (value: unknown): value is string =>
-  typeof value === "string" && value.trim().length > 0 && value.length <= 256 &&
-  !/[\u0000-\u001f\u007f]/u.test(value);
+import { parseExecutionReview, type AppExecutionAction, type ExecutionReview } from "./execution-review-data.ts";
+export type { AppExecutionAction, ExecutionReview } from "./execution-review-data.ts";
 
 /** Never trust a review attached to another operation or Capsule. */
 export function executionReviewFromError(
@@ -33,19 +17,6 @@ export function executionReviewFromError(
   const details = cause.details;
   if (!details || typeof details !== "object" || Array.isArray(details)) return;
   return parseExecutionReview((details as { executionReview?: unknown }).executionReview, action, capsuleId);
-}
-
-export function parseExecutionReview(
-  value: unknown, action: AppExecutionAction, capsuleId: string,
-): ExecutionReview | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return;
-  const review = value as Partial<ExecutionReview>;
-  if (typeof review.reviewId !== "string" || !reviewIdPattern.test(review.reviewId) ||
-    review.action !== action || review.capsuleId !== capsuleId ||
-    typeof review.runnerProfileId !== "string" || !opaqueIdPattern.test(review.runnerProfileId) ||
-    (review.computeProvider !== "operator" && review.computeProvider !== "customer") ||
-    !validLabel(review.destinationLabel)) return;
-  return review as ExecutionReview;
 }
 
 export interface AppExecutionReviewRequest<T> {

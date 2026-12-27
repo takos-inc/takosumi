@@ -1407,7 +1407,7 @@ describe("browser i18n slice loader", () => {
       "run.summary.connectionChangedHint", "run.summary.connectionSetupHint",
       "run.summary.connectionVerificationHint", "run.summary.credentialServiceHint",
     ] as const;
-    expect(runsSliceKeys.length).toBe(162 - sharedHints.length);
+    expect(runsSliceKeys.length).toBe(165 - sharedHints.length);
     for (const scope of ["app-manage", "install-execution"] as const) {
       const h = createHarness({ initialLocale: "ja", pathname: "/" });
       await h.loader.ensurePageMessages(scope);

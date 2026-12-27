@@ -502,15 +502,15 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     }
   });
 
-  test("i18n/{run-errors,error-copy}/{ja,en}.ts preserve exact 96-key parity (59 + 37), zero overlap with home, zero em-dashes, and 1-slice home / 2-slice account", () => {
+  test("i18n/{run-errors,error-copy}/{ja,en}.ts preserve exact 107-key parity (70 + 37), zero overlap with home, zero em-dashes, and 1-slice home / 2-slice account", () => {
     const jaCombinedErrors = { ...jaRunErrors, ...jaErrorCopy };
     const enCombinedErrors = { ...enRunErrors, ...enErrorCopy };
     const jaKeys = Object.keys(jaCombinedErrors).sort();
     const enKeys = Object.keys(enCombinedErrors).sort();
     expect(jaKeys).toEqual(enKeys);
-    expect(Object.keys(jaRunErrors).length).toBe(59);
+    expect(Object.keys(jaRunErrors).length).toBe(70);
     expect(Object.keys(jaErrorCopy).length).toBe(37);
-    expect(jaKeys.length).toBe(96);
+    expect(jaKeys.length).toBe(107);
     expect(jaKeys).toContain("runError.uninstallStateMismatch");
     expect(jaKeys).toContain("controlError.executionReviewRequired");
     expect(jaKeys).toContain("controlError.executionReviewChanged");

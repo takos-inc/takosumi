@@ -572,10 +572,6 @@ export default function AppInstallPage(props: {
   const [candidateRunnerSettings, setCandidateRunnerSettings] = createSignal<InstallRunnerSettings>();
   const [runnerSettingsLoading, setRunnerSettingsLoading] = createSignal(false);
   const [runnerReviewProblem, setRunnerReviewProblem] = createSignal<string>();
-  const [executionOffer, setExecutionOffer] = createSignal<{
-    id: string; revision: number; priceReviewId: string; label: string;
-    intent: string; workspaceId: string; preferenceKey: string; localRevision: number; separateFrom: string;
-  }>();
   const runnerProfile = () => restoredRunner()?.id || preference.value() ||
     candidateRunnerSettings()?.preference?.runnerProfileId || "";
   const [unavailableRunner, setUnavailableRunner] = createSignal<string>();
@@ -633,7 +629,6 @@ export default function AppInstallPage(props: {
       if (!settings) return setRunnerRetryFailed(true);
       setCandidateRunnerSettings(settings);
       setRunnerReviewProblem(undefined);
-      setExecutionOffer(undefined);
       const saved = settings.preference;
       const id = saved?.revision ? saved.runnerProfileId : localId;
       const profile = settings.profiles.find(item => item.id === id);
@@ -848,7 +843,8 @@ export default function AppInstallPage(props: {
     return runnerReviewProblem() ?? (runnerRetryFailed() ? "unavailable" :
       candidateRunnerSettings() && decision.kind === "blocked" ? decision.reason : undefined);
   };
-  const canStartInstall = () => !missingRunner() && !runnerSettingsLoading() &&
+  const paidReadOnly = () => billingReadOnly() && candidateExecutionDecision().kind === "operator";
+  const canStartInstall = () => !missingRunner() && !runnerSettingsLoading() && !paidReadOnly() &&
     candidateExecutionDecision().kind !== "blocked" && !sourceMismatch() && Boolean(gitUrl()) &&
     !(customerDestination()?.approvalRequired && billingReadOnly()) &&
     !submitted() && !checkingActivity() && !props.installActivity.unavailable(gitUrl()) &&
@@ -865,11 +861,18 @@ export default function AppInstallPage(props: {
 
   const installIntent = () => JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
     selectedSourceAuth()?.id, choosingStoreConfiguration(), runnerProfile()]);
-  const activeExecutionOffer = () => {
-    const offer = executionOffer();
-    return offer && offer.intent === installIntent() && offer.workspaceId === currentWorkspaceId() &&
-      offer.preferenceKey === preference.key() && offer.localRevision === preference.revision() ? offer : undefined;
-  };
+  // The price lookup never authorizes work. Render the terms before the
+  // first click and bind that click to the exact visible app, cost and payer.
+  const activeExecutionOffer = createMemo(() => {
+    const decision = candidateExecutionDecision();
+    if (decision.kind !== "operator" || missingRunner() || runnerSettingsLoading() ||
+      runnerRetryFailed() || paidReadOnly() || !sameSession() || installedApps.state !== "ready") return;
+    return {
+      id: decision.id, revision: decision.revision, priceReviewId: decision.priceReviewId,
+      label: decision.label, intent: installIntent(), workspaceId: currentWorkspaceId(),
+      preferenceKey: preference.key(), localRevision: preference.revision(), separateFrom: relatedIds(),
+    };
+  });
   const install = (
     separateFrom = "",
     verifiedDecision?: Exclude<InstallExecutionDecision, { readonly kind: "blocked" }>,
@@ -913,7 +916,6 @@ export default function AppInstallPage(props: {
         if (!decision || decision.kind === "blocked") {
           setRunnerReviewProblem(decision?.reason ?? "unavailable");
           if (decision?.reason === "selection_changed") setUnavailableRunner(selectedRunner);
-          setExecutionOffer(undefined);
           return;
         }
         if (checkInventory) {
@@ -943,32 +945,20 @@ export default function AppInstallPage(props: {
         }
         setVerifyingInstalled(false);
         if (decision.kind === "operator") {
-          if (billingReadOnly()) {
-            setRunnerReviewProblem("billing_permission_required");
-            return;
-          }
-          const nextOffer = { id: decision.id, revision: decision.revision,
-            priceReviewId: decision.priceReviewId, label: decision.label,
-            intent: clicked, workspaceId, preferenceKey: preference.key(), localRevision: preference.revision(),
-            separateFrom };
-          if (!consent) {
-            setExecutionOffer(nextOffer);
-            setRunnerReviewProblem(undefined);
-            return;
-          }
-          if (consent.id !== nextOffer.id || consent.revision !== nextOffer.revision ||
-            consent.priceReviewId !== nextOffer.priceReviewId || consent.intent !== nextOffer.intent) {
-            setExecutionOffer(undefined);
+          if (billingReadOnly()) return;
+          if (!consent || consent.id !== decision.id || consent.revision !== decision.revision ||
+            consent.priceReviewId !== decision.priceReviewId || consent.label !== decision.label ||
+            consent.intent !== clicked || consent.workspaceId !== workspaceId ||
+            consent.preferenceKey !== preference.key() || consent.localRevision !== preference.revision() ||
+            consent.separateFrom !== separateFrom) {
             setRunnerReviewProblem("review_changed");
             return;
           }
         } else if (consent) {
-          setExecutionOffer(undefined);
           setRunnerReviewProblem("review_changed");
           return;
         }
         setRunnerReviewProblem(undefined);
-        setExecutionOffer(undefined);
         install(separateFrom, decision, consent, freshCustomerConsent);
       }).catch(() => {
         // Inventory errors are shown beside the existing-app list.
@@ -1735,7 +1725,12 @@ export default function AppInstallPage(props: {
                       recheck={() => void retryRunner()} />
                   </section>}
                 </Show>
-                <Show when={!missingRunner() && restoredRunner()}>
+                <Show when={!missingRunner() && !runnerSettingsLoading() && paidReadOnly()}>
+                  <p class="iv-setup-note" role="status" data-testid="install-execution-read-only">
+                    {t("installStore.runnerReadOnly")}
+                  </p>
+                </Show>
+                <Show when={!missingRunner() && !activeExecutionOffer() && !paidReadOnly() && restoredRunner()}>
                   {(profile) => <p role="status" class="iv-setup-note" data-testid="runner-settings-restored">
                     {t("installStore.runnerProfile")} · <bdi style={{ "overflow-wrap": "anywhere" }}>{profile().label}</bdi>
                     <Show when={profile().compute}>
@@ -1755,12 +1750,21 @@ export default function AppInstallPage(props: {
                 <Show when={activeExecutionOffer()}>
                   {(offer) => <section class="install-status-notice iv-execution-consent" data-testid="install-execution-consent">
                     <h3>{t("installStore.executionConsentTitle")}</h3>
-                    <p>{t("installStore.runnerProfile")} · <bdi>{offer().label}</bdi></p>
-                    <p>{t("installStore.runnerOperatorCost")}</p>
-                    <p>{t("installStore.executionConsentCap")}</p>
-                    <p>{t("installStore.executionConsentHint")}</p>
+                    <Show when={offer().label !== "Takoserver"}>
+                      <p>{t("installStore.runnerProfile")} · <bdi>{offer().label}</bdi></p>
+                    </Show>
+                    <p id="iv-preparation-price">{t("installStore.executionConsentCap")}</p>
+                    <p id="iv-install-price">{t("installStore.executionConsentHint")}</p>
+                    <Show when={existingApps().length > 0 || related().length > 0 || partialInventory()}>
+                      <p>{t("installStore.installAnotherHint")}</p>
+                    </Show>
+                    <details class="wb-disclosure">
+                      <summary>{t("installStore.executionCostDetails")}</summary>
+                      <p>{t("installStore.runnerOperatorCost")}</p>
+                    </details>
                     <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
                       <Button type="button" variant="primary" busy={verifyingInstalled()} disabled={!canStartInstall() || verifyingInstalled()}
+                        aria-describedby="iv-preparation-price iv-install-price"
                         onClick={() => install(offer().separateFrom, undefined, offer())}>
                         {t("installStore.executionConsentButton")}
                       </Button>
@@ -1773,58 +1777,62 @@ export default function AppInstallPage(props: {
                   onKeyDown={guardImeEnter}
                   onSubmit={(event) => {
                     event.preventDefault();
-                    install();
+                    if (!activeExecutionOffer()) install();
                   }}
                 >
-                  <Show
-                    when={existingApps().length > 0 || related().length > 0}
-                    fallback={
-                      <div class="iv-decision">
-                        <div class="iv-action-row">
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            size="lg"
-                            busy={attempt.mutating() === "start" || listing.loading || installedApps.loading}
-                            disabled={!canStartInstall() || verifyingInstalled() || !!activeExecutionOffer()}
-                            onPointerEnter={preloadInstallScreen}
-                            onFocus={preloadInstallScreen}
-                            onTouchStart={preloadInstallScreen}
-                          >
-                            {partialInventory() && !needsFreshInstalledBeforeStart()
-                              ? t("installStore.installSeparate")
-                              : candidateCommit() && ref().trim() === candidateCommit()
-                                ? t("installStore.reviewCandidateSettings") : t("installStore.prepare")}
-                          </Button>
-                        </div>
-                        <Show when={partialInventory() && !needsFreshInstalledBeforeStart()}>
-                          <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
-                        </Show>
-                      </div>
-                    }
-                  >
+                  <Show when={!activeExecutionOffer()} fallback={
                     <Show when={existingApps().length}><ExistingInstances /></Show>
-                    <div class="iv-install-another">
-                      <Button
-                        type={related().length ? "button" : "submit"}
-                        variant="ghost"
-                        size="sm"
-                        busy={attempt.mutating() === "start" || installedApps.loading}
-                        disabled={!canStartInstall() || verifyingInstalled() || !!activeExecutionOffer()}
-                        onPointerEnter={preloadInstallScreen}
-                        onFocus={preloadInstallScreen}
-                        onTouchStart={preloadInstallScreen}
-                        onClick={event => {
-                          if (!related().length) return;
-                          event.preventDefault();
-                          install(relatedIds());
-                        }}
-                      >
-                        {related().length ? t("installStore.installSeparate")
-                          : handoff() ? t("installStore.createNewAnother") : t("installStore.prepareAnother")}
-                      </Button>
-                      <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
-                    </div>
+                  }>
+                    <Show
+                      when={existingApps().length > 0 || related().length > 0}
+                      fallback={
+                        <div class="iv-decision">
+                          <div class="iv-action-row">
+                            <Button
+                              type="submit"
+                              variant="primary"
+                              size="lg"
+                              busy={attempt.mutating() === "start" || listing.loading || installedApps.loading}
+                              disabled={!canStartInstall() || verifyingInstalled()}
+                              onPointerEnter={preloadInstallScreen}
+                              onFocus={preloadInstallScreen}
+                              onTouchStart={preloadInstallScreen}
+                            >
+                              {partialInventory() && !needsFreshInstalledBeforeStart()
+                                ? t("installStore.installSeparate")
+                                : candidateCommit() && ref().trim() === candidateCommit()
+                                  ? t("installStore.reviewCandidateSettings") : t("installStore.prepare")}
+                            </Button>
+                          </div>
+                          <Show when={partialInventory() && !needsFreshInstalledBeforeStart()}>
+                            <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
+                          </Show>
+                        </div>
+                      }
+                    >
+                      <Show when={existingApps().length}><ExistingInstances /></Show>
+                      <div class="iv-install-another">
+                        <Button
+                          type={related().length ? "button" : "submit"}
+                          variant="ghost"
+                          size="sm"
+                          busy={attempt.mutating() === "start" || installedApps.loading}
+                          disabled={!canStartInstall() || verifyingInstalled()}
+                          onPointerEnter={preloadInstallScreen}
+                          onFocus={preloadInstallScreen}
+                          onTouchStart={preloadInstallScreen}
+                          onClick={event => {
+                            if (!related().length) return;
+                            event.preventDefault();
+                            install(relatedIds());
+                          }}
+                        >
+                          {related().length ? t("installStore.installSeparate")
+                            : handoff() ? t("installStore.createNewAnother") : t("installStore.prepareAnother")}
+                        </Button>
+                        <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
+                      </div>
+                    </Show>
                   </Show>
                   <Show when={installedApps.error || partialInventory() || retryingInstalledApps()}>
                     <RetryInstalledRead />

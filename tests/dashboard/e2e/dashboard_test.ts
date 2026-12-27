@@ -1593,7 +1593,9 @@ test.describe("Takosumi dashboard browser surface", () => {
           });
         }
         if (runId && path.endsWith("/logs")) {
-          return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+          return route.fulfill({ json: { diagnostics: applyFailed && runId === oldRunId ? [
+            { severity: "error", code: "runner_mutation_not_dispatched", message: "technical-detail-for-support" },
+          ] : [], auditEvents: [] } });
         }
         if (runId && path.endsWith("/cost")) {
           return route.fulfill({
@@ -1642,6 +1644,13 @@ test.describe("Takosumi dashboard browser surface", () => {
       })).toBeVisible({ visible: !applyFailed });
       if (applyFailed) {
         await expect(page.getByText(/クラウドに変更を送信する前に停止|stopped before sending any changes/u).first()).toBeVisible();
+        const details = page.getByTestId("run-diagnostics-disclosure");
+        await expect(details).toBeVisible();
+        await expect(details).not.toHaveAttribute("open", "");
+        await expect(page.getByText("technical-detail-for-support")).toHaveCount(0);
+        await details.locator("summary").click();
+        await expect(page.getByText("technical-detail-for-support")).toBeVisible();
+        await details.locator("summary").click();
       }
       if (change === "review" || change === "updated") {
         currentReportId = "report_replaced_after_page_load";
