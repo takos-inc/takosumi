@@ -5,6 +5,7 @@ const RELOAD_KEY = "takosumi.dashboard.stale-asset-reload@v1";
 const RELOAD_COOLDOWN_MS = 60_000;
 let ignoreAbortedImportsUntil = 0;
 type AssetCheck = { readonly error: unknown; readonly controller: AbortController };
+type ModuleStatus = "available" | "retired" | "unavailable";
 const [activeCheck, setActiveCheck] = createSignal<AssetCheck>();
 
 export function checkingDashboardAsset(error: unknown): boolean {
@@ -26,7 +27,7 @@ export function reloadDashboard(error?: unknown): void {
   requestReload(error, false);
 }
 
-function requestReload(error: unknown, automatic: boolean): boolean {
+function requestReload(error: unknown, automatic: boolean, routeBoundary = false): boolean {
   if (activeCheck()) return false;
   const page = window.location.href;
   const moduleUrl = failedRouteModule(error);
@@ -37,7 +38,10 @@ function requestReload(error: unknown, automatic: boolean): boolean {
   setActiveCheck(check);
   // WebKit can retain a failed module preload across a document reload.
   // Revalidate only failed static scripts. Never import the responses.
-  void refreshModules(moduleUrl, entry, check.controller).then((recovered) => {
+  void refreshModules(moduleUrl, entry, check.controller).then(async (status) => {
+    const recovered = status === "available" ||
+      (routeBoundary && moduleUrl && status === "retired" && activeCheck() === check &&
+        window.location.href === page && await replacementEntryAvailable(check.controller));
     if (activeCheck() !== check) return;
     setActiveCheck(undefined);
     // A failed recheck must not throw away a working shell or consume the
@@ -68,22 +72,26 @@ async function refreshModules(
   primary: string | undefined,
   entry: ReturnType<typeof failedEntryModules>,
   controller: AbortController,
-): Promise<boolean> {
+): Promise<ModuleStatus> {
   const urls = entry ? await entryFailures(entry) : new Set<string>();
-  if (controller.signal.aborted || (entry && entry.page !== window.location.href)) return false;
+  if (controller.signal.aborted || (entry && entry.page !== window.location.href)) return "unavailable";
   // A browser can report the parent module in its exception when a
   // dependency was missing. Its own preload may already have succeeded.
   if (primary && !entry?.available.has(primary)) urls.add(primary);
   const checks = [...urls].filter(url => !entry?.available.has(url)).map(async url => {
-    const ok = await refreshModule(url, controller);
-    if (ok) entry?.available.add(url);
-    return ok;
+    const status = await refreshModule(url, controller);
+    if (status === "available") entry?.available.add(url);
+    return status;
   });
-  if (!urls.size || !(await Promise.all(checks)).every(Boolean)) return false;
-  return !entry || [...entry.failed].every(url => entry.available.has(url));
+  if (!urls.size) return "unavailable";
+  const statuses = await Promise.all(checks);
+  if (statuses.every(status => status === "available") &&
+    (!entry || [...entry.failed].every(url => entry.available.has(url)))) return "available";
+  return statuses.includes("retired") && statuses.every(status => status !== "unavailable")
+    ? "retired" : "unavailable";
 }
 
-async function refreshModule(url: string, controller: AbortController): Promise<boolean> {
+async function refreshModule(url: string, controller: AbortController): Promise<ModuleStatus> {
   const timer = window.setTimeout(() => controller.abort(), 2_000);
   try {
     const response = await fetch(url, {
@@ -92,10 +100,50 @@ async function refreshModule(url: string, controller: AbortController): Promise<
     // During a rollout even a fresh HTML entry may still point at a
     // missing chunk. A 200 HTML fallback is not a recovered script either.
     const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (response.status === 404 || response.status === 410 ||
+      (response.status === 200 && type === "text/html")) return "retired";
     if (response.status !== 200 || !type || !/^(?:text|application)\/(?:javascript|ecmascript)$/u.test(type)) {
-      return false;
+      return "unavailable";
     }
-    return (await response.arrayBuffer()).byteLength > 0 && !controller.signal.aborted;
+    return (await response.arrayBuffer()).byteLength > 0 && !controller.signal.aborted
+      ? "available" : "unavailable";
+  } catch {
+    return "unavailable";
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+const STARTUP_SCRIPT = /^\/assets\/startup-[\w-]{8}\.js$/u;
+
+function startupScript(root: ParentNode): string | undefined {
+  const scripts = [...root.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')]
+    .map(script => script.getAttribute("src"))
+    .filter((src): src is string => Boolean(src && STARTUP_SCRIPT.test(src)));
+  return scripts.length === 1 ? scripts[0] : undefined;
+}
+
+/** A retired route chunk can only be fixed by a different, live document.
+ * Parse into an inert template and read only the build's fixed asset path. */
+async function replacementEntryAvailable(controller: AbortController): Promise<boolean> {
+  const current = startupScript(document);
+  if (!current || controller.signal.aborted) return false;
+  const timer = window.setTimeout(() => controller.abort(), 2_000);
+  try {
+    const response = await fetch("/", {
+      cache: "reload", mode: "same-origin", redirect: "error", referrerPolicy: "no-referrer", signal: controller.signal,
+    });
+    if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "text/html") return false;
+    const template = document.createElement("template");
+    template.innerHTML = await response.text();
+    const replacement = startupScript(template.content);
+    if (!template.content.querySelector("#root") || !replacement || replacement === current || controller.signal.aborted) return false;
+    const script = await fetch(replacement, {
+      cache: "reload", mode: "same-origin", redirect: "error", referrerPolicy: "no-referrer", signal: controller.signal,
+    });
+    const type = script.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    return script.status === 200 && Boolean(type && /^(?:text|application)\/(?:javascript|ecmascript)$/u.test(type)) &&
+      (await script.arrayBuffer()).byteLength > 0 && !controller.signal.aborted;
   } catch {
     return false;
   } finally {
@@ -121,23 +169,23 @@ export function isLikelyStaleAssetError(value: unknown): boolean {
 }
 
 /**
- * Reload once (per URL, per cooldown) when `value` looks like a stale route
- * chunk after a deploy. Returns whether recovery was started.
+ * Reload once (per URL, per cooldown) for a failed route preload after a
+ * deploy. Returns whether recovery was started.
  *
  * Solid's `lazy()` turns a failed chunk import into an errored resource, so
  * route-chunk failures surface in an ErrorBoundary — never as the window
  * "error" / "unhandledrejection" events below. Boundaries call this directly.
  */
-export function reloadForStaleAsset(value: unknown): boolean {
+export function reloadForStaleAsset(value: unknown, routeBoundary = false): boolean {
   if (typeof window === "undefined" || performance.now() < ignoreAbortedImportsUntil) return false;
   // An offline chunk failure cannot be fixed by loading a new document.
   // Preserve the current page so the user can recover once connected again.
   if (window.navigator.onLine === false) return false;
-  // A failure captured on this route's own modulepreload link is stronger
-  // evidence than a browser-specific import error message.
+  // Never fetch a URL from browser error text. Only a proven route preload
+  // on the outer boundary can opt into the changed-build check.
   if (!failedRouteModule(value) && !isLikelyStaleAssetError(value)) return false;
   if (recentReload(window.location.href, Date.now())) return false;
-  return requestReload(value, true);
+  return requestReload(value, true, routeBoundary);
 }
 
 export function installStaleAssetReload(): void {

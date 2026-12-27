@@ -3172,9 +3172,11 @@ test.describe("Takosumi dashboard browser surface", () => {
       // Wait for any mistaken automatic navigation to commit, even if a
       // second copy of the same error screen would look identical.
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      if (failure !== "unavailable") await expect.poll(() => checks.length).toBe(1);
+      await expect(reload).not.toHaveAttribute("aria-busy", "true");
       expect(scripts).toEqual(["script", "fetch"]);
       expect(documents).toEqual([]);
-      expect(checks).toEqual([]);
+      expect(checks).toEqual(failure === "unavailable" ? [] : ["fetch"]);
       expect(await shell!.evaluate(node => node.isConnected)).toBe(true);
       expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
       ready = true;
@@ -3183,6 +3185,94 @@ test.describe("Takosumi dashboard browser surface", () => {
       await expect(page).toHaveURL(/\/account$/u);
       expect(documents).toEqual(["/account"]);
       expect(writes).toEqual([]);
+    });
+  }
+
+  test("a retired route chunk reopens its destination only after a new dashboard entry is available", async ({ page }) => {
+    test.skip(mode !== "portable", "uses an isolated dashboard build transition");
+    await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+    await gotoDashboardDocument(page, "/");
+    await expect(page.getByTestId("home-app").first()).toBeVisible();
+    const requests: string[] = [];
+    const writes: string[] = [];
+    let replacementVerified = false;
+    page.on("request", request => {
+      if (request.isNavigationRequest()) requests.push(routePath(request.url()));
+      if (request.method() !== "GET") writes.push(request.method());
+    });
+    await page.route("**/assets/AccountView-*.js", route =>
+      replacementVerified ? route.continue() : route.fulfill({ status: 404, body: "" }),
+    );
+    await page.route(url => url.pathname === "/", async route => {
+      if (route.request().resourceType() !== "fetch") return route.continue();
+      const response = await route.fetch();
+      const html = await response.text();
+      const oldEntry = html.match(/\/assets\/startup-[\w-]{8}\.js/u)?.[0];
+      expect(oldEntry).toBeTruthy();
+      return route.fulfill({
+        status: 200, contentType: "text/html",
+        body: html.replace(oldEntry!, "/assets/startup-next1234.js"),
+      });
+    });
+    await page.route("**/assets/startup-next1234.js", route => {
+      expect(route.request().resourceType()).toBe("fetch");
+      replacementVerified = true;
+      return route.fulfill({ status: 200, contentType: "application/javascript", body: "globalThis.unexpectedProbeExecution = true;" });
+    });
+    await page.locator('a[href="/account"]').first().evaluate((a: HTMLAnchorElement) => a.click());
+    await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/account$/u);
+    expect(replacementVerified).toBe(true);
+    expect(requests).toEqual(["/account"]);
+    expect(writes).toEqual([]);
+    const cooldown = await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"));
+    expect(JSON.parse(cooldown ?? "null")?.href).toBe(page.url());
+    expect(await page.evaluate(() => "unexpectedProbeExecution" in globalThis)).toBe(false);
+  });
+
+  for (const unavailable of ["entry", "script", "foreign"] as const) {
+    test(`a retired chunk keeps the shell when the replacement ${unavailable} is unavailable`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses an isolated dashboard build transition");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await gotoDashboardDocument(page, "/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      const shell = await page.locator("main").elementHandle();
+      const requests: string[] = [];
+      const assetProbes: string[] = [];
+      const foreignRequests: string[] = [];
+      let entryProbes = 0;
+      page.on("request", request => {
+        if (request.isNavigationRequest()) requests.push(routePath(request.url()));
+        if (request.resourceType() === "fetch" && routePath(request.url()) === "/") entryProbes += 1;
+        if (request.resourceType() === "fetch" && request.url().includes("startup-next1234")) assetProbes.push(request.url());
+        if (request.url().includes("untrusted.example")) foreignRequests.push(request.url());
+      });
+      await page.route("**/assets/AccountView-*.js", route => route.fulfill({ status: 404, body: "" }));
+      await page.route(url => url.pathname === "/", async route => {
+        if (route.request().resourceType() !== "fetch") return route.continue();
+        if (unavailable === "entry") return route.fulfill({ status: 503, body: "" });
+        const response = await route.fetch();
+        const html = await response.text();
+        return route.fulfill({ status: 200, contentType: "text/html", body: html.replace(
+          /\/assets\/startup-[\w-]{8}\.js/u,
+          unavailable === "foreign" ? "https://untrusted.example/assets/startup-next1234.js" : "/assets/startup-next1234.js",
+        ) });
+      });
+      await page.route("**/assets/startup-next1234.js", route =>
+        route.fulfill({ status: 503, contentType: "application/javascript", body: "" }),
+      );
+      await page.locator('a[href="/account"]').first().evaluate((a: HTMLAnchorElement) => a.click());
+      const card = page.getByRole("alert");
+      const reload = card.getByRole("button", { name: "Reload", exact: true });
+      await expect(reload).toBeVisible();
+      await expect.poll(() => entryProbes).toBe(1);
+      if (unavailable === "script") await expect.poll(() => assetProbes.length).toBe(1);
+      await expect(reload).not.toHaveAttribute("aria-busy", "true");
+      expect(requests).toEqual([]);
+      expect(assetProbes.length).toBe(unavailable === "script" ? 1 : 0);
+      expect(foreignRequests).toEqual([]);
+      expect(await shell!.evaluate(node => node.isConnected)).toBe(true);
+      expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
     });
   }
 

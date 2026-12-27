@@ -36,8 +36,8 @@ function RouteErrorFallback(props: {
   let tryAgainRef: HTMLButtonElement | undefined;
   let fallbackEl: HTMLDivElement | undefined;
   // Failed lazy imports reach this boundary before the window listeners.
-  // A recovered asset may reopen the route once. Otherwise keep Reload
-  // available for a genuinely retired build without discarding the shell.
+  // A recovered asset or a verified new dashboard entry may reopen the route
+  // once. Otherwise keep Reload available without discarding the shell.
   const unrequested = props.error instanceof OfflineRouteError;
   const interrupted = Boolean(failedRouteModule(props.error));
   const offline = createOfflineState();
@@ -59,7 +59,7 @@ function RouteErrorFallback(props: {
   // Only a known preload can be verified. Without one keep the current
   // document usable and leave the explicit reload to the person.
   if (interrupted && !offline()) {
-    const frame = requestAnimationFrame(() => reloadForStaleAsset(props.error));
+    const frame = requestAnimationFrame(() => reloadForStaleAsset(props.error, true));
     onCleanup(() => cancelAnimationFrame(frame));
   }
   // Leaving the broken page must not strand the user on its error card.
