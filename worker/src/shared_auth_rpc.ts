@@ -392,6 +392,36 @@ export function sharedAuthRequestFailure(
   return undefined;
 }
 
+/** A retired issuer URL is only a help page for an actual browser navigation.
+ * Never turn its untrusted OAuth query into a redirect, link, or page content. */
+function retiredAppAuthorizeHelp(request: Request): Response | undefined {
+  if (request.method !== "GET" ||
+    request.headers.get("sec-fetch-mode") !== "navigate" ||
+    request.headers.get("sec-fetch-dest") !== "document" ||
+    !request.headers.get("accept")?.toLowerCase().includes("text/html") ||
+    request.headers.has("authorization") ||
+    request.headers.has("x-takosumi-account-session")) return undefined;
+
+  const language = authLanguage(request);
+  const ja = language === "ja";
+  const title = ja
+    ? "このアプリのログイン設定は更新が必要です"
+    : "This app's sign-in configuration needs an update";
+  const body = ja
+    ? "このアプリは以前の認証先を使用しています。管理者はTakosumiで対象アプリを確認し、ログイン設定を現在の認証先に更新してください。閲覧する方はアプリの管理者に連絡してください。ログインは完了していません。"
+    : "This app uses a previous sign-in issuer. If you manage the app, check it in Takosumi and update its sign-in configuration to the current issuer. Otherwise, contact the app owner. Sign-in has not completed.";
+  return new Response(`<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title></head><body><main><h1>${title}</h1><p>${body}</p></main></body></html>`, {
+    status: 404,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 /** Product RP boundary only; the dedicated issuer's account routes retain
  * their own standard token/grant handler on the issuer origin. */
 export async function handleSharedAuthAccountBoundaryRequest(
@@ -471,6 +501,10 @@ export async function handleSharedAuthAccountBoundaryRequest(
     // RP authentication (the platform's own handler): exactly the collection
     // and one item. Anything else under the prefix stays 404 here.
     if (NOTIFICATION_PUSHER_ROUTE.test(url.pathname)) return undefined;
+    if (externalOidc && url.pathname === "/oauth/authorize") {
+      const help = retiredAppAuthorizeHelp(request);
+      if (help) return help;
+    }
     return Response.json({ error: "not found" }, {
       status: 404, headers: { "cache-control": "no-store" },
     });
