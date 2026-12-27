@@ -1,6 +1,6 @@
 import { batch, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js";
 import { homeAttention, homeSummaryAttention, sortHomeApps, type HomeAttention } from "./home-launcher.ts";
-import { listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api-core.ts";
+import { ControlApiError, listAccessibleAppsPage, listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api-core.ts";
 import { safeInstalledAppIcon } from "./safe-app-icon.ts";
 import { routeModule } from "./route-module.ts";
 import type { CapsuleAppReadOptions } from "./control-api-app-view.ts";
@@ -9,6 +9,59 @@ import { openableScreens, type AppState } from "./app-screens.ts";
 import { locale } from "../i18n/index.ts";
 
 const loadAppViewApi = routeModule(() => import("./control-api-app-view.ts"));
+
+export interface UnfinishedInstall {
+  readonly id: string;
+  readonly name: string;
+  readonly state: "installing" | "needs_attention";
+}
+
+/** Explicit Manage read. The launcher projection never supplies these rows. */
+export async function readUnfinishedInstalls(signal: AbortSignal, isCurrent: () => boolean): Promise<readonly UnfinishedInstall[]> {
+  const candidates: AccessibleApp[] = [];
+  const ids = new Set<string>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  let complete = false;
+  for (let pageNumber = 0; pageNumber < 100 && isCurrent(); pageNumber += 1) {
+    const page = await listAccessibleAppsPage(cursor, signal, "", { cache: "no-store", isCurrent });
+    if (!isCurrent()) return [];
+    if (!page) throw new Error("Account app history is unavailable");
+    for (const app of page.apps) {
+      // A changing cursor must not turn one app into two apparent attempts.
+      if (ids.has(app.capsuleId)) throw new Error("Account app history changed while reading");
+      ids.add(app.capsuleId);
+      if (app.role === "owner" && app.applied === false &&
+        (app.state === "installing" || app.state === "needs_attention")) candidates.push(app);
+    }
+    if (!page.nextCursor) { complete = true; break; }
+    if (cursors.has(page.nextCursor)) throw new Error("Account app history cursor repeated");
+    cursors.add(page.nextCursor);
+    cursor = page.nextCursor;
+  }
+  if (!isCurrent()) return [];
+  if (!complete) throw new Error("Account app history did not finish");
+  const { getCapsuleApp } = await loadAppViewApi();
+  const checked: UnfinishedInstall[] = [];
+  for (const app of candidates) {
+    if (!isCurrent()) return [];
+    let view;
+    try {
+      view = await getCapsuleApp(app.capsuleId, { signal, isCurrent, cache: "no-store" });
+    } catch (cause) {
+      // Membership can disappear between the account page and the app read.
+      if (cause instanceof ControlApiError && (cause.status === 403 || cause.status === 404)) continue;
+      throw cause;
+    }
+    if (!isCurrent()) return [];
+    if (view.capsuleId !== app.capsuleId || view.viewerRole !== "owner" || view.applied !== false ||
+      (view.state !== "installing" && view.state !== "needs_attention")) continue;
+    const display = view.displayName;
+    const name = (typeof display === "string" ? display : display?.[locale()] ?? display?.ja ?? display?.en)?.trim() || view.name;
+    checked.push({ id: view.capsuleId, name, state: view.state });
+  }
+  return checked;
+}
 
 /** Home read model and compatibility adapter for older Takosumi servers. */
 export interface HomeApp {

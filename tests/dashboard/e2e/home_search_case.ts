@@ -36,6 +36,106 @@ export function registerHomeSearchCases(mode: string): void {
   test.describe("Home server search", () => {
     test.skip(mode !== "portable", "synthetic account fixtures; no live account reads");
 
+    test("Manage finds only reverified owner initial installs on request, across account pages", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const reads: string[] = [];
+      const details: string[] = [];
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/"))
+          writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", (route) => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("projection") === "home") return route.fulfill({ json: {
+          projection: "home", apps: [], ...(url.searchParams.has("q") ? { appliedQuery: "" } : {}),
+        } });
+        reads.push(url.search);
+        if (!url.searchParams.has("cursor")) return route.fulfill({ json: { apps: [
+          { capsuleId: "draft_owner", name: "Failed paid Plan", role: "owner", applied: false,
+            state: "needs_attention", primaryAction: "retry" },
+          { capsuleId: "draft_member", name: "Another account", role: "member", applied: false,
+            state: "installing", primaryAction: "review" },
+          { capsuleId: "draft_downgraded", name: "Role changed", role: "owner", applied: false,
+            state: "needs_attention", primaryAction: "retry" },
+        ], nextCursor: "second" } });
+        return route.fulfill({ json: { apps: [
+          { capsuleId: "draft_revoked", name: "Access changed", role: "owner", applied: false,
+            state: "installing", primaryAction: "review" },
+        ] } });
+      });
+      await page.route(url => /^\/api\/v1\/capsules\/draft_(?:owner|revoked|member|downgraded)\/app$/u.test(url.pathname), route => {
+        const id = new URL(route.request().url()).pathname.split("/")[4]!;
+        details.push(id);
+        if (id === "draft_revoked") return route.fulfill({ status: 403, json: { error: { code: "forbidden" } } });
+        return route.fulfill({ json: { app: { kind: "takosumi.capsule-app@v1", capsuleId: id,
+          workspaceId: "ws_alpha", viewerRole: id === "draft_downgraded" ? "member" : "owner", applied: false,
+          state: "needs_attention", name: "Failed paid Plan", primaryAction: "retry",
+          problems: [], screens: [], version: {}, progress: {}, uninstall: {} } } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+      expect(reads).toEqual([]);
+      expect(details).toEqual([]);
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      const recovery = home.getByTestId("home-unfinished-installs");
+      await expect(recovery.getByText("Failed paid Plan", { exact: false })).toBeVisible();
+      await expect(recovery.getByRole("link", { name: "Manage Failed paid Plan" })).toHaveAttribute("href", "/apps/draft_owner");
+      await expect(recovery).not.toContainText("Another account");
+      await expect(recovery).not.toContainText("Role changed");
+      await expect(recovery).not.toContainText("Access changed");
+      expect(reads).toEqual(["", "?cursor=second"]);
+      expect(details).toEqual(["draft_owner", "draft_downgraded", "draft_revoked"]);
+      expect(writes).toEqual([]);
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    });
+
+    test("Manage refuses a duplicate account page instead of showing a stale recovery link", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const draft = { capsuleId: "draft_duplicate", name: "One attempt", role: "owner", applied: false,
+        state: "needs_attention", primaryAction: "retry" };
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("projection") === "home") return route.fulfill({ json: { projection: "home", apps: [] } });
+        return route.fulfill({ json: { apps: [draft], ...(!url.searchParams.has("cursor") ? { nextCursor: "second" } : {}) } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await home.getByRole("button", { name: "Find unfinished installations" }).click();
+      const recovery = home.getByTestId("home-unfinished-installs");
+      await expect(recovery.getByRole("alert")).toContainText(/couldn't load/iu);
+      await expect(recovery.getByRole("link", { name: "Manage One attempt" })).toHaveCount(0);
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+    });
+
+    test("Manage keeps installed tiles and defers unfinished history until Find is pressed", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      let historyReads = 0;
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("projection") === "home") return route.fulfill({ json: {
+          projection: "home", apps: [{ ...app("installed_one", "Installed app"),
+            role: "owner", applied: true, state: "installed", primaryAction: "open" }],
+        } });
+        historyReads += 1;
+        return route.fulfill({ json: { apps: [] } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      await expect(home.getByTestId("home-app")).toHaveCount(1);
+      expect(historyReads).toBe(0);
+      await home.getByTestId("home-manage-toggle").click();
+      expect(historyReads).toBe(0);
+      await home.getByTestId("home-unfinished-installs")
+        .getByRole("button", { name: "Find unfinished installations" }).click();
+      await expect(home.getByTestId("home-unfinished-installs")).toContainText("No unfinished installations need your review.");
+      expect(historyReads).toBe(1);
+      await expect(home.getByTestId("home-app")).toHaveCount(1);
+    });
+
     test("app reads overlap management download only after opening the app", async ({ page }) => {
       const id = "cap_repository_office";
       const path = "/api/v1/capsules/" + id;

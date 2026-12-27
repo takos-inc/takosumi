@@ -7,6 +7,7 @@ import {
   createSignal,
   createUniqueId,
   ErrorBoundary,
+  For,
   type JSX,
   lazy,
   Match,
@@ -23,7 +24,7 @@ import { A, useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchPar
 import { Inbox, MoreVertical, Plus, Search, Settings2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import HomeLauncherSkeleton from "./HomeLauncherSkeleton.tsx";
-import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
+import { createHomeLibrary, readUnfinishedInstalls, type HomeApp, type UnfinishedInstall } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
 import IncomingOwnershipTransfers from "./IncomingOwnershipTransfers.tsx";
 import AppFace from "../../components/AppFace.tsx";
@@ -344,6 +345,47 @@ function Inner() {
     onCleanup(() => cancelAnimationFrame(frame));
   });
   const managing = createMemo(() => searchParams.manage === "1");
+  const [recoveryWanted, setRecoveryWanted] = createSignal(false);
+  const [recoveryRows, setRecoveryRows] = createSignal<readonly UnfinishedInstall[]>();
+  const [recoveryLoading, setRecoveryLoading] = createSignal(false);
+  const [recoveryFailed, setRecoveryFailed] = createSignal(false);
+  let recoveryRead = 0;
+  let recoveryAbort: AbortController | undefined;
+  const loadRecoveries = async () => {
+    if (!managing() || recoveryLoading()) return;
+    recoveryAbort?.abort();
+    const controller = new AbortController();
+    recoveryAbort = controller;
+    const read = ++recoveryRead;
+    const session = currentSessionCheck();
+    const isCurrent = () => !controller.signal.aborted && recoveryRead === read && session() && managing();
+    setRecoveryFailed(false);
+    setRecoveryLoading(true);
+    try {
+      const rows = await readUnfinishedInstalls(controller.signal, isCurrent);
+      if (isCurrent()) setRecoveryRows(rows);
+    } catch {
+      if (isCurrent()) setRecoveryFailed(true);
+    } finally {
+      if (isCurrent()) setRecoveryLoading(false);
+    }
+  };
+  const findRecoveries = () => {
+    setRecoveryWanted(true);
+    if (managing()) void loadRecoveries();
+    else setSearchParams({ manage: "1" }, { replace: true, scroll: false });
+  };
+  createEffect(on(managing, (active) => {
+    if (active && recoveryWanted()) { void loadRecoveries(); return; }
+    if (active) return;
+    recoveryRead += 1;
+    recoveryAbort?.abort();
+    setRecoveryWanted(false);
+    setRecoveryRows(undefined);
+    setRecoveryLoading(false);
+    setRecoveryFailed(false);
+  }, { defer: true }));
+  onCleanup(() => recoveryAbort?.abort());
   let manageToggle: HTMLButtonElement | undefined;
   createEffect(() => {
     if (!managing()) return;
@@ -441,7 +483,6 @@ function Inner() {
               <div class="av-home-toolbar">
                 <button
                   ref={manageToggle}
-                  disabled={!managing() && !apps().length}
                   type="button"
                   class="av-home-manage-toggle"
                   data-testid="home-manage-toggle"
@@ -532,7 +573,7 @@ function Inner() {
           <Match when={firstPage()}>
             <Show when={hasLibraryContent()} fallback={
               <Show when={home.loading} fallback={
-                <AppStartPanel hasToolbar={showSearch()} />
+                <AppStartPanel hasToolbar={showSearch()} onFindUnfinished={managing() ? undefined : findRecoveries} />
               }><HomeLauncherSkeleton /></Show>
             }>
               <Show when={firstPage()?.surfacesFailed || failedScreens() || retryingScreens() || retryingScreenIds().size > 0}>
@@ -578,6 +619,31 @@ function Inner() {
                 }}
               />
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
+            </Show>
+            <Show when={managing()}>
+              <section class="av-start" data-testid="home-unfinished-installs" aria-label={t("apps.unfinished.title")}>
+                <div class="av-start-copy">
+                  <h2 class="av-start-title">{t("apps.unfinished.title")}</h2>
+                </div>
+                <div class="av-start-actions">
+                  <Button type="button" variant="secondary" busy={recoveryLoading()} onClick={findRecoveries}>
+                    {t(recoveryRows() || recoveryFailed() ? "common.retry" : "apps.unfinished.find")}
+                  </Button>
+                </div>
+                <Show when={recoveryLoading()}><p role="status">{t("common.loading")}</p></Show>
+                <Show when={recoveryFailed()}><p role="alert">{t("common.fetchFailedGeneric")}</p></Show>
+                <Show when={!recoveryLoading() && !recoveryFailed() ? recoveryRows() : undefined}>
+                  {(rows) => <Show when={rows().length > 0} fallback={<p role="status">{t("apps.unfinished.empty")}</p>}>
+                    <ul>
+                      <For each={rows()}>{(row) => <li>
+                        <span>{row.name} · {t(row.state === "needs_attention" ? "apps.state.needsAttention" : "apps.state.installing")}</span>{" "}
+                        <Button href={appPageHref(row.id)} variant="secondary" size="sm"
+                          aria-label={t("apps.manageAria", { name: row.name })}>{t("common.details")}</Button>
+                      </li>}</For>
+                    </ul>
+                  </Show>}
+                </Show>
+              </section>
             </Show>
           </Match>
         </Switch>
@@ -1065,7 +1131,7 @@ function HomeAppTile(props: {
   );
 }
 
-function AppStartPanel(props: { readonly hasToolbar: boolean }) {
+function AppStartPanel(props: { readonly hasToolbar: boolean; readonly onFindUnfinished?: () => void }) {
   const title = () => t("apps.start.titleEmpty");
   return (
     <section class="av-start" aria-label={t("apps.start.aria")}>
@@ -1082,6 +1148,9 @@ function AppStartPanel(props: { readonly hasToolbar: boolean }) {
           </a>
         </Show>
         <a href={PROVIDER_CONNECTIONS_PATH} class="av-start-secondary">{t("apps.start.optionConnect")}</a>
+        <Show when={props.onFindUnfinished}>
+          {(find) => <Button type="button" variant="secondary" onClick={find()}>{t("apps.unfinished.find")}</Button>}
+        </Show>
       </div>
     </section>
   );

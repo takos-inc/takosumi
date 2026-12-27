@@ -60,7 +60,9 @@ describe("Home", () => {
 
     const toggleStart = appList.indexOf('data-testid="home-manage-toggle"');
     const toggleBlock = appList.slice(toggleStart - 220, toggleStart + 220);
-    expect(toggleBlock).toContain("disabled={!managing() && !apps().length}");
+    expect(toggleBlock).not.toContain("disabled={!managing() && !apps().length}");
+    expect(appList).toContain('data-testid="home-unfinished-installs"');
+    expect(appList).toContain("onFindUnfinished={managing() ? undefined : findRecoveries}");
     expect(appList).not.toContain("draftRecoveries");
     expect(appList).not.toContain("apps.incompleteInstalls");
     expect(appList).not.toContain("apps.checkingInstalls");
