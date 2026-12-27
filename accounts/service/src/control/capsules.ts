@@ -130,6 +130,7 @@ import { capsuleDeleteIsImmediate } from "../../../../core/domains/capsules/dele
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { decodeCursor, pageSorted } from "takosumi-contract/pagination";
 import { base64UrlEncodeBytes } from "../encoding.ts";
+import { reviewAppExecution } from "./app-execution-review.ts";
 import { handleCapsuleRevisionPlans } from "./revision-plans.ts";
 import { handleCapsuleInstallConfigReAdoption } from "./install-config-re-adoptions.ts";
 import { handleCapsuleConfigurationPlans, readCapsuleConfigurationPlanContext } from "./configuration-plans.ts";
@@ -281,7 +282,7 @@ export async function handleCapsules(
             ? auth.access.ownershipEpoch
             : retryOwnershipEpoch;
           return await deleteCapsule(
-            operations,
+            ctx,
             capsule,
             capsuleId,
             { actor, ...(ownerEpoch !== undefined ? { actorOwnershipEpoch: ownerEpoch } : {}) },
@@ -380,10 +381,13 @@ export async function handleCapsules(
       if (typeof schedule !== "function") {
         return capsuleUninstallUnavailable();
       }
+      const approval = await reviewAppExecution(ctx, capsule, "uninstall", null);
+      if (approval instanceof Response) return approval;
       const updated = await schedule.call(operations.capsules, capsule.id, {
         actor: ctx.session.subject,
         requester: {
           subject: ctx.session.uninstallRequester.subject,
+          ...(approval ? { appExecutionApproval: approval } : {}),
           ...(ctx.session.uninstallRequester.grant
             ? { grant: ctx.session.uninstallRequester.grant }
             : {}),
@@ -451,8 +455,11 @@ export async function handleCapsules(
       if (!operations.createInitialCapsuleRetryPlan) {
         return errorJson("not_implemented", "Initial install retry is unavailable in this control service.", 501);
       }
+      const approval = await reviewAppExecution(ctx, capsule, "retry-initial", body);
+      if (approval instanceof Response) return approval;
       const response = await operations.createInitialCapsuleRetryPlan(capsuleId, {
         actor, compatibilityReportId, idempotencyKey: key,
+        ...(approval ? { appExecutionApproval: approval } : {}),
       });
       return jsonStatus(await publicPlanActionResponse(operations, response), 201);
     }
@@ -474,9 +481,12 @@ export async function handleCapsules(
               body.runnerProfileId.trim()
             ? body.runnerProfileId.trim()
             : undefined;
+      const approval = await reviewAppExecution(ctx, capsule, "plan", body, runnerProfileId);
+      if (approval instanceof Response) return approval;
       const response = await operations.createCapsulePlan(
         capsuleId,
         {
+          ...(approval ? { appExecutionApproval: approval } : {}),
           actor: ctx.session.subject,
           ...(compatibilityReportId ? { compatibilityReportId } : {}),
           ...(body?.requireInitialState === true ? { requireInitialState: true } : {}),
@@ -627,9 +637,12 @@ export async function handleCapsules(
       const restoresOriginal = destroyProviderConnectionReplacements?.some(
         ({ connectionId, replacementConnectionId }) => connectionId === replacementConnectionId,
       );
+      const approval = await reviewAppExecution(ctx, capsule, "destroy-plan", body, runnerProfileId);
+      if (approval instanceof Response) return approval;
       const response = await operations.createCapsuleDestroyPlan(
         capsuleId,
         {
+          ...(approval ? { appExecutionApproval: approval } : {}),
           ...(destroyProviderConnectionReplacements ? { destroyProviderConnectionReplacements } : {}),
           ...(runnerProfileId ? { runnerProfileId } : {}),
           actor,
@@ -825,13 +838,14 @@ async function patchCapsule(
 }
 
 async function deleteCapsule(
-  operations: ControlPlaneOperations,
+  ctx: ControlDispatchContext,
   capsule: Capsule,
   capsuleId: string,
   requester: { readonly actor: string; readonly actorOwnershipEpoch?: number },
   expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
   idempotencyKey: string | null,
 ): Promise<Response> {
+  const { operations } = ctx;
   if (capsule.status === "destroyed") {
     if (!capsuleHasAppliedState(capsule)) {
       await operations.capsules.abandonUnappliedCapsule(
@@ -862,8 +876,11 @@ async function deleteCapsule(
   if (idempotencyKey !== null && !validCapsuleIdempotencyKey(idempotencyKey)) {
     return errorJson("invalid_argument", "Idempotency-Key must be 1-256 bytes without control characters.", 400);
   }
+  const approval = await reviewAppExecution(ctx, capsule, "remove-now", null);
+  if (approval instanceof Response) return approval;
   const response = await operations.createCapsuleDestroyPlan(capsuleId, {
     ...requester,
+    ...(approval ? { appExecutionApproval: approval } : {}),
     ...(idempotencyKey === null ? {} : {
       idempotencyKey,
       ...(expectedWorkspaceManagementAuthority ? { expectedWorkspaceManagementAuthority } : {}),

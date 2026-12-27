@@ -9051,3 +9051,41 @@ test("revision input recovery hint follows only the exact latest failed Plan", a
   expect(f.runner.planJobs).toHaveLength(0);
   expect(f.runner.applyJobs).toHaveLength(0);
 });
+
+test("reviewed configuration requires exact approval and never re-bills a completed replay", async () => {
+  const { fixture, path, body } = await configurationPlanRouteFixture(
+    "paid-config-proof",
+    { owned: true },
+  );
+  const cap = fixture.seeded.capsule;
+  const operations: ControlPlaneOperations = {
+    ...fixture.operations,
+    listRunnerProfiles: async (...args) => {
+      const catalog = await fixture.operations.listRunnerProfiles(...args);
+      return { ...catalog, operatorRunnerProfileIds: ["opentofu-default"] };
+    },
+    readOperatorInstallExecutionReview: async () => ({
+      status: "ready", priceReviewId: "prep_" + "a".repeat(64),
+    }),
+  };
+  const inputs = { operations, store: fixture.accountStore, cookie: fixture.cookie, method: "POST",
+    path, body, headers: { "idempotency-key": "paid-config-change" } };
+  const prior = await operations.listRuns(cap.workspaceId);
+  const rejected = await controlJson<{ error: { code: string;
+    details: { executionReview: { reviewId: string } } } }>(inputs, 409);
+  expect(rejected.error.code).toBe("app_execution_review_required");
+  expect(await operations.listRuns(cap.workspaceId)).toHaveLength(prior.length);
+  const reviewId = rejected.error.details.executionReview.reviewId;
+  const first = await controlJson<CapsuleConfigurationPlanResponse>({
+    ...inputs, headers: { ...inputs.headers, "X-Takosumi-Execution-Approval": "confirm:" + reviewId },
+  }, 201);
+  const run = await fixture.deployStore.getPlanRun(first.configurationPlan.planRunId);
+  expect(run?.runnerAssignment?.appExecutionApproval).toMatchObject({
+    action: "configuration", computeProvider: "operator", reviewId, capsuleId: cap.id,
+    configuration: { planRunId: run!.id, compatibilityRunId: "ccr_" + run!.id.slice(5) },
+  });
+  const replay = await controlJson<CapsuleConfigurationPlanResponse>(inputs, 200);
+  expect(replay.configurationPlan.planRunId).toBe(run?.id);
+  expect(JSON.stringify(await operations.listRuns(cap.workspaceId))).not.toContain(reviewId);
+  expect(JSON.stringify([first, replay])).not.toContain(reviewId);
+});

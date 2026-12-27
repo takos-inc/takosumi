@@ -58,12 +58,12 @@ import {
 } from "./shared.ts";
 import { currentOperatorExecutionReviewFor, revisionComputeProvider } from "./install-plans.ts";
 import {
-  currentCustomerRunnerAdmission,
   customerConsentMatches,
-  CustomerRunnerAdmissionUnavailable,
   parseCustomerExecutionConsent,
-  type CustomerRunnerAdmission,
 } from "./customer-runner-consent.ts";
+import {
+  operatorAppProfile, currentAppCustomerAdmission, executionReviewError, type AppCustomerAdmission,
+} from "./app-runner-selection.ts";
 import { requireResourceAccess } from "./app-authorization.ts";
 import { declaredRepositoryManifestModulePath } from "./repo-owned-install-config.ts";
 import { readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
@@ -94,26 +94,11 @@ type StoredGitRevisionPlan = StoredGitInstallPlan & {
   readonly installConfigId: string;
 };
 
-type RevisionCustomerAdmission =
-  | { readonly kind: "unmetered"; readonly runnerProfileId: string }
-  | { readonly kind: "required"; readonly runnerProfileId: string;
-      readonly scope: "account" | "workspace";
-      readonly admission: Extract<CustomerRunnerAdmission, { kind: "required" }> };
-
-async function operatorRevisionProfile(
-  operations: ControlPlaneOperations, actorAccountId: string, workspaceId: string, runnerProfileId: string,
-): Promise<{ operator: boolean; available: boolean }> {
-  const catalog = await operations.listRunnerProfiles(actorAccountId, workspaceId);
-  const profile = catalog.runnerProfiles.find((candidate) => candidate.id === runnerProfileId);
-  return { operator: catalog.operatorRunnerProfileIds?.includes(runnerProfileId) === true,
-    available: Boolean(profile && profile.lifecycle.state === "active" && profile.availability.state === "available") };
-}
-
 async function currentRevisionOperatorReview(
   operations: ControlPlaneOperations, actorAccountId: string, workspaceId: string,
   capsuleId: string, runnerProfileId: string, coordinatorPlanId?: string,
 ): Promise<OperatorInstallExecutionReview> {
-  const profile = await operatorRevisionProfile(operations, actorAccountId, workspaceId, runnerProfileId);
+  const profile = await operatorAppProfile(operations, actorAccountId, workspaceId, runnerProfileId);
   if (!profile.operator || !profile.available) {
     return { status: "unavailable" };
   }
@@ -123,49 +108,13 @@ async function currentRevisionOperatorReview(
   });
 }
 
-async function currentRevisionCustomerAdmission(
-  operations: ControlPlaneOperations, actorAccountId: string, capsule: Capsule,
-  runnerProfileId: string,
-): Promise<RevisionCustomerAdmission> {
-  if (!operations.customerRunnerApprovalRequired) {
-    if (operations.runnerRegistrations) throw new CustomerRunnerAdmissionUnavailable();
-    return { kind: "unmetered", runnerProfileId };
-  }
-  if (!await operations.customerRunnerApprovalRequired(runnerProfileId)) {
-    return { kind: "unmetered", runnerProfileId };
-  }
-  const owner = await operations.appOwnership?.getOwnership(capsule.id);
-  if (owner?.ownerAccountId !== actorAccountId || owner.managementState !== "active") {
-    throw new CustomerRunnerAdmissionUnavailable();
-  }
-  const catalog = await operations.listRunnerProfiles(actorAccountId, capsule.workspaceId);
-  const profile = catalog.runnerProfiles.find((candidate) => candidate.id === runnerProfileId);
-  if (!profile || profile.lifecycle.state !== "active" || profile.availability.state !== "available") {
-    throw new CustomerRunnerAdmissionUnavailable();
-  }
-  const workspace = await operations.workspaces.getWorkspace(capsule.workspaceId);
-  const personal = workspace.type === "personal" && workspace.ownerUserId === actorAccountId && !workspace.archivedAt;
-  const matches: Extract<RevisionCustomerAdmission, { kind: "required" }>[] = [];
-  for (const scope of [...(personal ? ["account" as const] : []), "workspace" as const]) {
-    try {
-      const admission = await currentCustomerRunnerAdmission(operations, actorAccountId,
-        scope === "account" ? {} : { workspaceId: capsule.workspaceId }, runnerProfileId);
-      if (admission.kind === "required") matches.push({ kind: "required", runnerProfileId, scope, admission });
-    } catch {
-      // Another scope's absence grants nothing. Exactly one current match is required.
-    }
-  }
-  if (matches.length !== 1) throw new CustomerRunnerAdmissionUnavailable();
-  return matches[0]!;
-}
-
 async function assertRevisionCustomerConsentForNewWork(
   plan: StoredGitRevisionPlan, operations: ControlPlaneOperations,
 ): Promise<void> {
   const capsule = await operations.capsules.getCapsule(plan.capsuleId);
   const installConfig = await operations.capsules.getInstallConfig(plan.installConfigId);
   const runnerProfileId = installConfig.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
-  const operator = await operatorRevisionProfile(operations, plan.actorSubject, plan.workspaceId, runnerProfileId);
+  const operator = await operatorAppProfile(operations, plan.actorSubject, plan.workspaceId, runnerProfileId);
   if (operator.operator || plan.operatorRevisionApproval || plan.runnerComputeProvider === "operator") {
     const accepted = plan.operatorRevisionApproval;
     if (!accepted || accepted.runnerProfileId !== runnerProfileId ||
@@ -182,9 +131,9 @@ async function assertRevisionCustomerConsentForNewWork(
     }
     return;
   }
-  let selection: RevisionCustomerAdmission;
+  let selection: AppCustomerAdmission;
   try {
-    selection = await currentRevisionCustomerAdmission(operations, plan.actorSubject,
+    selection = await currentAppCustomerAdmission(operations, plan.actorSubject,
       capsule, runnerProfileId);
   } catch {
     throw new Error("The registered customer execution destination is unavailable.");
@@ -211,7 +160,7 @@ async function revisionCustomerExecutionContext(ctx: ControlDispatchContext, cap
   const installConfig = await ctx.operations.capsules.getInstallConfig(capsule.installConfigId);
   const runnerProfileId = installConfig.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
   try {
-    const operator = await operatorRevisionProfile(ctx.operations, ctx.session.subject, capsule.workspaceId, runnerProfileId);
+    const operator = await operatorAppProfile(ctx.operations, ctx.session.subject, capsule.workspaceId, runnerProfileId);
     const defaultOperator = installConfig.runnerId === undefined &&
       ctx.operations.defaultInstallComputeProvider?.(ctx.session.subject, capsule.workspaceId) === "operator";
     if (operator.operator || defaultOperator) {
@@ -227,7 +176,7 @@ async function revisionCustomerExecutionContext(ctx: ControlDispatchContext, cap
         operatorExecutionReview: { ...review, runnerProfileId, capsuleId: capsule.id } },
       200, { "cache-control": "no-store" });
     }
-    const selection = await currentRevisionCustomerAdmission(ctx.operations, ctx.session.subject, capsule, runnerProfileId);
+    const selection = await currentAppCustomerAdmission(ctx.operations, ctx.session.subject, capsule, runnerProfileId);
     if (selection.kind === "unmetered") {
       return json({ runnerProfileId, customerApprovalRequired: false }, 200, { "cache-control": "no-store" });
     }
@@ -373,7 +322,7 @@ export async function handleCapsuleRevisionPlans(
   const compute = await revisionComputeProvider(ctx, capsule.workspaceId, installConfig.runnerId);
   let operatorProfile;
   try {
-    operatorProfile = await operatorRevisionProfile(ctx.operations, ctx.session.subject, capsule.workspaceId, runnerProfileId);
+    operatorProfile = await operatorAppProfile(ctx.operations, ctx.session.subject, capsule.workspaceId, runnerProfileId);
   } catch {
     return errorJson("runner_host_unavailable", "Reload the current execution destination.", 503, ctx.request);
   }
@@ -391,7 +340,7 @@ export async function handleCapsuleRevisionPlans(
     }
     const review = await currentRevisionOperatorReview(ctx.operations, ctx.session.subject,
       capsule.workspaceId, capsule.id, runnerProfileId);
-    if (review.status !== "ready") return revisionOperatorReviewError(ctx, review);
+    if (review.status !== "ready") return executionReviewError(ctx, review);
     if (accepted.priceReviewId !== review.priceReviewId) {
       return errorJson("paid_execution_review_changed", "Review the current revision execution again.", 409, ctx.request);
     }
@@ -399,10 +348,10 @@ export async function handleCapsuleRevisionPlans(
   } else if (request.operatorRevisionReview) {
     return errorJson("paid_execution_review_not_applicable", "The reviewed operator execution does not match this app.", 409, ctx.request);
   }
-  let customerSelection: RevisionCustomerAdmission | undefined;
+  let customerSelection: AppCustomerAdmission | undefined;
   if (!operatorRevisionApproval) {
     try {
-      customerSelection = await currentRevisionCustomerAdmission(ctx.operations, ctx.session.subject,
+      customerSelection = await currentAppCustomerAdmission(ctx.operations, ctx.session.subject,
         capsule, runnerProfileId);
     } catch {
       return errorJson("runner_registration_unavailable", "Reload the current execution destination.", 503, ctx.request);
@@ -1520,19 +1469,6 @@ function parseOperatorRevisionReview(value: unknown): GitRevisionOperatorReviewA
     fields.payer !== "operator" || fields.acknowledged !== true ||
     typeof fields.priceReviewId !== "string" || !PRICE_REVIEW_ID.test(fields.priceReviewId)) return undefined;
   return fields as unknown as GitRevisionOperatorReviewAcknowledgment;
-}
-
-function revisionOperatorReviewError(ctx: ControlDispatchContext, review: OperatorInstallExecutionReview): Response {
-  const codes = {
-    unavailable: "runner_host_unavailable", connection_required: "runner_connection_missing",
-    connection_expired: "runner_connection_expired", connection_unverified: "runner_connection_unverified",
-    connection_ambiguous: "runner_connection_ambiguous", connection_host_mismatch: "runner_connection_host_mismatch",
-    payment_required: "payment_required", payment_method_required: "runner_payment_method_required",
-    billing_permission_required: "runner_billing_permission_required", spending_limit_reached: "runner_spending_limit_reached",
-  } as const;
-  const code = review.status === "ready" ? "paid_execution_review_changed" : codes[review.status];
-  return errorJson(code, "The selected execution destination is not ready for reviewed revision.",
-    review.status === "unavailable" ? 503 : 409, ctx.request);
 }
 
 function safeGitRef(value: unknown): string | undefined {

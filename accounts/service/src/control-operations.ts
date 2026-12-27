@@ -5,6 +5,7 @@
  * `control-routes.ts` re-exports `ControlPlaneOperations` / `RunGroupWithRunsLike`
  * so the ~4 in-tree importers are unchanged.
  */
+import type { AppExecutionApproval } from "takosumi-contract/capsules";
 import type {
   RebindCapsuleInstallConfigRequest,
   RebindCapsuleInstallConfigResponse,
@@ -760,6 +761,7 @@ export interface ControlPlaneOperations {
   createCapsulePlan(
     capsuleId: string,
     options?: {
+      readonly appExecutionApproval?: AppExecutionApproval;
       readonly compatibilityReportId?: string;
       readonly requireInitialState?: true;
       /** Validated only on an explicitly requested, owner-bound initial install. */
@@ -786,7 +788,8 @@ export interface ControlPlaneOperations {
    */
   createInitialCapsuleRetryPlan?(
     capsuleId: string,
-    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string },
+    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string;
+      readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   validateCapsuleConfigurationProviderBindings(input: {
     readonly capsule: Capsule;
@@ -797,6 +800,7 @@ export interface ControlPlaneOperations {
   createCapsuleDestroyPlan(
     capsuleId: string,
     options?: {
+      readonly appExecutionApproval?: AppExecutionApproval;
       readonly destroyProviderConnectionReplacements?: readonly import("takosumi-contract/connections").DestroyProviderConnectionReplacement[];
       readonly runnerProfileId?: string;
       /** Server-owned authenticated caller; never accepted from request JSON. */
@@ -881,12 +885,12 @@ export interface ControlPlaneOperations {
    */
   createStateVersionRollbackPlan(
     stateVersionId: string,
-    options?: { readonly actor?: string; readonly idempotencyKey?: string },
+    options?: { readonly actor?: string; readonly idempotencyKey?: string; readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   /** Creates a recovery Plan only while the specified StateVersion is current. */
   createCurrentStateVersionRollbackPlan?(
     stateVersionId: string,
-    options?: { readonly actor?: string; readonly idempotencyKey?: string },
+    options?: { readonly actor?: string; readonly idempotencyKey?: string; readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   getRun(id: string): Promise<Run>;
   approveRun(
@@ -964,7 +968,8 @@ export interface ControlPlaneOperations {
     readonly accountId: string;
     readonly workspaceId?: string;
     readonly runnerProfileId: string;
-    readonly stage?: "source_preparation" | "plan_apply" | "revision";
+    readonly stage?: "source_preparation" | "plan_apply" | "revision" | "app_operation";
+    readonly appOperation?: "create" | "update" | "destroy";
     readonly runnerPreferenceRevision?: number;
     readonly installPlanId?: string;
     readonly capsuleId?: string;

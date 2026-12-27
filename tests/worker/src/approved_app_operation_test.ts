@@ -188,7 +188,7 @@ test("scheduled uninstall needs its saved requester proof and destroy phase leas
 test("configuration Plan is bound to its reviewed target config and compatibility receipt", async () => {
   const f = fixture();
   const configured: AppExecutionApproval = { ...approval, action: "configuration",
-    configuration: { targetInstallConfigId: "config_2", sourceSnapshotId: "snapshot_1",
+    configuration: { targetInstallConfigId: "config_1", sourceSnapshotId: "snapshot_1",
       modulePath: "apps/example", compatibilityRunId: "ccr_configuration", planRunId: planId },
   };
   f.setApproval(configured);
@@ -198,6 +198,6 @@ test("configuration Plan is bound to its reviewed target config and compatibilit
   expect(await approvedAppOperation(f.store, f.hasLease, f.input("plan"), actor, f.ownership))
     .toMatchObject({ stage: "app_operation", phase: "plan", workId: planId });
   f.setApproval({ ...configured, configuration: { ...configured.configuration!,
-    targetInstallConfigId: "config_other" } });
+    targetInstallConfigId: "config_2" } });
   expect(await approvedAppOperation(f.store, f.hasLease, f.input("plan"), actor, f.ownership)).toBeUndefined();
 });

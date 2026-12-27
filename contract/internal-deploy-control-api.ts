@@ -12,7 +12,7 @@ import type { JsonValue } from "./types.ts";
 import type { PublicCapsule } from "./install-configs.ts";
 import type { StateVersion } from "./state-versions.ts";
 import type { ProviderResolution } from "./provider-resolution.ts";
-import type { CapsuleProviderRequirement } from "./capsules.ts";
+import type { AppExecutionApproval, CapsuleProviderRequirement } from "./capsules.ts";
 import type { PlanResourceScope } from "./plan-scope.ts";
 import type {
   RunExecutionArtifactIdentity,
@@ -273,6 +273,7 @@ export interface PlanRun {
   readonly executionInputsDigest?: string;
   /** Execution routing retained for reconciliation after private input retirement. */
   readonly runnerAssignment?: {
+    readonly appExecutionApproval?: AppExecutionApproval;
     readonly runnerProfileId: string;
     readonly executorId: string;
     readonly selfManaged: boolean;

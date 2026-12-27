@@ -1,8 +1,9 @@
 /** Recheck one server-captured app execution consent before paid Host dispatch. */
+import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
 import type { AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import { assertAppExecutionApproval } from "../../core/domains/deploy-control/app_execution_approval.ts";
 import type { OpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
-import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
+import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID, DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
 import { stableStringify } from "../../core/shared/runtime/digest.ts";
 import { assertWorkspaceManagementAdmission } from "../../core/domains/workspaces/management_admission.ts";
 import type { ApprovedPreparation } from "./operator_execution.ts";
@@ -90,8 +91,7 @@ export async function approvedAppOperation(
     approval.currentStateVersionId ? store.getStateVersion(approval.currentStateVersionId) : Promise.resolve(undefined),
     planRun.sourceSnapshotId ? store.getSourceSnapshot(planRun.sourceSnapshotId) : Promise.resolve(undefined),
   ]);
-  const configId = approval.action === "configuration"
-    ? approval.configuration?.targetInstallConfigId : capsule?.installConfigId;
+  const configId = capsule?.installConfigId;
   const [config, compatibility] = await Promise.all([
     configId ? store.getInstallConfig(configId) : Promise.resolve(undefined),
     approval.configuration
@@ -110,7 +110,7 @@ export async function approvedAppOperation(
       currentOwnership.ownershipEpoch !== approval.ownershipEpoch ||
       currentOwnership.managementEpoch !== approval.appManagementEpoch ||
       !config || config.id !== configId ||
-      config.runnerId !== approval.runnerProfileId ||
+      (config.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID) !== approval.runnerProfileId ||
       (config.workspaceId !== undefined && config.workspaceId !== planRun.workspaceId) ||
       !profile || profile.id !== approval.runnerProfileId ||
       profile.executorId !== DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID ||
@@ -125,11 +125,12 @@ export async function approvedAppOperation(
           snapshot.workspaceId !== planRun.workspaceId || snapshot.sourceId !== capsule.sourceId)) ||
       (planRun.operation !== "destroy" && !planRun.sourceSnapshotId) ||
       (approval.configuration !== undefined &&
-        (approval.configuration.planRunId !== planRun.id ||
+        (approval.configuration.targetInstallConfigId !== configId ||
+          approval.configuration.planRunId !== planRun.id ||
           approval.configuration.sourceSnapshotId !== planRun.sourceSnapshotId ||
-          config.modulePath !== approval.configuration.modulePath ||
+          normalizeCompatibilityReportModulePath(config.modulePath) !== approval.configuration.modulePath ||
           planRun.source.kind !== "git" ||
-          planRun.source.modulePath !== approval.configuration.modulePath ||
+          normalizeCompatibilityReportModulePath(planRun.source.modulePath) !== approval.configuration.modulePath ||
           !compatibility || compatibility.id !== approval.configuration.compatibilityRunId ||
           compatibility.status !== "succeeded" ||
           compatibility.compatibilityReportId !== planRun.compatibilityReportId ||

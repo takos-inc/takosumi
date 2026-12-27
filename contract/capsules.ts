@@ -82,6 +82,59 @@ export interface CapsulePreDestroyExport {
   readonly at: string;
 }
 
+/** The specific app action for which the owner reviewed execution costs. */
+export type AppExecutionAction =
+  | "retry-initial" | "plan" | "configuration" | "rollback" | "destroy-plan" | "uninstall" | "remove-now";
+
+/**
+ * Private, value-free evidence minted by the control service. Never accept
+ * this record from an HTTP body or return it from a public Run / Capsule.
+ */
+export type AppExecutionApproval = {
+  readonly reviewId: string;
+  readonly action: AppExecutionAction;
+  /** One check of this archive followed by its one matching configuration Plan. */
+  readonly configuration?: {
+    readonly targetInstallConfigId: string;
+    readonly sourceSnapshotId: string;
+    readonly modulePath: string;
+    readonly compatibilityRunId: string;
+    readonly planRunId: string;
+  };
+  readonly operation: "create" | "update" | "destroy";
+  readonly actor: string;
+  readonly workspaceId: string;
+  readonly workspaceManagementEpoch: number;
+  readonly capsuleId: string;
+  readonly ownershipEpoch: number;
+  readonly appManagementEpoch: number;
+  readonly runnerProfileId: string;
+  readonly baseStateGeneration: number;
+  readonly currentStateVersionId: string | null;
+} & (
+  | { readonly computeProvider: "operator"; readonly priceReviewId: string }
+  | {
+    readonly computeProvider: "customer";
+    readonly registrationId: string;
+    readonly registrationRevision: number;
+    readonly connectionId: string;
+    readonly connectionRevision: `sha256:${string}`;
+  }
+);
+
+/** Internal scheduling provenance. Never expose grant references in public reads. */
+export interface CapsuleUninstallRequester {
+  readonly appExecutionApproval?: AppExecutionApproval;
+  readonly subject: string;
+  /** Server-captured management decision; absent retains the legacy Workspace decision. */
+  readonly managementAuthority?: "workspace" | "app" | "app-and-workspace";
+  /** Required for app authority so an old reservation cannot adopt a later owner epoch. */
+  readonly appOwnershipEpoch?: number;
+  readonly grant?:
+    | { readonly kind: "personal-access-token"; readonly tokenId: string }
+    | { readonly kind: "oauth-access-token"; readonly tokenHash: string };
+}
+
 /**
  * One two-stage uninstall request and its progress. The Capsule row is the
  * authority: every step is a compare-and-set on `revision`, so a cancel and the
@@ -94,18 +147,6 @@ export interface CapsulePreDestroyExport {
  *   blocked before any teardown was dispatched.
  * - `cancelled`: retained as evidence until the next uninstall replaces it.
  */
-/** Internal scheduling provenance. Never expose grant references in public reads. */
-export interface CapsuleUninstallRequester {
-  readonly subject: string;
-  /** Server-captured management decision; absent retains the legacy Workspace decision. */
-  readonly managementAuthority?: "workspace" | "app" | "app-and-workspace";
-  /** Required for app authority so an old reservation cannot adopt a later owner epoch. */
-  readonly appOwnershipEpoch?: number;
-  readonly grant?:
-    | { readonly kind: "personal-access-token"; readonly tokenId: string }
-    | { readonly kind: "oauth-access-token"; readonly tokenHash: string };
-}
-
 export interface CapsuleUninstall {
   readonly id: string;
   readonly revision: number;

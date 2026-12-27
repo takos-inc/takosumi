@@ -1,3 +1,5 @@
+import { reviewAppExecution } from "./app-execution-review.ts";
+import type { AppExecutionApproval } from "takosumi-contract/capsules";
 import type {
   CapsuleConfigurationPlanRequest,
   CapsuleConfigurationPlanResponse,
@@ -345,8 +347,15 @@ export async function handleCapsuleConfigurationPlans(
     sourceSnapshotId: sourceContext.sourceSnapshot.id,
     modulePath: moduleSelection.modulePath,
   });
+  const approval = await reviewAppExecution(ctx, authority.capsule, "configuration", requestDigest, undefined, {
+    targetInstallConfigId, sourceSnapshotId: sourceContext.sourceSnapshot.id,
+    modulePath: moduleSelection.modulePath,
+    compatibilityRunId: evidence.compatibilityCheckRunId, planRunId: evidence.planRunId,
+  });
+  if (approval instanceof Response) return approval;
   const compatibility = await createOrObserveCompatibilityEvidence({
     ctx,
+    appExecutionApproval: approval,
     source: sourceContext.source,
     sourceSnapshot: sourceContext.sourceSnapshot,
     installConfigId: authority.installConfig.id,
@@ -476,6 +485,7 @@ export async function handleCapsuleConfigurationPlans(
     requestDigest,
     target,
     receipt,
+    reviewed: { approval },
     expectedWorkspaceManagementAuthority,
   });
 }
@@ -567,6 +577,7 @@ async function resumeConfigurationPlan(
 
 async function finishConfigurationPlan(input: {
   readonly ctx: ControlDispatchContext;
+  readonly reviewed?: { readonly approval: AppExecutionApproval | undefined };
   readonly requestDigest: string;
   readonly target: InstallConfig;
   readonly receipt: ReAdoptionReceipt;
@@ -789,8 +800,19 @@ async function finishConfigurationPlan(input: {
   // The insert-only successor may be analyzed before it becomes current. This
   // keeps an incompatible target from changing Capsule authority while still
   // checking the exact module and preserved policy that the Plan will use.
+  // Terminal same-key results returned above never ask for fresh spending.
+  // Recovery that still needs work is subject to the current owner and tariff.
+  const approval = input.reviewed ? input.reviewed.approval : await reviewAppExecution(
+    input.ctx, authority.capsule, "configuration", input.requestDigest, undefined, {
+      targetInstallConfigId: input.target.id, sourceSnapshotId: sourceSnapshot.id,
+      modulePath: input.target.modulePath, compatibilityRunId: evidence.compatibilityCheckRunId,
+      planRunId: evidence.planRunId,
+    },
+  );
+  if (approval instanceof Response) return approval;
   const compatibility = await createOrObserveCompatibilityEvidence({
     ctx: input.ctx,
+    appExecutionApproval: approval,
     source,
     sourceSnapshot,
     installConfigId: input.target.id,
@@ -850,6 +872,7 @@ async function finishConfigurationPlan(input: {
 
   const planRunId = await createFreshPlanRun({
     ctx: input.ctx,
+    appExecutionApproval: approval,
     expectedWorkspaceManagementAuthority,
     capsule: planCapsule,
     source,
@@ -1061,6 +1084,7 @@ function assertSourceSnapshotScope(
 
 async function createOrObserveCompatibilityEvidence(input: {
   readonly ctx: ControlDispatchContext;
+  readonly appExecutionApproval: AppExecutionApproval | undefined;
   readonly source: Source;
   readonly sourceSnapshot: SourceSnapshot;
   readonly installConfigId: string;
@@ -1085,6 +1109,7 @@ async function createOrObserveCompatibilityEvidence(input: {
       {
         kind: "captured",
         authority: input.expectedWorkspaceManagementAuthority,
+        ...(input.appExecutionApproval ? { appExecutionApproval: input.appExecutionApproval } : {}),
       },
     );
   const { report, run } = compatibility;
@@ -1114,6 +1139,7 @@ async function createOrObserveCompatibilityEvidence(input: {
 
 async function createFreshPlanRun(input: {
   readonly ctx: ControlDispatchContext;
+  readonly appExecutionApproval: AppExecutionApproval | undefined;
   readonly expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority;
   readonly capsule: Capsule;
   readonly source: Source;
@@ -1150,6 +1176,7 @@ async function createFreshPlanRun(input: {
         currentStateVersionId: input.expectedBaseStateVersionId,
       },
       actor: planActor,
+      ...(input.appExecutionApproval ? { appExecutionApproval: input.appExecutionApproval } : {}),
       origin: { kind: "configuration" },
     },
   );

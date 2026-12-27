@@ -269,9 +269,10 @@ export async function createWorkerServiceApp(
   const hasOriginalRunnerLease = async (runId: string, kind: string, token?: string): Promise<boolean> => {
     if (!token || token.length < 16) return false;
     const row = await env.TAKOSUMI_CONTROL_DB.prepare(
-      "select lease_token from runs where id=? and type=? and status='running'",
-    ).bind(runId, kind).first<{ lease_token: string | null }>();
-    return row?.lease_token === token;
+      "select lease_token,heartbeat_at from runs where id=? and type=? and status='running'",
+    ).bind(runId, kind).first<{ lease_token: string | null; heartbeat_at: number | null }>();
+    return row?.lease_token === token && typeof row.heartbeat_at === "number" &&
+      Number.isSafeInteger(row.heartbeat_at) && row.heartbeat_at + RUN_HEARTBEAT_STALE_MS > Date.now();
   };
   let cachedTakoformRunner: TakoformEphemeralRunnerManager | undefined;
   let getTakoformRunner = (): TakoformEphemeralRunnerManager | undefined => undefined;
@@ -646,8 +647,11 @@ export async function createWorkerServiceApp(
             appOwnershipStore.getOwnership(capsule.id),
             opentofuControlStore.getInstallConfig(capsule.installConfigId),
           ]);
-          const profile = config?.runnerId
-            ? await opentofuControlStore.getRunnerProfile(config.runnerId) : undefined;
+          // A reviewed operation may use the configured default for a legacy
+          // app. The private approval still names that exact active profile.
+          const profileId = config?.runnerId ?? (defaultRunnerPresentation
+            ? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID : undefined);
+          const profile = profileId ? await opentofuControlStore.getRunnerProfile(profileId) : undefined;
           return ownership?.managementState === "active" && ownership.capsuleId === capsule.id &&
             config?.id === capsule.installConfigId &&
             (config.workspaceId === undefined || config.workspaceId === workspaceId) &&

@@ -3,6 +3,7 @@
  * rollback-plan control routes. Extracted from `control-routes.ts` (P3
  * god-file split).
  */
+import { reviewAppExecution } from "./app-execution-review.ts";
 import type {
   ApplyExpectedGuard,
   ApplyRunResponse,
@@ -186,8 +187,14 @@ export async function handleStateVersions(
       if (!createPlan) {
         return errorJson("not_implemented", "Current-state recovery is unavailable in this control service.", 501);
       }
+      const approval = stateVersion.capsuleId
+        ? await reviewAppExecution(ctx, await operations.capsules.getCapsule(stateVersion.capsuleId),
+          "rollback", { stateVersionId, requireCurrentState })
+        : undefined;
+      if (approval instanceof Response) return approval;
       const response = await createPlan.call(operations, stateVersionId, {
         actor: ctx.session.subject,
+        ...(approval ? { appExecutionApproval: approval } : {}),
         ...(idempotencyKey === null ? {} : { idempotencyKey }),
       });
       return jsonStatus(
