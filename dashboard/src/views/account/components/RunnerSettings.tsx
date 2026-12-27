@@ -378,7 +378,8 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
               onClick={() => void refetchPersonalEnrollments()}>{t("common.retry")}</Button>
           </Show>
           <Show when={personalCatalog() && !personalEnrollments.error}>
-            <Show when={personalOptions().length === 0}>
+            <Show when={personalOptions().length === 0 &&
+              !personalRegistrations().some((registration) => registration.status === "active")}>
               <p class="tg-settings-note" role="status">{t("account.runner.personalUnavailable")}</p>
               <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
             </Show>
