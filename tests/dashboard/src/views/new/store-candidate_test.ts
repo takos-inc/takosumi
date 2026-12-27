@@ -17,6 +17,7 @@ test("only the reviewed staging modules offer their immutable Edge v2 candidates
     ["tako/yurucommu", "https://github.com/takos-inc/yurucommu", "deploy/takoform-edge-v2", "9c503f175147c39ae1d44eb7d13c506b282b8947"],
     ["tako/yurumeet", "https://github.com/takos-inc/yurumeet", "deploy/takoform-edge-v2", "b43fe5321125abbc062dd59b0c842af258323ef8"],
     ["tako/takos-git", "https://github.com/takos-inc/takos-git", "deploy/takoform-edge-v2", "be2ce965cdcbccccecfa0cafb3295ae95ecdb755"],
+    ["tako/vega-editor", "https://github.com/takos-inc/vega-editor", "deploy/takoform-edge-v2", "f655c06aa33937144f51332b5b4ea9e9806c3260"],
     ["tako/homer", "https://github.com/takos-inc/homer", "deploy/takoform-edge-v2", "9f26a5a0d7d6f9d5deedc956d0710134727f3df6"],
     ["tako/vyline", "https://github.com/takos-inc/vyline", "deploy/takoform-edge-v2", "b3c5da779f6b7d21302c170e9b2e0fb4b103cfad"],
     ["tako/edge-starter", "https://github.com/takos-inc/takosumi-store", "examples/edge-starter", "a5e643479775ab54378c6f2960d72c0279cd0740"],

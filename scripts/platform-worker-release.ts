@@ -1777,6 +1777,7 @@ export function platformDashboardBuildEnvironment(
           { listing: "tako/yurucommu", git: "https://github.com/takos-inc/yurucommu", path: "deploy/takoform-edge-v2", commit: "9c503f175147c39ae1d44eb7d13c506b282b8947" },
           { listing: "tako/yurumeet", git: "https://github.com/takos-inc/yurumeet", path: "deploy/takoform-edge-v2", commit: "b43fe5321125abbc062dd59b0c842af258323ef8" },
           { listing: "tako/takos-git", git: "https://github.com/takos-inc/takos-git", path: "deploy/takoform-edge-v2", commit: "be2ce965cdcbccccecfa0cafb3295ae95ecdb755" },
+          { listing: "tako/vega-editor", git: "https://github.com/takos-inc/vega-editor", path: "deploy/takoform-edge-v2", commit: "f655c06aa33937144f51332b5b4ea9e9806c3260" },
           { listing: "tako/homer", git: "https://github.com/takos-inc/homer", path: "deploy/takoform-edge-v2", commit: "9f26a5a0d7d6f9d5deedc956d0710134727f3df6" },
           { listing: "tako/vyline", git: "https://github.com/takos-inc/vyline", path: "deploy/takoform-edge-v2", commit: "b3c5da779f6b7d21302c170e9b2e0fb4b103cfad" },
           { listing: "tako/edge-starter", git: "https://github.com/takos-inc/takosumi-store", path: "examples/edge-starter", commit: "a5e643479775ab54378c6f2960d72c0279cd0740" },
