@@ -20,6 +20,14 @@ import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
 
 const PREVIOUS_VERSIONS_SHOWN = 5;
+const IMMUTABLE_GIT_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
+
+/** An immutable ref cannot discover a later release through Source sync. */
+function hasPinnedVersionRef(version: CapsuleAppVersion): boolean {
+  return [version.current?.ref, version.repository?.defaultRef].some(
+    (ref) => typeof ref === "string" && IMMUTABLE_GIT_COMMIT.test(ref),
+  );
+}
 
 export default function AppVersionSection(props: {
   /** The server's version facts: current, newest, update, autoUpdate. */
@@ -91,6 +99,12 @@ export default function AppVersionSection(props: {
   }, { defer: true }));
   const current = () => versionLabel(props.version.current?.ref, props.version.current?.commit);
   const saved = () => props.version.savedReAdoption;
+  const pinnedVersionRef = () => hasPinnedVersionRef(props.version);
+  // An existing enabled setting must remain switchable off, even after the
+  // Source becomes pinned or the execution destination changes.
+  const autoUpdateCannotEnable = () => props.version.autoUpdate !== true &&
+    (pinnedVersionRef() || props.operatorApprovalRequired === true);
+  const autoUpdateBlocked = () => props.autoUpdateReadUnconfirmed || autoUpdateCannotEnable();
   // Freshness only reflects a newer commit of the same tracked source ref.
   const updateAvailable = () => props.version.updateAvailable || props.version.stale;
   const newVersion = () => saved()
@@ -223,7 +237,10 @@ export default function AppVersionSection(props: {
             props.onUpdate(saved()?.ref);
           }}
         >
-          {saved() || updateAvailable() ? t("app.version.reviewUpdate") : t("app.version.check")}
+          {saved() || updateAvailable() ? t("app.version.reviewUpdate")
+            : props.operatorApprovalRequired ? t("app.version.checkOperator")
+            : props.customerRunnerDestination ? t("app.version.checkCustomer")
+            : t("app.version.check")}
         </Button>
       </div>
 
@@ -248,18 +265,18 @@ export default function AppVersionSection(props: {
         <Checkbox
           name="autoUpdate"
           checked={props.version.autoUpdate === true}
-          disabled={props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired}
-          aria-disabled={props.autoUpdateBusy || props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired ? "true" : undefined}
+          disabled={autoUpdateBlocked()}
+          aria-disabled={props.autoUpdateBusy || autoUpdateBlocked() ? "true" : undefined}
           aria-busy={props.autoUpdateBusy ? "true" : undefined}
           onClick={(event) => {
-            if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired) {
+            if (props.autoUpdateBusy || autoUpdateBlocked()) {
               event.preventDefault();
             }
           }}
           onChange={(event) => {
             const enabled = event.currentTarget.checked;
             event.currentTarget.checked = props.version.autoUpdate === true;
-            if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired) return;
+            if (props.autoUpdateBusy || autoUpdateBlocked()) return;
             props.onAutoUpdate(enabled);
           }}
           label={t("app.version.autoLabel")}
@@ -270,6 +287,9 @@ export default function AppVersionSection(props: {
           </p>
         </Show>
         <p class="ap-muted">{t("app.version.autoHint")}</p>
+        <Show when={pinnedVersionRef()}>
+          <p class="ap-muted" data-testid="app-pinned-version-manual-updates">{t("app.version.pinnedManualOnly")}</p>
+        </Show>
         <Show when={props.operatorApprovalRequired}>
           <p class="ap-muted">{t("app.version.operatorManualOnly")}</p>
         </Show>

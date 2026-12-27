@@ -379,9 +379,9 @@ describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () =
     expect(version).toContain('props.startingTarget === "update" && requestedAction() === "pin"');
     expect(version).toContain('props.starting && props.startingTarget === "update" && requestedAction() !== "pin"');
     expect(version).not.toContain('!props.startingTarget?.startsWith("rollback:")');
-    expect(version).toContain("disabled={props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired}");
-    expect(version).toContain("if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired)");
-    expect(version).toContain('aria-disabled={props.autoUpdateBusy || props.autoUpdateReadUnconfirmed || props.operatorApprovalRequired ? "true" : undefined}');
+    expect(version).toContain("disabled={autoUpdateBlocked()}");
+    expect(version).toContain("if (props.autoUpdateBusy || autoUpdateBlocked())");
+    expect(version).toContain('aria-disabled={props.autoUpdateBusy || autoUpdateBlocked() ? "true" : undefined}');
     expect(version).toContain('aria-busy={props.autoUpdateBusy ? "true" : undefined}');
     expect(version).toContain('data-testid="app-auto-update-saving"');
     expect(version).toContain('role="status"');

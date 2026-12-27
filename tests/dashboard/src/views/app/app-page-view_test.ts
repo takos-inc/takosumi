@@ -274,6 +274,27 @@ describe("installed app page", () => {
     expect(version).toContain("props.version.updateAvailable || props.version.stale");
   });
 
+  test("pinned refs cannot offer automatic tracking, but an enabled setting can be turned off", () => {
+    expect(version).toContain("[version.current?.ref, version.repository?.defaultRef]");
+    expect(version).toContain("IMMUTABLE_GIT_COMMIT.test(ref)");
+    expect(version).toContain("props.version.autoUpdate !== true &&");
+    expect(version).toContain("pinnedVersionRef() || props.operatorApprovalRequired === true");
+    expect(version).toContain("disabled={autoUpdateBlocked()}");
+    expect(version).toContain("props.onAutoUpdate(enabled)");
+    expect(version).toContain('data-testid="app-pinned-version-manual-updates"');
+    expect(version).not.toContain("IMMUTABLE_GIT_COMMIT.test(version.current?.commit)");
+  });
+
+  test("paid version discovery names the work before it starts and retains the current review", () => {
+    expect(version).toContain('props.operatorApprovalRequired ? t("app.version.checkOperator")');
+    expect(version).toContain('props.customerRunnerDestination ? t("app.version.checkCustomer")');
+    expect(version).toContain('t("app.version.operatorCostApproval")');
+    expect(version).toContain('t("app.version.runnerCostApproval")');
+    expect(workspace).toContain("resolvePinnedStableRevisionTarget(version.repository.url, version.current.commit)");
+    expect(workspace).toContain("currentRevisionExecutionConsent(isCurrent)");
+    expect(workspace).toMatch(/versionPlanApi\.planRevision\(capsuleId\(\), ref, isCurrent,\s*customerExecutionConsent, operatorRevisionReview\)/u);
+  });
+
   test("settings send one reviewed configuration with the repository's screens unchanged", () => {
     expect(settings).toContain("createCapsuleConfigurationPlan(");
     expect(settings).toContain("configurationAttempt?.requestJson === requestJson");

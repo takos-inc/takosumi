@@ -2436,6 +2436,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       let stale = false;
       let updateApplied = false;
       let autoUpdate = false;
+      let pinnedSourceRef = false;
       let operatorMode = false;
       let failedLatest = false;
       let configReadUnavailable = true;
@@ -2461,7 +2462,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       });
       const adopted = () => updateApplied
         ? { sourceSnapshotId: "snap_main_new", ref: "main", path: ".", resolvedCommit: NEW_COMMIT }
-        : { sourceSnapshotId: "snap_main_1", ref: "main", path: ".", resolvedCommit: PORTABLE_SOURCE_COMMIT };
+        : { sourceSnapshotId: "snap_main_1", ref: pinnedSourceRef ? PORTABLE_SOURCE_COMMIT : "main", path: ".", resolvedCommit: PORTABLE_SOURCE_COMMIT };
       const capsule = () => ({
         id: CAPSULE_ID, workspaceId: "ws_alpha", name: PORTABLE_EXPECTATIONS.appName,
         slug: "repository-office", sourceId: SOURCE_ID,
@@ -2527,8 +2528,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
               ? [screen("control", "Control panel", "https://apps.example.test/control"), screen("documentation", "Documentation", "https://apps.example.test/documentation")]
               : [screen("launcher", PORTABLE_EXPECTATIONS.appName, PORTABLE_EXPECTATIONS.appUrl)],
             version: {
-              repository: { url: "https://github.com/example/repository-office.git", defaultRef: "main" },
-              current: { sourceSnapshotId: adopted().sourceSnapshotId, ref: "main", path: ".", commit: adopted().resolvedCommit },
+              repository: { url: "https://github.com/example/repository-office.git", defaultRef: pinnedSourceRef ? PORTABLE_SOURCE_COMMIT : "main" },
+              current: { sourceSnapshotId: adopted().sourceSnapshotId, ref: adopted().ref, path: ".", commit: adopted().resolvedCommit },
               ...(stale && !updateApplied ? { latest: { sourceSnapshotId: "snap_main_new", ref: "main", commit: NEW_COMMIT, fetchedAt: "2026-10-19T00:00:00.000Z" } } : {}),
               updateAvailable: stale && !updateApplied, stale: stale && !updateApplied, autoUpdate,
             },
@@ -2590,7 +2591,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         if (path === "/api/v1/sources" && request.method() === "GET") {
           return route.fulfill({ json: { sources: [{
             id: SOURCE_ID, workspaceId: "ws_alpha", name: PORTABLE_EXPECTATIONS.appName,
-            url: "https://github.com/example/repository-office.git", defaultRef: "main", defaultPath: ".",
+            url: "https://github.com/example/repository-office.git", defaultRef: pinnedSourceRef ? PORTABLE_SOURCE_COMMIT : "main", defaultPath: ".",
             status: "active", autoSync: true, createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
           }] } });
         }
@@ -2780,14 +2781,41 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect.poll(() => autoUpdate).toBe(true);
       await expect(app.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeChecked();
 
+      // The installed commit alone is not a pin. Changing the tracked ref to
+      // that immutable commit reveals that new tags will not be followed.
+      pinnedSourceRef = true;
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const pinnedVersion = app.getByTestId("app-version");
+      await expect(pinnedVersion.getByTestId("app-pinned-version-manual-updates")).toContainText("pinned commit");
+      await pinnedVersion.locator("details.ap-version-disclosure").first().locator("summary").click();
+      const pinnedAutoUpdate = pinnedVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" });
+      await expect(pinnedAutoUpdate).toBeChecked();
+      await expect(pinnedAutoUpdate).toBeEnabled();
+      await pinnedAutoUpdate.click();
+      await expect.poll(() => autoUpdate).toBe(false);
+      await expect(pinnedAutoUpdate).toBeDisabled();
+      pinnedSourceRef = false;
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await app.getByTestId("app-version").locator("details.ap-version-disclosure").first().locator("summary").click();
+      const trackingAutoUpdate = app.getByRole("checkbox", { name: "Update automatically when a newer version is found" });
+      await expect(trackingAutoUpdate).toBeEnabled();
+      await trackingAutoUpdate.click();
+      await expect.poll(() => autoUpdate).toBe(true);
+
       // Operator-funded compute requires an explicit current quote; the saved
       // automatic setting never becomes authority to start a charged update.
       operatorMode = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       const operatorVersion = app.getByTestId("app-version");
       await expect(operatorVersion.getByTestId("app-operator-revision-review")).toContainText("$0.20 total");
+      await expect(operatorVersion.getByRole("button", {
+        name: "Find a newer version and, if found, start update preparation under the limit above",
+      })).toBeVisible();
       await operatorVersion.locator("details.ap-version-disclosure").first().locator("summary").click();
-      await expect(operatorVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeDisabled();
+      // A previously enabled setting can still be turned off; it is never
+      // authority to start a billable update without a fresh review.
+      await expect(operatorVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeEnabled();
+      await expect(operatorVersion.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeChecked();
       operatorMode = false;
       await page.reload({ waitUntil: "domcontentloaded" });
 
