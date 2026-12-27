@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ProviderConnection } from "takosumi-contract";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { validateCloudflareContainerConnection } from "../../providers/cloudflare/container-launch.ts";
-import { customerRestoreScope, customerStagingPin, customerStagingWorkers, hasNoCustomerWorkerRoutes, runCustomerStaging } from "../../scripts/customer-container-staging.ts";
+import { assertCustomerCodeOnlyVersion, customerRestoreScope, customerStagingPin, customerStagingWorkers, hasNoCustomerWorkerRoutes, runCustomerStaging } from "../../scripts/customer-container-staging.ts";
 
 const accountId = "b".repeat(32);
 const connection: ProviderConnection = {
@@ -78,6 +78,49 @@ test("private staging deploy has no production mode or anonymous create", async 
     ["plan", "--pin", "/unread", "--production"], ["host", "--pin", "/unread", "--confirmation", "x", "--reviewer", "yes"]]) {
     await expect(runCustomerStaging(args)).rejects.toThrow("arguments");
   }
+});
+
+test("code update requires an existing reviewed role and preserves every runtime setting", async () => {
+  type Version = Parameters<typeof assertCustomerCodeOnlyVersion>[0];
+  const version = (role: "authority" | "host"): Version => ({
+    id: "11111111-2222-3333-4444-555555555555",
+    message: "customer staging sha256:" + "a".repeat(64),
+    script: { handlers: ["fetch"], named_handlers: role === "host"
+      ? [{ name: "CustomerRunnerHostObject", handlers: ["class"] }] : [],
+      last_deployed_from: "wrangler", etag: "old" },
+    bindings: role === "host" ? [
+      { name: "CUSTOMER_RUNNER_OWNER", type: "service", service: "takosumi-customer-authority-staging" },
+      { name: "CUSTOMER_RUNNER_DO", type: "durable_object_namespace", namespace_id: "b".repeat(32) },
+    ] : [{ name: "TAKOSUMI_CONTROL_DB", type: "d1", id: "33333333-2222-4444-9999-111111111111" }],
+    runtime: role === "host" ? { migration_tag: "customer-host-v1", containers: [
+      { images: { runner: "registry.cloudflare.com/" + accountId + "/runner@sha256:" + "8".repeat(64) } },
+    ] } : { migration_tag: null, containers: [] },
+  });
+  for (const role of ["authority", "host"] as const) {
+    const before = version(role);
+    const after = structuredClone(before);
+    after.id = "22222222-2222-3333-4444-555555555555";
+    after.script.etag = "new";
+    expect(() => assertCustomerCodeOnlyVersion(before, after, role)).not.toThrow();
+    for (const changed of [
+      { ...after, bindings: [...after.bindings, { name: "PUBLIC", type: "plain_text", text: "1" }] },
+      { ...after, runtime: { ...after.runtime, migration_tag: "unexpected" } },
+    ]) {
+      expect(() => assertCustomerCodeOnlyVersion(before, changed, role)).toThrow("code_only_settings_changed");
+    }
+    if (role === "host") {
+      expect(() => assertCustomerCodeOnlyVersion(before,
+        { ...after, script: { ...after.script, named_handlers: [] } }, role)).toThrow("code_only_settings_changed");
+      const changed = structuredClone(after);
+      changed.runtime.containers[0]!.images.runner = "registry.cloudflare.com/" + accountId + "/other@sha256:" + "8".repeat(64);
+      expect(() => assertCustomerCodeOnlyVersion(before, changed, role)).toThrow("code_only_settings_changed");
+    }
+  }
+  for (const args of [
+    ["code-plan", "--role", "production", "--pin", "/unread"],
+    ["code-update", "--role", "host", "--pin", "/unread"],
+    ["code-update", "--role", "host", "--pin", "/unread", "--predecessor", "bad", "--confirmation", "bad", "--reviewer", "operator:reviewer"],
+  ]) await expect(runCustomerStaging(args)).rejects.toThrow("code_arguments");
 });
 
 test("disconnect restores only unchanged staging settings with matching sealed artifacts", async () => {

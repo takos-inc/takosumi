@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -118,13 +118,40 @@ async function active(get: Read, name: string) {
   const versions = rows(latest?.versions);
   const id = versions[0]?.version_id;
   check(versions.length === 1 && versions[0]?.percentage === 100 && typeof id === "string" && uuid.test(id), "sole_serving");
+  return versionAt(get, name, id);
+}
+async function versionAt(get: Read, name: string, id: string) {
+  const prefix = "/workers/scripts/" + name;
   const version = row(await get(prefix + "/versions/" + id));
   check(version.id === id, "version");
   const resources = row(version.resources);
   return { id, bindings: rows(resources.bindings), runtime: row(resources.script_runtime),
+    script: row(resources.script),
     message: row(version.annotations)["workers/message"] };
 }
 type Active = Awaited<ReturnType<typeof active>>;
+type PrivateRole = "authority" | "host";
+
+/** A code refresh may change the script etag, but not its authority or runtime. */
+export function assertCustomerCodeOnlyVersion(before: Active, after: Active, role: PrivateRole): void {
+  const named = role === "host"
+    ? [{ name: className, handlers: ["class"] }]
+    : [];
+  check(isDeepStrictEqual(before.script.handlers, ["fetch"]) &&
+    isDeepStrictEqual(before.script.named_handlers, named) &&
+    isDeepStrictEqual(after.script.handlers, before.script.handlers) &&
+    isDeepStrictEqual(after.script.named_handlers, before.script.named_handlers) &&
+    before.script.last_deployed_from === "wrangler" &&
+    after.script.last_deployed_from === before.script.last_deployed_from &&
+    isDeepStrictEqual(after.bindings, before.bindings) &&
+    isDeepStrictEqual(after.runtime, before.runtime), "code_only_settings_changed");
+}
+
+function reviewedPrivateBundle(live: Active): string {
+  check(typeof live.message === "string" &&
+    /^customer staging sha256:[a-f0-9]{64}$/u.test(live.message), "prior_bundle_unreviewed");
+  return live.message;
+}
 
 /** Workers with no routes are reported as either explicit null or an empty
  * array. Missing inventory and every other response remain unproven. */
@@ -227,7 +254,7 @@ function committedSource(): string {
 }
 
 async function upload(config: { name: string }, bytes: Uint8Array, id: string, token: string,
-  create?: () => Promise<void>) {
+  create?: () => Promise<void>, code?: { get: Read; role: PrivateRole; prior: Active }) {
   const wrangler = process.env.TAKOSUMI_CONTAINER_WRANGLER;
   const tmp = process.env.TMPDIR;
   check(wrangler && isAbsolute(wrangler) && tmp && isAbsolute(tmp) &&
@@ -247,16 +274,45 @@ async function upload(config: { name: string }, bytes: Uint8Array, id: string, t
       "--message", "customer staging " + sha(bytes)];
     const dry = run(...args, "--dry-run", "--outdir", "bundle");
     check(dry.status === 0, "invalid_" + (config.name === host ? "host" : "authority") + "_bundle");
+    const codeArgs = ["versions", "upload", "index.mjs", "--no-bundle", "--config", "wrangler.json",
+      "--strict", "--message", "customer staging " + sha(bytes)];
+    if (code) {
+      const codeDry = run(...codeArgs, "--dry-run", "--outdir", "bundle-version");
+      check(codeDry.status === 0, "invalid_code_bundle");
+    }
     if (!create) return;
     await create();
-    const result = run(...args);
-    check(result.status === 0, "upload_unknown_inspect_before_retry");
+    if (!code) {
+      const result = run(...args);
+      check(result.status === 0, "upload_unknown_inspect_before_retry");
+      return;
+    }
+    // Upload an immutable non-serving Version first. A code candidate with a
+    // changed binding, Container, namespace, handler, or migration is never
+    // activated. Recheck the serving predecessor before the explicit cutover.
+    const tag = "customer-code-" + randomBytes(16).toString("hex");
+    const uploaded = run(...codeArgs, "--tag", tag);
+    check(uploaded.status === 0, "code_upload_unknown_inspect_before_retry");
+    const matches = [...`${uploaded.stdout}\n${uploaded.stderr}`.matchAll(
+      /(?:^|\n)Worker Version ID:\s*([a-f0-9-]{36})(?:\r?$)/gmu)];
+    const candidateId = matches[0]?.[1];
+    check(matches.length === 1 && candidateId && uuid.test(candidateId), "code_candidate_unknown");
+    const candidate = await versionAt(code.get, config.name, candidateId);
+    check(candidate.message === "customer staging " + sha(bytes), "code_candidate_identity");
+    assertCustomerCodeOnlyVersion(code.prior, candidate, code.role);
+    await create();
+    const activated = run("versions", "deploy", candidateId + "@100%", "--config", "wrangler.json",
+      "--message", "customer staging " + sha(bytes), "--yes");
+    check(activated.status === 0, "code_activation_unknown_inspect_before_retry");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 export async function runCustomerStaging(args: string[]) {
+  if (args[0] === "code-plan" || args[0] === "code-update") {
+    return runCustomerStagingCode(args);
+  }
   const [action, pinArg, file, digestArg, confirmation, reviewerArg, reviewer] = args;
   const plan = action === "plan";
   check((plan && args.length === 3 || (action === "authority" || action === "host") && args.length === 7 &&
@@ -313,6 +369,83 @@ export async function runCustomerStaging(args: string[]) {
       const version = await active(get, after.config[action].name);
       check(version.id === after.current[action] && version.message === "customer staging " + sha(bytes), "upload_identity");
       console.log(JSON.stringify({ stage: action, version: version.id, status: "private-ready", reviewer, commit, confirmation }));
+    } finally {
+      rmdirSync(lock);
+    }
+  } catch (error) {
+    if (error instanceof Error && /^customer_staging_[a-z0-9_]+$/u.test(error.message)) throw error;
+    throw new Error("customer_staging_inspect_state");
+  }
+}
+
+/** Refresh only the code bytes of one existing private staging Worker. The
+ * bootstrap path remains create-only, and this path never creates a Worker. */
+export async function runCustomerStagingCode(args: string[]) {
+  const [action, roleFlag, roleValue, pinFlag, file, predecessorFlag, predecessor,
+    confirmationFlag, confirmation, reviewerFlag, reviewer] = args;
+  const plan = action === "code-plan";
+  check((plan && args.length === 5 || action === "code-update" && args.length === 11 &&
+    predecessorFlag === "--predecessor" && uuid.test(predecessor ?? "") &&
+    confirmationFlag === "--confirmation" && image.test(confirmation ?? "") &&
+    reviewerFlag === "--reviewer" && /^operator:[a-zA-Z0-9._@-]{3,128}$/u.test(reviewer ?? "")) &&
+    roleFlag === "--role" && (roleValue === "authority" || roleValue === "host") &&
+    pinFlag === "--pin" && file && isAbsolute(file), "code_arguments");
+  const role = roleValue as PrivateRole;
+  try {
+    const stat = lstatSync(file);
+    check(stat.isFile() && stat.nlink === 1 && (stat.mode & 0o077) === 0 &&
+      stat.size < 16384 && !realpathSync(file).startsWith(root + sep), "operator_pin");
+    const pin = row(JSON.parse(readFileSync(file, "utf8")));
+    const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+    const token = process.env.CLOUDFLARE_API_TOKEN;
+    check(account && /^[0-9a-f]{32}$/u.test(account) && account === pin.accountId &&
+      token && /^[!-~]{1,4096}$/u.test(token), "credentials");
+    const commit = committedSource();
+    const get = reader(account, token);
+    const [bytes, before] = await Promise.all([bundle(role), inventory(get, account, pin)]);
+    check(before.current.authority && before.current.host, "code_requires_existing_pair");
+    const config = before.config[role];
+    const prior = await active(get, config.name);
+    check(prior.id === before.current[role], "code_predecessor_changed");
+    const priorMessage = reviewedPrivateBundle(prior);
+    // Confirm that the existing Worker has the expected handler role before
+    // even preparing an update. Every other setting is read back unchanged.
+    assertCustomerCodeOnlyVersion(prior, prior, role);
+    const candidateDigest = sha(bytes);
+    check(priorMessage !== "customer staging " + candidateDigest, "code_unchanged");
+    const seal = sha(stableStringify({ role, commit, candidateDigest, before, prior }));
+    if (plan) {
+      await upload(config, bytes, account, token, undefined, { get, role, prior });
+      return console.log(JSON.stringify({ action: "code-update", role, commit,
+        predecessor: prior.id, priorBundle: priorMessage.slice("customer staging ".length),
+        candidateBundle: candidateDigest, confirmation: seal }));
+    }
+    check(predecessor === prior.id && confirmation === seal, "code_changed");
+    const lockRoot = join(homedir(), ".local", "state", "takos");
+    mkdirSync(lockRoot, { recursive: true, mode: 0o700 });
+    const lock = join(lockRoot, "customer-container-staging.lock");
+    mkdirSync(lock, { mode: 0o700 });
+    try {
+      const preflight = async () => {
+        check(committedSource() === commit &&
+          isDeepStrictEqual(await inventory(get, account, pin), before) &&
+          isDeepStrictEqual(await active(get, config.name), prior), "code_drift");
+      };
+      await upload(config, bytes, account, token, preflight, { get, role, prior });
+      const after = await inventory(get, account, pin);
+      const other: PrivateRole = role === "host" ? "authority" : "host";
+      check(after.current[role] && after.current[role] !== prior.id &&
+        after.current[other] === before.current[other] &&
+        after.platformVersion === before.platformVersion &&
+        after.computeVersion === before.computeVersion &&
+        isDeepStrictEqual(after.config, before.config), "code_incomplete");
+      const updated = await active(get, config.name);
+      check(updated.id === after.current[role] &&
+        updated.message === "customer staging " + candidateDigest, "code_identity");
+      assertCustomerCodeOnlyVersion(prior, updated, role);
+      console.log(JSON.stringify({ stage: role, predecessor: prior.id,
+        version: updated.id, bundle: candidateDigest, status: "private-code-ready",
+        reviewer, commit, confirmation: seal }));
     } finally {
       rmdirSync(lock);
     }
