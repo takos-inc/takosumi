@@ -1378,6 +1378,7 @@ async function paidInstallBudgetAtCreate(
   const createScope = review.createScope;
   if (acknowledged.createWhenReady === true &&
     (!installSource || !createScope || createScope.runnerProfileId !== preparation.runnerProfileId ||
+      installSource.ref !== createScope.sourceCommit ||
       !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(createScope.sourceCommit) ||
       !CONNECTION_REFERENCE_PATTERN.test(createScope.connectionId) ||
       !Number.isSafeInteger(createScope.maxAdditions) || createScope.maxAdditions < 1 ||

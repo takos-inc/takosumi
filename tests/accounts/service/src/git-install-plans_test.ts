@@ -1504,7 +1504,8 @@ test("combined first-create consent hands one fixed release and chosen connectio
     expectedRevision: 0, runnerProfileId: profile,
   });
   const createBody = {
-    ...attemptBody(), options: { runnerProfileId: profile }, executionReview: {
+    ...attemptBody(), source: { ...attemptBody().source, ref: "a".repeat(40) },
+    options: { runnerProfileId: profile }, executionReview: {
       runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
       priceReviewId: "review-source-01", acknowledged: true, totalInstallMaximumMicros: 200_000,
       createWhenReady: true,
@@ -1517,6 +1518,12 @@ test("combined first-create consent hands one fixed release and chosen connectio
     .toEqual([409, "automatic_create_unavailable"]);
   expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
   offeredCreateScope = createScope;
+  const mutableRef = await fixture.requestAsSession(endpoint, "POST", {
+    ...createBody, source: { ...createBody.source, ref: "main" },
+  }, undefined, undefined, "mutable-ref-create-consent");
+  expect([mutableRef.status, (await mutableRef.json()).error.code])
+    .toEqual([409, "automatic_create_unavailable"]);
+  expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
   const created = await create();
   expect(created.status).toBe(201);
   const createdPlan = (await created.json()).installPlan;
