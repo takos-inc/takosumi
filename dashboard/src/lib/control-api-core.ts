@@ -754,6 +754,8 @@ export interface AccessibleApp {
   readonly applied?: boolean;
   readonly state: CapsuleAppView["state"] | "update_available";
   readonly primaryAction: CapsuleAppView["primaryAction"];
+  /** A verified registration issue. Contains no issuer URL or client ID. */
+  readonly signInIssue?: "issuer_changed";
   /** Authorized launcher metadata, absent only on older servers. */
   readonly screens?: CapsuleAppView["screens"];
   readonly incomplete?: CapsuleAppView["incomplete"];

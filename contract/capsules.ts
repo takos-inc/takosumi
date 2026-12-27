@@ -729,6 +729,8 @@ export type CapsuleAppAction = (typeof CAPSULE_APP_ACTIONS)[number];
  *   openable (a dead-lettered materialization).
  * - `uninstall_scheduled`: warning only; the app will be destroyed at
  *   `uninstall.scheduled.deleteAfter` unless cancelled.
+ * - `oidc_issuer_mismatch`: a live app's Takosumi-managed OIDC client is
+ *   registered with an issuer different from the trusted app-login issuer.
  */
 export const CAPSULE_APP_PROBLEM_CODES = [
   "connection_unavailable",
@@ -745,6 +747,7 @@ export const CAPSULE_APP_PROBLEM_CODES = [
   "drift_detected",
   "interface_link_approval_pending",
   "uninstall_scheduled",
+  "oidc_issuer_mismatch",
 ] as const;
 export type CapsuleAppProblemCode = (typeof CAPSULE_APP_PROBLEM_CODES)[number];
 
@@ -1044,6 +1047,7 @@ export interface CapsuleAppUninstall {
 /** Parts of the view the control plane could not read for this response. */
 export type CapsuleAppIncompleteSection =
   | "display"
+  | "identity"
   | "screens"
   | "version"
   | "links"

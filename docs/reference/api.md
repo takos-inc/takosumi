@@ -750,10 +750,28 @@ a window of Workspace-wide Runs.
 - `primaryAction`: `open` / `view_resources` / `review` / `retry` /
   `retry_screen` / `fix_connection` / `fix_interface_link` / `continue_install` /
   `cancel_uninstall` / `uninstall_now` / `reinstall` / `none` (`review_interface_link` is a problem card's own action and never the `primaryAction`)
-- `problems[].code`, in priority order: `connection_unavailable` /
-  `interface_link_unavailable` / `uninstall_failed` / `uninstall_blocked` / `policy_blocked` / `run_failed` /
-  `capsule_error` / `install_incomplete` / `screen_unavailable` /
-  `interface_link_degraded` / `interface_link_unset` / `interface_link_approval_pending` / `uninstall_scheduled` (`interface_link_degraded`, `interface_link_unset` and `uninstall_scheduled` are warnings; `interface_link_approval_pending` is `info` on the provider app for a link request the caller may approve, points at `review_interface_link`, and never decides the `primaryAction`)
+- `problems[].code` follows the priority in `CAPSULE_APP_PROBLEM_CODES`.
+  The codes are `connection_unavailable`, `uninstall_failed`, `uninstall_blocked`,
+  `policy_blocked`, `run_failed`, `capsule_error`, `install_incomplete`,
+  `interface_link_unavailable`, `screen_unavailable`, `interface_link_degraded`,
+  `interface_link_unset`, `drift_detected`, `interface_link_approval_pending`,
+  `uninstall_scheduled` and `oidc_issuer_mismatch`.
+
+The first error takes precedence over warnings such as `interface_link_degraded`,
+`interface_link_unset` and `uninstall_scheduled`. A provider app shows an
+incoming `interface_link_approval_pending` request as `info`. It has its own
+`review_interface_link` action and never decides the primary action.
+
+On deployments with an explicitly configured app sign-in issuer, a confirmed
+`oidc_issuer_mismatch` means that a live, applied app's managed login
+registration still points to a different issuer. When this is the primary
+error, the view reports `needs_attention` with primary action `none`.
+The authorized Home summary includes `signInIssue: "issuer_changed"` in
+that case. The tile leads to the explanation while the app page retains
+the already authorized screens. A failed registration read adds `identity`
+to `incomplete` and does not establish a mismatch. Neither response adds a
+client ID, issuer URL, account identity or credential. Viewing this notice
+does not edit the registration, change owners or start a Run.
 
 The view also lists every launchable screen (`screens`), the adopted version and
 the newest snapshot of the same ref (`version.current`, `version.latest`,

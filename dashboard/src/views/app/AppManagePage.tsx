@@ -1168,6 +1168,9 @@ function AppManageContent({ page: props, reads, homeLink }: {
                   <Show when={appViewIncomplete(view(), "screens")}>
                     <p class="ap-muted" role="alert" data-incomplete="screens">{t("app.incomplete.screens")}</p>
                   </Show>
+                  <Show when={appViewIncomplete(view(), "identity")}>
+                    <p class="ap-muted" role="status" data-incomplete="identity">{t("app.incomplete.identity")}</p>
+                  </Show>
                   <Show when={appViewIncomplete(view(), "display") && !installConfigValue()}>
                     <p class="ap-muted" role="status" data-incomplete="display">{t("app.incomplete.display")}</p>
                   </Show>

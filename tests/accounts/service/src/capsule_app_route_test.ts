@@ -7,7 +7,7 @@ import type { ListRunsResponse } from "takosumi-contract/runs";
 import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
 import { handleAuthenticatedControlRoute, handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
-import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
+import { InMemoryAccountsStore, type OidcClientRecord } from "../../../../accounts/service/src/store.ts";
 import { createTakosumiService } from "../../../../core/bootstrap.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import type { CapsuleInterfaceMaterializationFailure } from "../../../../core/domains/interfaces/materialization_intent_failures.ts";
@@ -49,6 +49,7 @@ async function fixture(options: {
   readonly requiredInterfaces?: readonly CapsuleRequiredInterface[];
   readonly trustedNativeClients?: readonly TrustedNativeClient[];
   readonly issuer?: string;
+  readonly appSignInIssuer?: string;
 } = {}) {
   const ledger = new InMemoryOpenTofuControlStore();
   const seeded = await seedCapsuleModel(ledger, {
@@ -108,6 +109,7 @@ async function fixture(options: {
       operations,
       ...(options.trustedNativeClients ? { trustedNativeClients: options.trustedNativeClients } : {}),
       ...(options.issuer ? { issuer: options.issuer } : {}),
+      ...(options.appSignInIssuer ? { appSignInIssuer: options.appSignInIssuer } : {}),
     });
     expect(response).toBeDefined();
     return response!;
@@ -118,6 +120,38 @@ async function fixture(options: {
     return ((await response.json()) as { app: CapsuleAppView }).app;
   }
   return { ledger, core, seeded, request, app, owner, stranger, interfaceStores, accounts, operations };
+}
+
+async function configureManagedOidc(
+  h: Awaited<ReturnType<typeof fixture>>,
+  issuerUrl: string,
+  capsuleId = CAPSULE,
+): Promise<OidcClientRecord> {
+  await h.ledger.putInstallConfig({
+    ...h.seeded.installConfig,
+    installExperience: {
+      projections: [{
+        kind: "oidc_client",
+        variables: { issuerUrl: "TAKOSUMI_ACCOUNTS_ISSUER" },
+        callbackPath: "/auth/oidc/callback",
+        scopes: ["openid", "profile"],
+      }],
+    },
+  });
+  const registration: OidcClientRecord = {
+    clientId: "tko_app_route_oidc",
+    capsuleId,
+    namespacePath: "identity.oidc",
+    issuerUrl,
+    redirectUris: [`https://app.example.test/auth/oidc/callback`],
+    allowedScopes: ["openid", "profile"],
+    subjectMode: "pairwise",
+    tokenEndpointAuthMethod: "none",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  h.accounts.saveOidcClient(registration);
+  return registration;
 }
 
 test("app detail projects the authorized browser role without reading the account app list", async () => {
@@ -167,6 +201,134 @@ test("app detail projects the authorized browser role without reading the accoun
   expect((await h.app()).viewerRole).toBeNull();
   expect((await h.app(h.stranger)).viewerRole).toBeNull();
   expect(listReads).toBe(0);
+});
+
+test("a mismatched managed OIDC issuer is reported value-free on app and Home reads", async () => {
+  const expectedIssuer = "https://auth.example.test";
+  const oldIssuer = "https://app.example.test";
+  const h = await fixture({ appSignInIssuer: expectedIssuer });
+  await configureManagedOidc(h, oldIssuer);
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+
+  const appResponse = await h.request("/app");
+  expect(appResponse.status).toBe(200);
+  const appBody = await appResponse.text();
+  expect(appBody).toContain('"code":"oidc_issuer_mismatch"');
+  expect(appBody).not.toContain(oldIssuer);
+  expect(appBody).not.toContain(expectedIssuer);
+  expect(appBody).not.toContain("tko_app_route_oidc");
+
+  const url = new URL(`${ORIGIN}/api/v1/apps?projection=home`);
+  const homeResponse = await handleControlRoute({
+    request: new Request(url, { headers: { cookie: h.owner } }),
+    url,
+    store: h.accounts,
+    operations: h.operations,
+    appSignInIssuer: expectedIssuer,
+  });
+  expect(homeResponse?.status).toBe(200);
+  const homeBody = await homeResponse!.text();
+  expect(homeBody).toContain('"signInIssue":"issuer_changed"');
+  expect(homeBody).not.toContain(oldIssuer);
+  expect(homeBody).not.toContain(expectedIssuer);
+  expect(homeBody).not.toContain("tko_app_route_oidc");
+});
+
+test("the trusted dedicated app-login issuer avoids request-origin false positives and ignores absent registration", async () => {
+  const expectedIssuer = "https://auth.example.test";
+  const h = await fixture({ appSignInIssuer: expectedIssuer });
+  // The Control request is served at ORIGIN, while the same dedicated issuer
+  // is what the managed OIDC client actually uses.
+  await configureManagedOidc(h, expectedIssuer);
+  expect((await h.app()).problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
+
+  const missing = await fixture({ appSignInIssuer: expectedIssuer });
+  await missing.ledger.putInstallConfig({
+    ...missing.seeded.installConfig,
+    installExperience: {
+      projections: [{
+        kind: "oidc_client",
+        variables: { issuerUrl: "TAKOSUMI_ACCOUNTS_ISSUER" },
+        callbackPath: "/auth/oidc/callback",
+        scopes: ["openid", "profile"],
+      }],
+    },
+  });
+  const app = await missing.app();
+  expect(app.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
+  expect(app.incomplete ?? []).not.toContain("identity");
+});
+
+test("OIDC registration read failure is incomplete only for a declared live managed OIDC app", async () => {
+  const h = await fixture({ appSignInIssuer: "https://auth.example.test" });
+  await h.ledger.putInstallConfig({
+    ...h.seeded.installConfig,
+    installExperience: {
+      projections: [{
+        kind: "oidc_client",
+        variables: { issuerUrl: "TAKOSUMI_ACCOUNTS_ISSUER" },
+        callbackPath: "/auth/oidc/callback",
+        scopes: ["openid", "profile"],
+      }],
+    },
+  });
+  h.accounts.findOidcClientForCapsule = () => { throw new Error("accounts lookup failed"); };
+  const app = await h.app();
+  expect(app.incomplete).toContain("identity");
+  expect(app.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
+  expect(app.primaryAction).toBe("view_resources");
+
+  const noManagedOidc = await fixture({ appSignInIssuer: "https://auth.example.test" });
+  let lookups = 0;
+  noManagedOidc.accounts.findOidcClientForCapsule = () => {
+    lookups += 1;
+    throw new Error("must not inspect non-OIDC apps");
+  };
+  expect((await noManagedOidc.app()).incomplete ?? []).not.toContain("identity");
+  expect(lookups).toBe(0);
+});
+
+test("a binding-only managed app checks its issuer only after access and explicit issuer selection", async () => {
+  const h = await fixture({ appSignInIssuer: "https://auth.example.test" });
+  const registered = await configureManagedOidc(h, "https://old.example.test");
+  await h.ledger.putInstallConfig({
+    ...h.seeded.installConfig,
+    runtimeBindingMaterialization: {
+      contract: "takosumi.runtime-binding-profile/v2",
+      oidcClient: {
+        issuerBinding: "ISSUER", clientIdBinding: "CLIENT", ownerSubjectBinding: "OWNER",
+        redirectUriBinding: "REDIRECT", callbackPath: "/auth/oidc/callback",
+      },
+    },
+  });
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  let lookups = 0;
+  h.accounts.findOidcClientForCapsule = () => { lookups++; return registered; };
+  expect((await h.request("/app", h.stranger)).status).toBe(403);
+  expect(lookups).toBe(0);
+  expect((await h.app()).problems.map((p) => p.code)).toContain("oidc_issuer_mismatch");
+  expect(lookups).toBe(1);
+  const local = await fixture({ issuer: "https://platform.example.test" });
+  await configureManagedOidc(local, "https://external.example.test");
+  local.accounts.findOidcClientForCapsule = () => { throw new Error("unrelated issuer"); };
+  const view = await local.app();
+  expect(view.incomplete ?? []).not.toContain("identity");
+  expect(view.problems.map((p) => p.code)).not.toContain("oidc_issuer_mismatch");
+});
+
+test("malformed or misbound OIDC registration evidence stays incomplete instead of becoming a mismatch", async () => {
+  const h = await fixture({ appSignInIssuer: "https://auth.example.test" });
+  const registered = await configureManagedOidc(h, "https://old-auth.example.test");
+  h.accounts.findOidcClientForCapsule = () => ({ ...registered, capsuleId: "cap_someone_else" });
+  const app = await h.app();
+  expect(app.incomplete).toContain("identity");
+  expect(app.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
 });
 
 test("Capsule GET uses the App name for a direct Git install with a generated technical name", async () => {

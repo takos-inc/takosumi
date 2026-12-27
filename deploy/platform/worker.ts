@@ -2381,6 +2381,11 @@ export async function handlePlatformSharedAuthControlRequest(
     const oauthCallback = connectionOAuthCallbackHelperId(url.pathname, request.method);
     const controlOptions = () => ({
       ...platformLegacyWorkspaceSunsetOption(env),
+      // Only the validated direct RP uses the dedicated app issuer. The
+      // legacy platform origin and self-hosted providers have no such signal.
+      ...(externalOidcConfigured(env) && env.TAKOSUMI_SHARED_AUTH_ISSUER &&
+          env.TAKOSUMI_SHARED_AUTH_ISSUER === env.TAKOSUMI_ACCOUNTS_ISSUER
+        ? { appSignInIssuer: env.TAKOSUMI_SHARED_AUTH_ISSUER } : {}),
       ...(parseAppOwnershipMutationsFrozen(env.TAKOSUMI_APP_OWNERSHIP_MUTATIONS) ? { appOwnershipMutationsFrozen: true } : {}),
       trustedNativeClients: trustedNativeClientsFromEnv(env.TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS),
       ...platformActivityCursorSealerOption(env),

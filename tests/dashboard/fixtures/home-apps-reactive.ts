@@ -105,6 +105,7 @@ test("complete connection-attention rows keep their screens and never trigger a 
     if (url.pathname !== "/api/v1/apps") throw new Error("unexpected detail read");
     return Response.json({ projection: "home", apps: [
       { ...app("healthy"), applied: true, screens },
+      { ...app("old-login"), applied: true, state: "needs_attention", primaryAction: "none", signInIssue: "issuer_changed", screens },
       { ...app("old-open"), applied: true, state: "needs_attention", primaryAction: "fix_connection", screens },
       { ...app("old-no-screen"), applied: true, state: "needs_attention", primaryAction: "fix_connection" },
     ] });
@@ -118,7 +119,7 @@ test("complete connection-attention rows keep their screens and never trigger a 
       expect(calls).toEqual(["/api/v1/apps"]);
       expect(home.failedScreens()).toBe(false);
       expect(home.apps().map((row) => [row.id, row.attention, row.needsScreenRead, row.surfaces.length]))
-        .toEqual([["healthy", undefined, false, 1], ["old-no-screen", "connection", false, 0],
+        .toEqual([["healthy", undefined, false, 1], ["old-login", "sign_in", false, 1], ["old-no-screen", "connection", false, 0],
           ["old-open", "connection", false, 1]]);
     } finally { dispose(); }
   });

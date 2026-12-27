@@ -15,6 +15,7 @@ export const enAppOverview: Record<keyof typeof jaAppOverview, string> = {
   "app.history.title": "History",
   "app.homeShortcut.add": "Add to device home screen",
   "app.homeShortcut.addFor": "Add {name} to device home screen",
+  "app.incomplete.identity": "We couldn’t check this app’s sign-in settings. Try reopening this page later.",
   "app.incomplete.display": "Couldn't read its store name.",
   "app.installedNotice": "Installed. From here you can open it, update it, change its settings, or uninstall it.",
   "app.jump.appSettings": "App settings",

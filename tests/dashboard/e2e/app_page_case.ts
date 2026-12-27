@@ -151,6 +151,56 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
   test.describe("Installed app page", () => {
     test.skip(mode !== "portable", "deterministic app page fixture; not production evidence");
 
+    test("an old sign-in destination explains recovery on the app page without a paid retry", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const requests: string[] = [];
+      let reads = 0;
+      let role: "owner" | "member" = "owner";
+      let unavailable = false;
+      const screens = [{ interfaceId: "if_repository_home", name: "Home", url: PORTABLE_EXPECTATIONS.appUrl }];
+      const problem = { code: "oidc_issuer_mismatch", severity: "error" };
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/api/v1/") && request.method() !== "GET") requests.push(pathname);
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        projection: "home", apps: [{ ...PORTABLE_APPS[0], capsuleId: CAPSULE_ID, role, applied: true, screens,
+          state: "needs_attention", primaryAction: "none", signInIssue: "issuer_changed" }],
+      } }));
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, async route => {
+        reads++;
+        await route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          viewerRole: role, screens,
+          ...(unavailable ? { incomplete: ["identity"] } :
+            { state: "needs_attention", primaryAction: "none", problems: [problem] }),
+        }) } });
+      });
+      await page.goto("/");
+      const tile = page.getByTestId("home-app").filter({ hasText: "ログイン設定を確認" });
+      await expect(tile).toBeVisible();
+      expect(reads).toBe(0);
+      const link = tile.locator("a.av-tile");
+      await expect(link).toHaveAttribute("href", `/apps/${CAPSULE_ID}#attention`);
+      await expect(link).not.toHaveAttribute("target", "_blank");
+      await link.click();
+      const notice = page.locator('[data-problem="oidc_issuer_mismatch"]');
+      await expect(notice).toContainText("アプリを削除せず");
+      await expect(notice.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
+      await expect(notice.getByRole("button")).toHaveCount(0);
+      await expectNoHorizontalOverflow(page, "Sign-in migration at mobile width");
+      role = "member";
+      await page.reload();
+      await expect(notice).toContainText("アプリの所有者にお知らせください");
+      await expect(notice.getByRole("link")).toHaveCount(0);
+      unavailable = true;
+      await page.goto(`/apps/${CAPSULE_ID}`);
+      await expect(page.locator('[data-incomplete="identity"]')).toContainText("ログイン設定を確認できませんでした");
+      await expect(notice).toHaveCount(0);
+      await expect(page.getByTestId("app-primary").getByRole("link").first()).toBeVisible();
+      expect(requests).toEqual([]);
+    });
+
     test("app management uses the detail viewer role without scanning the app list", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const listReads: string[] = [];
@@ -7757,7 +7807,7 @@ function registerPhoneOpenCases() {
 
       empty = true;
       await page.goto("/", { waitUntil: "domcontentloaded" });
-      await expect(page.getByTestId("home-apps")).toContainText("Pick an app from the Store to get started on your own cloud in minutes.");
+      await expect(page.getByTestId("home-apps")).toContainText("Choose an app and a cloud in the Store.");
       expect(errors).toEqual([]);
     });
 

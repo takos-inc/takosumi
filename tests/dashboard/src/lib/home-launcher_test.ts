@@ -33,6 +33,23 @@ describe("Home launcher tiles", () => {
     }
     expect(homeSummaryAttention({ state: "needs_attention", primaryAction: "retry" })).toBeUndefined();
   });
+  test("a confirmed old sign-in route leads to the app page and cannot hide a stronger repair", () => {
+    const issue = { state: "needs_attention", primaryAction: "none", signInIssue: "issuer_changed" } as const;
+    const attention = homeSummaryAttention(issue);
+    expect(attention).toBe("sign_in");
+    expect(homeAppOpens({ ...row("Journal", "needs_attention", true), attention })).toBeFalse();
+    expect(homeSummaryAttention({ ...issue, primaryAction: "fix_connection" })).toBe("connection");
+    expect(homeSummaryAttention({ ...issue, state: "installed" })).toBeUndefined();
+    expect(homeSummaryAttention({ state: issue.state, primaryAction: "none" })).toBeUndefined();
+    const view = { state: issue.state, status: "active", applied: true, viewerRole: "owner", primaryAction: "none",
+      uninstall: { mode: "scheduled", impact: { usedBy: [] } },
+      problems: [{ code: "oidc_issuer_mismatch", severity: "error" }],
+    } as const;
+    expect(homeAttention(view)).toBe("sign_in");
+    expect(homeAttention({ ...view, problems: [], incomplete: ["identity"] })).toBeUndefined();
+    expect(homeAttention({ ...view, primaryAction: "fix_connection" })).toBe("connection");
+  });
+
   test("a tile opens the app only with an authorized screen and a healthy usable state", () => {
     expect(homeAppOpens(row("Office", "ready", true))).toBe(true);
     expect(homeAppOpens(row("Blog", "update_available", true))).toBe(true);

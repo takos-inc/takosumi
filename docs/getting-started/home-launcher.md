@@ -8,6 +8,12 @@ new tab too. You declare it in the repository's `.well-known/takosumi.json`
 An app without this declaration also gets a tile on the home screen, but its tile opens the app's
 page instead of a screen.
 
+If Home shows **Check sign-in**, open the tile for details. An app that
+still uses an old Takosumi sign-in address needs help from the operator
+before new sign-ins can work. If you own the app, keep it installed and use
+**Find support**. Give the operator the app name. Never share a login link
+or token. If the app is shared with you, tell its owner.
+
 ## What you need
 
 1. An OpenTofu `output` that returns the screen's URL

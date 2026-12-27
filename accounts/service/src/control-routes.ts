@@ -249,6 +249,8 @@ interface ControlRouteContext {
     ControlPlaneOperations | undefined
   >;
   readonly issuer?: string;
+  /** Trusted dedicated login issuer for managed app OIDC; never request-derived. */
+  readonly appSignInIssuer?: string;
   /** Staging product composition where a caller presents an Accounts PAT. */
   readonly sharedPersonalAccessToken?: true;
   readonly runStreamTiming?: RunStreamTiming;
@@ -718,6 +720,7 @@ async function dispatchAuthenticatedControlRouteForSession(
             : {}),
           ...(context.diagnostics ? { diagnostics: context.diagnostics } : {}),
           ...(context.issuer ? { issuer: context.issuer } : {}),
+          ...(context.appSignInIssuer ? { appSignInIssuer: context.appSignInIssuer } : {}),
           ...(context.runStreamTiming ? { runStreamTiming: context.runStreamTiming } : {}),
           ...(context.assertActive ? { assertActive: context.assertActive } : {}),
           ...(context.withinRunReadDeadline ? { withinRunReadDeadline: context.withinRunReadDeadline } : {}),
@@ -919,6 +922,8 @@ interface DispatchInput {
   readonly officialManagementAuthorization?: OfficialManagementAuthorization;
   readonly resolveTakoformV1ApprovedAllowance?: ControlRouteContext["resolveTakoformV1ApprovedAllowance"];
   readonly issuer?: string;
+  /** Trusted dedicated login issuer for managed app OIDC; never request-derived. */
+  readonly appSignInIssuer?: string;
   readonly session: ControlSession;
   readonly runStreamTiming?: RunStreamTiming;
   readonly assertActive?: () => void;
@@ -961,6 +966,7 @@ async function dispatch(input: DispatchInput): Promise<Response> {
         : {}),
       ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
       ...(input.issuer ? { issuer: input.issuer } : {}),
+      ...(input.appSignInIssuer ? { appSignInIssuer: input.appSignInIssuer } : {}),
       ...(input.runStreamTiming ? { runStreamTiming: input.runStreamTiming } : {}),
       ...(input.assertActive ? { assertActive: input.assertActive } : {}),
       ...(input.withinRunReadDeadline ? { withinRunReadDeadline: input.withinRunReadDeadline } : {}),

@@ -522,6 +522,14 @@ that the same person owns an existing application account. Confirm the deployed
 client, redirect, current owner, privileges and application-side account mapping
 before changing a registration. Never merge accounts by email.
 
+In the direct shared sign-in configuration, the authorized
+[app overview](../reference/api.md) checks the managed registration for
+applied active and stale apps. An issuer change takes the user to the app
+page. Owners can open Support from the notice. Ask for the app name and
+confirm the mapping privately. Never request an authorization URL, token
+or password. Reinstalling or relinking a cloud account cannot establish
+that mapping. If the registration lookup fails, the app view marks the identity check as incomplete.
+
 Authorization checks the application registration against the serving issuer.
 New application codes and tokens record that issuer, and the live grant checks
 it again at exchange, refresh, UserInfo and introspection. Older credentials

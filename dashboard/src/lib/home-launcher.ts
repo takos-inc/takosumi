@@ -11,14 +11,15 @@
 import { runFailureMayAffectRuntime, type CapsuleAppView } from "takosumi-contract";
 import { type AppState, appStateRank, removalPending } from "./app-screens.ts";
 
-export type HomeAttention = "removal" | "connection" | "update" | "link" | "screen";
+export type HomeAttention = "removal" | "connection" | "update" | "link" | "screen" | "sign_in";
 
 /** The authenticated Home summary already decides these safe attention labels. */
 export function homeSummaryAttention(
-  summary: { readonly state: string; readonly primaryAction?: string },
+  summary: { readonly state: string; readonly primaryAction?: string; readonly signInIssue?: "issuer_changed" },
 ): HomeAttention | undefined {
   if (summary.state !== "needs_attention") return;
   switch (summary.primaryAction) {
+    case "none": return summary.signInIssue === "issuer_changed" ? "sign_in" : undefined;
     case "fix_connection": return "connection";
     case "fix_interface_link": return "link";
     case "retry_screen": return "screen";
@@ -38,6 +39,8 @@ export function homeAttention(view: Pick<CapsuleAppView,
   if (view.primaryAction === "fix_connection") return "connection";
   if (view.primaryAction === "fix_interface_link") return "link";
   if (view.primaryAction === "retry_screen") return "screen";
+  if (view.primaryAction === "none" &&
+    view.problems.find(problem => problem.severity === "error")?.code === "oidc_issuer_mismatch") return "sign_in";
   const run = view.latestRun;
   if (view.primaryAction !== "retry" || view.applied !== true || view.status !== "active" ||
     (view.viewerRole !== "owner" && view.viewerRole !== "member") ||

@@ -97,6 +97,8 @@ export interface CapsuleAppFacts {
    */
   readonly revisionPreparing: boolean;
   readonly connectionIssues: readonly CapsuleAppConnectionIssue[];
+  /** A trusted read proved a managed OIDC client remains on another issuer. */
+  readonly oidcIssuerMismatch?: boolean;
   /** Current outgoing requirements; absent when the supporting read failed. */
   readonly interfaceLinks?: readonly CapsuleAppLink[];
   /**
@@ -132,7 +134,7 @@ const PROBLEM_ACTION: Readonly<
   Record<
     Exclude<
       CapsuleAppProblemCode,
-      "uninstall_scheduled" | "uninstall_blocked" | "drift_detected"
+      "uninstall_scheduled" | "uninstall_blocked" | "drift_detected" | "oidc_issuer_mismatch"
     >,
     CapsuleAppAction
   >
@@ -335,6 +337,7 @@ function actionFor(
   const first = problems.find((problem) => problem.severity === "error");
   if (!first || first.code === "uninstall_scheduled" ||
     first.code === "drift_detected" ||
+    first.code === "oidc_issuer_mismatch" ||
     runRequiresStateCheck(first)) return "none";
   if (first.code === "uninstall_blocked") {
     return uninstallCancellable ? "cancel_uninstall" : "uninstall_now";
@@ -348,6 +351,13 @@ function status(
   problems: readonly CapsuleAppProblem[] = [],
 ): CapsuleAppStatus {
   return { state, primaryAction, problems: ordered(problems) };
+}
+
+function oidcIssuerMismatchProblem(facts: CapsuleAppFacts): CapsuleAppProblem | undefined {
+  return facts.oidcIssuerMismatch === true && capsuleIsApplied(facts.capsule) &&
+    (facts.capsule.status === "active" || facts.capsule.status === "stale")
+    ? { code: "oidc_issuer_mismatch", severity: "error" }
+    : undefined;
 }
 
 /** A Capsule inside the two-stage uninstall (`status: uninstalled`). */
@@ -484,8 +494,10 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
   if (capsule.status === "disabled") return status("stopped", "none");
 
   const preparing = facts.revisionPreparing;
+  const oidcMismatch = oidcIssuerMismatchProblem(facts);
   const problems: CapsuleAppProblem[] = [
     ...connectionProblems(facts.connectionIssues),
+    ...(oidcMismatch ? [oidcMismatch] : []),
     ...interfaceLinkProblems(facts.interfaceLinks),
     ...interfaceLinkRequestProblems(facts.interfaceLinkRequests),
   ];

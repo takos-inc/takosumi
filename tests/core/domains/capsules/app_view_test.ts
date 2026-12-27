@@ -643,6 +643,13 @@ const ROWS: readonly Row[] = [
     action: "reinstall",
     problems: [],
   },
+  {
+    name: "managed OIDC login issuer mismatch",
+    facts: facts({ oidcIssuerMismatch: true, screenCount: 1 }),
+    state: "needs_attention",
+    action: "none",
+    problems: ["oidc_issuer_mismatch"],
+  },
 ];
 
 for (const row of ROWS) {
@@ -1090,4 +1097,57 @@ test("honesty red lines are NEVER demoted or dismissible", () => {
     expect(problem?.severity, tc.name).toBe("error");
     expect(problem?.dismissible, tc.name).toBeUndefined();
   }
+});
+
+test("a verified app OIDC issuer mismatch blocks Open without hiding lifecycle or connection priority", () => {
+  const mismatch = facts({ oidcIssuerMismatch: true, screenCount: 1 });
+  expect(deriveCapsuleAppStatus(mismatch)).toMatchObject({
+    state: "needs_attention",
+    primaryAction: "none",
+    problems: [{ code: "oidc_issuer_mismatch", severity: "error" }],
+  });
+  expect(deriveCapsuleAppStatus(facts({
+    capsule: { ...APPLIED, status: "stale" },
+    oidcIssuerMismatch: true,
+    screenCount: 1,
+  })).problems.map((problem) => problem.code)).toContain("oidc_issuer_mismatch");
+
+  const connection = deriveCapsuleAppStatus(facts({
+    oidcIssuerMismatch: true,
+    screenCount: 1,
+    connectionIssues: [{ provider: "cloudflare", connectionId: "conn_missing", status: "missing" }],
+  }));
+  expect(connection).toMatchObject({ state: "needs_attention", primaryAction: "fix_connection" });
+  expect(connection.problems.map((problem) => problem.code)).toEqual([
+    "connection_unavailable", "oidc_issuer_mismatch",
+  ]);
+
+  const failedUpdate = deriveCapsuleAppStatus(facts({
+    oidcIssuerMismatch: true,
+    latestRun: run({ id: "update_failed", type: "apply", status: "failed", errorCode: "apply_failed" }),
+    screenCount: 1,
+  }));
+  expect(failedUpdate.state).toBe("needs_attention");
+  expect(failedUpdate.primaryAction).toBe("retry");
+  expect(failedUpdate.problems.map((problem) => problem.code)).toEqual([
+    "run_failed", "oidc_issuer_mismatch",
+  ]);
+
+  const preparing = deriveCapsuleAppStatus(facts({
+    oidcIssuerMismatch: true,
+    revisionPreparing: true,
+    screenCount: 1,
+  }));
+  expect(preparing.state).toBe("updating");
+  expect(preparing.primaryAction).toBe("none");
+  expect(preparing.problems.map((problem) => problem.code)).toContain("oidc_issuer_mismatch");
+
+  const stopped = deriveCapsuleAppStatus(facts({
+    capsule: { ...APPLIED, status: "disabled" }, oidcIssuerMismatch: true,
+  }));
+  expect(stopped).toMatchObject({ state: "stopped", primaryAction: "none", problems: [] });
+  const unapplied = deriveCapsuleAppStatus(facts({
+    capsule: UNAPPLIED, oidcIssuerMismatch: true,
+  }));
+  expect(unapplied.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
 });

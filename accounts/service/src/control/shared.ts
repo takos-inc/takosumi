@@ -213,6 +213,8 @@ export interface ControlDispatchContext {
     endpoint: string,
   ) => Promise<TakoformV1ApprovedAllowance | undefined>;
   readonly issuer?: string;
+  /** Trusted dedicated app-login issuer selected by composition; never request-derived. */
+  readonly appSignInIssuer?: string;
   readonly session: ControlSession;
   /** True when the legacy Workspace create/member compatibility surfaces are frozen. */
   readonly workspaceMutationsFrozen?: boolean;

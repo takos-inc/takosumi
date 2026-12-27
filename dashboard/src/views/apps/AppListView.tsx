@@ -851,6 +851,7 @@ function HomeAppTile(props: {
       case "connection": return { label: "apps.state.reconnect" as const, kind: "alert" };
       case "link": return { label: "apps.state.checkLink" as const, kind: "alert" };
       case "screen": return { label: "apps.state.checkScreen" as const, kind: "alert" };
+      case "sign_in": return { label: "apps.state.signInChanged" as const, kind: "alert" };
       case "update": return route() && !manageMode() ? undefined : STATE_MARK.needs_attention;
     }
     return STATE_MARK[props.app.state];

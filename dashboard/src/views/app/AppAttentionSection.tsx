@@ -443,6 +443,10 @@ export default function AppAttentionSection(props: {
             )}
           </Show>
         </Match>
+        <Match when={problem().code === "oidc_issuer_mismatch"}>
+          <strong>{t("app.problem.signInChanged")}</strong>
+          <p>{t(app().viewerRole === "owner" ? "app.problem.signInOwner" : "app.problem.signInMember")}</p>
+        </Match>
         <Match when={problem().code === "connection_unavailable"}>
           <strong>{t(connectionRecoveryCopy(problem().connectionStatus).title)}</strong>
           <Show
@@ -494,6 +498,9 @@ export default function AppAttentionSection(props: {
       </Switch>
       <div class="ap-row-actions">
         {actionButton(problem(), lead)}
+        <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>
+          <Button variant="secondary" href="/support">{t("app.problem.signInSupport")}</Button>
+        </Show>
         <Show when={problem().code === "drift_detected" && props.actions.reviewDrift}>
           <Button
             variant="secondary"

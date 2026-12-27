@@ -13,6 +13,7 @@ export const jaAppOverview = {
   "app.history.title": "履歴",
   "app.homeShortcut.add": "端末のホーム画面に追加",
   "app.homeShortcut.addFor": "{name} を端末のホーム画面に追加",
+  "app.incomplete.identity": "アプリのログイン設定を確認できませんでした。時間をおいてページを開き直してください。",
   "app.incomplete.display": "ストアの表示名を読み取れませんでした。",
   "app.installedNotice": "インストールしました。ここから開いたり、更新・設定の変更・アンインストールができます。",
   "app.jump.appSettings": "アプリ設定",

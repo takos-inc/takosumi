@@ -83,6 +83,12 @@ test("retired app issuer gives only top-level browser navigations safe localized
     const html = await response!.text();
     expect(html).toContain(expected);
     expect(html).toContain(language.startsWith("ja") ? "管理者" : "app owner");
+    expect(html).toContain(language.startsWith("ja") ? "アプリを削除せず" : "keep it installed");
+    expect(html).toContain(language.startsWith("ja") ? "URLは共有せず" : "without sharing its address");
+    const nonce = html.match(/<style nonce="([0-9a-f]{32})">/u)?.[1];
+    expect(nonce).toBeDefined();
+    expect(response?.headers.get("content-security-policy")).toContain(`style-src 'nonce-${nonce}'`);
+    expect(response?.headers.get("content-security-policy")).not.toContain("unsafe-inline");
     expect(html).not.toContain(sensitive);
     expect(html).not.toMatch(/<(?:a|script|form)\b/iu);
     expect(html).not.toContain("auth-staging.takos.jp");

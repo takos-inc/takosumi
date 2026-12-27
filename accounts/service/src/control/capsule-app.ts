@@ -303,6 +303,10 @@ async function readCapsuleAppSummaryPage(
       state: view.state,
       primaryAction: view.primaryAction,
       screens: view.screens,
+      ...(view.state === "needs_attention" && view.primaryAction === "none" &&
+        view.problems.find((problem) => problem.severity === "error")?.code === "oidc_issuer_mismatch"
+        ? { signInIssue: "issuer_changed" as const }
+        : {}),
       ...(view.incomplete ? { incomplete: view.incomplete } : {}),
     };
   }));
@@ -324,6 +328,19 @@ async function getInstallConfigsByIdsChunked(
     for (const row of chunk) map.set(row.id, row);
   }
   return map;
+}
+
+function validIssuerSetting(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 2_048 ||
+    value !== value.trim() || /[\u0000-\u0020\u007f]/u.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return value.startsWith("https://") && url.protocol === "https:" &&
+      url.username === "" && url.password === "" &&
+      url.search === "" && url.hash === "";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -429,6 +446,30 @@ export async function readCapsuleAppView(
   };
 }
 
+/** Compare managed sign-in only after access was authorized. The registration
+ * stays inside Accounts. An unreadable registration is never a migration cue. */
+async function appSignInMismatch(
+  ctx: ControlDispatchContext,
+  capsule: Capsule,
+  config: InstallConfig | undefined,
+): Promise<Optional<boolean>> {
+  const issuer = ctx.appSignInIssuer;
+  const declarations = config?.installExperience?.projections;
+  if (!issuer || !config || (capsule.status !== "active" && capsule.status !== "stale") ||
+    (!config.runtimeBindingMaterialization?.oidcClient &&
+      !declarations?.some((declaration) => declaration.kind === "oidc_client"))) {
+    return { failed: false };
+  }
+  if (!validIssuerSetting(issuer)) return { failed: true };
+  return optional(async () => {
+    const registration = await ctx.store.findOidcClientForCapsule(capsule.id);
+    if (!registration) return false;
+    if (registration.capsuleId !== capsule.id || registration.namespacePath !== "identity.oidc" ||
+      !validIssuerSetting(registration.issuerUrl)) throw new Error("Invalid app sign-in registration");
+    return registration.issuerUrl !== issuer;
+  });
+}
+
 /** Required state facts are shared by Home and the app page; optional failures stay explicit. */
 async function readAppOverview(
   ctx: ControlDispatchContext,
@@ -498,8 +539,11 @@ async function readAppOverview(
   const preparation = coordinatorPreparation(coordinator, ctx.session.subject, now);
   const revisionPreparing = preparation.preparing;
 
-  const [installConfig, screens, screenFailure, dismissedPlan, driftDetected] = await Promise.all([
+  const [installConfig, signIn, screens, screenFailure, dismissedPlan, driftDetected] = await Promise.all([
     config,
+    managed && ctx.appSignInIssuer
+      ? config.then(({ value }) => appSignInMismatch(ctx, capsule, value))
+      : Promise.resolve<Optional<boolean>>({ failed: false }),
     managed &&
       (capsule.status === "active" || capsule.status === "stale")
       ? optional(() => readScreens(ctx, capsule))
@@ -535,6 +579,7 @@ async function readAppOverview(
   if (screenFailure.failed || screenFailure.value?.complete === false) {
     incomplete.add("screen_problems");
   }
+  if (signIn.failed) incomplete.add("identity");
   const links = options?.homeProjection
     ? installConfig.value
       ? await optional(() => readAppLinks(ctx, capsule, installConfig.value?.requiredInterfaces ?? [], { homeProjection: true }))
@@ -578,6 +623,7 @@ async function readAppOverview(
     ...(latestRun && !supersededReview ? { latestRun } : {}),
     revisionPreparing,
     connectionIssues,
+    ...(signIn.value ? { oidcIssuerMismatch: true } : {}),
     ...(links.failed ? {} : {
       interfaceLinks: linkView.uses,
       interfaceLinkRequests: linkView.usedBy.filter((link) => link.state === "pending_approval" && link.canApprove === true),

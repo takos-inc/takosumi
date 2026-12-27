@@ -407,15 +407,33 @@ function retiredAppAuthorizeHelp(request: Request): Response | undefined {
   const title = ja
     ? "このアプリのログイン設定は更新が必要です"
     : "This app's sign-in configuration needs an update";
-  const body = ja
-    ? "このアプリは以前の認証先を使用しています。管理者はTakosumiで対象アプリを確認し、ログイン設定を現在の認証先に更新してください。閲覧する方はアプリの管理者に連絡してください。ログインは完了していません。"
-    : "This app uses a previous sign-in issuer. If you manage the app, check it in Takosumi and update its sign-in configuration to the current issuer. Otherwise, contact the app owner. Sign-in has not completed.";
-  return new Response(`<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title></head><body><main><h1>${title}</h1><p>${body}</p></main></body></html>`, {
+  const detail = ja
+    ? "このアプリは以前のログイン先を使っているため、ログインを完了できません。"
+    : "This app uses a previous sign-in address, so sign-in could not finish.";
+  const next = ja
+    ? "アプリの管理者にお知らせください。管理者の方はアプリを削除せず、アプリ名を添えて運営者に設定の移行をご相談ください。"
+    : "Let the app owner know. If you manage this app, keep it installed and ask your operator to migrate its sign-in settings. Include the app name.";
+  const privacy = ja
+    ? "このページのURLは共有せず、タブを閉じてください。"
+    : "Close this tab without sharing its address.";
+  const nonce = crypto.randomUUID().replaceAll("-", "");
+  return new Response(`<!doctype html><html lang="${language}"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title><style nonce="${nonce}">
+:root{font:100%/1.75 system-ui,sans-serif;color:#202124;background:#f7f8fa}
+body{margin:0;padding:clamp(1rem,7vw,5rem) 1rem}
+main{max-width:32rem;margin:auto;padding:clamp(1.25rem,5vw,2.5rem);background:white;border:1px solid #dadce0;border-radius:1rem}
+strong{font-size:.9rem;color:#485061}
+h1{margin:.6em 0;font-size:clamp(1.35rem,5vw,1.7rem);line-height:1.4;text-wrap:balance}
+p{margin:.75em 0;overflow-wrap:anywhere}
+aside{margin-top:1.5rem;border-top:1px solid #dadce0;padding-top:1rem;font-size:.875rem;color:#485061}
+</style></head><body><main><strong>Takosumi</strong><h1>${title}</h1>
+<p>${detail}</p><p>${next}</p><aside>${privacy}</aside></main></body></html>`, {
     status: 404,
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
     },

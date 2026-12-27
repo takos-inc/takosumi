@@ -42,6 +42,7 @@ const SPECIFIC_ERROR_CODES = new Set<CapsuleAppProblem["code"]>([
   "policy_blocked",
   "install_incomplete",
   "screen_unavailable",
+  "oidc_issuer_mismatch",
 ]);
 
 /** Problem codes whose own card offers the `retry` action. */
