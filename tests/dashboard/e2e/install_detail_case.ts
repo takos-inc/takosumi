@@ -4695,8 +4695,21 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         expect(f.attempts.latest()?.source.path).toBe(".");
         expect(f.attempts.log.answers).toHaveLength(0);
         expect(f.attempts.log.reconciles).toBe(0);
-        await page.reload();
+        const receivedId = new URL(page.url()).searchParams.get("installPlan");
+        expect(receivedId).toMatch(/^gip_[a-f0-9]{16}$/);
+        const pointers = await page.evaluate(() =>
+          Object.entries(localStorage).filter(([key]) => key.startsWith("takosumi.installActivity.")));
+        expect(JSON.stringify(pointers)).toContain(receivedId!);
+        expect(JSON.stringify(pointers)).not.toMatch(/github[.]com|quoted|unknown|hsid_|tsub_/u);
+        await page.goto("about:blank");
+        await page.goto("/new?" + new URLSearchParams({ tcsBase: store, tcsListing: id }));
+        const progress = page.locator("a.iv-activity").filter({ hasText: "Preparing" });
+        await expect(progress).toBeVisible();
+        await expect(page.getByTestId("install-execution-consent")).toHaveCount(0);
+        await progress.click();
         await expect(page.getByTestId("background-preparation-progress")).toBeVisible();
+        expect(new URL(page.url()).searchParams.get("installPlan")).toBe(receivedId);
+        expect(f.attempts.log.creates).toHaveLength(1);
         expect(f.attempts.log.answers).toHaveLength(0);
         expect(f.attempts.log.reconciles).toBe(0);
         f.attempts.settleBackgroundPreparation("install");

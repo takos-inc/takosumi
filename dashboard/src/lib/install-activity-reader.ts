@@ -301,6 +301,19 @@ export function followInstallActivity(
             if (run.type !== "apply" || run.planRunId !== plan.planRunId) return;
             if (app.state === "installing") verifiedStage = "installing";
           }
+        } else if (result.backgroundPreparation && plan.operation === "install" &&
+          plan.runnerComputeProvider === "operator" && result.totalInstallMaximumMicros === 200_000 &&
+          !plan.planRunId) {
+          // The owner may already be at its internal, zero-input handoff.
+          // While it still holds the job, do not offer a second action.
+          verifiedStage = result.backgroundPreparation === "active" ? "preparing" : "checking";
+        } else if (plan.operation === "install" && !plan.planRunId &&
+          plan.runnerComputeProvider === "operator" && result.totalInstallMaximumMicros === 200_000 &&
+          (plan.phase === "syncing_source" || plan.phase === "compiling_install" ||
+            plan.phase === "analyzing_compatibility")) {
+          // A declined or paused background handoff is still the same paid
+          // attempt, including when the person returns on another day.
+          verifiedStage = "setup";
         } else if (plan.phase === "awaiting_input" &&
           (result.userAction.kind === "choose_module" || result.userAction.kind === "provide_inputs")) {
           // A paused setup has no submitted Plan to review. New clicks can

@@ -756,10 +756,15 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const rememberPrepared = (next: GitInstallPlanResponse) => {
     const plan = next.installPlan;
     if (preparedPointer === plan.id || untrack(startedInSessionId) !== plan.id ||
-      !dispatchSession() || next.invalidated || plan.operation !== "install" ||
-      plan.phase !== "awaiting_input" || plan.planRunId ||
-      (next.userAction.kind !== "provide_inputs" && next.userAction.kind !== "choose_module") ||
+      !dispatchSession() || next.invalidated || plan.operation !== "install" || plan.planRunId ||
       (plan.runnerComputeProvider !== "operator" && !plan.customerApprovalRequired)) return;
+    const accepted = plan.runnerComputeProvider === "operator" &&
+      next.totalInstallMaximumMicros === 200_000 &&
+      (next.backgroundPreparation === "active" || next.backgroundPreparation === "unknown" ||
+        untrack(backgroundReceiptUnconfirmedId) === plan.id);
+    const waiting = plan.phase === "awaiting_input" &&
+      (next.userAction.kind === "provide_inputs" || next.userAction.kind === "choose_module");
+    if (!accepted && !waiting) return;
     rememberDispatch(plan);
     preparedPointer = plan.id;
   };
