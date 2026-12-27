@@ -90,11 +90,8 @@ export function useInstalledAppsSource(
   });
 }
 
-export interface StoreInstalledProjectionHandoff extends StoreDirectInstallHandoff {
+export interface StoreInstalledProjectionHandoff {
   readonly projection: Awaited<ReturnType<typeof listInstalledApps>>;
-}
-
-export interface StoreDirectInstallHandoff {
   readonly route: string;
   readonly base: string;
   readonly listingId: string;

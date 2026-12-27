@@ -36,7 +36,6 @@ import { installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitIn
 import {
   installPageIdentity,
   storeHandoff,
-  type StoreDirectInstallHandoff,
   type StoreInstalledProjectionHandoff,
 } from "./install-route.ts";
 import { ensureStoreMeta, ensureTcsDetail } from "./install-store-loaders.ts";
@@ -67,10 +66,6 @@ let pickedListingRoute: string | undefined;
 // One verified, read-only projection may cross one explicit Store -> detail
 // SPA navigation. A deep link, reload, or different actor reads fresh.
 let pendingStoreInstalledProjection: StoreInstalledProjectionHandoff | undefined;
-
-// Strictly in-memory one-shot handoff set ONLY when the user explicitly clicks
-// the Store card's primary Install button. Never written to URL or web storage.
-let pendingStoreDirectInstall: StoreDirectInstallHandoff | undefined;
 
 export default function InstallView() {
   return (
@@ -129,7 +124,6 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
   };
   const openStoreListing = (handoff: StoreListingHandoff) => {
     pendingStoreInstalledProjection = handoff.entryProjection;
-    pendingStoreDirectInstall = handoff.entryDirectInstall;
     pickedListing = handoff.listing;
     pickedListingRoute = handoff.target;
     openChild(handoff.target);
@@ -141,12 +135,6 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
     if (pending) {
       setTimeout(() => {
         if (pendingStoreInstalledProjection === pending) pendingStoreInstalledProjection = undefined;
-      }, 0);
-    }
-    const pendingDirect = pendingStoreDirectInstall;
-    if (pendingDirect) {
-      setTimeout(() => {
-        if (pendingStoreDirectInstall === pendingDirect) pendingStoreDirectInstall = undefined;
       }, 0);
     }
   };
@@ -245,33 +233,27 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
             install page. A different link gets a fresh controller. */}
           <Show keyed when={pageIdentity()}>
             {(_installLocation) => {
-              // Consume the one-shot click before the Store unmounts. A slow
-              // download or interrupted navigation cannot arm a later visit.
+              // A later navigation must not reuse this read-only inventory.
               const selection = {
                 pickedListing,
                 backToStore: createStoreBack(),
                 entryProjection: pendingStoreInstalledProjection,
-                entryDirectInstall: pendingStoreDirectInstall,
               };
               const pickedRoute = pickedListingRoute;
               pendingStoreInstalledProjection = undefined;
-              pendingStoreDirectInstall = undefined;
-              const installing = selection.entryDirectInstall?.route === location.pathname + location.search;
               const existingAttemptId = installAttemptId(location.search);
               if (storeHandoff(location.search) &&
                 (typeof navigator === "undefined" || navigator.onLine !== false)) {
                 void ensureStoreMeta().catch(() => {});
                 void ensureTcsDetail().catch(() => {});
               }
-              if ((installing || existingAttemptId) &&
+              if (existingAttemptId &&
                 (typeof navigator === "undefined" || navigator.onLine !== false)) {
                 void import("./install-runner.ts").then(({ InstallAttemptRunner }) => InstallAttemptRunner.preload()).catch(() => {});
                 void import("./install-screen.ts").then(({ InstallScreen }) => InstallScreen.preload()).catch(() => {});
-                if (existingAttemptId) {
-                  void import("./InstallExecution.tsx").catch(() => {});
-                  void ensurePageMessages("install-execution").catch(() => {});
-                  void ensurePageMessages("runs").catch(() => {});
-                }
+                void import("./InstallExecution.tsx").catch(() => {});
+                void ensurePageMessages("install-execution").catch(() => {});
+                void ensurePageMessages("runs").catch(() => {});
               }
               const detail = () => (
                 <AppInstallPage principalId={props.principalId} accountId={props.accountId} selection={selection} installActivity={installActivity} />
@@ -287,7 +269,6 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
                         <Suspense>
                           <PendingStoreApp
                             listing={picked}
-                            installing={installing}
                             backToStore={selection.backToStore}
                           />
                         </Suspense>

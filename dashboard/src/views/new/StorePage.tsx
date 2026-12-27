@@ -30,7 +30,6 @@ import {
   clearLegacyStoreInstallReceipts,
   relatedStoreInstalls,
   storeBase,
-  type StoreDirectInstallHandoff,
   type StoreInstalledProjectionHandoff,
   useInstalledAppsSource,
   useInstalledAppTargets,
@@ -51,7 +50,6 @@ export interface StoreListingHandoff {
   readonly target: string;
   readonly listing: TcsListing;
   readonly entryProjection?: StoreInstalledProjectionHandoff;
-  readonly entryDirectInstall?: StoreDirectInstallHandoff;
 }
 
 export interface StorePageProps {
@@ -250,7 +248,7 @@ export default function StorePage(props: StorePageProps) {
   createEffect(() => {
     setDocumentTitle(t("installStore.title"));
   });
-  const openStoreListing = (listing: TcsListing, directInstall: boolean) => {
+  const choose = (listing: TcsListing) => {
     const target = `/new?${buildNewQuery(listing)}`;
     const projection = readyOrUndefined(installedApps);
     const base = storeBase(listing.primaryServer);
@@ -270,23 +268,12 @@ export default function StorePage(props: StorePageProps) {
         workspaceId, sessionIsCurrent, projection,
       }
       : undefined;
-    const entryDirectInstall: StoreDirectInstallHandoff | undefined = directInstall && base && listing.id && sourceIdentity
-      ? {
-        route: target, base, listingId: listing.id, sourceIdentity,
-        principalId: props.principalId, accountId: props.accountId,
-        workspaceId, sessionIsCurrent,
-      }
-      : undefined;
-    props.onOpenListing({ target, listing, entryProjection, entryDirectInstall });
+    props.onOpenListing({ target, listing, entryProjection });
   };
-  // Selecting a listing card opens its read-only detail page.
-  const choose = (listing: TcsListing) => openStoreListing(listing, false);
-  // The primary action opens detail and rechecks the inventory before offering Install.
   const checkingInstalls = (listing: TcsListing) =>
     props.installActivity.loading(listing.source.url) || props.installActivity.unavailable(listing.source.url) ||
     relatedStoreInstalls(storeInstallActivities(),
       visibleInstalled()?.installedApps ?? [], listing.source).length > 0;
-  const installFromStore = (listing: TcsListing) => openStoreListing(listing, !checkingInstalls(listing));
   return (
     <div class="iv-page iv-browse-page">
       <header class="iv-hero iv-page-heading">
@@ -328,7 +315,6 @@ export default function StorePage(props: StorePageProps) {
           checkingRoutes={checkingRoutes()}
           checkingRoute={checkingRoute}
           openRoutes={openRoutes()}
-          onConfigure={installFromStore}
           onOpenActivity={openActivity}
           onPreloadListing={props.onPreloadListing}
           onSelectListing={choose}

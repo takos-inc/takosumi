@@ -100,7 +100,9 @@ describe("StoreBrowser install UI", () => {
       }
     }
     const installLine = `install: { ja: "${jaMessages["installStore.allowInstall"]}", en: "${enMessages["installStore.allowInstall"]}" }`;
-    expect(tables[0]!.table).toContain(installLine);
+    // The page lists apps for browsing. Only the standalone drawer can
+    // offer its own installation action inside the catalogue.
+    expect(tables[0]!.table).not.toContain(installLine);
     expect(tables[1]!.table).toContain(installLine);
   });
 
@@ -167,10 +169,10 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("tcs-badge");
     expect(storeBrowserSource).not.toContain("showKindFilters");
     expect(storeBrowserSource).not.toContain("localListings");
-    // Catalog cards show direct pill actions only when the current inventory
-    // confirms installation status; incomplete inventory keeps unknown cards
-    // on the detail route. Open requires an actual launch route.
-    expect(storeBrowserSource).toContain('"tcs-btn tcs-primary tcs-install"');
+    // A new listing has one full-card target. The page has no install
+    // shortcut, even after the inventory is known to be complete.
+    expect(storeBrowserSource).not.toContain('"tcs-btn tcs-primary tcs-install"');
+    expect(storeBrowserSource).not.toContain('onClick={() => configureListing(listing)}');
     expect(storeBrowserSource).not.toContain('ja: "入手"');
     expect(storeBrowserSource).not.toContain('ja: "詳細を見る"');
     expect(storeBrowserSource).toContain("const storeCardAction = (listing: AggregatedTcsListing)");
@@ -189,7 +191,8 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('data-testid="store-installed-inventory-status"');
     expect(storeBrowserStandaloneSource).toContain('data-testid="store-installed-loading"');
     expect(storeBrowserStandaloneSource).toContain("when={props.installedAppsLoading}");
-    expect(storeBrowserSource).toContain('aria-label={s("installAria", props.locale).replace');
+    expect(storeBrowserSource).not.toContain('s("installAria", props.locale)');
+    expect(storeBrowserSource).toContain('if (!props.onConfigure) return;');
     expect(storeBrowserCss).toContain(".tcs-btn.tcs-install");
     expect(storeBrowserStandaloneCss).toContain(".tcs-btn.tcs-install");
     expect(storeBrowserCss).toContain(".tcs-btn.tcs-open-btn");
@@ -214,11 +217,12 @@ describe("StoreBrowser install UI", () => {
     expect(storeHostSource).toContain('data-testid="install-app-meta-strip"');
   });
 
-  test("the listing has an explicit detail cue while Install/Open stays separate", () => {
+  test("the listing opens detail with one target and reserves actions for current installations", () => {
     expect(storeBrowserSource).toContain('detailsAction: { ja: "詳細を開く", en: "Open app details" }');
     expect(storeBrowserSource).toContain('aria-description={s("detailsAction", props.locale)}');
     expect(storeBrowserSource).toContain('<ChevronRight class="tcs-card-detail-cue" size={16} aria-hidden="true" />');
-    expect(storeBrowserSource).toContain('<div class="tcs-card-actions" data-action-label={s("install", props.locale)}>');
+    expect(storeBrowserSource).toContain('<div class="tcs-card-actions">');
+    expect(storeBrowserCss).toContain('.tcs-page-list .tcs-card-actions:empty { display: none; }');
     expect(storeBrowserCss).toContain(".tcs-card-detail-cue");
     expect(storeBrowserCss).toContain(".tcs-page-list .tcs-card-open");
   });
@@ -367,8 +371,8 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain("onPointerEnter={preloadListing}");
     expect(storeBrowserSource).toContain("onTouchStart={preloadListing}");
 
-    // E#2: direct Install remembers listing (opaque UUID + in-memory browse only).
-    expect(storeBrowserSource).toMatch(/const configureListing = \(listing: TcsListing\) => \{\s*if \(props\.onSelectListing\) rememberListing\(listing\);/u);
+    // E#2: the title is the one route to detail. Remember the listing for Back.
+    expect(storeBrowserSource).toMatch(/const selectListing = \(listing: AggregatedTcsListing\) => \{\s*if \(props\.onSelectListing\) \{\s*rememberListing\(listing\);\s*props\.onSelectListing\(listing\);/u);
 
     // E#3: activity pill exposes data-stage, compact spinner, distinct warn/danger styling, and compact labels.
     expect(storeBrowserSource).toContain("data-stage={activity.stage}");
@@ -623,12 +627,14 @@ describe("StoreBrowser install UI", () => {
     );
     expect(installedForBlock).toContain("listingCoordinateKey(listing)");
 
-    // configureListing remembers listing in host mode and clears local fallback drawer in standalone mode.
+    // Only the standalone drawer can start its own configuration flow.
     const configureBlock = storeBrowserSource.slice(
       storeBrowserSource.indexOf("const configureListing ="),
       storeBrowserSource.indexOf("const configureListing =") + 220,
     );
-    expect(configureBlock).toContain("if (props.onSelectListing) rememberListing(listing);");
+    expect(configureBlock).toContain("if (!props.onConfigure) return;");
+    expect(configureBlock).not.toContain("rememberListing(listing)");
+    expect(configureBlock).toContain("props.onConfigure(listing);");
     const standaloneConfigureBlock = storeBrowserStandaloneSource.slice(
       storeBrowserStandaloneSource.indexOf("const configureListing ="),
       storeBrowserStandaloneSource.indexOf("const configureListing =") + 160,

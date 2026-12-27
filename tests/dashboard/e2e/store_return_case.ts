@@ -241,12 +241,13 @@ export function registerStoreReturnCases(mode: string): void {
       const saved = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
       const other = page.locator('[data-tcs-listing-id="fixture/app-02"]').first();
       await expect(saved.getByTestId("store-check-install-status")).toBeVisible();
-      await expect(other.getByRole("button", { name: "Install Needle alpha app 02" })).toBeVisible();
+      await expect(other.locator(".tcs-card-open")).toHaveAccessibleName("Needle alpha app 02");
+      await expect(other.locator(".tcs-card-actions button")).toHaveCount(0);
       await saved.getByTestId("store-check-install-status").click();
       await expect(page.getByTestId("install-activity-unavailable")).toBeVisible();
       expect(posts).toEqual([]);
       await page.getByRole("link", { name: "Back to Store" }).click();
-      await other.getByRole("button", { name: "Install Needle alpha app 02" }).click();
+      await other.locator(".tcs-card-open").click();
       expect(posts).toEqual([]);
       await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
       await expect.poll(() => posts.length).toBe(1);
@@ -264,9 +265,10 @@ export function registerStoreReturnCases(mode: string): void {
         const first = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
         await expect(first.getByTestId("store-check-install-status")).toBeVisible();
         const next = page.locator('[data-tcs-listing-id="fixture/app-02"]').first();
-        const install = next.getByRole("button", { name: "Install Needle alpha app 02" });
-        await expect(install).toBeVisible();
-        await install.click();
+        const detail = next.locator(".tcs-card-open");
+        await expect(detail).toHaveAccessibleName("Needle alpha app 02");
+        await expect(next.locator(".tcs-card-actions button")).toHaveCount(0);
+        await detail.click();
         expect(posts).toEqual([]);
         await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
         await expect.poll(() => posts.length).toBe(1);
@@ -443,7 +445,7 @@ export function registerStoreReturnCases(mode: string): void {
       });
     }
 
-    test("large text leaves a readable Store title and a distinct install target", async ({ page, baseURL }) => {
+    test("large text leaves one readable full-card detail target", async ({ page, baseURL }) => {
       const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
       const fixture = await storeFixture(page, origin);
       await page.addInitScript((store) => {
@@ -452,25 +454,27 @@ export function registerStoreReturnCases(mode: string): void {
       }, `${origin}/tcs-fixture/alpha`);
       await page.setViewportSize({ width: 320, height: 640 });
       await page.goto("/new");
-      const title = page.getByRole("button", { name: "Needle alpha app 01", exact: true });
+      const title = page.locator('[data-tcs-listing-id="fixture/app-01"] .tcs-card-open');
       await expect(title).toBeVisible();
+      await expect(title).toHaveAccessibleName("Needle alpha app 01");
       await expect(title).toHaveAttribute("aria-description", "Open app details");
       await expect(title.locator(".tcs-card-detail-cue")).toBeVisible();
       await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
-      const card = page.locator(".tcs-card").filter({ has: title });
-      const action = card.locator(".tcs-card-actions .tcs-btn");
-      await expect(action).toBeVisible();
+      const card = page.locator('[data-tcs-listing-id="fixture/app-01"]');
       expect(await card.evaluate(block => {
-        const text = block.querySelector(".tcs-card-main")!.getBoundingClientRect();
-        const action = block.querySelector(".tcs-card-actions")!.getBoundingClientRect();
-        return text.width >= block.clientWidth / 2 && action.top >= text.bottom && action.right <= innerWidth;
+        block.scrollIntoView({ block: "center" });
+        const button = block.querySelector<HTMLElement>(".tcs-card-open")!;
+        const box = block.getBoundingClientRect();
+        // The ::after hit area stretches beyond the title's own text box.
+        const hit = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("button") === button;
+        return block.querySelectorAll("button").length === 1 && box.left >= 0 && box.right <= innerWidth &&
+          block.scrollWidth <= block.clientWidth &&
+          hit(box.left + 10, box.top + 10) && hit(box.right - 10, box.bottom - 10);
       })).toBe(true);
-      await action.click({ trial: true });
       await title.click();
       await expect(page.getByRole("heading", { name: "Needle alpha app 01", level: 1 })).toBeVisible();
       await expect.poll(fixture.detailReads).toBe(1);
-      // Actual hit testing matters: the title button covers the description
-      // and icon with its pseudo-element, leaving the Install action separate.
+      // The title, description, and icon all route through the same full-card button.
       const tapCard = async (selector: string) => {
         const point = await card.locator(selector).evaluate(node => {
           node.scrollIntoView({ block: "center" });
@@ -596,7 +600,7 @@ export function registerStoreReturnCases(mode: string): void {
           await page.clock.fastForward(8_100);
         }
         await expect.poll(() => inventoryReads).toBe(2);
-        await expect(card.getByRole("button", { name: "Install Needle alpha app 01" })).toHaveCount(0);
+        await expect(card.locator(".tcs-card-open")).toHaveAccessibleName("Needle alpha app 01");
         inventory.resolve();
         await expect(card.getByRole("link", { name: "Manage Needle alpha app 01" }))
           .toHaveAttribute("href", "/apps/cap_notes");
@@ -953,7 +957,7 @@ export function registerStoreReturnCases(mode: string): void {
           expect(planReads).toBe(1);
         } else {
           await expect(authorized).toHaveCount(0);
-          await expect(card.getByRole("button", { name: "Install Needle alpha app 01" })).toBeVisible();
+          await expect(card.locator(".tcs-card-open")).toHaveAccessibleName("Needle alpha app 01");
           expect(planReads).toBe(scenario === "other workspace" ? 0 : 1);
         }
         expect(appDetailReads).toBe(0);
@@ -1205,7 +1209,7 @@ export function registerStoreReturnCases(mode: string): void {
         await page.clock.fastForward(8_100);
         await expect.poll(() => inventories).toBe(2);
         for (const [i, card] of cards.entries()) {
-          await expect(card.getByRole("button", { name: `Install Needle alpha app 0${i + 1}` })).toHaveCount(0);
+          await expect(card.locator(".tcs-card-open")).toHaveAccessibleName(`Needle alpha app 0${i + 1}`);
         }
         first.resolve();
         if (staggered) {
@@ -1415,12 +1419,12 @@ export function registerStoreReturnCases(mode: string): void {
       await expect(firstCard.getByRole("link", { name: /Installing: Needle alpha app 01/u })).toHaveAttribute("href", `/new?installPlan=${attemptId}`);
       await page.locator('select[name="storeSource"]').selectOption(`${origin}/tcs-fixture/beta`);
       const nestedCard = page.locator("[data-tcs-listing-id]").filter({ hasText: "Needle beta app 01" }).first();
-      await expect(nestedCard.getByRole("button", { name: "Install Needle beta app 01" })).toBeVisible();
+      await expect(nestedCard.locator(".tcs-card-open")).toHaveAccessibleName("Needle beta app 01");
       await page.locator('select[name="storeSource"]').selectOption(`${origin}/tcs-fixture/alpha`);
       const foreignCard = page.locator("[data-tcs-listing-id]").filter({ hasText: "Needle alpha app 03" }).first();
-      await expect(foreignCard.getByRole("button", { name: "Install Needle alpha app 03" })).toBeVisible();
+      await expect(foreignCard.locator(".tcs-card-open")).toHaveAccessibleName("Needle alpha app 03");
       const expiredCard = page.locator("[data-tcs-listing-id]").filter({ hasText: "Needle alpha app 04" }).first();
-      await expect(expiredCard.getByRole("button", { name: "Install Needle alpha app 04" })).toBeVisible();
+      await expect(expiredCard.locator(".tcs-card-open")).toHaveAccessibleName("Needle alpha app 04");
       expect(planReads.get(attemptId)).toBe(1);
       expect(planReads.get(foreignId)).toBe(1);
       expect(planReads.get(expiredId)).toBe(1);

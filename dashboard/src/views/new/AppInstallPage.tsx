@@ -107,7 +107,6 @@ import {
   relatedStoreInstalls,
   storeBase,
   storeHandoff,
-  type StoreDirectInstallHandoff,
   type StoreInstalledProjectionHandoff,
   useInstalledAppsSource,
   useInstalledAppTargets,
@@ -205,7 +204,6 @@ export default function AppInstallPage(props: {
     readonly pickedListing?: TcsListing;
     readonly backToStore: (event: MouseEvent) => void;
     readonly entryProjection?: StoreInstalledProjectionHandoff;
-    readonly entryDirectInstall?: StoreDirectInstallHandoff;
   };
 }) {
   const location = useLocation();
@@ -216,7 +214,7 @@ export default function AppInstallPage(props: {
   const billingHintId = createUniqueId();
   const candidateRoute = `${location.pathname}${location.search}`;
   const candidateIdentity = installPageIdentity(location.pathname, location.search);
-  const { pickedListing, entryProjection, entryDirectInstall } = props.selection;
+  const { pickedListing, entryProjection } = props.selection;
   const handoffStore = storeHandoff(location.search);
   const transferredProjection = !installAttemptId(location.search) &&
     !hasGitInstallEntry(new URLSearchParams(location.search)) &&
@@ -231,19 +229,6 @@ export default function AppInstallPage(props: {
     storeBase(pickedListing.primaryServer) === entryProjection.base &&
     tcsListingIdentity(pickedListing.source) === entryProjection.sourceIdentity
       ? entryProjection : undefined;
-  const matchedDirectInstall = !installAttemptId(location.search) &&
-    !hasGitInstallEntry(new URLSearchParams(location.search)) &&
-    entryDirectInstall?.route === candidateRoute &&
-    entryDirectInstall.principalId === props.principalId &&
-    entryDirectInstall.accountId === props.accountId &&
-    entryDirectInstall.workspaceId === (currentWorkspaceId() || undefined) &&
-    entryDirectInstall.sessionIsCurrent() &&
-    entryDirectInstall.base === handoffStore?.base &&
-    entryDirectInstall.listingId === handoffStore?.listingId &&
-    pickedListing?.id === entryDirectInstall.listingId &&
-    storeBase(pickedListing.primaryServer) === entryDirectInstall.base &&
-    tcsListingIdentity(pickedListing.source) === entryDirectInstall.sourceIdentity
-      ? entryDirectInstall : undefined;
   const attemptId = createMemo(() => installAttemptId(location.search));
   const handoff = createMemo(() => appHandoffFromSearch(location.search));
   const prefill = createMemo(() => parseInstallPrefill(withoutInstallContext(location.search)));
@@ -269,7 +254,7 @@ export default function AppInstallPage(props: {
   let recordedViewKey: string | undefined;
   createEffect(() => {
     const source = store();
-    if (!source || attemptId() || matchedDirectInstall) return;
+    if (!source || attemptId()) return;
     const key = `${source.base}\0${source.listingId}`;
     if (recordedViewKey === key) return;
     const parsed = splitTcsListingId(source.listingId);
@@ -482,9 +467,9 @@ export default function AppInstallPage(props: {
       url: gitUrl(), sourcePath: candidateSourcePath(), path: candidateModulePath(), ref: ref().trim(),
     }));
   });
-  let reuseProjectionOnce = Boolean(transferredProjection) && !matchedDirectInstall;
+  let reuseProjectionOnce = Boolean(transferredProjection);
   const [needsFreshInstalledBeforeStart, setNeedsFreshInstalledBeforeStart] = createSignal(
-    Boolean(transferredProjection || matchedDirectInstall),
+    Boolean(transferredProjection),
   );
   const [verifyingInstalled, setVerifyingInstalled] = createSignal(false);
   // A saved attempt is already bound to its app. Only a new candidate needs
@@ -499,15 +484,13 @@ export default function AppInstallPage(props: {
         return transferredProjection.projection;
       }
       reuseProjectionOnce = false;
-      const handoffWorkspaceId = transferredProjection?.workspaceId ?? matchedDirectInstall?.workspaceId;
+      const handoffWorkspaceId = transferredProjection?.workspaceId;
       if (scope.workspaceId !== handoffWorkspaceId) setNeedsFreshInstalledBeforeStart(false);
       const result = await scope.read();
       if (result.complete) setNeedsFreshInstalledBeforeStart(false);
       return result;
     },
   );
-  // The Store handoff checks for duplicates. Only a click can start preparation.
-  const directInstallPending = () => Boolean(matchedDirectInstall) && !attemptId() && installedApps.loading;
   createEffect(on(props.installActivity.inventoryChange, (change) => {
     if (change && !attemptId()) void refetchInstalledApps();
   }, { defer: true }));
@@ -914,7 +897,6 @@ export default function AppInstallPage(props: {
     const checkInventory = needsFreshInstalledBeforeStart();
     const checkRunner = !verifiedDecision;
     if (checkInventory || checkRunner) {
-      const owner = transferredProjection ?? matchedDirectInstall;
       const workspaceId = currentWorkspaceId();
       const clickedRoute = `${location.pathname}${location.search}`;
       const clicked = installIntent();
@@ -943,7 +925,7 @@ export default function AppInstallPage(props: {
           return;
         }
         if (checkInventory) {
-          if (!owner?.sessionIsCurrent() || owner.workspaceId !== (workspaceId || undefined) ||
+          if (!transferredProjection?.sessionIsCurrent() || transferredProjection.workspaceId !== (workspaceId || undefined) ||
             !fresh?.complete || installedApps.state !== "ready") return;
           setNeedsFreshInstalledBeforeStart(false);
         }
@@ -1065,7 +1047,7 @@ export default function AppInstallPage(props: {
   };
 
   createEffect(() => {
-    if (directInstallPending() || verifyingInstalled() || pendingStart() !== undefined || attemptId()) {
+    if (verifyingInstalled() || pendingStart() !== undefined || attemptId()) {
       preloadInstallScreen();
     }
   });
@@ -1308,13 +1290,13 @@ export default function AppInstallPage(props: {
 
   const startingDirect = () =>
     stage() === "starting" ||
-    (stage() === "candidate" && (directInstallPending() || verifyingInstalled() || pendingStart() !== undefined));
+    (stage() === "candidate" && (verifyingInstalled() || pendingStart() !== undefined));
 
   const preparing = () => (
     <section class="iv-workbench iv-start-progress">
       <InstallProgressCard
         stage="preparing"
-        statusText={t(verifyingInstalled() || directInstallPending()
+        statusText={t(verifyingInstalled()
           ? "installStore.progress.checkingApps"
           : attemptId() && !attempt.isFreshSession() ? "installStore.checkingSavedApp" : "installStore.progress.preparingHuman")}
         testId="install-starting-progress"
@@ -1623,7 +1605,6 @@ export default function AppInstallPage(props: {
                 takeInputs={takeInputs}
                 sameSession={sameSession}
                 verifyingInstalled={verifyingInstalled}
-                directInstallPending={directInstallPending}
                 pendingStart={pendingStart}
                 clearPendingStart={(request) => setPendingStart((current) => current === request ? undefined : current)}
                 onReady={setRunner}

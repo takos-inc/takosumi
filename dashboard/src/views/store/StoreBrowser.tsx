@@ -133,8 +133,6 @@ const STR = {
     en: "No store source is configured.",
   },
   noStoreCta: { ja: "取得元を設定", en: "Configure a source" },
-  install: { ja: "インストール", en: "Install" },
-  installAria: { ja: "インストール: {name}", en: "Install {name}" },
   detailsAction: { ja: "詳細を開く", en: "Open app details" },
   checkingInventory: { ja: "インストール状況を確認中…", en: "Checking installed apps…" },
   installedUnknown: { ja: "インストール状況を確認できません", en: "Install status unavailable" },
@@ -343,9 +341,8 @@ export function markStoreEntry(cache: StoreCatalogCache) {
   }
 }
 
-export interface StoreBrowserProps {
+interface StoreBrowserCommonProps {
   readonly locale: TcsLocale;
-  readonly onConfigure: (listing: TcsListing) => void;
   readonly installedApps?: readonly InstalledAppSummary[];
   readonly installActivities?: readonly VerifiedInstallActivity[];
   readonly checkingInstalls?: (listing: TcsListing) => boolean;
@@ -357,15 +354,19 @@ export interface StoreBrowserProps {
   readonly checkingRoute?: (capsuleId: string) => boolean;
   /** Authorized direct launch routes keyed by installed app capsuleId. */
   readonly openRoutes?: ReadonlyMap<string, OpenRoute>;
-  /** Hosts with their own persistent detail view can skip this component's drawer. */
   readonly onOpenActivity?: (activity: VerifiedInstallActivity, name: string, iconUrl?: string) => void;
   readonly onPreloadListing?: () => void;
-  readonly onSelectListing?: (listing: TcsListing) => void;
   readonly showSourceControls?: boolean;
   readonly showSortControl?: boolean;
   readonly loadRemoteOnMount?: boolean;
   readonly catalogCache?: StoreCatalogCache;
 }
+
+/** Page navigation only opens a listing. The standalone drawer owns its own action. */
+export type StoreBrowserProps = StoreBrowserCommonProps & (
+  | { readonly onSelectListing: (listing: TcsListing) => void; readonly onConfigure?: never }
+  | { readonly onSelectListing?: never; readonly onConfigure: (listing: TcsListing) => void }
+);
 
 export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const [sort, setSort] = createSignal<TcsSort>(
@@ -770,7 +771,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       .catch(() => {});
   };
   const configureListing = (listing: TcsListing) => {
-    if (props.onSelectListing) rememberListing(listing);
+    if (!props.onConfigure) return;
     sendListingEvent(listing, "install_start");
     props.onConfigure(listing);
   };
@@ -779,7 +780,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const listingButtons = new Map<string, HTMLButtonElement>();
   // A second Store may supply the preferred copy of a repository while
   // someone is reading its title. The new card must use the new metadata;
-  // transfer only the reading position, never focus an install action.
+  // transfer only the reading position, never focus a management action.
   const publishPage = (page: TcsAggregateState) => {
     const active = document.activeElement;
     const selected = active instanceof HTMLButtonElement && active.classList.contains("tcs-card-open")
@@ -892,7 +893,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       const previousY = window.scrollY;
       queueMicrotask(() => {
         if (!list?.isConnected || document.activeElement !== document.body || previousY !== window.scrollY) return;
-        // The retry control is gone. Resume on a result, never the Install
+        // The retry control is gone. Resume on a result, never a secondary
         // action or a text box that would reopen the phone keyboard.
         list.querySelector<HTMLElement>(".tcs-card-open")?.focus({ preventScroll: true });
       });
@@ -1032,19 +1033,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         </button>
       );
     }
-    return (
-      <button
-        type="button"
-        class="tcs-btn tcs-primary tcs-install"
-        aria-label={s("installAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-        onPointerEnter={preloadListing}
-        onFocus={preloadListing}
-        onTouchStart={preloadListing}
-        onClick={() => configureListing(listing)}
-      >
-        {s("install", props.locale)}
-      </button>
-    );
+    // The title already covers the card. Only the detail page knows the
+    // destination and price, so there is no second action for a new app.
+    return undefined;
   };
 
   const isBrowsingRecommendedDiscovery = () =>
@@ -1258,7 +1249,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
               <p class="tcs-card-by">{publisherLabel(listing)}</p>
             </Show>
           </div>
-          <div class="tcs-card-actions" data-action-label={s("install", props.locale)}>
+          <div class="tcs-card-actions">
             {storeCardAction(listing)}
           </div>
         </div>

@@ -308,7 +308,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       } }));
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
-      await expect(card.getByRole("button", { name: "インストール: 共有オフィス" })).toBeVisible();
+      await expect(card.locator(".tcs-card-open")).toHaveAccessibleName("共有オフィス");
+      await expect(card.locator(".tcs-card-actions button")).toHaveCount(0);
       await expect(card.getByRole("button", { name: "状況を見る: 共有オフィス" })).toHaveCount(0);
       expect(await page.evaluate((key) => localStorage.getItem(key), receiptKey)).toBeNull();
       projected = true;
@@ -328,7 +329,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       await expect(card.getByRole("heading", { name: "共有オフィス" })).toBeVisible();
-      await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
+      await card.locator(".tcs-card-open").click();
       await expect(page.getByTestId("install-start")).toBeVisible();
       expect(projectionReads).toBe(1);
       expect(f.mutations).toEqual([]);
@@ -355,14 +356,14 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       const unknown = page.getByTestId("store-installed-inventory-status");
-      const install = card.getByRole("button", { name: "インストール: 共有オフィス" });
+      const detail = card.locator(".tcs-card-open");
       await expect(unknown).toContainText("インストール状況を確認できません");
-      await expect(install).toHaveCount(0);
+      await expect(detail).toHaveAccessibleName("共有オフィス");
       expect(reads).toBe(1);
       await unknown.getByRole("button", { name: "再試行", exact: true }).click();
       await expect.poll(() => reads).toBe(2);
       await expect(unknown).toBeVisible();
-      await expect(install).toHaveCount(0);
+      await expect(detail).toHaveAccessibleName("共有オフィス");
 
       const retry = unknown.getByRole("button", { name: "再試行", exact: true });
       expect(await retry.evaluate((button) => {
@@ -372,8 +373,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       })).toBe(true);
       await retry.press("Enter");
       await expect.poll(() => reads).toBe(3);
-      await expect(install).toBeEnabled();
-      await expect(card.getByRole("button", { name: "共有オフィス", exact: true })).toBeFocused();
+      await expect(detail).toBeEnabled();
+      await expect(detail).toBeFocused();
       expect(f.mutations).toEqual([]);
       expect(f.errors).toEqual([]);
     });
@@ -391,7 +392,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const inventoryNotice = page.getByTestId("store-installed-inventory-status");
       await expect(inventoryNotice).toContainText("一部のアプリのインストール状況を確認できません");
       await expect(inventoryNotice.getByRole("button", { name: "再試行", exact: true })).toBeVisible();
-      await expect(card.getByRole("button", { name: "もう1つインストール: 共有オフィス" })).toHaveCount(0);
+      await expect(card.locator(".tcs-card-open")).toHaveAccessibleName("共有オフィス");
+      await expect(card.locator(".tcs-card-actions button")).toHaveCount(0);
       expect(f.mutations).toEqual([]);
       expect(f.errors).toEqual([]);
     });
@@ -410,7 +412,10 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       });
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
-      await card.getByRole("button", { name: "インストール: 共有オフィス" }).click();
+      await card.locator(".tcs-card-open").click();
+      const install = page.getByTestId("install-start").getByRole("button", { name: "インストール", exact: true });
+      await expect(install).toBeEnabled();
+      await install.click();
       try {
         await expect.poll(() => reads).toBe(2);
         await expect(page.getByTestId("install-starting-progress")).toBeVisible();
@@ -447,8 +452,9 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       try {
         await page.goto("/new");
         const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
-        const install = card.getByRole("button", { name: "インストール: 共有オフィス" });
+        const install = card.locator(".tcs-card-open");
         await install.click();
+        await page.getByTestId("install-start").getByRole("button", { name: "インストール", exact: true }).click();
         await held.promise;
         await expect(page.getByTestId("install-starting-progress")).toBeVisible();
         await page.goBack({ waitUntil: "domcontentloaded" });
@@ -483,7 +489,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       try {
         await page.goto("/new");
         const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
-        await card.getByRole("button", { name: "インストール: 共有オフィス" }).click();
+        await card.locator(".tcs-card-open").click();
+        await page.getByTestId("install-start").getByRole("button", { name: "インストール", exact: true }).click();
         await expect.poll(() => reads).toBe(2);
         const pending = page.getByTestId("install-starting-progress");
         await expect(pending).toContainText("インストール状況を確認中…");
@@ -681,7 +688,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(f.mutations).toEqual([]);
     });
 
-    test("Store Install opens detail through a delayed chunk and starts once after explicit confirmation", async ({ page }) => {
+    test("one Store card detail button opens through a delayed chunk and starts once after explicit confirmation", async ({ page }) => {
       const f = await fixture(page, []);
       await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
         (route) => route.fulfill({ json: listing }));
@@ -700,19 +707,19 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       });
 
       await page.goto("/new");
-      const install = page.getByRole("button", { name: "インストール: 共有オフィス", exact: true });
-      await expect(install).toBeVisible();
+      const detail = page.locator('[data-tcs-listing-id="example/installed-app"] .tcs-card-open');
+      await expect(detail).toHaveAccessibleName("共有オフィス");
       expect(chunkReads).toBe(0);
       expect(f.mutations).toEqual([]);
 
       expect(sheetReads).toBe(0);
-      await install.dblclick();
+      await detail.click();
       try {
         await chunkRequested.promise;
-        await expect(page.getByTestId("pending-store-app").getByRole("status")).toHaveText("インストール状況を確認中…");
-        // The sheet module may be prefetched while the detail chunk is held;
-        // loading code is still read-only and cannot start an attempt.
-        await expect.poll(() => sheetReads).toBe(1);
+        await expect(page.getByTestId("pending-store-app").getByRole("status")).toBeVisible();
+        // Browsing a card no longer preloads the execution UI. Only an
+        // explicit interaction on the app page needs that code.
+        expect(sheetReads).toBe(0);
         expect(f.mutations).toEqual([]);
       } finally {
         releaseChunk.resolve();
@@ -731,14 +738,14 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(f.errors).toEqual([]);
     });
 
-    test("Back restores the Store after an offline Install click without rearming it", async ({ page, context }) => {
+    test("Back restores the Store after an offline detail click without rearming it", async ({ page, context }) => {
       const f = await fixture(page, []);
       await page.route("https://store.example.test/tcs/v2/listings/" + listing.id,
         (route) => route.fulfill({ json: listing }));
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
-      const install = card.getByRole("button", { name: "インストール: 共有オフィス", exact: true });
-      await expect(install).toBeVisible();
+      const detail = card.locator(".tcs-card-open");
+      await expect(detail).toHaveAccessibleName("共有オフィス");
       const root = await page.locator("main").elementHandle();
       const scripts: string[] = [];
       page.on("request", (request) => {
@@ -747,7 +754,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await context.setOffline(true);
       try {
         await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
-        await install.click();
+        await detail.click();
         await expect(page.getByRole("alert")).toContainText("オフライン");
         await expect(page).toHaveURL(/\/new\?.*tcsListing=/u);
         expect(scripts).toEqual([]);
@@ -758,7 +765,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
 
       await page.goBack();
       await expect(page).toHaveURL(/\/new$/u);
-      await expect(install).toBeVisible();
+      await expect(detail).toHaveAccessibleName("共有オフィス");
       await expect(page.getByRole("alert")).toHaveCount(0);
       await page.goForward();
       await expect(page.getByTestId("install-start").getByRole("button", { name: "インストール", exact: true })).toBeEnabled();
@@ -766,7 +773,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(f.mutations).toEqual([]);
     });
 
-    test("leaving before the delayed app page loads consumes the Store Install click", async ({ page }) => {
+    test("leaving before the delayed detail page loads does not carry an install action forward", async ({ page }) => {
       const f = await fixture(page, []);
       await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
         (route) => route.fulfill({ json: listing }));
@@ -784,7 +791,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await page.getByRole("link", { name: "ストア", exact: true }).click();
       await expect(page).toHaveURL(/\/new$/u);
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
-      await card.getByRole("button", { name: "インストール: 共有オフィス", exact: true }).click();
+      await card.locator(".tcs-card-open").click();
       await chunkRequested.promise;
       expect(f.mutations).toEqual([]);
 
@@ -894,29 +901,41 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.errors).toEqual([]);
     });
 
-    test("a Store card and Install pill open read-only detail until explicit Install", async ({ page }) => {
+    test("one Store card button opens read-only detail until explicit Install", async ({ page }) => {
       await page.setViewportSize({ width: 375, height: 812 });
       const h = await fixture(page, []);
+      const storeEvents: string[] = [];
+      page.on("request", request => {
+        if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/events")) {
+          storeEvents.push(String(request.postDataJSON()?.event));
+        }
+      });
       await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
         (route) => route.fulfill({ json: listing }));
-      const title = page.getByRole("button", { name: "共有オフィス", exact: true });
       await page.goto("/new");
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      const title = card.locator(".tcs-card-open");
+      await expect(title).toHaveAccessibleName("共有オフィス");
+      await expect(card.getByRole("button")).toHaveCount(1);
       await title.click();
       const installBtn = page.getByRole("button", { name: "インストール", exact: true });
       await expect(installBtn).toBeEnabled();
       const detailUrl = page.url();
       expect(h.mutations).toEqual([]);
+      await expect.poll(() => storeEvents).toEqual(["view"]);
 
       await page.goBack();
-      const directInstall = page.getByRole("button", { name: "インストール: 共有オフィス", exact: true });
-      await expect(directInstall).toBeVisible();
-      await directInstall.click();
+      await expect(title).toBeFocused();
+      await expect(card.getByRole("button")).toHaveCount(1);
+      await title.click();
       await expect(page).toHaveURL(detailUrl);
       expect(h.attempts.log.creates).toHaveLength(0);
       await expect(installBtn).toBeEnabled();
       await installBtn.click();
       await expect(page).toHaveURL((url) => Boolean(url.searchParams.get("installPlan")));
+      await expect.poll(() => storeEvents.filter(event => event === "install_start")).toHaveLength(1);
+      expect(storeEvents.filter(event => event === "view")).toHaveLength(2);
       expect(h.attempts.log.creates).toHaveLength(1);
 
       // Reopening the detail URL directly creates nothing (read-only).
@@ -924,7 +943,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await expect(page.getByRole("heading", { level: 1 })).toHaveText("共有オフィス");
       await expect(installBtn).toBeEnabled();
       await page.goto("/new");
-      await expect(page.getByRole("button", { name: "インストール: 共有オフィス", exact: true })).toBeVisible();
+      await expect(page.locator('[data-tcs-listing-id="example/installed-app"] .tcs-card-open')).toHaveAccessibleName("共有オフィス");
       await expect(page.getByRole("button", { name: "状況を見る: 共有オフィス", exact: true })).toHaveCount(0);
       expect(h.attempts.log.creates).toHaveLength(1);
       expect(h.errors).toEqual([]);
@@ -942,7 +961,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       const title = card.getByRole("button", { name: "共有オフィス", exact: true });
       await expect(card.getByTestId("tcs-in-development")).toHaveText("開発中");
-      await expect(card.getByRole("button", { name: "インストール: 共有オフィス" })).toHaveCount(0);
+      await expect(card.locator(".tcs-card-open")).toHaveAccessibleName("共有オフィス");
+      await expect(card.locator(".tcs-card-actions button")).toHaveCount(0);
       await title.press("Enter");
       await expect(page.getByRole("heading", { level: 1 })).toHaveText("共有オフィス");
       await expect(page.getByTestId("install-in-development")).toHaveText("開発中");
@@ -955,12 +975,12 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.errors).toEqual([]);
     });
 
-    test("Install pill leaves the choice on screen when the Store cannot verify its listing", async ({ page }) => {
+    test("the card detail remains available when the Store cannot verify its listing", async ({ page }) => {
       const h = await fixture(page, []);
       await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
         (route) => route.fulfill({ status: 503, json: {} }));
       await page.goto("/new");
-      await page.getByRole("button", { name: "インストール: 共有オフィス", exact: true }).click();
+      await page.locator('[data-tcs-listing-id="example/installed-app"] .tcs-card-open').click();
       await expect(page.getByRole("button", { name: "ストアの詳細を再読み込み" })).toBeVisible();
       await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeEnabled();
       expect(h.mutations).toEqual([]);
@@ -973,7 +993,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await expect(card).toBeVisible();
       await capture(page, "store-installed-one");
       expect(h.reads).not.toContain("/api/v1/capsules/cap_repository_office");
-      await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
+      await card.locator(".tcs-card-open").click();
       const installed = page.getByTestId("install-existing-apps");
       await expect(installed.getByText("インストール済み", { exact: true })).toBeVisible();
       await expect(installed.getByRole("link")).toHaveCount(1);
@@ -1249,7 +1269,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await expect(openLink).toHaveAttribute("target", "_blank");
       await expect(officeCard.getByText("管理")).toHaveCount(0);
       // Root-module listing shows direct インストール (never 詳細を見る or 入手)!
-      await expect(devCard.getByRole("button", { name: "インストール: 開発ツール" })).toBeVisible();
+      await expect(devCard.locator(".tcs-card-open")).toHaveAccessibleName("開発ツール");
+      await expect(devCard.locator(".tcs-card-actions button")).toHaveCount(0);
       await expect(devCard.getByText(/詳細を見る|入手/u)).toHaveCount(0);
       await capture(page, "store-calm-catalog");
 
@@ -1338,7 +1359,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const h = await fixture(page, [knownButDifferent], false);
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
-      await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
+      await card.locator(".tcs-card-open").click();
       await expect(page.getByText("インストール済みのアプリを確認できませんでした。", { exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "別のアプリとしてインストール", exact: true })).toBeEnabled();
       await expect(page.getByText(hint, { exact: true })).toBeVisible();
@@ -1351,7 +1372,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const h = await fixture(page, [app("cap_repository_office", "office-personal")], false, { legacy: true });
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
-      await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
+      await card.locator(".tcs-card-open").click();
       const installed = page.getByTestId("install-existing-apps");
       await expect(installed.getByRole("link", { name: "アプリを管理: 共有オフィス", exact: true })).toHaveAttribute("href", "/apps/cap_repository_office");
       await expect(page.getByText("インストール済みのアプリを確認できませんでした。", { exact: true })).toBeVisible();
@@ -1400,7 +1421,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       await expect(page.getByTestId("store-inventory-check")).toHaveText("インストール状況を確認中…");
       await expect(page.getByTestId("store-installed-inventory-status")).toHaveCount(0);
-      await expect(card.getByRole("button", { name: "インストール: 共有オフィス" })).toHaveCount(0);
+      await expect(card.locator(".tcs-card-open")).toHaveAccessibleName("共有オフィス");
+      await expect(card.locator(".tcs-card-actions button")).toHaveCount(0);
       await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
       const install = page.getByRole("button", { name: "インストール", exact: true });
       await expect(install).toBeDisabled();

@@ -90,7 +90,7 @@ describe("attempt-driven install page", () => {
     expect(controller).not.toContain("ensureWorkspace");
   });
 
-  test("opening a Store app detail is read-only; direct Install arms in-memory only and clears legacy localStorage ghost receipts", () => {
+  test("opening Store detail transfers only inventory and clears legacy receipts", () => {
     const store = storePage;
     expect(storeView).toContain('import("./StorePage.tsx")');
     expect(storeView).toContain('import("./AppInstallPage.tsx")');
@@ -98,7 +98,7 @@ describe("attempt-driven install page", () => {
     expect(appView).not.toContain("useInstallAttempt(");
     expect(runnerView).toContain("useInstallAttempt(");
     expect(store).toContain("clearLegacyStoreInstallReceipts()");
-    expect(store).toContain("onConfigure={installFromStore}");
+    expect(store).not.toContain("onConfigure=");
     expect(store).toContain("onSelectListing={choose}");
     expect(store).not.toContain("pendingStorePreparation");
     expect(store).not.toContain("hasStoreReceipt");
@@ -107,8 +107,10 @@ describe("attempt-driven install page", () => {
     expect(view).not.toContain("retainStoreInstallReceipt");
     expect(view).not.toContain("readStoreInstallReceipts");
     expect(view).toContain("clearLegacyStoreInstallReceipts()");
-    // Direct-install handoff stays strictly in memory (never URL or web storage).
-    expect(view).toContain("let pendingStoreDirectInstall:");
+    // Navigation may carry an inventory snapshot, never an install command.
+    expect(view).toContain("let pendingStoreInstalledProjection:");
+    expect(view).not.toContain("pendingStoreDirectInstall");
+    expect(store).not.toContain("entryDirectInstall");
     expect(view).not.toContain("localStorage");
     expect(view).not.toContain("sessionStorage");
     // The co-located legacy cleanup helper may only remove legacy receipt keys, never read/write.

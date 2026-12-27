@@ -87,10 +87,10 @@ The owner can remove the app under **Uninstall**. If other apps use it, the affe
 are shown. Uninstall removes the resources this app created in the cloud and can lose the
 data inside them.
 
-- Select **Review removal** to see which resources will be removed. This flow does not export data,
-  so save any data you need first.
-  Complete the required approval and confirmation, then select **Allow and uninstall** to start
-  the removal without a grace period.
+- Save any data you need before removing an app immediately. Immediate removal does not export data.
+  Choose **Uninstall** and check the app name, execution destination and applicable cost in the
+  confirmation. Confirm once to start removal. If the destination, price or app state has changed,
+  check the new details before trying again.
 - If **Schedule removal** is available, you can confirm a later removal instead. The OSS
   default is 7 days. The people who run Takosumi can change it. The app and data stay and billing
   continues during that period. **Cancel uninstall** cancels it. At the deadline, Takosumi tries

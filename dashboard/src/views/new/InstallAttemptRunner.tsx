@@ -106,7 +106,6 @@ export interface InstallAttemptRunnerProps {
   readonly takeInputs: (() => InstallInputReturn | undefined) | undefined;
   readonly sameSession: () => boolean;
   readonly verifyingInstalled: () => boolean;
-  readonly directInstallPending: () => boolean;
   readonly pendingStart: () => InstallStartRequest | undefined;
   readonly clearPendingStart: (request: InstallStartRequest) => void;
   readonly onReady: (handle: InstallRunnerHandle | undefined) => void;
@@ -487,7 +486,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
   }, { defer: true }));
 
   const preparingStatusText = () =>
-    t(props.verifyingInstalled() || props.directInstallPending()
+    t(props.verifyingInstalled()
       ? "installStore.progress.checkingApps"
       : props.attemptId() && !attempt.isFreshSession() ? "installStore.checkingSavedApp" : "installStore.progress.preparingHuman");
 

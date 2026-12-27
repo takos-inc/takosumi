@@ -5603,7 +5603,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         Object.keys(localStorage).filter((key) => key.startsWith("takosumi.store-install")))).toEqual([]);
 
       await page.goto("/new");
-      await expect(page.getByRole("button", { name: "Install Store service", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Store service", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Install Store service", exact: true })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Check status: Store service", exact: true })).toHaveCount(0);
 
       await page.goto(href);

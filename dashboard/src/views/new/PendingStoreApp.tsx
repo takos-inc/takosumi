@@ -9,7 +9,6 @@ import "./install-app-chrome.css";
 /** The selected listing stays recognizable and Back works during the download. */
 export default function PendingStoreApp(props: {
   readonly listing: TcsListing;
-  readonly installing: boolean;
   readonly backToStore: (event: MouseEvent) => void;
 }) {
   const name = () =>
@@ -45,7 +44,7 @@ export default function PendingStoreApp(props: {
             <span class="iv-progress-ring" aria-hidden="true" />
             <div>
               <p class="iv-progress-headline">
-                {t(props.installing ? "installStore.progress.checkingApps" : "common.loading")}
+                {t("common.loading")}
               </p>
             </div>
           </div>
