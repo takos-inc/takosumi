@@ -217,12 +217,12 @@ const CONTRACT = {
       requiresTools: ["bun", "wrangler"],
       requiresEnv: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "TAKOSUMI_CONTAINER_WRANGLER"],
       obligations: {
-        provenance: "Use the operator-only staging profile, pinned image and exact private Worker bundles from a clean reviewed commit. A code refresh pins its predecessor Version and candidate digest.",
-        "pre-mutation-proof": "For first create prove staging D1, connection, account, image and Worker absence. For code refresh prove both existing private Workers, exact pins and unchanged runtime configuration before the reviewed dry-run.",
-        "independent-review": "Review the private binding graph and the plan confirmation before first create or one code-only refresh.",
-        "post-conditions": "Read back the only active Version, unchanged private bindings, runtime image, namespace and absence of public URLs. The separate opt-in does not approve a task.",
-        reversal: "First Container and SQLite namespace are durable. A code-only refresh can return to the prior immutable Version after review; retain state in either case.",
-        "failure-handling": "Do not replay an ambiguous create or code refresh. Reconcile private inventory and Version history before continuing.",
+        provenance: "Use the operator-only staging profile, pinned image and exact private Worker bundles from a clean reviewed commit. Pin every update to its predecessor Version and candidate digest.",
+        "pre-mutation-proof": "For first create prove staging D1, connection, account, image and Worker absence. For code refresh prove both existing private Workers and unchanged runtime. Account opt-in also proves the oldest non-archived personal Workspace is active with current owner membership and v84 schema.",
+        "independent-review": "Review the private binding graph and plan confirmation before first create, code refresh, or the single legacy-to-account-pin transition.",
+        "post-conditions": "Read back the only active Version, private routes, runtime image and namespace. Code refresh preserves all bindings; account opt-in changes only the authority pin from one Workspace object to its exact ordered pair. Neither approves a task.",
+        reversal: "First Container and SQLite namespace are durable. An update may return to the prior immutable Version after reviewing registrations and state; never silently discard the account option.",
+        "failure-handling": "Do not replay an ambiguous create or update. Reconcile private inventory and Version history before continuing.",
       },
     },
     {

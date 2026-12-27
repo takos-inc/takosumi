@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ProviderConnection } from "takosumi-contract";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { validateCloudflareContainerConnection } from "../../providers/cloudflare/container-launch.ts";
-import { assertCustomerCodeOnlyVersion, customerRestoreScope, customerStagingPin, customerStagingWorkers, hasNoCustomerWorkerRoutes, runCustomerStaging } from "../../scripts/customer-container-staging.ts";
+import { assertCustomerAccountVersion, assertCustomerCodeOnlyVersion, customerRestoreScope, customerStagingAccountPair, customerStagingPin, customerStagingWorkers, hasNoCustomerWorkerRoutes, runCustomerStaging, verifiedAccountPair } from "../../scripts/customer-container-staging.ts";
 
 const accountId = "b".repeat(32);
 const connection: ProviderConnection = {
@@ -121,6 +121,87 @@ test("code update requires an existing reviewed role and preserves every runtime
     ["code-update", "--role", "host", "--pin", "/unread"],
     ["code-update", "--role", "host", "--pin", "/unread", "--predecessor", "bad", "--confirmation", "bad", "--reviewer", "operator:reviewer"],
   ]) await expect(runCustomerStaging(args)).rejects.toThrow("code_arguments");
+});
+
+test("personal opt-in derives only executor, profile and scope from the unchanged Workspace pin", async () => {
+  const workspacePin = await profile();
+  const pair = await customerStagingAccountPair(workspacePin, connection);
+  expect(pair[0]).toBe(workspacePin);
+  const { executorId: _executor, profileId: _profile, registrationScope: _scope, ...unchanged } = pair[1];
+  const { executorId: _priorExecutor, profileId: _priorProfile, ...original } = workspacePin;
+  expect(unchanged).toEqual(original);
+  expect(pair[1]).toMatchObject({ executorId: "customer.cloudflare.account", registrationScope: "account" });
+  expect(pair[1].profileId).not.toBe(workspacePin.profileId);
+  expect(JSON.parse(customerStagingWorkers(pair, "33333333-2222-4444-9999-111111111111")
+    .authority.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER)).toEqual([workspacePin, pair[1]]);
+  await expect(customerStagingAccountPair(workspacePin, { ...connection, scope: "workspace" } as ProviderConnection))
+    .rejects.toThrow("customer_staging_connection");
+});
+
+test("account scope selects oldest non-archived personal Workspace then requires active owner and v84", async () => {
+  const workspacePin = await profile();
+  const db = "33333333-2222-4444-9999-111111111111";
+  const result = (oldest: { id: string; management_state: string } | undefined, member = true) =>
+    (async (_path: string, request?: { sql: string; params: unknown[] }) => {
+      expect(request?.params).toBeDefined();
+      if (request!.sql.includes("order by created_at,id")) {
+        expect(request!.sql).toContain("workspace_type='personal'");
+        expect(request!.sql).toContain("archivedAt");
+        expect(request!.sql).not.toContain("management_state='active'");
+      } else {
+        expect(request!.sql).toContain("role.value='owner'");
+        expect(request!.sql).toContain("version=84");
+        expect(request!.sql).toContain("k.space_id is null");
+      }
+      return [{ success: true, results: request!.sql.includes("order by created_at,id")
+        ? (oldest ? [oldest] : []) : member ? [{ account_id: workspacePin.ownerAccountId }] : [] }];
+    }) as Parameters<typeof verifiedAccountPair>[0];
+  const pair = await verifiedAccountPair(result({ id: workspacePin.workspaceId, management_state: "active" }),
+    db, workspacePin, connection);
+  expect(pair[1].registrationScope).toBe("account");
+  for (const row of [
+    { id: "another", management_state: "active" },
+    { id: workspacePin.workspaceId, management_state: "frozen" },
+  ]) await expect(verifiedAccountPair(result(row), db, workspacePin, connection))
+    .rejects.toThrow("customer_staging_account_workspace");
+  await expect(verifiedAccountPair(result(undefined), db, workspacePin, connection))
+    .rejects.toThrow("customer_staging_account_workspace");
+  await expect(verifiedAccountPair(result({ id: workspacePin.workspaceId, management_state: "active" }, false),
+    db, workspacePin, connection)).rejects.toThrow("customer_staging_account_membership");
+});
+
+test("authority accepts omitted named handlers and account update replaces only one pin", async () => {
+  type Version = Parameters<typeof assertCustomerAccountVersion>[0];
+  const workspacePin = await profile();
+  const pair = await customerStagingAccountPair(workspacePin, connection);
+  const legacy = JSON.stringify(workspacePin), account = JSON.stringify(pair);
+  const before: Version = { id: "11111111-2222-3333-4444-555555555555",
+    message: "customer staging sha256:" + "a".repeat(64),
+    script: { handlers: ["fetch"], last_deployed_from: "wrangler" },
+    runtime: { compatibility_date: "2026-12-25", containers: [] },
+    bindings: [
+      { name: "TAKOSUMI_CONTROL_DB", type: "d1", id: "33333333-2222-4444-9999-111111111111" },
+      { name: "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER", type: "plain_text", text: legacy },
+    ] };
+  const after = structuredClone(before);
+  after.id = "22222222-2222-3333-4444-555555555555";
+  after.bindings[1]!.text = account;
+  expect(() => assertCustomerAccountVersion(before, after, legacy, account)).not.toThrow();
+  after.script.named_handlers = [];
+  expect(() => assertCustomerAccountVersion(before, after, legacy, account)).not.toThrow();
+  expect(() => assertCustomerCodeOnlyVersion(after, after, "authority")).not.toThrow();
+  expect(() => assertCustomerCodeOnlyVersion(before, after, "authority"))
+    .toThrow("code_only_settings_changed");
+  const extra = structuredClone(after);
+  extra.bindings.push({ name: "UNREVIEWED", type: "plain_text", text: "1" });
+  expect(() => assertCustomerAccountVersion(before, extra, legacy, account))
+    .toThrow("account_settings_changed");
+  for (const args of [
+    ["account-plan", "--role", "host", "--pin", "/unread"],
+    ["account-update", "--role", "authority", "--pin", "/unread"],
+    ["account-update", "--role", "host", "--pin", "/unread", "--predecessor",
+      before.id, "--confirmation", "sha256:" + "a".repeat(64), "--reviewer", "operator:reviewer"],
+  ]) await expect(runCustomerStaging(args)).rejects.toThrow("account_arguments");
 });
 
 test("disconnect restores only unchanged staging settings with matching sealed artifacts", async () => {

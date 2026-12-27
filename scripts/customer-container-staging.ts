@@ -56,10 +56,26 @@ export async function customerStagingPin(value: unknown, accountId: string, conn
   return value as CustomerCloudflareRunnerEnvPin;
 }
 
-export function customerStagingWorkers(pin: CustomerCloudflareRunnerEnvPin, databaseId: string) {
-  check(uuid.test(databaseId) && pin.launchAuthority === mode && image.test(pin.imageDigest) &&
-    /^[0-9a-f]{32}$/u.test(pin.accountId), "scope");
-  const mirror = "registry.cloudflare.com/" + pin.accountId + "/takoserver-staging-runner@" + pin.imageDigest;
+/** Keep the existing Workspace pin byte-for-byte; the account option differs
+ * only by executor/profile identity and its explicit registration scope. */
+export async function customerStagingAccountPair(workspacePin: CustomerCloudflareRunnerEnvPin,
+  connection: ProviderConnection): Promise<readonly [CustomerCloudflareRunnerEnvPin, CustomerCloudflareRunnerEnvPin]> {
+  await customerStagingPin(workspacePin, workspacePin.accountId, connection);
+  const target = { connectionId: workspacePin.connectionId, workspaceId: workspacePin.workspaceId,
+    ownerAccountId: workspacePin.ownerAccountId, imageDigest: workspacePin.imageDigest,
+    executorId: "customer.cloudflare.account" };
+  const revision = await stableJsonDigest(connection);
+  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
+  return [workspacePin, { ...workspacePin, executorId: target.executorId, profileId,
+    registrationScope: "account" }];
+}
+
+export function customerStagingWorkers(pin: CustomerCloudflareRunnerEnvPin | readonly [
+  CustomerCloudflareRunnerEnvPin, CustomerCloudflareRunnerEnvPin], databaseId: string) {
+  const workspacePin = Array.isArray(pin) ? pin[0]! : pin as CustomerCloudflareRunnerEnvPin;
+  check(uuid.test(databaseId) && workspacePin.launchAuthority === mode && image.test(workspacePin.imageDigest) &&
+    /^[0-9a-f]{32}$/u.test(workspacePin.accountId), "scope");
+  const mirror = "registry.cloudflare.com/" + workspacePin.accountId + "/takoserver-staging-runner@" + workspacePin.imageDigest;
   const base = {
     main: "index.mjs", compatibility_date: "2026-12-25",
     compatibility_flags: ["nodejs_compat", "enable_request_signal"], workers_dev: false, preview_urls: false,
@@ -74,9 +90,9 @@ export function customerStagingWorkers(pin: CustomerCloudflareRunnerEnvPin, data
       exports: { [className]: { type: "durable-object", storage: "sqlite" } },
       containers: [{ name: host, class_name: className, scheduling_policy: "durable_object",
         images: { runner: { image: mirror } } }],
-      vars: { CUSTOMER_RUNNER_LAUNCH_AUTHORITY: mode, CUSTOMER_RUNNER_ACCOUNT_ID: pin.accountId,
-        CUSTOMER_RUNNER_IMAGE_NAME: pin.imageName, CUSTOMER_RUNNER_IMAGE_DIGEST: pin.imageDigest,
-        CUSTOMER_RUNNER_INSTANCE: pin.instance, CUSTOMER_RUNNER_ENABLE_INTERNET: "true" } },
+      vars: { CUSTOMER_RUNNER_LAUNCH_AUTHORITY: mode, CUSTOMER_RUNNER_ACCOUNT_ID: workspacePin.accountId,
+        CUSTOMER_RUNNER_IMAGE_NAME: workspacePin.imageName, CUSTOMER_RUNNER_IMAGE_DIGEST: workspacePin.imageDigest,
+        CUSTOMER_RUNNER_INSTANCE: workspacePin.instance, CUSTOMER_RUNNER_ENABLE_INTERNET: "true" } },
   };
 }
 
@@ -132,19 +148,41 @@ async function versionAt(get: Read, name: string, id: string) {
 type Active = Awaited<ReturnType<typeof active>>;
 type PrivateRole = "authority" | "host";
 
-/** A code refresh may change the script etag, but not its authority or runtime. */
-export function assertCustomerCodeOnlyVersion(before: Active, after: Active, role: PrivateRole): void {
+function assertCustomerRoleRuntime(before: Active, after: Active, role: PrivateRole): void {
   const named = role === "host"
     ? [{ name: className, handlers: ["class"] }]
     : [];
+  const priorNamed = role === "authority" && before.script.named_handlers === undefined
+    ? [] : before.script.named_handlers;
+  const nextNamed = role === "authority" && after.script.named_handlers === undefined
+    ? [] : after.script.named_handlers;
   check(isDeepStrictEqual(before.script.handlers, ["fetch"]) &&
-    isDeepStrictEqual(before.script.named_handlers, named) &&
+    isDeepStrictEqual(priorNamed, named) &&
     isDeepStrictEqual(after.script.handlers, before.script.handlers) &&
-    isDeepStrictEqual(after.script.named_handlers, before.script.named_handlers) &&
+    isDeepStrictEqual(nextNamed, named) &&
     before.script.last_deployed_from === "wrangler" &&
     after.script.last_deployed_from === before.script.last_deployed_from &&
-    isDeepStrictEqual(after.bindings, before.bindings) &&
     isDeepStrictEqual(after.runtime, before.runtime), "code_only_settings_changed");
+}
+
+/** A code refresh may change the script etag, but not its authority or runtime. */
+export function assertCustomerCodeOnlyVersion(before: Active, after: Active, role: PrivateRole): void {
+  assertCustomerRoleRuntime(before, after, role);
+  check(isDeepStrictEqual(after.bindings, before.bindings), "code_only_settings_changed");
+}
+
+/** Account opt-in changes exactly one authority plain-text pin, retaining the
+ * original Workspace pin and all other runtime bindings verbatim. */
+export function assertCustomerAccountVersion(before: Active, after: Active,
+  legacy: string, pair: string): void {
+  assertCustomerRoleRuntime(before, after, "authority");
+  const expected = before.bindings.map(binding => binding.name ===
+    "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER" ?
+    { name: binding.name, type: "plain_text", text: pair } : binding);
+  check(before.bindings.length === 2 &&
+    isDeepStrictEqual(one(before.bindings, "name", "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER"),
+      { name: "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER", type: "plain_text", text: legacy }) &&
+    isDeepStrictEqual(after.bindings, expected), "account_settings_changed");
 }
 
 function reviewedPrivateBundle(live: Active): string {
@@ -195,7 +233,34 @@ async function verifiedPin(get: Read, accountId: string, profile: Row, db: strin
   const records = rows(result[0].results);
   check(records.length === 1 && typeof records[0]?.connection_json === "string", "membership");
   const connection = { ...row(JSON.parse(records[0].connection_json)), ownerAccountId: records[0].owner_account_id };
-  return customerStagingPin(profile, accountId, connection as ProviderConnection);
+  return { pin: await customerStagingPin(profile, accountId, connection as ProviderConnection),
+    connection: connection as ProviderConnection };
+}
+
+export async function verifiedAccountPair(get: Read, db: string, workspacePin: CustomerCloudflareRunnerEnvPin,
+  connection: ProviderConnection) {
+  check(connection.scope === "personal" && connection.workspaceId === undefined, "account_connection");
+  const oldest = rows(await get("/d1/database/" + db + "/query", {
+    sql: `select id,management_state from workspaces where owner_user_id=?1
+      and workspace_type='personal' and json_extract(record_json,'$.archivedAt') is null
+      order by created_at,id limit 1`, params: [workspacePin.ownerAccountId],
+  }));
+  check(oldest.length === 1 && oldest[0]?.success === true, "account_workspace_read");
+  const workspaces = rows(oldest[0].results);
+  // Do not skip a suspended older personal Workspace to adopt a later one.
+  check(workspaces.length === 1 && workspaces[0]?.id === workspacePin.workspaceId &&
+    workspaces[0]?.management_state === "active", "account_workspace");
+  const current = rows(await get("/d1/database/" + db + "/query", {
+    sql: `select m.account_id from workspace_members m join connections k
+      on k.id=?1 and k.owner_account_id=?2 and k.status='verified' and k.space_id is null
+      where m.workspace_id=?3 and m.account_id=?2 and m.status='active'
+      and exists (select 1 from json_each(m.record_json,'$.roles') role where role.value='owner')
+      and exists (select 1 from schema_migrations where version=84)`,
+    params: [workspacePin.connectionId, workspacePin.ownerAccountId, workspacePin.workspaceId],
+  }));
+  check(current.length === 1 && current[0]?.success === true &&
+    rows(current[0].results).length === 1, "account_membership");
+  return customerStagingAccountPair(workspacePin, connection);
 }
 
 async function inventory(get: Read, accountId: string, rawPin: Row) {
@@ -209,13 +274,17 @@ async function inventory(get: Read, accountId: string, rawPin: Row) {
   const binding = one(web.bindings, "name", "TAKOSUMI_CONTROL_DB");
   const db = binding.id;
   check(binding.type === "d1" && typeof db === "string" && uuid.test(db) && binding.database_id === db, "database");
-  const pin = await verifiedPin(get, accountId, rawPin, db);
-  const config = customerStagingWorkers(pin, db);
+  const { pin, connection } = await verifiedPin(get, accountId, rawPin, db);
+  let config = customerStagingWorkers(pin, db);
   const mirror = config.host.containers[0]!.images.runner.image;
   currentImage(runningCompute, mirror);
   const current = { authority: "", host: "" };
   if (scripts.some(item => item.id === authority)) {
     const version = await active(get, authority);
+    const ownerPin = one(version.bindings, "name", "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER");
+    if (ownerPin.text !== config.authority.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER) {
+      config = customerStagingWorkers(await verifiedAccountPair(get, db, pin, connection), db);
+    }
     await verifyPrivate(get, scripts, authority, version, config.authority.vars);
     const attached = one(version.bindings, "name", "TAKOSUMI_CONTROL_DB");
     check(version.bindings.length === 2 && attached.type === "d1" &&
@@ -254,7 +323,8 @@ function committedSource(): string {
 }
 
 async function upload(config: { name: string }, bytes: Uint8Array, id: string, token: string,
-  create?: () => Promise<void>, code?: { get: Read; role: PrivateRole; prior: Active }) {
+  create?: () => Promise<void>, code?: { get: Read; role: PrivateRole; prior: Active;
+    account?: { legacy: string; pair: string } }) {
   const wrangler = process.env.TAKOSUMI_CONTAINER_WRANGLER;
   const tmp = process.env.TMPDIR;
   check(wrangler && isAbsolute(wrangler) && tmp && isAbsolute(tmp) &&
@@ -299,7 +369,8 @@ async function upload(config: { name: string }, bytes: Uint8Array, id: string, t
     check(matches.length === 1 && candidateId && uuid.test(candidateId), "code_candidate_unknown");
     const candidate = await versionAt(code.get, config.name, candidateId);
     check(candidate.message === "customer staging " + sha(bytes), "code_candidate_identity");
-    assertCustomerCodeOnlyVersion(code.prior, candidate, code.role);
+    if (code.account) assertCustomerAccountVersion(code.prior, candidate, code.account.legacy, code.account.pair);
+    else assertCustomerCodeOnlyVersion(code.prior, candidate, code.role);
     await create();
     const activated = run("versions", "deploy", candidateId + "@100%", "--config", "wrangler.json",
       "--message", "customer staging " + sha(bytes), "--yes");
@@ -312,6 +383,9 @@ async function upload(config: { name: string }, bytes: Uint8Array, id: string, t
 export async function runCustomerStaging(args: string[]) {
   if (args[0] === "code-plan" || args[0] === "code-update") {
     return runCustomerStagingCode(args);
+  }
+  if (args[0] === "account-plan" || args[0] === "account-update") {
+    return runCustomerStagingAccount(args);
   }
   const [action, pinArg, file, digestArg, confirmation, reviewerArg, reviewer] = args;
   const plan = action === "plan";
@@ -445,6 +519,89 @@ export async function runCustomerStagingCode(args: string[]) {
       assertCustomerCodeOnlyVersion(prior, updated, role);
       console.log(JSON.stringify({ stage: role, predecessor: prior.id,
         version: updated.id, bundle: candidateDigest, status: "private-code-ready",
+        reviewer, commit, confirmation: seal }));
+    } finally {
+      rmdirSync(lock);
+    }
+  } catch (error) {
+    if (error instanceof Error && /^customer_staging_[a-z0-9_]+$/u.test(error.message)) throw error;
+    throw new Error("customer_staging_inspect_state");
+  }
+}
+
+/** Deliberate one-way opt-in from the original Workspace pin to the exact
+ * Workspace + personal-account pair. The Host Worker and its image stay put. */
+export async function runCustomerStagingAccount(args: string[]) {
+  const [action, roleFlag, role, pinFlag, file, predecessorFlag, predecessor,
+    confirmationFlag, confirmation, reviewerFlag, reviewer] = args;
+  const plan = action === "account-plan";
+  check((plan && args.length === 5 || action === "account-update" && args.length === 11 &&
+    predecessorFlag === "--predecessor" && uuid.test(predecessor ?? "") &&
+    confirmationFlag === "--confirmation" && image.test(confirmation ?? "") &&
+    reviewerFlag === "--reviewer" && /^operator:[a-zA-Z0-9._@-]{3,128}$/u.test(reviewer ?? "")) &&
+    roleFlag === "--role" && role === "authority" && pinFlag === "--pin" &&
+    file && isAbsolute(file), "account_arguments");
+  try {
+    const stat = lstatSync(file);
+    check(stat.isFile() && stat.nlink === 1 && (stat.mode & 0o077) === 0 &&
+      stat.size < 16384 && !realpathSync(file).startsWith(root + sep), "operator_pin");
+    const rawPin = row(JSON.parse(readFileSync(file, "utf8")));
+    const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+    const token = process.env.CLOUDFLARE_API_TOKEN;
+    check(account && /^[0-9a-f]{32}$/u.test(account) && account === rawPin.accountId &&
+      token && /^[!-~]{1,4096}$/u.test(token), "credentials");
+    const commit = committedSource();
+    const get = reader(account, token);
+    const [bytes, before] = await Promise.all([bundle("authority"), inventory(get, account, rawPin)]);
+    check(before.current.authority && before.current.host &&
+      before.config.authority.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER === JSON.stringify(rawPin),
+    "account_requires_legacy");
+    const db = before.config.authority.d1_databases[0]!.database_id;
+    const { pin, connection } = await verifiedPin(get, account, rawPin, db);
+    const pair = await verifiedAccountPair(get, db, pin, connection);
+    const candidateConfig = customerStagingWorkers(pair, db).authority;
+    const legacy = before.config.authority.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER;
+    const paired = candidateConfig.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER;
+    const prior = await active(get, authority);
+    const candidateDigest = sha(bytes);
+    check(prior.id === before.current.authority &&
+      reviewedPrivateBundle(prior) === "customer staging " + candidateDigest,
+    "account_requires_same_code");
+    assertCustomerCodeOnlyVersion(prior, prior, "authority");
+    const seal = sha(stableStringify({ action: "account-update", commit, candidateDigest,
+      before, prior, pair }));
+    const candidate = { get, role: "authority" as const, prior, account: { legacy, pair: paired } };
+    if (plan) {
+      await upload(candidateConfig, bytes, account, token, undefined, candidate);
+      return console.log(JSON.stringify({ action: "account-update", role: "authority", commit,
+        predecessor: prior.id, pairProfile: pair[1].profileId,
+        candidateBundle: candidateDigest, confirmation: seal }));
+    }
+    check(predecessor === prior.id && confirmation === seal, "account_changed");
+    const lockRoot = join(homedir(), ".local", "state", "takos");
+    mkdirSync(lockRoot, { recursive: true, mode: 0o700 });
+    const lock = join(lockRoot, "customer-container-staging.lock");
+    mkdirSync(lock, { mode: 0o700 });
+    try {
+      const preflight = async () => {
+        check(committedSource() === commit &&
+          isDeepStrictEqual(await inventory(get, account, rawPin), before) &&
+          isDeepStrictEqual(await active(get, authority), prior) &&
+          isDeepStrictEqual(await verifiedAccountPair(get, db, pin, connection), pair), "account_drift");
+      };
+      await upload(candidateConfig, bytes, account, token, preflight, candidate);
+      const after = await inventory(get, account, rawPin);
+      check(after.current.authority && after.current.authority !== prior.id &&
+        after.current.host === before.current.host &&
+        after.platformVersion === before.platformVersion &&
+        after.computeVersion === before.computeVersion &&
+        isDeepStrictEqual(after.config, customerStagingWorkers(pair, db)), "account_incomplete");
+      const updated = await active(get, authority);
+      check(updated.id === after.current.authority &&
+        updated.message === "customer staging " + candidateDigest, "account_identity");
+      assertCustomerAccountVersion(prior, updated, legacy, paired);
+      console.log(JSON.stringify({ stage: "authority", predecessor: prior.id,
+        version: updated.id, pairProfile: pair[1].profileId, status: "private-account-ready",
         reviewer, commit, confirmation: seal }));
     } finally {
       rmdirSync(lock);
