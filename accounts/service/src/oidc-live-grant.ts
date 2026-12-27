@@ -10,6 +10,7 @@ import type { AppAccess, AppRole } from "../../../contract/app-access.ts";
 import { capsuleScopeRef } from "takosumi-contract/capsules";
 import { oidcClientActivationDigest } from "./oidc-activation.ts";
 import { accountsOidcModuleVariableProfile } from "../../../contract/reviewed-install-oidc-projection.ts";
+import { OpenTofuControllerError } from "../../../core/domains/deploy-control/errors.ts";
 
 export interface OidcLiveGrantClient {
   readonly clientId: string;
@@ -141,9 +142,15 @@ export async function validateOidcLiveGrant(input: {
   let capsule;
   try {
     capsule = await operations.capsules.getCapsule(capsuleId);
-  } catch {
-    await revokeOidcClientBestEffort(input.store, input.client.clientId);
-    return { ok: false, reason: "capsule_missing" };
+  } catch (error) {
+    // Only the owning Control service's typed not_found proves retirement.
+    // A store or RPC outage must deny this request without permanently
+    // deleting a client whose Capsule may still be active.
+    if (error instanceof OpenTofuControllerError && error.code === "not_found") {
+      await revokeOidcClientBestEffort(input.store, input.client.clientId);
+      return { ok: false, reason: "capsule_missing" };
+    }
+    return { ok: false, reason: "control_plane_unavailable" };
   }
   if (!oidcCapsuleStatusAllowsRuntime(capsule.status)) {
     // Terminal Capsules cannot recover this registration. Deleting it also
@@ -170,8 +177,13 @@ export async function validateOidcLiveGrant(input: {
       operations.capsules.getInstallConfig(capsule.installConfigId),
       operations.capsules.getCapsuleExecutionAuthorityEpoch(capsule.id),
     ]);
-  } catch {
-    return { ok: false, reason: "install_grant_missing" };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error instanceof OpenTofuControllerError && error.code === "not_found"
+        ? "install_grant_missing"
+        : "control_plane_unavailable",
+    };
   }
   const experience = installExperienceOidcClient(
     installConfig.installExperience,

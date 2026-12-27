@@ -392,6 +392,14 @@ function oidcAuthorizationGrantFailure(reason: OidcLiveGrantFailureReason): {
   error: string;
   errorDescription: string;
 } {
+  if (reason === "control_plane_unavailable") {
+    return {
+      ok: false,
+      status: 503,
+      error: "temporarily_unavailable",
+      errorDescription: "the current application grant could not be checked",
+    };
+  }
   if (reason === "account_suspended") {
     return {
       ok: false,
@@ -1378,6 +1386,10 @@ async function handleRefreshToken(input: {
     }),
   );
   if (!liveGrant.ok) {
+    // A failed authority read is retryable. The grant has not been used or
+    // rotated, and this request must not mint a token or revoke the family.
+    if (liveGrant.reason === "control_plane_unavailable")
+      return json({ error: "temporarily_unavailable" }, 503);
     await input.store.revokeRefreshChain(refreshToken);
     return json({ error: "invalid_grant" }, 400);
   }
