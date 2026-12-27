@@ -43,8 +43,11 @@ export async function readOwnerUnfinishedAttempts(
       if (!plan || !attemptId.test(plan.id) || ids.has(plan.id))
         throw new Error("Unfinished install history changed while reading");
       ids.add(plan.id);
-      // A Capsule has its own authorized app details and Manage row.
-      if (plan.capsuleId || plan.createdBy !== subject || plan.phase === "discarded") continue;
+      // The opt-in account list has already checked that failed rows have no
+      // physical Capsule, even if an ID was reserved before creation. Other
+      // Capsule rows belong to the authorized app details list.
+      if ((plan.capsuleId && plan.phase !== "failed") ||
+        plan.createdBy !== subject || plan.phase === "discarded") continue;
       let current;
       try {
         current = await getGitInstallPlan(plan.id, { signal, isCurrent, omitReviewSummary: true });
@@ -54,7 +57,8 @@ export async function readOwnerUnfinishedAttempts(
       }
       if (!isCurrent()) return [];
       const exact = current.installPlan;
-      if (exact.id !== plan.id || exact.createdBy !== subject || exact.capsuleId || exact.phase === "discarded") continue;
+      if (exact.id !== plan.id || exact.createdBy !== subject ||
+        (exact.capsuleId && exact.phase !== "failed") || exact.phase === "discarded") continue;
       const failed = exact.phase === "failed";
       if (failed && !(current.userAction.kind === "retry" && current.userAction.restart === true)) continue;
       const name = exact.capsule.name.trim();

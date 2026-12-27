@@ -106,7 +106,7 @@ export function registerHomeSearchCases(mode: string): void {
         installPlan: { id, createdBy, phase, capsule: { name }, ...(capsuleId ? { capsuleId } : {}) },
         userAction: phase === "failed" ? { kind: "retry", restart: true, code: "source_sync_failed" } : { kind: "provide_inputs" },
       });
-      const failed = plan("gip_failed", "Failed Plan", "failed");
+      const failed = plan("gip_failed", "Failed Plan", "failed", "sub_portable_e2e", "cap_reserved_not_created");
       const paused = plan("gip_paused", "Paused Plan", "awaiting_input");
       const transferred = plan("gip_transferred", "Other person", "failed", "another_account");
       const attached = plan("gip_attached", "Has app", "reviewable", "sub_portable_e2e", "cap_attached");
