@@ -276,6 +276,46 @@ describe("retryPlanForRun", () => {
     },
   );
 
+  test("a failed initial Plan waits for exact execution consent and preserves its retry key and body", async () => {
+    const realFetch = globalThis.fetch;
+    const prior = run({ type: "plan", baseStateGeneration: 0, sourceSnapshotId: "snap_initial",
+      compatibilityReportId: "rep_initial" });
+    const target = capsule({ currentStateGeneration: 0, currentStateVersionId: undefined,
+      status: "pending", compatibilityReportId: "rep_initial" });
+    const reviewId = `aer_1766800000000_${"a".repeat(32)}_${"b".repeat(64)}`;
+    const requests: { body: unknown; key: string | null; approval: string | null }[] = [];
+    globalThis.fetch = (async (input, init) => {
+      if (String(input) === "/auth/oidc/session") return Response.json({ authenticated: true });
+      expect(String(input)).toBe("/api/v1/capsules/cap_a/retry-initial-plan");
+      const headers = new Headers(init?.headers);
+      requests.push({ body: init?.body, key: headers.get("idempotency-key"),
+        approval: headers.get("x-takosumi-execution-approval") });
+      return requests.length === 1
+        ? Response.json({ error: { code: "app_execution_review_required", details: { executionReview: {
+            reviewId, action: "retry-initial", capsuleId: "cap_a", runnerProfileId: "runner_1",
+            computeProvider: "operator", destinationLabel: "Takoserver",
+          } } } }, { status: 409 })
+        : Response.json({ run: { id: "run_approved" } }, { status: 201 });
+    }) as typeof fetch;
+    try {
+      await probeInitialSharedAuthSession();
+      let confirmations = 0;
+      const result = await retryPlanForRun(prior, target, defaultRetryPlanApi(), () => true, {
+        confirm: async () => { confirmations++; return true; },
+      });
+      expect(result).toBe("run_approved");
+      expect(confirmations).toBe(1);
+      expect(requests).toEqual([
+        { body: '{"compatibilityReportId":"rep_initial"}', key: `install-retry:${prior.id}`, approval: null },
+        { body: '{"compatibilityReportId":"rep_initial"}', key: `install-retry:${prior.id}`,
+          approval: `confirm:${reviewId}` },
+      ]);
+    } finally {
+      globalThis.fetch = realFetch;
+      clearSharedAuthSessionPreflight();
+    }
+  });
+
   test.each(["apply", "destroy_apply"] as const)(
     "an indeterminate %s cannot start a replacement Plan",
     async type => {

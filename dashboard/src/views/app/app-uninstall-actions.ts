@@ -12,6 +12,7 @@ import {
 import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
+import { AppExecutionReviewCancelled, withAppExecutionReview } from "../../lib/app-execution-review.ts";
 import { runMutationOutcomeUnknown } from "../../lib/run-errors.ts";
 import type { reservedUninstallReview } from "../../lib/uninstall-review-hold.ts";
 import type { AppPageSection } from "../../lib/app-url.ts";
@@ -199,14 +200,22 @@ export async function executeScheduleUninstall(ctx: UninstallActionContext): Pro
   ctx.setUninstallError(undefined);
   ctx.setUninstallRecovery(undefined);
   try {
-    const result = await deleteCapsule(inst.id, { isCurrent: () => ctx.ownsUninstall(operation) });
+    const result = await withAppExecutionReview({
+      action: "uninstall", capsuleId: inst.id,
+      isCurrent: () => ctx.ownsUninstall(operation), confirm: ctx.confirm,
+      send: (approvalHeader) => deleteCapsule(inst.id, {
+        isCurrent: () => ctx.ownsUninstall(operation), approvalHeader,
+      }),
+    });
     if (!ctx.ownsUninstall(operation)) return;
+    if (!result) return;
     if (result.capsule?.status === "destroyed" || result.abandoned) {
       ctx.leaveRemovedApp();
       return;
     }
     await executeRecoverUninstall(ctx, operation);
   } catch (cause) {
+    if (cause instanceof AppExecutionReviewCancelled) return;
     if (!ctx.ownsUninstall(operation)) return;
     if (cause instanceof ControlApiError && cause.status >= 400 && cause.status < 500) {
       ctx.setUninstallError(friendlyError(cause, t).message);
@@ -433,11 +442,16 @@ export async function executeConfirmAndUninstall(ctx: UninstallActionContext): P
   void ctx.startReview(
     "attention",
     "uninstall",
-    async (isCurrent) => extractRunId(await deleteCapsule(currentInst.id, {
-      immediate: true,
-      idempotencyKey: immediateUninstallKey(currentInst.currentStateVersionId, isAppRemovalRun(currentLatestRun?.type) ? currentLatestRun?.id : undefined),
-      isCurrent,
-    })),
+    async (isCurrent) => {
+      const idempotencyKey = immediateUninstallKey(currentInst.currentStateVersionId,
+        isAppRemovalRun(currentLatestRun?.type) ? currentLatestRun?.id : undefined);
+      return await withAppExecutionReview({
+        action: "remove-now", capsuleId: currentInst.id, isCurrent, confirm: ctx.confirm,
+        send: (approvalHeader) => deleteCapsule(currentInst.id, {
+          immediate: true, idempotencyKey, isCurrent, approvalHeader,
+        }).then(extractRunId),
+      });
+    },
     { restartable: false, action: "uninstall_now", seamless: true },
   );
 }

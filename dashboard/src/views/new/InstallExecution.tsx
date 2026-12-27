@@ -55,7 +55,8 @@ import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import { billingSetupUrlForRunFailure, isBillingOrPaymentFailure, isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
 import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
-import { defaultRetryPlanApi, retryPlanForRun } from "../../lib/run-retry.ts";
+import { defaultRetryPlanApi, previewRetryChange, retryPlanForRun } from "../../lib/run-retry.ts";
+import { AppExecutionReviewCancelled } from "../../lib/app-execution-review.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
 import { appPageHref } from "../../lib/app-url.ts";
 import { runStatusLabel } from "../../lib/labels.ts";
@@ -1115,9 +1116,16 @@ export default function InstallExecution(props: Props) {
     try {
       const capsule = await getCapsule(capsuleId, { cache: "no-store", isCurrent });
       if (!isCurrent()) return;
-      const id = await retryPlanForRun(previous, capsule, retryApi, isCurrent);
+      const change = await previewRetryChange(previous, capsule, retryApi, isCurrent);
       if (!isCurrent()) return;
-      if (!id) throw new Error(t("installStore.planMissing"));
+      if (change.kind === "revision") {
+        if (props.onRestart) await props.onRestart();
+        else setError(t("executionReview.revisionFromVersion"));
+        return;
+      }
+      const id = await retryPlanForRun(previous, capsule, retryApi, isCurrent, { confirm });
+      if (!isCurrent()) return;
+      if (!id) return;
       manualRetryToken += 1;
       resetPollBackoff();
       batch(() => {
@@ -1130,6 +1138,7 @@ export default function InstallExecution(props: Props) {
         setRunId(id);
       });
     } catch (cause) {
+      if (cause instanceof AppExecutionReviewCancelled) return;
       if (isCurrent()) setError(friendlyError(cause, t).message);
     } finally {
       if (sameOwner(attempt)) setRestarting(false);

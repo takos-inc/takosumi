@@ -23,7 +23,9 @@ import {
 
 const port = resolvePortablePort();
 
-const distRoot = resolve(import.meta.dir, "../../../dashboard/dist");
+const distRoot = process.env.TAKOSUMI_E2E_DIST_ROOT
+  ? resolve(process.env.TAKOSUMI_E2E_DIST_ROOT)
+  : resolve(import.meta.dir, "../../../dashboard/dist");
 const indexFile = Bun.file(join(distRoot, "index.html"));
 if (!(await indexFile.exists())) {
   throw new Error(

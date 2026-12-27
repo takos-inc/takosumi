@@ -40,6 +40,7 @@ import {
   type RevisionPlanAttemptStore,
 } from "./revision-plan-attempt.ts";
 import { runFailureHint, runApplyRequiresRecovery } from "./run-errors.ts";
+import { withAppExecutionReview, type AppExecutionAction, type AppExecutionReviewRequest } from "./app-execution-review.ts";
 import { t } from "../i18n/index.ts";
 import type { GitInstallCustomerExecutionConsent, GitRevisionOperatorReviewAcknowledgment } from "takosumi-contract";
 
@@ -72,6 +73,7 @@ export interface RetryPlanApi {
     options: {
       readonly compatibilityReportId: string;
       readonly initialRetryKey: string;
+      readonly approvalHeader?: string;
       readonly isCurrent?: () => boolean;
     },
   ) => Promise<unknown>;
@@ -84,9 +86,10 @@ export interface RetryPlanApi {
     isCurrent?: () => boolean,
     currentStateVersionId?: string,
     requireCurrentState?: true,
+    approvalHeader?: string,
   ) => Promise<unknown>;
   /** Plans the app's tracked ref as configured. */
-  readonly planTracked: (capsuleId: string, isCurrent?: () => boolean) => Promise<unknown>;
+  readonly planTracked: (capsuleId: string, isCurrent?: () => boolean, approvalHeader?: string) => Promise<unknown>;
 }
 
 const STANDARD_REQUESTS = {
@@ -94,7 +97,7 @@ const STANDARD_REQUESTS = {
   getStateVersion,
   destroyPlanCapsule,
   planCapsule,
-  planTracked: (capsuleId, isCurrent) => planCapsule(capsuleId, { isCurrent }),
+  planTracked: (capsuleId, isCurrent, approvalHeader) => planCapsule(capsuleId, { isCurrent, approvalHeader }),
 } satisfies Omit<RetryPlanApi, "planRevision" | "planRollback">;
 
 function isRemoval(type: Run["type"]): boolean {
@@ -194,30 +197,39 @@ export async function retryPlanForRun(
   capsule: Capsule,
   api: RetryPlanApi,
   isCurrent?: () => boolean,
+  executionReview?: Pick<AppExecutionReviewRequest<unknown>, "confirm">,
 ): Promise<string | undefined> {
   const change = await previewRetryChange(run, capsule, api, isCurrent);
   if (isCurrent && !isCurrent()) return undefined;
   const capsuleId = capsule.id;
+  const reviewed = (action: AppExecutionAction, send: (approvalHeader?: string) => Promise<string | undefined>) =>
+    executionReview
+      ? withAppExecutionReview({ action, capsuleId, isCurrent: isCurrent ?? (() => true),
+          confirm: executionReview.confirm, send })
+      : send();
   switch (change.kind) {
     case "removal":
-      return extractRunId(await api.destroyPlanCapsule(capsuleId, { isCurrent }));
+      return reviewed("destroy-plan", async (approvalHeader) => extractRunId(await api.destroyPlanCapsule(capsuleId, {
+        isCurrent, ...(approvalHeader ? { headers: { "X-Takosumi-Execution-Approval": approvalHeader } } : {}),
+      })));
     case "initial":
-      return extractRunId(await api.planCapsule(capsuleId, {
+      return reviewed("retry-initial", async (approvalHeader) => extractRunId(await api.planCapsule(capsuleId, {
         compatibilityReportId: change.compatibilityReportId,
-        initialRetryKey: `install-retry:${run.id}`, isCurrent,
-      }));
+        initialRetryKey: `install-retry:${run.id}`, isCurrent, approvalHeader,
+      })));
     case "revision":
       return await api.planRevision(capsuleId, change.ref, isCurrent);
     case "update":
-      return extractRunId(await api.planTracked(capsuleId, isCurrent));
+      return reviewed("plan", async (approvalHeader) => extractRunId(await api.planTracked(capsuleId, isCurrent, approvalHeader)));
     case "rollback":
     case "installed":
-      return extractRunId(await api.planRollback(
+      return reviewed("rollback", async (approvalHeader) => extractRunId(await api.planRollback(
         change.stateVersionId,
         isCurrent,
         capsule.currentStateVersionId,
         change.kind === "installed" ? change.requireCurrentState : undefined,
-      ));
+        approvalHeader,
+      )));
   }
 }
 
@@ -243,7 +255,7 @@ export function defaultRetryPlanApi(
 ): RetryPlanApi {
   return {
     ...STANDARD_REQUESTS,
-    planRollback: async (stateVersionId, isCurrent, currentStateVersionId, requireCurrentState) => {
+    planRollback: async (stateVersionId, isCurrent, currentStateVersionId, requireCurrentState, approvalHeader) => {
       if (isCurrent && !isCurrent()) return;
       const viewScope = rollbackViewScope?.();
       const target = requireCurrentState ? `current:${stateVersionId}` : stateVersionId;
@@ -280,7 +292,7 @@ export function defaultRetryPlanApi(
         }
       };
       try {
-        const result = await createStateVersionRollbackPlan(stateVersionId, { idempotencyKey, requireCurrentState, isCurrent });
+        const result = await createStateVersionRollbackPlan(stateVersionId, { idempotencyKey, requireCurrentState, isCurrent, approvalHeader });
         if (isCurrent && !isCurrent()) return;
         if (extractRunId(result)) release();
         return result;

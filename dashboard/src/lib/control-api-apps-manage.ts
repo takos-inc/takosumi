@@ -114,11 +114,11 @@ export async function createCapsuleConfigurationPlan(
   capsuleId: string,
   request: CapsuleConfigurationPlanRequest,
   idempotencyKey: string = randomUuid(),
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "headers"> = {},
 ): Promise<CapsuleConfigurationPlanResponse> {
   return await submitCapsuleConfigurationPlan(capsuleId, request, {
-    headers: { "idempotency-key": idempotencyKey },
     ...options,
+    headers: { ...options.headers, "idempotency-key": idempotencyKey },
   });
 }
 
@@ -126,7 +126,7 @@ export async function createCapsuleConfigurationPlan(
 export async function resumeCapsuleConfigurationPlan(
   capsuleId: string,
   resume: { readonly installConfigId: string; readonly authorityGuard: string },
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "headers"> = {},
 ): Promise<CapsuleConfigurationPlanResponse> {
   return await submitCapsuleConfigurationPlan(capsuleId, { resume }, options);
 }
@@ -297,6 +297,7 @@ export interface DeleteCapsuleOptions extends Pick<RequestOpts, "isCurrent"> {
   /** Create the legacy reviewable destroy Plan instead of scheduling deletion. */
   readonly immediate?: boolean;
   readonly idempotencyKey?: string;
+  readonly approvalHeader?: string;
 }
 
 export interface CapsuleAbandonmentExpectation {
@@ -391,20 +392,22 @@ export async function deleteCapsule(
     ? ""
     : `?immediate=${options.immediate}`;
   const path = `${BASE}/capsules/${encodeURIComponent(capsuleId)}${immediate}`;
-  const request = { method: "DELETE", isCurrent: options.isCurrent };
+  const request = { method: "DELETE", isCurrent: options.isCurrent,
+    headers: {
+      ...(options.idempotencyKey ? { "idempotency-key": options.idempotencyKey } : {}),
+      ...(options.approvalHeader ? { "X-Takosumi-Execution-Approval": options.approvalHeader } : {}),
+    },
+  };
   if (options.immediate !== true) {
     return await submitBoundedControlWrite<DeleteCapsuleResult>("Schedule uninstall", path, request);
   }
-  return await controlFetch<DeleteCapsuleResult>(path, {
-    ...request,
-    ...(options.idempotencyKey ? { headers: { "idempotency-key": options.idempotencyKey } } : {}),
-  });
+  return await controlFetch<DeleteCapsuleResult>(path, request);
 }
 
 export function createCapsuleDestroyRecoveryPlan(
   capsuleId: string,
   replacements: readonly DestroyProviderConnectionReplacement[],
-  options: Pick<RequestOpts, "isCurrent" | "beforeDispatch"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "beforeDispatch" | "headers"> = {},
 ): Promise<unknown> {
   return controlFetch(`${BASE}/capsules/${encodeURIComponent(capsuleId)}/destroy-plan`, {
     method: "POST",
@@ -529,6 +532,7 @@ export async function createStateVersionRollbackPlan(
     readonly idempotencyKey?: string;
     readonly requireCurrentState?: true;
     readonly isCurrent?: () => boolean;
+    readonly approvalHeader?: string;
   } = {},
 ): Promise<unknown> {
   const action = options.requireCurrentState ? "rollback-plan-if-current" : "rollback-plan";
@@ -539,7 +543,10 @@ export async function createStateVersionRollbackPlan(
         ...scope,
         method: "POST",
         onResponseStatus: (status) => { responseStatus = status; },
-        ...(options.idempotencyKey === undefined ? {} : { headers: { "idempotency-key": options.idempotencyKey } }),
+        ...(options.idempotencyKey === undefined && !options.approvalHeader ? {} : { headers: {
+          ...(options.idempotencyKey === undefined ? {} : { "idempotency-key": options.idempotencyKey }),
+          ...(options.approvalHeader ? { "X-Takosumi-Execution-Approval": options.approvalHeader } : {}),
+        } }),
       }),
     );
     if (!extractRunId(result)) {

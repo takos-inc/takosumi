@@ -4,7 +4,9 @@ import type { Run } from "../../lib/control-api-core.ts";
 import { appendAppHandoff, type AppHandoff } from "../../lib/app-handoff.ts";
 import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
-import { defaultRetryPlanApi, retryPlanForRun } from "../../lib/run-retry.ts";
+import { defaultRetryPlanApi, previewRetryChange, retryPlanForRun } from "../../lib/run-retry.ts";
+import { appPageHref } from "../../lib/app-url.ts";
+import { AppExecutionReviewCancelled } from "../../lib/app-execution-review.ts";
 import type { RevisionPlanAttemptStore } from "../../lib/revision-plan-attempt.ts";
 import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { t } from "../../i18n/index.ts";
@@ -138,6 +140,7 @@ export async function runRetryPlan(input: {
   readonly currentRun: Run;
   readonly instId: string;
   readonly isCurrent: () => boolean;
+  readonly confirm: (options: ConfirmDialogOptions) => Promise<boolean>;
   readonly revisionRetryAttempts: RevisionPlanAttemptStore;
   readonly rollbackAttemptKeys: Map<string, string>;
   readonly rollbackScope: () => readonly [subject: string, accountId: string, viewId: string];
@@ -150,7 +153,16 @@ export async function runRetryPlan(input: {
   try {
     const capsule = await getCapsule(instId, { isCurrent });
     if (!isCurrent()) return;
-    const newRunId = await retryPlanForRun(currentRun, capsule, retryApi, isCurrent);
+    const change = await previewRetryChange(currentRun, capsule, retryApi, isCurrent);
+    if (!isCurrent()) return;
+    // The app's version screen rechecks its exact execution destination and
+    // price review before a revision. The generic Run retry has no such proof.
+    if (change.kind === "revision") {
+      const base = input.withAppHistoryOrigin(appPageHref(instId));
+      input.navigate(`${appendAppHandoff(base, input.appHandoff()) ?? base}#version`);
+      return;
+    }
+    const newRunId = await retryPlanForRun(currentRun, capsule, retryApi, isCurrent, { confirm: input.confirm });
     if (newRunId && isCurrent()) {
       input.navigate(
         input.withAppHistoryOrigin(
@@ -159,6 +171,7 @@ export async function runRetryPlan(input: {
       );
     }
   } catch (cause) {
+    if (cause instanceof AppExecutionReviewCancelled) return;
     if (isCurrent()) throw cause;
   }
 }

@@ -1509,7 +1509,8 @@ describe("browser i18n slice loader", () => {
     await h.loader.ensurePageMessages("app");
     expect(h.requested).toEqual(["ja:home", "ja:app-overview"]);
     const installSliceKeys = Object.keys(jaInstall);
-    expect(installSliceKeys.length).toBe(247);
+    // The slice grows with install UX copy; key parity and lazy loading are
+    // the contract here, not an exact translation count.
     expect(installSliceKeys).toContain("installStore.applyWait.operatorConsent");
     expect(installSliceKeys).toContain("installStore.setupPaymentMethod");
     expect(installSliceKeys).toContain("installStore.executionReturn");

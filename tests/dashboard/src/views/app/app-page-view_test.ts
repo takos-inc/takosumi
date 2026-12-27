@@ -266,7 +266,8 @@ describe("installed app page", () => {
     expect(workspace).toContain("defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope)");
     expect(workspace).toContain("currentRevisionExecutionConsent(isCurrent)");
     expect(workspace).toMatch(/versionPlanApi\.planRevision\(capsuleId\(\), ref, isCurrent,\s*customerExecutionConsent, operatorRevisionReview\)/u);
-    expect(workspace).toContain("planRollbackFromHistory(stateVersionId, isCurrent, capsule()?.currentStateVersionId)");
+    expect(workspace).toContain('reviewExecution("rollback", capsuleId(), isCurrent');
+    expect(workspace).toContain("planRollbackFromHistory(stateVersionId, isCurrent, currentStateId, undefined, approvalHeader)");
     expect(version).toContain('t("app.version.rollback")');
     expect(version).toContain('t("app.version.pinReview")');
     expect(version).toContain("props.version.autoUpdate === true");
@@ -327,8 +328,9 @@ describe("installed app page", () => {
     expect(attention).toContain("appUninstallBanner(app(), props.displayName)");
   });
 
-  test("uninstall offers 1-confirm seamless immediate removal and a quiet collapsed scheduled option", () => {
-    expect(uninstallActions).toContain("await deleteCapsule(inst.id, { isCurrent: () => ctx.ownsUninstall(operation) });");
+  test("uninstall keeps destructive confirmation separate from conditional execution-cost consent", () => {
+    expect(uninstallActions).toContain('action: "uninstall", capsuleId: inst.id');
+    expect(uninstallActions).toContain("isCurrent: () => ctx.ownsUninstall(operation), approvalHeader,");
     expect(uninstallActions).toContain("await cancelCapsuleUninstall(inst.id, uninstallId, scope);");
     for (const src of [page, workspace, danger, uninstallActions, reviewPanel]) {
       expect(src).not.toContain("dependencyWarning");
@@ -338,7 +340,8 @@ describe("installed app page", () => {
     expect(danger).toContain("appUninstallImpactMessage(");
     expect(danger).toContain('t("app.uninstall.scheduleAfter", { days })');
     expect(uninstallActions).toContain('"app.uninstall.confirmWithoutGrace" : "app.uninstall.confirmGrace"');
-    // Immediate, scheduled and force removal each require one confirmation.
+    // Immediate, scheduled and force removal retain their destructive
+    // confirmation. A server-required execution review is additional.
     const scheduleAction = uninstallActions.slice(
       uninstallActions.indexOf("export async function executeScheduleUninstall("),
       uninstallActions.indexOf("export async function executeForceRemoveCapsule("),
@@ -360,7 +363,8 @@ describe("installed app page", () => {
     );
     expect(now.match(/await ctx\.confirm\(/gu)).toHaveLength(1);
     expect(now).toContain('"uninstall",');
-    expect(now).toMatch(/deleteCapsule\(currentInst\.id, \{\s*immediate: true,\s*idempotencyKey: immediateUninstallKey/u);
+    expect(now).toContain('action: "remove-now", capsuleId: currentInst.id');
+    expect(now).toContain("immediate: true, idempotencyKey, isCurrent, approvalHeader,");
     expect(now).toContain("isCurrent,");
     expect(now).toContain("restartable: false");
     // Re-reads fresh state after confirm() and routes non-owner ?action=uninstall cleanly to Overview.
@@ -422,9 +426,8 @@ describe("installed app page", () => {
     expect(continueInstall).toContain("advanced.installPlan.createdBy !== props.principalId");
     expect(continueInstall).toContain('throw new Error(t("app.problem.installNeedsInput"));');
     expect(continueInstall).toContain("if (!attempt) {");
-    expect(continueInstall).toContain(
-      "return extractRunId(await planCapsule(capsuleId(), { isCurrent }));",
-    );
+    expect(continueInstall).toContain('reviewExecution("plan", capsuleId(), isCurrent');
+    expect(continueInstall).toContain("planCapsule(capsuleId(), { isCurrent, approvalHeader })");
   });
 
   test("a stalled version change is continued through its own coordinator; updates wait while one is under way", () => {
@@ -463,16 +466,16 @@ describe("installed app page", () => {
 
   test("try again repeats the failed change the way the run page does, or the installed version as configured", () => {
     expect(workspace).toContain("const fresh = await getCapsule(run.capsuleId, { isCurrent });");
-    expect(workspace).toContain("return await retryPlanForRun(run, fresh, retryApi, isCurrent);");
+    expect(workspace).toContain("return await retryPlanForRun(run, fresh, retryApi, isCurrent, { confirm });");
     // A version change keeps this page's per-ref idempotency key.
     expect(workspace).toContain("planRevision: (_capsuleId, ref, isCurrent) => createRevisionRun(ref, isCurrent),");
     // A problem that names no run re-plans the installed version (never the
     // Source's default ref); only an unapplied app plans its saved settings.
     expect(workspace).toContain("if (!applied()) {");
-    expect(workspace).toContain(
-      "return extractRunId(await planCapsule(capsuleId(), { isCurrent }));",
-    );
-    expect(workspace).toContain("return extractRunId(await versionPlanApi.planRollback(installed, isCurrent));");
+    expect(workspace).toContain('reviewExecution("plan", capsuleId(), isCurrent');
+    expect(workspace).toContain("planCapsule(capsuleId(), { isCurrent, approvalHeader })");
+    expect(workspace).toContain('reviewExecution("rollback", capsuleId(), isCurrent');
+    expect(workspace).toContain("versionPlanApi.planRollback(installed, isCurrent, undefined, undefined, approvalHeader)");
     expect(workspace).toContain('const purpose: ReviewPurpose = removal ? "uninstall" : applied() ? "apply" : "install";');
     // The installed ref never falls back to the Source's default ref.
     expect(workspace).toContain("const currentRef = () => appInstalledRef(app(), capsule());");

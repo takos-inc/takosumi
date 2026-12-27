@@ -232,6 +232,9 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
 
     const getCapsule = async (id: string) => ({ id, workspaceId: "ws_1" });
     const retryPlanForRun = async () => retryPlanResult;
+    const previewRetryChange = async () => ({ kind: "initial" as const });
+    class AppExecutionReviewCancelled extends Error {}
+    const confirm = async () => true;
     const defaultRetryPlanApi = () => ({});
     const runApplyRequiresRecovery = () => false;
     const friendlyError = (cause: unknown) => ({ message: String(cause) });
@@ -308,7 +311,10 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         "getRunLogs",
         "openRunStream",
         "getCapsule",
+        "previewRetryChange",
         "retryPlanForRun",
+        "AppExecutionReviewCancelled",
+        "confirm",
         "defaultRetryPlanApi",
         "runApplyRequiresRecovery",
         "isPlanBillingDenial",
@@ -334,7 +340,10 @@ if (Bun.env.TAKOSUMI_INSTALL_EXEC_WAVE4_CLIENT !== "1") {
         getRunLogs,
         openRunStream,
         getCapsule,
+        previewRetryChange,
         retryPlanForRun,
+        AppExecutionReviewCancelled,
+        confirm,
         defaultRetryPlanApi,
         runApplyRequiresRecovery,
         isPlanBillingDenial,

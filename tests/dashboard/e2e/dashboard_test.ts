@@ -1469,11 +1469,15 @@ test.describe("Takosumi dashboard browser surface", () => {
     )).toBe(true);
   });
 
-  for (const change of ["none", "review", "applied"] as const) {
+  for (const change of ["none", "review", "applied", "approval", "declined"] as const) {
     const title = change === "applied"
       ? "refuses a failed initial Plan retry when another Apply commits before the click"
       : change === "review"
       ? "refuses a failed initial Plan retry when its reviewed source changes before the click"
+      : change === "approval"
+      ? "asks for the exact execution charge before retrying a failed initial Plan"
+      : change === "declined"
+      ? "keeps the failed initial Plan without resending when execution charges are declined"
       : "retries a failed initial Plan with the same reviewed source without abandoning the Capsule";
     test(title, async ({ page }) => {
       test.skip(
@@ -1489,13 +1493,15 @@ test.describe("Takosumi dashboard browser surface", () => {
       let currentReportId = compatibilityReportId;
       let currentStateGeneration = 0;
       let currentStateVersionId: string | undefined;
-      const mutations: { path: string; body: unknown }[] = [];
+      const mutations: { path: string; body: unknown; approval?: string }[] = [];
+      const executionReviewId = `aer_1766800000000_${"a".repeat(32)}_${"b".repeat(64)}`;
       const now = "2026-09-06T00:00:00.000Z";
       await page.route("**/api/v1/**", async (route) => {
         const request = route.request();
         const path = new URL(request.url()).pathname;
         if (request.method() !== "GET") {
-          mutations.push({ path, body: request.postDataJSON() });
+          const approval = request.headers()["x-takosumi-execution-approval"];
+          mutations.push({ path, body: request.postDataJSON(), ...(approval ? { approval } : {}) });
         }
         if (path === `/api/v1/capsules/${capsuleId}`) {
           return route.fulfill({
@@ -1519,6 +1525,16 @@ test.describe("Takosumi dashboard browser surface", () => {
           });
         }
         if (path === `/api/v1/capsules/${capsuleId}/retry-initial-plan`) {
+          if ((change === "approval" || change === "declined") &&
+            !request.headers()["x-takosumi-execution-approval"]) {
+            return route.fulfill({ status: 409, json: { error: {
+              code: "app_execution_review_required", details: { executionReview: {
+                reviewId: executionReviewId, action: "retry-initial", capsuleId,
+                runnerProfileId: "runner_1", computeProvider: "operator",
+                destinationLabel: "Takoserver",
+              } },
+            } } });
+          }
           return route.fulfill({
             status: 201,
             json: { run: { id: nextRunId } },
@@ -1590,21 +1606,43 @@ test.describe("Takosumi dashboard browser surface", () => {
         currentStateVersionId = "state_committed_after_page_load";
       }
       await retry.click();
-      if (change !== "none") {
+      if (change === "approval" || change === "declined") {
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toContainText("$0.10");
+        await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
+        expect(mutations).toEqual([{ path: `/api/v1/capsules/${capsuleId}/retry-initial-plan`,
+          body: { compatibilityReportId } }]);
+        if (change === "declined") {
+          await dialog.getByRole("button", { name: /Cancel|キャンセル/u }).click();
+          await expect(dialog).toHaveCount(0);
+          await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
+          expect(mutations).toHaveLength(1);
+        } else {
+          await dialog.getByRole("button", { name: /Approve up to \$0\.10|上限 \$0\.10/u }).click();
+        }
+      }
+      if (change === "review" || change === "applied") {
         await expect(page.getByRole("alert")).toContainText(
           /確認結果が古くなりました|The check result is out of date/u,
         );
         await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
         expect(mutations).toEqual([]);
-      } else {
+      } else if (change === "approval" || change === "none") {
         await expect(page).toHaveURL(new RegExp(`/runs/${nextRunId}$`, "u"));
         expect(mutations).toEqual([{
           path: `/api/v1/capsules/${capsuleId}/retry-initial-plan`,
           body: { compatibilityReportId },
-        }]);
+        }, ...(change === "approval" ? [{
+          path: `/api/v1/capsules/${capsuleId}/retry-initial-plan`,
+          body: { compatibilityReportId }, approval: `confirm:${executionReviewId}`,
+        }] : [])]);
       }
       await assertNoPageErrors(errors);
-      traffic.assertNoFailures();
+      if (change === "approval" || change === "declined") {
+        expect(traffic.failures.filter((failure) =>
+          failure.kind !== "response" || failure.status !== 409 ||
+          new URL(failure.url).pathname !== `/api/v1/capsules/${capsuleId}/retry-initial-plan`)).toEqual([]);
+      } else traffic.assertNoFailures();
     });
   }
 

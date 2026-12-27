@@ -26,6 +26,7 @@ import {
 } from "solid-js";
 import { useBeforeLeave } from "@solidjs/router";
 import { currentSessionCheck } from "../account/lib/session.ts";
+import { withAppExecutionReview } from "../../lib/app-execution-review.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { PlugZap, X } from "lucide-solid";
 import {
@@ -663,8 +664,14 @@ export default function AppSettingsSection(props: {
     const ownsDraft = () => props.capsuleId === capsuleId && props.accessKnown !== false &&
       variableRows() === submittedVariables && rows() === submittedBindings;
     const create = async (isCurrent: () => boolean) => {
-      const result = await createCapsuleConfigurationPlan(capsuleId, request, idempotencyKey, { isCurrent });
-      if (!isCurrent()) return undefined;
+      const result = await withAppExecutionReview({
+        action: "configuration", capsuleId, isCurrent, confirm,
+        send: (approvalHeader) => createCapsuleConfigurationPlan(capsuleId, request, idempotencyKey, {
+          isCurrent,
+          ...(approvalHeader ? { headers: { "X-Takosumi-Execution-Approval": approvalHeader } } : {}),
+        }),
+      });
+      if (!isCurrent() || !result) return undefined;
       // The reviewed successor and its Plan exist now: release the key and
       // mark the form clean, so leaving is not blocked and the next change
       // is a new request rather than a replay of this one.

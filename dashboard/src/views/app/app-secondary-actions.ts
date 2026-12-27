@@ -280,10 +280,13 @@ export async function executeResumeConfigurationPlan(input: {
   readonly installConfigId: string;
   readonly authorityGuard: string;
   readonly isCurrent: () => boolean;
+  readonly approvalHeader?: string;
 }): Promise<string> {
   const result = await resumeCapsuleConfigurationPlan(input.capsuleId, {
     installConfigId: input.installConfigId,
     authorityGuard: input.authorityGuard,
-  }, { isCurrent: input.isCurrent });
+  }, { isCurrent: input.isCurrent,
+    ...(input.approvalHeader ? { headers: { "X-Takosumi-Execution-Approval": input.approvalHeader } } : {}),
+  });
   return result.configurationPlan.planRunId;
 }

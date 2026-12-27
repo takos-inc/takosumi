@@ -54,6 +54,7 @@ import {
 } from "../../lib/control-api-apps-read.ts";
 import { getInstallConfig } from "../../lib/control-api-source-read.ts";
 import { readRevisionRunnerDestination } from "../../lib/control-api-revision-runner.ts";
+import { AppExecutionReviewCancelled, withAppExecutionReview, type AppExecutionAction } from "../../lib/app-execution-review.ts";
 import type { CapsuleCurrentResourceInventory } from "../../lib/control-api-apps-manage.ts";
 import type { CapsuleRunPage } from "../../lib/control-api-runs-read.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
@@ -398,6 +399,9 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   const location = useLocation();
   const isRouting = useIsRouting();
   const { confirm } = useConfirmDialog();
+  const reviewExecution = <T,>(action: AppExecutionAction, id: string,
+    isCurrent: () => boolean, send: (approvalHeader?: string) => Promise<T>) =>
+    withAppExecutionReview({ action, capsuleId: id, isCurrent, confirm, send });
   let disposed = false;
   const uninstallRefs: UninstallRuntimeRefs = {
     readController: undefined,
@@ -1256,6 +1260,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         reviewEl?.focus({ preventScroll: true });
       });
     } catch (cause) {
+      if (cause instanceof AppExecutionReviewCancelled) return;
       if (isCurrent()) {
         const chunkFailure = isChunkLoadError(cause);
         const uninstallConnectionRefused = purpose === "uninstall" && cause instanceof ControlApiError &&
@@ -1380,12 +1385,14 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     const id = saved.capsule.id;
     void startReview("settings", "apply", async (isCurrent) => {
       const { executeResumeConfigurationPlan } = await loadSecondaryActions();
-      return await executeResumeConfigurationPlan({
-        capsuleId: id,
-        installConfigId: saved.capsule.installConfigId,
-        authorityGuard: saved.authorityGuard,
-        isCurrent,
-      });
+      return await reviewExecution("configuration", id, isCurrent, async (approvalHeader) =>
+        executeResumeConfigurationPlan({
+          capsuleId: id,
+          installConfigId: saved.capsule.installConfigId,
+          authorityGuard: saved.authorityGuard,
+          isCurrent,
+          approvalHeader,
+        }));
     }, { restartable: false });
   };
 
@@ -1775,7 +1782,9 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   const startRollback = (stateVersionId: string) =>
     void startReview("version", "apply", async (isCurrent) => {
       const planRollbackFromHistory = await loadPlanRollbackFromHistory();
-      return extractRunId(await planRollbackFromHistory(stateVersionId, isCurrent, capsule()?.currentStateVersionId));
+      const currentStateId = capsule()?.currentStateVersionId;
+      return await reviewExecution("rollback", capsuleId(), isCurrent, async (approvalHeader) =>
+        extractRunId(await planRollbackFromHistory(stateVersionId, isCurrent, currentStateId, undefined, approvalHeader)));
     }, { target: `rollback:${stateVersionId}` });
   const saveOrCheckAutoUpdate = async (enabled: boolean, readOnly = false) => {
     const target = app();
@@ -1842,7 +1851,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         if (!applied()) {
           const { planCapsule } = await loadRunsManageApi();
           if (!isCurrent()) return;
-          return extractRunId(await planCapsule(capsuleId(), { isCurrent }));
+          return await reviewExecution("plan", capsuleId(), isCurrent, async (approvalHeader) =>
+            extractRunId(await planCapsule(capsuleId(), { isCurrent, approvalHeader })));
         }
         const [installedCapsule, versionPlanApi] = await Promise.all([
           getCapsule(capsuleId(), { isCurrent }),
@@ -1851,7 +1861,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         const installed = installedCapsule.currentStateVersionId;
         if (!isCurrent()) return;
         if (!installed) throw new Error(t("app.review.notStarted"));
-        return extractRunId(await versionPlanApi.planRollback(installed, isCurrent));
+        return await reviewExecution("rollback", capsuleId(), isCurrent, async (approvalHeader) =>
+          extractRunId(await versionPlanApi.planRollback(installed, isCurrent, undefined, undefined, approvalHeader)));
       }
       const retryModPromise = loadSecondaryActions();
       const run = await getRun(runId, { isCurrent });
@@ -1864,7 +1875,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         ...versionPlanApi,
         planRevision: (_capsuleId, ref, isCurrent) => createRevisionRun(ref, isCurrent),
       };
-      return await retryPlanForRun(run, fresh, retryApi, isCurrent);
+      return await retryPlanForRun(run, fresh, retryApi, isCurrent, { confirm });
     }, { action: "retry" });
   };
   // Continuing an install advances the install attempt that owns this app
@@ -1916,7 +1927,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         if (!attempt) {
           const { planCapsule } = await loadRunsManageApi();
           if (!isCurrent()) return;
-          return extractRunId(await planCapsule(capsuleId(), { isCurrent }));
+          return await reviewExecution("plan", capsuleId(), isCurrent, async (approvalHeader) =>
+            extractRunId(await planCapsule(capsuleId(), { isCurrent, approvalHeader })));
         }
         const { advanceGitInstallPlan } = await loadSecondaryActions();
         if (!isCurrent()) return;
@@ -2052,7 +2064,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     void startReview(
       "attention",
       "apply",
-      async (isCurrent) => extractRunId(await planCapsule(capsuleId(), { isCurrent })),
+      async (isCurrent) => await reviewExecution("plan", capsuleId(), isCurrent, async (approvalHeader) =>
+        extractRunId(await planCapsule(capsuleId(), { isCurrent, approvalHeader }))),
       { target: "review_drift" },
     );
   const fixConnection = () => {
@@ -2273,10 +2286,12 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
           fresh.state === "uninstalling" || fresh.state === "uninstall_scheduled")) {
           throw new Error(t("app.state.sentence.uninstalling"));
         }
-        return extractRunId(await createCapsuleDestroyRecoveryPlan(fresh.capsuleId, replacements, {
-          isCurrent,
-          beforeDispatch: () => { submitted = trackSubmittedUninstallReview(receiptScope); },
-        }));
+        return await reviewExecution("destroy-plan", fresh.capsuleId, isCurrent, async (approvalHeader) =>
+          extractRunId(await createCapsuleDestroyRecoveryPlan(fresh.capsuleId, replacements, {
+            isCurrent,
+            beforeDispatch: () => { submitted = trackSubmittedUninstallReview(receiptScope); },
+            ...(approvalHeader ? { headers: { "X-Takosumi-Execution-Approval": approvalHeader } } : {}),
+          })));
       },
       { restartable: false, action: "uninstall_now", isCurrent, submittedRemoval: () => submitted },
     );

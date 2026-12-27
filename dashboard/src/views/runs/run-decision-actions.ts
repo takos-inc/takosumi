@@ -327,6 +327,7 @@ export function createRunDecisionActions(
         currentRun,
         instId,
         isCurrent,
+        confirm: deps.confirm,
         revisionRetryAttempts,
         rollbackAttemptKeys,
         rollbackScope: () => [
