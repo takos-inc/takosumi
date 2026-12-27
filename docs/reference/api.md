@@ -1007,6 +1007,23 @@ consent and Plan; it cannot upgrade an older attempt. Apply and Destroy retain
 their own explicit Run controls. The initial quote is a spending cap, not a
 reservation guaranteeing funds at the later stage.
 
+For a newly accepted combined consent, `executionReview.createWhenReady: true`
+may request one bounded first creation for an operator-reviewed, fixed Git
+commit and module. The Host must return a private create scope at the initial
+POST; without it the request returns 409 `automatic_create_unavailable` and
+starts no attempt. After Source sync, the ordinary input GET returns
+`canCreateInBackground: true` only for the current owner session when the
+snapshot commit, module, selected deployment Connection, allowed resource
+types/count, and saved price still match. An explicitly chosen Connection is
+eligible when it is the same approved Connection; a different or multiple
+destination is not. No required or sensitive inputs, supplied variable values,
+or Interface overrides may enter this continuation. The creator must still
+send the ordinary input-confirming `PATCH {continue:true,installWhenReady:true}`.
+The server alone attaches the exact source snapshot and private create scope
+to that Plan Run. The Run owner rechecks the actual Plan before Apply; absence
+of that proof keeps the ordinary review path. An older attempt, a read, or
+`createWhenReady` without a new combined consent never gains this authority.
+
 An install plan created with `mode: "attempt"` is owned end to end by the
 coordinator. It syncs the Source, scans modules, analyzes compatibility and
 matches Provider Connections itself, and pauses in the non-terminal
@@ -1076,7 +1093,8 @@ expire, and a drain settles only plans that were never claimed, so this
 For a new app, a direct input sheet may include `canInstallInBackground: true`.
 Only the creator's current, unrestricted browser session can opt in. Include
 `installWhenReady: true` with the explicit `continue: true` confirmation and
-`expectedGeneration`. The request authorizes this initial Plan only. Omit the
+`expectedGeneration`. Unless the separately scoped `canCreateInBackground`
+condition above holds, the request authorizes this initial Plan only. Omit the
 flag for a preview. A read, retry, saved link or edited field cannot opt in.
 Clients should treat the outcome of an interrupted request as unknown and
 read the same attempt before deciding what to do.

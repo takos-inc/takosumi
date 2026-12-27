@@ -9,6 +9,7 @@ import type {
 import type { JsonValue } from "takosumi-contract";
 import type { CapsuleResourceSummary } from "takosumi-contract/capsules";
 import type { CapsuleRequiredInterface } from "takosumi-contract/interfaces";
+import type { InitialInstallCreateScope } from "../../../contract/internal-deploy-control-api.ts";
 import {
   assertWorkspaceFreezeExpectation,
   assertWorkspaceManagementAuthorityInput,
@@ -89,6 +90,11 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
       readonly planApplyPriceReviewId: string;
       readonly capsuleId: string;
       readonly planRunId: string;
+      readonly createWhenReady?: {
+        readonly scope: InitialInstallCreateScope;
+        readonly installSource: { readonly url: string; readonly ref: string;
+          readonly path: string; readonly modulePath: string };
+      };
     };
   };
   /** Accepted once by an input-confirming PATCH; private and immutable afterward. */

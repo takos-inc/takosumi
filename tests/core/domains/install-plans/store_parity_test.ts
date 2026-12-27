@@ -39,7 +39,12 @@ test("paid pre-install review evidence is private and immutable across coordinat
       scope: "account", runnerProfileId: "opentofu-default",
       runnerPreferenceRevision: 3, priceReviewId: "review-current-01",
       installBudget: { totalMaximumMicros: 200_000, planApplyPriceReviewId: "review-plan-01",
-        capsuleId: "cap_paid_review", planRunId: "plan_paid_review" },
+        capsuleId: "cap_paid_review", planRunId: "plan_paid_review",
+        createWhenReady: { scope: { runnerProfileId: "opentofu-default",
+          sourceCommit: "a".repeat(40), connectionId: "conn_cloudflare01",
+          allowedResources: [{ providerSource: "registry.opentofu.org/takos-inc/edge", type: "edge_worker" }],
+          maxAdditions: 1 },
+          installSource: { url: "https://github.com/takos/example", ref: "main", path: ".", modulePath: "." } } },
     },
   };
   expect(publicGitInstallPlan(accepted)).not.toHaveProperty("operatorExecutionReview");
@@ -129,7 +134,12 @@ test("Git install-plan store has idempotency and CAS parity", async () => {
         operatorExecutionReview: { scope: "account", runnerProfileId: "opentofu-default",
           runnerPreferenceRevision: 1, priceReviewId: "review-source-01",
           installBudget: { totalMaximumMicros: 200_000, planApplyPriceReviewId: "review-plan-01",
-            capsuleId: `cap_budget_${index}`, planRunId: `plan_budget_${index}` } },
+            capsuleId: `cap_budget_${index}`, planRunId: `plan_budget_${index}`,
+            createWhenReady: { scope: { runnerProfileId: "opentofu-default",
+              sourceCommit: "a".repeat(40), connectionId: "conn_cloudflare01",
+              allowedResources: [{ providerSource: "registry.opentofu.org/takos-inc/edge", type: "edge_worker" }],
+              maxAdditions: 1 },
+              installSource: { url: "https://github.com/takos/example", ref: "main", path: ".", modulePath: "." } } } },
       };
       expect((await store.create(budgetPlan)).status).toBe("created");
       expect((await store.get(budgetPlan.id))?.operatorExecutionReview?.installBudget)

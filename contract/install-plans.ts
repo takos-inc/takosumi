@@ -26,6 +26,7 @@ import type {
 } from "./install-configs.ts";
 import type { CapsuleResourceSummary } from "./capsules.ts";
 import type { ProviderConnection } from "./connections.ts";
+import type { InitialInstallCreateScope } from "./internal-deploy-control-api.ts";
 
 export type GitInstallPlanPhase =
   | "syncing_source"
@@ -198,6 +199,8 @@ export interface GitInstallExecutionReviewAcknowledgment {
   readonly acknowledged: true;
   /** Opt-in: one explicit approval for two separately capped Host work sessions. */
   readonly totalInstallMaximumMicros?: 200_000;
+  /** New consent only: allow a narrowly scoped first create after the later Install click. */
+  readonly createWhenReady?: true;
 }
 
 /** Current read-only execution offer for one eligible operator-backed profile. */
@@ -214,7 +217,8 @@ export type OperatorInstallExecutionReview =
 /** Private, exact second-stage proof for an opt-in combined install consent. */
 export type OperatorInitialInstallBudgetReview =
   | { readonly status: "ready"; readonly preparationPriceReviewId: string;
-      readonly planApplyPriceReviewId: string; readonly totalInstallMaximumMicros: 200_000 }
+      readonly planApplyPriceReviewId: string; readonly totalInstallMaximumMicros: 200_000;
+      readonly createScope?: InitialInstallCreateScope }
   | Exclude<OperatorInstallExecutionReview, { readonly status: "ready" }>;
 
 export interface OperatorInitialInstallBudgetReviewInput {
@@ -225,6 +229,9 @@ export interface OperatorInitialInstallBudgetReviewInput {
   readonly installPlanId: string;
   readonly capsuleId: string;
   readonly planRunId: string;
+  /** Sent only for createWhenReady; Host returns a scope for a trusted fixed release. */
+  readonly installSource?: { readonly url: string; readonly ref: string;
+    readonly path: string; readonly modulePath: string };
 }
 
 /** Only a configured ID. Never accepts a URL or executor configuration. */
@@ -666,6 +673,8 @@ export interface GitInstallPlanResponse {
   readonly totalInstallMaximumMicros?: 200_000;
   /** Current second-stage offer still matches the saved combined consent. */
   readonly planExecutionPreapproved?: true;
+  /** The current user, release, connection, and price permit one narrow create. */
+  readonly canCreateInBackground?: true;
   /** Only a current owner browser session may request this on the input sheet. */
   readonly canInstallInBackground?: true;
   /** Read-only status of the exact first Plan handed to the Run service. */

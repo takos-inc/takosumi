@@ -1474,6 +1474,110 @@ test("changed combined Plan quote stops before work and accepts only a fresh exp
   expect((await fixture.planStore.get(id))?.operatorPlanApplyApproval?.priceReviewId).toBe("review-plan-new");
 });
 
+test("combined first-create consent hands one fixed release and chosen connection to the initial Run", async () => {
+  const fixture = attemptFixture({ compatibilityRootModuleVariableDeclarations: [],
+    providerConnections: [providerConnection(CLOUDFLARE, "conn_cloudflare01"),
+      providerConnection(CLOUDFLARE, "conn_cloudflare02")] });
+  const profile = "opentofu-default";
+  const createScope = { runnerProfileId: profile, sourceCommit: "a".repeat(40),
+    connectionId: "conn_cloudflare01",
+    allowedResources: [{ providerSource: CLOUDFLARE, type: "cloudflare_workers_script" }],
+    maxAdditions: 1 };
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: [profile],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  fixture.operations.readOperatorInstallExecutionReview = async ({ stage }) => ({
+    status: "ready", priceReviewId: stage === "plan_apply" ? "review-plan-01" : "review-source-01",
+    ...(stage === "plan_apply" ? {} : { totalInstallMaximumMicros: 200_000 }),
+  });
+  let observedInstallSource: unknown;
+  let offeredCreateScope: typeof createScope | undefined;
+  fixture.operations.readOperatorInitialInstallBudgetReview = async ({ installSource }) => {
+    observedInstallSource = installSource;
+    return { status: "ready", preparationPriceReviewId: "review-source-01",
+      planApplyPriceReviewId: "review-plan-01", totalInstallMaximumMicros: 200_000,
+      ...(offeredCreateScope ? { createScope: offeredCreateScope } : {}) };
+  };
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
+    expectedRevision: 0, runnerProfileId: profile,
+  });
+  const createBody = {
+    ...attemptBody(), options: { runnerProfileId: profile }, executionReview: {
+      runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+      priceReviewId: "review-source-01", acknowledged: true, totalInstallMaximumMicros: 200_000,
+      createWhenReady: true,
+    },
+  };
+  const create = () => fixture.requestAsSession(endpoint, "POST", createBody,
+    undefined, undefined, "fixed-create-consent");
+  const unavailable = await create();
+  expect([unavailable.status, (await unavailable.json()).error.code])
+    .toEqual([409, "automatic_create_unavailable"]);
+  expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
+  offeredCreateScope = createScope;
+  const created = await create();
+  expect(created.status).toBe(201);
+  const createdPlan = (await created.json()).installPlan;
+  expect(observedInstallSource).toEqual({ url: createdPlan.source.url,
+    ref: createdPlan.source.ref, path: createdPlan.source.path, modulePath: "." });
+  const id = createdPlan.id as string;
+  const reconcile = async () => (await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST")).json();
+  await reconcile(); await reconcile(); fixture.succeedSourceSync();
+  let paused: any;
+  for (let step = 0; step < 6; step++) {
+    paused = await reconcile();
+    if (paused.installPlan.phase === "awaiting_input") break;
+  }
+  expect(paused.installPlan.phase).toBe("awaiting_input");
+  installBackgroundOwnerAuthority(fixture, id);
+  const sessionRequest = (method: string, body?: unknown) => fixture.requestAsSession(
+    `/api/v1/install-plans/${id}`, method, body, WORKSPACE.ownerUserId,
+    async () => "current" as const,
+  );
+  const beforeChoice = await sessionRequest("GET");
+  expect((await beforeChoice.json()).canCreateInBackground).toBeUndefined();
+  const other = await sessionRequest("PATCH", {
+    expectedGeneration: paused.installPlan.generation, continue: true, installWhenReady: true,
+    providerBindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare",
+      connectionId: "conn_cloudflare02" }], variables: {},
+  });
+  expect([other.status, (await other.json()).error.code]).toEqual([409, "automatic_create_unavailable"]);
+  expect(fixture.counts.capsule).toBe(0);
+  const chosen = await sessionRequest("PATCH", {
+    expectedGeneration: paused.installPlan.generation,
+    providerBindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare",
+      connectionId: "conn_cloudflare01" }],
+  });
+  expect(chosen.status).toBe(200);
+  const chosenGeneration = (await chosen.json()).installPlan.generation;
+  const eligible = await sessionRequest("GET");
+  expect(await eligible.json()).toMatchObject({ planExecutionPreapproved: true,
+    canInstallInBackground: true, canCreateInBackground: true });
+  expect(fixture.counts.capsule).toBe(0);
+  expect(fixture.counts.plan).toBe(0);
+  const unsafeInput = await sessionRequest("PATCH", {
+    expectedGeneration: chosenGeneration, continue: true, installWhenReady: true,
+    variables: { region: "eu" },
+  });
+  expect([unsafeInput.status, (await unsafeInput.json()).error.code])
+    .toEqual([409, "automatic_create_unavailable"]);
+  expect(fixture.counts.capsule).toBe(0);
+  const confirmed = await sessionRequest("PATCH", {
+    expectedGeneration: chosenGeneration, continue: true, installWhenReady: true, variables: {},
+  });
+  expect(confirmed.status).toBe(200);
+  const accepted = await confirmed.json();
+  expect(accepted.installPlan.phase).toBe("reviewable");
+  expect(fixture.backgroundPlanOptions).toMatchObject({ initialInstall: {
+    attemptId: id, authorizedCreate: { ...createScope,
+      sourceSnapshotId: accepted.installPlan.sourceSnapshotId },
+  } });
+  expect(fixture.counts.plan).toBe(1);
+  expect(fixture.applyCalls).toBe(0);
+});
+
 test("paid confirmation adopts lost Capsule and Plan acknowledgements without launching replacement work", async () => {
   const fixture = attemptFixture({ loseAckOnce: ["capsule", "plan"],
     compatibilityRootModuleVariableDeclarations: [] });
