@@ -12,6 +12,12 @@ import { readRunnerRegistrations, registerRunnerDestination, removeRunnerDestina
 import { currentSessionCheck, type SessionRecord } from "../lib/session.ts";
 import { runnerSettingsWorkspaceId } from "./runner-workspace-selection.ts";
 
+function connectionLabel(option: RunnerHostOption): string {
+  const destination = option.destinationLabel.trim();
+  const connection = option.connectionName.trim();
+  return destination === connection ? destination : `${destination} · ${connection}`;
+}
+
 async function availableWorkspaces(isCurrent: () => boolean): Promise<readonly Workspace[]> {
   const rows: Workspace[] = [];
   const seen = new Set<string>();
@@ -68,10 +74,12 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const [saving, setSaving] = createSignal(false);
   const [enrolling, setEnrolling] = createSignal<string | null>(null);
   const [enrollmentFailed, setEnrollmentFailed] = createSignal(false);
-  const [acceptedOptionId, setAcceptedOptionId] = createSignal<string | null>(null);
+  // Only the exact option the user reviewed can be submitted. A reload
+  // supplies new objects even when the host and connection IDs are unchanged.
+  const [acceptedOption, setAcceptedOption] = createSignal<RunnerHostOption | null>(null);
   createEffect(() => {
     registrationScopeKey();
-    setAcceptedOptionId(null);
+    setAcceptedOption(null);
     setEnrollmentFailed(false);
   });
   const [enrollments, { refetch: refetchEnrollments }] = createResource(
@@ -119,8 +127,11 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     !enrollmentCatalog()?.registrations.some((registration) =>
       registration.connectionId === option.connectionId &&
       registration.hostOptionId === option.hostOptionId));
-  const optionKey = (option: RunnerHostOption) =>
-    `${option.hostOptionId}\0${option.connectionId}\0${option.expectedConnectionRevision}`;
+  const optionLabel = (option: RunnerHostOption) => {
+    const name = connectionLabel(option);
+    return availableOptions().some((row) => row !== option && connectionLabel(row) === name)
+      ? `${name} · ${option.connectionId} · ${option.hostOptionId}` : name;
+  };
   const options = () => catalog()?.profiles ?? [];
   const selected = () => {
     const remote = catalog()?.preference;
@@ -144,7 +155,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const enroll = async (option: RunnerHostOption) => {
     const selectedWorkspace = workspaceId();
     const key = registrationScopeKey();
-    if (!selectedWorkspace || !key || enrolling() || acceptedOptionId() !== optionKey(option) ||
+    if (!selectedWorkspace || !key || enrolling() || acceptedOption() !== option ||
       !availableOptions().includes(option)) return;
     const sameSession = currentSessionCheck();
     const isCurrent = () => sameSession() && key === registrationScopeKey() && workspaceId() === selectedWorkspace;
@@ -159,7 +170,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
         acceptedCustomerComputeCost: true,
       }, { isCurrent });
       if (!isCurrent()) return;
-      setAcceptedOptionId(null);
+      setAcceptedOption(null);
       await Promise.all([refetchEnrollments(), refetch()]);
     } catch { if (isCurrent()) setEnrollmentFailed(true); }
     finally { setEnrolling(null); }
@@ -294,23 +305,22 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
             </Show>
           }>
             <For each={availableOptions()}>{(option) => (
-              <div class="tg-settings-row tg-settings-row-wrap">
-                <span>{option.destinationLabel} · {option.connectionName}</span>
+              <div class="tg-settings-row tg-settings-row-wrap" role="group" aria-label={optionLabel(option)}>
+                <span class="tg-settings-label">{optionLabel(option)}</span>
                 <label>
-                  <input type="checkbox" checked={acceptedOptionId() === optionKey(option)}
-                    onChange={(event) => setAcceptedOptionId(event.currentTarget.checked
-                      ? optionKey(option) : null)} />
+                  <input type="checkbox" disabled={Boolean(enrolling())} checked={acceptedOption() === option}
+                    onChange={(event) => setAcceptedOption(event.currentTarget.checked ? option : null)} />
                   <span>{t("account.runner.acceptExternalCost")}</span>
                 </label>
                 <Button type="button" variant="secondary" size="sm"
-                  disabled={acceptedOptionId() !== optionKey(option) || Boolean(enrolling())}
+                  disabled={acceptedOption() !== option || Boolean(enrolling())}
                   onClick={() => void enroll(option)}>{t("account.runner.register")}</Button>
               </div>
             )}</For>
           </Show>
           <For each={enrollmentCatalog()?.registrations ?? []}>{(registration) => (
             <div class="tg-settings-row tg-settings-row-wrap">
-              <span>{registration.destinationLabel} · {t(registration.status === "active"
+              <span class="tg-settings-label">{registration.destinationLabel} · {t(registration.status === "active"
                 ? "account.runner.registered" : "account.runner.registrationInactive")}</span>
               <Button type="button" variant="secondary" size="sm" disabled={Boolean(enrolling())}
                 onClick={() => void unenroll(registration)}>{t("account.runner.removeRegistration")}</Button>

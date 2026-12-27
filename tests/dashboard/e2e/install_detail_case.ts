@@ -4104,7 +4104,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const workspace = { id: "ws_alpha", handle: "alpha", displayName: "My Space", type: "personal",
         ownerUserId: "sub_portable_e2e", createdAt: now, updatedAt: now };
       const digest = `sha256:${"a".repeat(64)}`;
-      const option = { hostOptionId: "cloud-host", connectionId: "cloud-connection", connectionName: "Private Cloudflare",
+      const option = { hostOptionId: "cloud-host", connectionId: "cloud-connection", connectionName: " Cloudflare Containers ",
         destinationLabel: "Cloudflare Containers", providerSource: cloudflare, standardImageDigest: digest,
         expectedConnectionRevision: digest, costOwner: "customer" };
       const reads: string[] = [];
@@ -4140,13 +4140,16 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto("/account#runner-settings");
       const panel = page.locator("#runner-settings");
       await expect(panel.getByRole("combobox", { name: "Workspace for execution destinations" })).toHaveValue("ws_alpha");
-      await expect(panel).toContainText("Cloudflare Containers · Private Cloudflare");
+      const offer = panel.getByRole("group", { name: "Cloudflare Containers", exact: true });
+      await expect(offer.getByText("Cloudflare Containers", { exact: true })).toBeVisible();
+      await expect(offer.getByRole("button", { name: "Register this connection for execution" })).toBeDisabled();
+      await expect(panel).not.toContainText("Cloudflare Containers · Cloudflare Containers");
       expect(reads).toEqual(["?workspaceId=ws_alpha"]);
       expect(writes).toEqual([]);
       expect(mutations).toEqual([]);
       await expectNoHorizontalOverflow(page, "fresh Runner settings on a phone");
-      await panel.getByRole("checkbox", { name: /I understand that I cover/u }).check();
-      await panel.getByRole("button", { name: "Register this connection for execution" }).click();
+      await offer.getByRole("checkbox", { name: /I understand that I cover/u }).check();
+      await offer.getByRole("button", { name: "Register this connection for execution" }).click();
       await expect.poll(() => writes).toEqual([{ connectionId: option.connectionId, hostOptionId: option.hostOptionId,
         expectedConnectionRevision: digest, workspaceId: "ws_alpha", acceptedCustomerComputeCost: true }]);
       expect(mutations).toEqual(["POST /api/v1/runner-registrations"]);

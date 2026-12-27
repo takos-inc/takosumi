@@ -56,3 +56,24 @@ test("Runner catalog rejects an unpinned host option", async () => {
     standardImageDigest: "latest" }], registrations: [] })) as typeof fetch;
   await expect(readRunnerRegistrations()).rejects.toThrow("Invalid Runner host option");
 });
+
+test("an unlabeled or malformed destination cannot accept a compute cost acknowledgement", async () => {
+  for (const broken of [
+    { hostOptionId: undefined }, { connectionId: null }, { connectionName: " " },
+    { destinationLabel: ["Docker"] }, { standardImageDigest: [option.standardImageDigest] },
+  ]) {
+    globalThis.fetch = (async () => Response.json({ options: [{ ...option, ...broken }], registrations: [] })) as typeof fetch;
+    await expect(readRunnerRegistrations()).rejects.toThrow("Invalid Runner host option");
+  }
+});
+
+test("a confirmation for another connection, host or workspace cannot confirm enrollment", async () => {
+  for (const other of [{ connectionId: "conn_two" }, { hostOptionId: "another" }, { workspaceId: "ws_two" }]) {
+    globalThis.fetch = (async () => Response.json({ registration: { ...registration, ...other } })) as typeof fetch;
+    await expect(registerRunnerDestination({
+      connectionId: option.connectionId, hostOptionId: option.hostOptionId,
+      expectedConnectionRevision: option.expectedConnectionRevision as `sha256:${string}`,
+      workspaceId: "ws_one", acceptedCustomerComputeCost: true,
+    })).rejects.toThrow("did not match the selected destination");
+  }
+});
