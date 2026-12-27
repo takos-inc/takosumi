@@ -11,7 +11,8 @@ import {
 } from "../../lib/capsule-uninstall.ts";
 import { uninstallConnectionsHref } from "../../lib/app-url.ts";
 import { routeModule } from "../../lib/route-module.ts";
-import { runMutationOutcomeUnknown } from "../../lib/run-errors.ts";
+import { appRemovalStateIssue } from "../../lib/app-access.ts";
+import { runFailureHint } from "../../lib/run-errors.ts";
 import { locale, t } from "../../i18n/index.ts";
 import { AppSection } from "./app-ui.tsx";
 
@@ -61,6 +62,7 @@ export default function AppDangerSection(props: {
 }): JSX.Element {
   const view = () => props.app;
   const ctrl = props.controller;
+  const stateIssue = () => appRemovalStateIssue(view());
   const uninstallConnectionNotice = () => appUninstallConnectionNotice(view());
   const graceDays = () => {
     const terms = view().uninstall;
@@ -100,9 +102,10 @@ export default function AppDangerSection(props: {
       id={props.id ?? "danger"}
       title={t("app.uninstall.title")}
       subtitle={
-        view().uninstall.mode === "discard"
-          ? t("app.uninstall.bodyUnapplied", { name: ctrl.displayName() })
-          : t("app.uninstall.bodyImmediate")
+        stateIssue() ? runFailureHint(stateIssue())
+          : view().uninstall.mode === "discard"
+            ? t("app.uninstall.bodyUnapplied", { name: ctrl.displayName() })
+            : t("app.uninstall.bodyImmediate")
       }
       testId="app-uninstall"
     >
@@ -115,7 +118,7 @@ export default function AppDangerSection(props: {
       <Show when={view().incomplete?.includes("links")}>
         <p class="ap-muted">{t("app.links.unreadable")}</p>
       </Show>
-      <Show when={appUninstallRecoveryMode(view()) === "unavailable" && ctrl.uninstallScope()} keyed>
+      <Show when={!stateIssue() && appUninstallRecoveryMode(view()) === "unavailable" && ctrl.uninstallScope()} keyed>
         {(_scope) => (
           <ErrorBoundary fallback={recoveryErrorFallback}>
             <Suspense fallback={ctrl.loadingFallback()}>
@@ -147,7 +150,7 @@ export default function AppDangerSection(props: {
                   ctrl.hasUninstallRecovery() ||
                   Boolean(uninstallConnectionNotice()) ||
                   ctrl.uninstallPlanUnconfirmed() ||
-                  runMutationOutcomeUnknown(view().latestRun)
+                  Boolean(stateIssue())
                 }
                 onClick={ctrl.onConfirmAndUninstall}
               >
@@ -160,14 +163,14 @@ export default function AppDangerSection(props: {
             variant="danger"
             type="button"
             busy={confirmBusy()}
-            disabled={otherDangerBusy(confirmBusy()) || ctrl.reviewBusy()}
+            disabled={Boolean(stateIssue()) || otherDangerBusy(confirmBusy()) || ctrl.reviewBusy()}
             onClick={ctrl.onConfirmAndUninstall}
           >
             {t("app.uninstall.cta")}
           </Button>
         </Show>
       </div>
-      <Show when={view().uninstall.mode === "scheduled" && !ctrl.hasPendingUninstallReview()}>
+      <Show when={!stateIssue() && view().uninstall.mode === "scheduled" && !ctrl.hasPendingUninstallReview()}>
         <details class="ap-uninstall-schedule-disclosure" data-testid="app-uninstall-schedule-options">
           <summary>{t("app.uninstall.scheduleToggle")}</summary>
           <div class="ap-uninstall-schedule-body">
@@ -183,7 +186,7 @@ export default function AppDangerSection(props: {
           </div>
         </details>
       </Show>
-      <Show when={view().uninstall.mode !== "discard" && ctrl.onForceRemove}>
+      <Show when={view().applied && view().uninstall.mode !== "discard" && ctrl.onForceRemove}>
         <details class="ap-uninstall-schedule-disclosure" data-testid="app-force-remove-options">
           <summary>{t("app.uninstall.forceRemoveToggle")}</summary>
           <div class="ap-uninstall-schedule-body">

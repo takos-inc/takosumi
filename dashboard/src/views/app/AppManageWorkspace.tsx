@@ -53,7 +53,7 @@ import {
   listStateVersions,
 } from "../../lib/control-api-apps-read.ts";
 import { getInstallConfig } from "../../lib/control-api-source-read.ts";
-import { readRevisionRunnerDestination } from "../../lib/control-api-revision-runner.ts";
+import { readRevisionRunnerDestination, type RevisionRunnerDestination } from "../../lib/control-api-revision-runner.ts";
 import { AppExecutionReviewCancelled, withAppExecutionReview, type AppExecutionAction } from "../../lib/app-execution-review.ts";
 import type { CapsuleCurrentResourceInventory } from "../../lib/control-api-apps-manage.ts";
 import type { CapsuleRunPage } from "../../lib/control-api-runs-read.ts";
@@ -109,14 +109,13 @@ import {
 } from "../../lib/app-url.ts";
 import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";
 import type { RetryPlanApi } from "../../lib/run-retry.ts";
-import { runMutationOutcomeUnknown } from "../../lib/run-errors.ts";
 import { ensurePageMessages, locale, t, type MessageKey } from "../../i18n/index.ts";
 import type { ReviewPurpose } from "../new/InstallExecution.tsx";
 import { AppSection } from "./app-ui.tsx";
 import { attentionBannerRendersPrimaryAction, consolidateAttentionProblems } from "./app-attention-problems.ts";
 import { hasPlatformExtensionCapability, isTakosEmbeddedRuntime } from "../../lib/runtime-capabilities.ts";
 import { forgetAppHistory, historyReturnKey } from "./app-history-return.ts";
-import { appPrimaryAllowed, isAppRemovalRun } from "../../lib/app-access.ts";
+import { appPrimaryAllowed, appRemovalStateIssue, isAppRemovalRun } from "../../lib/app-access.ts";
 import type { AppDangerActionKind, AppDangerController } from "./AppDangerSection.tsx";
 import type { ActiveReview, AppReviewPanelController, ReviewSection } from "./AppReviewPanel.tsx";
 import type { OwnedOlderHistory } from "./app-secondary-actions.ts";
@@ -543,7 +542,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     const value = settledValue(installConfig);
     return value?.id === capsule()?.installConfigId ? value : undefined;
   };
-  const [revisionRunnerApproval] = createResource(
+  const [revisionRunnerApproval, { refetch: refetchRevisionRunnerApproval }] = createResource(
     () => sectionVisited("version") && managed() &&
       (capsule()?.customerApprovalRequired === true || capsule()?.operatorApprovalRequired === true)
       ? capsuleId() : null,
@@ -1695,30 +1694,56 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     const review = revisionRunnerApproval();
     return managed() && typeof ref === "string" && ref.trim().length > 0 &&
       admission !== "unavailable" && operatorAdmission !== "unavailable" &&
+      (!(admission || operatorAdmission) || !isTakosEmbeddedRuntime()) &&
       (admission !== true || (revisionRunnerApproval.state === "ready" &&
         Boolean(review?.customerExecutionDestination) && !billingReadOnly())) &&
       (operatorAdmission !== true || (revisionRunnerApproval.state === "ready" &&
         review?.operatorExecutionReview?.status === "ready" && !billingReadOnly()));
   };
-  const currentRevisionExecutionConsent = async (isCurrent?: () => boolean) => {
+  const currentRevisionExecutionConsent = async (
+    isCurrent?: () => boolean,
+    inlineOffer?: RevisionRunnerDestination,
+  ) => {
     const registered = capsule()?.customerApprovalRequired === true;
     const operator = capsule()?.operatorApprovalRequired === true;
-    const displayed = registered || operator ? revisionRunnerApproval() : undefined;
     const forCapsule = capsuleId();
+    const reviewCurrent = () => (!isCurrent || isCurrent()) && forCapsule === capsuleId() &&
+      registered === (capsule()?.customerApprovalRequired === true) &&
+      operator === (capsule()?.operatorApprovalRequired === true);
+    if ((registered || operator) && (billingReadOnly() || isTakosEmbeddedRuntime())) {
+      throw new ControlApiError(409, "execution_read_only", t(registered
+        ? "app.version.customerReadOnly" : "app.version.operatorReadOnly"));
+    }
+    const displayed = registered || operator
+      ? inlineOffer ?? await readRevisionRunnerDestination(forCapsule, { isCurrent: reviewCurrent })
+      : undefined;
+    if (!reviewCurrent()) throw new AppExecutionReviewCancelled();
     if (capsule()?.customerApprovalRequired === "unavailable" ||
       capsule()?.operatorApprovalRequired === "unavailable" ||
-      (registered && operator) || ((registered || operator) && !displayed)) {
+      (registered && operator) || ((registered || operator) && !displayed) ||
+      (registered && !displayed?.customerApprovalRequired)) {
       throw new ControlApiError(409, "runner_registration_unavailable", t("app.version.runnerUnavailable"));
+    }
+    // Only the Version action passes the quote it displayed. Retries and
+    // revised inputs need confirmation before a write, even with a cached quote.
+    if (!inlineOffer && displayed) {
+      if (operator && displayed.operatorExecutionReview?.status !== "ready") {
+        throw new ControlApiError(409, "operator_revision_review_required", t("app.version.operatorUnavailable"));
+      }
+      const accepted = await confirm({
+        title: t("app.version.approvePreparation"),
+        message: operator ? t("app.version.operatorCostApproval")
+          : [displayed.customerExecutionDestination!.destinationLabel, t("app.version.runnerCostApproval")].join("\n"),
+        confirmText: t("app.version.approvePreparation"),
+        cancelText: t("common.cancel"),
+      });
+      if (!accepted || !reviewCurrent()) throw new AppExecutionReviewCancelled();
     }
     let customerExecutionConsent;
     let operatorRevisionReview;
     if (registered && displayed?.customerApprovalRequired) {
-      if (billingReadOnly()) {
-        throw new ControlApiError(409, "customer_execution_read_only", t("app.version.customerReadOnly"));
-      }
-      const isCurrentApproval = () => (!isCurrent || isCurrent()) && capsuleId() === forCapsule;
-      const fresh = await readRevisionRunnerDestination(forCapsule, { isCurrent: isCurrentApproval });
-      if (!isCurrentApproval() || !displayed.customerExecutionDestination ||
+      const fresh = await readRevisionRunnerDestination(forCapsule, { isCurrent: reviewCurrent });
+      if (!reviewCurrent() || !displayed.customerExecutionDestination ||
         !fresh.customerApprovalRequired || !fresh.customerExecutionDestination ||
         fresh.runnerProfileId !== displayed.runnerProfileId ||
         JSON.stringify(fresh.customerExecutionDestination) !==
@@ -1739,10 +1764,9 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       if (!shown || shown.status !== "ready" || billingReadOnly()) {
         throw new ControlApiError(409, "operator_revision_review_required", t("app.version.operatorUnavailable"));
       }
-      const isCurrentReview = () => (!isCurrent || isCurrent()) && capsuleId() === forCapsule;
-      const fresh = await readRevisionRunnerDestination(forCapsule, { isCurrent: isCurrentReview });
+      const fresh = await readRevisionRunnerDestination(forCapsule, { isCurrent: reviewCurrent });
       const reviewed = fresh.operatorExecutionReview;
-      if (!isCurrentReview() || !reviewed || reviewed.status !== "ready" ||
+      if (!reviewCurrent() || !reviewed || reviewed.status !== "ready" ||
         reviewed.runnerProfileId !== shown.runnerProfileId ||
         reviewed.capsuleId !== shown.capsuleId || reviewed.priceReviewId !== shown.priceReviewId ||
         fresh.runnerProfileId !== displayed?.runnerProfileId) {
@@ -1754,7 +1778,9 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     }
     return { customerExecutionConsent, operatorRevisionReview };
   };
-  const createRevisionRun = async (requested?: string, isCurrent?: () => boolean): Promise<string> => {
+  const createRevisionRun = async (
+    requested?: string, isCurrent?: () => boolean, inlineOffer?: RevisionRunnerDestination,
+  ): Promise<string> => {
     const version = app()?.version;
     let ref = (requested ?? version?.savedReAdoption?.ref ?? currentRef())?.trim();
     // Store's Latest installs are pinned to a commit. Resolving that same
@@ -1772,13 +1798,20 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     if (!managed() || !ref) {
       throw new ControlApiError(409, "revision_unavailable", t("app.incomplete.version"));
     }
-    const { customerExecutionConsent, operatorRevisionReview } = await currentRevisionExecutionConsent(isCurrent);
+    const { customerExecutionConsent, operatorRevisionReview } =
+      await currentRevisionExecutionConsent(isCurrent, inlineOffer);
     const versionPlanApi = await loadVersionPlanApi(isCurrent);
     return (await versionPlanApi.planRevision(capsuleId(), ref, isCurrent,
       customerExecutionConsent, operatorRevisionReview))!;
   };
-  const startUpdate = (ref?: string) =>
-    void startReview("version", "update", (isCurrent) => createRevisionRun(ref, isCurrent), { target: "update" });
+  const startUpdate = (ref?: string) => {
+    let offer = revisionRunnerApproval();
+    void startReview("version", "update", (isCurrent) => {
+      const reviewed = offer;
+      offer = undefined;
+      return createRevisionRun(ref, isCurrent, reviewed);
+    }, { target: "update" });
+  };
   const startRollback = (stateVersionId: string) =>
     void startReview("version", "apply", async (isCurrent) => {
       const planRollbackFromHistory = await loadPlanRollbackFromHistory();
@@ -2366,7 +2399,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     (reviewBusy() && starting()?.action !== "uninstall_now") ||
     Boolean(uninstallRecovery()) ||
     Boolean(sectionError()?.uninstallPlanUnconfirmed) ||
-    (view.uninstall.mode !== "discard" && runMutationOutcomeUnknown(view.latestRun));
+    Boolean(appRemovalStateIssue(view));
 
   const versionChangeBusy = appVersionChangeBusy;
 
@@ -2670,7 +2703,12 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     overviewUninstallBusy,
     overviewUninstallBlocked,
     runPrimary,
-    startUpdate,
+    // The Overview has no quote or cloud cost disclosure. Opening Version
+    // must not turn a cached review into consent, even on a second visit.
+    startUpdate: () => {
+      const current = capsule();
+      if (current?.operatorApprovalRequired === false && current.customerApprovalRequired === false) startUpdate();
+    },
     confirmAndUninstall,
   });
 
@@ -2779,8 +2817,15 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                   revisionReady={revisionReady()}
                   customerRunnerDestination={revisionRunnerApproval()?.customerApprovalRequired
                     ? revisionRunnerApproval()?.customerExecutionDestination?.destinationLabel : undefined}
+                  customerApprovalRequired={capsule()?.customerApprovalRequired === true}
                   operatorApprovalRequired={capsule()?.operatorApprovalRequired === true}
                   operatorReviewStatus={revisionRunnerApproval()?.operatorExecutionReview?.status}
+                  checkingRunner={revisionRunnerApproval.loading}
+                  onRefreshRunner={() => {
+                    if (!ownsPage() || activeSection() !== "version" || revisionRunnerApproval.loading || reviewBusy()) return;
+                    if (sectionError()?.section === "version" && !reAdoptionTargetId()) setSectionError(undefined);
+                    void refetchRevisionRunnerApproval();
+                  }}
                   runnerApprovalUnavailable={managed() &&
                     (capsule()?.customerApprovalRequired === "unavailable" ||
                     capsule()?.operatorApprovalRequired === "unavailable" ||

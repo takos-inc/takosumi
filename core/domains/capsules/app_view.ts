@@ -27,6 +27,7 @@ import type {
   CapsuleUninstall,
 } from "takosumi-contract/capsules";
 import { CAPSULE_APP_PROBLEM_CODES } from "takosumi-contract/capsules";
+import { runFailureMayAffectRuntime, runRequiresStateCheck } from "takosumi-contract/runs";
 import type {
   RunChangeSummary,
   RunPlanOrigin,
@@ -45,16 +46,6 @@ export const CAPSULE_APP_LIFECYCLE_RUN_TYPES: readonly RunType[] = [
   "destroy_apply",
   "restore",
 ];
-
-/**
- * Honesty red lines: error codes that MUST NEVER be demoted to a warning or
- * dismissed, even if attached to a plan-like Run.
- */
-const NON_DISMISSIBLE_ERROR_CODES = new Set<string>([
-  "runner_mutation_indeterminate",
-  "apply_output_projection_failed",
-  "capsule_lifecycle_action_failed",
-]);
 
 export interface CapsuleAppLatestRun extends CapsuleAppRunSummary {
   readonly origin?: RunPlanOrigin;
@@ -93,6 +84,8 @@ type CapsuleFacts = Pick<
 >;
 
 export interface CapsuleAppFacts {
+  /** A mutation prevents discard even if a later Plan is now the newest Run. */
+  readonly unappliedRuntime?: import("./mod.ts").CapsuleUninstallAdmission["unappliedRuntime"];
   readonly capsule: CapsuleFacts;
   /** The newest lifecycle Run ({@link CAPSULE_APP_LIFECYCLE_RUN_TYPES}). */
   readonly latestRun?: CapsuleAppLatestRun;
@@ -252,7 +245,7 @@ export function isDismissibleReadOnlyPlanFailure(
   }
   if (liveCapsuleUninstall(capsule, run)) return false;
   if (!isPlanType(run.type)) return false;
-  if (run.errorCode && NON_DISMISSIBLE_ERROR_CODES.has(run.errorCode)) {
+  if (runFailureMayAffectRuntime(run)) {
     return false;
   }
   return true;
@@ -342,7 +335,7 @@ function actionFor(
   const first = problems.find((problem) => problem.severity === "error");
   if (!first || first.code === "uninstall_scheduled" ||
     first.code === "drift_detected" ||
-    first.errorCode === "runner_mutation_indeterminate") return "none";
+    runRequiresStateCheck(first)) return "none";
   if (first.code === "uninstall_blocked") {
     return uninstallCancellable ? "cancel_uninstall" : "uninstall_now";
   }
@@ -437,9 +430,27 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
   const { capsule, latestRun } = facts;
   if (capsule.status === "destroyed") return status("uninstalled", "reinstall");
   if (capsule.status === "uninstalled") return scheduledUninstallStatus(facts);
+  // A completed teardown normally commits status=destroyed atomically. A
+  // contradictory legacy row is not evidence for a second removal or for
+  // recreating the app. Preserve the original successful Run and its history.
+  if (capsule.status === "error" && latestRun?.type === "destroy_apply" && latestRun.status === "succeeded") {
+    return status("needs_attention", "none", [{
+      code: "capsule_error", severity: "error", errorCode: "uninstall_state_mismatch",
+      runId: latestRun.id, runType: latestRun.type,
+    }]);
+  }
 
   const applied = capsuleIsApplied(capsule);
   const inFlight = runInFlight(latestRun);
+  if (!applied && facts.unappliedRuntime &&
+    !(inFlight && latestRun?.id === facts.unappliedRuntime.runId)) {
+    const { runId, runType } = facts.unappliedRuntime;
+    const errorCode = latestRun?.id === runId && runRequiresStateCheck(latestRun)
+      ? latestRun.errorCode : "runtime_safety_mismatch";
+    return status("needs_attention", "none", [{
+      code: "capsule_error", severity: "error", errorCode, runId, runType,
+    }]);
+  }
   const review = reviewablePlan(latestRun, applied);
   const latestFailed = latestRun?.status === "failed" ? latestRun : undefined;
 

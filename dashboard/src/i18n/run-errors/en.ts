@@ -48,6 +48,7 @@ export const enRunErrors: Record<keyof typeof jaRunErrors, string> = {
   "runError.planFailed": "The change review failed. Check the details, then try again.",
   "runError.providerCredentialEnvConflict": "The selected keys conflict for a setting shared by this run. Check the connections. For affected rows of the same provider, choose the same verified connection. If providers differ, correct their conflicting settings. Then review the change again.",
   "runError.resourcePreconditionFailed": "A requirement declared by this app was not met. Check the app's setup instructions, settings and connections before reviewing the change again.",
+  "runError.uninstallStateMismatch": "The history shows a completed removal, but the app status disagrees. Ask an administrator to check the history and cloud resources before taking further action.",
   "runError.runtimeSafetyMismatch": "The operation stopped because the app’s current state could not be verified. Compare its history with the resources in your cloud. Ask an administrator if the outcome is unclear.",
   "runError.providerChecksumMismatch": "The provider could not be verified. Ask an administrator to check the source and the checksum recorded by the app.",
   "runError.providerUnavailable": "A required provider could not be downloaded. Check its source and the requested version.",

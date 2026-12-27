@@ -46,6 +46,7 @@ export const jaRunErrors = {
   "runError.planFailed": "変更内容の確認に失敗しました。詳細を確認して、もう一度お試しください。",
   "runError.providerCredentialEnvConflict": "選んだキーが、この実行で共通の設定に異なる値を渡しています。接続を確認し、同じプロバイダーの対象行には同じ確認済み接続を選んでください。プロバイダーが異なる場合は競合する設定を直し、変更内容をもう一度確認してください。",
   "runError.resourcePreconditionFailed": "アプリが定める条件を満たしていません。アプリの導入手順と設定・接続を確認してから、もう一度変更内容を確認してください。",
+  "runError.uninstallStateMismatch": "履歴には削除の完了が記録されていますが、アプリの状態と一致しません。もう一度削除せず、管理者に履歴と接続先の確認を依頼してください。",
   "runError.runtimeSafetyMismatch": "アプリの現在の状態を確認できないため、操作を止めました。履歴と接続先のリソースを照合し、結果が分からない場合は管理者に相談してください。",
   "runError.providerChecksumMismatch": "取得したプロバイダーを検証できませんでした。配布元とアプリに記録されたチェックサムを管理者に確認してください。",
   "runError.providerUnavailable": "必要なプロバイダーを取得できませんでした。配布元と指定したバージョンを確認してください。",

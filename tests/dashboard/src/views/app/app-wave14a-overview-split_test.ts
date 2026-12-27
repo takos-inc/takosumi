@@ -22,9 +22,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { checkDashboardOverviewImports } from "../../../../../scripts/dashboard-overview-assets.ts";
 import type { CapsuleAppView } from "../../../../../dashboard/src/lib/control-api.ts";
-import { appPrimaryAllowed } from "../../../../../dashboard/src/lib/app-access.ts";
+import { appPrimaryAllowed, appRemovalStateIssue } from "../../../../../dashboard/src/lib/app-access.ts";
 import { appViewIncomplete } from "../../../../../dashboard/src/lib/app-page.ts";
-import { runApplyRequiresRecovery, runMutationOutcomeUnknown } from "../../../../../dashboard/src/lib/run-errors.ts";
+import { runApplyRequiresRecovery, runRequiresStateCheck } from "../../../../../dashboard/src/lib/run-errors.ts";
 import { forgetLoadedAppHistory } from "../../../../../dashboard/src/views/app/app-history-reset.ts";
 import {
   readAppHistoryReturn,
@@ -171,6 +171,8 @@ describe("Wave 14A: AppManagePage Overview Shell Split & lib/app-page-details.ts
       "plan_failed",
       "apply_output_projection_failed",
       "runner_mutation_indeterminate",
+      "runtime_safety_mismatch",
+      "uninstall_state_mismatch",
     ]) {
       const latestRun = errorCode ? { id: "r1", type: "apply", status: "failed", errorCode } : undefined;
       const problem = errorCode ? { code: "apply_failed", severity: "error", errorCode } : undefined;
@@ -188,14 +190,14 @@ describe("Wave 14A: AppManagePage Overview Shell Split & lib/app-page-details.ts
       expect(
         appPrimaryAllowed("owner", { ...baseView, primaryAction: "uninstall_now", latestRun } as unknown as CapsuleAppView),
         `uninstall_now latestRun=${errorCode}`,
-      ).toBe(!runMutationOutcomeUnknown(latestRun));
+      ).toBe(!runRequiresStateCheck(latestRun));
       expect(
         appPrimaryAllowed(
           "owner",
           { ...baseView, primaryAction: "uninstall_now", problems: problem ? [problem] : [] } as unknown as CapsuleAppView,
         ),
         `uninstall_now problem=${errorCode}`,
-      ).toBe(!runMutationOutcomeUnknown(problem));
+      ).toBe(!runRequiresStateCheck(problem));
     }
 
     // AppManageWorkspace is loaded only via lazy(routeModule(...)) with zero bare import().
@@ -251,8 +253,9 @@ describe("Wave 14A: AppManagePage Overview Shell Split & lib/app-page-details.ts
     const needsWorkspaceForView = new Function(
       "locale",
       "appViewIncomplete",
+      "appRemovalStateIssue",
       `${transpiled}; return needsWorkspaceForView;`,
-    )(() => "ja", appViewIncomplete) as (view: CapsuleAppView | undefined, lang?: "ja" | "en") => boolean;
+    )(() => "ja", appViewIncomplete, appRemovalStateIssue) as (view: CapsuleAppView | undefined, lang?: "ja" | "en") => boolean;
 
     const healthy: CapsuleAppView = {
       kind: "takosumi.capsule-app@v1",

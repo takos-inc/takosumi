@@ -66,7 +66,7 @@ import { ensurePageMessages, locale, setDocumentTitle, t, type Locale, type Mess
 import { AppManagementRow, AppSection, AppSectionVisibility, OpenAppButton } from "./app-ui.tsx";
 import { currentOpenPlatform, rememberedOpenChoice } from "../../lib/open-choice-state.ts";
 import { phoneClient } from "../../lib/open-routing.ts";
-import { appPrimaryAllowed, resolveAppRole } from "../../lib/app-access.ts";
+import { appPrimaryAllowed, appRemovalStateIssue, resolveAppRole } from "../../lib/app-access.ts";
 import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
 import { nativeHomeShortcutHref } from "../../lib/app-launch.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
@@ -207,7 +207,7 @@ export function needsWorkspaceForView(
   ) {
     return true;
   }
-  if (view.latestRun?.errorCode === "runner_mutation_indeterminate") return true;
+  if (appRemovalStateIssue(view)) return true;
   const action = view.primaryAction;
   if (
     action !== "open" &&
@@ -970,7 +970,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
     const ws = workspace();
     if (ws) return ws.overviewUninstallBlocked(view);
     return (!workspaceLoadFailed() && pendingAction() !== undefined && pendingAction()?.kind !== "confirm_uninstall") ||
-      (view.uninstall.mode !== "discard" && view.latestRun?.errorCode === "runner_mutation_indeterminate");
+      Boolean(appRemovalStateIssue(view));
   };
 
   const runPrimary = (view: CapsuleAppView, triggerEl?: HTMLElement) => {

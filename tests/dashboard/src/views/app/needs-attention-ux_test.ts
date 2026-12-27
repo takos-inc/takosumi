@@ -35,6 +35,8 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     // Honesty red-line error codes NEVER claim healthy running even on plan runs.
     for (const errorCode of [
       "runner_mutation_indeterminate",
+      "runtime_safety_mismatch",
+      "uninstall_state_mismatch",
       "apply_output_projection_failed",
       "capsule_lifecycle_action_failed",
     ] as const) {

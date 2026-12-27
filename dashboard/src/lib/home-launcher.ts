@@ -8,7 +8,7 @@
  * app page. The tiles that cannot be used yet "wait": they are drawn muted
  * with a status mark and sorted after the usable ones.
  */
-import type { CapsuleAppView } from "takosumi-contract";
+import { runFailureMayAffectRuntime, type CapsuleAppView } from "takosumi-contract";
 import { type AppState, appStateRank, removalPending } from "./app-screens.ts";
 
 export type HomeAttention = "removal" | "connection" | "update" | "link" | "screen";
@@ -46,8 +46,7 @@ export function homeAttention(view: Pick<CapsuleAppView,
   const failure = errors[0];
   if (errors.length !== 1 || failure?.code !== "run_failed" ||
     failure.runType !== "apply" || !run.id || failure.runId !== run.id) return;
-  const uncertain = ["runner_mutation_indeterminate", "apply_output_projection_failed", "capsule_lifecycle_action_failed"];
-  if (uncertain.includes(run.errorCode ?? "") || uncertain.includes(failure.errorCode ?? "")) return;
+  if (runFailureMayAffectRuntime(run) || runFailureMayAffectRuntime(failure)) return;
   return "update";
 }
 

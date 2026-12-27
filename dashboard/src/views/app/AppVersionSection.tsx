@@ -47,8 +47,11 @@ export default function AppVersionSection(props: {
   readonly versionLabels: ReadonlyMap<string, string>;
   readonly revisionReady: boolean;
   readonly customerRunnerDestination?: string;
+  readonly customerApprovalRequired?: boolean;
   readonly operatorApprovalRequired?: boolean;
   readonly operatorReviewStatus?: string;
+  readonly checkingRunner: boolean;
+  readonly onRefreshRunner: () => void;
   readonly runnerApprovalUnavailable?: boolean;
   readonly reviewBusy: boolean;
   readonly starting: boolean;
@@ -103,7 +106,8 @@ export default function AppVersionSection(props: {
   // An existing enabled setting must remain switchable off, even after the
   // Source becomes pinned or the execution destination changes.
   const autoUpdateCannotEnable = () => props.version.autoUpdate !== true &&
-    (pinnedVersionRef() || props.operatorApprovalRequired === true);
+    (pinnedVersionRef() || props.operatorApprovalRequired === true ||
+      props.customerApprovalRequired === true || props.runnerApprovalUnavailable);
   const autoUpdateBlocked = () => props.autoUpdateReadUnconfirmed || autoUpdateCannotEnable();
   // Freshness only reflects a newer commit of the same tracked source ref.
   const updateAvailable = () => props.version.updateAvailable || props.version.stale;
@@ -226,6 +230,13 @@ export default function AppVersionSection(props: {
         <Show when={props.runnerApprovalUnavailable}>
           <p role="alert">{t("app.version.runnerUnavailable")}</p>
         </Show>
+        <Show when={(props.customerApprovalRequired || props.operatorApprovalRequired) &&
+          (props.checkingRunner || props.runnerApprovalUnavailable || props.error ||
+            (props.operatorApprovalRequired && props.operatorReviewStatus !== "ready"))}>
+          <Button type="button" variant="secondary" size="sm"
+            busy={props.checkingRunner} disabled={props.reviewBusy && !props.checkingRunner}
+            onClick={props.onRefreshRunner}>{t("app.version.recheckDestination")}</Button>
+        </Show>
         <Button
           variant={saved() || updateAvailable() ? "primary" : "secondary"}
           type="button"
@@ -237,9 +248,9 @@ export default function AppVersionSection(props: {
             props.onUpdate(saved()?.ref);
           }}
         >
-          {saved() || updateAvailable() ? t("app.version.reviewUpdate")
-            : props.operatorApprovalRequired ? t("app.version.checkOperator")
+          {props.operatorApprovalRequired ? t("app.version.checkOperator")
             : props.customerRunnerDestination ? t("app.version.checkCustomer")
+            : saved() || updateAvailable() ? t("app.version.reviewUpdate")
             : t("app.version.check")}
         </Button>
       </div>
@@ -289,6 +300,9 @@ export default function AppVersionSection(props: {
         <p class="ap-muted">{t("app.version.autoHint")}</p>
         <Show when={pinnedVersionRef()}>
           <p class="ap-muted" data-testid="app-pinned-version-manual-updates">{t("app.version.pinnedManualOnly")}</p>
+        </Show>
+        <Show when={props.customerApprovalRequired}>
+          <p class="ap-muted">{t("app.version.customerManualOnly")}</p>
         </Show>
         <Show when={props.operatorApprovalRequired}>
           <p class="ap-muted">{t("app.version.operatorManualOnly")}</p>
@@ -436,7 +450,8 @@ export default function AppVersionSection(props: {
               busy={pinBusy()}
               disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}
             >
-              {t("app.version.pinReview")}
+              {props.operatorApprovalRequired || props.customerRunnerDestination
+                ? t("app.version.approvePreparation") : t("app.version.pinReview")}
             </Button>
           </div>
         </form>

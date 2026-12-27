@@ -137,7 +137,16 @@ export default function AppReAdoptionInputs(props: {
               expected: { authorityGuard: current.authorityGuard },
             },
           }, isCurrentSubmit, props.currentExecutionConsent
-            ? () => props.currentExecutionConsent!(isCurrentSubmit) : undefined);
+            ? async () => {
+              try {
+                return await props.currentExecutionConsent!(isCurrentSubmit);
+              } catch (cause) {
+                // No request has been sent. Keep the answers editable when
+                // the person declines or the reviewed price has changed.
+                if (isCurrentSubmit()) setOperation(undefined);
+                throw cause;
+              }
+            } : undefined);
           setOperation(pending);
         }
         try {

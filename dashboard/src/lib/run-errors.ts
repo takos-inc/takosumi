@@ -12,6 +12,8 @@
  * Host extensions must contribute their own UI;
  * this shared client never infers behavior from an extension error-code prefix.
  */
+import { runFailureMayAffectRuntime } from "takosumi-contract";
+export { runApplyRequiresRecovery, runRequiresStateCheck } from "takosumi-contract";
 import { t } from "../i18n/index.ts";
 import { standaloneBillingUrl } from "./billing-return-url.ts";
 import type { MessageKey } from "../i18n/index.ts";
@@ -67,6 +69,7 @@ const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   provider_connection_changed: "run.summary.connectionChangedHint",
   credential_service_unavailable: "run.summary.credentialServiceHint",
   runtime_safety_mismatch: "runError.runtimeSafetyMismatch",
+  uninstall_state_mismatch: "runError.uninstallStateMismatch",
   provider_checksum_mismatch: "runError.providerChecksumMismatch",
   provider_package_unavailable: "runError.providerUnavailable",
   provider_platform_binary_unavailable: "runError.providerIncompatible",
@@ -92,26 +95,6 @@ const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   free_quota_capsules_exceeded: "controlError.freeQuotaCapsules",
 };
 
-export function runMutationOutcomeUnknown(
-  run: { readonly errorCode?: string } | undefined,
-): boolean {
-  return run?.errorCode === "runner_mutation_indeterminate";
-}
-
-/** Neither an unconfirmed mutation nor a failed projection may retry Apply. */
-export function runApplyRequiresRecovery(
-  run: { readonly errorCode?: string } | undefined,
-): run is { readonly errorCode: "runner_mutation_indeterminate" | "apply_output_projection_failed" } {
-  return run?.errorCode === "runner_mutation_indeterminate" ||
-    run?.errorCode === "apply_output_projection_failed";
-}
-
-const NON_DISMISSIBLE_RUN_ERROR_CODES: ReadonlySet<string> = new Set([
-  "runner_mutation_indeterminate",
-  "apply_output_projection_failed",
-  "capsule_lifecycle_action_failed",
-]);
-
 /**
  * True ONLY when a failed run was strictly read-only (`plan`, `destroy_plan`,
  * or `drift_check`), did NOT report a non-dismissible honesty red-line error,
@@ -131,7 +114,7 @@ export function runFailureShowsHealthyStillRunning(
   if (run.type !== "plan" && run.type !== "destroy_plan" && run.type !== "drift_check") {
     return false;
   }
-  if (run.errorCode && NON_DISMISSIBLE_RUN_ERROR_CODES.has(run.errorCode)) {
+  if (runFailureMayAffectRuntime(run)) {
     return false;
   }
   if (!capsule) return false;

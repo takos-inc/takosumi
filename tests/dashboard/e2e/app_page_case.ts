@@ -368,6 +368,185 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(parsed.searchParams.get("icon")!.length).toBeLessThanOrEqual(16 * 1024);
     });
 
+    for (const kind of ["operator", "customer"] as const) {
+      test(`an update shortcut opens the ${kind} quote without accepting a cached offer`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        await page.setViewportSize({ width: 375, height: 812 });
+        const errors = pageErrors(page);
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const writes: string[] = [];
+        let reads = 0;
+        let revision = 1;
+        const customer = kind === "customer";
+        await page.route("**/api/v1/**", (route) => {
+          const request = route.request();
+          const path = new URL(request.url()).pathname;
+          if (shouldRecordControlPlaneMutation(mode, resolvePortableOrigin(), request.url(), request.method())) {
+            writes.push(`${request.method()} ${path}`);
+            return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
+          }
+          if (path === base) return route.fulfill({ json: {
+            capsule: PORTABLE_CAPSULES.ws_alpha[0], installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+            operatorApprovalRequired: !customer, customerApprovalRequired: customer,
+          } });
+          if (path === `${base}/app`) return route.fulfill({ json: {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+              primaryAction: "view_resources", viewerRole: "owner",
+              version: { current: { ref: "main", commit: PORTABLE_SOURCE_COMMIT },
+                latest: { ref: "main", commit: NEW_COMMIT }, updateAvailable: true, stale: true, autoUpdate: false },
+            }),
+          } });
+          if (path === `${base}/revision-plans`) {
+            reads++;
+            return route.fulfill({ json: customer
+              ? { runnerProfileId: "owned", customerApprovalRequired: true, customerExecutionDestination: {
+                registrationId: "reg_sample", registrationRevision: revision, connectionId: "conn_example",
+                connectionRevision: `sha256:${"1".repeat(64)}`, destinationLabel: "My test cloud",
+              } }
+              : { runnerProfileId: "takoserver", customerApprovalRequired: false,
+                operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+                  capsuleId: CAPSULE_ID, priceReviewId: `price-${revision}` } } });
+          }
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        const header = page.getByTestId("app-header-update");
+        const version = page.getByTestId("app-version");
+        const disclosure = version.getByTestId(customer ? "app-customer-runner-consent" : "app-operator-revision-review");
+        await header.click();
+        await expect(disclosure).toContainText(customer ? "My test cloud" : "$0.20 total");
+        await expectNoHorizontalOverflow(page, "execution cost on the update shortcut");
+        await version.locator("details.ap-version-disclosure").first().locator("summary").click();
+        await expect(version.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeDisabled();
+        await showAppOverview(page);
+        await header.click();
+        await expect(disclosure).toBeVisible();
+        expect(writes).toEqual([]);
+        expect(reads).toBe(1);
+        // Only accepting the quote triggers a fresh comparison. A changed
+        // offer cannot be silently accepted by that same click.
+        revision++;
+        await version.getByTestId("app-update").getByRole("button", { name: /Check for updates and prepare changes/u }).click();
+        await expect(version.getByRole("alert")).toContainText("execution destination or connection changed");
+        expect(reads).toBe(2);
+        await version.getByRole("button", { name: "Recheck destination and costs" }).click();
+        await expect.poll(() => reads).toBe(3);
+        await expect(version.getByTestId("app-update").getByRole("button", { name: /Check for updates and prepare changes/u })).toBeEnabled();
+        await expect(version.getByRole("alert")).toHaveCount(0);
+        expect(writes).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
+
+    test("a paid version retry without an inline offer confirms the target and rechecks the price", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const writes: unknown[] = [];
+      const failed = lifecycleRun("r_failed_update", "plan", "failed", "2026-10-01T00:00:00.000Z", {
+        baseStateGeneration: 1, origin: { kind: "revision", ref: "v2.1.0" }, errorCode: "opentofu_plan_failed",
+      });
+      let priceReviewId = "first";
+      await page.route("**/api/v1/**", (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        if (shouldRecordControlPlaneMutation(mode, resolvePortableOrigin(), request.url(), request.method())) {
+          writes.push({ path, body: request.postDataJSON() });
+          return route.fulfill({ status: 409, json: { error: "revision_already_current" } });
+        }
+        if (path === base) return route.fulfill({ json: {
+          capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], currentStateVersionId: "sv_first" },
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+          operatorApprovalRequired: true, customerApprovalRequired: false,
+        } });
+        if (path === `${base}/app`) return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          viewerRole: "owner", state: "needs_attention", primaryAction: "retry", latestRun: failed,
+          problems: [{ code: "run_failed", runType: failed.type, runId: failed.id, severity: "error",
+            errorCode: "opentofu_plan_failed" }],
+        }) } });
+        if (path === `/api/v1/runs/${failed.id}`) return route.fulfill({ json: { run: failed } });
+        if (path === `${base}/revision-plans`) return route.fulfill({ json: {
+          runnerProfileId: "takoserver", customerApprovalRequired: false,
+          operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver", capsuleId: CAPSULE_ID, priceReviewId },
+        } });
+        return route.fallback();
+      });
+      await page.goto(`/apps/${CAPSULE_ID}`);
+      const card = page.getByTestId("app-problems");
+      const retry = card.getByRole("button", { name: "Try again", exact: true });
+      const dialog = page.getByRole("dialog");
+      const agree = dialog.getByRole("button", { name: "Approve execution costs and prepare update" });
+      await retry.click();
+      await expect(dialog).toContainText("$0.20 total");
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(retry).toBeEnabled();
+      expect(writes).toEqual([]);
+      await retry.click();
+      await expect(dialog).toContainText("Takoserver");
+      priceReviewId = "second";
+      await agree.click();
+      await expect(card).toContainText("execution destination or connection changed");
+      expect(writes).toEqual([]);
+      await retry.click();
+      await agree.click();
+      await expect.poll(() => writes).toEqual([{
+        path: `${base}/revision-plans`,
+        body: { ref: "v2.1.0", operatorRevisionReview: {
+          capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "second", payer: "operator", acknowledged: true,
+        } },
+      }]);
+      expect(errors).toEqual([]);
+    });
+
+    test("a contradictory teardown or uncertain first Apply offers history without a retry or discard", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const errors = pageErrors(page);
+      const writes: string[] = [];
+      let applied = true;
+      await page.route("**/api/v1/**", (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        if (shouldRecordControlPlaneMutation(mode, resolvePortableOrigin(), request.url(), request.method())) {
+          writes.push(`${request.method()} ${path}`);
+          return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
+        }
+        const status = applied ? "error" : "pending";
+        if (path === base) return route.fulfill({ json: {
+          capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], status, currentStateGeneration: applied ? 2 : 0 },
+          installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+        } });
+        if (path === `${base}/app`) {
+          const runType = applied ? "destroy_apply" : "apply";
+          const errorCode = applied ? "uninstall_state_mismatch" : "runner_mutation_indeterminate";
+          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            viewerRole: "owner", state: "needs_attention", status, primaryAction: "none", applied,
+            latestRun: lifecycleRun("r_uncertain", runType, applied ? "succeeded" : "failed",
+              "2026-10-01T00:00:00.000Z", applied ? {} : { errorCode }),
+            problems: [{ code: applied ? "capsule_error" : "run_failed", severity: "error",
+              runId: "r_uncertain", runType, errorCode }],
+            // A cached response from the earlier host may still say discard.
+            uninstall: { mode: applied ? "none" : "discard", impact: { usedBy: [] } },
+          }) } });
+        }
+        return route.fallback();
+      });
+      for (applied of [true, false]) {
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        const problems = page.getByTestId("app-problems");
+        await expect(problems).toContainText(applied ? "history shows a completed removal" : "outcome is unknown");
+        await expect(problems.getByRole("button", { name: /try again|retry|discard/i })).toHaveCount(0);
+        await problems.locator("details.ap-problem-details > summary").click();
+        await expect(problems.locator('a[href="/runs/r_uncertain"]')).toBeVisible();
+        await expect(page.getByTestId("app-overview-uninstall")).toBeDisabled();
+        await openAppPane(page, "danger");
+        await expect(page.getByTestId("app-uninstall").getByRole("button", { name: "Uninstall", exact: true })).toBeDisabled();
+        if (!applied) await expect(page.getByTestId("app-force-remove-options")).toHaveCount(0);
+      }
+      expect(writes).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
     test("a stopped uninstall explains the reservation permissions and only offers cancellation when allowed", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const now = new Date().toISOString();
@@ -1866,7 +2045,13 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const request = route.request(), url = new URL(request.url()), path = url.pathname;
         if (request.method() !== "GET") writes.push({ path, key: request.headers()["idempotency-key"], body: request.postDataJSON() });
         if (path === "/api/v1/apps") return route.fulfill({ json: { apps: [{ capsuleId: id, name: "Input recovery fixture", role: "owner", state: "installed", primaryAction: "retry", screens: [] }] } });
-        if (path === base) return route.fulfill({ json: { capsule: capsule(), installConfigReAdoption: { authorityGuard: context.authorityGuard } } });
+        if (path === base) return route.fulfill({ json: { capsule: capsule(), operatorApprovalRequired: true,
+          customerApprovalRequired: false, installConfigReAdoption: { authorityGuard: context.authorityGuard } } });
+        if (path === `${base}/revision-plans` && request.method() === "GET") return route.fulfill({ json: {
+          runnerProfileId: "takoserver", customerApprovalRequired: false,
+          operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver", capsuleId: id,
+            priceReviewId: failed ? "adoption-current" : "initial-version" },
+        } });
         if (path === `${base}/app`) return route.fulfill({ json: failed
           ? adopted ? core.appAfterAdoption : core.appBefore
           : { app: { ...core.appBefore.app, state: "installed", primaryAction: "none", problems: [], latestRun: undefined } },
@@ -1921,14 +2106,28 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await form.getByRole("combobox", { name: "How to use Release note", exact: true }).selectOption("set");
       await form.getByRole("textbox", { name: "Release note", exact: true }).fill(core.adoptionRequest.reviewedUserVariables.release_note);
       await form.getByRole("combobox", { name: "How to use Clear optional", exact: true }).selectOption("unset");
-      await form.getByRole("button", { name: "Adopt settings and review changes", exact: true }).click();
+      const submitInputs = form.getByRole("button", { name: "Adopt settings and review changes", exact: true });
+      await submitInputs.click();
+      const quote = page.getByRole("dialog");
+      await expect(quote).toContainText("$0.20 total");
+      await quote.getByRole("button", { name: "Cancel" }).click();
+      await expect(form.getByRole("textbox", { name: "Release note", exact: true })).toBeEditable();
+      await expect(form.getByRole("textbox", { name: "Release note", exact: true }))
+        .toHaveValue(core.adoptionRequest.reviewedUserVariables.release_note);
+      expect(writes).toHaveLength(1);
+      await submitInputs.click();
+      await quote.getByRole("button", { name: "Approve execution costs and prepare update" }).click();
       await expect(page.getByTestId("app-review").getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
       expect(contextReads).toBe(1);
       expect(writes.map(write => write.path)).toEqual([`${base}/revision-plans`, `${base}/install-config-re-adoptions`, `${base}/revision-plans`]);
       expect(writes[1]!.body).toEqual({ baseInstallConfigId: context.baseInstallConfigId, sourceSnapshotId: context.sourceSnapshotId,
         reason: "Review declared target user inputs", expected: { authorityGuard: context.authorityGuard },
         reviewedUserVariables: core.adoptionRequest.reviewedUserVariables });
-      expect(writes[2]!.body).toEqual({ ref: context.targetRef });
+      const review = { runnerProfileId: "takoserver", capsuleId: id, payer: "operator", acknowledged: true };
+      expect(writes[0]!.body).toEqual({ ref: context.targetRef,
+        operatorRevisionReview: { ...review, priceReviewId: "initial-version" } });
+      expect(writes[2]!.body).toEqual({ ref: context.targetRef,
+        operatorRevisionReview: { ...review, priceReviewId: "adoption-current" } });
       expect(writes[1]!.key).toBeTruthy();
       expect(writes[2]!.key).not.toBe(writes[1]!.key);
       expect(writes.some(write => /\/(apply|approve)$/u.test(write.path))).toBe(false);
@@ -2437,6 +2636,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       let updateApplied = false;
       let autoUpdate = false;
       let pinnedSourceRef = false;
+      const autoUpdateWrites: boolean[] = [];
       let operatorMode = false;
       let failedLatest = false;
       let configReadUnavailable = true;
@@ -2512,7 +2712,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           seenMutations.push(`${request.method()} ${path}`);
         }
         if (path === `/api/v1/capsules/${CAPSULE_ID}`) {
-          if (request.method() === "PATCH") autoUpdate = (request.postDataJSON() as { autoUpdate: boolean }).autoUpdate;
+          if (request.method() === "PATCH") {
+            autoUpdate = (request.postDataJSON() as { autoUpdate: boolean }).autoUpdate;
+            autoUpdateWrites.push(autoUpdate);
+          }
           return route.fulfill({ json: { capsule: capsule(),
             customerApprovalRequired: false, operatorApprovalRequired: operatorMode,
             installConfigReAdoption: {
@@ -2809,7 +3012,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const operatorVersion = app.getByTestId("app-version");
       await expect(operatorVersion.getByTestId("app-operator-revision-review")).toContainText("$0.20 total");
       await expect(operatorVersion.getByRole("button", {
-        name: "Find a newer version and, if found, start update preparation under the limit above",
+        name: "Check for updates and prepare changes at the rates shown",
       })).toBeVisible();
       await operatorVersion.locator("details.ap-version-disclosure").first().locator("summary").click();
       // A previously enabled setting can still be turned off; it is never
@@ -3118,7 +3321,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await showAppOverview(page);
       await expect(historyLink).toBeFocused();
 
+      expect(autoUpdateWrites).toEqual([true, false, true, false]);
       expect(seenMutations).toEqual([
+        `PATCH /api/v1/capsules/${CAPSULE_ID}`,
+        `PATCH /api/v1/capsules/${CAPSULE_ID}`,
         `PATCH /api/v1/capsules/${CAPSULE_ID}`,
         `POST /api/v1/capsules/${CAPSULE_ID}/revision-plans`,
         `POST /api/v1/runs/${UPDATE_PLAN}/apply`,

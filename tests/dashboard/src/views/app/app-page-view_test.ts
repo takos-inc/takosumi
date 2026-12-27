@@ -264,7 +264,7 @@ describe("installed app page", () => {
 
   test("version changes keep one idempotency key per requested ref", () => {
     expect(workspace).toContain("defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope)");
-    expect(workspace).toContain("currentRevisionExecutionConsent(isCurrent)");
+    expect(workspace).toContain("currentRevisionExecutionConsent(isCurrent, inlineOffer)");
     expect(workspace).toMatch(/versionPlanApi\.planRevision\(capsuleId\(\), ref, isCurrent,\s*customerExecutionConsent, operatorRevisionReview\)/u);
     expect(workspace).toContain('reviewExecution("rollback", capsuleId(), isCurrent');
     expect(workspace).toContain("planRollbackFromHistory(stateVersionId, isCurrent, currentStateId, undefined, approvalHeader)");
@@ -291,7 +291,7 @@ describe("installed app page", () => {
     expect(version).toContain('t("app.version.operatorCostApproval")');
     expect(version).toContain('t("app.version.runnerCostApproval")');
     expect(workspace).toContain("resolvePinnedStableRevisionTarget(version.repository.url, version.current.commit)");
-    expect(workspace).toContain("currentRevisionExecutionConsent(isCurrent)");
+    expect(workspace).toContain("currentRevisionExecutionConsent(isCurrent, inlineOffer)");
     expect(workspace).toMatch(/versionPlanApi\.planRevision\(capsuleId\(\), ref, isCurrent,\s*customerExecutionConsent, operatorRevisionReview\)/u);
   });
 

@@ -141,6 +141,29 @@ export function runIsInFlight(
   return status !== undefined && RUN_PROGRESS_PHASE[status] === "in-flight";
 }
 
+/** Public failure reasons shared by the app, run history and notifications.
+ * A missing State version does not prove that a mutation never started. */
+export function runRequiresStateCheck(
+  entry: { readonly errorCode?: string } | undefined,
+): entry is { readonly errorCode: "runner_mutation_indeterminate" | "runtime_safety_mismatch" | "uninstall_state_mismatch" } {
+  return entry?.errorCode === "runner_mutation_indeterminate" ||
+    entry?.errorCode === "runtime_safety_mismatch" ||
+    entry?.errorCode === "uninstall_state_mismatch";
+}
+
+/** Failed output projection has a known outcome. It allows removal but not another Apply. */
+export function runApplyRequiresRecovery(
+  entry: { readonly errorCode?: string } | undefined,
+): entry is { readonly errorCode: "runner_mutation_indeterminate" | "runtime_safety_mismatch" |
+  "uninstall_state_mismatch" | "apply_output_projection_failed" } {
+  return runRequiresStateCheck(entry) || entry?.errorCode === "apply_output_projection_failed";
+}
+
+/** Such errors cannot be dismissed as harmless even if carried by a read-only review. */
+export function runFailureMayAffectRuntime(entry: { readonly errorCode?: string } | undefined): boolean {
+  return runApplyRequiresRecovery(entry) || entry?.errorCode === "capsule_lifecycle_action_failed";
+}
+
 export type RunSubject =
   | { readonly kind: "capsule"; readonly id: string }
   | { readonly kind: "resource"; readonly id: string }

@@ -26,7 +26,7 @@ import {
   primaryProblem,
 } from "../../lib/app-page.ts";
 import { installAttemptHref, uninstallConnectionsHref } from "../../lib/app-url.ts";
-import { isAppRemovalRun } from "../../lib/app-access.ts";
+import { appRemovalStateIssue, isAppRemovalRun } from "../../lib/app-access.ts";
 import {
   appUninstallAuthorizationBlocked,
   appUninstallBanner,
@@ -38,7 +38,7 @@ import {
 import {
   runApplyRequiresRecovery,
   runFailureHint,
-  runMutationOutcomeUnknown,
+  runRequiresStateCheck,
 } from "../../lib/run-errors.ts";
 import { locale, t, type MessageKey } from "../../i18n/index.ts";
 import { AppSection } from "./app-ui.tsx";
@@ -282,7 +282,7 @@ export default function AppAttentionSection(props: {
     props.canUninstall !== false &&
     scheduled()?.cancellable === true &&
     app().primaryAction !== "cancel_uninstall";
-  const outcomeUnknown = () => runMutationOutcomeUnknown(app().latestRun);
+  const outcomeUnknown = () => Boolean(appRemovalStateIssue(app()));
   const offerUninstallNow = () =>
     props.canUninstall !== false &&
     !outcomeUnknown() &&
@@ -477,7 +477,7 @@ export default function AppAttentionSection(props: {
         </Match>
         <Match when={problem().code === "capsule_error"}>
           <strong>{t("app.problem.error")}</strong>
-          <p>{t("app.problem.errorHint")}</p>
+          <p>{runRequiresStateCheck(problem()) ? runFailureHint(problem().errorCode) : t("app.problem.errorHint")}</p>
         </Match>
         <Match when={problem().code === "install_incomplete"}>
           <strong>{t("app.problem.installIncomplete")}</strong>
@@ -522,7 +522,7 @@ export default function AppAttentionSection(props: {
           when={
             problem().code === "install_incomplete" &&
             props.canUninstall !== false &&
-            app().uninstall.mode === "discard" &&
+            app().uninstall.mode === "discard" && !outcomeUnknown() &&
             props.actions.discardDraft
           }
         >
@@ -605,7 +605,7 @@ export default function AppAttentionSection(props: {
                       when={
                         props.canUninstall !== false &&
                         !outcomeUnknown() &&
-                        !runMutationOutcomeUnknown(problem()) &&
+                        !runRequiresStateCheck(problem()) &&
                         !uninstallConnectionNotice()
                       }
                     >

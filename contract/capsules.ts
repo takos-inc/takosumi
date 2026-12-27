@@ -996,9 +996,9 @@ export interface CapsuleAppUninstall {
   /**
    * What a new uninstall request does now: `scheduled` keeps resources and
    * data for `graceDays` first, `discard` drops a never-applied app at once,
-   * and `none` means no default uninstall is available (already destroyed, or
-   * the host has no scheduled uninstall; an explicit immediate destroy plan
-   * remains possible).
+   * and `none` means no default uninstall is available. A host without
+   * scheduling can still offer immediate removal. A state conflict requires
+   * reconciliation before either removal or discard can be offered.
    */
   readonly mode: "scheduled" | "discard" | "none";
   /** Whole days a scheduled uninstall waits; present when `mode` is `scheduled`. */

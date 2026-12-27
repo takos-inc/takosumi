@@ -490,6 +490,97 @@ test("scheduling an uninstall turns the app into a cancellable grace period with
   expect(JSON.stringify(app)).not.toContain("requester");
 });
 
+test("a completed removal with an inconsistent app status preserves history and never suggests a second operation", async () => {
+  const h = await fixture({ currentStateVersionId: "sv_teardown" });
+  const capsule = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...capsule, status: "error", currentStateGeneration: 2 });
+  const now = Date.now();
+  await h.ledger.putPlanRun(planRun("destroy_review", now - 2_000, {
+    operation: "destroy", appliedApplyRunId: "removed",
+  }));
+  await h.ledger.putApplyRun(applyRun("removed", "destroy_review", now - 1_000, {
+    operation: "destroy", stateVersionId: "sv_teardown",
+  }));
+  const app = await h.app();
+  expect(app).toMatchObject({
+    status: "error", state: "needs_attention", primaryAction: "none",
+    latestRun: { id: "removed", type: "destroy_apply", status: "succeeded" },
+    problems: [{ code: "capsule_error", severity: "error", errorCode: "uninstall_state_mismatch", runId: "removed" }],
+    uninstall: { mode: "none" },
+  });
+  expect(app.progress.review).toBeUndefined();
+  expect(await h.ledger.getCapsule(CAPSULE)).toMatchObject({ status: "error", currentStateGeneration: 2 });
+  await h.ledger.putCapsule({ ...capsule, status: "destroyed", currentStateGeneration: 2 });
+  expect(await h.app()).toMatchObject({ state: "uninstalled", primaryAction: "reinstall", problems: [] });
+});
+
+test("an uncertain first Apply is not a discardable draft even before a state was saved", async () => {
+  for (const code of ["runner_mutation_indeterminate", "runtime_safety_mismatch", "runner_mutation_not_dispatched"]) {
+    const h = await fixture();
+    await h.ledger.putCapsule({ ...h.seeded.capsule, status: "pending", currentStateGeneration: 0 });
+    const now = Date.now();
+    await h.ledger.putPlanRun(planRun("create_review", now - 2_000, { operation: "create" }));
+    await h.ledger.putApplyRun(applyRun("create_attempt", "create_review", now - 1_000, {
+      operation: "create", status: "failed",
+      diagnostics: [{ severity: "error", code, message: "internal diagnostic" }],
+    }));
+    const stopped = code === "runner_mutation_not_dispatched";
+    const app = await h.app();
+    expect(app).toMatchObject({
+      applied: false, state: "needs_attention", primaryAction: stopped ? "retry" : "none",
+      latestRun: { status: "failed", errorCode: code },
+      uninstall: { mode: stopped ? "discard" : "none" },
+    });
+    expect(JSON.stringify(app)).not.toContain("internal diagnostic");
+  }
+});
+
+test("a dispatched first Apply still blocks discard and review after a newer Plan hides it", async () => {
+  const h = await fixture();
+  const now = Date.now();
+  await h.ledger.putCapsule({ ...h.seeded.capsule, status: "pending", currentStateGeneration: 0 });
+  await h.ledger.putPlanRun(planRun("first", now - 4_000, { operation: "create" }));
+  const mutation = {
+    ...providerFailedApply("uncertain", "first", now - 3_000, "update"),
+    operation: "create" as const,
+    diagnostics: [],
+  };
+  await h.ledger.putApplyRun(mutation);
+  const issue = {
+    code: "capsule_error", errorCode: "runtime_safety_mismatch", severity: "error",
+    runType: "apply", runId: mutation.id,
+  };
+  expect(await h.app()).toMatchObject({
+    state: "needs_attention", applied: false, primaryAction: "none", problems: [issue],
+    uninstall: { mode: "none" }, latestRun: { id: mutation.id, status: "failed" },
+  });
+  await h.ledger.putPlanRun(planRun("new_plan", now - 1_000, { operation: "create", status: "waiting_approval" }));
+  const app = await h.app();
+  expect(app).toMatchObject({
+    state: "needs_attention", applied: false, primaryAction: "none", problems: [issue],
+    uninstall: { mode: "none" }, latestRun: { id: "new_plan", status: "waiting_approval" },
+  });
+  expect(app.progress.review).toBeUndefined();
+  expect(JSON.stringify(app)).not.toContain("providerDispatched");
+  expect(JSON.stringify(app)).not.toContain("statePersistence");
+});
+
+test("a proven pre-provider stop leaves a draft discardable despite a runner dispatch", async () => {
+  const h = await fixture();
+  const now = Date.now();
+  await h.ledger.putCapsule({ ...h.seeded.capsule, status: "pending", currentStateGeneration: 0 });
+  await h.ledger.putPlanRun(planRun("first", now - 2_000, { operation: "create" }));
+  await h.ledger.putApplyRun({
+    ...providerFailedApply("stopped", "first", now - 1_000, "update"),
+    operation: "create",
+    diagnostics: [{ severity: "error", code: "runner_mutation_not_dispatched", message: "stopped" }],
+  });
+  expect(await h.app()).toMatchObject({
+    primaryAction: "retry", uninstall: { mode: "discard" },
+    problems: [{ code: "run_failed", errorCode: "runner_mutation_not_dispatched" }],
+  });
+});
+
 test("a failed newest lifecycle Run needs attention and names the Run to retry", async () => {
   const h = await fixture();
   await h.ledger.putPlanRun(planRun("plan_ok", Date.now() - 3_000));

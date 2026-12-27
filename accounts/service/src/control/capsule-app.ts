@@ -47,6 +47,7 @@ import {
   CAPSULE_RUN_LIST_DEFAULT_LIMIT,
   CAPSULE_RUN_LIST_MAX_LIMIT,
   RUN_TYPES,
+  runRequiresStateCheck,
   type ListRunsResponse,
   type Run,
   type RunType,
@@ -259,7 +260,7 @@ export async function readCapsuleAppSummaries(
   return readCapsuleAppSummaryPage(ctx, capsules, now, preloadedConfigs, false);
 }
 
-/** Home launcher facts omit management link, connection and uninstall inventory reads. */
+/** Home skips management inventory. Only a draft needs the discard safety check. */
 export async function readCapsuleAppHomeSummaries(
   ctx: ControlDispatchContext,
   capsules: readonly Capsule[],
@@ -475,7 +476,9 @@ async function readAppOverview(
           },
         ),
         readConnectionIssues(operations, capsule, inventory, now),
-        options?.homeProjection ? Promise.resolve({ schedule: false, cancel: false }) : readUninstallAdmission(operations, capsule, applied),
+        options?.homeProjection && applied
+          ? Promise.resolve<UninstallAdmission>({ schedule: false, cancel: false })
+          : readUninstallAdmission(operations, capsule, applied),
         !applied && capsule.status === "pending"
           ? isUntouchedUnappliedDraft(operations, capsule)
           : Promise.resolve(false),
@@ -548,7 +551,8 @@ async function readAppOverview(
   // presenting it as an owner review that would hide uninstall recovery.
   const finalizerPlan = capsule.status === "uninstalled" && latestRun?.type === "destroy_plan" &&
     latestRun.id === capsule.uninstall?.destroyPlanRunId;
-  const review = finalizerPlan ? undefined : reviewablePlan(latestRun, applied);
+  const unappliedRuntime = !applied && "unappliedRuntime" in admission ? admission.unappliedRuntime : undefined;
+  const review = finalizerPlan || unappliedRuntime ? undefined : reviewablePlan(latestRun, applied);
   const guard = latestRun?.applyExpected;
   const changedReviewBase = review?.type === "plan" && guard?.planId === review.id &&
     guard.capsuleId === capsule.id && guard.currentStateVersionId !== undefined &&
@@ -570,6 +574,7 @@ async function readAppOverview(
     })).value === true);
   const derived = deriveCapsuleAppStatus({
     capsule,
+    ...(unappliedRuntime ? { unappliedRuntime } : {}),
     ...(latestRun && !supersededReview ? { latestRun } : {}),
     revisionPreparing,
     connectionIssues,
@@ -622,6 +627,7 @@ async function readAppOverview(
     ...(latestRun ? { latestRun: { ...runSummary(latestRun), ...(revisionHint.value ? { revisionPlanId: revisionHint.value } : {}) } } : {}),
     uninstall: uninstallTerms(operations, capsule, {
       applied,
+      requiresStateCheck: !!unappliedRuntime || runRequiresStateCheck(latestRun) || derived.problems.some(runRequiresStateCheck),
       admission,
       usedBy: linkView.usedBy,
       ...(latestRun ? { latestRun } : {}),
@@ -1446,10 +1452,7 @@ async function newestSnapshotForRef(
 
 // --- uninstall --------------------------------------------------------------------
 
-interface UninstallAdmission {
-  readonly schedule: boolean;
-  readonly cancel: boolean;
-}
+type UninstallAdmission = Awaited<ReturnType<NonNullable<ControlPlaneOperations["capsules"]["uninstallAdmission"]>>>;
 
 /**
  * Whether the schedule and cancel commands would admit a request now. Hosts
@@ -1463,7 +1466,7 @@ async function readUninstallAdmission(
 ): Promise<UninstallAdmission> {
   if (capsule.status === "destroyed") return { schedule: false, cancel: false };
   const scheduling = typeof operations.capsules.scheduleCapsuleUninstall === "function";
-  const admission = typeof operations.capsules.uninstallAdmission === "function"
+  const admission: UninstallAdmission = typeof operations.capsules.uninstallAdmission === "function"
     ? await operations.capsules.uninstallAdmission.call(operations.capsules, capsule)
     : {
         schedule: capsule.status === "uninstalled" ||
@@ -1475,6 +1478,7 @@ async function readUninstallAdmission(
           capsule.uninstall?.phase === "scheduled",
       };
   return {
+    ...(admission.unappliedRuntime ? { unappliedRuntime: admission.unappliedRuntime } : {}),
     schedule: scheduling && admission.schedule,
     cancel: typeof operations.capsules.cancelCapsuleUninstall === "function" &&
       admission.cancel,
@@ -1486,13 +1490,14 @@ function uninstallTerms(
   capsule: Capsule,
   input: {
     readonly applied: boolean;
+    readonly requiresStateCheck: boolean;
     readonly admission: UninstallAdmission;
     readonly latestRun?: CapsuleAppRunSummary;
     readonly usedBy: readonly CapsuleAppLink[];
   },
 ): CapsuleAppUninstall {
   const graceDays = operations.capsules.uninstallGraceDays;
-  const mode: CapsuleAppUninstall["mode"] = capsule.status === "destroyed"
+  const mode: CapsuleAppUninstall["mode"] = capsule.status === "destroyed" || input.requiresStateCheck
     ? "none"
     : !input.applied
       ? "discard"

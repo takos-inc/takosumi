@@ -6,7 +6,7 @@ import {
 } from "../../lib/capsule-uninstall.ts";
 import {
   runApplyRequiresRecovery,
-  runMutationOutcomeUnknown,
+  runRequiresStateCheck,
 } from "../../lib/run-errors.ts";
 
 /** Problems the uninstall card tells, not a card of their own. */
@@ -138,8 +138,8 @@ export function attentionBannerRendersPrimaryAction(
     showUninstallCard &&
     uninstallFailed !== undefined &&
     options.canUninstall !== false &&
-    !runMutationOutcomeUnknown(view.latestRun) &&
-    !runMutationOutcomeUnknown(uninstallFailed) &&
+    !runRequiresStateCheck(view.latestRun) &&
+    !runRequiresStateCheck(uninstallFailed) &&
     !uninstallConnectionNotice;
   if (uninstallCardRendersRetry) return true;
 

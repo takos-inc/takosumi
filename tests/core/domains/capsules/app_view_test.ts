@@ -755,6 +755,17 @@ test("an unapplied review does not hide connection or Capsule errors", () => {
   expect(errored.problems[0]?.code).toBe("capsule_error");
 });
 
+test("a runtime safety mismatch does not dismiss the problem or reassure the owner", () => {
+  for (const type of ["plan", "destroy_plan", "apply", "destroy_apply"] as const) {
+    const latestRun = run({ type, status: "failed", errorCode: "runtime_safety_mismatch" });
+    expect(isDismissibleReadOnlyPlanFailure(APPLIED, latestRun)).toBe(false);
+    expect(deriveCapsuleAppStatus(facts({ latestRun, dismissedPlanRunId: latestRun.id }))).toMatchObject({
+      state: "needs_attention", primaryAction: "none",
+      problems: [{ severity: "error", errorCode: "runtime_safety_mismatch" }],
+    });
+  }
+});
+
 test("the app keeps an indeterminate mutation visible without offering a retry", () => {
   for (const [type, capsule, problem] of [
     ["apply", APPLIED, "run_failed"],

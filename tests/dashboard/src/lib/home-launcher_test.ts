@@ -99,7 +99,8 @@ test("only a confirmed failed update can launch the active app with its authoriz
   expect(homeAttention({ ...view, status: "error" })).toBeUndefined();
   expect(homeAttention({ ...view, incomplete: ["screens"] })).toBeUndefined();
   expect(homeAttention({ ...view, latestRun: { ...view.latestRun, id: "other" } })).toBeUndefined();
-  for (const errorCode of ["runner_mutation_indeterminate", "apply_output_projection_failed", "capsule_lifecycle_action_failed"]) {
+  for (const errorCode of ["runner_mutation_indeterminate", "apply_output_projection_failed", "capsule_lifecycle_action_failed",
+    "runtime_safety_mismatch", "uninstall_state_mismatch"]) {
     expect(homeAttention({ ...view, latestRun: { ...view.latestRun, errorCode } })).toBeUndefined();
   }
   const broken = { ...view, primaryAction: "fix_connection" } as const;

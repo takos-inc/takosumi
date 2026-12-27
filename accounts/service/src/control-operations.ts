@@ -7,6 +7,7 @@
  */
 import type { AppExecutionApproval } from "takosumi-contract/capsules";
 import type {
+  CapsuleUninstallAdmission,
   RebindCapsuleInstallConfigRequest,
   RebindCapsuleInstallConfigResponse,
 } from "../../../core/domains/capsules/mod.ts";
@@ -485,7 +486,7 @@ export interface ControlPlaneOperations {
     /** Read-only schedule/cancel state admission, matching the commands. */
     uninstallAdmission?(
       capsule: Capsule,
-    ): Promise<{ readonly schedule: boolean; readonly cancel: boolean }>;
+    ): Promise<CapsuleUninstallAdmission>;
     getCapsuleExecutionAuthorityEpoch(capsuleId: string): Promise<number>;
     getInstallConfigReAdoptionRecoveryProof?(
       capsuleId: string,

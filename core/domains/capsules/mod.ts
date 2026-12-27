@@ -271,6 +271,16 @@ export type CapsuleLifecycleAdmission = <T>(
   work: (capsule: Capsule) => Promise<T>,
 ) => Promise<T>;
 
+export interface CapsuleUninstallAdmission {
+  readonly schedule: boolean;
+  readonly cancel: boolean;
+  /** Abandonment also checks the mutation ledger when no State was saved. */
+  readonly unappliedRuntime?: {
+    readonly runId: string;
+    readonly runType: "apply" | "destroy_apply" | "restore";
+  };
+}
+
 export interface CapsulesServiceDependencies {
   readonly store: OpenTofuControlStore;
   readonly newId?: (prefix: string) => string;
@@ -350,13 +360,18 @@ export class CapsulesService {
    */
   async uninstallAdmission(
     capsule: Capsule,
-  ): Promise<{ readonly schedule: boolean; readonly cancel: boolean }> {
+  ): Promise<CapsuleUninstallAdmission> {
     let safety: ReturnType<OpenTofuControlStore["getCapsuleRuntimeSafety"]> | undefined;
     const read = () => (safety ??= this.#store.getCapsuleRuntimeSafety(capsule.id));
     const schedule = capsule.status === "uninstalled" ||
       (await capsuleUninstallScheduleRefusal(capsule, read)) === undefined;
     const cancel = (await capsuleUninstallCancelRefusal(capsule, read)) === undefined;
-    return { schedule, cancel };
+    const evidence = !capsule.currentStateVersionId && capsule.currentStateGeneration === 0 &&
+      capsule.status !== "destroyed" ? await read() : undefined;
+    return {
+      schedule, cancel,
+      ...(evidence ? { unappliedRuntime: { runId: evidence.runId, runType: evidence.runType } } : {}),
+    };
   }
 
   /**

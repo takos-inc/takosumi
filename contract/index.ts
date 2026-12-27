@@ -191,6 +191,7 @@ export * from "./security.ts";
 // compatibility seam owns a separate status union for its private execution
 // records. The public Run status union is reachable via the
 // `takosumi-contract/runs` subpath.
+export { runApplyRequiresRecovery, runFailureMayAffectRuntime, runRequiresStateCheck } from "./runs.ts";
 export type {
   ArtifactRecord,
   PublicRun as Run,

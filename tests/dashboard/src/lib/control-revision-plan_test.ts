@@ -44,7 +44,19 @@ test("update destination read requires the app-saved current registered customer
     "GET /api/v1/capsules/cap_1/revision-plans",
   ]);
   body = { runnerProfileId: "cloud", customerApprovalRequired: true };
-  expect(readRevisionRunnerDestination("cap_1")).rejects.toThrow();
+  await expect(readRevisionRunnerDestination("cap_1")).rejects.toThrow();
+  const destination = { registrationId: "reg_1", registrationRevision: 3,
+    connectionId: "conn_1", connectionRevision: `sha256:${"a".repeat(64)}`, destinationLabel: "My cloud" };
+  for (const invalid of [{ registrationId: undefined }, { connectionId: null }, { destinationLabel: "A\nB" },
+    { connectionRevision: [destination.connectionRevision] }]) {
+    body = { runnerProfileId: "cloud", customerApprovalRequired: true,
+      customerExecutionDestination: { ...destination, ...invalid } };
+    await expect(readRevisionRunnerDestination("cap_1")).rejects.toThrow();
+  }
+  body = { runnerProfileId: "takoserver", customerApprovalRequired: false,
+    operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+      capsuleId: "cap_1", priceReviewId: ["review-update-1"] } };
+  await expect(readRevisionRunnerDestination("cap_1")).rejects.toThrow();
 });
 
 function json(body: unknown, status = 200): Response {

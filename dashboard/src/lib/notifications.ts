@@ -10,6 +10,7 @@
  * prices, formulas, or messages.
  */
 import { createSignal, untrack } from "solid-js";
+import { runFailureMayAffectRuntime } from "takosumi-contract";
 import {
   type ActivityEvent,
   ControlApiError,
@@ -112,18 +113,12 @@ function appliedRunSettles(event: ActivityEvent): boolean {
   }
 }
 
-const NON_DISMISSIBLE_PLAN_ERROR_CODES: ReadonlySet<string> = new Set([
-  "runner_mutation_indeterminate",
-  "apply_output_projection_failed",
-  "capsule_lifecycle_action_failed",
-]);
-
 /** Failures a later succeeded plan or explicit plan dismissal settles (read-only plan failures only). */
 function planEventSettles(event: ActivityEvent, allowDestroyPlan: boolean): boolean {
   const metadata = event.metadata ?? {};
   if (
     typeof metadata.errorCode === "string" &&
-    NON_DISMISSIBLE_PLAN_ERROR_CODES.has(metadata.errorCode)
+    runFailureMayAffectRuntime({ errorCode: metadata.errorCode })
   ) {
     return false;
   }

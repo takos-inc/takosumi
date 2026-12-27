@@ -2,14 +2,12 @@
 import { ControlApiError, listAccessibleApps, type AppRole, type CapsuleAppView } from "./control-api-core.ts";
 import { getWorkspace, listMembers } from "./control-api-apps-read.ts";
 import { throwIfReadRetired, type ControlReadScope } from "./control-transport.ts";
+import { runApplyRequiresRecovery, runRequiresStateCheck } from "takosumi-contract";
 
-function hasUnknownMutationOutcome(entry: { readonly errorCode?: string } | undefined): boolean {
-  return entry?.errorCode === "runner_mutation_indeterminate";
-}
-
-function requiresApplyRecovery(entry: { readonly errorCode?: string } | undefined): boolean {
-  return entry?.errorCode === "runner_mutation_indeterminate" ||
-    entry?.errorCode === "apply_output_projection_failed";
+/** A draft may have reached the cloud even if no state was saved. */
+export function appRemovalStateIssue(view: Pick<CapsuleAppView, "latestRun" | "problems">) {
+  if (runRequiresStateCheck(view.latestRun)) return view.latestRun.errorCode;
+  return view.problems.find(runRequiresStateCheck)?.errorCode;
 }
 
 export async function resolveAppRole(input: {
@@ -47,9 +45,8 @@ export function isAppRemovalRun(type: string | undefined): boolean {
 export function appPrimaryAllowed(role: AppRole | undefined, app: CapsuleAppView): boolean {
   const problem = app.problems.find((entry) => entry.severity === "error");
   if (app.primaryAction === "retry" &&
-    (requiresApplyRecovery(app.latestRun) || requiresApplyRecovery(problem))) return false;
-  if (app.primaryAction === "uninstall_now" &&
-    (hasUnknownMutationOutcome(app.latestRun) || hasUnknownMutationOutcome(problem))) return false;
+    (runApplyRequiresRecovery(app.latestRun) || runApplyRequiresRecovery(problem))) return false;
+  if (app.primaryAction === "uninstall_now" && appRemovalStateIssue(app)) return false;
   if (role === "owner") return true;
   if (role === undefined) return ["none", "open", "view_resources", "reinstall"].includes(app.primaryAction);
   if (

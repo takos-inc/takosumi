@@ -2,7 +2,7 @@ import type { Capsule, CapsuleAppView, RunType } from "../../lib/control-api-cor
 import { ControlApiError, extractRunId } from "../../lib/control-api-core.ts";
 import { cancelCapsuleUninstall, deleteCapsule, forceRemoveCapsule } from "../../lib/control-api-apps.ts";
 import { getRun } from "../../lib/control-api-runs.ts";
-import { isAppRemovalRun } from "../../lib/app-access.ts";
+import { appRemovalStateIssue, isAppRemovalRun } from "../../lib/app-access.ts";
 import {
   appUninstallConnectionNotice,
   appUninstallImpactMessage,
@@ -13,7 +13,6 @@ import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { AppExecutionReviewCancelled, withAppExecutionReview } from "../../lib/app-execution-review.ts";
-import { runMutationOutcomeUnknown } from "../../lib/run-errors.ts";
 import type { reservedUninstallReview } from "../../lib/uninstall-review-hold.ts";
 import type { AppPageSection } from "../../lib/app-url.ts";
 import { locale, t } from "../../i18n/index.ts";
@@ -166,10 +165,11 @@ export async function executeRetryUninstallRead(ctx: UninstallActionContext): Pr
 export async function executeScheduleUninstall(ctx: UninstallActionContext): Promise<void> {
   const inst = ctx.capsule();
   if (!inst || !ctx.isOwner() || ctx.uninstallBusy() || ctx.sectionError()?.uninstallPlanUnconfirmed) return;
-  const selection = ctx.uninstallAttempt("schedule", inst);
-  const terms = ctx.app()?.uninstall;
-  const days = terms?.mode === "scheduled" ? terms.graceDays : undefined;
   const view = ctx.app();
+  if (!view || appRemovalStateIssue(view)) return;
+  const selection = ctx.uninstallAttempt("schedule", inst);
+  const terms = view.uninstall;
+  const days = terms.mode === "scheduled" ? terms.graceDays : undefined;
   const connectionNotice = view && appUninstallConnectionNotice(view);
   const uninstallImpact = appUninstallImpactMessage(view?.uninstall.impact?.usedBy, ctx.displayName(), locale());
   ctx.refs.confirmation?.abort();
@@ -194,7 +194,10 @@ export async function executeScheduleUninstall(ctx: UninstallActionContext): Pro
     danger: true,
   });
   if (ctx.refs.confirmation === confirmation) ctx.refs.confirmation = undefined;
-  if (!ok || !ctx.ownsUninstall(selection) || ctx.uninstallBusy() || ctx.sectionError()?.uninstallPlanUnconfirmed) return;
+  const current = ctx.app();
+  if (!ok || !current || appRemovalStateIssue(current) || current.uninstall.mode !== terms.mode ||
+    current.uninstall.graceDays !== terms.graceDays || !ctx.ownsUninstall(selection) ||
+    ctx.uninstallBusy() || ctx.sectionError()?.uninstallPlanUnconfirmed) return;
   const operation = { ...selection, epoch: ctx.nextUninstallEpoch() };
   ctx.setUninstallBusy(true);
   ctx.setUninstallError(undefined);
@@ -350,8 +353,7 @@ export async function executeConfirmAndUninstall(ctx: UninstallActionContext): P
     ctx.openSection("danger");
     return;
   }
-  const latestRun = view.latestRun;
-  if (!isDiscard && runMutationOutcomeUnknown(latestRun)) return;
+  if (appRemovalStateIssue(view)) return;
   const selection = ctx.uninstallAttempt("schedule", inst);
   const uninstallImpact = appUninstallImpactMessage(view.uninstall.impact?.usedBy, ctx.displayName(), locale());
   ctx.refs.confirmation?.abort();
@@ -388,12 +390,12 @@ export async function executeConfirmAndUninstall(ctx: UninstallActionContext): P
     return;
   }
   const currentIsDiscard = currentView.uninstall.mode === "discard" || !ctx.applied();
+  if (currentIsDiscard !== isDiscard || appRemovalStateIssue(currentView)) return;
   if (!currentIsDiscard) {
     if (appUninstallConnectionNotice(currentView) || appUninstallRecoveryMode(currentView) === "unavailable") {
       ctx.openSection("danger");
       return;
     }
-    if (runMutationOutcomeUnknown(currentView.latestRun)) return;
   }
   if (currentIsDiscard) {
     const operation = { ...selection, epoch: ctx.nextUninstallEpoch() };
