@@ -278,7 +278,7 @@ test("deployment-only Cloudflare connection needs explicit private host mode on 
 test("private Cloudflare offer boots with external compute, stays opt-in and survives revocation", async () => {
   const { db, store, connection } = await seedD1();
   const accountId = "a".repeat(32);
-  const verified = { ...connection, scopeHints: {
+  const verified = { ...connection, displayName: "", scopeHints: {
     providerSettings: { accountId, workersSubdomain: "customer" },
     moduleInputDefaults: { cloudflare_account_id: accountId, cloudflare_workers_subdomain: "customer" },
   } };
@@ -349,6 +349,8 @@ test("private Cloudflare offer boots with external compute, stays opt-in and sur
     connectionId: CONNECTION_ID, hostOptionId: option.hostOptionId,
     expectedConnectionRevision: option.expectedConnectionRevision, acceptedCustomerComputeCost: true });
   expect((await profiles(OWNER)).sort()).toEqual([profileId, "opentofu-default"].sort());
+  expect((await operations.listRunnerProfiles(OWNER, WORKSPACE)).runnerConnectionNames?.[profileId])
+    .toBe("Cloudflare Containers");
   expect(await profiles("another")).toEqual(["opentofu-default"]);
   expect(await registrations.remove({ subject: OWNER, id: added.registration.id,
     expectedRevision: added.registration.revision })).toBe(true);

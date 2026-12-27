@@ -81,7 +81,7 @@ async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, s
     await stableJsonDigest({ ...stored, ownerAccountId: subject }) !== revision) return;
   const published: RunnerHostOption = {
     hostOptionId: host.hostOptionId, connectionId: connection.id,
-    connectionName: connection.displayName || host.destinationLabel, destinationLabel: host.destinationLabel,
+    connectionName: connection.displayName?.trim() || host.destinationLabel, destinationLabel: host.destinationLabel,
     providerSource: connection.providerSource,
     standardImageDigest: target.imageDigest as `sha256:${string}`,
     expectedConnectionRevision: revision as `sha256:${string}`, costOwner: "customer",
@@ -238,6 +238,7 @@ export function withD1CustomerRunnerEnrollment(
   const prior = registration.host.availabilityVerifier;
   return { ...registration, trustedProfileId: hostOption.profileId,
     host: { ...registration.host, enrollmentOptionId: hostOption.hostOptionId,
+    destinationLabel: hostOption.destinationLabel,
     async availabilityVerifier() {
       if (!await currentD1CustomerRunnerEnrollment(db, hostOption)) return false;
       return prior ? await prior().catch(() => false) === true : true;

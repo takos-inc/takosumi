@@ -52,6 +52,8 @@ export interface ConnectionRunnerHost<
   Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval,
   LaunchControl extends RunExecutionControl = RunExecutionControl,
 > {
+  /** Reviewed display fallback only. It cannot replace a connection ID or a revision pin. */
+  readonly destinationLabel?: string;
   /** Only a host with a source-scoped durable claim may expose this capability. */
   readonly sourceSyncSupported?: true;
   /** Requires an exact durable compatibility Run lease and a source-scoped claim. */
@@ -381,7 +383,7 @@ export async function createConnectionRunner<Approval extends ConnectionRunnerAp
       if (workspace !== undefined && workspace !== workspaceId) unavailable();
       const connection = await current(profile);
       if (workspace === undefined && connection.scope !== "personal") unavailable();
-      return connection.displayName?.trim() || connection.providerSource;
+      return connection.displayName?.trim() || host.destinationLabel?.trim() || connection.providerSource;
     },
     plan: (job, control) => run("plan", job, control, (executor) => executor.plan(job, control)),
     apply: (job, control) => run("apply", job, control, (executor) => executor.apply(job, control)),

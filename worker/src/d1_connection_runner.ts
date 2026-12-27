@@ -552,7 +552,18 @@ export async function d1ConnectionRunnerComposition(
     if (reserved.has(executorId) ||
         artifact?.immutable !== true || artifact.digest !== target.imageDigest) refused();
     reserved.add(executorId);
+    // A custom image belongs to the same destination as its standard
+    // image. Keep that destination's display name across both variants.
+    const destinationLabel = host.enrollmentOptionId && host.imagePolicy
+      ? registrations.find((candidate) => candidate.host.enrollmentOptionId &&
+          candidate.target.ownerAccountId === target.ownerAccountId &&
+          candidate.target.workspaceId === target.workspaceId &&
+          candidate.target.connectionId === target.connectionId &&
+          candidate.target.executorId === host.imagePolicy?.standardExecutorId &&
+          candidate.target.imageDigest === host.imagePolicy?.standardImageDigest)?.host.destinationLabel
+      : undefined;
     const createBinding = () => createConnectionRunner<LaunchApproval>(target, {
+      ...(destinationLabel ? { destinationLabel } : {}),
       ...(target.computeProvider === "operator" ? {} : { sourceSyncSupported: true }),
       ...(target.computeProvider === "operator" ? {} : { compatibilityCheckSupported: true }),
       imageArtifact: "executorArtifact",
