@@ -70,6 +70,8 @@ export function AppManagementRow(props: {
 export function AppSection(props: {
   readonly id: string;
   readonly title: string;
+  /** Keep the section name and focus target when the app badge already names it. */
+  readonly visuallyHiddenTitle?: boolean;
   readonly subtitle?: string;
   readonly actions?: JSX.Element;
   readonly children: JSX.Element;
@@ -88,7 +90,7 @@ export function AppSection(props: {
       aria-labelledby={`${props.id}-title`}
       data-testid={props.testId}
     >
-      <div class="ap-section-head">
+      <div class={props.visuallyHiddenTitle && !props.subtitle && !props.actions ? "sr-only" : "ap-section-head"}>
         <div>
           <h2 id={`${props.id}-title`} tabindex="-1">{props.title}</h2>
           <Show when={props.subtitle}>

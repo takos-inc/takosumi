@@ -1162,6 +1162,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
                     </div>
                   </Show>
                   <Show when={(view().state !== "installed" || view().primaryAction !== "open") &&
+                    statusPill()?.label !== "apps.state.needsAttention" &&
                     appStateSentence(view()) !== "app.state.sentence.ready"}>
                     <p class="ap-state" data-testid="app-state-sentence">{t(appStateSentence(view()))}</p>
                   </Show>

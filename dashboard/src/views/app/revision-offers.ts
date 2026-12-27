@@ -22,7 +22,7 @@ export function revisionCostIssue(status?: string) {
 
 export type RevisionRetry =
   | { readonly runId: string; readonly status: "checking" }
-  | { readonly runId: string; readonly status: "unavailable"; readonly reason: string }
+  | { readonly runId: string; readonly status: "unavailable"; readonly reason: string; readonly operatorStatus?: string }
   | RetryRevisionOffer;
 
 export interface RetryRevisionOffer {
@@ -80,6 +80,7 @@ export function createRevisionRetry(
       (billed && destination.operatorExecutionReview?.status !== "ready"))
       return {
         runId, status: "unavailable",
+        operatorStatus: billed && !own ? destination?.operatorExecutionReview?.status : undefined,
         reason: billed ? revisionCostIssue(destination?.operatorExecutionReview?.status) ??
           t("app.version.operatorUnavailable") : t("app.version.runnerUnavailable"),
       };

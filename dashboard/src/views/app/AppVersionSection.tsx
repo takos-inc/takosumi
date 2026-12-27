@@ -16,6 +16,7 @@ import { versionLabel } from "../../lib/app-page.ts";
 import { repositoryLabel } from "../../lib/app-page-details.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { revisionCostIssue } from "./revision-offers.ts";
+import { RevisionRecoveryLink } from "./RevisionRecoveryLink.tsx";
 import { t } from "../../i18n/index.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
@@ -162,7 +163,10 @@ export default function AppVersionSection(props: {
       <Show when={props.operatorApprovalRequired}>
         <div data-testid="app-operator-revision-review">
           <p>{t("app.version.operatorCostApproval")}</p>
-          <Show when={operatorProblem()}>{(problem) => <p role="alert">{problem()}</p>}</Show>
+          <Show when={operatorProblem()}>{(problem) => <>
+            <p role="alert">{problem()}</p>
+            <RevisionRecoveryLink reason={props.operatorReviewStatus} onReturn={props.onRefreshRunner} />
+          </>}</Show>
           <Show when={billingReadOnly()}><p role="status">{t("app.version.operatorReadOnly")}</p></Show>
         </div>
       </Show>

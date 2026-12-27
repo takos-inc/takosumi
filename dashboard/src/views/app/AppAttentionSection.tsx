@@ -43,6 +43,7 @@ import {
 } from "../../lib/run-errors.ts";
 import { locale, t, type MessageKey } from "../../i18n/index.ts";
 import { AppSection } from "./app-ui.tsx";
+import { RevisionRecoveryLink } from "./RevisionRecoveryLink.tsx";
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
 import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx";
 import { connectionRecoveryCopy, consolidateAttentionProblems, problemKey } from "./app-attention-problems.ts";
@@ -398,7 +399,7 @@ export default function AppAttentionSection(props: {
         };
         const refusal = () => {
           const value = retry();
-          return value?.status === "unavailable" ? value.reason : undefined;
+          return value?.status === "unavailable" ? value : undefined;
         };
         const busy = () => props.startingAction === "retry";
         const disabled = () => props.busy && !busy();
@@ -414,8 +415,9 @@ export default function AppAttentionSection(props: {
             </Match>
             <Match when={refusal()}>
               {(failed) => <>
-                <p role="alert">{failed()}</p>
-                <Button type="button" variant="secondary" disabled={props.busy}
+                <p role="alert">{failed().reason}</p>
+                <RevisionRecoveryLink reason={failed().operatorStatus} onReturn={props.actions.recheckRetry} />
+                <Button type="button" variant="ghost" size="sm" disabled={props.busy}
                   onClick={props.actions.recheckRetry}>
                   {t("app.version.recheckDestination")}
                 </Button>
@@ -425,8 +427,8 @@ export default function AppAttentionSection(props: {
               {(offer) => <div class="ap-retry-offer" data-testid="retry-revision-offer">
                 <p>{t("app.version.retryTarget")} · <bdi>{offer().ref}</bdi></p>
                 <Show when={offer().destination.customerExecutionDestination}
-                  fallback={<p>{t("app.version.operatorCostApproval")}</p>}>
-                  {(destination) => <p><bdi>{destination().destinationLabel}</bdi> · {t("app.version.runnerCostApproval")}</p>}
+                  fallback={<p>{t("app.version.retryPrice")}</p>}>
+                  {(destination) => <p><bdi>{destination().destinationLabel}</bdi> · {t("app.version.retryOwnPrice")}</p>}
                 </Show>
                 <Button variant={variant} type="button" busy={busy()} disabled={disabled()}
                   onClick={() => props.actions.retry(problem, offer())}>
@@ -593,6 +595,7 @@ export default function AppAttentionSection(props: {
     <Show when={visible()}>
       <AppSection
         id="attention"
+        visuallyHiddenTitle={app().state === "needs_attention" && !showUninstallCard() && hasActionableProblem()}
         title={
           showUninstallCard()
             ? t("app.uninstall.title")

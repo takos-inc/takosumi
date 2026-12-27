@@ -652,6 +652,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         });
         let quote = 1;
         let blocked = !customer;
+        await page.route(url => url.pathname === "/.well-known/takosumi", async route => {
+          const res = await route.fetch();
+          const discovery = await res.json();
+          discovery.endpoints.extensions = { "takosumi.standalone-account.v1": "https://billing.example.test/" };
+          await route.fulfill({ response: res, json: discovery });
+        });
         const registration = () => ({
           registrationId: "reg_sample", registrationRevision: quote, connectionId: "conn_example",
           connectionRevision: `sha256:${"a".repeat(64)}`,
@@ -689,18 +695,39 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const offer = card.getByTestId("retry-revision-offer");
         if (blocked) {
           await expect(card).toContainText("monthly spending limit");
+          const account = card.getByRole("link", { name: "Review subscription and spending limit" });
+          await expect(account).toHaveAttribute("href", "https://billing.example.test/account");
+          await expect(account).toHaveAttribute("rel", "noopener noreferrer");
           await expect(offer).toHaveCount(0);
           expect(writes).toEqual([]);
+          await expect(card.getByRole("button", { name: "Recheck destination and costs" })).toBeEnabled();
+          // Returning from the trusted account route refreshes a read-only
+          // quote, without resuming the failed update.
+          await page.context().route("https://billing.example.test/**", route =>
+            route.fulfill({ status: 200, contentType: "text/html", body: "<title>Test account</title>" }));
+          const opened = page.context().waitForEvent("page");
+          await account.click();
+          const billing = await opened;
+          await expect(billing).toHaveURL("https://billing.example.test/account");
           blocked = false;
-          await card.getByRole("button", { name: "Recheck destination and costs" }).click();
+          await billing.close();
+          await page.bringToFront();
+          await page.evaluate(() => window.dispatchEvent(new Event("focus")));
         }
         const retry = offer.getByRole("button", {
           name: customer ? "Retry update on this cloud" : "Retry update (up to $0.20)", exact: true,
         });
         await expect(offer).toContainText("v2.1.0");
         await expect(offer).toContainText(customer ? "My test cloud" : "Takoserver");
+        await expect(card.locator('a[href^="https://billing.example.test/"]')).toHaveCount(0);
         if (customer) await expect(offer).not.toContainText("$0.20");
-        else await expect(offer).toContainText("$0.20 total");
+        else {
+          await expect(offer).toContainText("$0.10 to prepare");
+          await expect(offer).toContainText("$0.10 to review and apply");
+        }
+        await expect(page.getByTestId("app-status-pill")).toContainText("Needs attention");
+        await expect(page.getByTestId("app-state-sentence")).toHaveCount(0);
+        await expect(card).toHaveAccessibleName("Needs attention");
         await expectNoHorizontalOverflow(page, "retry costs");
         await expect(card.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
         expect(writes).toEqual([]);
@@ -3522,7 +3549,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(header.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
       await problem.locator("details.ap-problem-details > summary").click();
       await expect(problem.getByRole("link", { name: "View execution" })).toHaveAttribute("href", "/runs/run_failed_apply");
-      await expect(page.getByTestId("app-state-sentence")).toContainText("Something needs your attention");
+      await expect(page.getByTestId("app-status-pill")).toContainText("Needs attention");
+      await expect(page.getByTestId("app-state-sentence")).toHaveCount(0);
+      await expect(app.getByTestId("app-problems")).toHaveAccessibleName("Needs attention");
       await capture(page, "app-page-needs-attention");
       failedLatest = false;
 
