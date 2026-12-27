@@ -21,7 +21,7 @@ import {
 } from "solid-js";
 import type { Capsule, Run } from "../../lib/control-api-core.ts";
 import { initialRetryScope, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
-import InitialRetryButton from "./InitialRetryButton.tsx";
+import InitialRetryButton from "../../components/run/InitialRetryButton.tsx";
 import type { RunCostDisplayState } from "../../lib/run-cost.ts";
 import type { CostSummaryProps } from "../../components/run/CostSummary.tsx";
 import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";

@@ -1,8 +1,8 @@
 /** Inline execution terms for an explicitly retried first install. */
 import { createEffect, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
-import { Button } from "../../components/ui/index.ts";
+import { Button } from "../ui/index.ts";
 import { t } from "../../i18n/index.ts";
-import { currentSessionCheck } from "../account/lib/session.ts";
+import { currentSessionCheck } from "../../views/account/lib/session.ts";
 import {
   readInitialRetryOffer, reviewCanBeAccepted,
   type InitialRetryOffer, type InitialRetryScope,
@@ -13,8 +13,8 @@ export default function InitialRetryButton(props: {
   readonly busy: boolean;
   readonly blocked: boolean;
   readonly failed: () => boolean;
-  readonly trigger: (element: HTMLButtonElement) => void;
-  readonly preload: () => void;
+  readonly trigger?: (element: HTMLButtonElement) => void;
+  readonly preload?: () => void;
   readonly submit: (offer: InitialRetryOffer) => Promise<unknown>;
 }) {
   const [offer, setOffer] = createSignal<InitialRetryOffer>();
@@ -79,7 +79,7 @@ export default function InitialRetryButton(props: {
           })()}
         </p>
         <Button
-          ref={props.trigger}
+          ref={(element: HTMLButtonElement) => props.trigger?.(element)}
           variant={visible() ? "primary" : "secondary"}
           type="button"
           aria-describedby={detailsId}

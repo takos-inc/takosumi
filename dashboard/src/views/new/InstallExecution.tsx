@@ -56,6 +56,8 @@ import { billingSetupUrlForRunFailure, isBillingOrPaymentFailure, isPlanBillingD
 import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, previewRetryChange, retryPlanForRun } from "../../lib/run-retry.ts";
+import { initialRetryScope, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
+import InitialRetryButton from "../../components/run/InitialRetryButton.tsx";
 import { AppExecutionReviewCancelled } from "../../lib/app-execution-review.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
 import { appPageHref } from "../../lib/app-url.ts";
@@ -1105,7 +1107,7 @@ export default function InstallExecution(props: Props) {
       setRunId(id);
     });
   });
-  const retryFailedInstall = async () => {
+  const retryFailedInstall = async (offer?: InitialRetryOffer) => {
     const previous = runLatest();
     const capsuleId = previous?.capsuleId;
     if (!previous || !capsuleId || restarting() || discarding() || applyRequiresRecovery() || planBillingDenied()) return;
@@ -1116,14 +1118,14 @@ export default function InstallExecution(props: Props) {
     try {
       const capsule = await getCapsule(capsuleId, { cache: "no-store", isCurrent });
       if (!isCurrent()) return;
-      const change = await previewRetryChange(previous, capsule, retryApi, isCurrent);
+      const change = offer ? undefined : await previewRetryChange(previous, capsule, retryApi, isCurrent);
       if (!isCurrent()) return;
-      if (change.kind === "revision") {
+      if (change?.kind === "revision") {
         if (props.onRestart) await props.onRestart();
         else setError(t("executionReview.revisionFromVersion"));
         return;
       }
-      const id = await retryPlanForRun(previous, capsule, retryApi, isCurrent, { confirm });
+      const id = await retryPlanForRun(previous, capsule, retryApi, isCurrent, { confirm }, offer);
       if (!isCurrent()) return;
       if (!id) throw new Error(t("installStore.planMissing"));
       manualRetryToken += 1;
@@ -1362,6 +1364,36 @@ export default function InstallExecution(props: Props) {
 
   // The first install retries against its reviewed source or retained partial
   // state. Other reviews retry via the request that created them.
+  // Reopening a failed sheet must not start another job. The exact reviewed
+  // source is eligible only while this app still has no committed State.
+  const [retryContext, { refetch: reloadRetryContext }] = createResource(() => {
+    const current = runLatest();
+    return isInstall() && current?.status === "failed" && !!current.sourceSnapshotId &&
+      !!current.compatibilityReportId && !applyRequiresRecovery() && !planBillingDenied() &&
+      (current.type === "plan" && current.baseStateGeneration === 0 ||
+        current.type === "apply" && current.errorCode === "runner_mutation_not_dispatched")
+      ? readScope() : false;
+  }, async (scope) => {
+    const app = await getCapsule(props.capsuleId, { cache: "no-store", isCurrent: () => ownsRead(scope) });
+    return { scope, app };
+  });
+  const pricedRetry = createMemo(() => {
+    const context = readyOrUndefined(retryContext);
+    const current = runLatest();
+    return current && context && ownsRead(context.scope) ? initialRetryScope(current, context.app) : undefined;
+  }, undefined, { equals: sameRetryScope });
+  const offerRetry = (fallback: () => JSX.Element) => (
+    <Show when={!retryContext.loading} fallback={<p role="status">{t("run.retryPricing")}</p>}>
+      <Show when={!retryContext.error} fallback={
+        <Button type="button" variant="secondary" onClick={() => void reloadRetryContext()}>{t("common.retry")}</Button>
+      }>
+        <Show when={pricedRetry()} keyed fallback={fallback()}>
+          {(scope) => <InitialRetryButton scope={scope} busy={restarting()} blocked={discarding() || !ownsRead(readScope())}
+            failed={() => Boolean(error())} submit={retryFailedInstall} />}
+        </Show>
+      </Show>
+    </Show>
+  );
   const canRetryApply = () => isInstall();
   const canRestart = () => Boolean(props.onRestart) && (!isInstall() || !hasSeenApply());
   const closeButton = () => (
@@ -1870,7 +1902,9 @@ export default function InstallExecution(props: Props) {
                     )}
                   </Show>
                   <Show when={!applyRequiresRecovery() && isInstall() && isApplyRun(current().type) && canRetryApply()}>
-                    <Button type="button" variant="primary" busy={restarting()} disabled={discarding()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>
+                    {offerRetry(() => (
+                      <Button type="button" variant="primary" busy={restarting()} disabled={discarding()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>
+                    ))}
                   </Show>
                   <Show when={planBillingDenied()}>
                     <Show when={canReviewAfterBilling()}>
@@ -1885,15 +1919,18 @@ export default function InstallExecution(props: Props) {
                     </Button>
                   </Show>
                   <Show when={!planBillingDenied() && !applyRequiresRecovery() && isInstall() && isReviewRun(current().type)}>
-                    <Button
-                      type="button"
-                      variant="primary"
-                      busy={restarting()}
-                      disabled={discarding()}
-                      onClick={() => void (canRestart() ? restartWithLatestSource() : retryFailedInstall())}
-                    >
-                      {canRestart() ? (props.restartLabel ?? t("installStore.restartWithLatestSource")) : t("installStore.retryInstall")}
-                    </Button>
+                    {offerRetry(() => (
+                      <Button type="button" variant="primary" busy={restarting()} disabled={discarding()}
+                        onClick={() => void (canRestart() ? restartWithLatestSource() : retryFailedInstall())}>
+                        {canRestart() ? (props.restartLabel ?? t("installStore.restartWithLatestSource")) : t("installStore.retryInstall")}
+                      </Button>
+                    ))}
+                    <Show when={pricedRetry() && canRestart()}>
+                      <Button type="button" variant="ghost" busy={restarting()} disabled={discarding()}
+                        onClick={() => void restartWithLatestSource()}>
+                        {props.restartLabel ?? t("installStore.restartWithLatestSource")}
+                      </Button>
+                    </Show>
                   </Show>
                   <Show when={!planBillingDenied() && !applyRequiresRecovery() && !isInstall() && canRestart()}>
                     <Button

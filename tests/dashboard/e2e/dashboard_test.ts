@@ -579,7 +579,7 @@ async function startReadinessBrowserFixture(
   page: Page,
   onReadinessRead: ReadinessRouteHandler,
   onActivityRead?: ReadinessRouteHandler,
-  applyErrorCode?: "apply_failed" | "runner_mutation_indeterminate",
+  applyErrorCode?: "apply_failed" | "runner_mutation_indeterminate" | "runner_mutation_not_dispatched",
   committedStateVersionId?: string,
 ): Promise<ReadinessBrowserFixture> {
   const applyPosts: string[] = [];
@@ -592,6 +592,9 @@ async function startReadinessBrowserFixture(
     type: "apply",
     status: applyErrorCode ? "failed" : "succeeded",
     ...(applyErrorCode ? { errorCode: applyErrorCode } : {}),
+    ...(applyErrorCode === "runner_mutation_not_dispatched" ? {
+      sourceSnapshotId: "snapshot_in_sheet", compatibilityReportId: "report_in_sheet",
+    } : {}),
     ...(committedStateVersionId ? { executionEvidence: {
       runId: "run_provider_apply_e2e", planRunId: "run_provider_plan_e2e",
       action: "apply", outcome: "committed", commit: { stateVersionId: committedStateVersionId },
@@ -735,6 +738,63 @@ test.describe("Takosumi dashboard browser surface", () => {
       await assertNoPageErrors(errors);
     });
   }
+
+  test("the install sheet recovers a stopped Apply with one fresh price and no extra dialog", async ({ page }) => {
+    test.skip(mode !== "portable", "isolated first install retry");
+    const errors = pageErrors(page);
+    const fixture = await startReadinessBrowserFixture(
+      page, (route) => route.fulfill({ json: { stateVersions: [] } }), undefined, "runner_mutation_not_dispatched",
+    );
+    const capsuleId = "cap_provider_destination_e2e";
+    const reviewId = `aer_1766800000000_${"a".repeat(32)}_${"c".repeat(64)}`;
+    const capture: string[] = [];
+    const installPath = `/api/v1/capsules/${capsuleId}`;
+    const time = "2026-08-01T00:00:00.000Z";
+    await page.route("**/api/v1/**", async route => {
+      const request = route.request(), path = new URL(request.url()).pathname;
+      if (path === installPath) {
+        return route.fulfill({ json: { capsule: { id: capsuleId, workspaceId: "ws_alpha",
+          name: "cloudflare-service", slug: "cloudflare-service", status: "pending", environment: "staging",
+          installConfigId: "config_in_sheet", currentStateGeneration: 0, compatibilityReportId: "report_in_sheet",
+          createdAt: time, updatedAt: time }, operatorApprovalRequired: true, customerApprovalRequired: false } });
+      }
+      if (path.startsWith(installPath + "/retry-initial-plan")) {
+        expect(request.headers()["idempotency-key"]).toBe("install-retry:run_provider_apply_e2e");
+        expect(request.postDataJSON()).toEqual({ compatibilityReportId: "report_in_sheet" });
+        const approval = request.headers()["x-takosumi-execution-approval"];
+        if (path.endsWith("-review")) {
+          expect(approval).toBeUndefined();
+          capture.push("read");
+          return route.fulfill({ json: { executionReview: { reviewId, action: "retry-initial", capsuleId,
+            runnerProfileId: "verified", computeProvider: "operator", destinationLabel: "Takoserver" } } });
+        }
+        capture.push(approval ?? "no-token");
+        return route.fulfill({ status: 201, json: { run: { id: "run_retry_shown" } } });
+      }
+      if (fixture.applyPosts.length && path === "/api/v1/runs/run_provider_plan_e2e") {
+        return route.fulfill({ json: { run: {
+          id: "run_provider_plan_e2e", capsuleId, workspaceId: "ws_alpha", type: "plan", status: "succeeded",
+          sourceSnapshotId: "snapshot_in_sheet", compatibilityReportId: "report_in_sheet", baseStateGeneration: 0,
+          createdAt: time, createdBy: "portable-e2e",
+        } } });
+      }
+      if (path === "/api/v1/runs/run_retry_shown") {
+        return route.fulfill({ json: { run: { id: "run_retry_shown", capsuleId, workspaceId: "ws_alpha",
+          type: "plan", status: "running", createdAt: time, createdBy: "portable-e2e" } } });
+      }
+      return route.fallback();
+    });
+    await fixture.startApply();
+    const offer = page.getByTestId("initial-retry-offer");
+    await expect(offer).toContainText("Takoserver");
+    expect(capture).toEqual(["read"]);
+    await offer.getByRole("button", { name: "Review again for up to $0.10" }).click();
+    await expect.poll(() => capture).toEqual(["read", "confirm:" + reviewId]);
+    await expect(offer).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(fixture.applyPosts).toHaveLength(1);
+    await assertNoPageErrors(errors);
+  });
 
   for (const stalledAt of ["fetch", "body"] as const) {
     test(`Install review keeps one Run read in flight through ${stalledAt} stalls`, async ({ page }) => {
