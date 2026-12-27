@@ -941,13 +941,13 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       <Show when={!aboveHistoryPending()}>
         <Show when={!readOnly && !props.workspaceId && !commercialBillingEnabled() && runtimeStandaloneAccountOrigin()}>
           {(origin) => (
-            <Card class="usage-standalone-billing" data-testid="standalone-account-billing">
+            <section class="tg-card usage-standalone-billing" aria-label={t("billing.standalone.title")}>
               <CardHeader
                 title={t("billing.standalone.title")}
-                subtitle={t("billing.standalone.description")}
+                subtitle={t("billing.standalone.description", { host: new URL(origin()).host })}
               />
               <CardSection>
-                <div class="iv-action-row">
+                <div class="usage-account-actions">
                   <Button
                     href={`${origin()}/account`}
                     target="_blank"
@@ -957,18 +957,14 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                   >
                     {t("billing.standalone.openAccount")}
                   </Button>
-                  <Button
-                    href={`${origin()}/account/payment-method`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    variant="secondary"
-                    icon={<ExternalLink size={16} />}
-                  >
-                    {t("billing.standalone.addPaymentMethod")}
-                  </Button>
+                  <a class="usage-account-method" href={`${origin()}/account/payment-method`}
+                    target="_blank" rel="noopener noreferrer">
+                    {t("billing.standalone.paymentMethod")}
+                    <ExternalLink size={14} aria-hidden="true" />
+                  </a>
                 </div>
               </CardSection>
-            </Card>
+            </section>
           )}
         </Show>
         <Show when={!props.workspaceId}>

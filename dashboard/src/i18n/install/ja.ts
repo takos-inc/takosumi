@@ -214,7 +214,7 @@ export const jaInstall = {
   "installStore.runnerOperatorCost": "Takoserver で実行する場合、基本料はアプリの稼働と共通で、組織ごとに月 $2 が一度だけかかります。実行は開始した1分ごとに $0.01 です。アプリの稼働分は別途従量課金です。",
   "installStore.executionConsentTitle": "Takoserver で準備",
   "installStore.executionConsentCap": "アプリの取得と互換性の確認は最大 $0.10 です。開始した1分ごとに $0.01、最長10分です。",
-  "installStore.planExecutionConsentCap": "内容の確認とインストールは合わせて最大 $0.10 です。開始した1分ごとに $0.01、最長10分です。基本料の追加はありません。",
+  "installStore.planExecutionConsentCap": "内容の確認とインストールは合わせて最大 $0.10 です。開始した1分ごとに $0.01、最長10分です。基本料は重複しません。",
   "installStore.planExecutionConsentButton": "インストール（上限 $0.10）",
   "installStore.executionCostDetails": "月額と従量料金の内訳",
   "installStore.executionConsentButton": "準備する（上限 $0.10）",

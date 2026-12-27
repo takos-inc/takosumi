@@ -284,7 +284,7 @@ describe("i18n dictionaries", () => {
     // found by a literal scan; their prefix is what the code references.
     const dynamicPrefixes = ["billing.usage.kind."];
     const executionReviewSource = readFileSync(resolve(here,
-      "../../../../dashboard/src/lib/app-execution-review.ts"), "utf8");
+      "../../../../dashboard/src/lib/execution-review-data.ts"), "utf8");
     const actions = /export type AppExecutionAction =([\s\S]*?);/u.exec(executionReviewSource)?.[1];
     expect(actions).toBeDefined();
     const executionActionKeys = new Set([...actions!.matchAll(/"([^"]+)"/gu)]

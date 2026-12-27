@@ -186,6 +186,49 @@ export function registerNavigationAccountCases(mode: string): void {
   test.describe("Navigation, connections and account", () => {
     test.skip(mode !== "portable", "controlled API fixture; not production evidence");
 
+    for (const mobile of [true, false]) {
+      test(`account portal groups subscription and statements without assuming a missing card (${mobile ? "read only" : "web"})`, async ({ page }) => {
+        const fixture = await accountFixture(page);
+        const errors = collectPageErrors(page);
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.addInitScript((readOnly) => {
+          localStorage.setItem("tg_lang", "en");
+          if (readOnly) Object.defineProperty(navigator, "userAgentData", {
+            configurable: true, value: { mobile: true, platform: "Android" },
+          });
+        }, mobile);
+        const account = "https://billing.example.test";
+        await page.route(url => url.pathname === "/.well-known/takosumi", route => route.fulfill({
+          json: createTakosumiWellKnownDocument({
+            origin: new URL(route.request().url()).origin,
+            extensions: ["takosumi.standalone-account.v1"],
+            endpoints: { "takosumi.standalone-account.v1": account },
+          }, true),
+        }));
+        await page.goto("/account/usage");
+        const management = page.getByTestId("management-usage");
+        await expect(management).toBeVisible();
+        await expect(management).toContainText("free");
+        const portal = page.getByRole("region", { name: "Cloud subscription and statements" });
+        if (mobile) {
+          await expect(management).toContainText("read-only");
+          await expect(portal).toHaveCount(0);
+          await expect(page.locator('a[href^="https://billing.example.test/"]')).toHaveCount(0);
+        } else {
+          await expect(portal).toContainText("billing.example.test");
+          const subscription = portal.getByRole("link", { name: "View subscription and statements" });
+          await expect(subscription).toHaveAttribute("href", account + "/account");
+          await expect(subscription).toHaveAttribute("rel", "noopener noreferrer");
+          await expect(portal.getByRole("link", { name: "Manage payment method" }))
+            .toHaveAttribute("href", account + "/account/payment-method");
+          await expect(portal).not.toContainText("Add a payment method");
+          expect(await portal.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        }
+        expect(fixture.mutations).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
+
     test("public legal navigation appears while operator discovery is pending", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const discovery = Promise.withResolvers<void>();
