@@ -495,9 +495,13 @@ describe("installed app page", () => {
 
   test("try again repeats the failed change the way the run page does, or the installed version as configured", () => {
     expect(workspace).toContain("const fresh = await getCapsule(run.capsuleId, { isCurrent });");
-    expect(workspace).toContain("return await retryPlanForRun(run, fresh, retryApi, isCurrent, { confirm });");
-    // A version change keeps this page's per-ref idempotency key.
-    expect(workspace).toContain("planRevision: (_capsuleId, ref, isCurrent) => createRevisionRun(ref, isCurrent),");
+    expect(workspace).toContain("retryPlanForRun(run, fresh, retryApi, isCurrent, { confirm },");
+    expect(workspace).toContain('shownOffer ? { kind: "revision", ref: shownOffer.ref } : undefined');
+    // A version retry must still compare the refreshed app and ref and
+    // use this page's idempotent path with only the terms actually shown.
+    expect(workspace).toContain("shownOffer.runId !== runId || run.id !== runId || shownOffer.ref !== ref");
+    expect(workspace).toContain("!matchesRetry(shownOffer, fresh)");
+    expect(workspace).toContain("return await createRevisionRun(ref, current, shownOffer?.destination);");
     // A problem that names no run re-plans the installed version (never the
     // Source's default ref); only an unapplied app plans its saved settings.
     expect(workspace).toContain("if (!applied()) {");

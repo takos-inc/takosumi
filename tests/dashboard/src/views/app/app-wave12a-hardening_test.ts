@@ -353,7 +353,14 @@ describe("Wave 12A.5: AppAttentionSection excludes own busy state from disabled 
   test("every busy action button excludes its own active busy state from disabled", () => {
     expect(attention).toContain('busy={props.startingAction === "continue_install"}\n            disabled={props.busy && props.startingAction !== "continue_install"}');
     expect(attention).toContain("busy={props.screenRetryBusy}\n            onClick={() => props.actions.retryScreen(problem)}");
-    expect(attention).toContain('busy={props.startingAction === "retry"}\n            disabled={props.busy && props.startingAction !== "retry"}');
+    expect(attention).toContain('const busy = () => props.startingAction === "retry";');
+    expect(attention).toContain("const disabled = () => props.busy && !busy();");
+    // Both the plain and quoted actions retain focus while starting their own retry.
+    for (const call of ["retry(problem)", "retry(problem, offer())"]) {
+      expect(attention.replace(/\s+/gu, " ")).toContain(
+        `busy={busy()} disabled={disabled()} onClick={() => props.actions.${call}}`,
+      );
+    }
     expect(attention).toContain('busy={props.startingAction === "review_drift"}\n            disabled={props.busy && props.startingAction !== "review_drift"}');
     expect(attention).toContain("busy={props.dismissBusy}\n            disabled={props.busy && !props.dismissBusy}");
     expect(attention).toContain("busy={discardDraftBusy()}\n            disabled={props.busy && !discardDraftBusy()}");
