@@ -5225,6 +5225,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await page.setViewportSize({ width: 320, height: 740 });
         const fixture = await detailFixture(page, base, true, false, "not_applicable", {
           runnerComputeProvider: provider,
+          // A configured customer target with no missing input may complete
+          // directly. Keep a real decision open to inspect its price summary.
+          variables: [{ name: "domain", type: "string", required: true, sensitive: false,
+            label: { en: "Domain", ja: "ドメイン" } }],
           connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1], id: "pc_known",
             displayName: "My Cloudflare", status: "verified" }],
         });
