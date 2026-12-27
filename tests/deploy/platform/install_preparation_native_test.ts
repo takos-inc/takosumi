@@ -52,13 +52,19 @@ test("workerd keeps install alarms separate from coordination leases and stops w
     for (;;) {
       const r = await runtime.dispatchFetch("https://test.invalid/status", post);
       const status = (await r.json() as { status: string }).status;
-      if (status === "idle") break;
+      if (status === "paused") break;
       expect(status).toBe("active");
       if (Date.now() >= deadline) throw new Error("The native alarm did not release the rejected job");
       await Bun.sleep(30);
     }
     const replay = await runtime.dispatchFetch("https://test.invalid/start", post);
     expect(await replay.json()).toMatchObject({ result: "idle" });
+    const same = await runtime.dispatchFetch("https://test.invalid/status", post);
+    expect(await same.json()).toEqual({ status: "paused" });
+    const other = await runtime.dispatchFetch("https://test.invalid/status", {
+      ...post, body: JSON.stringify({ ...JSON.parse(post.body), subject: "tsub_other" }),
+    });
+    expect(await other.json()).toEqual({ status: "unknown" });
   } finally {
     await runtime.dispose();
   }
