@@ -44,6 +44,8 @@ import {
   runPlatformCapsuleOwnerSubjectActivation,
   runPlatformFederatedAssertionActivation,
   runPlatformExecutionHostActivation,
+  runPlatformCustomerRunnerActivation,
+  customerRunnerPredecessorSource,
   runPlatformRunnerBillingActivation,
   runPlatformWorkerLoginAdmissionRelease,
   runPlatformStartupRead,
@@ -54,6 +56,8 @@ import {
   waitForPlatformContainerReadback,
   withPlatformForwardContainerPreflight,
 } from "../../scripts/platform-worker-release.ts";
+import { assertCustomerRunnerDependencyVersions, customerRunnerPinFromConfig,
+  customerRunnerPlatformControlDatabase } from "../../scripts/platform-customer-runner.ts";
 import { verifyPlatformLoginStart } from "../../scripts/platform-login-admission.ts";
 import { platformReleaseSourceAuthorityDigest } from "../../scripts/lib/platform-release-source.ts";
 import { runRunnerImageRelease } from "../../scripts/runner-image-release.ts";
@@ -2427,6 +2431,249 @@ function executionHostFixture() {
     .replace('[vars]\n', `[vars]\nTAKOSUMI_SHARED_AUTH_PROFILE = "shared-account"\nTAKOSUMI_SHARED_AUTH_ORIGIN = "https://app-staging.takosumi.com"\nTAKOSUMI_SHARED_AUTH_ISSUER = "https://auth-staging.takos.jp"\nTAKOSUMI_TAKOFORM_RUNNER_MODE = "required"\nTAKOSUMI_FORBID_LOCAL_EXEC = "true"\nTAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST = "fixture@example.test"\nTAKOSUMI_TAKOFORM_RUNNER_IMAGE = "${oldImage}"\n`) + limiters;
   return { previous, target: previous.replace(oldImage, reviewedImage) + service, reviewedImage, service };
 }
+
+function customerRunnerFixture() {
+  const profileId = `oci-${"a".repeat(64)}`;
+  const pin = { kind: "cloudflare", launchAuthority: "private-container-host-v1",
+    profileId, connectionId: "conn_fixture", ownerAccountId: "owner_fixture",
+    workspaceId: "ws_fixture", executorId: "customer.cloudflare",
+    imageDigest: `sha256:${"b".repeat(64)}`, accountId: "c".repeat(32),
+    imageName: "runner", instance: "standard-1",
+    serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST", label: "Cloudflare Containers" } as const;
+  const previous = executionHostFixture().target
+    .replace('name = "takosumi-staging"\n',
+      `name = "takosumi-staging"\naccount_id = "${"a".repeat(32)}"\n`)
+    .replace("[vars]\n", '[vars]\nTAKOSUMI_ENABLED_RUNNER_PROFILES = "opentofu-default"\n');
+  const target = previous
+    .replace('TAKOSUMI_ENABLED_RUNNER_PROFILES = "opentofu-default"',
+      `TAKOSUMI_ENABLED_RUNNER_PROFILES = "opentofu-default,${profileId}"`)
+    .replace("[vars]\n", `[vars]\nTAKOSUMI_CUSTOMER_RUNNERS = '${JSON.stringify([pin])}'\n`)
+    + '\n[[services]]\nbinding = "CUSTOMER_RUNNER_CLOUD_HOST"\nservice = "takosumi-customer-container-staging"\n';
+  return { previous, target, pin };
+}
+
+test("customer Runner staging proposal permits only one closed pin and one default-fetch service", () => {
+  const { previous, target, pin } = customerRunnerFixture();
+  assertConfigTargetsSource(target, "staging");
+  expect(customerRunnerPredecessorSource(target, previous)).toBe(previous);
+  const priorWithoutList = previous.replace('TAKOSUMI_ENABLED_RUNNER_PROFILES = "opentofu-default"\n', "");
+  const targetWithoutList = target.replace(`TAKOSUMI_ENABLED_RUNNER_PROFILES = "opentofu-default,${pin.profileId}"\n`, "");
+  expect(customerRunnerPredecessorSource(targetWithoutList, priorWithoutList)).toBe(priorWithoutList);
+  expect(customerRunnerPinFromConfig(Bun.TOML.parse(target), "staging")).toEqual(pin);
+  expect(customerRunnerPinFromConfig({ name: "older-worker" }, "staging")).toBeUndefined();
+  expect(customerRunnerPlatformControlDatabase(Bun.TOML.parse(target)))
+    .toBe("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+  for (const bad of [
+    target + '\n[[services]]\nbinding = "CUSTOMER_RUNNER_CLOUD_HOST"\nservice = "takosumi-customer-container-staging"\n',
+    target.replace('service = "takosumi-customer-container-staging"', 'service = "foreign-host"'),
+    target.replace('service = "takosumi-customer-container-staging"',
+      'service = "takosumi-customer-container-staging"\nentrypoint = "Other"'),
+    target.replace('TAKOSUMI_ENABLED_RUNNER_PROFILES = "opentofu-default,',
+      'TAKOSUMI_ENABLED_RUNNER_PROFILES = "'),
+    target.replace(pin.imageDigest, "sha256:invalid"),
+    target.replace('"instance":"standard-1"', '"instance":"basic"'),
+    target.replace('"label":"Cloudflare Containers"', '"label":"other"'),
+    target.replace("[vars]\n", '[vars]\nEXTRA = "not-reviewed"\n'),
+  ]) expect(() => customerRunnerPredecessorSource(bad, previous)).toThrow();
+  expect(() => customerRunnerPredecessorSource(target, target)).toThrow();
+  expect(() => customerRunnerPinFromConfig(Bun.TOML.parse(target), "production")).toThrow();
+});
+
+test("customer Runner activation does not echo customer identities from an untrusted failure", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "takosumi-customer-runner-failure-"));
+  const config = join(directory, "candidate.toml");
+  const previous = join(directory, "previous.toml");
+  const fixture = customerRunnerFixture();
+  writeFileSync(config, fixture.target, { mode: 0o600 });
+  writeFileSync(previous, fixture.previous, { mode: 0o600 });
+  try {
+    await expect(runPlatformCustomerRunnerActivation(["plan", "--config", config,
+      "--previous-config", previous, "--predecessor", CODE_PREDECESSOR_ID,
+      "--host-version", "55555555-5555-4555-8555-555555555555",
+      "--authority-version", "66666666-6666-4666-8666-666666666666"], {
+      assertSelectedSource: () => { throw new Error("owner_fixture secret echoed by operator tool"); },
+    })).rejects.toThrow("platform_customer_runner_activation_failed");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("customer Runner dependency versions match both serving Workers and the Platform Control DB", () => {
+  const { target, pin } = customerRunnerFixture();
+  const hostVersion = "55555555-5555-4555-8555-555555555555";
+  const authorityVersion = "66666666-6666-4666-8666-666666666666";
+  const controlDatabaseId = customerRunnerPlatformControlDatabase(Bun.TOML.parse(target));
+  const host = { id: hostVersion, resources: { script: { handlers: ["fetch"],
+    named_handlers: [{ name: "CustomerRunnerHostObject", handlers: ["class"] }] },
+    script_runtime: { containers: [{ class_name: "CustomerRunnerHostObject",
+      name: "takosumi-customer-container-staging",
+      images: { runner: `registry.cloudflare.com/${pin.accountId}/takoserver-staging-runner@${pin.imageDigest}` } }] },
+    bindings: [
+    { name: "CUSTOMER_RUNNER_OWNER", type: "service", service: "takosumi-customer-authority-staging", environment: "production" },
+    { name: "CUSTOMER_RUNNER_DO", type: "durable_object_namespace", class_name: "CustomerRunnerHostObject", namespace_id: "d".repeat(32) },
+    ...Object.entries({ CUSTOMER_RUNNER_ACCOUNT_ID: pin.accountId, CUSTOMER_RUNNER_IMAGE_NAME: "runner",
+      CUSTOMER_RUNNER_IMAGE_DIGEST: pin.imageDigest, CUSTOMER_RUNNER_INSTANCE: "standard-1",
+      CUSTOMER_RUNNER_LAUNCH_AUTHORITY: "private-container-host-v1",
+      CUSTOMER_RUNNER_ENABLE_INTERNET: "true" }).map(([name, text]) => ({ name, type: "plain_text", text })),
+  ] } };
+  const authority = { id: authorityVersion, resources: { script: { handlers: ["fetch"] }, bindings: [
+    { name: "TAKOSUMI_CONTROL_DB", type: "d1", database_id: controlDatabaseId, id: controlDatabaseId },
+    { name: "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER", type: "plain_text", text: JSON.stringify(pin) },
+  ] } };
+  const proof = { host, hostVersion, authority, authorityVersion, pin, controlDatabaseId };
+  expect(() => assertCustomerRunnerDependencyVersions(proof)).not.toThrow();
+  for (const wrong of [
+    { ...proof, host: { ...host, resources: { ...host.resources, script_runtime: {
+      containers: [{ ...host.resources.script_runtime.containers[0], images: { runner: "foreign" } }],
+    } } } },
+    { ...proof, host: { ...host, resources: { ...host.resources, bindings: host.resources.bindings.map(entry =>
+      entry.name === "CUSTOMER_RUNNER_OWNER" ? { ...entry, service: "foreign-host" } : entry) } } },
+    { ...proof, host: { ...host, resources: { ...host.resources, bindings: host.resources.bindings.map(entry =>
+      entry.name === "CUSTOMER_RUNNER_ENABLE_INTERNET" ? { ...entry, text: "false" } : entry) } } },
+    { ...proof, authority: { ...authority, resources: { ...authority.resources, bindings: authority.resources.bindings.map(entry =>
+      entry.name === "TAKOSUMI_CONTROL_DB" ? { ...entry, database_id: "e".repeat(32) } : entry) } } },
+    { ...proof, authority: { ...authority, resources: { ...authority.resources, bindings: authority.resources.bindings.map(entry =>
+      entry.name === "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER" ? { ...entry, text: "{}" } : entry) } } },
+  ]) expect(() => assertCustomerRunnerDependencyVersions(wrong)).toThrow("dependency_invalid");
+});
+
+test("customer Runner attach checks both immutable serving dependencies before the one staging upload", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "takosumi-customer-runner-"));
+  const configPath = join(directory, "wrangler.staging.toml");
+  const priorPath = join(directory, "wrangler.previous.toml");
+  const dashboardPath = join(directory, "dashboard/dist");
+  mkdirSync(dashboardPath, { recursive: true });
+  writeFileSync(join(dashboardPath, "index.html"), "staging dashboard");
+  const { previous, target, pin } = customerRunnerFixture();
+  writeFileSync(priorPath, previous, { mode: 0o600 });
+  writeFileSync(configPath, target, { mode: 0o600 });
+  const entryDigest = `sha256:${Bun.CryptoHasher.hash("sha256", CODE_BUNDLE, "hex")}`;
+  const dashboardDigest = dashboardAssetTreeSeal(dashboardPath).digest;
+  const version = (source: string, id: string, tag: string) => {
+    const value = JSON.parse(codeVersionSource(source, id, { tag,
+      message: `takosumi-platform-staging-code ${entryDigest}` }));
+    value.resources.script_runtime.containers = [];
+    value.resources.bindings = value.resources.bindings.filter((binding: { name: string }) =>
+      !["TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", "TAKOSUMI_RUNNER_ARTIFACT_DIGEST",
+        "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST"].includes(binding.name));
+    value.resources.bindings.push(
+      { name: "HOSTED_OIDC_LOGIN_GLOBAL_RATE_LIMITER", type: "ratelimit", namespace_id: "2026111401", simple: { limit: 60, period: 60 } },
+      { name: "HOSTED_OIDC_LOGIN_IP_RATE_LIMITER", type: "ratelimit", namespace_id: "2026111402", simple: { limit: 10, period: 60 } },
+    );
+    return value;
+  };
+  const predecessor = version(previous, CODE_PREDECESSOR_ID, "predecessor");
+  const candidate = version(target, CODE_DEPLOYED_ID, `tks-stg-code-${"1".repeat(32)}`);
+  const native = codeNativeRead(previous, { omitScriptContainers: true });
+  const hostVersion = "55555555-5555-4555-8555-555555555555";
+  const authorityVersion = "66666666-6666-4666-8666-666666666666";
+  const database = customerRunnerPlatformControlDatabase(Bun.TOML.parse(target));
+  const host = { id: hostVersion, resources: { script: { handlers: ["fetch"],
+    named_handlers: [{ name: "CustomerRunnerHostObject", handlers: ["class"] }] },
+    script_runtime: { containers: [{ class_name: "CustomerRunnerHostObject",
+      name: "takosumi-customer-container-staging",
+      images: { runner: `registry.cloudflare.com/${pin.accountId}/takoserver-staging-runner@${pin.imageDigest}` } }] },
+    bindings: [
+      { name: "CUSTOMER_RUNNER_OWNER", type: "service", service: "takosumi-customer-authority-staging", environment: "production" },
+      { name: "CUSTOMER_RUNNER_DO", type: "durable_object_namespace", class_name: "CustomerRunnerHostObject", namespace_id: "d".repeat(32) },
+      ...Object.entries({ CUSTOMER_RUNNER_ACCOUNT_ID: pin.accountId, CUSTOMER_RUNNER_IMAGE_NAME: "runner",
+        CUSTOMER_RUNNER_IMAGE_DIGEST: pin.imageDigest, CUSTOMER_RUNNER_INSTANCE: "standard-1",
+        CUSTOMER_RUNNER_LAUNCH_AUTHORITY: "private-container-host-v1",
+        CUSTOMER_RUNNER_ENABLE_INTERNET: "true" }).map(([name, text]) => ({ name, type: "plain_text", text })),
+    ] } };
+  const authority = { id: authorityVersion, resources: { script: { handlers: ["fetch"] }, bindings: [
+    { name: "TAKOSUMI_CONTROL_DB", type: "d1", database_id: database, id: database },
+    { name: "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER", type: "plain_text", text: JSON.stringify(pin) },
+  ] } };
+  let uploadCount = 0, activated = false, hostServing = false;
+  let hostDeploymentReads = 0, driftAfterFirst = false;
+  const command: PlatformReleaseCommand = async (argv) => {
+    if (argv[1] === "versions" && argv[2] === "upload" && argv.includes("--dry-run")) {
+      writeFileSync(join(argv[argv.indexOf("--outdir") + 1]!, "index.js"), CODE_BUNDLE);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "upload") {
+      uploadCount++;
+      return { exitCode: 0, stdout: `Worker Version ID: ${CODE_DEPLOYED_ID}\n`, stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "deploy") {
+      activated = true;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (argv[1] === "versions" && argv[2] === "view") return {
+      exitCode: 0, stdout: JSON.stringify(argv[3] === CODE_DEPLOYED_ID ? candidate : predecessor), stderr: "",
+    };
+    if (argv[1] === "deployments" && argv[2] === "status") return {
+      exitCode: 0, stdout: JSON.stringify({ versions: [{ version_id: activated ? CODE_DEPLOYED_ID : CODE_PREDECESSOR_ID, percentage: 100 }] }), stderr: "",
+    };
+    if (argv[1] === "secret" && argv[2] === "list") return {
+      exitCode: 0, stdout: JSON.stringify(CODE_SECRETS.map(name => ({ name }))), stderr: "",
+    };
+    throw new Error("unexpected fixture command");
+  };
+  const runtime = {
+    repositoryRoot: directory, command, assertSelectedSource: () => "fixture-source",
+    runScopedGate: async () => {}, buildDashboard: async () => dashboardAssetTreeSeal(dashboardPath),
+    nonce: () => "1".repeat(32),
+    nativeRead: async (path: string) => {
+      if (path.endsWith(`/takosumi-customer-container-staging/versions/${hostVersion}`)) return {
+        result: host, resultInfo: null,
+      };
+      if (path.endsWith(`/takosumi-customer-authority-staging/versions/${authorityVersion}`)) return {
+        result: authority, resultInfo: null,
+      };
+      if (path.endsWith("/takosumi-customer-container-staging/deployments")) return {
+        result: { deployments: [{ versions: [{ version_id: hostServing &&
+          (!driftAfterFirst || ++hostDeploymentReads === 1) ? hostVersion : CODE_PREDECESSOR_ID,
+        percentage: 100 }] }] }, resultInfo: null,
+      };
+      if (path.endsWith("/takosumi-customer-authority-staging/deployments")) return {
+        result: { deployments: [{ versions: [{ version_id: authorityVersion, percentage: 100 }] }] }, resultInfo: null,
+      };
+      if (path.includes("versions?page=1&per_page=2")) return {
+        result: { items: uploadCount
+          ? [{ id: CODE_DEPLOYED_ID, number: 2 }, { id: CODE_PREDECESSOR_ID, number: 1 }]
+          : [{ id: CODE_PREDECESSOR_ID, number: 1 }] }, resultInfo: null,
+      };
+      if (path.endsWith("/subdomain")) return { result: { enabled: false, previews_enabled: false }, resultInfo: null };
+      return native(path);
+    },
+    publicReadback: async () => {}, loginStartReadback: async () => {},
+  };
+  const common = ["--config", configPath, "--previous-config", priorPath,
+    "--predecessor", CODE_PREDECESSOR_ID, "--host-version", hostVersion,
+    "--authority-version", authorityVersion];
+  try {
+    await runPlatformCustomerRunnerActivation(["plan", ...common], runtime);
+    expect(uploadCount).toBe(0);
+    const apply = ["apply", ...common, "--entry-digest", entryDigest,
+      "--dashboard-digest", dashboardDigest, "--reviewer", "operator:fixture"];
+    await expect(runPlatformCustomerRunnerActivation(apply, runtime))
+      .rejects.toThrow("dependency_changed");
+    expect(uploadCount).toBe(0);
+    hostServing = true;
+    driftAfterFirst = true;
+    hostDeploymentReads = 0;
+    await expect(runPlatformCustomerRunnerActivation(apply, runtime))
+      .rejects.toThrow("dependency_changed");
+    expect(uploadCount).toBe(0);
+    driftAfterFirst = false;
+    await runPlatformCustomerRunnerActivation(apply, runtime);
+    expect(uploadCount).toBe(1);
+    expect(activated).toBe(true);
+    expect(candidate.resources.bindings).toContainEqual({ name: "CUSTOMER_RUNNER_CLOUD_HOST",
+      type: "service", service: "takosumi-customer-container-staging", environment: "production" });
+    expect(() => assertPlatformWorkerCodeVersionMatchesConfig(JSON.stringify(candidate), target,
+      "takosumi-hosted-staging", CODE_SECRETS)).not.toThrow();
+    expect(() => assertPlatformWorkerCodeVersionMatchesConfig(JSON.stringify(candidate),
+      target.replace(pin.connectionId, "conn_other"), "takosumi-hosted-staging", CODE_SECRETS))
+      .toThrow("binding_mismatch");
+    await expect(runPlatformCustomerRunnerActivation([...apply, "--environment", "production"], runtime))
+      .rejects.toThrow("arguments_invalid");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("execution Host staging proposal permits only one private service and one new GHCR digest", async () => {
   const { previous, target, reviewedImage, service } = executionHostFixture();
