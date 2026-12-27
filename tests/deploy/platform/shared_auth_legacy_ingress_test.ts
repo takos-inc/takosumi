@@ -185,19 +185,24 @@ test("staging app authorize resolver uses the 40s deadline and retries only expl
       return attempts < 3 ? { kind: "unavailable" } : proof;
     }))!;
     const original = globalThis.setTimeout;
+    const originalNow = Date.now;
+    let now = originalNow();
     const delays: number[] = [];
+    // Advance the same clock used for the absolute deadline. A real
+    // millisecond can otherwise elapse before even the first timer is armed.
+    Date.now = () => now;
     globalThis.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
       delays.push(delay ?? 0);
-      return original(handler, delay === 300 || delay === 900 || delay === 1_800 ? 0 : delay, ...args);
+      const backoff = delay === 300 || delay === 900 || delay === 1_800;
+      if (backoff) now += delay;
+      return original(handler, backoff ? 0 : delay, ...args);
     }) as typeof setTimeout;
     try {
       expect(await resolver(req())).toEqual(proof);
       expect(attempts).toBe(3);
-      expect(delays).toContain(40_000);
-      expect(delays).toContain(300);
-      expect(delays).toContain(900);
-      expect(delays).not.toContain(5_000);
+      expect(delays).toEqual([40_000, 300, 39_700, 900, 38_800]);
     } finally {
+      Date.now = originalNow;
       globalThis.setTimeout = original;
     }
   }

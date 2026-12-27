@@ -4,7 +4,7 @@ import { Button } from "../../components/ui/index.ts";
 import { t } from "../../i18n/index.ts";
 import { isTakosEmbeddedRuntime, runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
-import { executionRecoveryLink } from "../new/execution-recovery-link.ts";
+import { executionRecoveryTarget } from "../../lib/execution-recovery-target.ts";
 
 /** Only known operator refusals have a destination. Opening it never authorizes a retry. */
 export function RevisionRecoveryLink(props: {
@@ -13,10 +13,10 @@ export function RevisionRecoveryLink(props: {
 }) {
   const action = () => {
     if (!props.reason || isTakosEmbeddedRuntime() || billingReadOnly()) return;
-    const link = executionRecoveryLink(props.reason, true, false, runtimeStandaloneAccountOrigin());
-    if (!link || link.label === "installStore.runnerSettings") return;
-    const label = link.label === "nav.connections" ? "nav.connections"
-      : link.label === "installStore.setupPaymentMethod" ? "app.version.openPayment"
+    const link = executionRecoveryTarget(props.reason, true, false, runtimeStandaloneAccountOrigin());
+    if (!link || link.destination === "runner") return;
+    const label = link.destination === "connections" ? "nav.connections"
+      : link.destination === "payment-method" ? "app.version.openPayment"
       : "app.version.openLimits";
     return { href: link.href, label: t(label) };
   };
