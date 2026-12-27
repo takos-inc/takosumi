@@ -3,6 +3,7 @@ import type { RunExecutionControl } from "../../core/domains/deploy-control/runn
 import type { LaunchApproval } from "../../core/domains/deploy-control/connection_launch.ts";
 import type { StoredGitInstallPlan } from "../../core/domains/install-plans/store.ts";
 import type { GitRevisionPlan } from "../../contract/install-plans.ts";
+import type { PlanRun } from "@takosumi/internal/deploy-control-api";
 import { runnerPreferenceScope } from "../../core/domains/install-plans/store.ts";
 import { deterministicPlanRunId, deterministicInstallSourceId } from "../../core/domains/install-plans/source-reservation.ts";
 import { revisionSourceEvidence, revisionCompatibilityEvidence } from "../../core/domains/install-plans/revision-evidence.ts";
@@ -12,6 +13,7 @@ import { currentCustomerRunnerRun, type CustomerRunnerApprovedTask, type Custome
 import { currentD1CustomerRunnerEnrollment, type D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
 import { verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
 import type { D1Database } from "./bindings.ts";
+import { reviewedInstallAttemptId } from "./reviewed_install_identity.ts";
 
 type RunRow = { id: string; type: string; space_id: string; source_id: string | null;
   installation_id: string | null; status: string; lease_token: string | null;
@@ -36,6 +38,7 @@ async function approvedPlan(
   if (!record || record.id !== run.id || record.status !== run.status ||
     record.workspaceId !== run.space_id) return;
   let planId: string | undefined;
+  let reviewedCreate: PlanRun | undefined;
   if (invocation.phase === "source_sync" || invocation.phase === "compatibility_check") {
     if (typeof record.coordinatorPlanId === "string") planId = record.coordinatorPlanId;
     else if (invocation.phase === "compatibility_check" && typeof record.createdBy === "string") {
@@ -53,10 +56,19 @@ async function approvedPlan(
     ).bind(invocation.planRunId).first<RunRow>();
     if (!planRun || planRun.space_id !== run.space_id ||
       planRun.installation_id !== invocation.capsuleId) return;
-    const planRecord = parse<{ initialInstall?: { attemptId?: string };
-      origin?: { kind?: string; coordinatorPlanId?: string } }>(planRun.run_json);
+    const planRecord = parse<PlanRun>(planRun.run_json);
     planId = planRecord?.initialInstall?.attemptId ??
       (planRecord?.origin?.kind === "revision" ? planRecord.origin.coordinatorPlanId : undefined);
+    if (!planId && planRecord && (invocation.phase === "plan" || invocation.phase === "apply") &&
+      planRun.type === "plan" &&
+      planRun.status === (invocation.phase === "plan" ? "running" : "succeeded") &&
+      planRecord.status === planRun.status && planRecord.workspaceId === planRun.space_id &&
+      planRecord.capsuleId === planRun.installation_id &&
+      (invocation.phase !== "plan" || planRun.id === run.id) &&
+      (invocation.phase !== "apply" || (run.type === "apply" && run.status === "running"))) {
+      planId = reviewedInstallAttemptId(planRecord);
+      if (planId) reviewedCreate = planRecord;
+    }
   }
   if (!planId) return;
   const row = await db.prepare("select id,workspace_id,actor_subject,phase,record_json from git_install_plans where id=?")
@@ -72,7 +84,60 @@ async function approvedPlan(
     ((invocation.phase === "source_sync" || invocation.phase === "compatibility_check") && !plan.expiresAt) ||
     (plan.expiresAt !== undefined && !(Date.parse(plan.expiresAt) > Date.now()))) return;
   if (!await planProvenance(db, invocation, record, plan)) return;
+  if (reviewedCreate && !await reviewedCreateProvenance(db, invocation, run, record, plan, reviewedCreate)) return;
   return { row, plan };
+}
+
+/** A manual first install has no automatic-continuation marker. Rejoin its
+ * deterministic plan only through the committed source, snapshot and consent. */
+async function reviewedCreateProvenance(
+  db: D1Database, invocation: ConnectionRunnerInvocation, run: RunRow,
+  record: Record<string, unknown>, plan: StoredGitInstallPlan, planRun: PlanRun,
+): Promise<boolean> {
+  const sourceId = deterministicInstallSourceId(plan.id);
+  if (!plan.source || !planRun.source || typeof planRun.source !== "object" ||
+    !sourceId || plan.operation !== "install" || plan.mode !== "attempt" ||
+    plan.creationAttempted !== true || plan.capsuleId !== invocation.capsuleId ||
+    plan.sourceId !== sourceId || plan.sourceSnapshotId !== planRun.sourceSnapshotId ||
+    plan.createdBy !== planRun.createdBy || plan.workspaceId !== planRun.workspaceId ||
+    planRun.source.kind !== "git" || planRun.source.url !== plan.source.url ||
+    (plan.installModulePath !== undefined && planRun.source.modulePath !== plan.installModulePath) ||
+    plan.runnerComputeProvider !== "customer" ||
+    (plan.planRunId !== undefined && plan.planRunId !== planRun.id) ||
+    (plan.phase !== (invocation.phase === "apply" ? "reviewable" : "planning") &&
+      !(invocation.phase === "plan" && plan.phase === "creating_capsule")) ||
+    plan.customerPlanApplyConsent?.planRunId !== planRun.id) return false;
+  const sourceRow = await db.prepare("select record_json from sources where id=? and space_id=?")
+    .bind(sourceId, plan.workspaceId).first<{ record_json: string }>();
+  const source = sourceRow && parse<Record<string, unknown>>(sourceRow.record_json);
+  if (!source || source.id !== sourceId || source.workspaceId !== plan.workspaceId ||
+    source.ownerCapsuleId !== invocation.capsuleId || source.createdByInstallPlanId !== plan.id ||
+    source.status !== "active" || source.url !== plan.source.url ||
+    source.defaultRef !== plan.source.ref || source.defaultPath !== plan.source.path) return false;
+  const snapshotRow = await db.prepare("select record_json from source_snapshots where id=? and source_id=?")
+    .bind(planRun.sourceSnapshotId, sourceId).first<{ record_json: string }>();
+  const snapshot = snapshotRow && parse<Record<string, unknown>>(snapshotRow.record_json);
+  if (!snapshot || snapshot.id !== planRun.sourceSnapshotId || snapshot.sourceId !== sourceId ||
+    snapshot.workspaceId !== plan.workspaceId || typeof snapshot.archiveRef !== "string" ||
+    typeof snapshot.archiveDigest !== "string" || !digest.test(snapshot.archiveDigest) || snapshot.url !== plan.source.url ||
+    snapshot.ref !== plan.source.ref || snapshot.path !== plan.source.path ||
+    snapshot.resolvedCommit !== planRun.source.commit) return false;
+  if (invocation.phase === "apply") {
+    if (planRun.policy?.status !== "passed" || !planRun.planDigest || !planRun.planArtifact?.digest)
+      return false;
+    const expected = record.expected;
+    if (!expected || typeof expected !== "object" || Array.isArray(expected)) return false;
+    const e = expected as Record<string, unknown>;
+    if (run.installation_id !== planRun.capsuleId || record.planRunId !== planRun.id ||
+      record.createdBy !== invocation.requestedBy || record.operation !== "create" ||
+      record.runnerProfileId !== invocation.profileId || e.planRunId !== planRun.id ||
+      e.capsuleId !== planRun.capsuleId || e.runnerProfileId !== planRun.runnerProfileId ||
+      e.sourceDigest !== planRun.sourceDigest || e.variablesDigest !== planRun.variablesDigest ||
+      e.policyDecisionDigest !== planRun.policyDecisionDigest || e.planDigest !== planRun.planDigest ||
+      e.planArtifactDigest !== planRun.planArtifact?.digest || e.currentStateVersionId !== null ||
+      e.capsuleExecutionAuthorityEpoch !== planRun.capsuleExecutionAuthorityEpoch) return false;
+  }
+  return true;
 }
 
 async function planProvenance(

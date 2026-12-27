@@ -4,8 +4,8 @@ import { ensureD1OpenTofuLedgerSchema, createCloudflareD1OpenTofuControlStore } 
 import { createCustomerRunnerOwnerHandler, type CustomerRunnerApprovedTask } from "../../../worker/src/customer_runner_owner.ts";
 import { createDefaultRunnerProfiles } from "../../../core/domains/deploy-control/runner_profiles.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
-import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../../core/domains/install-plans/source-reservation.ts";
-import { seedCapsuleModel, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority } from "../../helpers/deploy-control/model_fixture.ts";
+import { deterministicInitialCapsuleId, deterministicInstallSourceId, deterministicPlanRunId } from "../../../core/domains/install-plans/source-reservation.ts";
+import { seedCapsuleModel, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority, type SeedCapsuleModelOptions } from "../../helpers/deploy-control/model_fixture.ts";
 import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-control/connection_runner.ts";
 import { D1AppOwnershipStore } from "../../../core/domains/app-ownership/store.ts";
 import { readCurrentCustomerRunnerProfile, readCurrentCustomerRunnerTask } from "../../../deploy/cloudflare/customer-runner-owner.ts";
@@ -44,11 +44,11 @@ const connection = {
 const target = { connectionId: connection.id, ownerAccountId: owner, workspaceId,
   executorId: "cloudflare.customer", imageDigest: authority.executorArtifact.digest };
 
-async function fixture() {
+async function fixture(seed: SeedCapsuleModelOptions = {}) {
   const db = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(db);
   const store = createCloudflareD1OpenTofuControlStore(db);
-  const seeded = await seedCapsuleModel(store, { workspaceId, requiredProviders: [] });
+  const seeded = await seedCapsuleModel(store, { workspaceId, requiredProviders: [], ...seed });
   await store.putConnection(connection);
   const revision = await stableJsonDigest(connection);
   const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
@@ -411,6 +411,113 @@ test("customer app Plan needs the second explicit Plan/Apply consent", async () 
   expect(await reader(await stableJsonDigest(invocation))).toBeUndefined();
   await f.db.prepare("update git_install_plans set phase='failed' where id=?").bind(planId).run();
   expect(await reader(await stableJsonDigest(invocation))).toBeUndefined();
+});
+
+test("markerless manual create approves only its reviewed customer Plan and Apply", async () => {
+  const planId = "gip_1234abcd5678ef90";
+  const capsuleId = deterministicInitialCapsuleId(planId);
+  const sourceId = deterministicInstallSourceId(planId);
+  const snapshotId = "snap_manual_customer";
+  const planRunId = deterministicPlanRunId(planId);
+  const f = await fixture({ capsuleId, sourceId, snapshotId });
+  const fence = await acquireControlD1MaintenanceFence(f.db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
+  await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  // The synthetic fixture predates the install-owned Source reservation.
+  await f.db.prepare("update sources set record_json=? where id=?")
+    .bind(JSON.stringify({ ...f.seeded.source, ownerCapsuleId: capsuleId,
+      createdByInstallPlanId: planId }), sourceId).run();
+  const owners = new D1AppOwnershipStore(f.db, f.store);
+  await owners.initializeOwnershipIfMissing({ capsuleId, ownerAccountId: owner,
+    ownershipEpoch: 0, managementState: "active", managementEpoch: 0,
+    storageRoot: "apps/" + capsuleId });
+  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+    profileId: f.profileId, imagePolicy: f.options.imagePolicy,
+    canRunInWorkspace: f.options.canRunInWorkspace };
+  const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
+  const option = (await port.list(owner, workspaceId)).options[0]!;
+  const registration = (await port.register({ subject: owner, workspaceId,
+    hostOptionId: host.hostOptionId, connectionId: connection.id,
+    expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true })).registration;
+  const consent = { phase: "plan_apply", scope: "account", actorAccountId: owner,
+    workspaceId, runnerProfileId: f.profileId, registrationId: registration.id,
+    registrationRevision: registration.revision, connectionId: connection.id,
+    connectionRevision: option.expectedConnectionRevision, capsuleId, planRunId,
+    confirmedGeneration: 1 };
+  const plan = { id: planId, workspaceId, actorSubject: owner, createdBy: owner,
+    operation: "install", mode: "attempt", phase: "planning", generation: 2,
+    creationAttempted: true, capsuleId, sourceId, sourceSnapshotId: snapshotId,
+    source: { url: f.seeded.source.url, ref: f.seeded.source.defaultRef,
+      path: f.seeded.source.defaultPath }, options: { runnerProfileId: f.profileId },
+    runnerComputeProvider: "customer", customerPlanApplyConsent: consent };
+  const planRun = { id: planRunId, type: "plan", status: "running", workspaceId,
+    capsuleId, createdBy: owner, sourceSnapshotId: snapshotId,
+    source: { kind: "git", url: f.seeded.snapshot.url,
+      commit: f.seeded.snapshot.resolvedCommit, modulePath: "deploy/app" },
+    sourceDigest: `sha256:${"1".repeat(64)}`, variablesDigest: `sha256:${"2".repeat(64)}`,
+    policyDecisionDigest: `sha256:${"3".repeat(64)}`, operation: "create",
+    ownershipEpoch: 0, appManagementEpoch: 0, capsuleCurrentStateVersionId: null,
+    baseStateGeneration: 0, capsuleExecutionAuthorityEpoch: 1,
+    runnerProfileId: f.profileId, runnerAssignment: { runnerProfileId: f.profileId,
+      executorId: target.executorId, selfManaged: true, connectionBacked: true } };
+  await f.db.prepare(`insert into git_install_plans
+    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, owner, "hash", "digest", "planning", 2,
+      JSON.stringify(plan), time, time).run();
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(planRunId, workspaceId, capsuleId, "plan", "running",
+      "lease_manual_plan", Date.now(), JSON.stringify(planRun)).run();
+  const invocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: option.expectedConnectionRevision, capsuleId, runId: planRunId,
+    planRunId, requestedBy: owner, phase: "plan" };
+  const control = { runLease: { runId: planRunId, leaseToken: "lease_manual_plan" } };
+  await f.db.prepare("update source_snapshots set record_json=? where id=?")
+    .bind(JSON.stringify({ ...f.seeded.snapshot, resolvedCommit: "wrong" }), snapshotId).run();
+  await expect(writeD1CustomerRunnerApproval(f.options, host, invocation, control)).rejects.toThrow("unavailable");
+  await f.db.prepare("update source_snapshots set record_json=? where id=?")
+    .bind(JSON.stringify(f.seeded.snapshot), snapshotId).run();
+  await f.db.prepare("update runs set lease_token='changed' where id=?").bind(planRunId).run();
+  await expect(writeD1CustomerRunnerApproval(f.options, host, invocation, control)).rejects.toThrow("unavailable");
+  await f.db.prepare("update runs set lease_token='lease_manual_plan' where id=?").bind(planRunId).run();
+  await f.db.prepare("update git_install_plans set record_json=? where id=?")
+    .bind(JSON.stringify({ ...plan, customerPlanApplyConsent: undefined }), planId).run();
+  await expect(writeD1CustomerRunnerApproval(f.options, host, invocation, control)).rejects.toThrow("unavailable");
+  await f.db.prepare("update git_install_plans set record_json=? where id=?")
+    .bind(JSON.stringify(plan), planId).run();
+  const approved = await writeD1CustomerRunnerApproval(f.options, host, invocation, control);
+  expect(approved.spendingApproved).toBe(true);
+  const reader = readD1CustomerRunnerApprovedTask(f.options, host);
+  expect((await reader(await stableJsonDigest(invocation)))?.approval.approvalId).toBe(approved.approvalId);
+  const succeededPlan = { ...planRun, status: "succeeded", policy: { status: "passed" },
+    planDigest: `sha256:${"4".repeat(64)}`,
+    planArtifact: { kind: "runner-local", ref: "artifact", digest: `sha256:${"4".repeat(64)}` } };
+  await f.db.prepare("update runs set status='succeeded',run_json=? where id=?")
+    .bind(JSON.stringify(succeededPlan), planRunId).run();
+  await f.db.prepare("update git_install_plans set phase='reviewable',record_json=? where id=?")
+    .bind(JSON.stringify({ ...plan, phase: "reviewable", planRunId }), planId).run();
+  const applyRunId = "apply_manual_customer";
+  const applyRun = { id: applyRunId, type: "apply", status: "running", workspaceId,
+    capsuleId, createdBy: owner, operation: "create", planRunId,
+    runnerProfileId: f.profileId, expected: { planRunId, capsuleId,
+      runnerProfileId: f.profileId, sourceDigest: succeededPlan.sourceDigest,
+      variablesDigest: succeededPlan.variablesDigest,
+      policyDecisionDigest: succeededPlan.policyDecisionDigest,
+      planDigest: succeededPlan.planDigest,
+      planArtifactDigest: succeededPlan.planArtifact.digest,
+      currentStateVersionId: null, capsuleExecutionAuthorityEpoch: 1 } };
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(applyRunId, workspaceId, capsuleId, "apply", "running",
+      "lease_manual_apply", Date.now(), JSON.stringify(applyRun)).run();
+  const applyInvocation = { ...invocation, phase: "apply" as const, runId: applyRunId };
+  const applyControl = { runLease: { runId: applyRunId, leaseToken: "lease_manual_apply" } };
+  expect((await writeD1CustomerRunnerApproval(f.options, host, applyInvocation, applyControl)).spendingApproved).toBe(true);
+  await f.db.prepare("update runs set run_json=? where id=?")
+    .bind(JSON.stringify({ ...applyRun, expected: { ...applyRun.expected, planDigest: "wrong" } }), applyRunId).run();
+  expect(await reader(await stableJsonDigest(applyInvocation))).toBeUndefined();
 });
 
 test("revision SourceSync selects the coordinator plan, never the Source creator", async () => {
