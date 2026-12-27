@@ -451,11 +451,21 @@ export interface PlanRun {
 }
 
 /** Server-only owner and epoch proof for one explicitly confirmed first install. */
+export interface InitialInstallCreateScope {
+  readonly runnerProfileId: string;
+  readonly sourceCommit: string;
+  readonly connectionId: string;
+  readonly allowedResources: readonly { readonly providerSource: string; readonly type: string }[];
+  readonly maxAdditions: number;
+}
+
 export interface InitialInstallContinuation {
   readonly attemptId: string;
   readonly ownerAccountId: string;
   readonly ownershipEpoch: number;
   readonly managementEpoch: number;
+  /** Exact, server-minted authority for bounded first-install creation. Absent on historical no-op continuations. */
+  readonly authorizedCreate?: InitialInstallCreateScope & { readonly sourceSnapshotId: string };
 }
 
 /**
@@ -754,6 +764,10 @@ export interface PlanResourceChange {
   readonly actions: readonly string[];
   /** Value-free evidence that OpenTofu planned config-driven import. */
   readonly importing?: true;
+  /** Value-free evidence of OpenTofu's previous_address (moved resource). */
+  readonly moved?: true;
+  /** Projection encountered a malformed resource entry; unattended Apply must stop. */
+  readonly unverified?: true;
   /**
    * Sanitized non-secret provider scope metadata extracted from plan JSON when
    * available. Raw resource values are never persisted on the run.

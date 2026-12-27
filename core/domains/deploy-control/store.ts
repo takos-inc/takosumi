@@ -1020,7 +1020,33 @@ export function initialInstallPlanIdentityMatches(plan: PlanRun): boolean {
     initial.ownerAccountId.trim() !== "" &&
     Number.isSafeInteger(initial.ownershipEpoch) && initial.ownershipEpoch >= 0 &&
     Number.isSafeInteger(initial.managementEpoch) && initial.managementEpoch >= 0 &&
-    plan.sourceSnapshotId !== undefined && plan.sourceSnapshotId.trim() !== "";
+    plan.sourceSnapshotId !== undefined && plan.sourceSnapshotId.trim() !== "" &&
+    (initial.authorizedCreate === undefined ||
+      initialInstallCreateScopeMatchesPlan(plan));
+}
+
+/** A create grant is tied to this immutable first-install source and runner, never a later selection. */
+function initialInstallCreateScopeMatchesPlan(plan: PlanRun): boolean {
+  const scope = plan.initialInstall?.authorizedCreate;
+  if (!scope || plan.source.kind !== "git" ||
+    scope.sourceSnapshotId !== plan.sourceSnapshotId ||
+    scope.runnerProfileId !== plan.runnerProfileId ||
+    scope.sourceCommit !== plan.source.commit ||
+    !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(scope.sourceCommit) ||
+    typeof scope.connectionId !== "string" || scope.connectionId.trim() === "" ||
+    !Number.isSafeInteger(scope.maxAdditions) || scope.maxAdditions < 1 ||
+    scope.maxAdditions > 64 || !Array.isArray(scope.allowedResources) ||
+    scope.allowedResources.length < 1 || scope.allowedResources.length > 64) return false;
+  const keys = new Set<string>();
+  for (const entry of scope.allowedResources) {
+    if (!entry || typeof entry.providerSource !== "string" ||
+      entry.providerSource.trim() === "" || typeof entry.type !== "string" ||
+      entry.type.trim() === "") return false;
+    const key = `${entry.providerSource}\u0000${entry.type}`;
+    if (keys.has(key)) return false;
+    keys.add(key);
+  }
+  return true;
 }
 
 /** Pure current-row matcher for the Capsule admission fence. */

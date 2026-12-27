@@ -125,15 +125,29 @@ export async function requirePreparedPlanRunInputs(
  */
 export function initialInstallApplyInputsAreSideEffectFree(
   inputs: PlanRunInputs,
+  ownerAccountId?: string,
 ): boolean {
   const empty = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
   const interfaces = inputs.interfaceMaterialization;
-  return inputs.sourceBuild === undefined &&
+  return inputs.operatorModule === undefined && inputs.sourceBuild === undefined &&
     empty(inputs.lifecycleActions) && empty(inputs.runtimeInputs) &&
     empty(inputs.privateRunFileSlots) &&
     inputs.stateAdoption === undefined && inputs.priorState === undefined &&
     (interfaces === undefined || (Array.isArray(interfaces?.blueprints) &&
-      interfaces.blueprints.every((blueprint) => blueprint && empty(blueprint.bindings))));
+      interfaces.blueprints.every((blueprint) => blueprint &&
+        (empty(blueprint.bindings) ||
+          (ownerAccountId !== undefined && blueprint.spec.type === "interface.ui.surface" &&
+            blueprint.spec.version === "1" &&
+            blueprint.spec.access?.visibility === "workspace" &&
+            Object.keys(blueprint.spec.access).length === 1 &&
+            Array.isArray(blueprint.bindings) && blueprint.bindings.length === 1 &&
+            blueprint.bindings[0]?.subjectRef?.kind === "Principal" &&
+            blueprint.bindings[0].subjectRef.id === ownerAccountId &&
+            blueprint.bindings[0].subject === undefined &&
+            blueprint.bindings[0].permissions.length === 1 &&
+            blueprint.bindings[0].permissions[0] === "ui.open" &&
+            blueprint.bindings[0].delivery?.type === "none" &&
+            Object.keys(blueprint.bindings[0].delivery).length === 1)))));
 }
 
 export async function verifiedRollbackInstallConfig(

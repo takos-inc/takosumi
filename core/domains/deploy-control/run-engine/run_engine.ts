@@ -6777,7 +6777,19 @@ export class RunEngine {
       // for Apply. No generic initial install may silently rerun extra source
       // build or lifecycle commands after the user has left the setup flow.
       const inputs = await requirePreparedPlanRunInputs(this.#store, plan);
-      return initialInstallApplyInputsAreSideEffectFree(inputs);
+      const scope = plan.initialInstall?.authorizedCreate;
+      if (!initialInstallApplyInputsAreSideEffectFree(
+        inputs, scope ? plan.initialInstall?.ownerAccountId : undefined,
+      )) return false;
+      if (!scope) return true;
+      // The exact binding set is re-read at Apply as well. The unattended
+      // continuation cannot switch to a different connection after Plan.
+      if (!plan.resolvedProviderBindingsDigest ||
+        plan.requiredProviderRequirements === undefined) return false;
+      const resolved = await this.#resolveRunProviderBindings(plan);
+      return resolved !== undefined && resolved.length > 0 &&
+        resolved.every((binding) => binding.connection.id === scope.connectionId) &&
+        await resolvedProviderBindingsDigest(resolved) === plan.resolvedProviderBindingsDigest;
     } catch {
       // Missing, corrupt, unreadable, or otherwise unprovable preparation
       // leaves this Plan available for manual review and cannot reserve/apply.
@@ -13966,12 +13978,38 @@ export function initialInstallBillingProvesZero(plan: PlanRun): boolean {
 function initialInstallChangesAreKnownSafe(plan: PlanRun): boolean {
   // The Run review treats missing totals as a decision. An empty detail
   // list cannot override incomplete or contradictory aggregate evidence.
-  return plan.summary?.add === 0 && plan.summary.change === 0 && plan.summary.destroy === 0 &&
-    Array.isArray(plan.planResourceChanges) &&
-    plan.planResourceChanges.every((change: PlanResourceChange) =>
-      change?.importing !== true && Array.isArray(change?.actions) &&
-      change.actions.length === 1 && change.actions[0] === "no-op"
-    );
+  const summary = plan.summary;
+  const changes = plan.planResourceChanges;
+  if (!summary || !Array.isArray(changes) ||
+    typeof summary.add !== "number" || typeof summary.change !== "number" ||
+    typeof summary.destroy !== "number" ||
+    !Number.isSafeInteger(summary.add) || !Number.isSafeInteger(summary.change) ||
+    !Number.isSafeInteger(summary.destroy) || summary.change !== 0 ||
+    summary.destroy !== 0 || summary.add < 0) return false;
+  const scope = plan.initialInstall?.authorizedCreate;
+  if (!scope && summary.add !== 0) return false;
+  if (scope && (summary.add < 1 || summary.add > scope.maxAdditions ||
+    plan.sourceCommit !== scope.sourceCommit ||
+    plan.approval !== undefined || plan.runnerAssignment?.appExecutionApproval !== undefined)) return false;
+  const seen = new Set<string>();
+  let additions = 0;
+  for (const change of changes) {
+    if (!change || typeof change.address !== "string" || !change.address ||
+      typeof change.type !== "string" || !change.type ||
+      change.importing !== undefined || change.moved !== undefined ||
+      change.unverified !== undefined ||
+      !Array.isArray(change.actions) || change.actions.length !== 1 ||
+      seen.has(change.address)) return false;
+    seen.add(change.address);
+    if (change.actions[0] === "no-op") continue;
+    if (change.actions[0] !== "create" || !scope ||
+      typeof change.providerSource !== "string" || !change.providerSource ||
+      !scope.allowedResources.some((allowed) =>
+        allowed.providerSource === change.providerSource && allowed.type === change.type
+      )) return false;
+    additions++;
+  }
+  return additions === summary.add;
 }
 
 function isEligibleInitialInstallPlan(plan: PlanRun): boolean {

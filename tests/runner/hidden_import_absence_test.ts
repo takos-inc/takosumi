@@ -105,3 +105,21 @@ test("an explicit import remains visible in the Plan projection", () => {
     importing: true,
   }]);
 });
+
+test("a moved resource retains previous-address evidence without leaking values", () => {
+  expect(resourceChangesFromPlanJson(JSON.stringify({ resource_changes: [{
+    address: "cloudflare_record.new", previous_address: "cloudflare_record.old",
+    type: "cloudflare_record", provider_name: "registry.opentofu.org/cloudflare/cloudflare",
+    change: { actions: ["create"], after: { secret: "hidden" } },
+  }] }))).toEqual([{
+    address: "cloudflare_record.new", type: "cloudflare_record",
+    providerSource: "registry.opentofu.org/cloudflare/cloudflare",
+    actions: ["create"], moved: true,
+  }]);
+});
+
+test("a malformed plan resource is retained as unverified evidence", () => {
+  expect(resourceChangesFromPlanJson(JSON.stringify({ resource_changes: [
+    { address: "cloudflare_record.app", type: "cloudflare_record", change: { actions: ["create", 7] } },
+  ] }))).toEqual([{ address: "cloudflare_record.app", type: "cloudflare_record", actions: [], unverified: true }]);
+});
