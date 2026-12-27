@@ -91,8 +91,17 @@ export function connectionContainerRunner(
   let used = false;
   let sent = false;
   let guestId: string;
-  const relayEnv = invocation.computeProvider === "operator" ? env :
-    { ...env, TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "0" };
+  // The selected connection already owns this isolated task. The default
+  // Host must neither provision a second one nor change the guest's Run ID.
+  // Both layers below use the same private transport and exact Run claim.
+  const relayEnv: CloudflareWorkerEnv = {
+    ...env,
+    TAKOSUMI_TAKOFORM_RUNNER_MODE: undefined,
+    TAKOSUMI_EXECUTION_HOST: undefined,
+    ...(invocation.computeProvider === "operator" ? {} : {
+      TAKOSUMI_RUNNER_REQUEST_OBSERVATIONS: "0",
+    }),
+  };
   const { relay, planRef } = connectionRunRelay(context, relayEnv, {
     async fetch(request) {
       const path = new URL(request.url).pathname;
@@ -116,7 +125,7 @@ export function connectionContainerRunner(
     },
   });
   const runner = new CloudflareContainerOpenTofuRunner({
-    ...env,
+    ...relayEnv,
     TAKOSUMI_RUNNER_CAPACITY_RETRY_ATTEMPTS: "1",
     RUNNER: {
       idFromName: name => name === runId ? name : refuse(),

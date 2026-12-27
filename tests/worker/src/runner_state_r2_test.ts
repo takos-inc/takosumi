@@ -1455,6 +1455,102 @@ async function deadlineApplyFixture(applyRunId: string, storageRoot?: string) {
   return { artifacts, state, stateScope, rawOutputRef, request };
 }
 
+for (const action of ["apply", "destroy"] as const) {
+  test(`private compute restores a reviewed provider lock by Plan ID before ${action} under the execution ID`, async () => {
+    const provider = "registry.opentofu.org/takos-inc/edge";
+    const id = action + "_new";
+    const target = "/v1/tasks/" + "b".repeat(64) + "/12345678-1234-4123-8123-123456789abc/relay";
+    const planId = "plan_" + "a".repeat(64);
+    const root = "apps/inst_1";
+    const fixture = await deadlineApplyFixture(id, root);
+    const planKey = root + "/runs/" + planId + "/plan.bin";
+    const lockKey = root + "/runs/" + planId + "/provider-lockfile.hcl";
+    const store = fixture.artifacts;
+    const { REMOTE_RUNNER_URL_HEADER, REMOTE_RUNNER_AUTH_HEADER } =
+      await import("../../../worker/src/takoform_ephemeral_runner.ts");
+    const crypto = StateArtifactCrypto.fromEnv({ TAKOSUMI_SECRET_STORE_PASSPHRASE: TEST_PASSPHRASE });
+    const seal = async (key: string, bytes: Uint8Array) => {
+      const sealed = await crypto.seal(bytes);
+      await store.put(key + ".enc", sealed.ciphertext, {
+        httpMetadata: { contentType: "application/octet-stream" },
+        customMetadata: {
+          "takosumi-plan-run-id": planId,
+          ...(key === lockKey ? { "takosumi-provider-lockfile": "true" } : {}),
+          "takosumi-content-digest": sealed.contentDigest,
+          "takosumi-size-bytes": String(bytes.length),
+          "takosumi-ciphertext-length": String(sealed.ciphertextLength),
+          "takosumi-encryption-format": sealed.format,
+        },
+      });
+      return { kind: "object-storage", ref: "r2://takos-artifacts/" + key, digest: sealed.contentDigest, sizeBytes: bytes.byteLength };
+    };
+    const planArtifact = await seal(planKey, PLAN_BYTES);
+    const lock = await seal(lockKey, new TextEncoder().encode('provider "' + provider + '" {}\n'));
+    for (const mismatch of ["identity", "plan", "lock", "none"]) {
+      const reached: string[] = [];
+      const binding = {
+        async fetch(req: Request) {
+          const url = new URL(req.url);
+          assert.equal(url.origin, "https://execution.internal");
+          assert(url.pathname.startsWith(target + "/"));
+          const path = url.pathname.slice(target.length);
+          reached.push(req.method + " " + path);
+          if (path === "/healthz") return Response.json({ ok: true });
+          if (path === `/runs/${id}/artifacts/tfplan` && req.method === "PUT") {
+            assert.deepEqual(new Uint8Array(await req.arrayBuffer()), PLAN_BYTES);
+            return Response.json({ ok: true });
+          }
+          if (path === `/runs/${id}/plan-state-metadata`) {
+            assert.equal(req.headers.get("x-takosumi-plan-digest"), PLAN_DIGEST);
+            return Response.json({ lineage: "", serial: 0 });
+          }
+          if (path === `/runs/${id}` && req.method === "POST") {
+            return Response.json({ status: "succeeded", exitCode: 0, outputs: {},
+              providerInstallation: [{ provider, mirrored: false, installationMethod: "direct",
+                attested: true, installedDigest: FIXTURE_PROVIDER_ARTIFACT_DIGEST }] });
+          }
+          if (path === `/runs/${id}/artifacts/tfstate`) return new Response(NEW_STATE_BYTES);
+          throw new Error("unexpected private task request");
+        },
+      };
+      const runner = new OpenTofuRunnerObject({ storage: new FakeDoStorage() }, {
+        TAKOSUMI_CONTROL_DB: {}, R2_ARTIFACTS: store, R2_STATE: fixture.state,
+        TAKOSUMI_TAKOFORM_RUNNER_MODE: "required", TAKOSUMI_EXECUTION_HOST: binding,
+        TAKOSUMI_SECRET_STORE_PASSPHRASE: TEST_PASSPHRASE,
+      } as unknown as CloudflareWorkerEnv);
+      const response = await runner.fetch(new Request(`https://opentofu-runner.internal/runs/${id}`, {
+        method: "POST", headers: { "content-type": "application/json",
+          [REMOTE_RUNNER_URL_HEADER]: "https://execution.internal" + target, [REMOTE_RUNNER_AUTH_HEADER]: "d".repeat(64) },
+        body: JSON.stringify({ kind: "takosumi.opentofu-run@v1", action, runId: id, request: {
+          applyRun: { id, planRunId: mismatch === "identity" ? "plan_other" : planId },
+          planRun: { id: planId, planDigest: PLAN_DIGEST, runnerProfileId: "opentofu-default",
+            requiredProviders: [provider], providerLockDigest: lock.digest,
+            providerLockArtifact: mismatch === "lock" ? { ...lock, ref: lock.ref.replace(planId, "plan_other") } : lock },
+          runnerProfile: { id: "opentofu-default", executorId: "opentofu.default",
+            stateBackend: { kind: "operator-managed", ref: "state://takosumi/opentofu-default" } },
+          stateScope: fixture.stateScope,
+          ...(action === "apply" ? { rawOutputRef: fixture.rawOutputRef } : {}),
+          planArtifact: mismatch === "plan" ? { ...planArtifact, ref: "r2://takos-artifacts/opentofu-plan-runs/plan_1/tfplan" } : planArtifact,
+          executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
+          executionEvidenceCommit: { stateVersionId: "state_" + id,
+            ...(action === "apply" ? { outputId: "output_" + id } : { destroyed: true }) },
+        } }),
+      }));
+      const dispatched = reached.filter(line => line === "POST /runs/" + id);
+      if (mismatch !== "none") {
+        assert(!response.ok);
+        assert.deepEqual(dispatched, []);
+        assert.equal(fixture.state.body(fixture.stateScope.stateRef), undefined);
+        continue;
+      }
+      assert.equal(response.status, 200, JSON.stringify(reached));
+      assert.deepEqual(dispatched, ["POST /runs/" + id]);
+      assert.ok(fixture.state.body(fixture.stateScope.stateRef));
+      assert.ok(reached.includes("PUT /runs/" + id + "/artifacts/tfplan"));
+    }
+  });
+}
+
 test("new Capsule apply writes state and outputs under its apps root", async () => {
   const fixture = await deadlineApplyFixture("apply_app", "apps/inst_1");
   const runner = runnerWithContainer(fixture.artifacts, fixture.state, {
@@ -3513,6 +3609,8 @@ test("a connection container sends one Plan and leaves only encrypted artifacts 
     const artifacts = new FakeR2Bucket();
     const env = { TAKOSUMI_CONTROL_DB: db, R2_ARTIFACTS: artifacts, R2_STATE: new FakeR2Bucket(),
       TAKOSUMI_SECRET_STORE_PASSPHRASE: TEST_PASSPHRASE,
+      TAKOSUMI_TAKOFORM_RUNNER_MODE: "required",
+      TAKOSUMI_EXECUTION_HOST: { fetch: async () => { throw Error("default paid host used"); } },
       RUNNER: { idFromName() { throw Error("default Runner used"); } } } as unknown as CloudflareWorkerEnv;
     const calls: string[] = [];
     const runner = connectionContainerRunner(env, { storage: new FakeDoStorage() } as unknown as

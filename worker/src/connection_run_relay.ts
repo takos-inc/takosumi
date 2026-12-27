@@ -2812,9 +2812,16 @@ export const createOpenTofuRunnerRelayClass = (
       envelope.action,
       envelope.request,
     );
-    const credentialRunnerRunId = privateFileRefreshClaim && isRunnerMutationAction(envelope.action)
-      ? stringField(recordField(envelope.request, "planRun") ?? {}, "id") ?? runId
+    // A remote task (validated by remoteDispatchRunIds) and a private-file
+    // task run under the mutation ID. The encrypted Plan, provider lock and
+    // credential-renewal channel still belong to the reviewed Plan.
+    const separateExecution = isRunnerMutationAction(envelope.action) &&
+      (this.#remoteRunnerTarget !== undefined || privateFileRefreshClaim !== undefined);
+    const reviewedPlanId = separateExecution
+      ? stringField(recordField(envelope.request, "planRun") ?? {}, "id")
       : runId;
+    if (!reviewedPlanId) throw new Error("saved Plan origin is missing");
+    const credentialRunnerRunId = reviewedPlanId;
     const credentialRefreshClaim = await renewableCredentialRefreshClaim(
       credentialRefreshOwner,
       credentialRunnerRunId,
@@ -3061,16 +3068,12 @@ export const createOpenTofuRunnerRelayClass = (
         );
       }
       if (envelope.action === "apply" || envelope.action === "destroy") {
-        const savedPlanRunId = privateFileRefreshClaim
-          ? stringField(recordField(envelope.request, "planRun") ?? {}, "id")
-          : runId;
-        if (!savedPlanRunId) throw new Error("saved Plan origin is missing");
         restoredPlan = await this.#restorePlanArtifact(
           runId, envelope.request, url,
-          privateFileRefreshClaim ? savedPlanRunId : undefined,
+          separateExecution ? reviewedPlanId : undefined,
         );
         await this.#verifyReviewedProviderLockfileWithoutRestore(
-          savedPlanRunId,
+          reviewedPlanId,
           envelope.request,
         );
       }

@@ -790,7 +790,9 @@ test("connection-backed SourceSync uses one claimed OCI relay and persists its a
   let claims = 0;
   const runner = connectionContainerRunner(
     { R2_SOURCE: sourceBucket, R2_STATE: new FakeR2Bucket(),
-      R2_ARTIFACTS: new FakeR2Bucket() } as CloudflareWorkerEnv,
+      R2_ARTIFACTS: new FakeR2Bucket(), TAKOSUMI_TAKOFORM_RUNNER_MODE: "required",
+      TAKOSUMI_EXECUTION_HOST: { fetch: async () => { throw new Error("unexpected second host"); } },
+    } as unknown as CloudflareWorkerEnv,
     { storage: new FakeDoStorage() } as unknown as
       import("../../../worker/src/connection_run_relay.ts").ContainerHostContext,
     invocation,
@@ -851,7 +853,9 @@ test("connection-backed compatibility reads use the pinned customer OCI task onc
   let claims = 0;
   const runner = connectionContainerRunner(
     { R2_SOURCE: sourceBucket, R2_STATE: new FakeR2Bucket(),
-      R2_ARTIFACTS: new FakeR2Bucket() } as CloudflareWorkerEnv,
+      R2_ARTIFACTS: new FakeR2Bucket(), TAKOSUMI_TAKOFORM_RUNNER_MODE: "required",
+      TAKOSUMI_EXECUTION_HOST: { fetch: async () => { throw new Error("unexpected second host"); } },
+    } as unknown as CloudflareWorkerEnv,
     { storage: new FakeDoStorage() } as unknown as
       import("../../../worker/src/connection_run_relay.ts").ContainerHostContext,
     invocation,
