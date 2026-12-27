@@ -6,6 +6,7 @@ import { runFailureShowsHealthyStillRunning } from "../../../../../dashboard/src
 import { parseHttpsVerificationUrl } from "../../../../../dashboard/src/lib/connection-oauth-popup.ts";
 import {
   attentionBannerRendersPrimaryAction,
+  connectionRecoveryCopy,
   consolidateAttentionProblems,
 } from "../../../../../dashboard/src/views/app/app-attention-problems.ts";
 
@@ -121,16 +122,45 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     expect(src).toContain('problem().code === "drift_detected"');
     expect(src).toContain("props.canFixConnection === false");
     expect(src).toContain('t("app.problem.connectionOwnerOnly")');
+    expect(src).toContain("connectionRecoveryCopy(problem().connectionStatus)");
+  });
+
+  test("connection recovery distinguishes saved-reference loss from live connection states", () => {
+    expect(connectionRecoveryCopy("missing")).toMatchObject({
+      title: "app.problem.connectionMissingTitle", action: "app.action.chooseConnection",
+    });
+    for (const status of ["expired", "revoked", "error", "pending"] as const) {
+      const copy = connectionRecoveryCopy(status);
+      expect(copy.title).toBe(`app.problem.connection${status[0]!.toUpperCase()}${status.slice(1)}Title`);
+      expect(copy.hint).toBe(`app.problem.connection${status[0]!.toUpperCase()}${status.slice(1)}Hint`);
+      expect(copy.action).toBe("app.action.fixConnection");
+    }
+    expect(connectionRecoveryCopy(undefined)).toMatchObject({
+      title: "app.problem.connection", hint: "app.problem.connectionHint",
+    });
+    expect(ja["apps.state.reconnect"]).toBe("クラウド接続を確認");
+    expect(ja["app.problem.connectionMissingHint"]).not.toContain("再接続すると");
   });
 
   test("AppManageWorkspace wires dismissCapsulePlan (owner-gated), discard draft, canFixConnection, and return URL on scheduled-uninstall /connections link", () => {
     const src = read("views/app/AppManageWorkspace.tsx");
     expect(src).toContain("dismissCapsulePlan(");
     expect(src).toContain("canFixConnection={isOwner()}");
+    expect(src).toContain("if (!isOwner()) return;");
     expect(src).toContain("if (!forApp || !isOwner() || dismissBusy()) return;");
     expect(src).toContain("uninstallConnectionsHref");
     expect(src).toContain("dismissPlan:");
     expect(src).toContain("discardDraft:");
+  });
+
+  test("app connection settings offer a checked replacement or a read-only candidate refresh", () => {
+    const src = read("views/app/AppSettingsSection.tsx");
+    expect(src).toContain("isProviderConnectionCandidate(connection)");
+    expect(src).toContain("const hasUnavailableBinding = () => !props.member && showConnectionControls()");
+    expect(src).toContain('data-testid="app-connection-recovery-actions"');
+    expect(src).toContain("onClick={props.onConnectionsChanged}");
+    expect(src).toContain('href="/connections" target="_blank"');
+    expect(src).toContain("props.onReview(create)");
   });
 
   test("AppListView routes needs_attention tiles to /apps/:id#attention and only overwrites live count on complete page 1", () => {

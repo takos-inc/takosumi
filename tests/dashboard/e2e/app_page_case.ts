@@ -5385,7 +5385,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
         await openAppPane(page, "danger");
         await expect(problems.locator('[data-problem="connection_unavailable"]')).toHaveCount(1);
-        await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("Cloud connection needed");
+        await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("Cloud connection expired");
         const danger = page.getByTestId("app-uninstall");
         const uninstall = danger.getByRole("button", { name: "Uninstall", exact: true });
         await expect(uninstall).toBeEnabled();
@@ -7713,8 +7713,8 @@ function registerPhoneOpenCases() {
       await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
       const problems = page.getByTestId("app-problems");
       await expect(problems.locator(":scope > .ap-problems > article.ap-problem")).toHaveCount(1);
-      await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("Cloud connection needed");
-      await expect(problems.locator('[data-problem="connection_unavailable"]').getByRole("button", { name: "Check connection", exact: true })).toBeVisible();
+      await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("Saved cloud connection unavailable");
+      await expect(problems.locator('[data-problem="connection_unavailable"]').getByRole("button", { name: "Set app connection", exact: true })).toBeVisible();
       await expect(page.getByTestId("app-header").getByRole("button", { name: "Check connection", exact: true })).toHaveCount(0);
       await expect(problems).not.toContainText("provider_auth_failed");
       await expect(problems.locator('[data-problem="capsule_error"]')).toHaveCount(0);

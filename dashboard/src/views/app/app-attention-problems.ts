@@ -8,6 +8,25 @@ import {
   runApplyRequiresRecovery,
   runRequiresStateCheck,
 } from "../../lib/run-errors.ts";
+import type { MessageKey } from "../../i18n/index.ts";
+
+type ConnectionCopy = { readonly title: MessageKey; readonly hint: MessageKey; readonly action: MessageKey };
+const CONNECTION_COPY: Record<NonNullable<CapsuleAppProblem["connectionStatus"]>, ConnectionCopy> = {
+  missing: { title: "app.problem.connectionMissingTitle", hint: "app.problem.connectionMissingHint", action: "app.action.chooseConnection" },
+  expired: { title: "app.problem.connectionExpiredTitle", hint: "app.problem.connectionExpiredHint", action: "app.action.fixConnection" },
+  revoked: { title: "app.problem.connectionRevokedTitle", hint: "app.problem.connectionRevokedHint", action: "app.action.fixConnection" },
+  error: { title: "app.problem.connectionErrorTitle", hint: "app.problem.connectionErrorHint", action: "app.action.fixConnection" },
+  pending: { title: "app.problem.connectionPendingTitle", hint: "app.problem.connectionPendingHint", action: "app.action.fixConnection" },
+};
+
+/** A summary without connection status never claims that reconnecting is the fix. */
+export function connectionRecoveryCopy(status: CapsuleAppProblem["connectionStatus"]): ConnectionCopy {
+  return status ? CONNECTION_COPY[status] : {
+    title: "app.problem.connection",
+    hint: "app.problem.connectionHint",
+    action: "app.action.fixConnection",
+  };
+}
 
 /** Problems the uninstall card tells, not a card of their own. */
 const UNINSTALL_CODES = new Set<CapsuleAppProblem["code"]>([

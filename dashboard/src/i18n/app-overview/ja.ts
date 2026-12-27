@@ -2,6 +2,7 @@
 export const jaAppOverview = {
   "app.accessDenied": "このアプリを管理する権限がありません。共有しているアカウントでサインインしてください。",
   "app.action.fixConnection": "接続を確認する",
+  "app.action.chooseConnection": "接続先を設定する",
   "app.action.fixInterfaceLink": "連携を確認する",
   "app.action.reinstall": "もう一度インストール",
   "app.action.review": "内容を確認",

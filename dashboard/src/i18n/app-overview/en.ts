@@ -4,6 +4,7 @@ import type { jaAppOverview } from "./ja.ts";
 export const enAppOverview: Record<keyof typeof jaAppOverview, string> = {
   "app.accessDenied": "You cannot manage this app. Sign in with an account that has access.",
   "app.action.fixConnection": "Check connection",
+  "app.action.chooseConnection": "Set app connection",
   "app.action.fixInterfaceLink": "Check linked apps",
   "app.action.reinstall": "Install again",
   "app.action.review": "Review",

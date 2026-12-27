@@ -2102,6 +2102,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       { target: "review_drift" },
     );
   const fixConnection = () => {
+    if (!isOwner()) return;
     if (managed() && !app()?.uninstall.scheduled) openSection("connections");
     else if (app()?.uninstall.scheduled) navigate(uninstallConnectionsHref(capsuleId()));
     else navigate("/connections");

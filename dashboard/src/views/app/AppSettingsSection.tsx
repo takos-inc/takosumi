@@ -549,6 +549,9 @@ export default function AppSettingsSection(props: {
   );
   const otherRows = createMemo(() => visibleRows().filter((row) => !row.storeField));
   const rowLabels = createMemo(() => providerRowLabels(rows()));
+  const hasUnavailableBinding = () => !props.member && showConnectionControls() &&
+    rows().some((row) => row.connectionId && !connectionChoices(row.provider, props.connections)
+      .some((candidate) => candidate.id === row.connectionId));
 
   const chooseConnection = (index: number, connectionId: string) => {
     setBindingsDirty(true);
@@ -724,6 +727,19 @@ export default function AppSettingsSection(props: {
             <p class="ap-muted">{t("app.settings.connectionsNone")}</p>
           }>
             <p class="ap-muted">{t("app.settings.connectionsHint")}</p>
+            <Show when={hasUnavailableBinding()}>
+              <div class="ap-settings-connection-recovery" data-testid="app-connection-recovery-actions">
+                <p class="ap-muted">{t("app.settings.savedConnectionUnavailable")}</p>
+                <div class="ap-row-actions">
+                  <Button type="button" variant="secondary" size="sm" onClick={props.onConnectionsChanged}>
+                    {t("app.settings.refreshConnections")}
+                  </Button>
+                  <Button href="/connections" target="_blank" rel="noopener noreferrer" variant="secondary" size="sm">
+                    {t("app.settings.manageConnections")}
+                  </Button>
+                </div>
+              </div>
+            </Show>
             <Index each={rows()}>
               {(row, index) => {
                 const choices = () => connectionChoices(row().provider, props.connections, props.memberConnectionChoices);

@@ -44,7 +44,7 @@ import { locale, t, type MessageKey } from "../../i18n/index.ts";
 import { AppSection } from "./app-ui.tsx";
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
 import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx";
-import { consolidateAttentionProblems, problemKey } from "./app-attention-problems.ts";
+import { connectionRecoveryCopy, consolidateAttentionProblems, problemKey } from "./app-attention-problems.ts";
 import type { AppDangerActionKind } from "./AppDangerSection.tsx";
 
 export { consolidateAttentionProblems, problemKey };
@@ -359,7 +359,7 @@ export default function AppAttentionSection(props: {
             type="button"
             onClick={() => props.actions.fixConnection()}
           >
-            {t("app.action.fixConnection")}
+            {t(connectionRecoveryCopy(problem.connectionStatus).action)}
           </Button>
         );
       case "continue_install":
@@ -444,10 +444,10 @@ export default function AppAttentionSection(props: {
           </Show>
         </Match>
         <Match when={problem().code === "connection_unavailable"}>
-          <strong>{t("app.problem.connection")}</strong>
+          <strong>{t(connectionRecoveryCopy(problem().connectionStatus).title)}</strong>
           <Show
             when={props.canFixConnection === false}
-            fallback={<p>{t("app.problem.connectionHint")}</p>}
+            fallback={<p>{t(connectionRecoveryCopy(problem().connectionStatus).hint)}</p>}
           >
             <p class="ap-detail" data-testid="connection-owner-only">
               {t("app.problem.connectionOwnerOnly")}

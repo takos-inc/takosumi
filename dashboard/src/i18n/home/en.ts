@@ -64,7 +64,7 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "apps.start.titleEmpty": "No apps yet",
   "apps.state.installing": "Installing",
   "apps.state.removalBlocked": "Removal paused · Review",
-  "apps.state.reconnect": "Reconnect cloud",
+  "apps.state.reconnect": "Check cloud connection",
   "apps.state.checkLink": "Review app link",
   "apps.state.checkScreen": "Recover screen",
   "apps.state.checkUpdate": "Update failed · Review",
