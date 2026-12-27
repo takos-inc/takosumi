@@ -91,6 +91,7 @@ export { readBoundedResponseBytes, RunnerArtifactSizeLimitError };
 const DEFAULT_PLAN_ARTIFACT_BUCKET = "takos-artifacts";
 const PLAN_ARTIFACT_CONTENT_TYPE = "application/vnd.opentofu.plan";
 const PROVIDER_LOCKFILE_CONTENT_TYPE = "application/vnd.opentofu.lock.hcl";
+const PROVIDER_LOCK_RESTORE_HEADER = "x-takosumi-provider-lock-restore-digest";
 const STATE_ARTIFACT_CONTENT_TYPE = "application/json";
 const EXECUTION_EVIDENCE_CONTENT_TYPE = "application/json";
 const SOURCE_ARCHIVE_CONTENT_TYPE = "application/zstd";
@@ -102,7 +103,7 @@ const RUNNER_REQUEST_HEADER_ALLOWLIST = new Set(["content-type"]);
 const PRIVATE_EXECUTION_ORIGIN = "https://execution.internal";
 const PRIVATE_EXECUTION_PATH = /^\/v1\/(?:organizations\/org_ts_[a-f0-9]{32}\/)?tasks\/([a-f0-9]{64})\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\/relay$/u;
 const PRIVATE_EXECUTION_TOKEN = /^[a-f0-9]{64}$/u;
-const REMOTE_GUEST_PATH = /^\/runs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:\/(?:artifacts\/(?:tfplan|tfplan-json|tf-lockfile|tfstate|source-archive)|source-archive\/restore|plan-state-metadata|credentials|private-run-files|progress))?$/u;
+const REMOTE_GUEST_PATH = /^\/runs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:\/(?:artifacts\/(?:tfplan|tfplan-json|tf-lockfile|tfstate|source-archive)|(?:source-archive|provider-lockfile)\/restore|plan-state-metadata|credentials|private-run-files|progress))?$/u;
 export type RemoteRunnerTarget = {
   readonly baseUrl: URL;
   readonly authToken: string;
@@ -169,7 +170,7 @@ function privateGuestMethodAllowed(path: string, method: string, runIds: Readonl
   if (suffix === "/credentials" || suffix === "/private-run-files")
     return method === "GET" || method === "PUT";
   if (suffix === "/plan-state-metadata") return method === "POST";
-  if (suffix === "/source-archive/restore") return method === "PUT";
+  if (suffix === "/source-archive/restore" || suffix === "/provider-lockfile/restore") return method === "PUT";
   if (suffix === "/artifacts/tfplan" || suffix === "/artifacts/tfstate")
     return method === "GET" || method === "PUT";
   return method === "GET";
@@ -191,6 +192,12 @@ export async function forwardRemoteRunnerRequest(
     "x-takosumi-private-run-files-sequence"]) {
     const value = request.headers.get(key);
     if (value !== null) headers.set(key, value);
+  }
+  // The outer request allowlist strips caller-supplied proof. Only the
+  // relay's acknowledged restore can set it on this private command.
+  if (target.privateBinding && request.method === "POST" && /^\/runs\/[^/]+$/u.test(source.pathname)) {
+    const digest = request.headers.get(PROVIDER_LOCK_RESTORE_HEADER);
+    if (digest && /^sha256:[0-9a-f]{64}$/u.test(digest)) headers.set(PROVIDER_LOCK_RESTORE_HEADER, digest);
   }
   headers.set("authorization", `Bearer ${target.authToken}`);
   const url = target.privateBinding
@@ -871,6 +878,7 @@ type RunnerRestoreClaimResult =
 
 export interface OpenTofuRunnerRelayOptions {
   readonly requirePlanUpload?: boolean;
+  readonly restoreReviewedLock?: boolean;
   readonly containerRuntimeAvailable?: boolean;
 }
 
@@ -2844,6 +2852,7 @@ export const createOpenTofuRunnerRelayClass = (
         assertRawOutputRefForScope(stateScope, applyRunId, rawOutputRef);
       }
     }
+    let restoredLock: string | undefined;
     let dispatchBody: string | undefined;
     const dispatchRequest = () => {
       if (dispatchBody === undefined) {
@@ -2881,6 +2890,7 @@ export const createOpenTofuRunnerRelayClass = (
         dispatchBody = updated ? JSON.stringify(envelope) : bodyText;
       }
       const headers = runnerRequestHeaders(request);
+      if (restoredLock) headers.set(PROVIDER_LOCK_RESTORE_HEADER, restoredLock);
       if (runDeadlineAt !== undefined) {
         // Relative, computed at the moment of forwarding: the container never
         // compares its clock with this one.
@@ -3072,9 +3082,11 @@ export const createOpenTofuRunnerRelayClass = (
           runId, envelope.request, url,
           separateExecution ? reviewedPlanId : undefined,
         );
-        await this.#verifyReviewedProviderLockfileWithoutRestore(
-          reviewedPlanId,
-          envelope.request,
+        restoredLock = await this.#prepareReviewedProviderLockfile(
+          reviewedPlanId, envelope.request,
+          this.#remoteRunnerTarget?.privateBinding || options.restoreReviewedLock
+            ? { id: runId, url, signal: request.signal }
+            : undefined,
         );
       }
       if (stateScope) {
@@ -5399,13 +5411,14 @@ export const createOpenTofuRunnerRelayClass = (
     return parseRunnerStateMetadata(metadataBytes);
   }
 
-  // Compatibility image release: preserve the reviewed artifact authority
-  // check before dispatch, but do not PUT to the old runner's missing route.
-  // The image independently fences the post-init digest before provider work.
-  async #verifyReviewedProviderLockfileWithoutRestore(
+  // The archived bytes belong to the reviewed Plan. The workspace belongs
+  // to this execution and may be a fresh container with a different ID.
+  // Older local proxies only support post-init digest verification.
+  async #prepareReviewedProviderLockfile(
     runId: string,
     requestPayload: unknown,
-  ): Promise<void> {
+    guest?: { readonly id: string; readonly url: URL; readonly signal: AbortSignal },
+  ): Promise<string | undefined> {
     const planRun = recordField(requestPayload, "planRun");
     if (!planRun) return;
     const rawArtifact = planRun.providerLockArtifact;
@@ -5463,12 +5476,30 @@ export const createOpenTofuRunnerRelayClass = (
         "reviewed Plan provider lock ref does not match Plan artifact",
       );
     }
-    await this.#readProviderLockfilePlaintext(
+    const bytes = await this.#readProviderLockfilePlaintext(
       expectedKey,
       runId,
       expectedDigest,
       expectedSize,
     );
+    if (!guest) return;
+    const ack = await this.#containerFetch(
+      new Request(new URL(`/runs/${encodeURIComponent(guest.id)}/provider-lockfile/restore`, guest.url), {
+        method: "PUT",
+        headers: { "content-type": PROVIDER_LOCKFILE_CONTENT_TYPE },
+        body: toArrayBuffer(bytes),
+        signal: guest.signal,
+      }),
+    );
+    if (ack.status !== 200) {
+      await ack.body?.cancel().catch(() => {});
+      throw new Error("Reviewed provider lockfile was not accepted");
+    }
+    const proof = await readJsonObject(ack, 4096);
+    if (proof.runId !== guest.id || proof.digest !== expectedDigest || proof.sizeBytes !== expectedSize) {
+      throw new Error("Reviewed provider lockfile acknowledgement mismatch");
+    }
+    return expectedDigest;
   }
 
   async #readPlanArtifact(
@@ -5621,7 +5652,7 @@ export const createOpenTofuRunnerRelayClass = (
 
 const ConnectionRelayBase = createOpenTofuRunnerRelayClass(
   LocalContainerRuntime,
-  { requirePlanUpload: true },
+  { requirePlanUpload: true, restoreReviewedLock: true },
 );
 
 /** The connection owns the isolated task. Keep all durable storage and

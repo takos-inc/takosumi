@@ -42,27 +42,31 @@ origins, IDs, and secrets belong to operator state outside the repository.
 
 ## Exact Plan lockfile rollout boundary
 
-The reviewed provider lockfile optimization has a private DO-to-runner protocol.
-The main integration candidate is rollout stage A: before dispatch, the DO
-validates the Plan/artifact identity and reads the exact encrypted-R2 lock bytes,
-but does not PUT them to the runner or send a restore marker. The compatible
-runner therefore keeps the historical `tofu init` path for this stage and
-compares the resulting `.terraform.lock.hcl` SHA-256 with the Plan's recorded
-digest **before** provider apply. A mismatch fails
-closed; once dispatch has been recorded, the Run is indeterminate and must not
-be automatically retried. A digest-only historical Plan uses the same post-init
-check; an explicitly provider-free Plan has no lock digest to check.
+A Plan and its Apply or Destroy can run in different containers. The private
+execution binding and connection-backed relay validate the encrypted Plan and
+lockfile against the original Plan ID. They restore the exact lockfile into
+the new execution workspace and check the returned Run ID, digest, and byte
+count. Only a matching acknowledgement lets the relay attach
+`x-takosumi-provider-lock-restore-digest` to the command. A caller cannot
+supply this marker. The Runner checks it against both the Plan and the
+restored bytes and uses `tofu init -lockfile=readonly`. A missing or mismatched
+acknowledgement stops preparation before dispatch. A provider-free Plan needs
+no lockfile. A historical digest-only Plan must pass the post-init digest check.
 
-The later stage B protocol adds the runner restore endpoint and marker. For
-Apply/Destroy with a lock artifact, the stage B DO PUTs exact encrypted-R2 bytes
-to the runner, checks the returned digest and size, and only then sends
-`x-takosumi-provider-lock-restore-digest` on dispatch. The runner accepts that
-marker only when it equals the Plan digest and the restored bytes match; it then
-runs `tofu init -lockfile=readonly`. Missing restored bytes never authorize
-legacy mode when the marker is present. Stage B is not activated by this
-integration candidate; it must follow the image-convergence sequence below.
+For an external execution destination, verify the pinned image supports
+`PUT /runs/{guestId}/provider-lockfile/restore` and the transport forwards
+the acknowledgement and the marker. Update the connection's task host
+before its client, holding new mutations if necessary. The route accepts
+only the selected task's own guest workspace. A generated root needs
+this transfer even when the repository already includes a lockfile in
+the child module.
 
-This protocol requires **two dependent source commits and two release stages**.
+The older local proxy and built-in Container path retain the stage A
+behavior while older images are supported. They check the post-init digest
+before provider work. A generic rejection after dispatch still requires
+reconciliation before a retry.
+
+For the built-in Container, stage the image and the relay in separate releases.
 The owner release plan pins the current remote default-branch tip, so an image
 built from a combined runner-plus-new-DO commit cannot be paired with a
 predecessor Worker commit in a production plan. Commit A must contain the

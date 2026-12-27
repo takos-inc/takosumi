@@ -1486,7 +1486,8 @@ for (const action of ["apply", "destroy"] as const) {
     };
     const planArtifact = await seal(planKey, PLAN_BYTES);
     const lock = await seal(lockKey, new TextEncoder().encode('provider "' + provider + '" {}\n'));
-    for (const mismatch of ["identity", "plan", "lock", "none"]) {
+    const marker = "x-takosumi-provider-lock-restore-digest";
+    for (const mismatch of ["identity", "plan", "lock", "wrongRun", "wrongDigest", "wrongLength", "lost", "none"]) {
       const reached: string[] = [];
       const binding = {
         async fetch(req: Request) {
@@ -1500,11 +1501,23 @@ for (const action of ["apply", "destroy"] as const) {
             assert.deepEqual(new Uint8Array(await req.arrayBuffer()), PLAN_BYTES);
             return Response.json({ ok: true });
           }
+          if (path === `/runs/${id}/provider-lockfile/restore`) {
+            assert.equal(req.method, "PUT");
+            assert.equal(req.headers.get(marker), null);
+            assert.equal(await req.text(), 'provider "' + provider + '" {}\n');
+            if (mismatch === "lost") return new Response(null, { status: 503 });
+            return Response.json({
+              runId: mismatch === "wrongRun" ? planId : id,
+              digest: mismatch === "wrongDigest" ? PLAN_DIGEST : lock.digest,
+              sizeBytes: lock.sizeBytes + Number(mismatch === "wrongLength"),
+            });
+          }
           if (path === `/runs/${id}/plan-state-metadata`) {
             assert.equal(req.headers.get("x-takosumi-plan-digest"), PLAN_DIGEST);
             return Response.json({ lineage: "", serial: 0 });
           }
           if (path === `/runs/${id}` && req.method === "POST") {
+            assert.equal(req.headers.get(marker), lock.digest);
             return Response.json({ status: "succeeded", exitCode: 0, outputs: {},
               providerInstallation: [{ provider, mirrored: false, installationMethod: "direct",
                 attested: true, installedDigest: FIXTURE_PROVIDER_ARTIFACT_DIGEST }] });
@@ -1520,6 +1533,7 @@ for (const action of ["apply", "destroy"] as const) {
       } as unknown as CloudflareWorkerEnv);
       const response = await runner.fetch(new Request(`https://opentofu-runner.internal/runs/${id}`, {
         method: "POST", headers: { "content-type": "application/json",
+          [marker]: PLAN_DIGEST,
           [REMOTE_RUNNER_URL_HEADER]: "https://execution.internal" + target, [REMOTE_RUNNER_AUTH_HEADER]: "d".repeat(64) },
         body: JSON.stringify({ kind: "takosumi.opentofu-run@v1", action, runId: id, request: {
           applyRun: { id, planRunId: mismatch === "identity" ? "plan_other" : planId },
@@ -1547,6 +1561,9 @@ for (const action of ["apply", "destroy"] as const) {
       assert.deepEqual(dispatched, ["POST /runs/" + id]);
       assert.ok(fixture.state.body(fixture.stateScope.stateRef));
       assert.ok(reached.includes("PUT /runs/" + id + "/artifacts/tfplan"));
+      const transfer = "PUT /runs/" + id + "/provider-lockfile/restore";
+      assert.equal(reached.filter(call => call === transfer).length, 1);
+      assert(reached.indexOf(transfer) < reached.indexOf(dispatched[0]!));
     }
   });
 }
