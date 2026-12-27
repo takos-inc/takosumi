@@ -147,6 +147,7 @@ import {
   requireWorkspaceAccess,
   resolveProviderBindings,
   type ControlDispatchContext,
+  type InstallPreparationInput,
 } from "./shared.ts";
 import { mayApproveInterfaceProvider, requireAppAccess, requireResourceAccess } from "./app-authorization.ts";
 import { newInstallName, repositorySourceName } from "./install-names.ts";
@@ -355,10 +356,32 @@ export async function handleWorkspaceInstallPlans(
         ctx.request,
       );
     }
+    // The durable row is the only start authority. A replay, GET, or an
+    // uncertain create result must never schedule a second preparation.
+    const wantsBackgroundPreparation = created.status === "created" &&
+      created.plan.operatorExecutionReview?.installBudget?.createWhenReady?.completeInBackground === true;
+    let acceptedPreparation: "active" | "unknown" | null | undefined =
+      wantsBackgroundPreparation ? null : undefined;
+    if (created.status === "created" && created.plan.id === attemptPlan.id &&
+      created.plan.requestDigest === attemptPlan.requestDigest &&
+      created.plan.createdAt === attemptPlan.createdAt &&
+      wantsBackgroundPreparation &&
+      ctx.session.requireCurrentMembership === true && ctx.session.requiredAccess === "write" &&
+      !!ctx.session.federatedGrantSid &&
+      ctx.session.reauthorizeBearer && await ctx.session.reauthorizeBearer() === "current") {
+      try {
+        acceptedPreparation = await ctx.session.installPreparation?.start({ installPlanId: created.plan.id,
+          requestDigest: created.plan.requestDigest, createdAt: created.plan.createdAt });
+      } catch {
+        // A lost dispatch acknowledgement can still have queued the job.
+        acceptedPreparation = "unknown";
+      }
+    }
     return await installPlanJson(
       ctx,
       created.plan,
       created.status === "created" ? 201 : 200,
+      acceptedPreparation,
     );
   }
   const request = parsed!;
@@ -630,6 +653,12 @@ export async function handleInstallPlans(
       403,
       ctx.request,
     );
+  }
+  if ((method === "PATCH" || segments[2] === "reconcile") &&
+    await backgroundPreparationStatus(ctx, plan)) {
+    return errorJson("install_preparation_in_progress",
+      "Preparation is still running or its result is unknown. Read this install before continuing.",
+      409, ctx.request);
   }
 
   if (segments.length === 2) {
@@ -1408,7 +1437,8 @@ async function paidInstallBudgetAtCreate(
   return { totalMaximumMicros: 200_000, planApplyPriceReviewId: review.planApplyPriceReviewId,
     capsuleId, planRunId,
     ...(acknowledged.createWhenReady === true && createScope && installSource
-      ? { createWhenReady: { scope: createScope, installSource } } : {}) };
+      ? { createWhenReady: { scope: createScope, installSource,
+          ...(acknowledged.completeInBackground === true ? { completeInBackground: true as const } : {}) } } : {}) };
 }
 
 async function customerPreparationAtCreate(
@@ -1925,6 +1955,8 @@ async function answerInstallAttempt(
   const now = new Date().toISOString();
   let next: StoredGitInstallPlan = {
     ...observed,
+    ...(observed.operatorExecutionReview?.installBudget?.createWhenReady?.completeInBackground
+      ? { backgroundPreparationCutoff: true as const } : {}),
     generation: observed.generation + 1,
     updatedAt: now,
     // Once creation started a Capsule may exist; such an attempt never expires.
@@ -2107,6 +2139,7 @@ async function continueInstallAttempt(
   installWhenReady: boolean,
   planReview: GitInstallPlanApplyReviewAcknowledgment | undefined,
   customerConsent: GitInstallCustomerExecutionConsent | undefined,
+  backgroundPreparation = false,
 ): Promise<Response> {
   if (observed.awaitingInput !== "inputs") {
     return errorJson(
@@ -2314,7 +2347,7 @@ async function continueInstallAttempt(
     );
   }
   if (result.status === "conflict") return generationConflict(ctx);
-  return await runTransientCreation(ctx, result.plan, leaseToken, variables, installWhenReady);
+  return await runTransientCreation(ctx, result.plan, leaseToken, variables, installWhenReady, backgroundPreparation);
 }
 
 function autoInterfaceCandidateSnapshot(rows: readonly GitInstallPlanInterfaceRequirement[]) {
@@ -2377,6 +2410,7 @@ async function runTransientCreation(
   leaseToken: string,
   variables: Readonly<Record<string, JsonValue>>,
   installWhenReady: boolean,
+  backgroundPreparation = false,
 ): Promise<Response> {
   let outcome: StoredGitInstallPlan;
   try {
@@ -2414,7 +2448,7 @@ async function runTransientCreation(
   // A plain PATCH, a later reconcile, a lost response or an idempotent replay
   // cannot arm a second Plan. No input values or session credentials are saved.
   if (installWhenReady && completed.plan.phase === "planning" && !completed.plan.diagnostic) {
-    return await reconcileInstallPlan(ctx, completed.plan, true);
+    return await reconcileInstallPlan(ctx, completed.plan, true, backgroundPreparation);
   }
   return await installPlanJson(ctx, completed.plan);
 }
@@ -2497,6 +2531,7 @@ async function reconcileInstallPlan(
   ctx: ControlDispatchContext,
   observed: StoredGitInstallPlan,
   installWhenReady = false,
+  backgroundPreparation = false,
 ): Promise<Response> {
   if (
     observed.phase === "reviewable" || observed.phase === "failed" ||
@@ -2506,7 +2541,7 @@ async function reconcileInstallPlan(
   ) {
     return await installPlanJson(ctx, observed);
   }
-  await ensureAutoConnectedTakoformPresets(ctx).catch(() => false);
+  if (!backgroundPreparation) await ensureAutoConnectedTakoformPresets(ctx).catch(() => false);
   // Rows written before management-epoch persistence are terminal-read
   // compatible only. Never recapture a newer authority for a nonterminal
   // legacy coordinator, because that would bless stale preparation.
@@ -2587,15 +2622,19 @@ async function reconcileInstallPlan(
     }
   }
   const settled = reopenUserFixableFailure(outcome.plan);
+  const finalPlan = !backgroundPreparation &&
+      acquired.plan.operatorExecutionReview?.installBudget?.createWhenReady?.completeInBackground
+    ? { ...settled, backgroundPreparationCutoff: true as const }
+    : settled;
   const completed = await ctx.operations.gitInstallPlans.completeReconcile({
     id: observed.id,
     expectedGeneration: acquired.plan.generation,
     leaseToken: acquired.leaseToken,
     // Coordinator activity keeps an attempt alive before its Capsule exists;
     // only idleness expires it.
-    plan: attemptCanExpire(settled) && settled.expiresAt !== undefined
-      ? { ...settled, expiresAt: attemptExpiry(settled.updatedAt) }
-      : settled,
+    plan: attemptCanExpire(finalPlan) && finalPlan.expiresAt !== undefined
+      ? { ...finalPlan, expiresAt: attemptExpiry(finalPlan.updatedAt) }
+      : finalPlan,
   });
   if (completed.status === "not_found") {
     return errorJson("not_found", "Install plan not found.", 404);
@@ -2609,6 +2648,81 @@ async function reconcileInstallPlan(
     );
   }
   return await installPlanJson(ctx, completed.plan, outcome.retryable ? 202 : 200);
+}
+
+/** One grant-rechecked step for the trusted preparation owner. Never an HTTP route. */
+export async function advanceReviewedInstallPreparation(
+  ctx: ControlDispatchContext, input: InstallPreparationInput,
+): Promise<"pending" | "finished" | "paused"> {
+  const session = ctx.session;
+  if (session.credential !== "session" || session.requireCurrentMembership !== true ||
+    session.requiredAccess !== "write" || !session.reauthorizeBearer ||
+    ctx.request.headers.has("cookie") || ctx.request.headers.has("authorization") ||
+    ctx.request.body !== null || ctx.url.search !== "" ||
+    session.workspaceId !== undefined || session.appIds !== undefined ||
+    await session.reauthorizeBearer() !== "current") return "paused";
+  const plan = await ctx.operations.gitInstallPlans.get(input.installPlanId);
+  const approved = plan?.operatorExecutionReview?.installBudget?.createWhenReady;
+  if (!plan || !approved?.completeInBackground ||
+    plan.requestDigest !== input.requestDigest || plan.createdAt !== input.createdAt ||
+    plan.createdBy !== session.subject || plan.actorSubject !== session.subject ||
+    plan.delegateCapsuleId || plan.mode !== "attempt" || plan.operation !== "install" ||
+    plan.backgroundPreparationCutoff === true ||
+    !plan.workspaceManagementAuthority ||
+    plan.source.url !== approved.installSource.url ||
+    plan.source.ref !== approved.installSource.ref ||
+    plan.source.path !== approved.installSource.path ||
+    approved.installSource.ref !== approved.scope.sourceCommit ||
+    attemptIsExpired(plan, Date.now())) return "paused";
+  if (plan.phase === "reviewable") {
+    return plan.capsuleId === deterministicInitialCapsuleId(plan.id) &&
+        plan.planRunId === deterministicPlanRunId(plan.id) ? "finished" : "paused";
+  }
+  if (plan.creationAttempted || plan.capsuleId || plan.planRunId) return "paused";
+  if (plan.phase !== "syncing_source" && plan.phase !== "compiling_install" &&
+    plan.phase !== "analyzing_compatibility" && plan.phase !== "awaiting_input") return "paused";
+  try {
+    const current = await ctx.operations.workspaces.captureManagementAuthority(plan.workspaceId);
+    if (current.managementState !== "active" ||
+      current.managementEpoch !== plan.workspaceManagementAuthority.managementEpoch) return "paused";
+    const access = await requireResourceAccess({ operations: ctx.operations, store: ctx.store,
+      session, workspaceId: plan.workspaceId, action: "update" });
+    if (!access.ok || await session.reauthorizeBearer() !== "current") return "paused";
+    if (plan.sourceSnapshotId) {
+      if (!plan.sourceId) return "paused";
+      const snapshot = await sourceSnapshotById(ctx.operations, plan.sourceId, plan.sourceSnapshotId);
+      if (snapshot.workspaceId !== plan.workspaceId ||
+        snapshot.resolvedCommit !== approved.scope.sourceCommit ||
+        snapshot.url !== approved.installSource.url ||
+        snapshot.ref !== approved.installSource.ref ||
+        snapshot.path !== approved.installSource.path) return "paused";
+    }
+    let result: Response;
+    if (plan.phase === "awaiting_input") {
+      if (plan.awaitingInput !== "inputs" || !canRequestBackgroundInstall(ctx, plan) ||
+        !await initialCreateScopeForPlan(ctx, plan, false) ||
+        await session.reauthorizeBearer() !== "current") return "paused";
+      result = await continueInstallAttempt(ctx, plan, {
+        ...plan, generation: plan.generation + 1, updatedAt: new Date().toISOString(),
+        expiresAt: attemptExpiry(new Date().toISOString()),
+      }, {}, [], true, undefined, undefined, true);
+    } else {
+      result = await reconcileInstallPlan(ctx, plan, false, true);
+    }
+    // A lost acknowledgement, lease conflict, or retryable outcome is not
+    // permission for an autonomous retry. The person can inspect it safely.
+    if (result.status !== 200 || await session.reauthorizeBearer() !== "current") return "paused";
+    const updated = await ctx.operations.gitInstallPlans.get(plan.id);
+    if (!updated || updated.createdAt !== input.createdAt ||
+      updated.requestDigest !== input.requestDigest || updated.actorSubject !== session.subject) return "paused";
+    if (updated.phase === "reviewable") return "finished";
+    if (updated.phase === "syncing_source" || updated.phase === "compiling_install" ||
+      updated.phase === "analyzing_compatibility") return "pending";
+    return updated.phase === "awaiting_input" && updated.awaitingInput === "inputs" &&
+        !updated.creationAttempted ? "pending" : "paused";
+  } catch {
+    return "paused";
+  }
 }
 
 interface AdvanceOutcome {
@@ -4027,6 +4141,27 @@ function canRequestBackgroundInstall(ctx: ControlDispatchContext, plan: StoredGi
     !!operations.getApplyRun;
 }
 
+/** A private status read. Neither a GET nor a keyed replay can wake a job. */
+async function backgroundPreparationStatus(
+  ctx: ControlDispatchContext, plan: StoredGitInstallPlan,
+): Promise<"active" | "unknown" | undefined> {
+  if (!plan.operatorExecutionReview?.installBudget?.createWhenReady?.completeInBackground ||
+    plan.mode !== "attempt" || plan.operation !== "install" ||
+    plan.createdBy !== ctx.session.subject || plan.actorSubject !== ctx.session.subject ||
+    ctx.session.credential !== "session" || ctx.session.requireCurrentMembership !== true ||
+    !ctx.session.federatedGrantSid || !ctx.session.reauthorizeBearer ||
+    !ctx.session.installPreparation ||
+    plan.phase === "reviewable" || plan.phase === "failed" || plan.phase === "discarded") return undefined;
+  if (await ctx.session.reauthorizeBearer() !== "current") return undefined;
+  try {
+    const status = await ctx.session.installPreparation.status(plan.id);
+    if (await ctx.session.reauthorizeBearer() !== "current") return undefined;
+    return status === "active" || status === "unknown" ? status : undefined;
+  } catch {
+    return "unknown";
+  }
+}
+
 /** A fixed release, one current deployment connection, and no unreviewed input surface. */
 async function initialCreateScopeForPlan(
   ctx: ControlDispatchContext, plan: StoredGitInstallPlan, confirmed: boolean,
@@ -4533,7 +4668,7 @@ function parseCreateAttemptRequest(
 function executionReviewValue(value: unknown): GitInstallExecutionReviewAcknowledgment | undefined {
   if (!isRecord(value) || !hasOnlyKeys(value, [
     "runnerProfileId", "runnerPreferenceRevision", "payer", "priceReviewId", "acknowledged",
-    "totalInstallMaximumMicros", "createWhenReady",
+    "totalInstallMaximumMicros", "createWhenReady", "completeInBackground",
   ]) || typeof value.runnerProfileId !== "string" || !RUNNER_CHOICE.test(value.runnerProfileId) ||
     typeof value.runnerPreferenceRevision !== "number" ||
     !Number.isSafeInteger(value.runnerPreferenceRevision) || value.runnerPreferenceRevision < 0 ||
@@ -4541,7 +4676,9 @@ function executionReviewValue(value: unknown): GitInstallExecutionReviewAcknowle
     typeof value.priceReviewId !== "string" || !PRICE_REVIEW_ID.test(value.priceReviewId) ||
     (value.totalInstallMaximumMicros !== undefined && value.totalInstallMaximumMicros !== 200_000) ||
     (value.createWhenReady !== undefined &&
-      (value.createWhenReady !== true || value.totalInstallMaximumMicros !== 200_000))) return undefined;
+      (value.createWhenReady !== true || value.totalInstallMaximumMicros !== 200_000)) ||
+    (value.completeInBackground !== undefined &&
+      (value.completeInBackground !== true || value.createWhenReady !== true))) return undefined;
   return {
     runnerProfileId: value.runnerProfileId,
     runnerPreferenceRevision: value.runnerPreferenceRevision,
@@ -4550,6 +4687,7 @@ function executionReviewValue(value: unknown): GitInstallExecutionReviewAcknowle
     acknowledged: true,
     ...(value.totalInstallMaximumMicros === 200_000 ? { totalInstallMaximumMicros: 200_000 } : {}),
     ...(value.createWhenReady === true ? { createWhenReady: true } : {}),
+    ...(value.completeInBackground === true ? { completeInBackground: true } : {}),
   };
 }
 
@@ -5336,8 +5474,14 @@ async function installPlanJson(
   ctx: ControlDispatchContext,
   stored: StoredGitInstallPlan,
   status = 200,
+  acceptedPreparation?: "active" | "unknown" | null,
 ): Promise<Response> {
-  return json(await installPlanResponseFor(ctx, stored, true), status, {
+  const projected = await installPlanResponseFor(ctx, stored, true);
+  const { backgroundPreparation: observedPreparation, ...withoutPreparation } = projected;
+  const body = acceptedPreparation === null ? withoutPreparation
+    : acceptedPreparation ? { ...projected, backgroundPreparation: acceptedPreparation }
+    : observedPreparation ? projected : withoutPreparation;
+  return json(body, status, {
     "cache-control": "no-store",
   });
 }
@@ -5432,17 +5576,20 @@ async function installPlanResponseFor(
             planExecutionReview.priceReviewId === budget.planApplyPriceReviewId
           ? { planExecutionPreapproved: true as const } : {}) }
     : reviewed;
-  if (backgroundInstall) return { ...budgeted, backgroundInstall };
+  const backgroundPreparation = direct ? await backgroundPreparationStatus(ctx, stored) : undefined;
+  const withPreparation = backgroundPreparation
+    ? { ...budgeted, backgroundPreparation } : budgeted;
+  if (backgroundInstall) return { ...withPreparation, backgroundInstall };
   if (direct && !invalidated && canRequestBackgroundInstall(ctx, stored)) {
-    if (!stored.options.runnerProfileId) return { ...budgeted, canInstallInBackground: true };
+    if (!stored.options.runnerProfileId) return { ...withPreparation, canInstallInBackground: true };
     if (planExecutionReview?.status === "ready" &&
       planExecutionReview.priceReviewId === budget?.planApplyPriceReviewId &&
       await initialCreateScopeForPlan(ctx, stored, false) &&
       await ctx.session.reauthorizeBearer?.() === "current") {
-      return { ...budgeted, canInstallInBackground: true, canCreateInBackground: true };
+      return { ...withPreparation, canInstallInBackground: true, canCreateInBackground: true };
     }
   }
-  return budgeted;
+  return withPreparation;
 }
 
 async function committedReviewSummary(

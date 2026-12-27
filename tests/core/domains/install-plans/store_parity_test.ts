@@ -34,6 +34,7 @@ test("paid pre-install review evidence is private and immutable across coordinat
   const accepted: StoredGitInstallPlan = {
     ...plan("ip_paid_review", "digest_paid_review"),
     mode: "attempt",
+    backgroundPreparationCutoff: true,
     options: { runnerProfileId: "opentofu-default" },
     operatorExecutionReview: {
       scope: "account", runnerProfileId: "opentofu-default",
@@ -44,10 +45,14 @@ test("paid pre-install review evidence is private and immutable across coordinat
           sourceCommit: "a".repeat(40), connectionId: "conn_cloudflare01",
           allowedResources: [{ providerSource: "registry.opentofu.org/takos-inc/edge", type: "edge_worker" }],
           maxAdditions: 1 },
-          installSource: { url: "https://github.com/takos/example", ref: "main", path: ".", modulePath: "." } } },
+          installSource: { url: "https://github.com/takos/example", ref: "main", path: ".", modulePath: "." },
+          completeInBackground: true } },
     },
   };
   expect(publicGitInstallPlan(accepted)).not.toHaveProperty("operatorExecutionReview");
+  expect(publicGitInstallPlan(accepted)).not.toHaveProperty("backgroundPreparationCutoff");
+  expect(() => assertImmutableScope(accepted, { ...accepted, backgroundPreparationCutoff: undefined }))
+    .toThrow("immutable request scope changed");
   expect(() => assertImmutableScope(accepted, { ...accepted,
     operatorExecutionReview: { ...accepted.operatorExecutionReview!,
       installBudget: { ...accepted.operatorExecutionReview!.installBudget!,
@@ -130,6 +135,7 @@ test("Git install-plan store has idempotency and CAS parity", async () => {
       const budgetPlan: StoredGitInstallPlan = {
         ...plan(`budget_${index}`, `budget_digest_${index}`),
         idempotencyKeyHash: `budget_key_${index}`, mode: "attempt",
+        backgroundPreparationCutoff: true,
         options: { runnerProfileId: "opentofu-default" },
         operatorExecutionReview: { scope: "account", runnerProfileId: "opentofu-default",
           runnerPreferenceRevision: 1, priceReviewId: "review-source-01",
@@ -139,12 +145,15 @@ test("Git install-plan store has idempotency and CAS parity", async () => {
               sourceCommit: "a".repeat(40), connectionId: "conn_cloudflare01",
               allowedResources: [{ providerSource: "registry.opentofu.org/takos-inc/edge", type: "edge_worker" }],
               maxAdditions: 1 },
-              installSource: { url: "https://github.com/takos/example", ref: "main", path: ".", modulePath: "." } } } },
+              installSource: { url: "https://github.com/takos/example", ref: "main", path: ".", modulePath: "." },
+              completeInBackground: true } } },
       };
       expect((await store.create(budgetPlan)).status).toBe("created");
       expect((await store.get(budgetPlan.id))?.operatorExecutionReview?.installBudget)
         .toEqual(budgetPlan.operatorExecutionReview?.installBudget);
+      expect((await store.get(budgetPlan.id))?.backgroundPreparationCutoff).toBe(true);
       expect(publicGitInstallPlan((await store.get(budgetPlan.id))!)).not.toHaveProperty("operatorExecutionReview");
+      expect(publicGitInstallPlan((await store.get(budgetPlan.id))!)).not.toHaveProperty("backgroundPreparationCutoff");
       const active = {
         ...plan(`source_reference_${index}`, `source_reference_digest_${index}`),
         idempotencyKeyHash: `source_reference_key_${index}`,

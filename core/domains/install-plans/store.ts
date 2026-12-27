@@ -78,6 +78,8 @@ export interface GitInstallAttemptFacts {
 export interface StoredGitInstallPlan extends GitInstallPlan {
   /** Exact actor boundary used for idempotency; not projected separately. */
   readonly actorSubject: string;
+  /** A manual answer/reconcile ended this attempt's unattended preparation. */
+  readonly backgroundPreparationCutoff?: true;
   /** Private, value-free proof of the creator's reviewed paid pre-install choice. */
   readonly operatorExecutionReview?: {
     readonly scope: "account" | "workspace";
@@ -94,6 +96,8 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
         readonly scope: InitialInstallCreateScope;
         readonly installSource: { readonly url: string; readonly ref: string;
           readonly path: string; readonly modulePath: string };
+        /** Explicit initial POST only; never inferred from a legacy consent. */
+        readonly completeInBackground?: true;
       };
     };
   };
@@ -378,6 +382,7 @@ export function assertTransitionGitInstallPlanInput(
     current.id !== next.id ||
     current.workspaceId !== next.workspaceId ||
     current.actorSubject !== next.actorSubject ||
+    (current.backgroundPreparationCutoff === true && next.backgroundPreparationCutoff !== true) ||
     current.delegateCapsuleId !== next.delegateCapsuleId ||
     current.idempotencyKeyHash !== next.idempotencyKeyHash ||
     !sameWorkspaceManagementAuthority(
@@ -1015,6 +1020,7 @@ export function isReconcileableGitInstallPlanPhase(
 export function publicGitInstallPlan(plan: StoredGitInstallPlan): GitInstallPlan {
   const {
     actorSubject: _actorSubject,
+    backgroundPreparationCutoff: _backgroundPreparationCutoff,
     operatorExecutionReview: _operatorExecutionReview,
     operatorPlanApplyApproval: _operatorPlanApplyApproval,
     operatorRevisionApproval: _operatorRevisionApproval,
@@ -1056,6 +1062,7 @@ export function assertImmutableScope(
     current.id !== next.id ||
     current.workspaceId !== next.workspaceId ||
     current.actorSubject !== next.actorSubject ||
+    (current.backgroundPreparationCutoff === true && next.backgroundPreparationCutoff !== true) ||
     current.delegateCapsuleId !== next.delegateCapsuleId ||
     current.idempotencyKeyHash !== next.idempotencyKeyHash ||
     !sameWorkspaceManagementAuthority(

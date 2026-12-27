@@ -3,6 +3,8 @@ import { expect, test } from "bun:test";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { connectionRequirements, userActionFor } from "../../../../accounts/service/src/control/install-attempt-facts.ts";
 import { handleAuthenticatedControlRoute } from "../../../../accounts/service/src/control-routes.ts";
+import { advanceReviewedInstallPreparation } from "../../../../accounts/service/src/control/install-plans.ts";
+import type { ControlDispatchContext, InstallPreparationPort } from "../../../../accounts/service/src/control/shared.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { defaultCapsuleInstallConfig } from "../../../../core/domains/capsules/default_install_config.ts";
 import { SOURCE_SYNC_GUIDANCE_REASONS, sourceSyncPublicErrorMessage } from "../../../../core/domains/sources/source_sync_diagnostics.ts";
@@ -1596,6 +1598,151 @@ test("combined first-create consent hands one fixed release and chosen connectio
   } });
   expect(fixture.counts.plan).toBe(1);
   expect(fixture.applyCalls).toBe(0);
+});
+
+test("a newly reviewed store install starts preparation once and a trusted owner step can finish it", async () => {
+  const fixture = attemptFixture({ compatibilityRootModuleVariableDeclarations: [] });
+  const profile = "opentofu-default";
+  const subject = WORKSPACE.ownerUserId;
+  Object.assign(fixture.operations.members, { getMember: async (workspaceId: string, accountId: string) =>
+    accountId === subject ? { workspaceId, accountId, status: "active", roles: ["owner"] } : undefined });
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: [profile],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  fixture.operations.readOperatorInstallExecutionReview = async ({ stage }) => ({
+    status: "ready", priceReviewId: stage === "plan_apply" ? "review-plan-01" : "review-source-01",
+    ...(stage === "plan_apply" ? {} : { totalInstallMaximumMicros: 200_000 }),
+  });
+  const createScope = { runnerProfileId: profile, sourceCommit: "a".repeat(40),
+    connectionId: "conn_cloudflare01",
+    allowedResources: [{ providerSource: CLOUDFLARE, type: "cloudflare_workers_script" }],
+    maxAdditions: 1 };
+  fixture.operations.readOperatorInitialInstallBudgetReview = async () => ({ status: "ready",
+    preparationPriceReviewId: "review-source-01", planApplyPriceReviewId: "review-plan-01",
+    totalInstallMaximumMicros: 200_000, createScope });
+  let background: "active" | "unknown" | undefined;
+  const starts: { installPlanId: string; requestDigest: string; createdAt: string }[] = [];
+  let statusReads = 0;
+  const preparation: InstallPreparationPort = {
+    start: async (input) => { starts.push(input); background = starts.length === 2 ? "unknown" : "active"; return background; },
+    status: async () => { statusReads++; return statusReads === 1 ? undefined : background; },
+  };
+  const sharedRequest = async (path: string, method: string, body?: unknown, key?: string, actor = subject) => {
+    const url = new URL(`https://app.example.test${path}`);
+    const response = await handleAuthenticatedControlRoute({
+      request: new Request(url, { method,
+        headers: { ...(body === undefined ? {} : { "content-type": "application/json" }),
+          ...(key ? { "idempotency-key": key } : {}) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }) }),
+      url, store: fixture.accountsStore, operations: fixture.operations,
+      subject: actor, credential: "session", entry: "shared_auth",
+      federatedGrantSid: "fixture-grant", requireCurrentMembership: true,
+      reauthorizeBearer: async () => "current" as const, installPreparation: preparation,
+    });
+    if (!response) throw new Error("Missing control response");
+    return response;
+  };
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  expect((await sharedRequest(endpoint + "/runner-preference", "PUT", {
+    expectedRevision: 0, runnerProfileId: profile,
+  })).status).toBe(200);
+  const request = { ...attemptBody(), source: { ...attemptBody().source, ref: "a".repeat(40) },
+    options: { runnerProfileId: profile }, executionReview: {
+      runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+      priceReviewId: "review-source-01", acknowledged: true, totalInstallMaximumMicros: 200_000,
+      createWhenReady: true, completeInBackground: true,
+    } };
+  const missingCreateConsent = await sharedRequest(endpoint, "POST", {
+    ...request, executionReview: { ...request.executionReview, createWhenReady: undefined },
+  }, "background-without-create-consent");
+  expect(missingCreateConsent.status).toBe(400);
+  expect(starts).toHaveLength(0);
+  const created = await sharedRequest(endpoint, "POST", request, "background-store-one");
+  expect(created.status).toBe(201);
+  const firstAccepted = await created.json();
+  expect(firstAccepted.backgroundPreparation).toBe("active");
+  const id = firstAccepted.installPlan.id as string;
+  expect(starts).toHaveLength(1);
+  expect(starts[0]).toEqual({ installPlanId: id,
+    requestDigest: (await fixture.planStore.get(id))!.requestDigest,
+    createdAt: (await fixture.planStore.get(id))!.createdAt });
+  expect((await sharedRequest(endpoint, "POST", request, "background-store-one")).status).toBe(200);
+  expect(starts).toHaveLength(1);
+  const read = await sharedRequest(`/api/v1/install-plans/${id}`, "GET");
+  expect((await read.json()).backgroundPreparation).toBe("active");
+  expect(starts).toHaveLength(1);
+  const statusReadsBeforeForeign = statusReads;
+  const foreign = await sharedRequest(`/api/v1/install-plans/${id}`, "GET", undefined, undefined, "other-account");
+  expect(foreign.status).toBe(403);
+  expect(starts).toHaveLength(1);
+  expect(statusReads).toBe(statusReadsBeforeForeign);
+  background = "unknown";
+  expect((await (await sharedRequest(`/api/v1/install-plans/${id}`, "GET")).json()).backgroundPreparation)
+    .toBe("unknown");
+  const blocked = await sharedRequest(`/api/v1/install-plans/${id}/reconcile`, "POST");
+  expect([blocked.status, (await blocked.json()).error.code])
+    .toEqual([409, "install_preparation_in_progress"]);
+  const blockedInput = await sharedRequest(`/api/v1/install-plans/${id}`, "PATCH", {
+    expectedGeneration: 0, continue: true,
+  });
+  expect([blockedInput.status, (await blockedInput.json()).error.code])
+    .toEqual([409, "install_preparation_in_progress"]);
+  expect(fixture.counts.source).toBe(0);
+  expect(statusReads).toBeGreaterThan(0);
+  installBackgroundOwnerAuthority(fixture, id);
+  let grantCurrent = false;
+  const internalUrl = new URL("https://internal.invalid/background-preparation");
+  const internal: ControlDispatchContext = {
+    request: new Request(internalUrl, { method: "POST" }), url: internalUrl,
+    operations: fixture.operations, store: fixture.accountsStore,
+    session: { subject, credential: "session", requireCurrentMembership: true,
+      requiredAccess: "write", reauthorizeBearer: async () => grantCurrent ? "current" : "denied" },
+  };
+  expect(await advanceReviewedInstallPreparation(internal, starts[0]!)).toBe("paused");
+  expect(fixture.counts.source).toBe(0);
+  grantCurrent = true;
+  let progress: "pending" | "finished" | "paused" = "pending";
+  for (let step = 0; step < 4; step++) {
+    progress = await advanceReviewedInstallPreparation(internal, starts[0]!);
+    expect(progress).not.toBe("paused");
+    if (fixture.counts.sync > 0) break;
+  }
+  fixture.succeedSourceSync();
+  for (let step = 0; step < 8 && progress !== "finished"; step++) {
+    progress = await advanceReviewedInstallPreparation(internal, starts[0]!);
+    expect(progress).not.toBe("paused");
+  }
+  expect(progress).toBe("finished");
+  expect(fixture.counts.plan).toBe(1);
+  expect((await fixture.planStore.get(id))?.backgroundPreparationCutoff).toBeUndefined();
+  expect(await advanceReviewedInstallPreparation(internal, starts[0]!)).toBe("finished");
+  expect(fixture.counts.plan).toBe(1);
+  expect(fixture.backgroundPlanOptions).toMatchObject({ initialInstall: {
+    authorizedCreate: { ...createScope, sourceSnapshotId: expect.any(String) },
+  } });
+  expect(starts).toHaveLength(1);
+  expect(fixture.applyCalls).toBe(0);
+  const second = await sharedRequest(endpoint, "POST", request, "background-store-two");
+  expect(second.status).toBe(201);
+  const secondAccepted = await second.json();
+  expect(secondAccepted.backgroundPreparation).toBe("unknown");
+  const secondId = secondAccepted.installPlan.id as string;
+  expect(starts).toHaveLength(2);
+  background = undefined; // The owner has stopped; a manual action takes over.
+  expect((await sharedRequest(`/api/v1/install-plans/${secondId}/reconcile`, "POST")).status).toBe(200);
+  expect((await fixture.planStore.get(secondId))?.backgroundPreparationCutoff).toBe(true);
+  expect(await advanceReviewedInstallPreparation(internal, starts[1]!)).toBe("paused");
+  const olderConsent = await sharedRequest(endpoint, "POST", {
+    ...request, executionReview: { ...request.executionReview, completeInBackground: undefined },
+  }, "legacy-two-click-consent");
+  expect(olderConsent.status).toBe(201);
+  expect(starts).toHaveLength(2);
+  const unsupportedComposition = await fixture.requestAsSession(endpoint, "POST", request,
+    subject, async () => "current", "background-without-hosted-owner");
+  expect(unsupportedComposition.status).toBe(201);
+  expect((await unsupportedComposition.json()).backgroundPreparation).toBeUndefined();
+  expect(starts).toHaveLength(2);
 });
 
 test("paid confirmation adopts lost Capsule and Plan acknowledgements without launching replacement work", async () => {
@@ -7299,6 +7446,7 @@ function installFixture(
   return {
     operations,
     planStore,
+    accountsStore,
     sources,
     syncRuns,
     capsules,
