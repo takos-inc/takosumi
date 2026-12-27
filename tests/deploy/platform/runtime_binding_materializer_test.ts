@@ -26,7 +26,7 @@ import {
   type AccountsOidcModuleVariableControlLedger,
 } from "../../../deploy/platform/accounts_oidc_module_variable_materializer.ts";
 import { createTakosumiRuntimeInputOidcClientSource } from "../../../deploy/platform/runtime_input_oidc_client_source.ts";
-import { workerRepositoryOidcMaterializer } from "../../../worker/src/worker_service.ts";
+import { officialSharedOidcTargetFromEnv, workerRepositoryOidcMaterializer } from "../../../worker/src/worker_service.ts";
 
 const NOW = new Date("2026-08-25T12:00:00.000Z");
 const PAIRWISE_SECRET = "pairwise-secret-with-at-least-32-bytes";
@@ -873,9 +873,89 @@ const sharedStagingAppEnvironment = {
   TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
   TAKOSUMI_SHARED_AUTH_ORIGIN: "https://app-staging.takosumi.com",
   TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET: PAIRWISE_SECRET,
+  TAKOSUMI_CAPSULE_OWNER_SUBJECT: {
+    ownerSubject: async () => `tsub_${"A".repeat(32)}`,
+  },
+} as const;
+
+const directStagingEnvironment = {
+  ...sharedStagingAppEnvironment,
+  TAKOSUMI_ACCOUNTS_ISSUER: "https://auth-staging.takos.jp",
+  TAKOSUMI_SHARED_AUTH_ISSUER: "https://auth-staging.takos.jp",
 } as const;
 
 describe("Takosumi repository Accounts OIDC materializer", () => {
+  test("direct shared staging pins the issuer-derived owner subject for new v2.6 apps", async () => {
+    const base = repositoryOidcInstallConfig();
+    const config = {
+      ...base,
+      installExperience: {
+        ...base.installExperience!,
+        repositoryInstallUx: { status: "accepted", apiVersion: "takosumi.com/v2.6" },
+        projections: base.installExperience!.projections!.map((projection) =>
+          projection.kind === "oidc_client"
+            ? { ...projection, variables: { ...projection.variables, ownerSubject: "oidc_owner_sub" } }
+            : projection),
+      },
+    } as InstallConfig;
+    const accounts = new InMemoryAccountsStore();
+    const ownerSubjectCalls: string[] = [];
+    const materializer = workerRepositoryOidcMaterializer({
+      ...directStagingEnvironment,
+      TAKOSUMI_CAPSULE_OWNER_SUBJECT: {
+        async ownerSubject(input) {
+          ownerSubjectCalls.push(input.issuer);
+          return `tsub_${"A".repeat(32)}`;
+        },
+      },
+    }, { control: oidcControl(() => config), accounts })!;
+    const planned = (await materializer.materialize({ phase: "plan", ...call(config) }))!;
+    expect(planned.variables).toMatchObject({
+      takosumi_accounts_issuer_url: "https://auth-staging.takos.jp",
+      oidc_owner_sub: `tsub_${"A".repeat(32)}`,
+    });
+    expect(await accounts.findOidcClientForCapsule("cap_1")).toBeUndefined();
+    await materializer.materialize({ phase: "apply", expectedDigest: planned.digest,
+      plannedVariables: planned.variables, ...call(config) });
+    expect((await accounts.findOidcClientForCapsule("cap_1"))?.issuerUrl)
+      .toBe("https://auth-staging.takos.jp");
+    expect(ownerSubjectCalls.length).toBeGreaterThan(0);
+    expect(ownerSubjectCalls.every((issuer) => issuer === "https://auth-staging.takos.jp")).toBe(true);
+  });
+
+  test("official issuer selection is exact for staging and production, while generic self-host remains separate", () => {
+    expect(officialSharedOidcTargetFromEnv(directStagingEnvironment)).toMatchObject({
+      issuer: "https://auth-staging.takos.jp",
+      retainedIssuer: "https://app-staging.takosumi.com",
+    });
+    expect(officialSharedOidcTargetFromEnv({
+      ...directStagingEnvironment,
+      TAKOSUMI_ENVIRONMENT: "production",
+      TAKOSUMI_SHARED_AUTH_ORIGIN: "https://app.takosumi.com",
+      TAKOSUMI_ACCOUNTS_ISSUER: "https://auth.takos.jp",
+      TAKOSUMI_SHARED_AUTH_ISSUER: "https://auth.takos.jp",
+    })).toMatchObject({ issuer: "https://auth.takos.jp", retainedIssuer: "https://app.takosumi.com" });
+    expect(officialSharedOidcTargetFromEnv({
+      TAKOSUMI_ACCOUNTS_ISSUER: "https://selfhost.example.test",
+      TAKOSUMI_SHARED_AUTH_ORIGIN: "https://selfhost.example.test",
+    })).toBeUndefined();
+    const issuerSelf = {
+      TAKOSUMI_ENVIRONMENT: "staging",
+      TAKOSUMI_AUTH_WORKER_NAME: "takosumi-auth-staging",
+      TAKOSUMI_ACCOUNTS_ISSUER: "https://auth-staging.takos.jp",
+    } as const;
+    expect(officialSharedOidcTargetFromEnv(issuerSelf)).toBeUndefined();
+    expect(() => officialSharedOidcTargetFromEnv({ ...issuerSelf,
+      TAKOSUMI_AUTH_WORKER_NAME: "another-worker" })).toThrow();
+    for (const mismatch of [
+      { TAKOSUMI_SHARED_AUTH_ISSUER: undefined },
+      { TAKOSUMI_ACCOUNTS_ISSUER: "https://app-staging.takosumi.com" },
+      { TAKOSUMI_SHARED_AUTH_ORIGIN: "https://app.takosumi.com" },
+      { TAKOSUMI_ENVIRONMENT: "production" },
+      { TAKOSUMI_CAPSULE_OWNER_SUBJECT: undefined },
+    ]) expect(() => officialSharedOidcTargetFromEnv({ ...directStagingEnvironment, ...mismatch })).toThrow();
+  });
+
   test("new Cloudflare app clients use the dedicated issuer on shared staging", async () => {
     const config = repositoryOidcInstallConfig();
     const accounts = new InMemoryAccountsStore();
@@ -920,7 +1000,7 @@ describe("Takosumi repository Accounts OIDC materializer", () => {
     });
     const prior = (await legacy.materialize({ phase: "plan", ...call(config) }))!;
     const plannedCall = { expectedDigest: prior.digest, plannedVariables: prior.variables, ...call(config) };
-    const materializer = workerRepositoryOidcMaterializer(sharedStagingAppEnvironment, { control, accounts })!;
+    const materializer = workerRepositoryOidcMaterializer(directStagingEnvironment, { control, accounts })!;
 
     await expect(materializer.materialize({ phase: "apply", ...plannedCall }))
       .rejects.toThrow("changed since Plan");

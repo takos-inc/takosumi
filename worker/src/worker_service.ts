@@ -118,12 +118,70 @@ import {
   type AccountsOidcModuleVariableAccountsLedger,
   type AccountsOidcModuleVariableControlLedger,
 } from "../../deploy/platform/accounts_oidc_module_variable_materializer.ts";
-import { AUTH_PRODUCTION_ISSUER, AUTH_STAGING_ISSUER } from "../../deploy/accounts-cloudflare/src/staging-target.ts";
+import { AUTH_PRODUCTION_ISSUER, AUTH_PRODUCTION_WORKER, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../../deploy/accounts-cloudflare/src/staging-target.ts";
 import { decideInterfaceAppAccess } from "../../core/domains/app-ownership/interface-app-decision.ts";
 import {
   createTakosumiRuntimeInputOidcClientSource,
   type RuntimeInputCapsulePublicOrigin,
 } from "../../deploy/platform/runtime_input_oidc_client_source.ts";
+
+type OfficialSharedOidcEnvironment = Partial<Pick<CloudflareWorkerEnv,
+  "TAKOSUMI_ENVIRONMENT" | "TAKOSUMI_SHARED_AUTH_PROFILE" |
+  "TAKOSUMI_SHARED_AUTH_ORIGIN" | "TAKOSUMI_SHARED_AUTH_ISSUER" |
+  "TAKOSUMI_ACCOUNTS_ISSUER" | "TAKOSUMI_CAPSULE_OWNER_SUBJECT"
+>> & { readonly TAKOSUMI_AUTH_WORKER_NAME?: string };
+
+/** Only the two official issuer transitions can use the private owner-subject
+ * authority. Existing Capsule clients retain the old app issuer exactly;
+ * fresh clients use the dedicated issuer and ask that issuer for their owner. */
+export function officialSharedOidcTargetFromEnv(env: OfficialSharedOidcEnvironment) {
+  const stagingApp = "https://app-staging.takosumi.com";
+  const productionApp = "https://app.takosumi.com";
+  const target = env.TAKOSUMI_ENVIRONMENT === "staging"
+    ? { app: stagingApp, issuer: AUTH_STAGING_ISSUER }
+    : env.TAKOSUMI_ENVIRONMENT === "production"
+      ? { app: productionApp, issuer: AUTH_PRODUCTION_ISSUER }
+      : undefined;
+  const officialValues = [stagingApp, productionApp, AUTH_STAGING_ISSUER, AUTH_PRODUCTION_ISSUER];
+  const officialOrigin = typeof env.TAKOSUMI_SHARED_AUTH_ORIGIN === "string" &&
+    officialValues.includes(env.TAKOSUMI_SHARED_AUTH_ORIGIN);
+  const officialIssuer = officialValues.includes(env.TAKOSUMI_ACCOUNTS_ISSUER ?? "") ||
+    officialValues.includes(env.TAKOSUMI_SHARED_AUTH_ISSUER ?? "");
+  // The dedicated issuer also composes read-only Control operations through
+  // this Worker service. It is the issuer itself, never an RP app client.
+  const authSelf = target !== undefined &&
+    env.TAKOSUMI_AUTH_WORKER_NAME === (env.TAKOSUMI_ENVIRONMENT === "staging"
+      ? AUTH_STAGING_WORKER : AUTH_PRODUCTION_WORKER) &&
+    env.TAKOSUMI_ACCOUNTS_ISSUER === target.issuer &&
+    env.TAKOSUMI_SHARED_AUTH_PROFILE === undefined &&
+    env.TAKOSUMI_SHARED_AUTH_ORIGIN === undefined &&
+    env.TAKOSUMI_SHARED_AUTH_ISSUER === undefined;
+  if (authSelf) return undefined;
+  if (env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account") {
+    if (officialOrigin || officialIssuer) throw new TypeError("official Capsule OIDC profile is invalid");
+    return undefined;
+  }
+  if (target && env.TAKOSUMI_SHARED_AUTH_ORIGIN === target.app) {
+    const legacy = env.TAKOSUMI_ACCOUNTS_ISSUER === target.app &&
+      env.TAKOSUMI_SHARED_AUTH_ISSUER === undefined;
+    const direct = env.TAKOSUMI_ACCOUNTS_ISSUER === target.issuer &&
+      env.TAKOSUMI_SHARED_AUTH_ISSUER === target.issuer;
+    if (!legacy && !direct) throw new TypeError("official Capsule OIDC issuer configuration is invalid");
+    const port = env.TAKOSUMI_CAPSULE_OWNER_SUBJECT;
+    if (!port || typeof port.ownerSubject !== "function") {
+      throw new TypeError("official Capsule owner subject authority is unavailable");
+    }
+    return {
+      issuer: target.issuer,
+      retainedIssuer: target.app,
+      ownerSubjectAuthority: { port },
+    };
+  }
+  if (officialOrigin || officialIssuer) {
+    throw new TypeError("official Capsule OIDC target is invalid");
+  }
+  return undefined;
+}
 
 export interface WorkerPrivateRunFilesComposition {
   /** Exact HTTPS or loopback Core endpoint delivered to the Runner. */
@@ -442,17 +500,7 @@ export async function createWorkerServiceApp(
   // authority is the Accounts client the private runtime-binding lane already
   // registers. Same store, same issuer, same pairwise secret, same derivation
   // key: one Capsule keeps one client whichever lane hands it to the Worker.
-  const sharedStagingOidc =
-    env.TAKOSUMI_ENVIRONMENT === "staging" &&
-    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
-    accountsIssuer === "https://app-staging.takosumi.com" &&
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN === accountsIssuer;
-  const sharedProductionOidc =
-    env.TAKOSUMI_ENVIRONMENT === "production" &&
-    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
-    accountsIssuer === "https://app.takosumi.com" &&
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN === accountsIssuer;
-  const sharedOidc = sharedStagingOidc || sharedProductionOidc;
+  const officialOidc = officialSharedOidcTargetFromEnv(env);
   const runtimeInputOidcClientSource =
     accountsStore &&
       typeof accountsIssuer === "string" &&
@@ -470,16 +518,10 @@ export async function createWorkerServiceApp(
               opentofuControlStore.getCapsuleExecutionAuthorityEpoch(id),
           },
           accounts: accountsStore,
-          issuer: sharedProductionOidc
-            ? AUTH_PRODUCTION_ISSUER
-            : sharedStagingOidc
-              ? AUTH_STAGING_ISSUER
-              : accountsIssuer,
-          ...(sharedOidc
-            ? {
-                retainedIssuer: accountsIssuer,
-                ownerSubjectAuthority: { port: env.TAKOSUMI_CAPSULE_OWNER_SUBJECT },
-              }
+          issuer: officialOidc?.issuer ?? accountsIssuer,
+          ...(officialOidc
+            ? { retainedIssuer: officialOidc.retainedIssuer,
+                ownerSubjectAuthority: officialOidc.ownerSubjectAuthority }
             : {}),
           pairwiseSubjectSecret,
           derivationKey: runtimeBindingDerivationKey,
@@ -947,6 +989,7 @@ export function workerRepositoryOidcMaterializer(
   env: Partial<Pick<CloudflareWorkerEnv,
     "TAKOSUMI_ACCOUNTS_ISSUER" | "TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET" |
     "TAKOSUMI_ENVIRONMENT" | "TAKOSUMI_SHARED_AUTH_PROFILE" | "TAKOSUMI_SHARED_AUTH_ORIGIN" |
+    "TAKOSUMI_SHARED_AUTH_ISSUER" |
     "TAKOSUMI_CAPSULE_OWNER_SUBJECT">>,
   input: {
     readonly control: AccountsOidcModuleVariableControlLedger;
@@ -955,29 +998,19 @@ export function workerRepositoryOidcMaterializer(
 ) {
   const issuer = env.TAKOSUMI_ACCOUNTS_ISSUER;
   const pairwiseSubjectSecret = env.TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET;
+  const officialOidc = officialSharedOidcTargetFromEnv(env);
   if (!input.accounts ||
       typeof issuer !== "string" || issuer.length === 0 ||
       typeof pairwiseSubjectSecret !== "string" || pairwiseSubjectSecret.length === 0) {
     return undefined;
   }
-  const sharedStaging =
-    env.TAKOSUMI_ENVIRONMENT === "staging" &&
-    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
-    issuer === "https://app-staging.takosumi.com" &&
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN === issuer;
-  const sharedProduction =
-    env.TAKOSUMI_ENVIRONMENT === "production" &&
-    env.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
-    issuer === "https://app.takosumi.com" &&
-    env.TAKOSUMI_SHARED_AUTH_ORIGIN === issuer;
-  const shared = sharedStaging || sharedProduction;
   return createTakosumiAccountsOidcModuleVariableMaterializer({
     control: input.control,
     accounts: input.accounts,
-    issuer: sharedProduction ? AUTH_PRODUCTION_ISSUER : sharedStaging ? AUTH_STAGING_ISSUER : issuer,
-    ...(shared ? {
-      retainedIssuer: issuer,
-      ownerSubjectAuthority: { port: env.TAKOSUMI_CAPSULE_OWNER_SUBJECT },
+    issuer: officialOidc?.issuer ?? issuer,
+    ...(officialOidc ? {
+      retainedIssuer: officialOidc.retainedIssuer,
+      ownerSubjectAuthority: officialOidc.ownerSubjectAuthority,
     } : {}),
     pairwiseSubjectSecret,
   });
