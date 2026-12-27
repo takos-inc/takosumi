@@ -4748,10 +4748,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await page.getByTestId("install-execution-consent").getByRole("button", {
           name: "Install (up to $0.20)", exact: true,
         }).click();
+        await expect.poll(() => f.attempts.log.creates.length).toBe(1);
         if (stable) f.attempts.settleBackgroundPreparation("manual");
         else await expect(page.getByTestId("background-preparation-progress"))
           .toContainText("Checking whether the request was accepted");
-        expect(f.attempts.log.creates).toHaveLength(1);
         expect(f.attempts.log.creates[0]).toMatchObject({ executionReview: {
           createWhenReady: true, completeInBackground: true,
         } });

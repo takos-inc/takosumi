@@ -167,9 +167,12 @@ describe("attempt-driven install page", () => {
     // provide_inputs a clear Install button lets the user submit immediately.
     const preview = between(sheet, "function PlanPreview(", "function PlanReview(");
     const progress = between(sheet, "function ProgressLine(", "function PlanPreview(");
-    expect(progress).toContain('role="status"');
-    expect(progress).toContain("t(APPLY_WAIT_TEXT[state.applyBlock])");
-    expect(progress).toContain('id={APPLY_REASON_ID} data-testid="install-apply-reason"');
+    const inputHint = between(sheet, "function InputHint(", "function revealWhen(");
+    expect(progress).toContain('role={kind() === "failed" ? "alert" : "status"}');
+    expect(progress).toContain('testId="install-progress"');
+    expect(inputHint).toContain("t(APPLY_WAIT_TEXT[state.applyBlock])");
+    expect(inputHint).toContain('id={APPLY_REASON_ID} data-testid="install-apply-reason"');
+    expect(inputHint).toContain('style={{ visibility: inputHint() ? "visible" : "hidden" }}');
     expect(preview).toContain('id="iv-background-note"');
     expect(preview).toContain("const handoff = () => canHandOffInstall(props.attempt.response(), props.attempt.drafts())");
     expect(preview).toContain("aria-describedby={handoff() && view().readyToConfirm");

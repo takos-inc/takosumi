@@ -337,6 +337,7 @@ function connectionOrLink(block?: ApplyBlock) {
 }
 
 function InputHint(props: { readonly attempt: InstallAttempt }) {
+  const [lastHint, setLastHint] = createSignal<string>();
   const needsAccount = () => {
     const state = props.attempt.view();
     return state.applyBlock === "connections" && state.missingConnections[0]?.candidates.length === 0;
@@ -356,16 +357,24 @@ function InputHint(props: { readonly attempt: InstallAttempt }) {
     }
     return t(APPLY_WAIT_TEXT[state.applyBlock]);
   };
+  // Committing a typed field on blur can clear the hint between pointerdown
+  // and click. Retain its space until this action leaves the screen, so the
+  // first click still lands on Review installation.
+  createEffect(() => {
+    const hint = inputHint();
+    if (hint) setLastHint(hint);
+  });
   return (
-    <Show when={inputHint()}>
+    <Show when={lastHint()}>
       {(hint) => (
         <div
           class="iv-input-hint"
           classList={{ "iv-single-connect-hint": needsAccount() && props.attempt.view().missingConnections.length === 1 }}
-          role="status"
+          role={inputHint() ? "status" : undefined}
+          style={{ visibility: inputHint() ? "visible" : "hidden" }}
           data-testid="install-input-needed"
         >
-          <span id={APPLY_REASON_ID} data-testid="install-apply-reason">{hint()}</span>
+          <span id={APPLY_REASON_ID} data-testid="install-apply-reason">{inputHint() ?? hint()}</span>
         </div>
       )}
     </Show>
