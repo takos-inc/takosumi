@@ -25,6 +25,16 @@ export function acceptsAppExecutionReview(method: string, pathname: string): boo
 const CONFIRMED = /^confirm:(aer_([0-9]{13})_([a-f0-9]{32})_[a-f0-9]{64})$/u;
 const VALID_MS = 5 * 60_000;
 const NO_STORE = { "cache-control": "no-store" };
+type AppExecutionPreview =
+  | { readonly sourceSnapshotId: string }
+  | { readonly uninstallAction: "uninstall" | "remove-now" };
+
+/** The mutation and preview bind the same live deletion terms. */
+export function uninstallReviewIntent(capsule: Capsule, graceDays?: number) {
+  return { expectedStateVersionId: capsule.currentStateVersionId ?? null,
+    expectedStateGeneration: capsule.currentStateGeneration,
+    ...(graceDays === undefined ? {} : { graceDays }) };
+}
 
 function changed(ctx: ControlDispatchContext) {
   return errorJson("app_execution_review_changed", "Review the current execution destination and cost again.",
@@ -57,7 +67,7 @@ async function keyedOperation(
 async function recoverKeyedResponse(
   ctx: ControlDispatchContext, capsule: Capsule, action: AppExecutionAction, intent: unknown,
   planRunId: string, ownershipEpoch: number, managementEpoch: number,
-  preview?: { readonly sourceSnapshotId: string; readonly runnerProfileId: string },
+  preview?: AppExecutionPreview & { readonly runnerProfileId: string },
 ): Promise<Response | undefined> {
   const previous = await ctx.operations.getPlanRun(planRunId).catch((error: unknown) => {
     if (error instanceof OpenTofuControllerError && error.code === "not_found") return undefined;
@@ -75,6 +85,16 @@ async function recoverKeyedResponse(
       !intent || typeof intent !== "object" || !("stateVersionId" in intent) ||
       p.origin.stateVersionId !== intent.stateVersionId))) return changed(ctx);
   if (preview) {
+    if ("uninstallAction" in preview) {
+      if (action !== "remove-now" || preview.uninstallAction !== "remove-now" ||
+        p.runnerProfileId !== preview.runnerProfileId || p.driftCheck === true ||
+        p.autoApplyRequested === true || p.origin !== undefined ||
+        !["queued", "running", "waiting_approval", "succeeded", "failed", "cancelled", "expired"].includes(p.status) ||
+        p.baseStateGeneration !== capsule.currentStateGeneration ||
+        (p.capsuleCurrentStateVersionId ?? null) !== (capsule.currentStateVersionId ?? null) ||
+        await ctx.session.reauthorizeBearer?.() !== "current") return changed(ctx);
+      return json({ existingPlanRunId: p.id }, 200, NO_STORE);
+    }
     if (action !== "retry-initial" || p.runnerProfileId !== preview.runnerProfileId ||
       p.sourceSnapshotId !== preview.sourceSnapshotId || p.driftCheck === true ||
       p.autoApplyRequested === true || p.origin !== undefined || p.source?.kind !== "git" ||
@@ -107,9 +127,10 @@ export async function reviewAppExecution(
   intent: unknown,
   selectedProfile?: string,
   configuration?: AppExecutionApproval["configuration"],
-  preview?: { readonly sourceSnapshotId: string },
+  preview?: AppExecutionPreview,
 ): Promise<AppExecutionApproval | Response | undefined> {
   const { request, operations: ops, session } = ctx;
+  if (preview && "uninstallAction" in preview && preview.uninstallAction !== action) return changed(ctx);
   const header = request.headers.get(APP_EXECUTION_APPROVAL_HEADER);
   if (preview && header !== null) return changed(ctx);
   const confirmed = header === null ? null : CONFIRMED.exec(header);
@@ -209,8 +230,11 @@ export async function reviewAppExecution(
       compatibilityReportId: capsule.compatibilityReportId ?? null,
       sourceId: capsule.sourceId, uninstall: capsule.uninstall?.id ?? null,
       uninstallRevision: capsule.uninstall?.revision ?? null,
-      method: request.method,
-      path: (preview ? ctx.url.pathname.replace(/-review$/u, "") : ctx.url.pathname) + ctx.url.search,
+      method: preview && "uninstallAction" in preview ? "DELETE" : request.method,
+      path: preview && "uninstallAction" in preview
+        ? `/api/v1/capsules/${encodeURIComponent(capsule.id)}` +
+          (preview.uninstallAction === "remove-now" ? "?immediate=true" : "")
+        : (preview ? ctx.url.pathname.replace(/-review$/u, "") : ctx.url.pathname) + ctx.url.search,
       intent,
       idempotencyKey: request.headers.get("idempotency-key"),
     });

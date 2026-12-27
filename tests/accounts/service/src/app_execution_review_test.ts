@@ -243,6 +243,160 @@ test("immediate removal and teardown Plan cannot share an offer or start before 
   expect(f.approvals[0]).toMatchObject({ reviewId: id, action: "remove-now", operation: "destroy" });
 });
 
+test("scheduled uninstall quote is read only and signs the actual DELETE with current grace", async () => {
+  const f = await fixture();
+  const graceDays = f.operations.capsules.uninstallGraceDays;
+  expect(typeof graceDays).toBe("number");
+  const body = { action: "uninstall", expectedStateVersionId: "state-reviewed",
+    expectedStateGeneration: 1, graceDays };
+  const quote = await f.call("/uninstall-review", undefined, { body });
+  expect(quote.status).toBe(200);
+  expect(quote.headers.get("cache-control")).toContain("no-store");
+  const offer = (await quote.json()).executionReview;
+  expect(offer).toMatchObject({ action: "uninstall", capsuleId });
+  expect(f.approvals).toHaveLength(0);
+  expect((await f.db.getCapsule(capsuleId))?.uninstall).toBeUndefined();
+  expect((await f.call("", undefined, { method: "DELETE" })).status).toBe(409);
+  expect((await f.db.getCapsule(capsuleId))?.uninstall).toBeUndefined();
+  const scheduled = await f.call("", offer.reviewId, { method: "DELETE" });
+  expect(scheduled.status).toBe(202);
+  expect((await f.db.getCapsule(capsuleId))?.uninstall?.requester?.appExecutionApproval)
+    .toMatchObject({ reviewId: offer.reviewId, action: "uninstall" });
+  expect(f.approvals).toHaveLength(0);
+});
+
+test("immediate uninstall preview binds state, key, session and current price without creating a Plan", async () => {
+  const f = await fixture();
+  const body = { action: "remove-now", expectedStateVersionId: "state-reviewed",
+    expectedStateGeneration: 1 };
+  const preview = { body, key: "remove:prequoted" };
+  expect((await f.call("/uninstall-review", undefined, { body })).status).toBe(400);
+  const quote = await f.call("/uninstall-review", undefined, preview);
+  expect(quote.status).toBe(200);
+  const offer = (await quote.json()).executionReview;
+  expect(offer).toMatchObject({ action: "remove-now", capsuleId });
+  expect(f.approvals).toHaveLength(0);
+  expect((await f.call("?immediate=true", offer.reviewId,
+    { method: "DELETE", key: "remove:other" })).status).toBe(409);
+  expect((await f.call("?immediate=true", offer.reviewId,
+    { method: "DELETE", key: "remove:prequoted", token: "session-review-B" })).status).toBe(409);
+  f.selection.price = "prep_" + "c".repeat(64);
+  expect((await f.call("?immediate=true", offer.reviewId,
+    { method: "DELETE", key: "remove:prequoted" })).status).toBe(409);
+  f.selection.price = "prep_" + "b".repeat(64);
+  await f.call("?immediate=true", offer.reviewId,
+    { method: "DELETE", key: "remove:prequoted" });
+  expect(f.approvals).toHaveLength(1);
+  expect(f.approvals[0]).toMatchObject({ reviewId: offer.reviewId, action: "remove-now" });
+});
+
+test("immediate uninstall preview observes an existing keyed Plan without resuming it", async () => {
+  const f = await fixture();
+  const key = "remove:existing-preview";
+  const id = await keyedAppPlanRunId({ actor: owner, workspaceId: "ws_app_review",
+    capsuleId, idempotencyKey: key, action: "remove-now" });
+  const originalGet = f.operations.getPlanRun.bind(f.operations);
+  let savedActor = owner;
+  f.operations.getPlanRun = async (requested) => requested === id ? { planRun: {
+    id, workspaceId: "ws_app_review", capsuleId, createdBy: savedActor,
+    ownershipEpoch: 0, appManagementEpoch: 0, operation: "destroy",
+    baseStateGeneration: 1, capsuleCurrentStateVersionId: "state-reviewed",
+    runnerProfileId: profile, status: "queued",
+  } as never } : originalGet(requested);
+  let resumes = 0;
+  f.operations.resumeKeyedAppPlan = async () => {
+    resumes++;
+    throw new Error("preview must not resume work");
+  };
+  const input = { key, body: { action: "remove-now", expectedStateVersionId: "state-reviewed",
+    expectedStateGeneration: 1 } };
+  const quote = await f.call("/uninstall-review", undefined, input);
+  expect(quote.status).toBe(200);
+  expect(await quote.json()).toEqual({ existingPlanRunId: id });
+  expect(resumes).toBe(0);
+  expect(f.approvals).toHaveLength(0);
+  savedActor = "other";
+  expect((await f.call("/uninstall-review", undefined, input)).status).toBe(409);
+  expect(resumes).toBe(0);
+});
+
+test("uninstall preview refuses changed state and grace before any mutation", async () => {
+  const f = await fixture();
+  const graceDays = f.operations.capsules.uninstallGraceDays;
+  const base = { action: "uninstall", expectedStateVersionId: "state-reviewed",
+    expectedStateGeneration: 1, graceDays };
+  for (const body of [
+    { ...base, expectedStateVersionId: "other" },
+    { ...base, expectedStateGeneration: 2 },
+    { ...base, graceDays: (graceDays ?? 0) + 1 },
+  ]) {
+    const response = await f.call("/uninstall-review", undefined, { body });
+    expect(response.status).toBe(409);
+  }
+  const now = Date.now();
+  f.accounts.saveAccount({ subject: "other_account", createdAt: now, updatedAt: now });
+  f.accounts.saveAccountSession({ sessionId: "other-session", subject: "other_account",
+    createdAt: now, expiresAt: now + 60_000 });
+  expect((await f.call("/uninstall-review", undefined,
+    { body: base, token: "other-session" })).status).toBe(403);
+  expect((await f.db.getCapsule(capsuleId))?.uninstall).toBeUndefined();
+  expect(f.approvals).toHaveLength(0);
+});
+
+test("free uninstall preview is a read and malformed previews never schedule deletion", async () => {
+  const f = await fixture(true, "customer");
+  f.operations.customerRunnerApprovalRequired = () => false;
+  f.operations.readOperatorInstallExecutionReview = async () => {
+    throw new Error("free preview must not quote paid compute");
+  };
+  const body = { action: "uninstall", expectedStateVersionId: "state-reviewed",
+    expectedStateGeneration: 1, graceDays: f.operations.capsules.uninstallGraceDays };
+  const result = await f.call("/uninstall-review", undefined, { body });
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ executionReview: null });
+  expect((await f.call("/uninstall-review?unused=1", undefined, { body })).status).toBe(400);
+  expect((await f.call("/uninstall-review", undefined, { body: { ...body, extra: true } })).status).toBe(400);
+  expect((await f.call("/uninstall-review", undefined, { body: { ...body, action: "remove-now" },
+    key: "remove:wrong-shape" })).status).toBe(400);
+  expect((await f.db.getCapsule(capsuleId))?.uninstall).toBeUndefined();
+  expect(f.approvals).toHaveLength(0);
+});
+
+test("unfunded uninstall preview refuses before scheduling or creating a Plan", async () => {
+  const f = await fixture();
+  f.selection.exhausted = true;
+  const response = await f.call("/uninstall-review", undefined, { body: {
+    action: "uninstall", expectedStateVersionId: "state-reviewed",
+    expectedStateGeneration: 1, graceDays: f.operations.capsules.uninstallGraceDays,
+  } });
+  expect([response.status, (await response.json()).error.code])
+    .toEqual([409, "runner_spending_limit_reached"]);
+  expect((await f.db.getCapsule(capsuleId))?.uninstall).toBeUndefined();
+  expect(f.approvals).toHaveLength(0);
+});
+
+test("an applied deletion review cannot turn into draft abandonment after state changes", async () => {
+  for (const action of ["uninstall", "remove-now"] as const) {
+    const f = await fixture();
+    const key = action === "remove-now" ? "remove:state-drift" : undefined;
+    const body = { action, expectedStateVersionId: "state-reviewed",
+      expectedStateGeneration: 1,
+      ...(action === "uninstall" ? { graceDays: f.operations.capsules.uninstallGraceDays } : {}) };
+    const quote = await f.call("/uninstall-review", undefined, { body, key });
+    expect(quote.status).toBe(200);
+    const reviewId = (await quote.json()).executionReview.reviewId as string;
+    const applied = (await f.db.getCapsule(capsuleId))!;
+    await f.db.putCapsule({ ...applied, status: "pending", currentStateGeneration: 0,
+      currentStateVersionId: undefined });
+    const result = await f.call(action === "remove-now" ? "?immediate=true" : "", reviewId,
+      { method: "DELETE", key });
+    expect([result.status, (await result.json()).error.code])
+      .toEqual([409, "app_execution_review_changed"]);
+    expect((await f.db.getCapsule(capsuleId))?.status).toBe("pending");
+    expect(f.approvals).toHaveLength(0);
+  }
+});
+
 test("retired, expired and over-budget compute do not start paid work", async () => {
   const f = await fixture();
   const id = await readReview(await f.call("/plan"), "plan");

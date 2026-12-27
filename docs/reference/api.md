@@ -415,7 +415,7 @@ not a public API and known retired paths fail closed with 404. OIDC/OAuth,
 well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
-The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 132
+The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 133
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
@@ -643,6 +643,7 @@ data and settings.
 | PATCH | `/api/v1/capsules/{capsuleId}` | Update a Capsule |
 | DELETE | `/api/v1/capsules/{capsuleId}` | Schedule deletion of an applied Capsule after a grace period; `?immediate=true` creates a destroy Plan only, which still needs review and Apply |
 | POST | `/api/v1/capsules/{capsuleId}/uninstall` | Schedule a two-stage uninstall: keep resources and data through the grace period, then export and destroy |
+| POST | `/api/v1/capsules/{capsuleId}/uninstall-review` | Read the current owner-only deletion and execution-cost review without changing the app |
 | POST | `/api/v1/capsules/{capsuleId}/cancel-uninstall` | Cancel a scheduled uninstall during its grace period |
 | POST | `/api/v1/capsules/{capsuleId}/cancel-uninstall-reservation` | Cancel the specified uninstall reservation |
 | GET | `/api/v1/capsules/{capsuleId}/app` | Read the server-computed installed-app view: state, primary action, problems, screens, version and uninstall terms |
@@ -1342,6 +1343,30 @@ other values return `400`. `POST .../uninstall` and `POST .../destroy-plan` rema
 available.
 
 For an applied app, you can retry an interrupted request using the same `Idempotency-Key` (1–256 bytes). A retry by the same caller for the same app reuses the saved Plan. Use a new key for a new uninstall attempt.
+
+The Web client can combine the danger and execution-cost confirmation into
+one dialog by first calling `POST /api/v1/capsules/{capsuleId}/uninstall-review`
+with no query and `{action:"uninstall"|"remove-now",expectedStateVersionId,
+expectedStateGeneration,graceDays?}`. The expected state must be applied and
+current. For a scheduled deletion, include the current Host `graceDays`; for
+immediate deletion, omit it and send the same `Idempotency-Key` on the review
+and deletion requests. This preview is owner-session-only and read-only. It
+returns `{executionReview:null}` for verified unmetered execution, a current
+opaque `executionReview` for paid execution, or `{existingPlanRunId}` when the
+exact immediate keyed Plan already exists. It does not resume that Plan.
+Present the deletion effect and the returned execution destination/cost in
+the same danger dialog. Only after the person confirms, send the matching
+`DELETE /api/v1/capsules/{capsuleId}` or
+`DELETE /api/v1/capsules/{capsuleId}?immediate=true` once, with
+`X-Takosumi-Execution-Approval: confirm:<reviewId>` when a paid review was
+returned. The server recomputes current ownership, state, grace, runner,
+funding and price. A changed or unreadable review stops without deletion;
+read again and ask anew. A preview response is never permission to send an
+unreviewed paid mutation. Scheduling authorizes later automatic delete-only
+teardown after grace; the Web immediate-removal flow proceeds through its
+policy-passed destroy Plan and Apply. Both can permanently delete provider
+resources. Older servers without this preview keep their existing guarded
+execution-review flow and may need a second dialog.
 
 This changes the DELETE response contract. At release cutover, the old implicit
 immediate-Plan meaning of DELETE ends; there is no implicit legacy fallback. The

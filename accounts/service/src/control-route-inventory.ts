@@ -333,6 +333,12 @@ export const PUBLIC_SESSION_CONTROL_ENDPOINTS: readonly PublicSessionControlEndp
     },
     {
       method: "POST",
+      path: "/api/v1/capsules/{capsuleId}/uninstall-review",
+      summary: "Read an exact deletion and execution-cost review without scheduling or creating a Plan",
+      auth: "account-session",
+    },
+    {
+      method: "POST",
       path: "/api/v1/capsules/{capsuleId}/force-remove",
       summary: "Remove a Capsule from Takosumi without running remote OpenTofu destroy",
       auth: "account-session",

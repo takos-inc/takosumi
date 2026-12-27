@@ -130,7 +130,7 @@ import { capsuleDeleteIsImmediate } from "../../../../core/domains/capsules/dele
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { decodeCursor, pageSorted } from "takosumi-contract/pagination";
 import { base64UrlEncodeBytes } from "../encoding.ts";
-import { quoteInitialRetryPlanReview, reviewAppExecution } from "./app-execution-review.ts";
+import { quoteInitialRetryPlanReview, reviewAppExecution, uninstallReviewIntent } from "./app-execution-review.ts";
 import { handleCapsuleRevisionPlans } from "./revision-plans.ts";
 import { handleCapsuleInstallConfigReAdoption } from "./install-config-re-adoptions.ts";
 import { handleCapsuleConfigurationPlans, readCapsuleConfigurationPlanContext } from "./configuration-plans.ts";
@@ -298,6 +298,61 @@ export async function handleCapsules(
     const leaf = segments.length === 2 && method === "DELETE"
       ? "uninstall"
       : segments[2];
+    if (leaf === "uninstall-review" && segments.length === 3) {
+      if (method !== "POST") return methodNotAllowed("POST");
+      const noStore = { "cache-control": "no-store" };
+      if (url.search || request.headers.has("x-takosumi-execution-approval")) {
+        return errorJson("invalid_request", "Uninstall review accepts no query or approval header.",
+          400, request, noStore);
+      }
+      const body = await readJsonObject(request);
+      if (!body || Object.keys(body).some((key) => ![
+        "action", "expectedStateVersionId", "expectedStateGeneration", "graceDays",
+      ].includes(key)) ||
+        (body.action !== "uninstall" && body.action !== "remove-now") ||
+        typeof body.expectedStateVersionId !== "string" || !body.expectedStateVersionId.trim() ||
+        body.expectedStateVersionId.length > 256 ||
+        !Number.isSafeInteger(body.expectedStateGeneration) ||
+        (body.expectedStateGeneration as number) < 1 ||
+        (body.graceDays !== undefined &&
+          (!Number.isSafeInteger(body.graceDays) || (body.graceDays as number) < 0)) ||
+        (body.action === "remove-now" && body.graceDays !== undefined)) {
+        return errorJson("invalid_request", "Invalid uninstall review input.", 400, request, noStore);
+      }
+      if (ctx.session.credential !== "session" || !directUninstallRequester ||
+        ctx.session.uninstallRequester?.subject !== actor || auth.authority !== "app" ||
+        auth.access.role !== "owner" || auth.access.ownerAccountId !== actor) {
+        return errorJson("forbidden", "Only the current app owner may review deletion.",
+          403, request, noStore);
+      }
+      const action = body.action;
+      const currentGraceDays = operations.capsules.uninstallGraceDays;
+      if (!capsuleHasAppliedState(capsule) || capsule.status === "destroyed" ||
+        (action === "uninstall" && capsule.status === "uninstalled") ||
+        body.expectedStateVersionId !== capsule.currentStateVersionId ||
+        body.expectedStateGeneration !== capsule.currentStateGeneration ||
+        (action === "uninstall" &&
+          (!Number.isSafeInteger(currentGraceDays) || body.graceDays !== currentGraceDays))) {
+        return errorJson("app_execution_review_changed", "Read the current deletion terms again.",
+          409, request, noStore);
+      }
+      if (action === "remove-now") {
+        const key = request.headers.get("idempotency-key");
+        if (!key || !validCapsuleIdempotencyKey(key)) {
+          return errorJson("invalid_argument", "A valid Idempotency-Key is required for immediate removal review.",
+            400, request, noStore);
+        }
+      } else if (request.headers.has("idempotency-key")) {
+        return errorJson("invalid_argument", "Scheduled removal review does not accept an Idempotency-Key.",
+          400, request, noStore);
+      }
+      const intent = uninstallReviewIntent(capsule,
+        action === "uninstall" ? currentGraceDays : undefined);
+      const review = await reviewAppExecution(ctx, capsule, action, intent,
+        undefined, undefined, { uninstallAction: action });
+      return review instanceof Response ? review : errorJson("runner_host_unavailable",
+        "Uninstall review is unavailable.", 503, request, noStore);
+    }
     if (leaf === "abandon" && segments.length === 3) {
       if (method !== "POST") return methodNotAllowed("POST");
       if (capsule.status === "destroyed") {
@@ -381,7 +436,8 @@ export async function handleCapsules(
       if (typeof schedule !== "function") {
         return capsuleUninstallUnavailable();
       }
-      const approval = await reviewAppExecution(ctx, capsule, "uninstall", null);
+      const approval = await reviewAppExecution(ctx, capsule, "uninstall",
+        uninstallReviewIntent(capsule, operations.capsules.uninstallGraceDays));
       if (approval instanceof Response) return approval;
       const updated = await schedule.call(operations.capsules, capsule.id, {
         actor: ctx.session.subject,
@@ -772,6 +828,7 @@ async function capsuleRouteAppAction(
     case "abandon":
     case "force-remove":
     case "uninstall":
+    case "uninstall-review":
     case "cancel-uninstall":
     case "cancel-uninstall-reservation":
     case "destroy-plan":
@@ -864,6 +921,12 @@ async function deleteCapsule(
   idempotencyKey: string | null,
 ): Promise<Response> {
   const { operations } = ctx;
+  if (ctx.request.headers.has("x-takosumi-execution-approval") &&
+    (capsule.status === "destroyed" || !capsuleHasAppliedState(capsule))) {
+    return errorJson("app_execution_review_changed",
+      "The deletion target changed after execution review.", 409, ctx.request,
+      { "cache-control": "no-store" });
+  }
   if (capsule.status === "destroyed") {
     if (!capsuleHasAppliedState(capsule)) {
       await operations.capsules.abandonUnappliedCapsule(
@@ -894,7 +957,7 @@ async function deleteCapsule(
   if (idempotencyKey !== null && !validCapsuleIdempotencyKey(idempotencyKey)) {
     return errorJson("invalid_argument", "Idempotency-Key must be 1-256 bytes without control characters.", 400);
   }
-  const approval = await reviewAppExecution(ctx, capsule, "remove-now", null);
+  const approval = await reviewAppExecution(ctx, capsule, "remove-now", uninstallReviewIntent(capsule));
   if (approval instanceof Response) return approval;
   const response = await operations.createCapsuleDestroyPlan(capsuleId, {
     ...requester,
