@@ -16,12 +16,12 @@ import type {
   SourceCredentialVerifyDriver,
 } from "../../core/adapters/vault/driver_ports.ts";
 import { mintGitSourceCredential } from "./credentials.ts";
-import { gitHostScope, gitProviderSettings } from "./settings.ts";
+import { gitHostScope, gitProviderSettings, publicGitHttpsRepositoryUrl } from "./settings.ts";
 
 export const verifyGitHttps: SourceCredentialVerifyDriver = async ({
   connection,
   values,
-  fetch,
+  gitHttpsProbe,
 }) => {
   const token = values[GIT_HTTPS_TOKEN_ENV];
   if (!token) {
@@ -30,7 +30,7 @@ export const verifyGitHttps: SourceCredentialVerifyDriver = async ({
       detail: `git https connection has no ${GIT_HTTPS_TOKEN_ENV}`,
     };
   }
-  const repoUrl = gitProbeUrl(connection.scopeHints);
+  const repoUrl = publicGitHttpsRepositoryUrl(gitProviderSettings(connection.scopeHints).repositoryUrl);
   if (!repoUrl) {
     return {
       ok: false,
@@ -40,24 +40,37 @@ export const verifyGitHttps: SourceCredentialVerifyDriver = async ({
   }
   const username =
     gitProviderSettings(connection.scopeHints).username ?? "x-access-token";
-  const probeUrl = `${repoUrl.replace(/\/$/, "")}/info/refs?service=git-upload-pack`;
-  let response: Response;
+  if (!gitHttpsProbe) {
+    return { ok: false, detail: "git smart-http probe has no trusted HTTPS transport" };
+  }
+  // URL construction keeps the credential on the already-approved origin.
+  const probeUrl = new URL(repoUrl.href);
+  probeUrl.pathname = `${repoUrl.pathname.replace(/\/$/, "")}/info/refs`;
+  probeUrl.search = "?service=git-upload-pack";
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 8_000);
+  let status: number;
   try {
-    response = await fetch(probeUrl, {
-      method: "GET",
-      headers: {
+    status = await Promise.race([
+      gitHttpsProbe({
+        url: probeUrl,
         authorization: `Basic ${basicAuth(username, token)}`,
-        "user-agent": "git/2.40 takosumi-vault-verify",
-      },
-    });
-  } catch (error) {
+        signal: abort.signal,
+      }),
+      new Promise<number>((_resolve, reject) =>
+        abort.signal.addEventListener("abort", () => reject(new Error("Git probe timed out")), { once: true }),
+      ),
+    ]);
+  } catch {
     return {
       ok: false,
-      detail: `git smart-http probe failed: ${errorMessage(error)}`,
+      detail: "git smart-http probe failed",
     };
+  } finally {
+    clearTimeout(timer);
   }
-  if (response.status === 200) return { ok: true };
-  if (response.status === 401 || response.status === 403) {
+  if (status === 200) return { ok: true };
+  if (status === 401 || status === 403) {
     return {
       ok: false,
       detail: "bad credential (git host rejected the token)",
@@ -65,7 +78,7 @@ export const verifyGitHttps: SourceCredentialVerifyDriver = async ({
   }
   return {
     ok: false,
-    detail: `git smart-http probe returned http ${response.status}`,
+    detail: `git smart-http probe returned http ${status}`,
   };
 };
 
@@ -189,21 +202,6 @@ function validateSingleValue(
   return { ok: true };
 }
 
-function gitProbeUrl(
-  scopeHints: Parameters<typeof gitProviderSettings>[0],
-): string | undefined {
-  const repoUrl = gitProviderSettings(scopeHints).repositoryUrl;
-  if (!repoUrl) return undefined;
-  const trimmed = repoUrl.trim();
-  return trimmed.length > 0 && /^https?:\/\//.test(trimmed)
-    ? trimmed
-    : undefined;
-}
-
 function basicAuth(username: string, token: string): string {
   return btoa(`${username}:${token}`);
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

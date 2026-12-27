@@ -974,7 +974,13 @@ export async function prepareSourceGitContext(
   const transportEnv = scheme === "https" && resolvedAddresses
     ? await httpsSourceTransportEnv(source.url, resolvedAddresses, signal, phaseEnv)
     : {};
+  let sshPin: { readonly host: string; readonly address: string } | undefined;
   if (scheme === "ssh") {
+    assertSourceUrlPolicy(source.url);
+    if (!resolvedAddresses?.length) throw new Error("SSH source requires validated public addresses");
+    const host = sourceUrlHost(source.url);
+    const addresses = await assertResolvedHostNotBlocked(host, "source URL host", async () => resolvedAddresses);
+    sshPin = { host, address: addresses[0]! };
     literalSshCredentialPath(credentialDir);
     for (const file of credentials.files) {
       literalSshCredentialPath(join(credentialDir, file.path));
@@ -1014,6 +1020,7 @@ export async function prepareSourceGitContext(
   }
 
   if (scheme === "ssh") {
+    if (!sshPin) throw new Error("SSH source has no validated address pin");
     // SECURITY INVARIANT: an ssh source ALWAYS requires a minted known_hosts
     // entry so host verification runs with StrictHostKeyChecking=yes. Without
     // it the job cannot verify the host and we fail closed rather than fall back
@@ -1045,6 +1052,14 @@ export async function prepareSourceGitContext(
       "IdentitiesOnly=yes",
       "-o",
       "BatchMode=yes",
+      "-o",
+      shellQuote(`HostName=${sshPin.address}`),
+      "-o",
+      shellQuote(`HostKeyAlias=${sshPin.host}`),
+      "-o",
+      "CanonicalizeHostname=no",
+      "-o",
+      "CheckHostIP=no",
     ];
     // Unlike -i, the config option avoids an eager stat before SSH expands
     // literal percent escapes in the minted filename.

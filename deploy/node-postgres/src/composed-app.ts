@@ -34,6 +34,7 @@ import {
   hasConfiguredOpenTofuRunner,
   type CreatedTakosumiService,
 } from "../../../core/bootstrap.ts";
+import { nodeGitHttpsProbe } from "../../../providers/git/https-probe-node.ts";
 import { decideInterfaceAppAccess } from "../../../core/domains/app-ownership/interface-app-decision.ts";
 import { validateUninstallRequester } from "@takosjp/takosumi-accounts-service";
 import {
@@ -345,6 +346,7 @@ export async function buildComposedApp(
     sourceCredentialDrivers:
       input.sourceCredentialDrivers ??
       REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.sourceCredentialDrivers,
+    gitHttpsProbe: nodeGitHttpsProbe,
     buildConnectionSetupRequest:
       input.buildConnectionSetupRequest ??
       REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.buildConnectionSetupRequest,

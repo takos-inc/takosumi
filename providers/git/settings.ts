@@ -1,4 +1,6 @@
 import type { ConnectionScopeHints } from "takosumi-contract/connections";
+import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
+import { isIpv4Literal, parseIpv6 } from "takosumi-contract/reference/ip-classification";
 
 /** Provider-owned, non-secret settings for Git source credential drivers. */
 export interface GitProviderSettings {
@@ -26,24 +28,33 @@ export function gitProviderSettings(
 
 /**
  * Normalized `host[:port]` a Git source credential is bound to, parsed from an
- * http(s) URL. The HTTPS askpass script answers ANY host's credential prompt,
+ * public HTTPS URL. The HTTPS askpass script answers ANY host's credential prompt,
  * so a connection may only ever be minted for the host it declares: without
  * that binding a Source pointed at an attacker-controlled host would make the
  * runner hand the stored PAT to that host.
  */
 export function gitHostScope(url: string | undefined): string | undefined {
+  return publicGitHttpsRepositoryUrl(url)?.host.toLowerCase();
+}
+
+/** Exact public repository URL accepted before a credential-bearing probe. */
+export function publicGitHttpsRepositoryUrl(url: string | undefined): URL | undefined {
   const trimmed = typeof url === "string" ? url.trim() : "";
-  if (trimmed.length === 0) return undefined;
+  if (!trimmed || trimmed.length > 2048 || /[\s\0-\x1f\x7f\\]/u.test(trimmed)) return undefined;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
     return undefined;
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return undefined;
-  }
-  return parsed.host.toLowerCase();
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password ||
+    parsed.search || parsed.hash || parsed.pathname === "/" ||
+    !parsed.hostname.includes(".") || parsed.hostname.endsWith(".") ||
+    isIpv4Literal(parsed.hostname) || parseIpv6(parsed.hostname.replace(/^\[|\]$/gu, "")) !== null ||
+    /(?:^|\.)(?:localhost|local|internal|home\.arpa)$/u.test(parsed.hostname)) return undefined;
+  try { assertHostNotBlocked(parsed.hostname, "Git repository host"); }
+  catch { return undefined; }
+  return parsed;
 }
 
 function stringSetting(value: unknown): string | undefined {

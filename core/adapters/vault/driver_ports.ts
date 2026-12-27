@@ -64,8 +64,16 @@ export interface SourceCredentialDriverInput {
   /** Exact Source URL receiving the credential for this one mint. */
   readonly sourceUrl?: string;
   readonly fetch: CredentialDriverFetch;
+  /** Host-owned, destination-pinned Git HTTPS probe. Never use generic fetch for a token. */
+  readonly gitHttpsProbe?: GitHttpsProbe;
   readonly now: () => Date;
 }
+
+export type GitHttpsProbe = (input: {
+  readonly url: URL;
+  readonly authorization: string;
+  readonly signal: AbortSignal;
+}) => Promise<number>;
 
 export interface SourceCredentialVerifyResult {
   readonly ok: boolean;

@@ -54,6 +54,7 @@ import {
   backupObjectReaderFromR2,
 } from "./backup_artifact_store.ts";
 import { StaticSecretConnectionVault } from "../../core/adapters/vault/mod.ts";
+import { cloudflareWorkerGitHttpsProbe } from "../../providers/git/https-probe-worker.ts";
 import {
   configuredTakoformRunnerHost,
   createTakoformEphemeralRunnerManager,
@@ -542,6 +543,7 @@ export async function createWorkerServiceApp(
   );
   if (takoformRunnerRequired(env)) {
     const runnerVault = new StaticSecretConnectionVault({
+      gitHttpsProbe: cloudflareWorkerGitHttpsProbe,
       store: opentofuControlStore,
       crypto: secretCrypto,
       appAccessResolver: appOwnershipStore,
@@ -752,6 +754,7 @@ export async function createWorkerServiceApp(
     sourceCredentialDrivers:
       options.sourceCredentialDrivers ??
       REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.sourceCredentialDrivers,
+    gitHttpsProbe: cloudflareWorkerGitHttpsProbe,
     buildConnectionSetupRequest:
       options.buildConnectionSetupRequest ??
       REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.buildConnectionSetupRequest,

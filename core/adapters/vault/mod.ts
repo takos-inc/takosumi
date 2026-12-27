@@ -468,6 +468,7 @@ export interface StaticSecretConnectionVaultDependencies {
   /** Immutable, release-owned credentialless connections; never persisted here. */
   readonly operatorProviderConnections?: readonly ProviderConnection[];
   readonly fetch?: VaultFetch;
+  readonly gitHttpsProbe?: import("./driver_ports.ts").GitHttpsProbe;
   readonly now?: () => Date;
   readonly newId?: () => string;
   /**
@@ -516,6 +517,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
   readonly #appOwnership?: Pick<AppOwnershipStore, "getOwnership">;
   readonly #appMintLeases?: AppMintLeaseStore;
   readonly #fetch: VaultFetch;
+  readonly #gitHttpsProbe?: import("./driver_ports.ts").GitHttpsProbe;
   readonly #now: () => Date;
   readonly #newId: () => string;
   readonly #credentialRecipeResolver: (
@@ -537,6 +539,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     this.#appAccessResolver = deps.appAccessResolver;
     this.#appOwnership = appOwnershipWithInMemoryFallback(deps);
     this.#fetch = deps.fetch ?? ((input, init) => fetch(input, init));
+    this.#gitHttpsProbe = deps.gitHttpsProbe;
     this.#now = deps.now ?? (() => new Date());
     this.#appMintLeases = appMintLeasesWithInMemoryFallback(deps, () => this.#now().getTime());
     this.#newId = deps.newId ?? defaultConnectionId;
@@ -1581,6 +1584,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
             connection,
             values,
             fetch: this.#fetch,
+            gitHttpsProbe: this.#gitHttpsProbe,
             now: this.#now,
           }),
           sensitiveValues,

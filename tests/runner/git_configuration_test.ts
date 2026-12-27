@@ -127,7 +127,7 @@ test.each(["minted 'quoted directory", 'minted "double" directory', "minted\\sla
       const {context}=await prepareSourceGitContext({url:"ssh://git@source.example.invalid/repo.git",ref:"main",path:"."},{env:{},files:[
         {path:"known_hosts",mode:0o600,content:"source.example.invalid ssh-ed25519 SYNTHETIC_HOST"},
         {path:"key",mode:0o600,content:"SYNTHETIC_KEY_CANARY"}
-      ]},credentialDir);
+      ]},credentialDir,undefined,undefined,["93.184.216.34"]);
       const command=context.env.GIT_SSH_COMMAND;
       if(!command.startsWith("ssh -F /dev/null "))console.log(JSON.stringify({isolated:false}));
       else {
@@ -135,10 +135,10 @@ test.each(["minted 'quoted directory", 'minted "double" directory', "minted\\sla
         if(expanded.exitCode!==0)throw new Error(decoder.decode(expanded.stderr));
         const rows=decoder.decode(expanded.stdout).split("\\n");
         const field=name=>rows.find(line=>line.startsWith(name+" "))?.slice(name.length+1);
-        console.log(JSON.stringify({isolated:true,strict:["yes","true"].includes(field("stricthostkeychecking")),batch:field("batchmode")==="yes",identitiesOnly:field("identitiesonly")==="yes",proxyAbsent:!field("proxycommand")||field("proxycommand")==="none",hostsPinned:field("userknownhostsfile").includes(join(credentialDir,"known_hosts")),globalHostsDisabled:field("globalknownhostsfile")==="/dev/null",identityPinned:rows.some(line=>line==="identityfile "+join(credentialDir,"key"))}));
+        console.log(JSON.stringify({isolated:true,strict:["yes","true"].includes(field("stricthostkeychecking")),batch:field("batchmode")==="yes",identitiesOnly:field("identitiesonly")==="yes",proxyAbsent:!field("proxycommand")||field("proxycommand")==="none",hostsPinned:field("userknownhostsfile").includes(join(credentialDir,"known_hosts")),globalHostsDisabled:field("globalknownhostsfile")==="/dev/null",identityPinned:rows.some(line=>line==="identityfile "+join(credentialDir,"key")),addressPinned:field("hostname")==="93.184.216.34",hostKeyAliasPinned:field("hostkeyalias")==="source.example.invalid"}));
       }
     `);
-    expect(result).toEqual({ isolated: true, strict: true, batch: true, identitiesOnly: true, proxyAbsent: true, hostsPinned: true, globalHostsDisabled: true, identityPinned: true });
+    expect(result).toEqual({ isolated: true, strict: true, batch: true, identitiesOnly: true, proxyAbsent: true, hostsPinned: true, globalHostsDisabled: true, identityPinned: true, addressPinned: true, hostKeyAliasPinned: true });
   });
 });
 
@@ -147,7 +147,7 @@ test.each(["key", "known_hosts", "none"])("Source SSH refuses incomplete minted 
     const result = child(root, `
       const files=${JSON.stringify(fileName)}==="none"?[]:[{path:${JSON.stringify(fileName)},mode:0o600,content:"SYNTHETIC_INCOMPLETE_CANARY"}];
       let rejected=false;
-      try {await prepareSourceGitContext({url:"ssh://git@source.example.invalid/repo.git",ref:"main",path:"."},{env:{},files},join(root,"minted"));}
+      try {await prepareSourceGitContext({url:"ssh://git@source.example.invalid/repo.git",ref:"main",path:"."},{env:{},files},join(root,"minted"),undefined,undefined,["93.184.216.34"]);}
       catch(error){rejected=error instanceof Error&&error.message.includes("requires");}
       console.log(JSON.stringify({rejected}));
     `);
@@ -162,7 +162,7 @@ test("Source SSH keeps percent tokens in minted key paths literal", async () => 
       const {context}=await prepareSourceGitContext({url:"ssh://git@source.example.invalid/repo.git",ref:"main",path:"."},{env:{},files:[
         {path:"known_hosts%h",mode:0o600,content:"source.example.invalid ssh-ed25519 SYNTHETIC_HOST"},
         {path:"key%h",mode:0o600,content:"SYNTHETIC_KEY_CANARY"}
-      ]},credentialDir);
+      ]},credentialDir,undefined,undefined,["93.184.216.34"]);
       const probe=Bun.spawnSync(["sh","-c",context.env.GIT_SSH_COMMAND+" -vvv -o 'ProxyCommand=cat /dev/null' -o IdentityFile=none -o ConnectTimeout=1 source.example.invalid"],{cwd:root,env:context.env,stdout:"pipe",stderr:"pipe"});
       const diagnostics=decoder.decode(probe.stderr);
       console.log(JSON.stringify({proxyClosed:probe.exitCode!==0,literalKeyObserved:diagnostics.includes("identity file "+join(credentialDir,"key%h")+" type"),literalHostsObserved:diagnostics.includes("-> '"+join(credentialDir,"known_hosts%h")+"'"),expandedHostKeyObserved:diagnostics.includes("identity file "+join(credentialDir,"keysource.example.invalid")+" type"),identityDiagnostics:diagnostics.split("\\n").filter(line=>/identity file|Identity file|UserKnownHostsFile|Warning/.test(line))}));
@@ -177,13 +177,28 @@ test.each(["minted ${UNSET_SSH_CREDENTIAL_PATH}", "minted\nline"])("Source SSH r
     const result = child(root, `
       const credentialDir=join(root,${JSON.stringify(directory)});
       let rejected=false;
-      try {await prepareSourceGitContext({url:"ssh://git@source.example.invalid/repo.git",ref:"main",path:"."},{env:{},files:[{path:"known_hosts",mode:0o600,content:"SYNTHETIC_HOST"},{path:"key",mode:0o600,content:"SYNTHETIC_KEY_CANARY"}]},credentialDir);}
+      try {await prepareSourceGitContext({url:"ssh://git@source.example.invalid/repo.git",ref:"main",path:"."},{env:{},files:[{path:"known_hosts",mode:0o600,content:"SYNTHETIC_HOST"},{path:"key",mode:0o600,content:"SYNTHETIC_KEY_CANARY"}]},credentialDir,undefined,undefined,["93.184.216.34"]);}
       catch(error){rejected=error instanceof Error&&error.message==="ssh credential path contains unsupported expansion syntax";}
       const {lstat}=await import("node:fs/promises");
       let created=true;try{await lstat(credentialDir);}catch{created=false;}
       console.log(JSON.stringify({rejected,created}));
     `);
     expect(result).toEqual({ rejected: true, created: false });
+  });
+});
+
+test.each([{addresses:undefined}, {addresses:["93.184.216.34", "10.0.0.1"]}])("Source SSH refuses absent or unsafe address pin before writing credentials: %j", async ({addresses}) => {
+  await withConfigFixture(async (root) => {
+    const result = child(root, `
+      const credentialDir=join(root,"minted");
+      let rejected=false;
+      try {await prepareSourceGitContext({url:"ssh://git@source.example.invalid/repo.git",ref:"main",path:"."},{env:{},files:[{path:"known_hosts",mode:0o600,content:"SYNTHETIC_HOST"},{path:"key",mode:0o600,content:"SYNTHETIC_KEY_CANARY"}]},credentialDir,undefined,undefined,${JSON.stringify(addresses)});}
+      catch(error){rejected=error instanceof Error&&/validated public addresses|blocked address/.test(error.message);}
+      const {lstat}=await import("node:fs/promises");
+      let created=true;try{await lstat(credentialDir);}catch{created=false;}
+      console.log(JSON.stringify({rejected,created}));
+    `);
+    expect(result).toEqual({rejected:true,created:false});
   });
 });
 

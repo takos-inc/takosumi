@@ -92,3 +92,19 @@ bun run check:secrets-leakage
 The deployed substrate must additionally satisfy its versioned platform
 hardening contribution, especially runner execution, egress enforcement,
 credential boundary, and secret-boundary checks.
+
+## Git credential verification transport
+
+The Git HTTPS token verification probe accepts one public HTTPS repository
+origin, makes one non-redirecting smart-HTTP request, and never uses the Vault's
+generic fetch callback. The Node/Bun host resolves and validates every DNS
+answer, then connects to one validated address while preserving the original
+hostname for TLS certificate checks. The Cloudflare Worker host uses its
+explicit global-fetch adapter: [deployed Workers block non-public resolved
+addresses](https://developers.cloudflare.com/workers/runtime-apis/fetch/) and
+the adapter never follows redirects. Local `workerd` is not proof of that
+deployed-platform egress guarantee. A host without either trusted adapter
+leaves the connection unverified.
+
+Runner SSH Git operations keep the original host for `known_hosts` validation
+and pin the TCP destination with `HostName` to a prevalidated public address.

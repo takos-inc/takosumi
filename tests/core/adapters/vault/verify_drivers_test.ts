@@ -32,20 +32,21 @@ const noFetch: VerifyFetch = () => {
 
 function statusFetch(status: number): {
   readonly fetch: VerifyFetch;
-  readonly calls: { url: string }[];
+  readonly probe: NonNullable<Parameters<typeof verifyGitHttps>[0]["gitHttpsProbe"]>;
+  readonly calls: { url: string; authorization: string }[];
 } {
-  const calls: { url: string }[] = [];
-  const fetch: VerifyFetch = (url) => {
-    calls.push({ url });
-    return Promise.resolve(new Response("", { status }));
+  const calls: { url: string; authorization: string }[] = [];
+  const probe: NonNullable<Parameters<typeof verifyGitHttps>[0]["gitHttpsProbe"]> = ({url,authorization}) => {
+    calls.push({ url: url.href, authorization });
+    return Promise.resolve(status);
   };
-  return { fetch, calls };
+  return { fetch: noFetch, probe, calls };
 }
 
 // --- git_https ------------------------------------------------------------
 
 test("git_https: live smart-http probe 200 ⇒ verified", async () => {
-  const { fetch, calls } = statusFetch(200);
+  const { fetch, probe, calls } = statusFetch(200);
   const result = await verifyGitHttps({
     connection: connection({
       kind: "source_git_https_token",
@@ -57,6 +58,7 @@ test("git_https: live smart-http probe 200 ⇒ verified", async () => {
     }),
     values: { GIT_HTTPS_TOKEN: "ghp_token" },
     fetch,
+    gitHttpsProbe: probe,
   });
   expect(result.ok).toBe(true);
   expect(calls[0]?.url).toBe(
@@ -65,7 +67,7 @@ test("git_https: live smart-http probe 200 ⇒ verified", async () => {
 });
 
 test("git_https: live smart-http probe 401 ⇒ pending bad credential", async () => {
-  const { fetch } = statusFetch(401);
+  const { fetch, probe } = statusFetch(401);
   const result = await verifyGitHttps({
     connection: connection({
       kind: "source_git_https_token",
@@ -77,13 +79,14 @@ test("git_https: live smart-http probe 401 ⇒ pending bad credential", async ()
     }),
     values: { GIT_HTTPS_TOKEN: "ghp_token" },
     fetch,
+    gitHttpsProbe: probe,
   });
   expect(result.ok).toBe(false);
   expect(result.detail).toContain("bad credential");
 });
 
 test("git_https: 403 ⇒ pending bad credential", async () => {
-  const { fetch } = statusFetch(403);
+  const { fetch, probe } = statusFetch(403);
   const result = await verifyGitHttps({
     connection: connection({
       kind: "source_git_https_token",
@@ -95,6 +98,7 @@ test("git_https: 403 ⇒ pending bad credential", async () => {
     }),
     values: { GIT_HTTPS_TOKEN: "ghp_token" },
     fetch,
+    gitHttpsProbe: probe,
   });
   expect(result.ok).toBe(false);
   expect(result.detail).toContain("bad credential");
@@ -120,6 +124,36 @@ test("git_https: token present + no repoUrl ⇒ pending, no probe", async () => 
   });
   expect(result.ok).toBe(false);
   expect(result.detail).toContain("repositoryUrl");
+});
+
+test.each([
+  "http://git.example.com/o/r.git",
+  "https://127.0.0.1/o/r.git",
+  "https://git.internal/o/r.git",
+  "https://user:pass@git.example.com/o/r.git",
+  "https://git.example.com/o/r.git?next=https://other.example/",
+  "https://git.example.com/o/r.git#fragment",
+  "https://git.example.com/",
+])("git_https: unsafe repository URL is refused before token probe: %s", async (repositoryUrl) => {
+  const result = await verifyGitHttps({
+    connection: connection({kind: "source_git_https_token", scopeHints: {providerSettings: {repositoryUrl}}}),
+    values: {GIT_HTTPS_TOKEN: "DUMMY_TOKEN"},
+    fetch: noFetch,
+    gitHttpsProbe: () => {throw new Error("probe must not be called");},
+  });
+  expect(result.ok).toBe(false);
+});
+
+test("git_https: no trusted probe or a redirect error never verifies and hides raw network details", async () => {
+  const input = {
+    connection: connection({kind: "source_git_https_token" as const, scopeHints: {providerSettings: {repositoryUrl: "https://git.example.com/o/r.git"}}}),
+    values: {GIT_HTTPS_TOKEN: "DUMMY_TOKEN"},
+    fetch: noFetch,
+  };
+  expect((await verifyGitHttps(input)).ok).toBe(false);
+  const result = await verifyGitHttps({...input, gitHttpsProbe: () => {throw new Error("SYNTHETIC_SECRET_IN_ERROR");}});
+  expect(result.ok).toBe(false);
+  expect(result.detail).not.toContain("SYNTHETIC_SECRET_IN_ERROR");
 });
 
 // --- git_ssh (reserved/structural) ----------------------------------------

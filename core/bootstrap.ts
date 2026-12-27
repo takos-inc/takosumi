@@ -467,6 +467,7 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
    * implicit transport-specific credential implementation.
    */
   readonly sourceCredentialDrivers?: SourceCredentialDriverRegistry;
+  readonly gitHttpsProbe?: import("./adapters/vault/driver_ports.ts").GitHttpsProbe;
   /** Optional SQL client used by the durable OpenTofu and Resource APIs. */
   readonly sqlClient?: SqlClient;
   /**
@@ -1387,6 +1388,7 @@ export async function createTakosumiService(
             ? { runCredentialIssuer: options.runCredentialIssuer }
             : {}),
           sourceCredentialDrivers: options.sourceCredentialDrivers ?? {},
+          ...(options.gitHttpsProbe ? { gitHttpsProbe: options.gitHttpsProbe } : {}),
         })
       : undefined);
   const runtimeSecretFileMaterializer =
