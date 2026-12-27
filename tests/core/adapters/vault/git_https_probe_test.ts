@@ -22,7 +22,7 @@ test("Node Git HTTPS probe validates every DNS answer and passes only a pinned p
   expect(seen).toMatchObject([{url, authorization:"Basic SYNTHETIC", address:"93.184.216.34", family:4}]);
 });
 
-test.each(["10.0.0.1", "127.0.0.1", "::1", "not-an-ip"])(
+test.each(["10.0.0.1", "127.0.0.1", "::1", "192.0.2.1", "64:ff9b::a9fe:a9fe", "not-an-ip"])(
   "Node Git HTTPS probe refuses unsafe DNS answer %s before transport",
   async (answer) => {
     let called = false;

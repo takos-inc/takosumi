@@ -130,6 +130,7 @@ test.each([
   "http://git.example.com/o/r.git",
   "https://127.0.0.1/o/r.git",
   "https://git.internal/o/r.git",
+  "https://git.corp/o/r.git",
   "https://user:pass@git.example.com/o/r.git",
   "https://git.example.com/o/r.git?next=https://other.example/",
   "https://git.example.com/o/r.git#fragment",

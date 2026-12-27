@@ -3,7 +3,8 @@ import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 import { isIP } from "node:net";
 import type { GitHttpsProbe } from "../../core/adapters/vault/driver_ports.ts";
-import { assertResolvedHostNotBlocked } from "../../runner/lib/policy.ts";
+import { isPrivateIP } from "../../contract/reference/ip-classification.ts";
+import { publicGitHttpsRepositoryUrl } from "./settings.ts";
 
 interface Address {
   readonly address: string;
@@ -22,14 +23,18 @@ export function createNodeGitHttpsProbe(options: {
   const requestPinned = options.requestPinned ?? nodePinnedRequest;
   return async (input) => {
     const host = input.url.hostname;
-    if (input.url.protocol !== "https:" || isIP(host)) throw new Error("invalid Git HTTPS origin");
+    const repositoryUrl = new URL(input.url.href);
+    repositoryUrl.search = "";
+    if (!publicGitHttpsRepositoryUrl(repositoryUrl.href) || isIP(host)) {
+      throw new Error("invalid Git HTTPS origin");
+    }
     const answers = await resolve(host);
-    const validated = await assertResolvedHostNotBlocked(
-      host, "Git repository host", async () => answers.map((answer) => answer.address),
-    );
-    const address = validated[0];
-    const answer = answers.find((candidate) => candidate.address === address);
-    if (!answer || (answer.family !== 4 && answer.family !== 6)) throw new Error("invalid Git DNS answer");
+    if (answers.length === 0 || answers.some((answer) =>
+      isIP(answer.address) !== answer.family || isPrivateIP(answer.address)
+    )) {
+      throw new Error("Git repository host has an unsafe DNS answer");
+    }
+    const answer = answers[0]!;
     // `requestPinned` never performs a second lookup; TLS keeps the URL hostname
     // for certificate validation and SNI, while TCP uses this exact address.
     return await requestPinned({ ...input, address: answer.address, family: answer.family });

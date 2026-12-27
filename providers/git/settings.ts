@@ -51,7 +51,7 @@ export function publicGitHttpsRepositoryUrl(url: string | undefined): URL | unde
     parsed.search || parsed.hash || parsed.pathname === "/" ||
     !parsed.hostname.includes(".") || parsed.hostname.endsWith(".") ||
     isIpv4Literal(parsed.hostname) || parseIpv6(parsed.hostname.replace(/^\[|\]$/gu, "")) !== null ||
-    /(?:^|\.)(?:localhost|local|internal|home\.arpa)$/u.test(parsed.hostname)) return undefined;
+    /(?:^|\.)(?:localhost|local|localdomain|internal|intranet|lan|corp|home|svc|cluster\.local|home\.arpa)$/u.test(parsed.hostname)) return undefined;
   try { assertHostNotBlocked(parsed.hostname, "Git repository host"); }
   catch { return undefined; }
   return parsed;
