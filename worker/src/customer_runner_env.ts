@@ -956,6 +956,49 @@ export function cloudflareCustomerRunnerAuthorityFor(env: {
   return { options, host };
 }
 
+/** A second personal registration is an independent profile over the same
+ * reviewed Cloudflare Container host. It never replaces the existing
+ * Workspace registration or broadens that profile's scope. */
+function assertCloudflareRegistrationPair(value: readonly unknown[]): void {
+  if (value.length !== 2 || !value.every(isPlainObject)) invalid("Cloudflare Runner pair must contain two pins");
+  const [workspace, account] = value as readonly Record<string, unknown>[];
+  if (workspace?.kind !== "cloudflare" || account?.kind !== "cloudflare" ||
+    workspace.registrationScope !== undefined || account.registrationScope !== "account" ||
+    account.executorId !== "customer.cloudflare.account" ||
+    workspace.executorId === account.executorId || workspace.profileId === account.profileId ||
+    (account.standardExecutorId !== undefined && account.standardExecutorId !== account.executorId) ||
+    (workspace.standardExecutorId !== undefined && workspace.standardExecutorId !== workspace.executorId)) {
+    invalid("Cloudflare Runner pair scope or executor is invalid");
+  }
+  const variable = new Set(["profileId", "executorId", "standardExecutorId", "registrationScope", "label", "profileName"]);
+  const keys = new Set([...Object.keys(workspace), ...Object.keys(account)]);
+  for (const key of keys) {
+    if (variable.has(key)) continue;
+    if (workspace[key] !== account[key]) invalid(`Cloudflare Runner pair changes ${key}`);
+  }
+}
+
+/** One legacy private pin, or the exact Workspace and personal profile pair. */
+export function cloudflareCustomerRunnerAuthoritiesFor(env: {
+  readonly TAKOSUMI_CONTROL_DB?: CloudflareWorkerEnv["TAKOSUMI_CONTROL_DB"];
+  readonly TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER?: string;
+}): readonly ReturnType<typeof cloudflareCustomerRunnerAuthorityFor>[] {
+  const raw = env.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER;
+  if (typeof raw !== "string" || new TextEncoder().encode(raw).byteLength > MAX_CONFIG_BYTES) {
+    invalid("Cloudflare customer owner requires bounded pins");
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { invalid("Cloudflare customer owner pin is malformed"); }
+  if (!Array.isArray(parsed)) return [cloudflareCustomerRunnerAuthorityFor(env)];
+  assertCloudflareRegistrationPair(parsed);
+  const result = parsed.map((pin) => cloudflareCustomerRunnerAuthorityFor({
+    ...env, TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(pin),
+  }));
+  if (result[0]?.options.profileId === result[1]?.options.profileId)
+    invalid("Cloudflare Runner pair identity is invalid");
+  return result;
+}
+
 /**
  * Resolve operator-pinned customer Runner registrations from Worker env.
  *
@@ -1006,6 +1049,10 @@ export function customerRunnerRegistrationsFor(
     }
     if (!Array.isArray(parsed)) invalid("expected a JSON array");
     if (parsed.length > MAX_ENTRIES) invalid(`maximum ${MAX_ENTRIES} customer runners supported`);
+    if (parsed.length > 1 && parsed.some((entry) =>
+      isPlainObject(entry) && entry.kind === "cloudflare" && entry.registrationScope === "account")) {
+      assertCloudflareRegistrationPair(parsed);
+    }
     if (parsed.length === 0) {
       registrations = EMPTY_REGISTRATIONS;
     } else {
