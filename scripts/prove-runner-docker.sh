@@ -216,7 +216,7 @@ fi
 echo "==================================================================="
 echo "STEP 5: POST apply envelope -> /runs/${RUN_ID} (references plan digest)"
 echo "==================================================================="
-APPLY_PAYLOAD="$(bun run "${PAYLOAD_TS}" apply "${RUN_ID}" "${PLAN_DIGEST}")"
+APPLY_PAYLOAD="$(printf '%s' "${PLAN_RESPONSE}" | bun run "${PAYLOAD_TS}" apply "${RUN_ID}")"
 APPLY_RESPONSE="$(curl -sS -X POST \
   -H 'content-type: application/json' \
   --data-binary "${APPLY_PAYLOAD}" \

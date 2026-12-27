@@ -40,7 +40,11 @@ if (!url?.startsWith("http://127.0.0.1:42424/")) process.exit(1);
 if (${JSON.stringify(mode)} === "unready") process.exit(1);
 if (url.endsWith("/healthz")) { console.log(JSON.stringify({ ok: true, runner: "opentofu" })); process.exit(0); }
 const values = { base_domain: "proof.example.com", public_origin: "https://proof.example.com", member_issuer: "https://proof.example.com/auth", service_registry_url: "https://proof.example.com/.well-known/takosumi-services.json" };
-console.log(JSON.stringify({ status: "succeeded", exitCode: 0, planDigest: "sha256:" + "c".repeat(64), plannedOutputs: values, outputs: values }));
+const runId = url.split("/").at(-1);
+const digest = "sha256:" + "c".repeat(64);
+console.log(JSON.stringify({ status: "succeeded", exitCode: 0, runId, action: "plan", planDigest: digest,
+  planArtifact: { kind: "runner-local", ref: "runner-local://" + runId + "/tfplan", digest,
+    tofuVersion: "1.12.5", tofuSha256: "sha256:" + "1".repeat(64) }, plannedOutputs: values, outputs: values }));
 `));
   await writeFile(join(bin, "sleep"), "#!/bin/sh\nexit 0\n");
   for (const name of ["docker", "curl", "sleep"]) await chmod(join(bin, name), 0o700);
