@@ -2437,7 +2437,7 @@ function customerRunnerFixture() {
   const pin = { kind: "cloudflare", launchAuthority: "private-container-host-v1",
     profileId, connectionId: "conn_fixture", ownerAccountId: "owner_fixture",
     workspaceId: "ws_fixture", executorId: "customer.cloudflare",
-    imageDigest: `sha256:${"b".repeat(64)}`, accountId: "c".repeat(32),
+    imageDigest: `sha256:${"e".repeat(64)}`, accountId: "c".repeat(32),
     imageName: "runner", instance: "standard-1",
     serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST", label: "Cloudflare Containers" } as const;
   const previous = executionHostFixture().target
@@ -2474,6 +2474,7 @@ test("customer Runner staging proposal permits only one closed pin and one defau
     target.replace('"instance":"standard-1"', '"instance":"basic"'),
     target.replace('"label":"Cloudflare Containers"', '"label":"other"'),
     target.replace("[vars]\n", '[vars]\nEXTRA = "not-reviewed"\n'),
+    target.replace("[vars]\n", `[vars]\nTAKOSUMI_CONTROLLER_ARTIFACT_DIGEST = "sha256:${"f".repeat(64)}"\n`),
   ]) expect(() => customerRunnerPredecessorSource(bad, previous)).toThrow();
   expect(() => customerRunnerPredecessorSource(target, target)).toThrow();
   expect(() => customerRunnerPinFromConfig(Bun.TOML.parse(target), "production")).toThrow();
@@ -2564,6 +2565,17 @@ test("customer Runner attach checks both immutable serving dependencies before t
   };
   const predecessor = version(previous, CODE_PREDECESSOR_ID, "predecessor");
   const candidate = version(target, CODE_DEPLOYED_ID, `tks-stg-code-${"1".repeat(32)}`);
+  candidate.resources.bindings.push(
+    { name: "TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", type: "plain_text", text: entryDigest },
+    { name: "TAKOSUMI_RUNNER_ARTIFACT_DIGEST", type: "plain_text", text: entryDigest },
+    { name: "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST", type: "plain_text",
+      text: executionHostFixture().reviewedImage.split("@")[1] },
+  );
+  const nextVersionId = "77777777-7777-4777-8777-777777777777";
+  const nextCandidate = version(target, nextVersionId, `tks-stg-code-${"2".repeat(32)}`);
+  nextCandidate.resources.bindings.push(...candidate.resources.bindings.filter((binding: { name: string }) =>
+    ["TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", "TAKOSUMI_RUNNER_ARTIFACT_DIGEST",
+      "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST"].includes(binding.name)));
   const native = codeNativeRead(previous, { omitScriptContainers: true });
   const hostVersion = "55555555-5555-4555-8555-555555555555";
   const authorityVersion = "66666666-6666-4666-8666-666666666666";
@@ -2585,7 +2597,8 @@ test("customer Runner attach checks both immutable serving dependencies before t
     { name: "TAKOSUMI_CONTROL_DB", type: "d1", database_id: database, id: database },
     { name: "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER", type: "plain_text", text: JSON.stringify(pin) },
   ] } };
-  let uploadCount = 0, activated = false, hostServing = false;
+  let uploadCount = 0, activated = false, hostServing = false, nextRelease = false;
+  let servingVersion = CODE_PREDECESSOR_ID;
   let hostDeploymentReads = 0, driftAfterFirst = false;
   const command: PlatformReleaseCommand = async (argv) => {
     if (argv[1] === "versions" && argv[2] === "upload" && argv.includes("--dry-run")) {
@@ -2594,17 +2607,19 @@ test("customer Runner attach checks both immutable serving dependencies before t
     }
     if (argv[1] === "versions" && argv[2] === "upload") {
       uploadCount++;
-      return { exitCode: 0, stdout: `Worker Version ID: ${CODE_DEPLOYED_ID}\n`, stderr: "" };
+      return { exitCode: 0, stdout: `Worker Version ID: ${nextRelease ? nextVersionId : CODE_DEPLOYED_ID}\n`, stderr: "" };
     }
     if (argv[1] === "versions" && argv[2] === "deploy") {
       activated = true;
+      servingVersion = nextRelease ? nextVersionId : CODE_DEPLOYED_ID;
       return { exitCode: 0, stdout: "", stderr: "" };
     }
     if (argv[1] === "versions" && argv[2] === "view") return {
-      exitCode: 0, stdout: JSON.stringify(argv[3] === CODE_DEPLOYED_ID ? candidate : predecessor), stderr: "",
+      exitCode: 0, stdout: JSON.stringify(argv[3] === nextVersionId ? nextCandidate :
+        argv[3] === CODE_DEPLOYED_ID ? candidate : predecessor), stderr: "",
     };
     if (argv[1] === "deployments" && argv[2] === "status") return {
-      exitCode: 0, stdout: JSON.stringify({ versions: [{ version_id: activated ? CODE_DEPLOYED_ID : CODE_PREDECESSOR_ID, percentage: 100 }] }), stderr: "",
+      exitCode: 0, stdout: JSON.stringify({ versions: [{ version_id: servingVersion, percentage: 100 }] }), stderr: "",
     };
     if (argv[1] === "secret" && argv[2] === "list") return {
       exitCode: 0, stdout: JSON.stringify(CODE_SECRETS.map(name => ({ name }))), stderr: "",
@@ -2614,7 +2629,7 @@ test("customer Runner attach checks both immutable serving dependencies before t
   const runtime = {
     repositoryRoot: directory, command, assertSelectedSource: () => "fixture-source",
     runScopedGate: async () => {}, buildDashboard: async () => dashboardAssetTreeSeal(dashboardPath),
-    nonce: () => "1".repeat(32),
+    nonce: () => (nextRelease ? "2" : "1").repeat(32),
     nativeRead: async (path: string) => {
       if (path.endsWith(`/takosumi-customer-container-staging/versions/${hostVersion}`)) return {
         result: host, resultInfo: null,
@@ -2661,12 +2676,24 @@ test("customer Runner attach checks both immutable serving dependencies before t
     await runPlatformCustomerRunnerActivation(apply, runtime);
     expect(uploadCount).toBe(1);
     expect(activated).toBe(true);
+    await runPlatformWorkerCodeRelease(["confirm", "--config", configPath,
+      "--version", CODE_DEPLOYED_ID, "--tag", `tks-stg-code-${"1".repeat(32)}`,
+      "--entry-digest", entryDigest], "staging", runtime);
+    nextRelease = true;
+    await runPlatformWorkerCodeRelease(["apply", "--config", configPath], "staging", runtime);
+    expect(uploadCount).toBe(2);
+    expect(servingVersion).toBe(nextVersionId);
     expect(candidate.resources.bindings).toContainEqual({ name: "CUSTOMER_RUNNER_CLOUD_HOST",
       type: "service", service: "takosumi-customer-container-staging", environment: "production" });
+    const executorPin = candidate.resources.bindings.find((binding: { name: string }) =>
+      binding.name === "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST")?.text;
+    expect(executorPin).toBe(executionHostFixture().reviewedImage.split("@")[1]);
+    expect(executorPin).not.toBe(pin.imageDigest);
     expect(() => assertPlatformWorkerCodeVersionMatchesConfig(JSON.stringify(candidate), target,
-      "takosumi-hosted-staging", CODE_SECRETS)).not.toThrow();
+      "takosumi-hosted-staging", CODE_SECRETS, { allowPriorPins: true })).not.toThrow();
     expect(() => assertPlatformWorkerCodeVersionMatchesConfig(JSON.stringify(candidate),
-      target.replace(pin.connectionId, "conn_other"), "takosumi-hosted-staging", CODE_SECRETS))
+      target.replace(pin.connectionId, "conn_other"), "takosumi-hosted-staging", CODE_SECRETS,
+      { allowPriorPins: true }))
       .toThrow("binding_mismatch");
     await expect(runPlatformCustomerRunnerActivation([...apply, "--environment", "production"], runtime))
       .rejects.toThrow("arguments_invalid");

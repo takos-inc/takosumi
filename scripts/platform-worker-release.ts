@@ -644,6 +644,40 @@ function runnerImageForExecutionEvidence(source: string): string | undefined {
   return platformRunnerImageRange(source).image;
 }
 
+/** The external staging Host still needs immutable execution evidence. Its
+ * executor is the reviewed GHCR OpenTofu image, not the customer's Container
+ * image or a fabricated local Container attachment. */
+function customerRunnerExternalImageForEvidence(source: string): string | undefined {
+  let config: unknown;
+  try { config = Bun.TOML.parse(source); } catch {
+    throw new Error("platform_worker_release_execution_evidence_authority_invalid");
+  }
+  if (!record(config)) return undefined;
+  const pin = customerRunnerPinFromConfig(config, "staging");
+  if (!pin) return undefined;
+  if (!executionHostConfigured(config, "staging") || config.containers !== undefined ||
+    !record(config.vars) || typeof config.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE !== "string" ||
+    !ghcrRunnerImage.test(config.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE)) {
+    throw new Error("platform_worker_release_execution_evidence_authority_invalid");
+  }
+  return config.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE;
+}
+
+function executionEvidenceImageForSource(source: string): string | undefined {
+  return runnerImageForExecutionEvidence(source) ?? customerRunnerExternalImageForEvidence(source);
+}
+
+function executionEvidencePinsForSource(source: string, sealedBytes: Uint8Array): PlatformExecutionEvidenceReleasePins | undefined {
+  const local = runnerImageForExecutionEvidence(source);
+  if (local) return platformExecutionEvidenceReleasePins(sealedBytes, local);
+  const external = customerRunnerExternalImageForEvidence(source);
+  if (!external) return undefined;
+  if (sealedBytes.byteLength === 0) throw new Error("platform_worker_release_execution_evidence_authority_invalid");
+  const sealedDigest = digest(sealedBytes) as `sha256:${string}`;
+  return { controllerArtifactDigest: sealedDigest, runnerArtifactDigest: sealedDigest,
+    executorArtifactDigest: external.slice(external.lastIndexOf("@") + 1) as `sha256:${string}` };
+}
+
 function executionEvidencePinsPresent(source: string): boolean {
   return EXECUTION_EVIDENCE_DIGEST_ENV_NAMES.every((name) =>
     new RegExp(`^${name}\\s*=`, "mu").test(source),
@@ -668,19 +702,15 @@ function expectedPlatformSealedConfigSource(input: Readonly<{
       input.sealedAssetsPath,
     );
   }
-  const runnerImage = runnerImageForExecutionEvidence(input.source);
-  if (!runnerImage) {
+  const pins = executionEvidencePinsForSource(input.source, readStablePhysicalBytes(
+    input.uploadEntrypointPath,
+    "platform_worker_release_execution_evidence_authority_invalid",
+  ));
+  if (!pins) {
     throw new Error(
       "platform_worker_release_execution_evidence_authority_invalid",
     );
   }
-  const pins = platformExecutionEvidenceReleasePins(
-    readStablePhysicalBytes(
-      input.uploadEntrypointPath,
-      "platform_worker_release_execution_evidence_authority_invalid",
-    ),
-    runnerImage,
-  );
   return platformSealedConfigProjection(
     injectPlatformExecutionEvidencePins(input.source, pins),
     input.originalConfigPath,
@@ -3520,10 +3550,11 @@ async function confirmPlatformWorkerCode(args: readonly string[], runtime: Platf
     const versionSource = await readPlatformWorkerCodeVersion(projection.path, version, command);
     assertPublishedVersion(versionSource, target.hostedService, version, tag, `takosumi-platform-staging-code ${entryDigest}`);
     const runnerImage = runnerImageForExecutionEvidence(source);
-    const expectedSource = runnerImage ? injectPlatformExecutionEvidencePins(source, {
+    const evidenceImage = executionEvidenceImageForSource(source);
+    const expectedSource = evidenceImage ? injectPlatformExecutionEvidencePins(source, {
       controllerArtifactDigest: entryDigest,
       runnerArtifactDigest: entryDigest,
-      executorArtifactDigest: runnerImage.slice(runnerImage.lastIndexOf("@") + 1) as `sha256:${string}`,
+      executorArtifactDigest: evidenceImage.slice(evidenceImage.lastIndexOf("@") + 1) as `sha256:${string}`,
     }) : source;
     const nativeRead = runtime.nativeRead ?? await platformWorkerCodeNativeReader(
       projection.path, platformContainerAccountIdFromConfig(projection.path), target.workerName, command,
@@ -3942,7 +3973,7 @@ async function runPlatformWorkerCodePublication(
       initialOutput,
     );
     const initialBytes = readStablePhysicalBytes(initialEntry, "platform_worker_code_bundle_invalid");
-    const pins = runnerImage ? platformExecutionEvidenceReleasePins(initialBytes, runnerImage) : undefined;
+    const pins = executionEvidencePinsForSource(configSource, initialBytes);
     const finalSource = pins ? injectPlatformExecutionEvidencePins(configSource, pins) : configSource;
     finalConfig = createPlatformDryRunConfigForPaths(
       platformWorkerCodeWithoutMigrations(finalSource),
@@ -4253,6 +4284,7 @@ async function readPlatformWorkerCodeAuthority(
       ? readPlatformContainer(configPath, environment, command)
       : Promise.resolve(null),
   ]);
+  const externalCustomerPins = customerRunnerExternalImageForEvidence(source) !== undefined;
   return {
     versionId,
     version: assertPlatformWorkerCodeVersionMatchesConfig(
@@ -4260,7 +4292,7 @@ async function readPlatformWorkerCodeAuthority(
       source,
       platformTargetForEnvironment(environment).hostedService,
       secrets,
-      { allowPriorPins: allowPriorPins && container !== null, expectedPriorPins },
+      { allowPriorPins: allowPriorPins && (container !== null || externalCustomerPins), expectedPriorPins },
     ),
     secrets,
     container,
