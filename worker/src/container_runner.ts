@@ -46,7 +46,7 @@ import {
   assertRunExecutionEvidence,
   type RunExecutionEvidence,
 } from "takosumi-contract/runs";
-import { normalizePlanResourceScope } from "takosumi-contract";
+import { readRunnerPlanChanges } from "../../core/shared/runner_plan_changes.ts";
 import {
   canonicalProviderSource,
   isOpenTofuBuiltinProviderSource,
@@ -412,7 +412,7 @@ export class CloudflareContainerOpenTofuRunner
       result,
       job.planRun.id,
     );
-    const planResourceChanges = planResourceChangesFromContainerResult(result);
+    const planResourceChanges = readRunnerPlanChanges(result.planResourceChanges);
     const plannedOutputs = plannedOutputsFromContainerResult(result);
     return {
       planDigest,
@@ -1857,42 +1857,6 @@ function isIsoLikeDate(value: string): boolean {
   return (
     Number.isFinite(timestamp) && new Date(timestamp).toISOString() === value
   );
-}
-
-function planResourceChangesFromContainerResult(
-  result: Record<string, unknown>,
-): OpenTofuPlanResult["planResourceChanges"] | undefined {
-  const value = result.planResourceChanges;
-  if (!Array.isArray(value)) return undefined;
-  const rows = value.flatMap((entry) => {
-    if (!isRecord(entry)) return [];
-    const address = stringFromRecord(entry, "address");
-    const type = stringFromRecord(entry, "type");
-    const actions = stringArrayFromRecord(entry, "actions");
-    if (!address || !type || !actions || !Array.isArray(entry.actions) ||
-      actions.length !== entry.actions.length) return [];
-    const providerSource = stringFromRecord(entry, "providerSource");
-    const scope = recordFromRecord(entry, "scope");
-    const projectedScope = normalizePlanResourceScope(scope);
-    return [
-      {
-        address,
-        type,
-        actions,
-        ...(providerSource ? { providerSource } : {}),
-        ...(entry.importing === true ? { importing: true as const } : {}),
-        ...(entry.moved === true ? { moved: true as const } : {}),
-        ...(entry.unverified !== undefined || (entry.moved !== undefined && entry.moved !== true)
-          ? { unverified: true as const } : {}),
-        ...(projectedScope ? { scope: projectedScope } : {}),
-      },
-    ];
-  });
-  // An explicit list is kept as reported, including an empty one: a Plan with
-  // no resource changes (an output-only module, its destroy, a refresh-only
-  // Plan) is known-empty, not unknown. Only a list with rows that could not be
-  // read is unknown, so the policy layers fail closed on it.
-  return rows.length === value.length ? rows : undefined;
 }
 
 function plannedOutputsFromContainerResult(

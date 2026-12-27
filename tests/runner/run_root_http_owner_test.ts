@@ -530,6 +530,31 @@ if (!serverChild && !fixtureChild) test.skipIf(
   }
 }));
 
+if (!serverChild && !fixtureChild) test("importing the Runner never starts a listener with the image environment", runTrackedTest(async () => {
+  // The container exports the legacy start flag. A consumer can import the
+  // helpers to start its own server on a private address. Fail before binding
+  // any socket if the module ever starts a second server on import.
+  const entrypoint = join(import.meta.dir, "../../runner/entrypoint.ts");
+  const script = `
+    let calls = 0;
+    Bun.serve = () => { calls++; throw new Error("unexpected listener"); };
+    const api = await import(${JSON.stringify(entrypoint)});
+    if (typeof api.startRunnerHttpServer !== "function" || calls !== 0) process.exitCode = 2;
+  `;
+  const child = Bun.spawn([process.execPath, "--no-env-file", "--eval", script], {
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", TAKOSUMI_RUNNER_START_SERVER: "1", PORT: "0" },
+  });
+  const tracked = trackChild(child);
+  try {
+    expect(await child.exited).toBe(0);
+  } finally {
+    await stopChildBounded(tracked.entry);
+  }
+}));
+
 if (!serverChild && !fixtureChild) test("entrypoint rejects unknown private startup arguments", runTrackedTest(async () => {
   const child = Bun.spawn(
     [process.execPath, "--no-env-file", join(import.meta.dir, "../../runner/entrypoint.ts"), "--unknown-private-mode"],

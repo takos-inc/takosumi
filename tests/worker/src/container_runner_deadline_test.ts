@@ -488,8 +488,9 @@ test("a known-empty resource change list reaches Core as empty, not unknown", as
     } as Parameters<CloudflareContainerOpenTofuRunner["plan"]>[0]);
 
   expect((await plan(planEnv([]))).planResourceChanges).toEqual([]);
-  const resource = { address: "vendor_service.app", type: "vendor_service", actions: ["create"] };
-  for (const flag of [{ moved: true }, { unverified: true }]) {
+  const resource = { address: "vendor_service.app", type: "vendor_service", actions: ["create"],
+    providerSource: "registry.example.test/acme/vendor" };
+  for (const flag of [{}, { moved: true }, { unverified: true }, { importing: true }]) {
     const entry = { ...resource, ...flag };
     expect((await plan(planEnv([entry]))).planResourceChanges).toEqual([entry]);
   }

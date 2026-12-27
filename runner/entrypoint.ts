@@ -16,7 +16,6 @@ import {
   LOCAL_MUTATION_RESERVATION_TIMEOUT_MS,
   port,
   RUN_ROOT,
-  RUNNER_START_SERVER_ENV,
 } from "./lib/constants.ts";
 import { ensureCustodyDirectory } from "./lib/local_mutation_custody_files.ts";
 import { initializeRunnerPrivateReceiptIsolation } from "./lib/private_receipt_isolation.ts";
@@ -62,8 +61,6 @@ export {
 export { safeRunId } from "./lib/util.ts";
 export type { CommandContext } from "./lib/types.ts";
 
-// Only bind a port when run as the container entrypoint; importing this module
-// (e.g. for a unit test of commandContextFromRequest) must not start a server.
 /** Private composition: v2 is never selected by an HTTP request or a new env flag. */
 export async function startRunnerHttpServer(options: {
   readonly hostname?: string;
@@ -121,6 +118,8 @@ export async function startRunnerHttpServer(options: {
   };
 }
 
+// A composition importing the helpers owns its bind address and port. Even
+// an inherited image start flag must not start the default HTTP listener.
 const privateEntrypointMode = import.meta.main ? Bun.argv[2] : undefined;
 if (import.meta.main && privateEntrypointMode === "--local-preparation-v2-child") {
   await runInheritedPreparationV2Child();
@@ -131,7 +130,7 @@ if (import.meta.main && privateEntrypointMode === "--local-preparation-v2-child"
 } else if (import.meta.main && privateEntrypointMode !== undefined) {
   process.stderr.write("runner startup refused\n");
   process.exitCode = 1;
-} else if (Bun.env[RUNNER_START_SERVER_ENV] === "1" || import.meta.main) {
+} else if (import.meta.main) {
   try {
     const running = await startRunnerHttpServer();
     console.log("Takosumi OpenTofu runner listening", {

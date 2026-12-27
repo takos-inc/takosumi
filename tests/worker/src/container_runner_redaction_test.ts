@@ -51,7 +51,7 @@ test("container Plan preserves only explicit import evidence through the approva
         type: "cloudflare_r2_bucket",
         providerSource: "registry.opentofu.org/cloudflare/cloudflare",
         actions: ["no-op"],
-        ...(importing === true ? { importing: true } : {}),
+        ...(importing === true ? { importing: true } : { unverified: true }),
       },
     ]);
     const changes = result.planResourceChanges ?? [];

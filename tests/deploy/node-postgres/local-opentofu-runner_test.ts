@@ -405,7 +405,7 @@ test("HTTP OpenTofu runner keeps a known-empty resource change list", async () =
   const digest = `sha256:${"a".repeat(64)}`;
   let planResourceChanges: unknown = [];
   const server = Bun.serve({
-    port: 0,
+    hostname: "127.0.0.1", port: 0,
     async fetch(request) {
       const url = new URL(request.url);
       if (request.method === "POST" && url.pathname === "/runs/plan_np") {
@@ -438,6 +438,19 @@ test("HTTP OpenTofu runner keeps a known-empty resource change list", async () =
       >[0]);
 
     expect((await plan()).planResourceChanges).toEqual([]);
+    const resource = {
+      address: "module.child.edge_worker.app", type: "edge_worker",
+      providerSource: "registry.opentofu.org/takos-inc/edge", actions: ["create"],
+    };
+    for (const flags of [{}, { moved: true }, { unverified: true }, { importing: true }]) {
+      const entry = { ...resource, ...flags };
+      planResourceChanges = [{ ...entry, before: "not exposed", after: { token: "private" } }];
+      expect((await plan()).planResourceChanges).toEqual([entry]);
+    }
+    for (const actions of [["create", null], ["create", ""], []]) {
+      planResourceChanges = [{ ...resource, actions }];
+      expect((await plan()).planResourceChanges).toBeUndefined();
+    }
     planResourceChanges = undefined;
     expect((await plan()).planResourceChanges).toBeUndefined();
     planResourceChanges = [
