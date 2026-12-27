@@ -999,7 +999,12 @@ export default function AppInstallPage(props: {
     const startWorkspaceId = currentWorkspaceId();
     const startRef = ref().trim();
     const expectedRelease = consent?.createWhenReady ? stableReview() : undefined;
-    const startIntent = installIntent();
+    // The candidate-only list is unloaded when the attempt starts. Bind
+    // source coordinates here and recheck the exact credential owner below,
+    // without looking it up in a list that has been deliberately released.
+    const startGit = gitUrl();
+    const startPath = candidateSourcePath();
+    const startModule = candidateModulePath();
     const startSourceAuthId = selected?.id;
     const storeSource = store();
     if (storeSource) {
@@ -1015,10 +1020,10 @@ export default function AppInstallPage(props: {
     preloadInstallScreen();
     void attempt.start(
       {
-        url: gitUrl(),
-        ref: ref(),
-        sourcePath: candidateSourcePath(),
-        modulePath: candidateModulePath() ?? "",
+        url: startGit,
+        ref: startRef,
+        sourcePath: startPath,
+        modulePath: startModule ?? "",
         ...(selected ? { authConnectionId: selected.id } : {}),
         ...(selectedRunner ? { runnerProfileId: selectedRunner } : {}),
         ...(verifiedDecision?.kind === "operator" ? { executionReview: {
@@ -1048,7 +1053,7 @@ export default function AppInstallPage(props: {
           !submitted() &&
           !activityUnavailable() &&
           choosingStoreConfiguration() === choosing &&
-          installIntent() === startIntent &&
+          gitUrl() === startGit && candidateSourcePath() === startPath && candidateModulePath() === startModule &&
           ref().trim() === startRef && runnerProfile() === selectedRunner &&
           (stage() === "candidate"
             ? selectedSourceAuth()?.id

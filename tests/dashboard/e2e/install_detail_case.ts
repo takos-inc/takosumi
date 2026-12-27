@@ -2638,7 +2638,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const progress = page.getByTestId("install-progress");
         await expect(progress).toContainText("送信中");
         await requestReceived.promise;
-        await expect(progress).not.toContainText("離れても");
+        await expect(progress).not.toContainText("この画面を閉じても導入処理は続きます。");
         await page.screenshot({ path: test.info().outputPath("install-sending-ja-375.png") });
         await progress.getByRole("link", { name: "ホームへ" }).click();
         await expect(page).toHaveURL((url) => url.pathname === "/");
@@ -2646,7 +2646,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expectNoHorizontalOverflow(page, "Home with a pending installation");
         await page.screenshot({ path: test.info().outputPath("install-home-ja-375.png") });
         await page.goBack();
-        await expect(page.getByTestId("background-install-progress")).toContainText("離れても");
+        await expect(page.getByTestId("background-install-progress")).toContainText("この画面を閉じても導入処理は続きます。");
         await page.screenshot({ path: test.info().outputPath("install-accepted-ja-375.png") });
       } finally {
         reply.resolve();
@@ -2867,7 +2867,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       try {
         const progress = page.getByTestId("install-apply-starting");
         await expect(progress).toContainText("送信中");
-        await expect(progress).not.toContainText("この画面を離れても続きます");
+        await expect(progress).not.toContainText("この画面を閉じても導入処理は続きます。");
         await progress.getByRole("link", { name: "ホームへ" }).click();
         await expect(page).toHaveURL((url) => url.pathname === "/");
         await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
@@ -2880,7 +2880,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect.poll(() => fixture.mutations.filter((action) => action === applyMutation).length).toBe(1);
         await page.clock.fastForward(8_100);
         await expect(activity).toHaveAttribute("data-progress-stage", "installing");
-        await expect(activity).toContainText("この画面を離れても続きます");
+        await expect(activity).toContainText("この画面を閉じても導入処理は続きます。");
         await page.screenshot({ path: test.info().outputPath("install-working-ja-375.png") });
         // No open page is required for work, and a hidden one is not polled.
         const reads = statusReads;
@@ -3018,7 +3018,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
 
       const progress = page.getByTestId("install-apply-progress");
       await expect(progress).toBeVisible();
-      await expect(progress).toContainText("You can close this tab while the app installs.");
+      await expect(progress).toContainText("You can close this tab. This installation will continue.");
       await expect(page.getByTestId("install-app-header").getByRole("heading", { name: "cloudflare-service" })).toBeVisible();
       await expect(installSheet(page)).toHaveAttribute("data-apply-started", "true");
       const detailsDisclosure = page.getByTestId("install-details");
@@ -3062,7 +3062,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.screenshot({ path: test.info().outputPath("install-ready-ja-375.png") });
       await install.click();
       await expect.poll(() => fixture.mutations.filter((mutation) => mutation === applyMutation).length).toBe(1);
-      await expect(page.getByTestId("install-apply-progress")).toContainText("画面を離れても続きます");
+      await expect(page.getByTestId("install-apply-progress")).toContainText("この画面を閉じても導入処理は続きます。");
       await page.screenshot({ path: test.info().outputPath("install-running-ja-375.png") });
     });
     test("an installed app offers Open without a Workspace selection or selector", async ({ page }) => {
