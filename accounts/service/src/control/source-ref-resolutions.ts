@@ -12,16 +12,25 @@ export async function handleSourceRefResolutions(
   if (ctx.session.workspaceId !== undefined || ctx.session.appIds !== undefined) {
     return errorJson("app_access_denied", "An account credential is required.", 403, ctx.request);
   }
-  const url = stringValue(ctx.url.searchParams.get("url") ?? undefined);
-  const currentCommit = ctx.url.searchParams.get("currentCommit") ?? undefined;
-  if (!url || [...ctx.url.searchParams.keys()].some((key) => key !== "url" && key !== "currentCommit") ||
-    (currentCommit !== undefined && !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(currentCommit))) {
-    return errorJson("invalid_request", "url is required", 400, ctx.request);
+  const query = ctx.url.searchParams;
+  const url = stringValue(query.get("url") ?? undefined);
+  const currentCommit = query.get("currentCommit") ?? undefined;
+  const metadataOnly = query.get("metadataOnly") === "1";
+  if (!url || [...query.keys()].some((key) =>
+    !["url", "currentCommit", "metadataOnly"].includes(key) || query.getAll(key).length !== 1
+  ) || (query.has("metadataOnly") && !metadataOnly) ||
+    (metadataOnly && currentCommit === undefined) ||
+    (currentCommit !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(currentCommit))) {
+    return errorJson("invalid_request", "Send one url and valid query parameters; metadataOnly=1 requires currentCommit.", 400, ctx.request);
+  }
+  if (metadataOnly && !ctx.operations.canReadStableSourceTagWithoutRun?.()) {
+    return errorJson("metadata_only_unavailable", "Run-free source tag metadata is unavailable.", 409, ctx.request);
   }
   return json(
     await ctx.operations.resolveStableSourceTag(url, {
       accountId: ctx.session.subject,
       ...(currentCommit ? { currentCommit: currentCommit.toLowerCase() } : {}),
+      ...(metadataOnly ? { metadataOnly: true } : {}),
     }),
   );
 }

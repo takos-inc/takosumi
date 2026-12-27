@@ -865,13 +865,14 @@ export interface TakosumiOperations {
   ): Promise<readonly { readonly path: string; readonly text: string }[]>;
   resolveStableSourceTag(
     url: string,
-    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string },
+    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string; readonly metadataOnly?: true },
   ): Promise<{
     readonly tag: string;
     readonly commit: string;
     readonly currentTag?: string;
     readonly newerThanCurrent?: boolean;
   }>;
+  canReadStableSourceTagWithoutRun(): boolean;
   readonly runnerRegistrations?: RunnerRegistrationPort;
   readonly customerRunnerApprovalRequired?: (profileId: string) => boolean | Promise<boolean>;
   readonly readOperatorInstallExecutionReview?: CreateTakosumiServiceOptions["readOperatorInstallExecutionReview"];
@@ -2154,6 +2155,8 @@ export async function createTakosumiService(
       opentofuController.readSourceSnapshotFiles(id, fileOptions),
     resolveStableSourceTag: (url, scope) =>
       opentofuController.resolveStableSourceTag(url, scope),
+    canReadStableSourceTagWithoutRun: () =>
+      opentofuController.canReadStableSourceTagWithoutRun(),
     ...(options.runnerRegistrations ? { runnerRegistrations: options.runnerRegistrations } : {}),
     ...(options.customerRunnerApprovalRequired
       ? { customerRunnerApprovalRequired: options.customerRunnerApprovalRequired }

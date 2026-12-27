@@ -2,11 +2,11 @@ import { installedAppSourceIsMatchable, type StableSourceTagResolutionResponse }
 import { BASE, controlFetch } from "../../lib/control-api-core.ts";
 import { ControlApiError } from "../../lib/control-api-error.ts";
 
-/** A user-initiated Git read; never fan this out across Store inventory rows. */
-export async function resolvePinnedStableRevisionTarget(
+async function readTags(
   repositoryUrl: string,
   currentCommit: string,
-): Promise<string> {
+  metadataOnly: boolean,
+): Promise<StableSourceTagResolutionResponse> {
   let parsed: URL;
   try {
     parsed = new URL(repositoryUrl);
@@ -18,10 +18,51 @@ export async function resolvePinnedStableRevisionTarget(
     throw new ControlApiError(400, "invalid_request", "A public HTTPS Git URL and installed commit are required.");
   }
   const query = new URLSearchParams({ url: parsed.toString(), currentCommit: currentCommit.toLowerCase() });
-  const resolved = await controlFetch<StableSourceTagResolutionResponse>(
+  if (metadataOnly) query.set("metadataOnly", "1");
+  return await controlFetch<StableSourceTagResolutionResponse>(
     `${BASE}/source-ref-resolutions?${query}`, { cache: "no-store" },
   );
-  return pinnedStableRevisionTarget(currentCommit, resolved);
+}
+
+/** An explicit check on installations where looking up Git tags may start a Runner. */
+export async function resolvePinnedStableRevisionTarget(
+  repositoryUrl: string,
+  currentCommit: string,
+): Promise<string> {
+  return pinnedStableRevisionTarget(currentCommit, await readTags(repositoryUrl, currentCommit, false));
+}
+
+export type StableReleaseCheck =
+  | { readonly status: "checking" | "manual" | "failed" }
+  | { readonly status: "current"; readonly currentTag: string }
+  | { readonly status: "available"; readonly currentTag: string; readonly tag: string; readonly commit: string };
+
+/** Only used in the open Version pane. Never retry with a mode that can start compute. */
+export async function checkPinnedStableRelease(
+  repositoryUrl: string,
+  currentCommit: string,
+): Promise<StableReleaseCheck> {
+  try {
+    const tags = await readTags(repositoryUrl, currentCommit, true);
+    if (!stableVersion(tags.tag) || typeof tags.commit !== "string" ||
+      !/^[0-9a-f]{40}$/iu.test(tags.commit)) return { status: "failed" };
+    if (tags.currentTag === undefined && tags.newerThanCurrent === undefined) return { status: "manual" };
+    if (!tags.currentTag) return { status: "failed" };
+    if (tags.newerThanCurrent === false && tags.commit.toLowerCase() === currentCommit.toLowerCase() &&
+      tags.tag === tags.currentTag && stableVersion(tags.currentTag)) {
+      return { status: "current", currentTag: tags.currentTag };
+    }
+    const commit = pinnedStableRevisionTarget(currentCommit, tags);
+    return { status: "available", currentTag: tags.currentTag, tag: tags.tag, commit };
+  } catch {
+    return { status: "failed" };
+  }
+}
+
+function stableVersion(tag: string | undefined): readonly bigint[] | undefined {
+  const match = typeof tag === "string" && tag.length < 256 &&
+    /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.exec(tag);
+  return match ? [BigInt(match[1]!), BigInt(match[2]!), BigInt(match[3]!)] : undefined;
 }
 
 /** An installed SHA can follow stable releases only when the same tag read proves its version. */
@@ -29,15 +70,11 @@ export function pinnedStableRevisionTarget(
   currentCommit: string,
   resolved: StableSourceTagResolutionResponse,
 ): string {
-  const version = (tag: string | undefined): readonly bigint[] | undefined => {
-    const match = tag && /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u.exec(tag);
-    return match ? [BigInt(match[1]!), BigInt(match[2]!), BigInt(match[3]!)] : undefined;
-  };
-  const currentVersion = version(resolved.currentTag);
+  const currentVersion = stableVersion(resolved.currentTag);
   if (!currentVersion) {
     throw new ControlApiError(409, "revision_release_unverifiable", "The installed commit has no comparable stable release tag.");
   }
-  const latestVersion = version(resolved.tag);
+  const latestVersion = stableVersion(resolved.tag);
   if (!latestVersion || !/^[0-9a-f]{40}$/iu.test(resolved.commit) ||
     !/^[0-9a-f]{40}$/iu.test(currentCommit) || typeof resolved.newerThanCurrent !== "boolean") {
     throw new ControlApiError(502, "invalid_stable_source_tag_response", "Stable source tag comparison is invalid.");

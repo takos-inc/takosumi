@@ -2068,13 +2068,22 @@ export class OpenTofuController {
     );
   }
 
+  /** Only an explicitly Worker-native Git resolver can answer without a Run. */
+  canReadStableSourceTagWithoutRun(): boolean {
+    return this.#runner?.resolveStableSourceTagUsesContainer === false &&
+      typeof this.#runner.resolveStableSourceTag === "function";
+  }
+
   async resolveStableSourceTag(
     url: string,
-    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string },
+    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string; readonly metadataOnly?: true },
   ): Promise<OpenTofuStableSourceTagResolutionResult> {
     if (scope?.currentCommit !== undefined &&
       !/^[0-9a-f]{40}$|^[0-9a-f]{64}$/iu.test(scope.currentCommit)) {
       throw new OpenTofuControllerError("invalid_argument", "currentCommit must be an immutable Git commit");
+    }
+    if (scope?.metadataOnly === true && !scope.currentCommit) {
+      throw new OpenTofuControllerError("invalid_argument", "metadataOnly requires currentCommit");
     }
     const policy = evaluateSourceUrl(url);
     if (!policy.ok || policy.scheme !== "https") {
@@ -2082,6 +2091,9 @@ export class OpenTofuController {
         "invalid_argument",
         "stable source tag resolution requires a public HTTPS Git URL",
       );
+    }
+    if (scope?.metadataOnly === true && !this.canReadStableSourceTagWithoutRun()) {
+      throw new OpenTofuControllerError("failed_precondition", "Run-free source tag metadata is unavailable");
     }
     const nowMs = this.#now();
     const runCountQuotaConfigured = hasRunCountQuota(this.#runQuota);

@@ -1450,6 +1450,85 @@ test("version facts compare the adopted commit with the newest snapshot of the s
   expect(app.incomplete).toBeUndefined();
 });
 
+test("public stable lookup needs explicit metadata-only capability and exact public HTTPS commit provenance", async () => {
+  const commit = "a".repeat(40);
+  const makeApp = async (options: {
+    readonly sourceUrl?: string;
+    readonly capability?: boolean;
+    readonly ref?: string;
+    readonly authConnectionId?: string;
+    readonly sourceStatus?: "active" | "disabled" | "error";
+    readonly sourceOwnerCapsuleId?: string;
+    readonly sourceWorkspaceId?: string;
+    readonly capsuleStatus?: "active" | "stale";
+    readonly inFlight?: boolean;
+    readonly awaitingReview?: boolean;
+  } = {}) => {
+    const ref = options.ref ?? commit;
+    const h = await fixture({
+      sourceUrl: options.sourceUrl ?? "https://git.example.com/example/app.git",
+      currentStateVersionId: "sv_app_route",
+      overrides: {
+        canReadStableSourceTagWithoutRun: () => options.capability === true,
+        getCapsuleAdoptedSourceRevision: async () => ({
+          sourceSnapshotId: "snap_app_route", ref, path: ".", resolvedCommit: commit,
+        }),
+      },
+    });
+    const getSource = h.operations.getSource.bind(h.operations);
+    h.operations.getSource = async (id) => {
+      const result = await getSource(id);
+      if (id !== h.seeded.capsule.sourceId) return result;
+      return { source: {
+        ...result.source,
+      ownerCapsuleId: options.sourceOwnerCapsuleId ?? CAPSULE,
+      ...(options.authConnectionId ? { authConnectionId: options.authConnectionId } : {}),
+      ...(options.sourceStatus ? { status: options.sourceStatus } : {}),
+      ...(options.sourceWorkspaceId ? { workspaceId: options.sourceWorkspaceId } : {}),
+      } };
+    };
+    const currentSnapshot = await h.ledger.getSourceSnapshot("snap_app_route");
+    await h.ledger.putSourceSnapshot({ ...currentSnapshot!, ref, resolvedCommit: commit });
+    if (options.capsuleStatus === "stale") {
+      const capsule = await h.ledger.getCapsule(CAPSULE);
+      await h.ledger.putCapsule({ ...capsule!, status: "stale" });
+    }
+    if (options.inFlight || options.awaitingReview) {
+      await h.ledger.putPlanRun(planRun("stable_lookup_pending", Date.now(), {
+        status: options.awaitingReview ? "waiting_approval" : "running",
+      }));
+    }
+    return await h.app();
+  };
+
+  const eligible = await makeApp({ capability: true, capsuleStatus: "stale" });
+  expect(eligible.version.repository).toMatchObject({
+    url: "https://git.example.com/example/app.git",
+    publicStableLookup: true,
+  });
+
+  for (const app of [
+    await makeApp(),
+    await makeApp({ capability: false }),
+    await makeApp({ capability: true, ref: "main" }),
+    await makeApp({ capability: true, authConnectionId: "source_git_private" }),
+    await makeApp({ capability: true, sourceStatus: "disabled" }),
+    await makeApp({ capability: true, sourceOwnerCapsuleId: "cap_other" }),
+    await makeApp({ capability: true, sourceWorkspaceId: "ws_other" }),
+    await makeApp({ capability: true, sourceUrl: "https://user:secret@git.example.com/example/app.git?token=x#fragment" }),
+    await makeApp({ capability: true, sourceUrl: "https://Git.example.com/example/app.git" }),
+    await makeApp({ capability: true, inFlight: true }),
+    await makeApp({ capability: true, awaitingReview: true }),
+  ]) {
+    expect(app.version.repository).not.toHaveProperty("publicStableLookup");
+  }
+  const unsafeUrl = await makeApp({
+    capability: true,
+    sourceUrl: "https://user:secret@git.example.com/example/app.git?token=x#fragment",
+  });
+  expect(unsafeUrl.version.repository?.url).toBe("https://git.example.com/example/app.git");
+});
+
 test("a supporting read that fails is reported as incomplete instead of silently empty", async () => {
   const h = await fixture({
     overrides: {

@@ -418,6 +418,106 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(parsed.searchParams.get("icon")!.length).toBeLessThanOrEqual(16 * 1024);
     });
 
+    test("pinned public release checks stay read-only until a fresh paid update click", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const repositoryUrl = "https://github.com/example/repository-office.git";
+      const retargetedCommit = "1".repeat(40);
+      const checks: URLSearchParams[] = [];
+      const posts: unknown[] = [];
+      const unexpectedWrites: string[] = [];
+      const externalRequests: string[] = [];
+      let latest: "current" | "new" | "retargeted" = "current";
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (url.protocol.startsWith("http") && url.origin !== resolvePortableOrigin()) externalRequests.push(url.origin);
+      });
+      await page.route("**/api/v1/**", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (request.method() !== "GET" && !(url.pathname === `${base}/revision-plans` && request.method() === "POST")) {
+          unexpectedWrites.push(`${request.method()} ${url.pathname}`);
+          return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
+        }
+        if (url.pathname === "/api/v1/source-ref-resolutions") {
+          expect(request.method()).toBe("GET");
+          checks.push(new URLSearchParams(url.search));
+          return route.fulfill({ json: {
+            tag: latest === "current" ? "v1.0.0" : "v2.0.0", currentTag: "v1.0.0",
+            commit: latest === "current" ? PORTABLE_SOURCE_COMMIT : latest === "new" ? NEW_COMMIT : retargetedCommit,
+            newerThanCurrent: latest !== "current",
+          } });
+        }
+        if (url.pathname === base) return route.fulfill({ json: {
+          capsule: PORTABLE_CAPSULES.ws_alpha[0], installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+          operatorApprovalRequired: true, customerApprovalRequired: false,
+        } });
+        if (url.pathname === `${base}/app`) return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          viewerRole: "owner", version: { repository: { url: repositoryUrl, defaultRef: PORTABLE_SOURCE_COMMIT,
+              publicStableLookup: true },
+            current: { sourceSnapshotId: "snap_pinned", ref: PORTABLE_SOURCE_COMMIT, path: ".", commit: PORTABLE_SOURCE_COMMIT },
+            updateAvailable: false, stale: false, autoUpdate: false },
+        }) } });
+        if (url.pathname === `${base}/revision-plans` && request.method() === "GET") return route.fulfill({ json: {
+          runnerProfileId: "takoserver", customerApprovalRequired: false,
+          operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
+            capsuleId: CAPSULE_ID, priceReviewId: "same-price" },
+        } });
+        if (url.pathname === `${base}/revision-plans` && request.method() === "POST") {
+          posts.push(request.postDataJSON());
+          return route.fulfill({ status: 201, json: { revisionPlan: {
+            id: "grp_pinned_release", operation: "revision", phase: "review_ready", generation: 1,
+            capsuleId: CAPSULE_ID, planRunId: UPDATE_PLAN,
+          }, nextAction: "review_run", links: { self: "/api/v1/revision-plans/grp_pinned_release", run: `/api/v1/runs/${UPDATE_PLAN}` } } });
+        }
+        return route.fallback();
+      });
+      await page.goto("/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      await page.goto(`/apps/${CAPSULE_ID}`);
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+      expect(checks).toHaveLength(0);
+      expect(posts).toHaveLength(0);
+      await openAppPane(page, "version");
+      const version = page.getByTestId("app-version");
+      const status = version.getByTestId("app-release-status");
+      await expect(status).toContainText(/up to date/iu);
+      expect(checks).toHaveLength(1);
+      expect([...checks[0]!.entries()]).toEqual([
+        ["url", repositoryUrl], ["currentCommit", PORTABLE_SOURCE_COMMIT], ["metadataOnly", "1"],
+      ]);
+      await expect(version.getByTestId("app-update").getByTestId("app-operator-revision-review")).toHaveCount(0);
+      await expect(version.getByTestId("app-update")).not.toContainText("$0.20");
+      await expect(version.getByTestId("app-update").getByRole("button", { name: /Prepare update/iu })).toHaveCount(0);
+      await version.getByTestId("app-update").getByRole("button", { name: "Check again" }).click();
+      await expect.poll(() => checks.length).toBe(2);
+      expect(posts).toHaveLength(0);
+
+      latest = "new";
+      await version.getByTestId("app-update").getByRole("button", { name: "Check again" }).click();
+      await expect(version.getByTestId("app-new-version")).toContainText("v2.0.0");
+      expect(checks).toHaveLength(3);
+      const prepare = version.getByTestId("app-update").getByRole("button", { name: "Prepare update (up to $0.20)" });
+      await expect(prepare).toBeEnabled();
+      latest = "retargeted";
+      await prepare.click();
+      await expect(status).toContainText(/changed/iu);
+      expect(checks).toHaveLength(4);
+      expect(posts).toHaveLength(0);
+      await prepare.click();
+      await expect.poll(() => posts.length).toBe(1);
+      expect(checks).toHaveLength(5);
+      expect(posts[0]).toEqual({ ref: retargetedCommit, operatorRevisionReview: {
+        capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "same-price",
+        payer: "operator", acknowledged: true,
+      } });
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      expect(unexpectedWrites).toEqual([]);
+      expect(externalRequests).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
     for (const kind of ["operator", "customer"] as const) {
       test(`an update shortcut opens the ${kind} quote without accepting a cached offer`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
@@ -6816,29 +6916,34 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expect(tiles.first()).toBeVisible();
         const shortName = tiles.getByText("Yurucommu", { exact: true });
         await expect(shortName).toBeVisible();
-        const shortNameFits = await shortName.evaluate((element) => {
-          const sample = element.cloneNode(true) as HTMLElement;
+        // ResizeObserver can replace the grid tracks between browser turns.
+        // Measure the sample and its wrapped label in the same layout so a
+        // transient column width cannot become the expected result forever.
+        await expect.poll(() => tiles.evaluateAll((nodes) => {
+          const short = nodes.map((tile) => tile.querySelector<HTMLElement>(".av-tile-name"))
+            .find((name) => name?.textContent === "Yurucommu");
+          if (!short) return false;
+          const sample = short.cloneNode(true) as HTMLElement;
           sample.style.cssText = "position:absolute; visibility:hidden; display:inline-block; width:max-content; max-width:none; white-space:nowrap";
-          element.after(sample);
-          const fits = sample.getBoundingClientRect().width <= element.getBoundingClientRect().width;
+          short.after(sample);
+          const fits = sample.getBoundingClientRect().width <= short.getBoundingClientRect().width;
           sample.remove();
-          return fits;
-        });
-        await expect.poll(() => tiles.evaluateAll((nodes, fits) => nodes.length > 0 && nodes.every((tile) => {
-          const item = tile.getBoundingClientRect();
-          const content = tile.querySelector(".av-tile-wrap")!.getBoundingClientRect();
-          const name = tile.querySelector(".av-tile-name")!;
-          const nameHeight = name.getBoundingClientRect().height;
-          const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight);
-          const parts = tile.querySelectorAll(".av-tile-icon, .av-tile-name, .av-tile-state");
-          const expectedLines = name.textContent === "Yurucommu" && fits ? 1 : 2;
-          return Math.abs(nameHeight - expectedLines * lineHeight) <= 1 &&
-            content.bottom <= item.bottom + 1 && content.top >= item.top - 1 &&
-            [...parts].every((part) => {
-              const bounds = part.getBoundingClientRect();
-              return bounds.left >= item.left - 1 && bounds.right <= item.right + 1;
-            });
-        }), shortNameFits)).toBe(true);
+          return nodes.every((tile) => {
+            const item = tile.getBoundingClientRect();
+            const content = tile.querySelector(".av-tile-wrap")!.getBoundingClientRect();
+            const name = tile.querySelector(".av-tile-name")!;
+            const nameHeight = name.getBoundingClientRect().height;
+            const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight);
+            const parts = tile.querySelectorAll(".av-tile-icon, .av-tile-name, .av-tile-state");
+            const expectedLines = name === short && fits ? 1 : 2;
+            return Math.abs(nameHeight - expectedLines * lineHeight) <= 1 &&
+              content.bottom <= item.bottom + 1 && content.top >= item.top - 1 &&
+              [...parts].every((part) => {
+                const bounds = part.getBoundingClientRect();
+                return bounds.left >= item.left - 1 && bounds.right <= item.right + 1;
+              });
+          });
+        })).toBe(true);
         const grid = page.locator(".av-home-grid");
         const columns = await grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length);
         const edgeTile = tiles.nth(Math.min(columns - 1, (await tiles.count()) - 1));

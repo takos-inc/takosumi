@@ -4,6 +4,7 @@ import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsul
 import { capsuleInstallConfigReAdoptionAuthoritySnapshot, readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
 import { matchesCurrentRevision, revisionTargetIdentity } from "./install-config-re-adoption-context.ts";
 import { sameGitName } from "./revision-plans.ts";
+import { evaluateSourceUrl } from "../../../../core/domains/sources/url-policy.ts";
 import type { AppAccess, AppRole } from "takosumi-contract/app-access";
 /**
  * Per-app reads for the installed-app page (TASK-0115):
@@ -419,6 +420,10 @@ export async function readCapsuleAppView(
   const [version, displays, destroyIds] = await Promise.all([
     readVersion(operations, capsule, {
       source: source.value, adopted: adopted.value, installConfig: installConfig.value,
+      allowPublicStableLookup: applied && (capsule.status === "active" || capsule.status === "stale") &&
+        overview.view.state === "installed" && !overview.view.progress.revisionPreparing &&
+        !overview.view.progress.run && !overview.view.progress.review &&
+        operations.canReadStableSourceTagWithoutRun?.() === true,
       onIncomplete: () => incomplete.add("version"),
     }),
     optional(async () => new Map(await Promise.all([...overview.linkedApps.values()].map(async (app) =>
@@ -1390,6 +1395,18 @@ export function credentialFreeRepositoryUrl(value: string): string | undefined {
   }
 }
 
+function publicStableLookupRepositoryUrl(value: string, projectedUrl: string | undefined): boolean {
+  const policy = evaluateSourceUrl(value);
+  if (!policy.ok || policy.scheme !== "https" || projectedUrl !== value) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.username === "" && url.password === "" &&
+      url.search === "" && url.hash === "" && url.toString() === value;
+  } catch {
+    return false;
+  }
+}
+
 async function readVersion(
   operations: ControlPlaneOperations,
   capsule: Capsule,
@@ -1397,6 +1414,7 @@ async function readVersion(
     readonly source?: Source;
     readonly adopted?: CapsuleAdoptedSourceRevision;
     readonly installConfig?: InstallConfig;
+    readonly allowPublicStableLookup?: boolean;
     readonly onIncomplete: () => void;
   },
 ): Promise<CapsuleAppVersion> {
@@ -1430,9 +1448,28 @@ async function readVersion(
       input.onIncomplete();
     }
   }
+  const publicStableLookup = Boolean(
+    input.allowPublicStableLookup === true &&
+    !saved &&
+    current &&
+    input.source &&
+    input.source.id === capsule.sourceId &&
+    input.source.workspaceId === capsule.workspaceId &&
+    input.source.ownerCapsuleId === capsule.id &&
+    input.source.status === "active" &&
+    input.source.authConnectionId === undefined &&
+    publicStableLookupRepositoryUrl(input.source.url, repositoryUrl) &&
+    /^[0-9a-f]{40}$/iu.test(current.ref) &&
+    /^[0-9a-f]{40}$/iu.test(current.resolvedCommit) &&
+    current.ref.toLowerCase() === current.resolvedCommit.toLowerCase()
+  );
   return {
     ...(repositoryUrl && input.source
-      ? { repository: { url: repositoryUrl, defaultRef: input.source.defaultRef } }
+      ? { repository: {
+          url: repositoryUrl,
+          defaultRef: input.source.defaultRef,
+          ...(publicStableLookup ? { publicStableLookup: true as const } : {}),
+        } }
       : {}),
     ...(current
       ? {

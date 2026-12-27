@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { pinnedStableRevisionTarget, resolvePinnedStableRevisionTarget } from "../../../../dashboard/src/views/app/pinned-stable-revision.ts";
+import { checkPinnedStableRelease, pinnedStableRevisionTarget, resolvePinnedStableRevisionTarget } from "../../../../dashboard/src/views/app/pinned-stable-revision.ts";
 
 const installed = "a".repeat(40);
 const candidate = "b".repeat(40);
@@ -42,6 +42,46 @@ test("a version check sends the adopted SHA on the account read and returns only
       url: `/api/v1/source-ref-resolutions?url=https%3A%2F%2Fexample.test%2Fapp.git&currentCommit=${installed}`,
       method: "GET", cache: "no-store",
     }]);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+test("free discovery never falls back to a job after refusal or an unverified tag", async () => {
+  const previous = globalThis.fetch;
+  const repository = "https://example.test/app.git";
+  const tag = { tag: "v1.1.0", commit: candidate };
+  const current = { currentTag: "v1.0.0", newerThanCurrent: true };
+  let calls = 0;
+  try {
+    const responses = [
+      Response.json({ error: "metadata_only_unavailable" }, { status: 409 }),
+      Response.json(tag),
+      Response.json({}),
+      Response.json({ ...tag, ...current, newerThanCurrent: false }),
+      Response.json({ ...tag, ...current, commit: installed }),
+      Response.json({ ...tag, ...current }),
+      Response.json({ ...current, tag: current.currentTag, commit: installed, newerThanCurrent: false }),
+    ];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.method ?? "GET").toBe("GET");
+      expect(init?.cache).toBe("no-store");
+      const params = new URL(String(input), "https://example.test").searchParams;
+      expect(params.get("metadataOnly")).toBe("1");
+      expect(params.get("currentCommit")).toBe(installed);
+      return responses[calls++]!;
+    }) as typeof fetch;
+    for (const status of ["failed", "manual", "failed", "failed", "failed"]) {
+      expect(await checkPinnedStableRelease(repository, installed)).toEqual({ status });
+    }
+    expect(await checkPinnedStableRelease(repository, installed))
+      .toEqual({ status: "available", currentTag: current.currentTag, ...tag });
+    expect(await checkPinnedStableRelease(repository, installed))
+      .toEqual({ status: "current", currentTag: current.currentTag });
+    for (const url of ["http://example.test/a", "https://a:b@example.test/a", repository + "?other"]) {
+      expect(await checkPinnedStableRelease(url, installed)).toEqual({ status: "failed" });
+    }
+    expect(calls).toBe(responses.length);
   } finally {
     globalThis.fetch = previous;
   }

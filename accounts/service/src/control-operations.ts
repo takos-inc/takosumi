@@ -583,8 +583,9 @@ export interface ControlPlaneOperations {
   ): Promise<readonly { readonly path: string; readonly text: string }[]>;
   resolveStableSourceTag(
     url: string,
-    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string },
+    scope?: { readonly accountId?: string; readonly workspaceId?: string; readonly currentCommit?: string; readonly metadataOnly?: true },
   ): Promise<StableSourceTagResolutionResponse>;
+  canReadStableSourceTagWithoutRun?(): boolean;
   // --- Billing (§28) ---
   getWorkspaceBilling(workspaceId: string): Promise<{
     readonly billing: {

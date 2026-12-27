@@ -917,6 +917,8 @@ export interface CapsuleAppVersion {
   readonly repository?: {
     readonly url: string;
     readonly defaultRef: string;
+    /** Public metadata-only stable-tag lookup is safe without starting a Run. */
+    readonly publicStableLookup?: true;
   };
   /** The version the current successful apply adopted. */
   readonly current?: {

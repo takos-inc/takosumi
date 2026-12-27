@@ -15,9 +15,15 @@ the page or cancelling a confirmation leaves the change unapproved.
 
 ## Update to a new version
 
-Press **Update** under **Version**. If no newer version has been detected, use **Check for updates**.
-When the button mentions preparing changes, it can also start paid preparation if an update is
-found. Check the resulting plan, then press **Allow and update** to begin applying.
+Open **Version**. For supported public Git sources pinned to a commit, Takosumi checks
+stable release tags without starting paid work. If you are up to date, **Check again**
+refreshes the result for free. When an update is available, compare the versions and
+the execution cost, then press **Prepare update**. If the tag moves, Takosumi shows the
+changed target and waits for a new request. The version check never approves a different commit.
+
+On other installations, a button that mentions both checking and preparing can start
+paid work at the rates shown. Review the proposed changes and press **Allow and update**
+to apply them.
 
 Changes with deletes or replacements have an extra confirmation checkbox. Plans that need
 approval also require **Approve this change**. A plan held by approval, policy, or billing

@@ -332,7 +332,8 @@ test("workspace-less source ref GET requires account scope and delegates resolut
   expect((await handleSourceRefResolutions({ ...ctx, session: { subject: "member", appIds: ["cap_1"] } }, ["source-ref-resolutions"], "GET"))?.status).toBe(403);
   const commit = "a".repeat(40);
   let compared: unknown;
-  const compareOperations = { resolveStableSourceTag: async (_url: string, scope: unknown) => {
+  const compareOperations = { canReadStableSourceTagWithoutRun: () => true,
+    resolveStableSourceTag: async (_url: string, scope: unknown) => {
     compared = scope;
     return { tag: "v2.0.0", commit: "b".repeat(40), currentTag: "v1.0.0", newerThanCurrent: true };
   } } as unknown as ControlPlaneOperations;
@@ -340,6 +341,29 @@ test("workspace-less source ref GET requires account scope and delegates resolut
   expect(await (await handleSourceRefResolutions(compareCtx, ["source-ref-resolutions"], "GET"))?.json())
     .toMatchObject({ currentTag: "v1.0.0", newerThanCurrent: true });
   expect(compared).toEqual({ accountId: "member", currentCommit: commit });
+  const metadataCtx = context(`source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=${commit}&metadataOnly=1`, compareOperations);
+  expect((await handleSourceRefResolutions(metadataCtx, ["source-ref-resolutions"], "GET"))?.status).toBe(200);
+  expect(compared).toEqual({ accountId: "member", currentCommit: commit, metadataOnly: true });
+  for (const query of [
+    "metadataOnly=1", "currentCommit=main&metadataOnly=1", `currentCommit=${commit}&metadataOnly=0`,
+    `currentCommit=${commit}&metadataOnly=1&metadataOnly=1`,
+    `currentCommit=${commit}&currentCommit=${commit}&metadataOnly=1`,
+    `currentCommit=${commit}&metadataOnly=1&url=https%3A%2F%2Fgit.example%2Fb.git`,
+    `currentCommit=${commit}&metadataOnly=1&other=1`,
+  ]) {
+    const invalid = context(`source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&${query}`, compareOperations);
+    expect((await handleSourceRefResolutions(invalid, ["source-ref-resolutions"], "GET"))?.status).toBe(400);
+  }
+  expect(compared).toEqual({ accountId: "member", currentCommit: commit, metadataOnly: true });
+  const unsupported = context(`source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=${commit}&metadataOnly=1`,
+    { ...compareOperations, canReadStableSourceTagWithoutRun: () => false });
+  const refused = await handleSourceRefResolutions(unsupported, ["source-ref-resolutions"], "GET");
+  expect(refused?.status).toBe(409);
+  expect((await refused?.json()).error.code).toBe("metadata_only_unavailable");
+  expect(compared).toEqual({ accountId: "member", currentCommit: commit, metadataOnly: true });
+  const olderHost = context(`source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=${commit}&metadataOnly=1`,
+    { resolveStableSourceTag: compareOperations.resolveStableSourceTag } as ControlPlaneOperations);
+  expect((await handleSourceRefResolutions(olderHost, ["source-ref-resolutions"], "GET"))?.status).toBe(409);
   const invalidCtx = context("source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=main", compareOperations);
   expect((await handleSourceRefResolutions(invalidCtx, ["source-ref-resolutions"], "GET"))?.status).toBe(400);
 });

@@ -64,7 +64,7 @@ import { createAppPaneLoading, type PaneLoaders } from "./app-pane-loading.tsx";
 import { chunkLoadErrorMessage, isChunkLoadError } from "../../lib/chunk-error.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { type AppManagementReads, type AppReadTrigger, isAppReadRefusal } from "./app-management-reads.ts";
-import { resolvePinnedStableRevisionTarget } from "./pinned-stable-revision.ts";
+import { checkPinnedStableRelease, resolvePinnedStableRevisionTarget, type StableReleaseCheck } from "./pinned-stable-revision.ts";
 import type {
   RevisionPlanAttemptScope,
   RevisionPlanAttemptStore,
@@ -1687,6 +1687,34 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   // revision. An installed app never falls back to the Source's default ref:
   // without a known ref there is nothing to update.
   const currentRef = () => appInstalledRef(app(), capsule());
+  // Compare tags only for the app whose Version pane is open. The server
+  // advertises this path for public immutable sources with a no-Run resolver.
+  // A background app refresh should not start another Git request.
+  const releaseLookup = createMemo(() => {
+    if (!ownsPage() || activeSection() !== "version" || !managed()) return undefined;
+    const view = app();
+    if (view?.state !== "installed" || appViewIncomplete(view, "version")) return undefined;
+    const { current, repository, savedReAdoption, stale, updateAvailable } = view.version;
+    if (!repository?.publicStableLookup || !current || savedReAdoption || stale || updateAvailable ||
+      !/^[0-9a-f]{40}$/iu.test(current.ref) || current.ref.toLowerCase() !== current.commit.toLowerCase()) return undefined;
+    return {
+      key: JSON.stringify([props.accountId, props.principalId, workspaceId(), capsuleId(), capsule()?.sourceId,
+        capsule()?.currentStateVersionId, current.sourceSnapshotId, repository.url, current.commit]),
+      url: repository.url, commit: current.commit,
+    };
+  }, undefined, { equals: (a, b) => a?.key === b?.key });
+  const [release, { refetch: refreshRelease, mutate: showRelease }] = createResource(
+    releaseLookup,
+    (source) => checkPinnedStableRelease(source.url, source.commit),
+  );
+  const seenRelease = (): StableReleaseCheck | undefined => releaseLookup()
+    ? readyOrUndefined(release) ?? { status: "checking" } : undefined;
+  const [changedRelease, setChangedRelease] = createSignal<string>();
+  const recheckRelease = () => {
+    if (!releaseLookup() || reviewBusy() || release.loading) return;
+    setChangedRelease(undefined);
+    void refreshRelease();
+  };
   const revisionReady = () => {
     const ref = currentRef();
     const admission = capsule()?.customerApprovalRequired;
@@ -1805,11 +1833,28 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       customerExecutionConsent, operatorRevisionReview))!;
   };
   const startUpdate = (ref?: string) => {
+    const source = ref === undefined ? releaseLookup() : undefined;
+    const shown = source ? seenRelease() : undefined;
+    if (source && shown?.status !== "available") return;
     let offer = revisionRunnerApproval();
-    void startReview("version", "update", (isCurrent) => {
+    void startReview("version", "update", async (isCurrent) => {
       const reviewed = offer;
       offer = undefined;
-      return createRevisionRun(ref, isCurrent, reviewed);
+      if (!source || shown?.status !== "available") return createRevisionRun(ref, isCurrent, reviewed);
+      // Never advance to another release under an old click, even if its
+      // version label is unchanged. The Plan only receives the verified SHA.
+      const sameSource = () => isCurrent() && releaseLookup()?.key === source.key;
+      if (!sameSource()) return null;
+      const fresh = await checkPinnedStableRelease(source.url, source.commit);
+      if (!sameSource()) return null;
+      if (fresh.status !== "available" || fresh.commit !== shown.commit ||
+        fresh.tag !== shown.tag || fresh.currentTag !== shown.currentTag) {
+        showRelease(fresh);
+        setChangedRelease(fresh.status === "available" ? source.key : undefined);
+        return null;
+      }
+      setChangedRelease(undefined);
+      return createRevisionRun(fresh.commit, sameSource, reviewed);
     }, { target: "update" });
   };
   const startRollback = (stateVersionId: string) =>
@@ -2816,6 +2861,9 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                   }}
                   versionLabels={versionLabels()}
                   revisionReady={revisionReady()}
+                  release={seenRelease()}
+                  releaseChanged={Boolean(changedRelease() && changedRelease() === releaseLookup()?.key)}
+                  onRecheckRelease={recheckRelease}
                   customerRunnerDestination={revisionRunnerApproval()?.customerApprovalRequired
                     ? revisionRunnerApproval()?.customerExecutionDestination?.destinationLabel : undefined}
                   customerApprovalRequired={capsule()?.customerApprovalRequired === true}
