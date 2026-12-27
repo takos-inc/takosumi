@@ -4891,6 +4891,91 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).toEqual(mutations);
     });
 
+    test("a fresh paid Install click hands the exact prepared creation review to the server", async ({ page }) => {
+      const marker = `pcr_${"a".repeat(64)}`;
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "operator", preparedCreateReviewId: () => marker,
+        backgroundInstall: () => ({ stage: "preparing" }),
+        connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+          id: "pc_paid_prepared", displayName: "Only Cloudflare", status: "verified" }],
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+          runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare (up to $0.10)" }).click();
+      const install = page.getByRole("button", { name: "Install (up to $0.10)" });
+      await expect(install).toBeEnabled();
+      await expect(install).toHaveAccessibleDescription(/continue if you leave.*\$0\.10.*(?:hosting separately|Cloudflare bills your account for app hosting)/i);
+      expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
+      await page.reload();
+      await expect(install).toBeEnabled();
+      expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
+      await install.click();
+      await expect.poll(() => f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue).length).toBe(1);
+      expect(f.attempts.log.answers.find(answer => (answer as { continue?: boolean }).continue))
+        .toMatchObject({ continue: true, installWhenReady: true, preparedCreateReviewId: marker,
+          planExecutionReview: { acknowledged: true, payer: "operator", priceReviewId: "plan-price-fixture",
+            runnerProfileId: "paid", runnerPreferenceRevision: 2 } });
+      expect(f.mutations).not.toContain(applyMutation);
+    });
+
+    test("a changed prepared creation review needs another deliberate Install click", async ({ page }) => {
+      let marker = `pcr_${"a".repeat(64)}`;
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "operator", preparedCreateReviewId: () => marker,
+        backgroundInstall: () => ({ stage: "preparing" }),
+        connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+          id: "pc_paid_changed", displayName: "Only Cloudflare", status: "verified" }],
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+          runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare (up to $0.10)" }).click();
+      const install = page.getByRole("button", { name: "Install (up to $0.10)" });
+      await expect(install).toBeEnabled();
+      marker = `pcr_${"b".repeat(64)}`;
+      await install.click();
+      await expect(installSheet(page).getByRole("alert").filter({ hasText: "price review changed" })).toBeVisible();
+      expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
+      await install.click();
+      await expect.poll(() => f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue).length).toBe(1);
+      expect(f.attempts.log.answers.find(answer => (answer as { continue?: boolean }).continue))
+        .toMatchObject({ installWhenReady: true, preparedCreateReviewId: marker });
+    });
+
+    test("a saved compatible connection can use a subsequent prepared Install click", async ({ page }) => {
+      const marker = `pcr_${"c".repeat(64)}`;
+      const candidates = ["a", "b"].map((suffix) => ({
+        id: `pc_paid_${suffix}`, providerSource: cloudflare, displayName: `Cloudflare ${suffix}`,
+        status: "verified", scope: "workspace", workspaceId: "ws_alpha",
+      }));
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "operator", preparedCreateReviewId: () => marker,
+        backgroundInstall: () => ({ stage: "preparing" }), connections: () => candidates,
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+          runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare (up to $0.10)" }).click();
+      const row = connectionRows(page);
+      await expect(row).toContainText("Not selected");
+      await row.getByRole("combobox", { name: /Host \/ account/u }).selectOption("pc_paid_b");
+      await expect(row).toHaveAttribute("data-connection-state", "connected");
+      const install = page.getByRole("button", { name: "Install (up to $0.10)" });
+      await expect(install).toBeEnabled();
+      expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
+      await install.click();
+      await expect.poll(() => f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue).length).toBe(1);
+      expect(f.attempts.log.answers.find(answer => (answer as { continue?: boolean }).continue))
+        .toMatchObject({ installWhenReady: true, preparedCreateReviewId: marker });
+    });
+
     test("editing a paid Plan keeps drafts and waits for a fresh replacement approval", async ({ page }) => {
       let planPriceReviewId = "plan-price-fixture";
       const f = await detailFixture(page, base, true, false, "estimated", {

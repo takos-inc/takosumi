@@ -233,7 +233,7 @@ export interface OperatorInitialInstallBudgetReviewInput {
   readonly installPlanId: string;
   readonly capsuleId: string;
   readonly planRunId: string;
-  /** Sent only for createWhenReady; Host returns a scope for a trusted fixed release. */
+  /** For a first-create offer only. The Host checks the trusted fixed release. */
   readonly installSource?: { readonly url: string; readonly ref: string;
     readonly path: string; readonly modulePath: string };
 }
@@ -292,6 +292,9 @@ export interface PatchGitInstallPlanRequest {
    * install if no decision remains. Never implied by continue or replay.
    */
   readonly installWhenReady?: true;
+  /** Echo the current prepared offer only with a new, explicit Plan/Apply
+   * approval and installWhenReady. Never starts or pays for preparation. */
+  readonly preparedCreateReviewId?: string;
 }
 
 export interface GitInstallPlanApplyReviewAcknowledgment extends Omit<GitInstallExecutionReviewAcknowledgment, "totalInstallMaximumMicros"> {
@@ -683,6 +686,9 @@ export interface GitInstallPlanResponse {
   readonly planExecutionPreapproved?: true;
   /** The current user, release, connection, and price permit one narrow create. */
   readonly canCreateInBackground?: true;
+  /** Value-free offer on a fixed, prepared release with no combined budget.
+   * A read does not grant permission to spend, start work, or apply. */
+  readonly preparedCreateReviewId?: string;
   /** Only a current owner browser session may request this on the input sheet. */
   readonly canInstallInBackground?: true;
   /** Read-only status of the exact first Plan handed to the Run service. */

@@ -28,6 +28,7 @@ import {
   installAttemptId,
   legacyCapsuleLocator,
   missingConnections,
+  preparedCreateReview,
   interfaceLinksWith,
   missingInterfaces,
   retainedInterfaceLinks,
@@ -706,6 +707,25 @@ describe("the one install screen", () => {
     const checking = deriveInstallView(prepared, { confirming: true });
     expect(checking.progress).toBe("planning");
     expect(deriveInstallView(respond(inputs(), { runnerComputeProvider: "operator" })).applyBlock).not.toBe("approval");
+  });
+
+  test("a prepared creation marker is only usable for a value-free, unambiguous paid sheet", () => {
+    const marker = `pcr_${"a".repeat(64)}`;
+    const ready: GitInstallPlanResponse = {
+      ...respond(inputs(), { runnerComputeProvider: "operator", phase: "awaiting_input" }),
+      planExecutionReview: { status: "ready", priceReviewId: "current-price" },
+      canInstallInBackground: true, preparedCreateReviewId: marker,
+    };
+    expect(preparedCreateReview(ready, {})).toBe(marker);
+    expect(preparedCreateReview({ ...ready, preparedCreateReviewId: "pcr_bad" }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, totalInstallMaximumMicros: 200_000 }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, canInstallInBackground: false }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, planExecutionPreapproved: true }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, invalidated: "install_attempt_expired" }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, userAction: inputs({ interfaces: [interfaceRequirement] }) }, {})).toBeUndefined();
+    expect(preparedCreateReview({ ...ready, userAction: inputs({ variables: [
+      { name: "domain", type: "string", required: true, sensitive: false },
+    ] }) }, { domain: { value: "example.test", touched: true } })).toBeUndefined();
   });
 
   test("only a complete sheet is ready to confirm", () => {

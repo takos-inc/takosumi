@@ -79,6 +79,13 @@ export interface GitInstallAttemptFacts {
   };
 }
 
+/** Host-reviewed resource envelope stored only on the private attempt. */
+export interface ReviewedInitialCreation {
+  readonly scope: InitialInstallCreateScope;
+  readonly installSource: { readonly url: string; readonly ref: string;
+    readonly path: string; readonly modulePath: string };
+}
+
 export interface StoredGitInstallPlan extends GitInstallPlan {
   /** Exact actor boundary used for idempotency; not projected separately. */
   readonly actorSubject: string;
@@ -96,10 +103,7 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
       readonly planApplyPriceReviewId: string;
       readonly capsuleId: string;
       readonly planRunId: string;
-      readonly createWhenReady?: {
-        readonly scope: InitialInstallCreateScope;
-        readonly installSource: { readonly url: string; readonly ref: string;
-          readonly path: string; readonly modulePath: string };
+      readonly createWhenReady?: ReviewedInitialCreation & {
         /** Explicit initial POST only; never inferred from a legacy consent. */
         readonly completeInBackground?: true;
       };
@@ -114,6 +118,8 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
     readonly capsuleId: string;
     readonly planRunId: string;
     readonly confirmedGeneration: number;
+    /** Separate input-sheet consent. It cannot extend the preparation approval. */
+    readonly preparedCreate?: ReviewedInitialCreation & { readonly reviewId: string };
   };
   /** One reviewed operator revision, bound to the saved app execution profile. */
   readonly operatorRevisionApproval?: {
@@ -1123,6 +1129,17 @@ function sameOrFirstOperatorPlanApplyApproval(
     candidate.runnerProfileId === preparation.runnerProfileId &&
     candidate.runnerPreferenceRevision === preparation.runnerPreferenceRevision &&
     candidate.priceReviewId !== preparation.priceReviewId &&
+    (!candidate.preparedCreate ||
+      (!preparation.installBudget && !current.creationAttempted && !current.delegateCapsuleId &&
+        !current.source.authConnectionId && !current.capsuleId && !current.planRunId &&
+        current.sourceSnapshotId !== undefined && current.sourceSnapshotId === next.sourceSnapshotId &&
+        current.source.ref === candidate.preparedCreate.scope.sourceCommit &&
+        candidate.preparedCreate.scope.runnerProfileId === candidate.runnerProfileId &&
+        candidate.preparedCreate.installSource.ref === current.source.ref &&
+        candidate.preparedCreate.installSource.url === current.source.url &&
+        candidate.preparedCreate.installSource.path === current.source.path &&
+        candidate.preparedCreate.installSource.modulePath === current.installModulePath &&
+        !next.transientVariableNames?.length && /^pcr_[0-9a-f]{64}$/u.test(candidate.preparedCreate.reviewId))) &&
     candidate.capsuleId === deterministicInitialCapsuleId(current.id) &&
     candidate.planRunId === deterministicPlanRunId(current.id) &&
     candidate.confirmedGeneration === current.generation;

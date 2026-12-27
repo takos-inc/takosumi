@@ -278,7 +278,12 @@ describe("attempt-driven install page", () => {
     // Resume and the legacy preview send an answer without permission to install.
     expect(controller.match(/void confirm\(\)/gu)).toHaveLength(2);
     expect(controller.match(/await confirm\(true\)/gu)).toHaveLength(1);
-    expect(controller).toContain("const handoff = explicitInstall && canHandOffInstall(current, drafts());");
+    expect(controller).toContain("const handoff = explicitInstall && (canHandOffInstall(current, drafts()) || preparedHandoff);");
+    expect(controller).toContain("preparedCreateReview(current, drafts()) === preparedCreateReviewId");
+    expect(controller).toContain("...(preparedHandoff ? { preparedCreateReviewId } : {}),");
+    expect(sheet).toContain("aria-describedby={installDescription()}");
+    expect(sheet).toContain("iv-install-price-summary");
+    expect(sheet).toContain("iv-background-note");
     const eligibility = read("dashboard/src/views/new/install-attempt.ts");
     expect(eligibility).toContain("!response?.canInstallInBackground || response.invalidated");
     expect(eligibility).toContain("response.canCreateInBackground !== true || !planIncludedInInstall(response)");

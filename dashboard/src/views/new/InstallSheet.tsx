@@ -465,7 +465,8 @@ function PlanPreview(props: {
   const block = () => view().applyBlock;
   const isWorking = () => isActivelyWorking(props.attempt);
   const included = () => planIncludedInInstall(props.attempt.response());
-  const handoff = () => canHandOffInstall(props.attempt.response(), props.attempt.drafts());
+  const preparedHandoff = () => props.attempt.preparedCreateHandoffEligible();
+  const handoff = () => canHandOffInstall(props.attempt.response(), props.attempt.drafts()) || preparedHandoff();
   const customerApprovalScope = createMemo(() => {
     const plan = props.attempt.response()?.installPlan;
     return plan?.customerApprovalRequired && plan.options.runnerProfileId
@@ -529,7 +530,8 @@ function PlanPreview(props: {
           <Show when={showInlineHint()}>
             <Show when={handoff() && view().readyToConfirm}
               fallback={<InputHint attempt={props.attempt} />}>
-              <p class="iv-input-hint" role="status" id="iv-background-note">{t("installStore.progress.handoff")}</p>
+              <p class="iv-input-hint" role="status" id="iv-background-note">{t(preparedHandoff()
+                ? "installStore.progress.preparedCreateHandoff" : "installStore.progress.handoff")}</p>
             </Show>
           </Show>
           <div class="iv-action-row">

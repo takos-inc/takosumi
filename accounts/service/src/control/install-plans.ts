@@ -68,6 +68,7 @@ import {
   isReconcileableGitInstallPlanPhase,
   publicGitInstallPlan,
   type GitInstallAttemptFacts,
+  type ReviewedInitialCreation,
   type StoredGitInstallPlan,
 } from "../../../../core/domains/install-plans/store.ts";
 import {
@@ -1368,6 +1369,24 @@ async function paidPreparationReviewAtCreate(
   };
 }
 
+/** Both the initial Store offer and the prepared sheet use the same Host limits. */
+function matchesInitialCreateOffer(
+  scope: ReviewedInitialCreation["scope"] | undefined,
+  runnerProfileId: string,
+  ref: string,
+): scope is ReviewedInitialCreation["scope"] {
+  return !!scope && scope.runnerProfileId === runnerProfileId &&
+    ref === scope.sourceCommit && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(ref) &&
+    CONNECTION_REFERENCE_PATTERN.test(scope.connectionId) &&
+    Number.isSafeInteger(scope.maxAdditions) && scope.maxAdditions >= 1 && scope.maxAdditions <= 64 &&
+    Array.isArray(scope.allowedResources) && scope.allowedResources.length >= 1 &&
+    scope.allowedResources.length <= 64 &&
+    scope.allowedResources.every((item) =>
+      typeof item?.providerSource === "string" && item.providerSource.length <= 256 &&
+      normalizeProviderSourceAddress(item.providerSource) === item.providerSource &&
+      typeof item.type === "string" && item.type.length >= 1 && item.type.length <= 128);
+}
+
 async function paidInstallBudgetAtCreate(
   ctx: ControlDispatchContext, workspaceId: string, accountInstall: boolean,
   installPlanId: string,
@@ -1408,17 +1427,7 @@ async function paidInstallBudgetAtCreate(
   }
   const createScope = review.createScope;
   if (acknowledged.createWhenReady === true &&
-    (!installSource || !createScope || createScope.runnerProfileId !== preparation.runnerProfileId ||
-      installSource.ref !== createScope.sourceCommit ||
-      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(createScope.sourceCommit) ||
-      !CONNECTION_REFERENCE_PATTERN.test(createScope.connectionId) ||
-      !Number.isSafeInteger(createScope.maxAdditions) || createScope.maxAdditions < 1 ||
-      createScope.maxAdditions > 64 || !Array.isArray(createScope.allowedResources) ||
-      createScope.allowedResources.length < 1 || createScope.allowedResources.length > 64 ||
-      createScope.allowedResources.some((item) =>
-        typeof item.providerSource !== "string" || item.providerSource.length > 256 ||
-        normalizeProviderSourceAddress(item.providerSource) !== item.providerSource ||
-        typeof item.type !== "string" || item.type.length < 1 || item.type.length > 128))) {
+    (!installSource || !matchesInitialCreateOffer(createScope, preparation.runnerProfileId, installSource.ref))) {
     return errorJson("automatic_create_unavailable", "This release cannot use automatic first creation.", 409, ctx.request);
   }
   if (accountInstall && !await personalReviewWorkspaceIsOwned(ctx, workspaceId)) {
@@ -1915,7 +1924,7 @@ async function answerInstallAttempt(
   if (!patch) {
     return errorJson(
       "invalid_request",
-      "The answer must contain expectedGeneration and only modulePath, capsuleName, providerBindings, interfaceLinks, observedInterfaces, continue, installWhenReady, variables, and planExecutionReview (the last four only with continue).",
+      "Send the current generation and valid input answers. A prepared creation review requires a separate, input-free install confirmation.",
       400,
       ctx.request,
     );
@@ -1933,11 +1942,11 @@ async function answerInstallAttempt(
   }
   const invalidation = await attemptInvalidation(ctx, observed);
   if (invalidation) return await discardInvalidAttempt(ctx, observed, invalidation);
-  // A new Store click may request this only when the attempt is first
-  // created. A paused owner cannot be rearmed by a later browser PATCH.
+  // A paused preparation cannot be rearmed. A prepared-sheet request
+  // needs its own live review and explicit price acknowledgment below.
   if (patch.installWhenReady &&
     (observed.operatorExecutionReview?.installBudget?.createWhenReady?.completeInBackground ||
-      !canRequestBackgroundInstall(ctx, observed))) {
+      !canRequestBackgroundInstall(ctx, observed, !!patch.preparedCreateReviewId))) {
     return errorJson("forbidden", "This install cannot continue in the background.", 403, ctx.request);
   }
   const authority = observed.workspaceManagementAuthority!;
@@ -2066,7 +2075,7 @@ async function answerInstallAttempt(
     };
   }
   if (patch.continue) {
-    if (patch.installWhenReady && next.options.runnerProfileId &&
+    if (patch.installWhenReady && !patch.preparedCreateReviewId && next.options.runnerProfileId &&
       (!await initialCreateScopeForPlan(ctx, next, false) ||
         Object.keys(patch.variables ?? {}).length !== 0)) {
       return errorJson("automatic_create_unavailable",
@@ -2074,7 +2083,7 @@ async function answerInstallAttempt(
     }
     return await continueInstallAttempt(
       ctx, observed, next, patch.variables ?? {}, patch.observedInterfaces ?? [], patch.installWhenReady === true,
-      patch.planExecutionReview, patch.customerExecutionConsent,
+      patch.planExecutionReview, patch.customerExecutionConsent, false, patch.preparedCreateReviewId,
     );
   }
   if (next.phase === "awaiting_input" && next.diagnostic?.code !== undefined &&
@@ -2146,6 +2155,7 @@ async function continueInstallAttempt(
   planReview: GitInstallPlanApplyReviewAcknowledgment | undefined,
   customerConsent: GitInstallCustomerExecutionConsent | undefined,
   backgroundPreparation = false,
+  preparedCreateReviewId?: string,
 ): Promise<Response> {
   if (observed.awaitingInput !== "inputs") {
     return errorJson(
@@ -2172,7 +2182,16 @@ async function continueInstallAttempt(
   const resubmitting = observed.creationAttempted === true;
   const approval = await confirmPlanApplyReview(ctx, observed, planReview, resubmitting);
   if (approval instanceof Response) return approval;
-  if (approval) next = { ...next, operatorPlanApplyApproval: approval };
+  if (preparedCreateReviewId !== undefined) {
+    const preparedCreate = approval && planReview && installWhenReady && !resubmitting && !backgroundPreparation
+      ? await reviewPreparedCreation(ctx, observed, approval.priceReviewId)
+      : undefined;
+    if (!approval || !preparedCreate || preparedCreate.reviewId !== preparedCreateReviewId) {
+      return errorJson("automatic_create_unavailable",
+        "The release, connection or price changed. Check the current install details.", 409, ctx.request);
+    }
+    next = { ...next, operatorPlanApplyApproval: { ...approval, preparedCreate } };
+  } else if (approval) next = { ...next, operatorPlanApplyApproval: approval };
   if (installWhenReady && observed.operatorExecutionReview?.installBudget?.createWhenReady &&
     approval?.priceReviewId !== observed.operatorExecutionReview.installBudget.planApplyPriceReviewId) {
     return errorJson("automatic_create_unavailable",
@@ -4145,13 +4164,16 @@ function deterministicInitialBindingSetId(planId: string): string {
 }
 
 /** A fresh final click by the installer. Neither a URL nor a delegate can request this. */
-function canRequestBackgroundInstall(ctx: ControlDispatchContext, plan: StoredGitInstallPlan): boolean {
+function canRequestBackgroundInstall(
+  ctx: ControlDispatchContext, plan: StoredGitInstallPlan, prepared = false,
+): boolean {
   const { session, operations } = ctx;
   return session.credential === "session" && !!session.reauthorizeBearer &&
     session.appIds === undefined && session.workspaceId === undefined && !plan.delegateCapsuleId &&
     plan.mode === "attempt" &&
     (!plan.options.runnerProfileId ||
-      plan.operatorExecutionReview?.installBudget?.createWhenReady !== undefined) &&
+      plan.operatorExecutionReview?.installBudget?.createWhenReady !== undefined ||
+      (prepared && !!plan.operatorExecutionReview && !plan.operatorExecutionReview.installBudget)) &&
     (plan.operation ?? "install") === "install" &&
     plan.createdBy === session.subject && plan.actorSubject === session.subject &&
     plan.phase === "awaiting_input" && plan.awaitingInput === "inputs" &&
@@ -4186,12 +4208,59 @@ async function backgroundPreparationStatus(
   }
 }
 
+/**
+ * Only a fresh session click may join the current Plan/Apply price with a
+ * reviewed create-only scope. Nothing here starts work or changes the old
+ * preparation consent. Keep its price, connection and snapshot pinned.
+ */
+async function reviewPreparedCreation(
+  ctx: ControlDispatchContext, plan: StoredGitInstallPlan, priceReviewId: string,
+): Promise<NonNullable<StoredGitInstallPlan["operatorPlanApplyApproval"]>["preparedCreate"]> {
+  const preparation = plan.operatorExecutionReview;
+  const ref = plan.source.ref;
+  if (!preparation || preparation.installBudget || plan.operatorPlanApplyApproval ||
+    plan.backgroundPreparationCutoff || plan.customerPreparationConsent || plan.diagnostic ||
+    !ctx.operations.readOperatorInitialInstallBudgetReview || !ctx.session.reauthorizeBearer ||
+    !plan.workspaceManagementAuthority || !plan.sourceSnapshotId || !plan.installModulePath ||
+    plan.source.authConnectionId || plan.source.path !== "." || !ref ||
+    !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(ref) ||
+    !canRequestBackgroundInstall(ctx, plan, true)) return undefined;
+  const installSource = { url: plan.source.url, ref, path: plan.source.path, modulePath: plan.installModulePath };
+  try {
+    const review = await ctx.operations.readOperatorInitialInstallBudgetReview({
+      accountId: plan.actorSubject,
+      ...(preparation.scope === "account" ? {} : { workspaceId: plan.workspaceId }),
+      runnerProfileId: preparation.runnerProfileId,
+      runnerPreferenceRevision: preparation.runnerPreferenceRevision,
+      installPlanId: plan.id, capsuleId: deterministicInitialCapsuleId(plan.id),
+      planRunId: deterministicPlanRunId(plan.id), installSource,
+    });
+    if (review.status !== "ready" || review.totalInstallMaximumMicros !== 200_000 ||
+      review.preparationPriceReviewId !== preparation.priceReviewId ||
+      review.planApplyPriceReviewId !== priceReviewId || priceReviewId === preparation.priceReviewId ||
+      !matchesInitialCreateOffer(review.createScope, preparation.runnerProfileId, ref)) return undefined;
+    const proposed = { scope: review.createScope, installSource };
+    const exact = await initialCreateScopeForPlan(ctx, plan, false, proposed);
+    if (!exact || await ctx.session.reauthorizeBearer() !== "current") return undefined;
+    const digest = await stableJsonDigest(["prepared-install/v1", plan.id, plan.generation,
+      plan.actorSubject, plan.workspaceId, plan.workspaceManagementAuthority, preparation.runnerPreferenceRevision,
+      priceReviewId, installSource, exact]);
+    return { ...proposed, reviewId: "pcr_" + digest.slice("sha256:".length) };
+  } catch {
+    // Missing review capability must not break the ordinary manual Plan.
+    return undefined;
+  }
+}
+
 /** A fixed release, one current deployment connection, and no unreviewed input surface. */
 async function initialCreateScopeForPlan(
   ctx: ControlDispatchContext, plan: StoredGitInstallPlan, confirmed: boolean,
+  proposed?: ReviewedInitialCreation,
 ) {
   const budget = plan.operatorExecutionReview?.installBudget;
-  const prior = budget?.createWhenReady;
+  const prepared = confirmed ? plan.operatorPlanApplyApproval?.preparedCreate : proposed;
+  if (prepared && budget) return undefined;
+  const prior = prepared ?? budget?.createWhenReady;
   const scope = prior?.scope;
   const facts = plan.attemptFacts?.inputs;
   if (!prior || !scope || !facts || !plan.sourceId || !plan.sourceSnapshotId ||
@@ -4214,7 +4283,7 @@ async function initialCreateScopeForPlan(
       !scope.allowedResources.some((allowed) => allowed.type === resource.type)) ||
     facts.resources.reduce((total, resource) => total + (resource.count ?? 1), 0) > scope.maxAdditions ||
     (confirmed && (!plan.operatorPlanApplyApproval ||
-      plan.operatorPlanApplyApproval.priceReviewId !== budget.planApplyPriceReviewId))) return undefined;
+      (!prepared && plan.operatorPlanApplyApproval.priceReviewId !== budget?.planApplyPriceReviewId)))) return undefined;
   try {
     const snapshot = await sourceSnapshotById(ctx.operations, plan.sourceId, plan.sourceSnapshotId);
     if (snapshot.workspaceId !== plan.workspaceId ||
@@ -4761,6 +4830,7 @@ function parsePatchRequest(
       "variables",
       "continue",
       "installWhenReady",
+      "preparedCreateReviewId",
       "planExecutionReview",
       "customerExecutionConsent",
     ])
@@ -4786,6 +4856,13 @@ function parsePatchRequest(
     ? undefined : planApplyReviewValue(body.planExecutionReview);
   if (body.planExecutionReview !== undefined &&
     (planExecutionReview === undefined || body.continue !== true)) return undefined;
+  const preparedCreateReviewId = body.preparedCreateReviewId;
+  if (preparedCreateReviewId !== undefined &&
+    (typeof preparedCreateReviewId !== "string" || !/^pcr_[0-9a-f]{64}$/u.test(preparedCreateReviewId) ||
+      body.installWhenReady !== true || !planExecutionReview ||
+      !hasOnlyKeys(body, ["expectedGeneration", "continue", "installWhenReady", "preparedCreateReviewId", "planExecutionReview"]))) {
+    return undefined;
+  }
   const customerExecutionConsent = body.customerExecutionConsent === undefined
     ? undefined : parseCustomerExecutionConsent(body.customerExecutionConsent);
   if (body.customerExecutionConsent !== undefined &&
@@ -4812,6 +4889,7 @@ function parsePatchRequest(
     ...(variables !== undefined ? { variables } : {}),
     ...(body.continue === true ? { continue: true } : {}),
     ...(body.installWhenReady === true ? { installWhenReady: true } : {}),
+    ...(preparedCreateReviewId ? { preparedCreateReviewId } : {}),
     ...(planExecutionReview ? { planExecutionReview } : {}),
     ...(customerExecutionConsent ? { customerExecutionConsent } : {}),
   };
@@ -5606,6 +5684,11 @@ async function installPlanResponseFor(
     ? { ...budgeted, backgroundPreparation } : budgeted;
   if (backgroundInstall) return { ...withPreparation, backgroundInstall };
   if (backgroundPreparation) return withPreparation;
+  if (direct && (ctx.request.method === "GET" || ctx.request.method === "PATCH") && !invalidated &&
+    response.userAction.kind === "provide_inputs" && planExecutionReview?.status === "ready" && !budget) {
+    const offer = await reviewPreparedCreation(ctx, stored, planExecutionReview.priceReviewId);
+    if (offer) return { ...withPreparation, canInstallInBackground: true, preparedCreateReviewId: offer.reviewId };
+  }
   // A one-click preparation was requested only at creation. Once its owner
   // has stopped, this attempt may use ordinary manual review, never another
   // automatic handoff on the old spending consent.

@@ -671,6 +671,22 @@ export function planIncludedInInstall(response: GitInstallPlanResponse | undefin
     response.planExecutionPreapproved === true && response.planExecutionReview?.status === "ready";
 }
 
+/** A server-issued, single prepared creation review. It is never approval by itself. */
+export function preparedCreateReview(response: GitInstallPlanResponse | undefined, drafts: VariableDrafts): string | undefined {
+  if (!response || response.invalidated || response.userAction.kind !== "provide_inputs" ||
+    response.installPlan.runnerComputeProvider !== "operator" ||
+    response.planExecutionReview?.status !== "ready" ||
+    response.canInstallInBackground !== true || response.canCreateInBackground === true ||
+    response.planExecutionPreapproved === true || response.totalInstallMaximumMicros !== undefined ||
+    !/^pcr_[0-9a-f]{64}$/.test(response.preparedCreateReviewId ?? "") ||
+    response.userAction.interfaces.length > 0 || response.userAction.missing.length > 0 ||
+    response.userAction.name.conflict || response.userAction.resubmitVariables !== undefined ||
+    response.userAction.connections.some((row) => selectedCandidate(row)?.status !== "verified")) return undefined;
+  const values = continueVariables(response.userAction, drafts);
+  return values.ok && Object.keys(values.variables).length === 0
+    ? response.preparedCreateReviewId : undefined;
+}
+
 /** User-supplied configuration is reviewed separately from an unchanged release. */
 export function canHandOffInstall(response: GitInstallPlanResponse | undefined, drafts: VariableDrafts): boolean {
   if (!response?.canInstallInBackground || response.invalidated ||

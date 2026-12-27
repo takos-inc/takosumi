@@ -80,6 +80,7 @@ import {
   attemptPastInputs,
   planIncludedInInstall,
   canHandOffInstall,
+  preparedCreateReview,
   attemptCreateRequest,
   attemptProblemKey,
   awaitingResubmission,
@@ -117,6 +118,41 @@ import {
 } from "./install-attempt.ts";
 
 type ProvideInputs = Extract<GitInstallPlanUserAction, { kind: "provide_inputs" }>;
+
+/** Only stable, user-visible selection and immutable preparation identity. */
+function samePreparedCreateScope(before: GitInstallPlanResponse, after: GitInstallPlanResponse): boolean {
+  if (before.userAction.kind !== "provide_inputs" || after.userAction.kind !== "provide_inputs") return false;
+  const oldPlan = before.installPlan;
+  const newPlan = after.installPlan;
+  const oldSource = oldPlan.source;
+  const newSource = newPlan.source;
+  const oldName = before.userAction.name;
+  const newName = after.userAction.name;
+  const oldRows = before.userAction.connections;
+  const newRows = after.userAction.connections;
+  return oldPlan.workspaceId === newPlan.workspaceId && oldPlan.createdBy === newPlan.createdBy &&
+    oldPlan.sourceSnapshotId === newPlan.sourceSnapshotId && oldPlan.sourceId === newPlan.sourceId &&
+    oldPlan.installModulePath === newPlan.installModulePath &&
+    oldPlan.compatibilityRequestDigest === newPlan.compatibilityRequestDigest &&
+    oldPlan.installConfigBaseDigest === newPlan.installConfigBaseDigest &&
+    oldSource.name === newSource.name && oldSource.url === newSource.url &&
+    oldSource.ref === newSource.ref && oldSource.path === newSource.path &&
+    oldSource.authConnectionId === newSource.authConnectionId &&
+    oldPlan.capsule.name === newPlan.capsule.name && oldPlan.capsule.environment === newPlan.capsule.environment &&
+    oldPlan.options.modulePath === newPlan.options.modulePath &&
+    sameBindings(oldPlan.options.providerBindings ?? [], newPlan.options.providerBindings ?? []) &&
+    before.userAction.modulePath === after.userAction.modulePath &&
+    oldName.current === newName.current && oldName.proposed === newName.proposed &&
+    oldName.conflict === newName.conflict &&
+    oldRows.length === newRows.length && oldRows.every((oldRow) => {
+      const next = newRows.find((row) => connectionKey(row) === connectionKey(oldRow));
+      const oldSelected = oldRow.candidates.find((candidate) => candidate.id === oldRow.selectedConnectionId);
+      const newSelected = next?.candidates.find((candidate) => candidate.id === next.selectedConnectionId);
+      return next?.selectedConnectionId === oldRow.selectedConnectionId &&
+        oldSelected?.status === "verified" && newSelected?.status === "verified" &&
+        oldSelected.displayName === newSelected.displayName && oldSelected.scope === newSelected.scope;
+    });
+}
 
 /**
  * Move straight to the next distinct command after an acknowledged checkpoint.
@@ -1772,6 +1808,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     planExecutionReview?: PatchGitInstallPlanRequest["planExecutionReview"],
     customerExecutionConsent?: PatchGitInstallPlanRequest["customerExecutionConsent"],
     includedQuote?: GitInstallPlanResponse,
+    preparedCreateReviewId?: string,
   ): Promise<void> => {
     if (confirming() || locked()) return;
     const expected = epoch;
@@ -1817,7 +1854,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       // Dated before it is sent: if the answer is lost but the server made
       // the Plan, a later read adopts this edit number for it.
       unconfirmedPlanVersion ??= untrack(editVersion);
-      const handoff = explicitInstall && canHandOffInstall(current, drafts());
+      const preparedHandoff = explicitInstall && preparedCreateReviewId !== undefined &&
+        preparedCreateReview(current, drafts()) === preparedCreateReviewId &&
+        !editing() && !outdated() && nameDraft() === undefined && refDraft() === undefined &&
+        bindingsToSend() === undefined && interfaceLinksToSend() === undefined &&
+        planExecutionReview !== undefined;
+      const handoff = explicitInstall && (canHandOffInstall(current, drafts()) || preparedHandoff);
       if (handoff) {
         setSubmittingInstall(true);
         setAutoApplyArmed(false);
@@ -1828,6 +1870,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           ...(planExecutionReview ? { planExecutionReview } : {}),
           ...(customerExecutionConsent ? { customerExecutionConsent } : {}),
           ...(handoff ? { installWhenReady: true as const } : {}),
+          ...(preparedHandoff ? { preparedCreateReviewId } : {}),
           ...(endpointRow && endpointOrigin ? { providerBindings: bindingsWith(action.connections, endpointRow, endpointOrigin.connectionId) } : {}),
           ...(observedInterfaces.length > 0 ? { observedInterfaces } : {}),
           ...(Object.keys(values.variables).length > 0 ? { variables: values.variables } : {}),
@@ -2367,15 +2410,19 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
             if (isCurrent()) setError(t("installStore.executionUnavailable"));
             return;
           }
-          if (!isCurrent() || !clickIsCurrent()) return;
+          if (!isCurrent() || response() !== current || !clickIsCurrent()) return;
           const decision = installExecutionDecision(profileId, settings);
           const reviewed = fresh.planExecutionReview;
+          const prepared = preparedCreateReview(current, drafts());
           if (fresh.installPlan.id !== current.installPlan.id || fresh.installPlan.workspaceId !== current.installPlan.workspaceId ||
             fresh.installPlan.generation !== current.installPlan.generation || fresh.installPlan.options.runnerProfileId !== profileId ||
             fresh.userAction.kind !== "provide_inputs" || !reviewed || reviewed.status !== "ready" ||
             planIncludedInInstall(fresh) !== included ||
+            fresh.preparedCreateReviewId !== current.preparedCreateReviewId ||
             fresh.canCreateInBackground !== current.canCreateInBackground ||
             fresh.canInstallInBackground !== current.canInstallInBackground ||
+            (prepared !== undefined && (!samePreparedCreateScope(current, fresh) ||
+              preparedCreateReview(fresh, drafts()) !== prepared)) ||
             reviewed.priceReviewId !== displayed.priceReviewId ||
             reviewed.capsuleId !== displayed.capsuleId || reviewed.planRunId !== displayed.planRunId ||
             decision.kind !== "operator") {
@@ -2400,7 +2447,11 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
             // spending acknowledgement, including on an old or resumed tab.
             await confirm(true, undefined, undefined, current);
           } else {
-            await confirm(true, acknowledgment);
+            const prepared = !editing() && !outdated() && nameDraft() === undefined &&
+              refDraft() === undefined && bindingsToSend() === undefined &&
+              interfaceLinksToSend() === undefined
+              ? preparedCreateReview(current, drafts()) : undefined;
+            await confirm(true, acknowledgment, undefined, undefined, prepared);
           }
           return;
         }
@@ -2554,6 +2605,10 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     rememberSubmission,
     isFreshSession,
     submitInstall,
+    preparedCreateHandoffEligible: () => !editing() && !outdated() &&
+      nameDraft() === undefined && refDraft() === undefined && bindingsToSend() === undefined &&
+      interfaceLinksToSend() === undefined &&
+      preparedCreateReview(response(), drafts()) !== undefined,
     start,
     paidReplacementPending,
     confirmPaidReplacement,

@@ -455,6 +455,7 @@ export interface InstallAttemptFixtureOptions {
   readonly customerApprovalRequired?: true;
   readonly runnerPreference?: () => { readonly revision: number; readonly runnerProfileId: string | null };
   readonly planExecutionReviewId?: () => string;
+  readonly preparedCreateReviewId?: () => string | undefined;
   readonly combinedInstall?: () => "included" | "changed" | "create";
   readonly runnerConnectionNames?: Record<string, string>;
   readonly runnerProfileIds?: () => readonly string[];
@@ -748,6 +749,11 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
               capsuleId: options.capsuleId ?? "cap_provider_destination_e2e",
               planRunId: options.planRunId ?? "run_provider_plan_e2e" } }
           : {}),
+        ...(action.kind === "provide_inputs" && action.missing.length === 0 &&
+          action.interfaces.length === 0 && action.connections.every((row) =>
+            row.candidates.some((candidate) => candidate.id === row.selectedConnectionId && candidate.status === "verified")) &&
+          options.preparedCreateReviewId?.()
+          ? { preparedCreateReviewId: options.preparedCreateReviewId!(), canInstallInBackground: true } : {}),
         nextAction: action.kind === "wait" ? "reconcile" : action.kind === "review_run" ? "review_run" : "none",
         userAction: action,
         ...(options.backgroundInstall && action.kind === "provide_inputs" ? { canInstallInBackground: true } : {}),
@@ -904,6 +910,10 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
       attempt.options = { ...attempt.options, interfaceLinks: body.interfaceLinks as unknown as readonly GitInstallPlanInterfaceLinkRequest[] };
     }
     if (body.continue === true) {
+      if (body.preparedCreateReviewId !== undefined &&
+        body.preparedCreateReviewId !== options.preparedCreateReviewId?.()) {
+        return attemptError(409, "install_review_changed", "The prepared creation review changed.");
+      }
       const action = userAction(attempt) as { missing?: readonly string[] };
       if (action.missing?.includes("connections")) {
         return attemptError(409, "install_inputs_incomplete", "Choose a connection for every provider.", "provider_connection_required");

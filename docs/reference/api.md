@@ -1022,8 +1022,22 @@ or Interface overrides may enter this continuation. By default the creator
 sends the ordinary input-confirming `PATCH {continue:true,installWhenReady:true}`.
 The server alone attaches the exact source snapshot and private create scope
 to that Plan Run. The Run owner rechecks the actual Plan before Apply; absence
-of that proof keeps the ordinary review path. An older attempt, a read, or
-`createWhenReady` without a new combined consent never gains this authority.
+of that proof keeps the ordinary review path. A read or a previous approval
+cannot add a combined budget to an older attempt.
+
+A prepared install with no combined budget can qualify for the same checks
+on its remaining work. The input sheet returns `preparedCreateReviewId`,
+`canInstallInBackground: true` and a ready `planExecutionReview`. No payment
+is authorized by reading the sheet. Show the destination, the remaining
+Plan and Apply price (up to $0.10 together), separate hosting charges and
+the conditions for continuing in the background. After the creator clicks
+Install, recheck the same generation, offer, selected connections and price.
+Send only `expectedGeneration`, `continue: true`, `installWhenReady: true`,
+`preparedCreateReviewId` and the explicit `planExecutionReview` in one PATCH.
+The Host verifies the release and connection again. It does not repeat
+preparation. A changed offer or a stale click grants no permission to
+continue. With additional input, use ordinary Plan review. An interrupted
+command is recovered by reading the same attempt, never by automatic replay.
 
 For an eligible new Store install the same explicit action can also set
 `executionReview.completeInBackground: true`. This requires `createWhenReady`
@@ -1119,8 +1133,8 @@ expire, and a drain settles only plans that were never claimed, so this
 For a new app, a direct input sheet may include `canInstallInBackground: true`.
 Only the creator's current, unrestricted browser session can opt in. Include
 `installWhenReady: true` with the explicit `continue: true` confirmation and
-`expectedGeneration`. Unless the separately scoped `canCreateInBackground`
-condition above holds, the request authorizes this initial Plan only. Omit the
+`expectedGeneration`. Without a valid initial creation offer from the
+combined or prepared flow, a Plan cannot automatically add resources. Omit the
 flag for a preview. A read, retry, saved link or edited field cannot opt in.
 Clients should treat the outcome of an interrupted request as unknown and
 read the same attempt before deciding what to do.
