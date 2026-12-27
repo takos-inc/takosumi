@@ -18,6 +18,7 @@ import {
 } from "takosumi-contract";
 import { normalizeProviderSourceAddress } from "takosumi-contract/provider-env-rules";
 import { randomUuid } from "./random-uuid.ts";
+import { parseExecutionReview, type ExecutionReview } from "./execution-review-data.ts";
 import {
   controlFetch,
   throwIfReadRetired,
@@ -291,6 +292,41 @@ export interface DeleteCapsuleResult {
   readonly forceRemoved?: boolean;
   readonly alreadyDeleted?: boolean;
   readonly projectionStatus?: string;
+}
+
+export type RemovalIntent =
+  | { readonly action: "uninstall"; readonly graceDays: number }
+  | { readonly action: "remove-now"; readonly idempotencyKey: string };
+
+/** Query an exact removal without ever probing the DELETE route. Previewing
+ * an already committed operation cannot start or redeliver that operation. */
+export async function readRemovalOffer(
+  capsule: Capsule, intent: RemovalIntent, scope: ControlReadScope,
+): Promise<{ review: ExecutionReview | null } | { existingPlanRunId: string }> {
+  const invalid = () => new ControlApiError(409, "app_execution_review_changed",
+    "The removal terms changed. Reload the app and try again.");
+  if (!capsule.currentStateVersionId || !Number.isSafeInteger(capsule.currentStateGeneration) ||
+    capsule.currentStateGeneration < 1 || (intent.action === "remove-now" ? !intent.idempotencyKey
+      : !Number.isSafeInteger(intent.graceDays) || intent.graceDays < 0)) throw invalid();
+  const reply = await withControlDeadline("Removal review", scope, options => controlFetch<unknown>(
+    `${BASE}/capsules/${encodeURIComponent(capsule.id)}/uninstall-review`, {
+      ...options, method: "POST", cache: "no-store",
+      ...(intent.action === "remove-now" ? { headers: { "idempotency-key": intent.idempotencyKey } } : {}),
+      body: {
+        action: intent.action, expectedStateVersionId: capsule.currentStateVersionId,
+        expectedStateGeneration: capsule.currentStateGeneration,
+        ...(intent.action === "uninstall" ? { graceDays: intent.graceDays } : {}),
+      },
+    },
+  ));
+  throwIfReadRetired(scope);
+  if (!isRecord(reply) || Object.keys(reply).length !== 1) throw invalid();
+  if (intent.action === "remove-now" && typeof reply.existingPlanRunId === "string" &&
+    /^plan_[0-9a-f]{64}$/u.test(reply.existingPlanRunId)) return { existingPlanRunId: reply.existingPlanRunId };
+  if (reply.executionReview === null) return { review: null };
+  const review = parseExecutionReview(reply.executionReview, intent.action, capsule.id);
+  if (!review) throw invalid();
+  return { review };
 }
 
 export interface DeleteCapsuleOptions extends Pick<RequestOpts, "isCurrent"> {

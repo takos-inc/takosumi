@@ -52,6 +52,8 @@ export {
 
 export {
   abandonUnappliedCapsule,
+  readRemovalOffer,
+  type RemovalIntent,
   cancelAppOwnershipTransfer,
   cancelCapsuleUninstall,
   capsuleAbandonmentCompleted,

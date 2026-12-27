@@ -349,9 +349,11 @@ describe("installed app page", () => {
     expect(attention).toContain("appUninstallBanner(app(), props.displayName)");
   });
 
-  test("uninstall keeps destructive confirmation separate from conditional execution-cost consent", () => {
-    expect(uninstallActions).toContain('action: "uninstall", capsuleId: inst.id');
-    expect(uninstallActions).toContain("isCurrent: () => ctx.ownsUninstall(operation), approvalHeader,");
+  test("uninstall shows deletion and any execution costs in the same confirmation", () => {
+    expect(uninstallActions).toContain("await readRemovalOffer(capsule, intent");
+    expect(uninstallActions).not.toContain("withAppExecutionReview(");
+    expect(uninstallActions).toContain("await abandonUnappliedCapsule(currentInst");
+    expect(uninstallActions).toContain("deleteCapsule(inst.id, { isCurrent, approvalHeader: termsQuote.approvalHeader }");
     expect(uninstallActions).toContain("await cancelCapsuleUninstall(inst.id, uninstallId, scope);");
     for (const src of [page, workspace, danger, uninstallActions, reviewPanel]) {
       expect(src).not.toContain("dependencyWarning");
@@ -362,7 +364,7 @@ describe("installed app page", () => {
     expect(danger).toContain('t("app.uninstall.scheduleAfter", { days })');
     expect(uninstallActions).toContain('"app.uninstall.confirmWithoutGrace" : "app.uninstall.confirmGrace"');
     // Immediate, scheduled and force removal retain their destructive
-    // confirmation. A server-required execution review is additional.
+    // confirmation. The review is read before the destructive prompt.
     const scheduleAction = uninstallActions.slice(
       uninstallActions.indexOf("export async function executeScheduleUninstall("),
       uninstallActions.indexOf("export async function executeForceRemoveCapsule("),
@@ -384,8 +386,14 @@ describe("installed app page", () => {
     );
     expect(now.match(/await ctx\.confirm\(/gu)).toHaveLength(1);
     expect(now).toContain('"uninstall",');
-    expect(now).toContain('action: "remove-now", capsuleId: currentInst.id');
-    expect(now).toContain("immediate: true, idempotencyKey, isCurrent, approvalHeader,");
+    for (const action of [scheduleAction, now]) {
+      expect(action).toContain("await removalTerms(");
+      expect(action.indexOf("await removalTerms(")).toBeLessThan(action.indexOf("await ctx.confirm("));
+      expect(action).toContain("termsQuote.cost");
+      expect(action).toContain("!sameRemoval(ctx, selection, view)");
+    }
+    expect(now).toContain('action: "remove-now", idempotencyKey');
+    expect(now).toContain("immediate: true, idempotencyKey, isCurrent, approvalHeader: termsQuote.approvalHeader,");
     expect(now).toContain("isCurrent,");
     expect(now).toContain("restartable: false");
     // Re-reads fresh state after confirm() and routes non-owner ?action=uninstall cleanly to Overview.

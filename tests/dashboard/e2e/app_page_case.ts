@@ -7405,107 +7405,228 @@ function registerPhoneOpenCases() {
   });
 
   test.describe("Takosumi UX Overhaul Track 3", () => {
-    test("1-confirm seamless uninstall from Home menu drives destroy pipeline and returns to Home with toast", async ({ page }) => {
-      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
-      const errors = pageErrors(page);
-      const base = `/api/v1/capsules/${CAPSULE_ID}`;
-      const planId = "run_seamless_destroy_plan";
-      const applyId = "run_seamless_destroy_apply";
-      const mutations: string[] = [];
-      let stage: "initial" | "plan_ready" | "approved" | "applying" | "done" = "initial";
-      const planRun = (status: string) => lifecycleRun(planId, "destroy_plan", status, "2026-12-01T00:00:00.000Z", {
-        policyStatus: "pass",
-        requiresApproval: true,
-        summary: { add: 0, change: 0, destroy: 2 },
-      });
-      const applyRun = (status: string) => lifecycleRun(applyId, "destroy_apply", status, "2026-12-01T00:00:05.000Z", {
-        planRunId: planId,
-      });
-
-      await page.route("**/api/v1/**", async (route) => {
-        const req = route.request();
-        const { pathname, search } = new URL(req.url());
-        if (req.method() !== "GET") mutations.push(`${req.method()} ${pathname}${search}`);
-        if (pathname === "/api/v1/apps") {
-          const withScreens = PORTABLE_APPS.map((a) =>
-            a.capsuleId === CAPSULE_ID
-              ? { ...a, screens: [{ interfaceId: "if_home", name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }] }
-              : a,
-          );
-          const apps = stage === "done"
-            ? withScreens.filter((a) => a.capsuleId !== CAPSULE_ID)
-            : withScreens;
-          return route.fulfill({ json: { apps } });
+    for (const immediate of [true, false]) {
+      test(`one removal confirmation includes ${immediate ? "Takoserver fees" : "a connected cloud and the grace period"}`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const stateId = "sv_reviewed";
+        const action = immediate ? "remove-now" : "uninstall";
+        const reviewId = "aer_1800000000000_" + "a".repeat(32) + "_" + "b".repeat(64);
+        let scope: "ready" | "other" | "offline" | "existing" = "other";
+        const preview: { key?: string; body: unknown }[] = [];
+        const writes: { method: string; path: string; approval?: string; key?: string }[] = [];
+        await page.route("**/api/v1/**", async route => {
+          const request = route.request();
+          const { pathname, search } = new URL(request.url());
+          const headers = request.headers();
+          if (pathname === base && request.method() === "GET") return route.fulfill({ json: {
+            capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], currentStateVersionId: stateId },
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+            operatorApprovalRequired: immediate, customerApprovalRequired: !immediate,
+          } });
+          if (pathname === base + "/app") return route.fulfill({ json: {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName),
+          } });
+          if (pathname === base + "/uninstall-review" && request.method() === "POST") {
+            expect(search).toBe("");
+            expect(headers["x-takosumi-execution-approval"]).toBeUndefined();
+            preview.push({ key: headers["idempotency-key"], body: request.postDataJSON() });
+            if (scope === "offline") return route.fulfill({ status: 503, json: { error: { code: "runner_host_unavailable" } } });
+            if (scope === "existing") return route.fulfill({ json: { existingPlanRunId: "plan_" + "d".repeat(64) } });
+            return route.fulfill({ json: { executionReview: {
+              reviewId, action, capsuleId: scope === "other" ? "cap_someone_else" : CAPSULE_ID,
+              runnerProfileId: "chosen", computeProvider: immediate ? "operator" : "customer",
+              destinationLabel: immediate ? "Takoserver" : "My Cloud",
+            } } });
+          }
+          if (request.method() !== "GET") {
+            writes.push({ method: request.method(), path: pathname + search,
+              key: headers["idempotency-key"], approval: headers["x-takosumi-execution-approval"] });
+            // A changed price must not reopen a second prompt or retry a removal.
+            return route.fulfill({ status: 409, json: { error: { code: "app_execution_review_changed" } } });
+          }
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}#danger`);
+        const panel = page.getByTestId("app-uninstall");
+        if (!immediate) await openScheduledRemovalOptions(panel);
+        const trigger = panel.getByRole("button", {
+          name: immediate ? "Uninstall" : "Schedule removal in 7 days (with data export)", exact: true,
+        });
+        const dialog = page.getByRole("dialog");
+        await trigger.click();
+        await expect(page.getByText(/couldn’t verify the price or destination/i)).toBeVisible();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([]);
+        expect(preview).toHaveLength(1);
+        expect(preview[0]!.body).toEqual({ action, expectedStateVersionId: stateId,
+          expectedStateGeneration: 1, ...(!immediate ? { graceDays: 7 } : {}) });
+        if (immediate) expect(preview[0]!.key).toBeTruthy();
+        else expect(preview[0]!.key).toBeUndefined();
+        scope = "offline";
+        await trigger.click();
+        await expect.poll(() => preview.length).toBe(2);
+        await expect(page.getByText(/couldn’t verify the price or destination/i)).toBeVisible();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([]);
+        scope = "ready";
+        await trigger.click();
+        await expect(dialog).toHaveCount(1);
+        await expect(dialog).toContainText(immediate ? "Takoserver" : "My Cloud");
+        await expect(dialog).toContainText(immediate ? "$0.10 total" : "7 days");
+        await expect(dialog).toContainText(immediate ? "cannot be undone" : "through that provider");
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([]);
+        if (immediate) {
+          scope = "existing";
+          await trigger.click();
+          await expect(page.getByText(/already a removal request/i)).toBeVisible();
+          await expect(dialog).toHaveCount(0);
+          expect(writes).toEqual([]);
         }
-        if (pathname === `${base}/app`) {
-          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
-            uninstall: {
-              mode: "scheduled",
-              graceDays: 7,
-              impact: {
-                usedBy: [
-                  { requirementKey: "auth", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true, otherApp: { capsuleId: "cap_mail", name: "Mail" } },
-                  { requirementKey: "empty", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true, otherApp: { capsuleId: "cap_blank", name: "  " } },
-                ],
+        scope = "ready";
+        await trigger.click();
+        await expect(dialog).toHaveCount(1);
+        await dialog.getByRole("button", {
+          name: immediate ? "Uninstall (up to $0.10)" : "Schedule removal", exact: true,
+        }).click();
+        await expect.poll(() => writes.length).toBe(1);
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([{ method: "DELETE", path: base + (immediate ? "?immediate=true" : ""),
+          key: preview.at(-1)!.key, approval: "confirm:" + reviewId }]);
+      });
+    }
+
+    for (const paid of [false, true]) {
+      test(`1-confirm seamless uninstall from Home menu drives destroy pipeline and returns to Home with toast${paid ? " (metered)" : ""}`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const errors = pageErrors(page);
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const planId = "run_seamless_destroy_plan";
+        const offerId = "aer_1800000000000_" + "d".repeat(32) + "_" + "c".repeat(64);
+        const quotes: string[] = [];
+        const applyId = "run_seamless_destroy_apply";
+        const mutations: string[] = [];
+        let stage: "initial" | "plan_ready" | "approved" | "applying" | "done" = "initial";
+        const planRun = (status: string) => lifecycleRun(planId, "destroy_plan", status, "2026-12-01T00:00:00.000Z", {
+          policyStatus: "pass",
+          requiresApproval: true,
+          summary: { add: 0, change: 0, destroy: 2 },
+        });
+        const applyRun = (status: string) => lifecycleRun(applyId, "destroy_apply", status, "2026-12-01T00:00:05.000Z", {
+          planRunId: planId,
+        });
+
+        await page.route("**/api/v1/**", async (route) => {
+          const req = route.request();
+          const { pathname, search } = new URL(req.url());
+          if (paid && pathname === base && req.method() === "GET") {
+            return route.fulfill({ json: { operatorApprovalRequired: true,
+              capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], currentStateVersionId: "sv_before_uninstall" },
+              installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD } } });
+          }
+          if (paid && pathname === base + "/uninstall-review" && req.method() === "POST") {
+            quotes.push(req.headers()["idempotency-key"]!);
+            expect(quotes[0]).toBeTruthy();
+            expect(req.postDataJSON()).toEqual({ action: "remove-now",
+              expectedStateVersionId: "sv_before_uninstall", expectedStateGeneration: 1 });
+            return route.fulfill({ json: { executionReview: {
+              reviewId: offerId, action: "remove-now", capsuleId: CAPSULE_ID,
+              runnerProfileId: "billed", computeProvider: "operator", destinationLabel: "Takoserver",
+            } } });
+          }
+          if (req.method() !== "GET") mutations.push(`${req.method()} ${pathname}${search}`);
+          if (pathname === "/api/v1/apps") {
+            const withScreens = PORTABLE_APPS.map((a) =>
+              a.capsuleId === CAPSULE_ID
+                ? { ...a, screens: [{ interfaceId: "if_home", name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }] }
+                : a,
+            );
+            const apps = stage === "done"
+              ? withScreens.filter((a) => a.capsuleId !== CAPSULE_ID)
+              : withScreens;
+            return route.fulfill({ json: { apps } });
+          }
+          if (pathname === `${base}/app`) {
+            return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+              uninstall: {
+                mode: "scheduled",
+                graceDays: 7,
+                impact: {
+                  usedBy: [
+                    { requirementKey: "auth", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true, otherApp: { capsuleId: "cap_mail", name: "Mail" } },
+                    { requirementKey: "empty", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true, otherApp: { capsuleId: "cap_blank", name: "  " } },
+                  ],
+                },
               },
-            },
-          }) } });
-        }
-        if (req.method() === "DELETE" && pathname === base && search === "?immediate=true") {
-          stage = "plan_ready";
-          return route.fulfill({ status: 202, json: { run: planRun("waiting_approval") } });
-        }
-        if (req.method() === "POST" && pathname === `/api/v1/runs/${planId}/approve`) {
-          stage = "approved";
-          return route.fulfill({ json: { run: planRun("succeeded") } });
-        }
-        if (req.method() === "POST" && pathname === `/api/v1/runs/${planId}/apply`) {
-          stage = "applying";
-          return route.fulfill({ status: 201, json: { run: applyRun("running") } });
-        }
-        if (pathname === `/api/v1/runs/${planId}`) {
-          return route.fulfill({ json: { run: planRun(stage === "plan_ready" ? "waiting_approval" : "succeeded") } });
-        }
-        if (pathname === `/api/v1/runs/${applyId}`) {
-          stage = "done";
-          return route.fulfill({ json: { run: applyRun("succeeded") } });
-        }
-        if (pathname.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
-        if (pathname.endsWith("/logs")) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
-        return route.fallback();
+            }) } });
+          }
+          if (req.method() === "DELETE" && pathname === base && search === "?immediate=true") {
+            if (paid) {
+              expect(req.headers()["idempotency-key"]).toBe(quotes[0]);
+              expect(req.headers()["x-takosumi-execution-approval"]).toBe("confirm:" + offerId);
+            } else {
+              expect(req.headers()["x-takosumi-execution-approval"]).toBeUndefined();
+            }
+            stage = "plan_ready";
+            return route.fulfill({ status: 202, json: { run: planRun("waiting_approval") } });
+          }
+          if (req.method() === "POST" && pathname === `/api/v1/runs/${planId}/approve`) {
+            stage = "approved";
+            return route.fulfill({ json: { run: planRun("succeeded") } });
+          }
+          if (req.method() === "POST" && pathname === `/api/v1/runs/${planId}/apply`) {
+            stage = "applying";
+            return route.fulfill({ status: 201, json: { run: applyRun("running") } });
+          }
+          if (pathname === `/api/v1/runs/${planId}`) {
+            return route.fulfill({ json: { run: planRun(stage === "plan_ready" ? "waiting_approval" : "succeeded") } });
+          }
+          if (pathname === `/api/v1/runs/${applyId}`) {
+            stage = "done";
+            return route.fulfill({ json: { run: applyRun("succeeded") } });
+          }
+          if (pathname.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
+          if (pathname.endsWith("/logs")) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+          return route.fallback();
+        });
+
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const officeTile = page.getByTestId("home-app").filter({ hasText: PORTABLE_EXPECTATIONS.appName });
+        const menuBtn = officeTile.getByTestId("home-app-menu-btn");
+        await expect(menuBtn).toBeVisible();
+        const box = await menuBtn.boundingBox();
+        expect(box!.width).toBeGreaterThanOrEqual(44);
+        expect(box!.height).toBeGreaterThanOrEqual(44);
+        await menuBtn.click();
+        const menu = officeTile.getByRole("menu");
+        await expect(menu.getByRole("menuitem", { name: "Open", exact: true })).toBeVisible();
+        await expect(menu.getByRole("menuitem", { name: "Manage & settings", exact: true })).toBeVisible();
+        await menu.getByRole("menuitem", { name: "Uninstall", exact: true }).click();
+
+        // Navigates to #danger, strips ?action=uninstall, and opens ONE clean confirmation dialog.
+        await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#danger$`, "u"));
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toBeVisible();
+        await expect(dialog).toContainText(`Uninstall “${PORTABLE_EXPECTATIONS.appName}”?`);
+        await expect(dialog).toContainText("Mail");
+        expect(mutations).toEqual([]);
+        expect(quotes).toHaveLength(paid ? 1 : 0);
+        if (paid) await expect(dialog).toContainText("up to $0.10 total");
+        await dialog.getByRole("button", { name: paid ? "Uninstall (up to $0.10)" : "Uninstall", exact: true }).click();
+
+        // Seamless pipeline finishes and auto-navigates back to Home with confirmation toast.
+        await expect(page).toHaveURL(/\/$/u);
+        await expect(page.getByTestId("home-uninstall-toast")).toContainText(`Uninstalled “${PORTABLE_EXPECTATIONS.appName}”`);
+        expect(mutations).toEqual([
+          `DELETE ${base}?immediate=true`,
+          `POST /api/v1/runs/${planId}/approve`,
+          `POST /api/v1/runs/${planId}/apply`,
+        ]);
+        expect(errors).toEqual([]);
       });
-
-      await page.goto("/", { waitUntil: "domcontentloaded" });
-      const officeTile = page.getByTestId("home-app").filter({ hasText: PORTABLE_EXPECTATIONS.appName });
-      const menuBtn = officeTile.getByTestId("home-app-menu-btn");
-      await expect(menuBtn).toBeVisible();
-      const box = await menuBtn.boundingBox();
-      expect(box!.width).toBeGreaterThanOrEqual(44);
-      expect(box!.height).toBeGreaterThanOrEqual(44);
-      await menuBtn.click();
-      const menu = officeTile.getByRole("menu");
-      await expect(menu.getByRole("menuitem", { name: "Open", exact: true })).toBeVisible();
-      await expect(menu.getByRole("menuitem", { name: "Manage & settings", exact: true })).toBeVisible();
-      await menu.getByRole("menuitem", { name: "Uninstall", exact: true }).click();
-
-      // Navigates to #danger, strips ?action=uninstall, and opens ONE clean confirmation dialog.
-      await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#danger$`, "u"));
-      const dialog = page.getByRole("dialog");
-      await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText(`Uninstall “${PORTABLE_EXPECTATIONS.appName}”?`);
-      await expect(dialog).toContainText("Mail");
-      await dialog.getByRole("button", { name: "Uninstall", exact: true }).click();
-
-      // Seamless pipeline finishes and auto-navigates back to Home with confirmation toast.
-      await expect(page).toHaveURL(/\/$/u);
-      await expect(page.getByTestId("home-uninstall-toast")).toContainText(`Uninstalled “${PORTABLE_EXPECTATIONS.appName}”`);
-      expect(mutations).toEqual([
-        `DELETE ${base}?immediate=true`,
-        `POST /api/v1/runs/${planId}/approve`,
-        `POST /api/v1/runs/${planId}/apply`,
-      ]);
-      expect(errors).toEqual([]);
-    });
+    }
 
     test("seamless uninstall fails closed on policy denial without approving or applying", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
