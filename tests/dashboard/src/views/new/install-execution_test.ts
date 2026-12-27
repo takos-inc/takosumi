@@ -525,7 +525,9 @@ test("approving a removal asks first; it is never one click", () => {
 
 test("initial install retries use the shared selector and a fresh app read", () => {
   expect(source).toContain('getCapsule(capsuleId, { cache: "no-store", isCurrent })');
-  expect(source).toContain("retryPlanForRun(previous, capsule, retryApi, isCurrent)");
+  expect(source).toContain("retryPlanForRun(previous, capsule, retryApi, isCurrent, { confirm })");
+  expect(source).toContain('if (change.kind === "revision")');
+  expect(source).toContain('if (!id) throw new Error(t("installStore.planMissing"));');
   const billing = source.slice(source.indexOf("<Show when={planBillingDenied()}>"), source.indexOf("<Show when={!planBillingDenied() && !applyRequiresRecovery()"));
   expect(billing).toContain("<DeniedPlanBillingLink run={plan} />");
   const link = source.slice(source.indexOf("function DeniedPlanBillingLink"), source.indexOf("export default function InstallExecution"));

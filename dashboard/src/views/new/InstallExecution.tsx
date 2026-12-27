@@ -1125,7 +1125,7 @@ export default function InstallExecution(props: Props) {
       }
       const id = await retryPlanForRun(previous, capsule, retryApi, isCurrent, { confirm });
       if (!isCurrent()) return;
-      if (!id) return;
+      if (!id) throw new Error(t("installStore.planMissing"));
       manualRetryToken += 1;
       resetPollBackoff();
       batch(() => {

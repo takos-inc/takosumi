@@ -283,9 +283,17 @@ describe("i18n dictionaries", () => {
     // Families composed at runtime (`billing.usage.kind.${kind}`) cannot be
     // found by a literal scan; their prefix is what the code references.
     const dynamicPrefixes = ["billing.usage.kind."];
+    const executionReviewSource = readFileSync(resolve(here,
+      "../../../../dashboard/src/lib/app-execution-review.ts"), "utf8");
+    const actions = /export type AppExecutionAction =([\s\S]*?);/u.exec(executionReviewSource)?.[1];
+    expect(actions).toBeDefined();
+    const executionActionKeys = new Set([...actions!.matchAll(/"([^"]+)"/gu)]
+      .map((match) => `executionReview.action.${match[1]}`));
+    expect(executionActionKeys.size).toBe(7);
     const unreferenced = Object.keys(ja).filter(
       (key) =>
         !sources.includes(key) &&
+        !executionActionKeys.has(key) &&
         !dynamicPrefixes.some((prefix) => key.startsWith(prefix)),
     );
     expect(unreferenced).toEqual([]);

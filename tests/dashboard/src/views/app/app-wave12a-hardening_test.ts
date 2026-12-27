@@ -126,7 +126,8 @@ describe("Wave 12A.2: AppManageWorkspace dismissPlan guards, reviewDrift isCurre
     expect(workspace).toContain("setDismissBusy(false);");
 
     const driftSlice = between(workspace, "  const reviewDrift = () =>", "\n  const fixConnection =");
-    expect(driftSlice).toContain("async (isCurrent) => extractRunId(await planCapsule(capsuleId(), { isCurrent }))");
+    expect(driftSlice).toContain('async (isCurrent) => await reviewExecution("plan", capsuleId(), isCurrent');
+    expect(driftSlice).toContain("planCapsule(capsuleId(), { isCurrent, approvalHeader })");
     expect(driftSlice).toContain('{ target: "review_drift" }');
   });
 

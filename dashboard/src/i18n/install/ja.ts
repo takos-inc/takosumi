@@ -1,5 +1,6 @@
 // Store detail and app installation flow copy.
 export const jaInstall = {
+  "executionReview.revisionFromVersion": "更新の実行先と料金をもう一度確認するため、アプリの「バージョン」からやり直してください。",
   "installStore.addConnection": "別のアカウントで接続",
   "installStore.applyWait.addConnection": "クラウドに接続してください。",
   "installStore.applyWait.checking": "確認しています…",

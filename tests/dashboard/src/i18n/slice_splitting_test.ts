@@ -710,8 +710,17 @@ describe("i18n dictionary slice partitioning", () => {
         "views/new/InstallExecution.tsx",
       ],
     });
+    // The execution-cost dialog is loaded only after an exact 409. Its helper
+    // explicitly loads the review slice before reading any of these keys.
+    const executionReviewSource = readFileSync(resolve(dashboardSrc,
+      "lib/app-execution-review.ts"), "utf8");
+    expect(executionReviewSource).toContain('await ensurePageMessages("run-review");');
+    const executionReviewKeys = Object.keys(jaRunReview).filter((key) => key.startsWith("executionReview."));
     for (const loc of ["ja", "en"] as const) {
-      const available = scopeDictionaryKeys("app-manage", loc);
+      const available = new Set([
+        ...scopeDictionaryKeys("app-manage", loc),
+        ...executionReviewKeys,
+      ]);
       const missing = [...workspaceKeys].filter((key) => !available.has(key)).sort();
       expect({
         route: "/apps/:id lazy workspace",
@@ -733,6 +742,7 @@ describe("i18n dictionary slice partitioning", () => {
       const available = new Set<string>([
         ...scopeDictionaryKeys("app-manage", loc),
         ...scopeDictionaryKeys("connections", loc),
+        ...executionReviewKeys,
       ]);
       const missing = [...lazyAppConnKeys]
         .filter((key) => !available.has(key))
@@ -826,6 +836,7 @@ describe("i18n dictionary slice partitioning", () => {
       const available = new Set<string>([
         ...scopeDictionaryKeys("runs", loc),
         ...scopeDictionaryKeys("error-copy", loc),
+        ...executionReviewKeys,
       ]);
       const missing = [...decisionActionKeys].filter((key) => !available.has(key)).sort();
       expect({ route: "/runs/:id lazy decision actions", locale: loc, missing }).toEqual({

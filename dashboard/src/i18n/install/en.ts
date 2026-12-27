@@ -2,6 +2,7 @@ import type { jaInstall } from "./ja.ts";
 
 // Store detail and app installation flow copy.
 export const enInstall: Record<keyof typeof jaInstall, string> = {
+  "executionReview.revisionFromVersion": "Review the update destination and charges again from the app's Versions section.",
   "installStore.addConnection": "Connect another account",
   "installStore.applyWait.addConnection": "Connect a cloud account.",
   "installStore.applyWait.checking": "Checking…",

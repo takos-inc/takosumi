@@ -1,7 +1,7 @@
 /** A single, user-initiated retry of an exact Plan request after server review. */
 import { ControlApiError } from "./control-api-error.ts";
 import type { ConfirmDialogOptions } from "./confirm-dialog.ts";
-import { t } from "../i18n/index.ts";
+import { ensurePageMessages, t } from "../i18n/index.ts";
 import { billingReadOnly } from "../views/account/lib/billing-display.ts";
 import { isTakosEmbeddedRuntime } from "./runtime-capabilities.ts";
 
@@ -73,6 +73,8 @@ export async function withAppExecutionReview<T>(request: AppExecutionReviewReque
   } catch (cause) {
     const review = executionReviewFromError(cause, request.action, request.capsuleId);
     if (!review || !request.isCurrent()) throw cause;
+    await ensurePageMessages("run-review");
+    if (!request.isCurrent()) throw new AppExecutionReviewCancelled();
     if (billingReadOnly() || isTakosEmbeddedRuntime()) throw new Error(t("executionReview.webOnly"));
     const actionName = t(`executionReview.action.${review.action}`);
     const accepted = await request.confirm({

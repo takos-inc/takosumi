@@ -398,13 +398,16 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
     expect(dismissSlice).toContain("chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message");
     expect(dismissSlice).toContain("refreshNotificationsInBackground(isCurrent);");
 
-    // retry and continueInstall check isCurrent() after loadRunsManageApi() and pass { isCurrent } to planCapsule.
+    // retry and continueInstall check isCurrent() after loadRunsManageApi(),
+    // then pass the same scoped operation through the review gate.
     const retrySlice = between(workspace, "  const retry = (", "\n  // Continuing an install");
     expect(retrySlice).toContain("const { planCapsule } = await loadRunsManageApi();");
-    expect(retrySlice).toContain("return extractRunId(await planCapsule(capsuleId(), { isCurrent }));");
+    expect(retrySlice).toContain('reviewExecution("plan", capsuleId(), isCurrent');
+    expect(retrySlice).toContain("planCapsule(capsuleId(), { isCurrent, approvalHeader })");
     const continueSlice = between(workspace, "  const continueInstall = () =>", "\n  // Continue the existing version");
     expect(continueSlice).toContain("const { planCapsule } = await loadRunsManageApi();");
-    expect(continueSlice).toContain("return extractRunId(await planCapsule(capsuleId(), { isCurrent }));");
+    expect(continueSlice).toContain('reviewExecution("plan", capsuleId(), isCurrent');
+    expect(continueSlice).toContain("planCapsule(capsuleId(), { isCurrent, approvalHeader })");
     expect(continueSlice).toContain("navigate(installAttemptHref(attempt));");
   });
 
