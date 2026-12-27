@@ -13,6 +13,8 @@ export interface D1CustomerRunnerHostOption {
   readonly destinationLabel: string;
   readonly target: ConnectionRunnerTarget;
   readonly profileId: string;
+  /** Profile-only readiness. Must not approve a task, launch a guest or require enrollment. */
+  readonly offerVerifier?: NonNullable<ConnectionRunnerHost["launchVerifier"]>;
   readonly imagePolicy: NonNullable<ConnectionRunnerHost["imagePolicy"]>;
   readonly canRunInWorkspace: ConnectionRunnerHost["canRunInWorkspace"];
 }
@@ -87,6 +89,20 @@ async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, s
   return { published, physical };
 }
 
+/** Probe only on a user offer or opt-in. Each actual dispatch independently
+ * verifies the live host after the durable enrollment check. */
+async function verifiedOption(db: D1Database, host: D1CustomerRunnerHostOption, subject: string) {
+  const option = await currentOption(db, host, subject);
+  if (!option) return;
+  const verifier = host.offerVerifier;
+  if (!verifier) return option;
+  if (verifier.verifyBeforeRegistration !== true || verifier.profileId !== host.profileId ||
+    verifier.imageDigest !== host.target.imageDigest) return;
+  try {
+    if (await verifier.verify() === true) return option;
+  } catch { /* An unavailable host cannot be offered. */ }
+}
+
 function project(row: EnrollmentRow, host: D1CustomerRunnerHostOption | undefined, active: boolean): RunnerRegistration {
   return { id: row.id, profileId: row.profile_id, connectionId: row.connection_id,
     hostOptionId: row.host_option_id, workspaceId: row.workspace_id,
@@ -109,9 +125,16 @@ export function createD1CustomerRunnerRegistrationPort(
       await schema(db);
       if (!subject) unavailable();
       const options: RunnerHostOption[] = [];
+      const checked = new Map<string, Awaited<ReturnType<typeof verifiedOption>>>();
+      async function check(host: D1CustomerRunnerHostOption) {
+        if (!checked.has(host.hostOptionId)) {
+          checked.set(host.hostOptionId, await verifiedOption(db, host, subject));
+        }
+        return checked.get(host.hostOptionId);
+      }
       if (workspaceId) for (const host of hosts) {
         if (host.target.workspaceId !== workspaceId || host.target.ownerAccountId !== subject) continue;
-        const current = await currentOption(db, host, subject);
+        const current = await check(host);
         if (current) options.push(current.published);
       }
       const result = await db.prepare(`select id,profile_id,owner_account_id,workspace_id,connection_id,
@@ -122,7 +145,7 @@ export function createD1CustomerRunnerRegistrationPort(
       const registrations: RunnerRegistration[] = [];
       for (const row of result.results ?? []) {
         const host = catalog.get(row.host_option_id);
-        const current = host && await currentOption(db, host, subject);
+        const current = host && await check(host);
         const active = !!current && row.profile_id === host.profileId &&
           row.workspace_id === host.target.workspaceId && row.connection_id === host.target.connectionId &&
           row.executor_id === host.target.executorId && row.image_digest === host.target.imageDigest &&
@@ -137,7 +160,7 @@ export function createD1CustomerRunnerRegistrationPort(
       if (!host || input.acceptedCustomerComputeCost !== true ||
         !input.workspaceId || input.workspaceId !== host.target.workspaceId ||
         input.connectionId !== host.target.connectionId) unavailable();
-      const current = await currentOption(db, host, input.subject);
+      const current = await verifiedOption(db, host, input.subject);
       if (!current || input.expectedConnectionRevision !== current.published.expectedConnectionRevision) unavailable();
       // Keep the physical connection, Workspace and profile check in the INSERT.
       // A concurrent revoke cannot be converted into a newly active enrollment.

@@ -41,13 +41,50 @@ test("customer Runner enrollment is pinned and does not authorize a Run", async 
   expect(listing.options).toHaveLength(1);
   const option = listing.options[0]!;
   expect(option.costOwner).toBe("customer");
+  let reachable = true;
+  let probes = 0;
+  const verifier = { verifyBeforeRegistration: true as const, profileId: proposal.profileId,
+    imageDigest: target.imageDigest, async verify() {
+      probes++;
+      if (!reachable) throw new Error("private host offline");
+      return true;
+    } };
+  const privateHost = { ...host, offerVerifier: verifier };
+  const privatePort = createD1CustomerRunnerRegistrationPort(db, [privateHost]);
+  expect((await privatePort.list("other", workspaceId)).options).toEqual([]);
+  expect((await privatePort.list(owner, "other")).options).toEqual([]);
+  for (const change of [{ profileId: "oci-" + "b".repeat(64) }, { imageDigest: "sha256:" + "e".repeat(64) }]) {
+    const mismatched = createD1CustomerRunnerRegistrationPort(db, [
+      { ...privateHost, offerVerifier: { ...verifier, ...change } },
+    ]);
+    expect((await mismatched.list(owner, workspaceId)).options).toEqual([]);
+  }
+  expect(probes).toBe(0);
+  expect((await privatePort.list(owner, workspaceId)).options).toEqual([option]);
+  reachable = false;
+  expect((await privatePort.list(owner, workspaceId)).options).toEqual([]);
+  await expect(privatePort.register({ subject: owner, workspaceId, connectionId: connection.id,
+    hostOptionId: host.hostOptionId, expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true })).rejects.toThrow("unavailable");
+  expect((await privatePort.list(owner)).registrations).toEqual([]);
+  expect(probes).toBe(3);
+  reachable = true;
   await expect(port.register({ subject: owner, workspaceId, connectionId: connection.id,
     hostOptionId: host.hostOptionId, expectedConnectionRevision: `sha256:${"0".repeat(64)}`,
     acceptedCustomerComputeCost: true })).rejects.toThrow("unavailable");
-  const enrolled = await port.register({ subject: owner, workspaceId, connectionId: connection.id,
+  const enrolled = await privatePort.register({ subject: owner, workspaceId, connectionId: connection.id,
     hostOptionId: host.hostOptionId, expectedConnectionRevision: option.expectedConnectionRevision,
     acceptedCustomerComputeCost: true });
   expect(enrolled.registration.status).toBe("active");
+  const listed = await privatePort.list(owner, workspaceId);
+  expect(listed.registrations[0]?.status).toBe("active");
+  expect(probes).toBe(5);
+  reachable = false;
+  const offline = await privatePort.list(owner, workspaceId);
+  expect(offline.options).toEqual([]);
+  expect(offline.registrations[0]?.status).toBe("unavailable");
+  expect(probes).toBe(6);
+  reachable = true;
   expect((await port.list(owner)).registrations).toHaveLength(1);
   expect((await currentD1CustomerRunnerEnrollment(db, host))?.id).toBe(enrolled.registration.id);
   expect(await port.customerRunnerApprovalRequired(proposal.profileId)).toBe(true);

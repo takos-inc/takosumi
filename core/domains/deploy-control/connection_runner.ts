@@ -61,6 +61,8 @@ export interface ConnectionRunnerHost<
   readonly imageArtifact?: "runnerArtifact" | "executorArtifact";
   /** Private, revision-specific launch permission. Never stored on a deployment credential. */
   readonly launchVerifier?: {
+    /** A pre-provisioned host can prove readiness without a registration or a guest. */
+    readonly verifyBeforeRegistration?: true;
     readonly profileId: string;
     readonly imageDigest: string;
     verify(): Promise<boolean>;

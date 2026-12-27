@@ -231,6 +231,7 @@ export async function createWorkerServiceApp(
       hostOptionId: profile.id,
       profileId: profile.id,
       destinationLabel: host.imagePolicy.label,
+      ...(host.launchVerifier?.verifyBeforeRegistration ? { offerVerifier: host.launchVerifier } : {}),
       target,
       imagePolicy: host.imagePolicy,
       canRunInWorkspace: host.canRunInWorkspace,
