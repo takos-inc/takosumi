@@ -4101,6 +4101,7 @@ async function initialInstallOptions(ctx: ControlDispatchContext, plan: StoredGi
     !Number.isSafeInteger(executionAuthorityEpoch) || executionAuthorityEpoch < 1 ||
     await session.reauthorizeBearer() !== "current") throw denied();
   const authorizedCreate = await initialCreateScopeForPlan(ctx, plan, true);
+  if (authorizedCreate && await session.reauthorizeBearer() !== "current") throw denied();
   return {
     actorOwnershipEpoch: owner.ownershipEpoch,
     requireInitialState: true as const,
@@ -5436,7 +5437,8 @@ async function installPlanResponseFor(
     if (!stored.options.runnerProfileId) return { ...budgeted, canInstallInBackground: true };
     if (planExecutionReview?.status === "ready" &&
       planExecutionReview.priceReviewId === budget?.planApplyPriceReviewId &&
-      await initialCreateScopeForPlan(ctx, stored, false)) {
+      await initialCreateScopeForPlan(ctx, stored, false) &&
+      await ctx.session.reauthorizeBearer?.() === "current") {
       return { ...budgeted, canInstallInBackground: true, canCreateInBackground: true };
     }
   }
