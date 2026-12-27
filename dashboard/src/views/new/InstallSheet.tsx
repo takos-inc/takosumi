@@ -457,6 +457,7 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
 /** Keep the next input or install action in view until the Plan is ready. */
 function PlanPreview(props: {
   readonly attempt: InstallAttempt;
+  readonly cloudflareHosting: boolean;
   readonly detailsMount?: HTMLElement;
   readonly composing: boolean;
 }) {
@@ -492,6 +493,9 @@ function PlanPreview(props: {
   });
   const showSubmitInstall = () =>
     view().stage === "provide_inputs" && !isWorking();
+  const showInlineHint = () => showSubmitInstall() && !connectionOrLink(block()) &&
+    (handoff() || !(props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
+      view().readyToConfirm));
   const planned = () => (
     <details class="iv-disclosure iv-resource-disclosure" data-testid="install-planned-resources" ref={(element) => revealWhen(element, () => props.attempt.sheet()?.resources.some((resource) => !resource.allowed))}>
       <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>
@@ -511,7 +515,7 @@ function PlanPreview(props: {
         <div class="iv-preparing-actions">
           {/* A hint above the fields moving away on blur would move Install
               between pointerdown and click. Use one line by the action. */}
-          <Show when={showSubmitInstall() && !connectionOrLink(block())}>
+          <Show when={showInlineHint()}>
             <Show when={handoff() && view().readyToConfirm}
               fallback={<InputHint attempt={props.attempt} />}>
               <p class="iv-input-hint" role="status" id="iv-background-note">{t("installStore.progress.handoff")}</p>
@@ -532,8 +536,12 @@ function PlanPreview(props: {
               </Show>
               <Show when={props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
                 (!included() || billingReadOnly())}>
-                <div class="iv-setup-note" data-testid="install-paid-plan-review">
-                  <p>{t("installStore.planExecutionConsentCap")}</p>
+                <div class="iv-price-summary" data-testid="install-paid-plan-review">
+                  <div id="iv-install-price-summary">
+                    <p>{t("installStore.planExecutionConsentCap")}</p>
+                    <p class="iv-muted">{t("installStore.planSharedBase")} {t(props.cloudflareHosting
+                      ? "installStore.ownCloudRuntime" : "installStore.planHostingCost")}</p>
+                  </div>
                   <Show when={props.attempt.response()?.planExecutionReview?.status !== "ready"}>
                     <ExecutionRecovery operator reason={props.attempt.response()?.planExecutionReview?.status ?? "unavailable"}
                       busy={props.attempt.loading() || Boolean(props.attempt.mutating()) || props.attempt.submitPending()}
@@ -548,7 +556,10 @@ function PlanPreview(props: {
                 size="lg"
                 busy={props.attempt.submitPending() || props.attempt.confirming() || props.attempt.mutating() === "continue"}
                 aria-describedby={handoff() && view().readyToConfirm
-                  ? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}
+                  ? "iv-background-note"
+                  : props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
+                    (!included() || billingReadOnly()) ? "iv-install-price-summary"
+                  : showInlineHint() && block() && !view().progress ? APPLY_REASON_ID : undefined}
                 disabled={
                   props.composing ||
                   !view().readyToConfirm ||
@@ -1370,7 +1381,9 @@ export function InstallScreen(props: {
             </p>
           )}
         </Show>
-        <DestinationHint attempt={props.attempt} providers={[requirement().provider]} />
+        <Show when={!selected()}>
+          <DestinationHint attempt={props.attempt} providers={[requirement().provider]} />
+        </Show>
         <Show when={rowErrors()[connectionKey(requirement())]}>
           {(message) => <p class="iv-error" role="alert">{message()}</p>}
         </Show>
@@ -1848,7 +1861,6 @@ export function InstallScreen(props: {
                   </div>
                   <p class="iv-connection-name">{installConnectionLabel(connection.provider, connection.connectionId, connection.displayName,
                     hostOriginFor({ id: connection.connectionId }, connection.provider))}</p>
-                  <DestinationHint attempt={props.attempt} providers={[connection.provider]} />
                 </article>
               )}
             </For>
@@ -1864,10 +1876,13 @@ export function InstallScreen(props: {
               <dt>{t("installStore.planTarget")}</dt>
               <dd>{installDestinations(selectedTargets()).join(locale() === "ja" ? "、" : ", ")}</dd>
             </dl>
-            <DestinationHint attempt={props.attempt} providers={selectedTargets().map(row => row.provider)} />
+            <Show when={props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
+              installDestination(selectedTargets().map(row => row.provider)) === "cloudflare"}>
+              <DestinationHint attempt={props.attempt} providers={selectedTargets().map(row => row.provider)} />
+            </Show>
           </div>
         </Show>
-        <Show when={!locked() && !moduleAction() && props.attempt.response()?.totalInstallMaximumMicros !== 200_000 &&
+        <Show when={!locked() && !moduleAction() && props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
           runnerCostHint(props.attempt)}>
           {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
         </Show>
@@ -1927,7 +1942,9 @@ export function InstallScreen(props: {
           </Show>
         </Show>
       }>
-        <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} detailsMount={detailsMount()} composing={!!activeComposition()} />}>
+        <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} detailsMount={detailsMount()}
+          cloudflareHosting={installDestination(rows().map(row => row.provider)) === "cloudflare"}
+          composing={!!activeComposition()} />}>
           {(action) => (
             <PlanReview
               attempt={props.attempt}

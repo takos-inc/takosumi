@@ -4882,8 +4882,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await resume.click();
       await expect(upcoming).toBeEnabled();
       await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
-      await expect(page.getByTestId("install-apply-reason"))
-        .toHaveText("Review and installation will start when you approve the charges and spending cap.");
+      await expect(page.getByTestId("install-apply-reason")).toHaveCount(0);
+      await expect(page.getByTestId("install-paid-plan-review"))
+        .toContainText("$0.01 per started minute, up to $0.10 total");
       expect(new URL(page.url()).searchParams.get("installPlan")).toBe(id);
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.attempts.log.answers.some(answer => (answer as {continue?: boolean}).continue === true)).toBe(false);
@@ -4909,8 +4910,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(paidPlan).toContainText("$0.10");
       const install = paidPlan.locator("..").getByRole("button", { name: "Install (up to $0.10)" });
       await expect(install).toBeEnabled();
-      await expect(page.getByTestId("install-apply-reason"))
-        .toHaveText("Review and installation will start when you approve the charges and spending cap.");
+      await expect(page.getByTestId("install-apply-reason")).toHaveCount(0);
+      await expect(paidPlan).toContainText("$2 monthly fee is charged once per organization");
       expect(f.attempts.log.answers.some((answer) => (answer as { continue?: boolean }).continue === true)).toBe(false);
       planPriceReviewId = "plan-price-changed";
       await install.click();
@@ -5221,21 +5222,27 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
 
     for (const provider of ["operator", "customer"] as const) {
       test(`accepted ${provider} compute explains Runner charges without asking for a second destination`, async ({ page }) => {
-        await page.setViewportSize({ width: 390, height: 844 });
-        const fixture = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: provider });
+        await page.setViewportSize({ width: 320, height: 740 });
+        const fixture = await detailFixture(page, base, true, false, "not_applicable", {
+          runnerComputeProvider: provider,
+          connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1], id: "pc_known",
+            displayName: "My Cloudflare", status: "verified" }],
+        });
         await page.goto(sourceUrl);
         await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
-        await expect(page.getByTestId("install-connections")).toBeVisible();
-        const funding = page.getByTestId("install-runner-funding");
-        await expect(funding).toBeVisible();
-        await expect(page.getByTestId("install-destination-hint")).toHaveText("Cloudflare bills your account for app hosting.");
+        await expect(page.getByTestId("install-selected-target")).toContainText("My Cloudflare");
+        const funding = page.getByTestId(provider === "operator" ? "install-paid-plan-review" : "install-runner-funding");
         await expect(funding).toContainText(provider === "operator"
           ? "$0.01 per started minute" : "Cloud costs follow your connection's provider agreement");
+        if (provider === "operator") {
+          await expect(funding).toContainText("Cloudflare bills your account for app hosting.");
+          await expect(page.getByTestId("install-runner-funding")).toHaveCount(0);
+        }
         await expect(page.getByRole("combobox", { name: "Run installations on" })).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await page.reload();
         await expect(funding).toContainText(provider === "operator"
-          ? "$2 monthly fee per organization" : "Cloud costs follow your connection's provider agreement");
+          ? "$2 monthly fee is charged once per organization" : "Cloud costs follow your connection's provider agreement");
         expect(fixture.attempts.log.creates).toHaveLength(1);
         expect(fixture.mutations).not.toContain(applyMutation);
       });

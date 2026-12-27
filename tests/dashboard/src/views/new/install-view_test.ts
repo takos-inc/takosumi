@@ -178,7 +178,9 @@ describe("attempt-driven install page", () => {
     expect(preview).toContain('id="iv-background-note"');
     expect(preview).toContain("const handoff = () => canHandOffInstall(props.attempt.response(), props.attempt.drafts())");
     expect(preview).toContain("aria-describedby={handoff() && view().readyToConfirm");
-    expect(preview).toContain('? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}');
+    expect(preview).toContain('id="iv-install-price-summary"');
+    expect(preview).toContain('? "iv-background-note"');
+    expect(preview).toContain('? "iv-install-price-summary"');
     expect(sheet).toContain("autoApplyArmed={!props.attempt.response()?.backgroundInstall && props.attempt.autoApplyArmed()}");
     expect(preview).not.toContain('data-testid="install-apply-reason"');
     expect(preview).toContain("props.attempt.submitInstall()");
