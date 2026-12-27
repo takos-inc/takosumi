@@ -212,6 +212,8 @@ export const jaInstall = {
   "installStore.runnerReturn": "別のタブでこのスペースの請求先と支出上限を確認できます。Takoserver の基本料は実行とアプリの稼働を合わせて組織ごとに月 $2 で、従量料金が別途かかります。確認後はこの画面に戻ってください。",
   "installStore.runnerReview": "実行料金を確認",
   "installStore.runnerOperatorCost": "Takoserver で実行する場合、基本料はアプリの稼働と共通で、組織ごとに月 $2 が一度だけかかります。実行は開始した1分ごとに $0.01 です。アプリの稼働分は別途従量課金です。",
+  "installStore.chooseAfterPreparation": "準備後にインストール先を選択",
+  "installStore.progress.untilAccepted": "準備が終わるまでこの画面を開いておいてください。閉じてもストアから再開できます。",
   "installStore.combinedTitle": "インストール先は Takoserver",
   "installStore.chooseOtherHost": "別の接続先を選ぶ",
   "installStore.useSameHost": "Takoserver に戻す",

@@ -171,7 +171,8 @@ describe("attempt-driven install page", () => {
     expect(progress).toContain("t(APPLY_WAIT_TEXT[state.applyBlock])");
     expect(progress).toContain('id={APPLY_REASON_ID} data-testid="install-apply-reason"');
     expect(preview).toContain('id="iv-background-note"');
-    expect(preview).toContain("aria-describedby={props.attempt.response()?.canInstallInBackground && view().readyToConfirm");
+    expect(preview).toContain("const handoff = () => canHandOffInstall(props.attempt.response(), props.attempt.drafts())");
+    expect(preview).toContain("aria-describedby={handoff() && view().readyToConfirm");
     expect(preview).toContain('? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}');
     expect(sheet).toContain("autoApplyArmed={!props.attempt.response()?.backgroundInstall && props.attempt.autoApplyArmed()}");
     expect(preview).not.toContain('data-testid="install-apply-reason"');
@@ -267,7 +268,11 @@ describe("attempt-driven install page", () => {
     // Resume and the legacy preview send an answer without permission to install.
     expect(controller.match(/void confirm\(\)/gu)).toHaveLength(2);
     expect(controller.match(/await confirm\(true\)/gu)).toHaveLength(1);
-    expect(controller).toContain("const handoff = explicitInstall && current.canInstallInBackground === true;");
+    expect(controller).toContain("const handoff = explicitInstall && canHandOffInstall(current, drafts());");
+    const eligibility = read("dashboard/src/views/new/install-attempt.ts");
+    expect(eligibility).toContain("!response?.canInstallInBackground || response.invalidated");
+    expect(eligibility).toContain("response.canCreateInBackground !== true || !planIncludedInInstall(response)");
+    expect(eligibility).toContain("payload.ok && Object.keys(payload.variables).length === 0");
     const auto = between(controller, "// A complete sheet is confirmed", "// Read once per exact live selection");
     expect(auto).toContain("if (!armed() ||");
     expect(auto).toContain("if (autoSentFor === key) return;");
@@ -276,7 +281,11 @@ describe("attempt-driven install page", () => {
     expect(auto).toContain("const delay = direct ? 0 : settleMs;");
     expect(auto).toContain("void confirm(direct);");
     expect(between(controller, "const resume = () =>", "/** One PATCH")).toContain("void confirm()");
-    expect(between(controller, "const submitInstall = async (): Promise<void> =>", "const disarmAutoApply = () =>")).toContain("await confirm(true)");
+    const submit = between(controller, "const submitInstall = async (", "const disarmAutoApply = () =>");
+    expect(submit).toContain("await confirm(true)");
+    expect(submit).toContain("fresh.canCreateInBackground !== current.canCreateInBackground");
+    expect(submit).toContain("response() === fromStoreClick && !hasManualEdit");
+    expect(controller).toContain("!previousKey && !reviewOnly && request.executionReview?.createWhenReady === true");
     expect(sheet.match(/\.confirm\(/gu)).toBeNull();
   });
 

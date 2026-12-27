@@ -1769,7 +1769,8 @@ export default function AppInstallPage(props: {
                 <Show when={activeExecutionOffer()}>
                   {(offer) => <section class="install-status-notice iv-execution-consent" data-testid="install-execution-consent">
                     <div class="iv-destination-row">
-                      <h3>{t(offer().createWhenReady ? "installStore.combinedTitle" : "installStore.executionConsentTitle")}</h3>
+                      <h3>{t(offer().createWhenReady ? "installStore.combinedTitle"
+                        : chooseDeployment() ? "installStore.chooseAfterPreparation" : "installStore.executionConsentTitle")}</h3>
                       <Show when={offer().totalInstallMaximumMicros === 200_000 && reviewedStoreInstall()}>
                         <button type="button" class="iv-destination-switch" disabled={verifyingInstalled()}
                           onClick={() => setChooseDeployment(!chooseDeployment())}>

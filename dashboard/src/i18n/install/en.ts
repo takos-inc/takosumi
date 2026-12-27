@@ -214,6 +214,8 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.runnerReturn": "Check the payer and spending limit for this workspace in a new tab. Takoserver charges one $2 monthly fee per organization for execution and hosting combined, plus usage. Return here after review.",
   "installStore.runnerReview": "Review execution charges",
   "installStore.runnerOperatorCost": "On Takoserver, execution costs $0.01 per started minute. Execution and hosting share one $2 monthly fee per organization. Hosting usage is billed separately.",
+  "installStore.chooseAfterPreparation": "Choose where to install after setup",
+  "installStore.progress.untilAccepted": "Keep this tab open during setup. If you close it, you can resume from the Store.",
   "installStore.combinedTitle": "Install on Takoserver",
   "installStore.chooseOtherHost": "Choose another destination",
   "installStore.useSameHost": "Use Takoserver",

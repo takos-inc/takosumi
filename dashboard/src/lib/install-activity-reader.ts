@@ -303,11 +303,11 @@ export function followInstallActivity(
           }
         } else if (plan.phase === "awaiting_input" &&
           (result.userAction.kind === "choose_module" || result.userAction.kind === "provide_inputs")) {
-          // A fresh pointer can refer to a preparation that finished before
-          // the person has even seen the separate execution approval.
+          // A paused setup has no submitted Plan to review. New clicks can
+          // still be advancing in their original tab, so keep polling briefly.
           const needsApproval = !plan.planRunId &&
             (plan.runnerComputeProvider === "operator" || plan.customerApprovalRequired);
-          verifiedStage = fresh && !needsApproval ? "checking" : "review";
+          verifiedStage = fresh && !needsApproval ? "checking" : "setup";
         } else if (plan.phase === "creating_capsule" || plan.phase === "planning") {
           if (fresh) verifiedStage = "checking";
           else {
@@ -322,7 +322,8 @@ export function followInstallActivity(
           }
           return;
         }
-        if ((verifiedStage === "review" && !fresh) || verifiedStage === "failed") done.add(attemptId);
+        if (((verifiedStage === "review" || verifiedStage === "setup") && !fresh) ||
+          verifiedStage === "failed") done.add(attemptId);
         rememberInstallRepository(repositories, scope, { attemptId, at }, plan, active.sessionIsCurrent);
         resolved.set(attemptId, activity(verifiedStage));
       } catch (failure) {

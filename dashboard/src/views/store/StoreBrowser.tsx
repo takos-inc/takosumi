@@ -929,6 +929,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         return s("activityChecking", props.locale);
       case "preparing":
         return s("activityPreparing", props.locale);
+      case "setup":
+        return installActivityLabel("setup", props.locale);
       case "review":
         return s("activityReview", props.locale);
       case "installing":

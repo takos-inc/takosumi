@@ -316,6 +316,10 @@ function ProgressLine(props: {
                 ? "installStore.progress.submitting" : "installStore.progress.preparingHuman")}
               id={APPLY_REASON_ID}
               dispatched={props.attempt.installDispatched()}
+              hint={!props.attempt.submittingInstall() &&
+                props.attempt.response()?.totalInstallMaximumMicros === 200_000 &&
+                props.attempt.response()?.userAction.kind === "wait"
+                ? t("installStore.progress.untilAccepted") : undefined}
               testId="install-progress"
               dataProgress={progress()}
               actions={props.attempt.submittingInstall() ? undefined : <StopButton attempt={props.attempt} />}
@@ -1854,7 +1858,7 @@ export function InstallScreen(props: {
             <DestinationHint attempt={props.attempt} providers={selectedTargets().map(row => row.provider)} />
           </div>
         </Show>
-        <Show when={!locked() && !moduleAction() && !planIncludedInInstall(props.attempt.response()) &&
+        <Show when={!locked() && !moduleAction() && props.attempt.response()?.totalInstallMaximumMicros !== 200_000 &&
           runnerCostHint(props.attempt)}>
           {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
         </Show>

@@ -4646,6 +4646,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(price).toContainText("Only new resources are created automatically");
       await price.getByRole("button", { name: "Choose another destination" }).click();
       await expect(install).toHaveCount(0);
+      await expect(price).toContainText("Choose where to install after setup");
       await expect(price.getByRole("button", { name: "Start installation (up to $0.20)" })).toBeEnabled();
       expect(f.attempts.log.creates).toHaveLength(0);
       await price.getByRole("button", { name: "Use Takoserver" }).click();
@@ -4747,7 +4748,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const mutations = [...f.mutations];
       await page.goto("about:blank");
       await page.goto(sourceUrl);
-      const resume = page.locator("a.iv-activity").filter({ hasText: "Confirmation needed" });
+      const resume = page.locator("a.iv-activity").filter({ hasText: "Continue setup" });
       await expect(resume).toBeVisible();
       await expect(page.getByTestId("install-execution-consent")).toHaveCount(0);
       await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toHaveCount(0);

@@ -4,7 +4,7 @@ import type { InstallActivityOwner } from "./install-activity.ts";
 import { hasInstallActivity, INSTALL_ACTIVITY_PREFIX } from "./install-activity-key.ts";
 import { failedRouteModule, routeModule } from "./route-module.ts";
 
-export type InstallActivityStage = "checking" | "preparing" | "review" | "installing" | "refreshing" | "failed";
+export type InstallActivityStage = "checking" | "preparing" | "setup" | "review" | "installing" | "refreshing" | "failed";
 export interface VerifiedInstallActivity {
   readonly attemptId: string;
   readonly workspaceId: string;
@@ -164,6 +164,7 @@ export function installActivityLabel(stage: InstallActivityStage, locale: "ja" |
   const labels = {
     checking: { ja: "受付確認中", en: "Checking request" },
     preparing: { ja: "準備中", en: "Preparing" },
+    setup: { ja: "設定を続ける", en: "Continue setup" },
     review: { ja: "確認が必要です", en: "Confirmation needed" },
     installing: { ja: "インストール中", en: "Installing" },
     refreshing: { ja: "一覧を更新中", en: "Refreshing" },
