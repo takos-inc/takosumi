@@ -16,6 +16,14 @@ import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import type { D1Database, R2Bucket } from "../../../worker/src/bindings.ts";
 import type { PrivateStateExportApproval } from "../../../worker/src/private-state-export.ts";
 
+// Finish each response before sending more form requests over the same
+// Miniflare connection. These actions include single-use grants and
+// downloads, so a transport failure must never cause an automatic resend.
+async function readStatus(response: { status: number; arrayBuffer(): Promise<ArrayBuffer> }) {
+  await response.arrayBuffer();
+  return response.status;
+}
+
 const entry = join(import.meta.dir, "private-export-fixture.ts");
 const fixture = `
 import { composePrivateWorkspaceTransfer, workspaceTransferObjectName } from "../../../worker/src/private-workspace-transfer.ts";
@@ -175,23 +183,27 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
       await database.prepare("insert into fixture_decisions(id, approval) values (?,?)")
         .bind(approvalRef, JSON.stringify(authorization)).run();
       const response = await runtime.dispatchFetch("https://fixture.invalid/operation/" + approvalRef + (wrongObject ? "?wrong" : ""));
-      return response.status === 200 ? await response.json() as { status: string; inventoryDigest?: string; count?: number } : null;
+      if (response.status !== 200) {
+        await readStatus(response);
+        return null;
+      }
+      return await response.json() as { status: string; inventoryDigest?: string; count?: number };
     };
     const request = () => runtime.dispatchFetch("https://fixture.invalid/");
-    expect((await request()).status).toBe(403);
+    expect(await readStatus(await request())).toBe(403);
     if (browser) {
       const original = await runtime.dispatchFetch("https://fixture.invalid/account/state-export?workspaceId=" + workspaceId +
         "&capsuleId=" + capsuleId, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded",
           origin: "https://fixture.invalid", "sec-fetch-site": "same-origin", cookie: "synthetic=fixture" },
         body: "action=review&recipient=" + approval.ageRecipient });
-      expect(original.status).toBe(409);
+      expect(await readStatus(original)).toBe(409);
       expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("active");
     }
     await database.prepare("create table fixture_decisions(id text primary key,approval text,evidence text)").run();
     expect(await decide("drain", {}, true)).toBeNull();
     expect((await decide("drain"))?.status).toBe("started");
     expect((await decide("freeze"))?.status).toBe("frozen");
-    expect((await runtime.dispatchFetch("https://fixture.invalid/http")).status).toBe(404);
+    expect(await readStatus(await runtime.dispatchFetch("https://fixture.invalid/http"))).toBe(404);
     if (browser) {
       const origin = "https://fixture.invalid";
       const address = origin + "/account/state-export?workspaceId=" + workspaceId + "&capsuleId=" + capsuleId;
@@ -207,14 +219,14 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
       expect(initial.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
       expect(await initial.text()).toContain("Recipient age public key");
       const review = "action=review&recipient=" + approval.ageRecipient + (bundle ? "&bundle=configuration" : "");
-      if (!bundle) expect((await post(review + "&bundle=configuration")).status).toBe(409);
-      expect((await post(review, "cross-site")).status).toBe(403);
-      expect((await post(review, "same-origin", "https://other.invalid")).status).toBe(403);
-      expect((await post(review + "x".repeat(1024))).status).toBe(403);
-      expect((await post(review + "&action=approve")).status).toBe(403);
-      expect((await post(review + "&ownerAccountId=owner")).status).toBe(403);
-      expect((await post("action=review&recipient=AGE-SECRET-KEY-1")).status).toBe(400);
-      expect((await post("action=review&recipient=age1" + "a".repeat(58))).status).toBe(400);
+      if (!bundle) expect(await readStatus(await post(review + "&bundle=configuration"))).toBe(409);
+      expect(await readStatus(await post(review, "cross-site"))).toBe(403);
+      expect(await readStatus(await post(review, "same-origin", "https://other.invalid"))).toBe(403);
+      expect(await readStatus(await post(review + "x".repeat(1024)))).toBe(403);
+      expect(await readStatus(await post(review + "&action=approve"))).toBe(403);
+      expect(await readStatus(await post(review + "&ownerAccountId=owner"))).toBe(403);
+      expect(await readStatus(await post("action=review&recipient=AGE-SECRET-KEY-1"))).toBe(400);
+      expect(await readStatus(await post("action=review&recipient=age1" + "a".repeat(58)))).toBe(400);
       const requestReview = async () => {
         const response = await post(review);
         expect(response.status).toBe(200);
@@ -228,25 +240,26 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
         return /name="ref" value="([a-f0-9-]+)"/u.exec(text)![1]!;
       };
       const first = await requestReview();
-      expect((await post(review)).status).toBe(409);
-      expect((await post("action=download&ref=" + first)).status).toBe(403);
-      expect((await post("action=approve&ref=" + first + "&recipient=" + approval.ageRecipient)).status).toBe(403);
-      expect((await post("action=approve&ref=" + first)).status).toBe(200);
+      expect(await readStatus(await post(review))).toBe(409);
+      expect(await readStatus(await post("action=download&ref=" + first))).toBe(403);
+      expect(await readStatus(await post("action=approve&ref=" + first + "&recipient=" + approval.ageRecipient))).toBe(403);
+      expect(await readStatus(await post("action=approve&ref=" + first))).toBe(200);
       expect(await (await post("action=resume")).text()).toContain("暗号化ファイルを取得");
-      expect((await post("action=cancel&ref=" + first)).status).toBe(200);
-      expect((await post("action=download&ref=" + first)).status).toBe(403);
+      expect(await readStatus(await post("action=cancel&ref=" + first))).toBe(200);
+      expect(await readStatus(await post("action=download&ref=" + first))).toBe(403);
       const second = await requestReview();
       expect(second).not.toBe(first);
-      expect((await post("action=approve&ref=" + first)).status).toBe(403);
-      expect((await post("action=approve&ref=" + second)).status).toBe(200);
+      expect(await readStatus(await post("action=approve&ref=" + first))).toBe(403);
+      expect(await readStatus(await post("action=approve&ref=" + second))).toBe(200);
       const download = await post("action=download&ref=" + second);
       expect(download.status).toBe(200);
       expect(download.headers.get("content-disposition")).toContain(bundle ? "opentofu.zip.age" : "terraform.tfstate.age");
-      expect((await post("action=download&ref=" + second)).status).toBe(403);
+      const encryptedExport = new Uint8Array(await download.arrayBuffer());
+      expect(await readStatus(await post("action=download&ref=" + second))).toBe(403);
       expect((await store.getWorkspaceManagement(workspaceId))?.managementState).toBe("frozen");
       const recipient = new Decrypter();
       recipient.addIdentity(identity);
-      const copy = await recipient.decrypt(new Uint8Array(await download.arrayBuffer()));
+      const copy = await recipient.decrypt(encryptedExport);
       if (verify) {
         const enableDestination = await verify(copy);
         const manifest = await decide("inventory");
@@ -282,10 +295,10 @@ async function transfer(bytes: Uint8Array, browser = false, verify?: VerifyDesti
     await bucket.put(stateRef, sealed.ciphertext, { ...options, customMetadata: {
       ...options.customMetadata, "takosumi-provider-execution": "failed",
     } });
-    expect((await request()).status).toBe(403);
+    expect(await readStatus(await request())).toBe(403);
     options.customMetadata["takosumi-storage-root"] = "apps/foreign";
     await bucket.put(stateRef, sealed.ciphertext, options);
-    expect((await request()).status).toBe(403);
+    expect(await readStatus(await request())).toBe(403);
     return received;
   } finally { await withD1Cleanup(() => runtime.dispose(), () => seed.close()); }
 }
