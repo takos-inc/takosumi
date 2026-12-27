@@ -9,6 +9,8 @@ import type { D1Database } from "./bindings.ts";
 
 /** An operator-verified launch capability; a Provider Connection alone is not a host. */
 export interface D1CustomerRunnerHostOption {
+  /** Explicit operator catalog choice; absent means the existing Workspace scope. */
+  readonly registrationScope?: "account";
   readonly hostOptionId: string;
   readonly destinationLabel: string;
   readonly target: ConnectionRunnerTarget;
@@ -24,6 +26,7 @@ interface EnrollmentRow {
   readonly profile_id: string;
   readonly owner_account_id: string;
   readonly workspace_id: string;
+  readonly scope_kind: "account" | "workspace";
   readonly connection_id: string;
   readonly connection_revision: string;
   readonly host_option_id: string;
@@ -40,11 +43,12 @@ function unavailable(): never { throw new Error("Customer Runner destination una
 
 async function schema(db: D1Database): Promise<void> {
   await verifyD1OpenTofuLedgerSchemaPredeployed(db);
-  if (!await db.prepare("select version from schema_migrations where version=83").first()) unavailable();
+  if (!await db.prepare("select version from schema_migrations where version=84").first()) unavailable();
 }
 
 async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, subject: string) {
   const target = host.target;
+  const accountScope = host.registrationScope === "account";
   if (!optionId.test(host.hostOptionId) || !profileId.test(host.profileId) ||
     !digest.test(target.imageDigest) || target.computeProvider === "operator" ||
     target.ownerAccountId !== subject || !target.workspaceId ||
@@ -56,12 +60,13 @@ async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, s
     store.getConnection(target.connectionId), store.getWorkspace(target.workspaceId),
     store.getWorkspaceMember(target.workspaceId, subject), store.getRunnerProfile(host.profileId),
     proposeD1CustomerRunner(db, target, host).catch(() => undefined),
-    db.prepare("select management_state from workspaces where id=?")
-      .bind(target.workspaceId).first<{ management_state: string }>(),
+    db.prepare("select management_state,owner_user_id,workspace_type from workspaces where id=?")
+      .bind(target.workspaceId).first<{ management_state: string; owner_user_id: string; workspace_type: string }>(),
   ]);
   if (!connection || !workspace || workspace.archivedAt || physicalWorkspace?.management_state !== "active" ||
     !profile || !proposal || proposal.profileId !== host.profileId ||
-    !workspaceAccountAuthorityAllowed({ actorAccountId: subject, expectedWorkspace: workspace, expectedActor: actor }) ||
+    !workspaceAccountAuthorityAllowed({ actorAccountId: subject, expectedWorkspace: workspace,
+      expectedActor: actor, requireCurrentMembership: accountScope }) ||
     profile.id !== host.profileId || profile.executorId !== target.executorId ||
     profile.lifecycle.state !== "active" || profile.availability.state !== "available" ||
     profile.executionEvidenceAuthority?.executorArtifact.immutable !== true ||
@@ -70,6 +75,16 @@ async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, s
     profile.secretExposurePolicy.tenantWorkerOperatorSecrets !== "forbidden" ||
     connection.id !== target.connectionId || connection.ownerAccountId !== subject ||
     connection.status !== "verified") return;
+  if (accountScope) {
+    if (connection.scope !== "personal" || workspace.type !== "personal" ||
+      workspace.ownerUserId !== subject || physicalWorkspace.owner_user_id !== subject ||
+      physicalWorkspace.workspace_type !== "personal") return;
+    const personal = await db.prepare(`select id from workspaces
+      where owner_user_id=? and workspace_type='personal'
+        and json_extract(record_json,'$.archivedAt') is null
+      order by created_at,id limit 1`).bind(subject).first<{ id: string }>();
+    if (personal?.id !== target.workspaceId) return;
+  }
   const physical = await db.prepare("select connection_json,status,space_id,owner_account_id from connections where id=?")
     .bind(connection.id).first<{ connection_json: string; status: string; space_id: string | null; owner_account_id: string }>();
   if (!physical || physical.status !== "verified" || physical.owner_account_id !== subject ||
@@ -105,7 +120,8 @@ async function verifiedOption(db: D1Database, host: D1CustomerRunnerHostOption, 
 
 function project(row: EnrollmentRow, host: D1CustomerRunnerHostOption | undefined, active: boolean): RunnerRegistration {
   return { id: row.id, profileId: row.profile_id, connectionId: row.connection_id,
-    hostOptionId: row.host_option_id, workspaceId: row.workspace_id,
+    hostOptionId: row.host_option_id,
+    ...(row.scope_kind === "workspace" ? { workspaceId: row.workspace_id } : {}),
     destinationLabel: host?.destinationLabel ?? "Customer Runner",
     imageDigest: row.image_digest as `sha256:${string}`, revision: row.revision,
     status: active ? "active" : "unavailable" };
@@ -132,21 +148,24 @@ export function createD1CustomerRunnerRegistrationPort(
         }
         return checked.get(host.hostOptionId);
       }
-      if (workspaceId) for (const host of hosts) {
-        if (host.target.workspaceId !== workspaceId || host.target.ownerAccountId !== subject) continue;
+      for (const host of hosts) {
+        if ((host.registrationScope === "account") !== (workspaceId === undefined) ||
+          (workspaceId && host.target.workspaceId !== workspaceId) ||
+          host.target.ownerAccountId !== subject) continue;
         const current = await check(host);
         if (current) options.push(current.published);
       }
-      const result = await db.prepare(`select id,profile_id,owner_account_id,workspace_id,connection_id,
+      const result = await db.prepare(`select id,profile_id,owner_account_id,workspace_id,scope_kind,connection_id,
         connection_revision,host_option_id,executor_id,image_digest,revision,status
         from customer_runner_registrations where owner_account_id=? and status='active'
-          and (? is null or workspace_id=?) order by created_at,id`)
+          and (? is null or (scope_kind='workspace' and workspace_id=?)) order by created_at,id`)
         .bind(subject, workspaceId ?? null, workspaceId ?? null).all<EnrollmentRow>();
       const registrations: RunnerRegistration[] = [];
       for (const row of result.results ?? []) {
         const host = catalog.get(row.host_option_id);
         const current = host && await check(host);
         const active = !!current && row.profile_id === host.profileId &&
+          row.scope_kind === (host.registrationScope ?? "workspace") &&
           row.workspace_id === host.target.workspaceId && row.connection_id === host.target.connectionId &&
           row.executor_id === host.target.executorId && row.image_digest === host.target.imageDigest &&
           row.connection_revision === current.published.expectedConnectionRevision;
@@ -158,8 +177,11 @@ export function createD1CustomerRunnerRegistrationPort(
       await schema(db);
       const host = catalog.get(input.hostOptionId);
       if (!host || input.acceptedCustomerComputeCost !== true ||
-        !input.workspaceId || input.workspaceId !== host.target.workspaceId ||
+        (host.registrationScope === "account" ? input.workspaceId !== undefined :
+          !input.workspaceId || input.workspaceId !== host.target.workspaceId) ||
         input.connectionId !== host.target.connectionId) unavailable();
+      const scopeKind = host.registrationScope ?? "workspace";
+      const physicalWorkspaceId = host.target.workspaceId;
       const current = await verifiedOption(db, host, input.subject);
       if (!current || input.expectedConnectionRevision !== current.published.expectedConnectionRevision) unavailable();
       // Keep the physical connection, Workspace and profile check in the INSERT.
@@ -167,25 +189,37 @@ export function createD1CustomerRunnerRegistrationPort(
       const id = `crr_${crypto.randomUUID().replaceAll("-", "")}`;
       const now = new Date().toISOString();
       const inserted = await db.prepare(`insert into customer_runner_registrations
-        (id,profile_id,owner_account_id,workspace_id,connection_id,connection_revision,
+        (id,profile_id,owner_account_id,workspace_id,scope_kind,connection_id,connection_revision,
           host_option_id,executor_id,image_digest,revision,status,created_at,updated_at)
-        select ?,?,?,?,?,?,?,?,?,1,'active',?,? from connections k
+        select ?,?,?,?,?,?,?,?,?,?,1,'active',?,? from connections k
         join workspaces w on w.id=? and w.management_state='active'
         join runner_profiles p on p.id=?
         where k.id=? and k.owner_account_id=? and k.status='verified'
-          and k.connection_json=? and (k.space_id is null or k.space_id=w.id)
+          and k.connection_json=? and
+            ((?='account' and k.space_id is null and w.owner_user_id=? and w.workspace_type='personal'
+              and json_extract(w.record_json,'$.archivedAt') is null
+              and w.id=(select id from workspaces where owner_user_id=? and workspace_type='personal'
+                and json_extract(record_json,'$.archivedAt') is null
+                order by created_at,id limit 1)
+              and exists (select 1 from workspace_members wm where wm.workspace_id=w.id
+                and wm.account_id=? and wm.status='active'
+                and exists (select 1 from json_each(wm.record_json,'$.roles') role
+                  where role.value in ('owner','admin'))))
+            or (?='workspace' and (k.space_id is null or k.space_id=w.id)))
           and json_extract(p.record_json,'$.executorId')=?
           and exists (select 1 from _takosumi_control_schema_maintenance
             where singleton=1 and active=0 and migration_bypass=0)
         on conflict do nothing returning id`)
-        .bind(id,host.profileId,input.subject,input.workspaceId,input.connectionId,
+        .bind(id,host.profileId,input.subject,physicalWorkspaceId,scopeKind,input.connectionId,
           input.expectedConnectionRevision,input.hostOptionId,host.target.executorId,
-          host.target.imageDigest,now,now,input.workspaceId,host.profileId,
+          host.target.imageDigest,now,now,physicalWorkspaceId,host.profileId,
           input.connectionId,input.subject,current.physical.connection_json,
+          scopeKind,input.subject,input.subject,input.subject,scopeKind,
           host.target.executorId).first<{ id: string }>();
       if (!inserted) unavailable();
       return { registration: { id, profileId: host.profileId, connectionId: input.connectionId,
-        hostOptionId: input.hostOptionId, workspaceId: input.workspaceId,
+        hostOptionId: input.hostOptionId,
+        ...(scopeKind === "workspace" ? { workspaceId: physicalWorkspaceId } : {}),
         destinationLabel: host.destinationLabel, imageDigest: host.target.imageDigest as `sha256:${string}`,
         revision: 1, status: "active" } };
     },
@@ -212,11 +246,12 @@ export async function currentD1CustomerRunnerEnrollment(
   await schema(db);
   const current = await currentOption(db, host, host.target.ownerAccountId);
   if (!current) return;
-  const row = await db.prepare(`select id,profile_id,owner_account_id,workspace_id,
+  const row = await db.prepare(`select id,profile_id,owner_account_id,workspace_id,scope_kind,
     connection_id,connection_revision,host_option_id,executor_id,image_digest,revision,status
     from customer_runner_registrations where profile_id=? and status='active'`)
     .bind(host.profileId).first<EnrollmentRow>();
   if (!row || row.host_option_id !== host.hostOptionId ||
+    row.scope_kind !== (host.registrationScope ?? "workspace") ||
     row.owner_account_id !== host.target.ownerAccountId ||
     row.workspace_id !== host.target.workspaceId ||
     row.connection_id !== host.target.connectionId ||

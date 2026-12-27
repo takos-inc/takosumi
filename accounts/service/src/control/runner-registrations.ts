@@ -5,6 +5,7 @@ import type {
 import { errorJson, json, methodNotAllowed, readJsonObject } from "../http-helpers.ts";
 import type { ControlDispatchContext } from "./shared.ts";
 import { requireWorkspaceAccess } from "./shared.ts";
+import { personalResourceNamespace } from "./personal-resources.ts";
 
 const id = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const revision = /^sha256:[a-f0-9]{64}$/u;
@@ -89,6 +90,14 @@ export async function handleRunnerRegistrations(
         "Reload the available Runner destinations.", 409, ctx.request);
       const stale = await access(ctx, request.workspaceId);
       if (stale) return stale;
+      if (request.workspaceId === undefined) {
+        // A personal registration still has a private physical Workspace. Only
+        // an authenticated write may ensure that namespace; the D1 port proves
+        // its exact identity against the operator-pinned target again.
+        const personal = await personalResourceNamespace(ctx.operations, ctx.store, ctx.session);
+        if (!personal || personal.type !== "personal" || personal.ownerUserId !== ctx.session.subject)
+          return unavailable(ctx);
+      }
       const result = await registrationPort.register({ ...request, subject: ctx.session.subject });
       return json(result, 201, { "cache-control": "no-store" });
     } catch { return unavailable(ctx); }

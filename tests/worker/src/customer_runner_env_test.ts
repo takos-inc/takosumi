@@ -188,6 +188,7 @@ test("explicit Cloudflare customer Runner pin uses only the private host binding
     executorId: "cloudflare.customer_1", imageDigest: IMAGE_DIGEST,
     accountId: "a".repeat(32), imageName: "CustomerRunner", instance: "lite",
     serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST", label: "Customer Cloudflare",
+    registrationScope: "account",
   };
   const fetcher = { async fetch() { return new Response(null, { status: 503 }); } };
   const env = { ...releasePinEnv(), TAKOSUMI_CONTROL_DB: db,
@@ -197,12 +198,14 @@ test("explicit Cloudflare customer Runner pin uses only the private host binding
   expect(registration?.cloudflare).toEqual({ accountId: pin.accountId,
     imageName: pin.imageName, instance: pin.instance });
   expect(registration?.authorize).toBe("cloudflare-owner");
+  expect(registration?.registrationScope).toBe("account");
   expect(await registration?.imagePolicy.verify({ connectionId: CONNECTION_ID,
     ownerAccountId: OWNER, workspaceId: WORKSPACE,
     executorId: pin.executorId, imageDigest: IMAGE_DIGEST })).toMatchObject({ trusted: false });
-  expect(cloudflareCustomerRunnerAuthorityFor({ TAKOSUMI_CONTROL_DB: db,
-    TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(pin) }).options.profileId)
-    .toBe(pin.profileId);
+  const authorityHost = cloudflareCustomerRunnerAuthorityFor({ TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(pin) });
+  expect(authorityHost.options.profileId).toBe(pin.profileId);
+  expect(authorityHost.host.registrationScope).toBe("account");
   for (const invalidPin of [
     { ...pin, remoteOrigin: "https://attacker.example" },
     { ...pin, imageRef: "runner:latest" },
@@ -211,6 +214,7 @@ test("explicit Cloudflare customer Runner pin uses only the private host binding
     { ...pin, serviceBindingName: "HOSTED" },
     { ...pin, serviceBindingName: "CUSTOMER_RUNNER_OWNER" },
     { ...pin, launchAuthority: "credential-upgrade" },
+    { ...pin, registrationScope: "workspace" },
   ]) {
     expect(() => customerRunnerRegistrationsFor({ ...releasePinEnv(), TAKOSUMI_CONTROL_DB: db,
       TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([invalidPin]), CUSTOMER_RUNNER_CLOUD_HOST: fetcher,
@@ -290,6 +294,7 @@ test("private Cloudflare offer boots with external compute, stays opt-in and sur
   const pin: CustomerCloudflareRunnerEnvPin = {
     kind: "cloudflare", ...target, profileId, accountId, imageName: "runner", instance: "standard-1",
     serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST", label: "Cloudflare Containers",
+    registrationScope: "account",
     launchAuthority: "private-container-host-v1",
   };
   const ownerEnv = { TAKOSUMI_CONTROL_DB: db, TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(pin) };
@@ -335,21 +340,21 @@ test("private Cloudflare offer boots with external compute, stays opt-in and sur
     ...options, operatorInstallConfigs: [],
   });
   const profiles = async (subject: string) =>
-    (await operations.listRunnerProfiles(subject, WORKSPACE)).runnerProfiles.map(p => p.id);
+    (await operations.listRunnerProfiles(subject, undefined)).runnerProfiles.map(p => p.id);
   const registrations = operations.runnerRegistrations!;
   expect(await profiles(OWNER)).toEqual(["opentofu-default"]);
-  expect((await registrations.list("another", WORKSPACE)).options).toEqual([]);
+  expect((await registrations.list("another")).options).toEqual([]);
   expect(calls).toEqual([]);
-  const available = await registrations.list(OWNER, WORKSPACE);
+  const available = await registrations.list(OWNER);
   expect(available.options).toHaveLength(1);
   expect(calls).toEqual(["verify"]);
   expect(available.registrations).toHaveLength(0);
   const option = available.options[0]!;
-  const added = await registrations.register({ subject: OWNER, workspaceId: WORKSPACE,
+  const added = await registrations.register({ subject: OWNER,
     connectionId: CONNECTION_ID, hostOptionId: option.hostOptionId,
     expectedConnectionRevision: option.expectedConnectionRevision, acceptedCustomerComputeCost: true });
   expect((await profiles(OWNER)).sort()).toEqual([profileId, "opentofu-default"].sort());
-  expect((await operations.listRunnerProfiles(OWNER, WORKSPACE)).runnerConnectionNames?.[profileId])
+  expect((await operations.listRunnerProfiles(OWNER, undefined)).runnerConnectionNames?.[profileId])
     .toBe("Cloudflare Containers");
   expect(await profiles("another")).toEqual(["opentofu-default"]);
   expect(await registrations.remove({ subject: OWNER, id: added.registration.id,

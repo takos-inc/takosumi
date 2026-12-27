@@ -289,6 +289,7 @@ export async function createWorkerServiceApp(
       hostOptionId: profile.id,
       profileId: profile.id,
       destinationLabel: host.imagePolicy.label,
+      ...(host.registrationScope === "account" ? { registrationScope: "account" as const } : {}),
       ...(host.launchVerifier?.verifyBeforeRegistration ? { offerVerifier: host.launchVerifier } : {}),
       target,
       imagePolicy: host.imagePolicy,

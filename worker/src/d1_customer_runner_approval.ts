@@ -31,7 +31,7 @@ function parse<T>(raw: string): T | undefined { try { return JSON.parse(raw) as 
 
 async function schema(db: D1Database): Promise<void> {
   await verifyD1OpenTofuLedgerSchemaPredeployed(db);
-  if (!await db.prepare("select version from schema_migrations where version=83").first()) deny();
+  if (!await db.prepare("select version from schema_migrations where version=84").first()) deny();
 }
 
 async function approvedPlan(
@@ -203,6 +203,7 @@ async function currentConsent(
   const consent = preparation || plan.operation === "revision"
     ? plan.customerPreparationConsent : plan.customerPlanApplyConsent;
   if (!consent || consent.actorAccountId !== invocation.requestedBy ||
+    consent.scope !== (enrollment.workspaceId === undefined ? "account" : "workspace") ||
     consent.workspaceId !== invocation.workspaceId ||
     consent.runnerProfileId !== invocation.profileId ||
     consent.registrationId !== enrollment.id ||

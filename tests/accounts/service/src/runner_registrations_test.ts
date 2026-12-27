@@ -29,7 +29,9 @@ function context(method: string, body?: unknown, operation?: RunnerRegistrationP
     url,
     session: { subject: "owner", credential,
       reauthorizeBearer: async () => "current" },
-    operations: { ...(operation ? { runnerRegistrations: operation } : {}) },
+    operations: { ...(operation ? { runnerRegistrations: operation } : {}),
+      workspaces: { listWorkspacesByOwner: async () => [{ id: "ws_personal", type: "personal",
+        ownerUserId: "owner", createdAt: "2026-12-01T00:00:00Z" }] } },
     store: {},
   } as unknown as ControlDispatchContext;
 }
@@ -90,4 +92,33 @@ test("Runner registration rechecks the original session after catalog discovery"
   expect((await handleRunnerRegistrations(ctx, ["runner-registrations"], "POST"))?.status).toBe(403);
   expect(writes).toBe(0);
   expect(checks).toBe(2);
+});
+
+test("personal registration GET is read-only and POST ensures the owner's private namespace", async () => {
+  let created = 0;
+  let registered = 0;
+  const personal = { id: "ws_personal", type: "personal", ownerUserId: "owner",
+    createdAt: "2026-12-01T00:00:00Z" };
+  const port: RunnerRegistrationPort = {
+    async list() { return { options: [option], registrations: [] }; },
+    async register() { registered++; return { registration }; },
+    async remove() { return false; },
+  };
+  const scope = { listWorkspacesByOwner: async () => created ? [personal] : [],
+    ensurePersonalWorkspace: async () => { created++; return personal; } };
+  const get = context("GET", undefined, port);
+  const getCtx = {
+    ...get,
+    operations: { ...get.operations, workspaces: scope },
+    store: { findAccount: async () => ({ displayName: "Owner", email: "owner@example.test" }) },
+  } as unknown as ControlDispatchContext;
+  expect((await handleRunnerRegistrations(getCtx, ["runner-registrations"], "GET"))?.status).toBe(200);
+  expect(created).toBe(0);
+  const post = context("POST", { connectionId: option.connectionId,
+    hostOptionId: option.hostOptionId, expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true }, port);
+  const postCtx = { ...post, operations: getCtx.operations, store: getCtx.store } as ControlDispatchContext;
+  expect((await handleRunnerRegistrations(postCtx, ["runner-registrations"], "POST"))?.status).toBe(201);
+  expect(created).toBe(1);
+  expect(registered).toBe(1);
 });

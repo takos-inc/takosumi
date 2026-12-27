@@ -44,6 +44,20 @@ registrations while retaining the table and claims for reconciliation.
 The isolated Runner rehearsal owns a separate v81 ledger and never upgrades
 the shared database.
 
+For v84, `customer_runner_registrations.scope_kind` defaults every v83 row to
+`workspace`. It does not promote an existing registration to personal account
+scope. The current v83 platform and issuer schema verifiers reject a v84 head,
+so stage compatible readers before the staging schema apply. The new Runner
+registration and private approval ports refuse registration/launch until v84
+is present; ordinary reads can continue on v83 during that short transition.
+Use the staging owner surface above: `plan`, then `apply` with its reviewed
+manifest while the maintenance fence is retained, read back the compatible
+platform and issuer Versions, and only then `release` and `verify`. The schema
+change is additive, but rolling back to a v83-only Worker after v84 is not a
+valid reversal. Recover by deploying a v84-compatible reader with customer
+registration disabled until exact Control readback succeeds. There is no
+production v84 owner surface in this runbook.
+
 Selecting this surface fixes the staging environment; caller-supplied
 `--environment` arguments are refused. There is no official production in-place
 schema surface in the generic lane. A temporary, explicit production owner lane

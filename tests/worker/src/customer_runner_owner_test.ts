@@ -554,12 +554,12 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
   await f.store.putWorkspaceMember({ id: "wsm_cf_authority", workspaceId,
     accountId: owner, roles: ["owner"], status: "active",
     createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
-  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+  const host = { registrationScope: "account" as const, hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
     profileId: f.profileId, imagePolicy: f.options.imagePolicy,
     canRunInWorkspace: f.options.canRunInWorkspace };
   const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
-  const option = (await port.list(owner, workspaceId)).options[0]!;
-  const registration = (await port.register({ subject: owner, workspaceId,
+  const option = (await port.list(owner)).options[0]!;
+  const registration = (await port.register({ subject: owner,
     hostOptionId: host.hostOptionId, connectionId: connection.id,
     expectedConnectionRevision: option.expectedConnectionRevision,
     acceptedCustomerComputeCost: true })).registration;
@@ -601,7 +601,7 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
   await expect(writeD1CustomerRunnerApproval(f.options, host, invocation, control)).rejects.toThrow("unavailable");
   await f.db.prepare("update git_install_plans set record_json=? where id=?")
     .bind(JSON.stringify(plan),planId).run();
-  const cloudflarePin = { kind: "cloudflare", profileId: f.profileId,
+  const cloudflarePin = { kind: "cloudflare", registrationScope: "account", profileId: f.profileId,
     connectionId: connection.id, ownerAccountId: owner, workspaceId,
     executorId: target.executorId, imageDigest: target.imageDigest, accountId,
     imageName: "CustomerRunner", instance: "lite",
@@ -741,12 +741,15 @@ test("customer app Plan needs the second explicit Plan/Apply consent", async () 
   }, "2026-10-15T00:00:00.000Z");
   await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
   await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
-  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+  await f.store.putWorkspaceMember({ id: "wsm_account_runner", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const host = { registrationScope: "account" as const, hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
     profileId: f.profileId, imagePolicy: f.options.imagePolicy,
     canRunInWorkspace: f.options.canRunInWorkspace };
   const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
-  const option = (await port.list(owner, workspaceId)).options[0]!;
-  const registration = (await port.register({ subject: owner, workspaceId,
+  const option = (await port.list(owner)).options[0]!;
+  const registration = (await port.register({ subject: owner,
     hostOptionId: host.hostOptionId, connectionId: connection.id,
     expectedConnectionRevision: option.expectedConnectionRevision,
     acceptedCustomerComputeCost: true })).registration;
@@ -816,7 +819,7 @@ test("customer app Plan needs the second explicit Plan/Apply consent", async () 
   const reader = readD1CustomerRunnerApprovedTask(f.options, host);
   expect((await reader(await stableJsonDigest(invocation)))?.approval.approvalId).toBe(approval.approvalId);
   expect(await port.remove({ subject: owner, id: registration.id, expectedRevision: 1 })).toBe(true);
-  const successor = await port.register({ subject: owner, workspaceId,
+  const successor = await port.register({ subject: owner,
     hostOptionId: host.hostOptionId, connectionId: connection.id,
     expectedConnectionRevision: option.expectedConnectionRevision,
     acceptedCustomerComputeCost: true });
@@ -840,6 +843,9 @@ test("markerless manual create approves only its reviewed customer Plan and Appl
   }, "2026-10-15T00:00:00.000Z");
   await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
   await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  await f.store.putWorkspaceMember({ id: "wsm_account_runner", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
   // The synthetic fixture predates the install-owned Source reservation.
   await f.db.prepare("update sources set record_json=? where id=?")
     .bind(JSON.stringify({ ...f.seeded.source, ownerCapsuleId: capsuleId,
@@ -848,12 +854,12 @@ test("markerless manual create approves only its reviewed customer Plan and Appl
   await owners.initializeOwnershipIfMissing({ capsuleId, ownerAccountId: owner,
     ownershipEpoch: 0, managementState: "active", managementEpoch: 0,
     storageRoot: "apps/" + capsuleId });
-  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+  const host = { registrationScope: "account" as const, hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
     profileId: f.profileId, imagePolicy: f.options.imagePolicy,
     canRunInWorkspace: f.options.canRunInWorkspace };
   const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
-  const option = (await port.list(owner, workspaceId)).options[0]!;
-  const registration = (await port.register({ subject: owner, workspaceId,
+  const option = (await port.list(owner)).options[0]!;
+  const registration = (await port.register({ subject: owner,
     hostOptionId: host.hostOptionId, connectionId: connection.id,
     expectedConnectionRevision: option.expectedConnectionRevision,
     acceptedCustomerComputeCost: true })).registration;
@@ -965,12 +971,15 @@ test("revision SourceSync selects the coordinator plan, never the Source creator
   }, "2026-10-15T00:00:00.000Z");
   await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
   await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
-  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+  await f.store.putWorkspaceMember({ id: "wsm_account_runner", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const host = { registrationScope: "account" as const, hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
     profileId: f.profileId, imagePolicy: f.options.imagePolicy,
     canRunInWorkspace: f.options.canRunInWorkspace };
   const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
-  const option = (await port.list(owner, workspaceId)).options[0]!;
-  const registration = (await port.register({ subject: owner, workspaceId,
+  const option = (await port.list(owner)).options[0]!;
+  const registration = (await port.register({ subject: owner,
     hostOptionId: host.hostOptionId, connectionId: connection.id,
     expectedConnectionRevision: option.expectedConnectionRevision,
     acceptedCustomerComputeCost: true })).registration;
@@ -1068,12 +1077,15 @@ test("private customer owner pins compatibility snapshot, mirror policy and inst
   }, "2026-10-15T00:00:00.000Z");
   await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
   await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
-  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+  await f.store.putWorkspaceMember({ id: "wsm_account_runner", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const host = { registrationScope: "account" as const, hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
     profileId: f.profileId, imagePolicy: f.options.imagePolicy,
     canRunInWorkspace: f.options.canRunInWorkspace };
   const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
-  const option = (await port.list(owner, workspaceId)).options[0]!;
-  const registration = (await port.register({ subject: owner, workspaceId,
+  const option = (await port.list(owner)).options[0]!;
+  const registration = (await port.register({ subject: owner,
     hostOptionId: host.hostOptionId, connectionId: connection.id,
     expectedConnectionRevision: option.expectedConnectionRevision,
     acceptedCustomerComputeCost: true })).registration;

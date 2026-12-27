@@ -52,6 +52,8 @@ export interface ConnectionRunnerHost<
   Approval extends ConnectionRunnerApproval = ConnectionRunnerApproval,
   LaunchControl extends RunExecutionControl = RunExecutionControl,
 > {
+  /** Operator-pinned registration scope. Physical execution still uses target.workspaceId. */
+  readonly registrationScope?: "account";
   /** Reviewed display fallback only. It cannot replace a connection ID or a revision pin. */
   readonly destinationLabel?: string;
   /** Only a host with a source-scoped durable claim may expose this capability. */

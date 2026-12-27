@@ -99,7 +99,7 @@ const ALLOWED_CLOUDFLARE_ENTRY_KEYS = new Set([
   "kind", "profileId", "connectionId", "ownerAccountId", "workspaceId",
   "executorId", "imageDigest", "accountId", "imageName", "instance",
   "serviceBindingName", "label", "standardExecutorId", "standardImageDigest",
-  "profileName", "expiresAt", "launchAuthority",
+  "profileName", "expiresAt", "launchAuthority", "registrationScope",
 ]);
 const CLOUDFLARE_ACCOUNT_ID = /^[a-f0-9]{32}$/u;
 const CLOUDFLARE_IMAGE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/u;
@@ -165,6 +165,8 @@ export interface CustomerCloudflareRunnerEnvPin {
   readonly imageName: string;
   readonly instance: "lite" | "basic" | "standard-1" | "standard-2" | "standard-3" | "standard-4";
   readonly serviceBindingName: string;
+  /** Explicit preapproved personal registration; absent pins remain Workspace-only. */
+  readonly registrationScope?: "account";
   /** Independent private Container host; never a Provider credential capability. */
   readonly launchAuthority?: "private-container-host-v1";
   readonly label?: string;
@@ -566,6 +568,8 @@ function parseCloudflareEntry(
     if (!ALLOWED_CLOUDFLARE_ENTRY_KEYS.has(key)) invalid(`unknown key ${key}`);
   }
   const common = parseCommonFields(rawEntry, "Cloudflare Containers", seenProfiles, seenExecutors);
+  if (rawEntry.registrationScope !== undefined && rawEntry.registrationScope !== "account")
+    invalid("unsupported Cloudflare Runner registration scope");
   const accountId = requireMatchedString(rawEntry, "accountId", CLOUDFLARE_ACCOUNT_ID);
   const imageName = requireMatchedString(rawEntry, "imageName", CLOUDFLARE_IMAGE_NAME);
   const instance = requireMatchedString(rawEntry, "instance", /^[a-z0-9-]+$/u);
@@ -584,6 +588,7 @@ function parseCloudflareEntry(
     description: "Isolated single-run OCI task on an enrolled customer Cloudflare Container host.",
   });
   return Object.freeze({ approved: Object.freeze({ profileId: common.profileId, target }),
+    ...(rawEntry.registrationScope === "account" ? { registrationScope: "account" as const } : {}),
     profile, remote: Object.freeze({ origin: CUSTOMER_RUNNER_HOST_ORIGIN, client,
       ...(launchAuthority ? { launchAuthority, accountId, imageName } : {}) }),
     cloudflare: Object.freeze({ accountId, imageName,
@@ -922,6 +927,8 @@ export function cloudflareCustomerRunnerAuthorityFor(env: {
     invalid("Cloudflare customer owner requires one closed cloudflare entry");
   }
   const common = parseCommonFields(parsed, "Cloudflare Containers", new Set(), new Set());
+  if (parsed.registrationScope !== undefined && parsed.registrationScope !== "account")
+    invalid("unsupported Cloudflare Runner registration scope");
   const accountId = requireMatchedString(parsed, "accountId", CLOUDFLARE_ACCOUNT_ID);
   const imageName = requireMatchedString(parsed, "imageName", CLOUDFLARE_IMAGE_NAME);
   const instance = requireMatchedString(parsed, "instance", /^[a-z0-9-]+$/u);
@@ -943,6 +950,7 @@ export function cloudflareCustomerRunnerAuthorityFor(env: {
   };
   const host: D1CustomerRunnerHostOption = {
     hostOptionId: common.profileId, destinationLabel: common.label, target,
+    ...(parsed.registrationScope === "account" ? { registrationScope: "account" as const } : {}),
     profileId: common.profileId, imagePolicy, canRunInWorkspace,
   };
   return { options, host };

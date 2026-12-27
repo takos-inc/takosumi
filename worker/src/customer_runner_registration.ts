@@ -24,6 +24,7 @@ export {
 type ApprovedTarget = Awaited<ReturnType<typeof proposeD1CustomerRunner>>;
 type Host = D1RunnerRegistration["host"];
 type RemoteRegistration = {
+  readonly registrationScope?: "account";
   readonly approved: ApprovedTarget;
   readonly profile: Omit<D1RunnerRegistration["profile"], "executionEvidenceAuthority">;
   readonly remote: Omit<Parameters<typeof enrolledRemoteConnection>[1], "profileId" | "imageDigest">;
@@ -89,6 +90,7 @@ export function customerRunnerComposition(
     } else if (registration.remote !== undefined && typeof registration.remote.contextForRun === "function") {
       host = {
         ...enrolledRemoteConnection(env, { ...registration.remote, profileId, imageDigest }),
+        ...(registration.registrationScope === "account" ? { registrationScope: "account" as const } : {}),
         imagePolicy: registration.imagePolicy,
         canRunInWorkspace: registration.canRunInWorkspace,
         authorize: registration.authorize,
@@ -160,6 +162,7 @@ export function ownerRunnerComposition(
       };
       const host: D1CustomerRunnerHostOption = {
         hostOptionId: item.approved.profileId, destinationLabel: item.imagePolicy.label,
+        ...(item.registrationScope === "account" ? { registrationScope: "account" as const } : {}),
         target: item.approved.target, profileId: item.approved.profileId,
         imagePolicy: item.imagePolicy, canRunInWorkspace: item.canRunInWorkspace,
       };

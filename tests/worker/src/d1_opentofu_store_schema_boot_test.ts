@@ -788,7 +788,7 @@ test("predeployed verification is strictly read-only", async () => {
   );
 });
 
-test("predeployed qualification verification accepts complete v75 through v83 ledgers during the additive rollout", async () => {
+test("predeployed qualification verification accepts complete v75 through v84 ledgers during the additive rollout", async () => {
   const predecessor = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(predecessor, {
     throughMigrationVersion: 62,
@@ -845,7 +845,7 @@ test("predeployed qualification verification accepts complete v75 through v83 le
   await extra
     .prepare(
       `insert into schema_migrations (version, name, checksum, applied_at)
-      values (84, 'unexpected', ?, '2026-08-05T00:00:00.000Z')`,
+      values (85, 'unexpected', ?, '2026-08-05T00:00:00.000Z')`,
     )
     .bind(`sha256:${"f".repeat(64)}`)
     .run();
@@ -887,6 +887,22 @@ test("v82 keeps each run and approval unique without consuming historical approv
       "D1 OpenTofu predeployed schema verification failed",
     );
   }
+});
+
+test("v84 preserves v83 Runner registrations as Workspace-only rows", async () => {
+  const db = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 83 });
+  await db.prepare(`insert into customer_runner_registrations
+    (id,profile_id,owner_account_id,workspace_id,connection_id,connection_revision,
+      host_option_id,executor_id,image_digest,revision,status,created_at,updated_at)
+    values ('legacy','oci-legacy','owner','workspace','connection','sha256:legacy',
+      'host','executor','sha256:legacy',1,'active','2026-12-01','2026-12-01')`).run();
+  await ensureD1OpenTofuLedgerSchema(db);
+  await verifyD1OpenTofuLedgerSchemaPredeployed(db);
+  expect(await db.prepare("select id,workspace_id,scope_kind from customer_runner_registrations where id='legacy'")
+    .first()).toEqual({ id: "legacy", workspace_id: "workspace", scope_kind: "workspace" });
+  expect(() => db.prepare("update customer_runner_registrations set scope_kind='unexpected' where id='legacy'")
+    .run()).toThrow("CHECK");
 });
 
 test("predeployed v71-v83 bridge keeps billing at v72 and identity at v73 without request DDL", async () => {
@@ -1676,6 +1692,7 @@ test("existing bootstrap verification never migrates and observes a fence acquir
   await expect(store.getWorkspace("missing")).rejects.toThrow("predeployed schema verification failed");
   expect((await tableNames(db)).has("schema_migrations")).toBe(false);
   await ensureD1OpenTofuLedgerSchema(db);
+  await db.prepare("delete from schema_migrations where version = 84").run();
   await db.prepare("drop table customer_runner_registrations").run();
   await db.prepare("delete from schema_migrations where version = 83").run();
   await db.prepare("drop table connection_runner_launches").run();
