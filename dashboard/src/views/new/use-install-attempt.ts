@@ -1352,6 +1352,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         latest ??= await resolveStoreVersion(workspaceId, candidate.url);
       }
       if (!stillStartingHere()) return;
+      const reviewed = startOptions.expectedRelease;
+      if (reviewed && (latest?.tag !== reviewed.tag || latest.commit !== reviewed.commit)) {
+        startOptions.onReleaseChanged?.();
+        setError(t("installStore.error.releaseChanged"));
+        return;
+      }
       const request = attemptCreateRequest({ ...candidate, ref: latest?.commit ?? ref });
       await startWithReceipt({
         workspaceId, request, storageKey, retainedKey: retained?.key, latest, expected,

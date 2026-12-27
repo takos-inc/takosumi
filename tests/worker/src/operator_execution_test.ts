@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { stagingInstallReleases, reviewedStoreCreation } from "../../../deploy/platform/reviewed-store-installations.ts";
+import { stableInstallReleases, stagingInstallReleases, reviewedStoreCreation } from "../../../deploy/platform/reviewed-store-installations.ts";
 import { operatorExecution, type ApprovedPreparation } from "../../../worker/src/operator_execution.ts";
 import { InMemoryOpenTofuControlStore } from "../../../core/domains/deploy-control/store.ts";
 import { PartitionedSecretBoundaryCrypto } from "../../../core/adapters/secret-store/memory.ts";
@@ -264,4 +264,26 @@ test("wrong-scope offers and replies never redirect a lease or leak the ephemera
     expect(last[2]?.url.endsWith("/retire")).toBe(true);
   }
   expect(requests.some(req => req.url.includes(other) || req.url.endsWith("/healthz"))).toBe(false);
+});
+
+test("stable modules are unique and bound to their own Host, immutable revision and budget", () => {
+  const releases = [...stableInstallReleases, ...stagingInstallReleases];
+  expect(new Set(releases.map(r => r.listing)).size).toBe(releases.length);
+  const production = "https://api.takoserver.com";
+  for (const release of stableInstallReleases) {
+    const source = { url: release.git, ref: release.commit, path: ".", modulePath: release.path };
+    const review = reviewedStoreCreation("production", production, source);
+    expect(review?.sourceCommit).toBe(release.commit);
+    expect(review?.maxAdditions).toBe(release.maxAdditions);
+    expect(review?.allowedResources.map(item => item.type)).toEqual(release.resources);
+    expect(reviewedStoreCreation("staging", endpoint, source)).toEqual(review);
+    expect(reviewedStoreCreation("staging", production, source)).toBeUndefined();
+    expect(reviewedStoreCreation("production", endpoint, source)).toBeUndefined();
+    expect(reviewedStoreCreation("production", production, { ...source, ref: release.tag })).toBeUndefined();
+  }
+  for (const release of stagingInstallReleases) {
+    expect(reviewedStoreCreation("production", production, {
+      url: release.git, ref: release.commit, path: ".", modulePath: release.path,
+    })).toBeUndefined();
+  }
 });

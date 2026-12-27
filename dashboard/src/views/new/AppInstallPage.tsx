@@ -1,6 +1,6 @@
 /** One selected app. Validate the one-shot Store handoff after the chunk
  * and messages load, against the current account, URL and exact source. */
-import { storeCandidate } from "./store-candidate.ts";
+import { storeCandidate, storeRelease } from "./store-candidate.ts";
 import {
   batch,
   createEffect,
@@ -406,14 +406,18 @@ export default function AppInstallPage(props: {
   const candidateSourcePath = () => prefill()?.sourcePath ?? ".";
   const defaultModulePath = () => prefill()?.path ||
     (!gitInstallEntry() && candidateSourcePath() === "." ? listed()?.source.path : undefined);
-  const candidateCommit = createMemo(() => {
+  const storeReview = createMemo(() => {
     const item = listed();
     if (!item || attemptId() || listingUnavailable() || handoff() ||
       item.source.path !== defaultModulePath() ||
       new URLSearchParams(location.search).has(CHOOSE_STORE_CONFIGURATION_PARAM)) return;
-    return storeCandidate(import.meta.env.VITE_TAKOSUMI_STORE_CANDIDATES, window.location.origin,
-      store(), item.source.url, defaultModulePath(), candidateSourcePath());
+    const args = [window.location.origin, store(), item.source.url, defaultModulePath(), candidateSourcePath()] as const;
+    const candidate = storeCandidate(import.meta.env.VITE_TAKOSUMI_STORE_CANDIDATES, ...args);
+    const stable = storeRelease(import.meta.env.VITE_TAKOSUMI_STORE_RELEASES, ...args);
+    if (candidate && stable) return;
+    return { candidate, stable };
   });
+  const candidateCommit = () => storeReview()?.candidate;
   // A Git handoff is always opt-in. Only new internal Store visits default to
   // the reviewed candidate. Explicit versions and edited drafts take priority.
   const suggestedRef = () => prefill()?.ref || (fromStore() ? candidateCommit() : undefined) || "";
@@ -872,8 +876,14 @@ export default function AppInstallPage(props: {
   // The default action names its deployment Host. Choosing a different
   // connection keeps the execution quote, but does not opt into auto-create.
   const [chooseDeployment, setChooseDeployment] = createSignal(false);
-  const reviewedStoreInstall = () => Boolean(fromStore() && candidateCommit() &&
-    ref().trim() === candidateCommit() && !selectedSourceAuth() && candidateSourcePath() === "." &&
+  const [outdatedReview, setOutdatedReview] = createSignal<string>();
+  const stableReview = () => {
+    const stable = storeReview()?.stable;
+    return stable && stable.commit !== outdatedReview() && !ref().trim() ? stable : undefined;
+  };
+  const reviewedStoreInstall = () => Boolean(fromStore() &&
+    ((candidateCommit() && ref().trim() === candidateCommit()) || stableReview()) &&
+    !selectedSourceAuth() && candidateSourcePath() === "." &&
     candidateModulePath() && !existingApps().length && !related().length && !partialInventory());
   const activeExecutionOffer = createMemo(() => {
     const decision = candidateExecutionDecision();
@@ -988,6 +998,8 @@ export default function AppInstallPage(props: {
     const choosing = choosingStoreConfiguration();
     const startWorkspaceId = currentWorkspaceId();
     const startRef = ref().trim();
+    const expectedRelease = consent?.createWhenReady ? stableReview() : undefined;
+    const startIntent = installIntent();
     const startSourceAuthId = selected?.id;
     const storeSource = store();
     if (storeSource) {
@@ -1023,6 +1035,8 @@ export default function AppInstallPage(props: {
       },
       {
         fromStore: fromStore(),
+        ...(expectedRelease ? { expectedRelease,
+          onReleaseChanged: () => setOutdatedReview(expectedRelease.commit) } : {}),
         autoApply: verifiedDecision?.kind === "customer" && !verifiedDecision.approvalRequired &&
           startRef !== candidateCommit(),
         onRunnerUnavailable: () => setUnavailableRunner(selectedRunner),
@@ -1033,6 +1047,7 @@ export default function AppInstallPage(props: {
           !submitted() &&
           !activityUnavailable() &&
           choosingStoreConfiguration() === choosing &&
+          installIntent() === startIntent &&
           ref().trim() === startRef && runnerProfile() === selectedRunner &&
           (stage() === "candidate"
             ? selectedSourceAuth()?.id
@@ -1242,7 +1257,9 @@ export default function AppInstallPage(props: {
     onCleanup(() => cancelAnimationFrame(frame));
   }, { defer: true }));
 
-  const versionSummary = () => versionSummaryLabel(ref(), fromStore(), t);
+  const versionSummary = () => activeExecutionOffer()?.createWhenReady && stableReview()
+    ? stableReview()!.tag
+    : versionSummaryLabel(ref(), fromStore(), t);
 
   const needsInitialStoreDetailCoalesce = () => {
     const source = store();
@@ -1697,23 +1714,11 @@ export default function AppInstallPage(props: {
                     </Show>
                   )}
                 </Show>
-                <Show when={candidateCommit()}>
-                  {(commit) => (
-                    <aside class="install-status-notice" data-testid="store-candidate">
-                      <strong>{t(ref().trim() === commit() ? "installStore.selectedCandidate" : "installStore.candidateVersion")} · <code>{commit().slice(0, 7)}</code></strong>
-                      <p>{t("installStore.candidateHint")}</p>
-                      <Show when={ref().trim() !== commit()} fallback={
-                        <Button type="button" variant="secondary" onClick={() => setRef(prefill()?.ref && prefill()?.ref !== commit() ? prefill()!.ref : "")}>
-                          {t(prefill()?.ref && prefill()?.ref !== commit() ? "installStore.restoreLinkVersion" :
-                            fromStore() ? "installStore.useLatest" : "installStore.useDefaultBranch")}
-                        </Button>
-                      }>
-                        <Button type="button" variant="secondary" onClick={() => setRef(commit())}>
-                          {t("installStore.selectCandidate")}
-                        </Button>
-                      </Show>
-                    </aside>
-                  )}
+                <Show when={candidateCommit() && ref().trim() === candidateCommit()}>
+                  <aside class="install-status-notice iv-candidate-note" data-testid="store-candidate">
+                    <strong>{t("installStore.selectedCandidate")} · <code>{candidateCommit()!.slice(0, 7)}</code></strong>
+                    <p>{t("installStore.candidateHint")}</p>
+                  </aside>
                 </Show>
                 <Show when={!runnerSettingsLoading() && missingRunner()}>
                   <section class="install-status-notice iv-runner-settings-required" data-testid="runner-settings-required">
@@ -1781,7 +1786,8 @@ export default function AppInstallPage(props: {
                     <Show when={offer().label !== "Takoserver"}>
                       <p>{t("installStore.runnerProfile")} · <bdi>{offer().label}</bdi></p>
                     </Show>
-                    <p id="iv-preparation-price">{t(offer().totalInstallMaximumMicros === 200_000
+                    <p id="iv-preparation-price">{t(offer().createWhenReady ? "installStore.allInCap" :
+                      offer().totalInstallMaximumMicros === 200_000
                       ? "installStore.combinedCap" : "installStore.executionConsentCap")}</p>
                     <p id="iv-install-price">{t(offer().createWhenReady ? "installStore.createIfReady" :
                       offer().totalInstallMaximumMicros === 200_000
@@ -1791,6 +1797,7 @@ export default function AppInstallPage(props: {
                     </Show>
                     <details class="wb-disclosure">
                       <summary>{t("installStore.executionCostDetails")}</summary>
+                      <Show when={offer().createWhenReady}><p>{t("installStore.combinedCap")}</p></Show>
                       <p>{t("installStore.runnerOperatorCost")}</p>
                     </details>
                     <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
@@ -1941,6 +1948,22 @@ export default function AppInstallPage(props: {
                   <Button type="button" size="sm" variant="ghost" aria-pressed={ref().trim() === "HEAD"}
                     onClick={() => setRef("HEAD")}>{t("installStore.developmentPreview")}</Button>
                 </div>
+              </Show>
+              <Show when={candidateCommit()}>
+                {(commit) => (
+                  <div class="iv-action-row">
+                    <Show when={ref().trim() !== commit()}>
+                      <Button type="button" variant="secondary" onClick={() => setRef(commit())}>
+                        {t("installStore.candidateVersion")} · {commit().slice(0, 7)}
+                      </Button>
+                    </Show>
+                    <Show when={prefill()?.ref && prefill()!.ref !== ref().trim()}>
+                      <Button type="button" variant="secondary" onClick={() => setRef(prefill()!.ref!)}>
+                        {t("installStore.restoreLinkVersion")}
+                      </Button>
+                    </Show>
+                  </div>
+                )}
               </Show>
               <FormField
                 label={t("installStore.sourceRef")}

@@ -35,6 +35,61 @@ export const stagingInstallReleases = [
     maxAdditions: 2, resources: ["edge_kv_namespace", "edge_worker"] },
 ] as const;
 
+// Keep the immutable review next to its budget. A new stable tag must
+// resolve to this exact commit before the dashboard can offer unattended
+// creation. It cannot silently inherit an earlier release's budget.
+const dataResources = ["edge_worker", "edge_sqlite_database", "edge_sqlite_migration", "random_bytes"];
+const profiles = {
+  static: { maxAdditions: 1, resources: ["edge_worker"] },
+  data: { maxAdditions: 5, resources: dataResources },
+  files: { maxAdditions: 6, resources: [...dataResources, "edge_object_bucket"] },
+  schedule: { maxAdditions: 6, resources: [...dataResources, "edge_cron_trigger"] },
+} as const;
+
+const stableReviews = [
+  ["beepbox", "beepbox", "v2.0.0", "05403aceb4c81df39254204cbad820982f3e8e90", "static"],
+  ["css-grid-studio", "css-grid-studio", "v2.0.0", "29a8872c0a37495e4c6bc29842dbf3d7134885ec", "static"],
+  ["cyberchef", "cyberchef", "v2.0.0", "62527151a084f612bdc663afa7dec2138c3e2f6a", "static"],
+  ["dashy", "dashy", "v2.0.0", "9dbff5b910bce422f72b1205a7d63ad449a2a209", "static"],
+  ["diff-studio", "diff-studio", "v2.0.0", "74db0dbfb657f03ff883d01ba15c5f370389a574", "static"],
+  ["excalidraw", "excalidraw", "v2.0.0", "0b8b21e784e88e63bbb06d8a395aba40f7142d97", "static"],
+  ["font-inspector", "font-inspector", "v2.0.0", "ce7735ac3bb85c0731b1e5d5ad8f8380890a952f", "static"],
+  ["gltf-viewer", "gltf-viewer", "v2.0.0", "64e2d32e4dac4628c8933cbab6680116f35ae913", "static"],
+  ["graphiql", "graphiql", "v2.0.0", "0c4e7d46e71371582d425d98604240a25318b3c8", "static"],
+  ["json-crack", "jsoncrack.com", "v2.0.0", "7baa044d594c00d0cd43092fc104ba9b323b9e07", "static"],
+  ["keeweb", "keeweb", "v2.0.0", "6a1599c35a6e3685f51be7a8ec779ef8c28fd64a", "static"],
+  ["markmap", "markmap", "v2.0.0", "392be11b00dc788e65e914a940ee65437531c1cd", "static"],
+  ["mermaid-live-editor", "mermaid-live-editor", "v2.0.0", "ad1cbac51cd318e279f21f8c8ae1f53e92329ccc", "static"],
+  ["minipaint", "miniPaint", "v2.0.0", "670edfbc1fe96433f4a1e9e7bc77ab380b917e60", "static"],
+  ["netron", "netron", "v2.0.0", "e5df0793340449299de140a1a02734c491a19e45", "static"],
+  ["nomnoml", "nomnoml", "v2.0.0", "e17d252ec694563ad8d8a7d8d94b5ed7a80aade1", "static"],
+  ["oklch-studio", "oklch-studio", "v2.0.0", "292ec98051a7f08bd5b4f1cfc203000ebe98c8d8", "static"],
+  ["omni-tools", "omni-tools", "v2.0.0", "3564c7a55ef062f7b86f8f3320487b85b35e0bab", "static"],
+  ["pdfjs", "pdfjs", "v2.0.0", "0415e3cb0879ba079affc7d7938687b082daa558", "static"],
+  ["piskel", "piskel", "v2.0.0", "8e90e09e145ef83113e40ee161fdd1a2d8901995", "static"],
+  ["regex-vis", "regex-vis", "v2.0.0", "360fd4035bbfcf0ff778e943e1331609b22bc75c", "static"],
+  ["reveal-studio", "reveal-studio", "v2.0.0", "43d3bfa59132847afb5cf694f29780e18c184d7f", "static"],
+  ["scalar-api", "scalar-api", "v2.0.0", "77748f7e188314ea4b0339f0abfdcfcbd2c35f55", "static"],
+  ["sqlime", "sqlime", "v2.0.0", "1e813bd07c32f1311e7a8ef7ce3da53fd29035a3", "static"],
+  ["super-productivity", "super-productivity", "v2.0.0", "c1f10dd0480348c1ff866d7b907f5bf63fbe7793", "static"],
+  ["svgomg", "svgomg", "v2.0.0", "6aae36156ec0e454e3ce6d7eeabe9e1220edbfef", "static"],
+  ["swagger-editor", "swagger-editor", "v2.0.0", "6739e5705e9ecc1cefafbc49a78a4e661e483e22", "static"],
+  ["takos-analytics", "takos-analytics", "v0.2.0", "ad3edba32c73d20ea1e29b0143657e61c3ac9f13", "data"],
+  ["takos-drop", "takos-drop", "v0.3.0", "87537c66bcf4335b3f79f6d06a3507294e2e87be", "files"],
+  ["takos-forms", "takos-forms", "v0.2.0", "28ac5f610cdca58631f8091ca2d833f63c3fbdaa", "data"],
+  ["takos-links", "takos-links", "v0.3.0", "1d62aee552fd92bce5a3568e57f2de6abd54ebbb", "data"],
+  ["takos-notes", "takos-notes", "v0.3.0", "0e4f8b33aeed6faf07511533ba1f98ccd6d05f4a", "data"],
+  ["takos-rss", "takos-rss", "v0.2.0", "6d323fd12f649649ce8486b01678142c8e8fb117", "schedule"],
+  ["takos-tasks", "takos-tasks", "v0.2.0", "c83ed2e957dce9ea89ef868ed98293cb8c325d84", "data"],
+  ["tiddlywiki", "tiddlywiki", "v2.0.0", "d0d50fe04c85ce9d17ad2d62d385e3079578e6a5", "static"],
+] as const satisfies readonly (readonly [listing: string, repository: string, tag: string,
+  commit: string, profile: keyof typeof profiles])[];
+
+export const stableInstallReleases = stableReviews.map(([slug, repo, tag, commit, profile]) => ({
+  listing: `tako/${slug}`, git: `https://github.com/takos-inc/${repo}`,
+  path: "deploy/takoform-edge-v2", tag, commit, ...profiles[profile],
+}));
+
 /** The Host used for preparation must also serve the selected deployment.
  * No release decision in rehearsal grants permission in another environment. */
 export function reviewedStoreCreation(
@@ -42,9 +97,12 @@ export function reviewedStoreCreation(
   endpoint: string,
   source: { url: string; ref: string; path: string; modulePath: string } | undefined,
 ) {
-  if (environment !== "staging" || endpoint !== "https://api-staging.takoserver.com" ||
-    !source || source.path !== ".") return;
-  const matches = stagingInstallReleases.filter((release) =>
+  if (!source || source.path !== ".") return;
+  const staging = environment === "staging" && endpoint === "https://api-staging.takoserver.com";
+  const production = environment === "production" && endpoint === "https://api.takoserver.com";
+  if (!staging && !production) return;
+  const releases = staging ? [...stagingInstallReleases, ...stableInstallReleases] : stableInstallReleases;
+  const matches = releases.filter((release) =>
     release.git === source.url && release.path === source.modulePath && release.commit === source.ref);
   if (matches.length !== 1) return;
   const release = matches[0]!;

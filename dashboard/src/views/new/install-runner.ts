@@ -9,6 +9,8 @@ export type InstallStartCandidate = InstallCandidate;
 
 export interface InstallStartOptions {
   readonly fromStore: boolean;
+  readonly expectedRelease?: import("./install-start-receipt.ts").ResolvedStoreVersion;
+  readonly onReleaseChanged?: () => void;
   readonly isCurrent?: () => boolean;
   readonly autoApply?: boolean;
   readonly onRunnerUnavailable?: () => void;

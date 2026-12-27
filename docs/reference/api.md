@@ -1112,8 +1112,17 @@ progress.
 | `complete` | The original Apply and its committed StateVersion match. Read the app for authorized launch options. |
 | `failed` | Inspect this Plan or the identified Apply and offer recovery. |
 
-Only a verified, zero-cost initial Plan with no external resource changes,
-additional grants or commands and no required approval can continue unattended.
+By default only a verified, zero-cost initial Plan with no external resource
+changes, additional grants or commands and no required approval can continue
+unattended. A separate, explicitly opted-in first creation may add only the
+reviewed resource types and count for the pinned deployment connection and
+snapshot described above. Existing resources cannot be changed, moved, imported
+or deleted under that permission. An unverified change always requires review.
+For a stable Store entry, the dashboard checks the currently resolved version
+tag and commit against the operator review before starting the paid attempt.
+A changed tag or commit stops this click before preparation. The user can then
+review the latest release through the ordinary install flow. A Store response
+cannot confer creation authority or choose an executable revision.
 Use `GET /api/v1/install-plans/{installPlanId}?summary=0` for status only.
 This skips settings and connection enrichment. No status read advances a Run.
 

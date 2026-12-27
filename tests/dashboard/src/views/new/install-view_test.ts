@@ -441,7 +441,11 @@ describe("attempt-driven install page", () => {
     expect(reinstall).toContain("state: installHistoryState(location)");
 
     // Task 5: Store HEAD ("Development preview") and untrimmed whitespace share versionSummaryLabel.
-    expect(appView).toContain("const versionSummary = () => versionSummaryLabel(ref(), fromStore(), t);");
+    // A reviewed ready-to-install release displays its exact version.
+    // All other selections, including a custom ref, use the shared labels.
+    const summary = between(appView, "const versionSummary = () =>", ";");
+    expect(summary).toContain("activeExecutionOffer()?.createWhenReady && stableReview()");
+    expect(summary).toContain(": versionSummaryLabel(ref(), fromStore(), t)");
     expect(appView).toContain("versionSummaryLabel(row().source.ref, fromStore(), t)");
     expect(appView).toContain('aria-pressed={ref().trim() === "HEAD"}');
     expect(appView).toContain('const trimmed = ref().trim();\n      return versionLabel(trimmed) ?? (trimmed === "HEAD" ? "HEAD" : undefined);');

@@ -1,4 +1,4 @@
-import { stagingInstallReleases } from "../deploy/platform/reviewed-store-installations.ts";
+import { stableInstallReleases, stagingInstallReleases } from "../deploy/platform/reviewed-store-installations.ts";
 import { createHash, randomBytes } from "node:crypto";
 import {
   accessSync,
@@ -1808,6 +1808,11 @@ export function platformDashboardBuildEnvironment(
   return {
     ...childEnvironment(),
     VITE_TAKOSUMI_TCS_STORE_URL: DASHBOARD_STORE_ORIGINS[environment],
+    VITE_TAKOSUMI_STORE_RELEASES: JSON.stringify({
+      origin: TARGETS[environment].origin, store: DASHBOARD_STORE_ORIGINS[environment],
+      candidates: stableInstallReleases.map(({ listing, git, path, tag, commit }) =>
+        ({ listing, git, path, tag, commit })),
+    }),
     // Rehearsal only. The catalogue itself never selects an executable version.
     ...(environment === "staging" ? {
       VITE_TAKOSUMI_STORE_CANDIDATES: JSON.stringify({

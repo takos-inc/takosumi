@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { storeCandidate } from "../../../../../dashboard/src/views/new/store-candidate.ts";
+import { storeCandidate, storeRelease } from "../../../../../dashboard/src/views/new/store-candidate.ts";
 import { platformDashboardBuildEnvironment } from "../../../../../scripts/platform-worker-release.ts";
 
 const origin = "https://app-staging.takosumi.com";
@@ -45,5 +45,30 @@ test("missing, ambiguous and mutable suggestions are ignored", () => {
   for (const value of [undefined, "{", JSON.stringify({ ...rule, candidates: [...rule.candidates, ...rule.candidates] }),
     JSON.stringify({ ...rule, candidates: [{ ...rule.candidates[0], commit: "main" }] })]) {
     expect(storeCandidate(value, origin, listing, git, path, ".")).toBeUndefined();
+  }
+});
+
+test("stable reviews pin tags and commits only in their own Store and dashboard", () => {
+  const name = "tako/beepbox";
+  const repository = "https://github.com/takos-inc/beepbox";
+  const expected = { tag: "v2.0.0", commit: "05403aceb4c81df39254204cbad820982f3e8e90" };
+  for (const env of ["staging", "production"] as const) {
+    const json = platformDashboardBuildEnvironment(env).VITE_TAKOSUMI_STORE_RELEASES;
+    const app = env === "staging" ? origin : "https://app.takosumi.com";
+    const item = { base: env === "staging" ? base : "https://store.takosumi.com", listingId: name };
+    const match = (config: string | undefined) => storeRelease(config, app, item, repository, path, ".");
+    expect(match(json)).toEqual(expected);
+    expect(storeRelease(json, app, item, repository + "-alt", path, ".")).toBeUndefined();
+    expect(storeRelease(json, app, item, repository, "another", ".")).toBeUndefined();
+    expect(storeRelease(json, app, item, repository, path, "nested")).toBeUndefined();
+    const rule = JSON.parse(json!);
+    const entry = rule.candidates.find((row: { listing: string }) => row.listing === name);
+    expect(match(JSON.stringify({ ...rule, candidates: [entry, entry] }))).toBeUndefined();
+    for (const tag of [undefined, "HEAD", "v2.0.0-rc.1", "v02.0.0"]) {
+      expect(match(JSON.stringify({ ...rule, candidates: [{ ...entry, tag }] }))).toBeUndefined();
+    }
+    expect(match(platformDashboardBuildEnvironment(env === "staging" ? "production" : "staging")
+      .VITE_TAKOSUMI_STORE_RELEASES)).toBeUndefined();
+    expect(match(config)).toBeUndefined();
   }
 });

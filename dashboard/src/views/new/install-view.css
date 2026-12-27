@@ -377,6 +377,11 @@
   min-height: 44px;
 }
 
+.iv-candidate-note {
+  display: grid;
+  gap: var(--tg-s-1);
+}
+.iv-candidate-note p, .iv-execution-consent p { text-wrap: pretty; }
 .iv-destination-row {
   display: flex;
   flex-wrap: wrap;
@@ -402,8 +407,14 @@
    explanation in normal reading order and pin only the action above the tabs;
    the extra scroll room lets every line of the explanation clear the action. */
 @container dashboard-shell (width <= max(880px, 55rem)) {
-  .iv-app-surface:has(> .iv-start) {
-    padding-bottom: calc(5rem + var(--tg-s-4));
+  /* Reserve space after the last interactive item, including policy links.
+     Padding the app surface alone leaves those links behind Install. */
+  .app-shell-content:has(.iv-app-surface > .iv-start:not([hidden])) + .app-shell-footer {
+    padding-block-end: calc(5rem + var(--tg-s-4));
+  }
+  .app-shell-content:has(.iv-app-surface > .iv-start:not([hidden])) :focus-visible,
+  .app-shell-content:has(.iv-app-surface > .iv-start:not([hidden])) + .app-shell-footer :focus-visible {
+    scroll-margin-block-end: calc(5rem + var(--tg-mobile-tab-h) + var(--tg-s-4) + env(safe-area-inset-bottom, 0px));
   }
   .iv-app-surface > .iv-start:not(:has(> .iv-execution-consent, > .iv-execution-blocked, > .iv-runner-settings-required)) .iv-decision .iv-action-row,
   .iv-app-surface > .iv-start > .iv-execution-consent > .tg-btn-primary,

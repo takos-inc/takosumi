@@ -4605,78 +4605,108 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       } });
     });
 
-    test("a Store install hands the reviewed release off once and never starts it from a URL", async ({ page }) => {
-      const stagingBuild = process.env.TAKOSUMI_E2E_REVIEWED_RELEASE === "1";
-      const store = "https://store.example.test";
-      const id = "tako/yurucommu";
-      const git = "https://github.com/takos-inc/yurucommu";
-      const path = "deploy/takoform-edge-v2";
-      const commit = "9c503f175147c39ae1d44eb7d13c506b282b8947";
-      const listing = { id, source: { git, path }, suggestedName: "yurucommu",
-        name: { en: "Yurucommu" }, createdAt: now, updatedAt: now };
-      let ready = false;
-      const f = await detailFixture(page, base, false, false, "rated_zero", {
-        runnerComputeProvider: "operator", combinedInstall: () => "create",
-        variables: [], modules: [{ path, providers: [] }],
-        backgroundInstall: () => ready ? { stage: "complete", applyRunId: applyId } : { stage: "preparing" },
-      });
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.addInitScript((value) => localStorage.setItem("tcs.stores", JSON.stringify([value])), store);
-      await page.route(`${store}/tcs/v2/listings?**`, route => route.fulfill({ json: { items: [listing] } }));
-      await page.route(`${store}/tcs/v2/listings/${id}`, route => route.fulfill({ json: listing }));
-      await page.route(`${store}/tcs/v2/listings/${id}/reviews**`, route => route.fulfill({ json: { items: [] } }));
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1",
-        route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
-          runnerConnectionNames: { paid: "Takoserver" },
-          runnerPreference: { revision: 1, runnerProfileId: "paid" },
-          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "quoted", totalInstallMaximumMicros: 200_000 } } } }));
-      await page.goto(`/new?${new URLSearchParams({ tcsBase: store, tcsListing: id })}`);
-      const price = page.getByTestId("install-execution-consent");
-      await expect(price).toBeVisible();
-      expect(f.attempts.log.creates).toHaveLength(0);
-      expect(f.attempts.log.answers).toHaveLength(0);
-      await expectNoHorizontalOverflow(page, "first install on a phone");
-      const install = price.getByRole("button", { name: "Install (up to $0.20)", exact: true });
-      if (!stagingBuild) {
+    const reviewedBuild = process.env.TAKOSUMI_E2E_REVIEWED_RELEASE === "1";
+    const reviewCases = reviewedBuild ? ["candidate", "stable", "different tag", "retagged"] : ["candidate", "stable"];
+    for (const scenario of reviewCases) {
+      test(`a Store install hands the reviewed release off once and never starts it from a URL (${scenario})`, async ({ page }) => {
+        const store = "https://store.example.test";
+        const stable = scenario !== "candidate";
+        const slug = stable ? "beepbox" : "yurucommu";
+        const id = `tako/${slug}`;
+        const git = `https://github.com/takos-inc/${slug}`;
+        const path = "deploy/takoform-edge-v2";
+        const commit = stable ? "05403aceb4c81df39254204cbad820982f3e8e90" : "9c503f175147c39ae1d44eb7d13c506b282b8947";
+        const listing = { id, source: { git, path }, suggestedName: slug,
+          name: { en: stable ? "BeepBox" : "Yurucommu" }, createdAt: now, updatedAt: now };
+        let ready = false;
+        const f = await detailFixture(page, base, false, false, "rated_zero", {
+          runnerComputeProvider: "operator", combinedInstall: () => "create",
+          variables: [], modules: [{ path, providers: [] }],
+          backgroundInstall: () => ready ? { stage: "complete", applyRunId: applyId } : { stage: "preparing" },
+        });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.addInitScript((value) => localStorage.setItem("tcs.stores", JSON.stringify([value])), store);
+        await page.route(`${store}/tcs/v2/listings?**`, route => route.fulfill({ json: { items: [listing] } }));
+        await page.route(`${store}/tcs/v2/listings/${id}`, route => route.fulfill({ json: listing }));
+        await page.route(`${store}/tcs/v2/listings/${id}/reviews**`, route => route.fulfill({ json: { items: [] } }));
+        await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1",
+          route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+            runnerConnectionNames: { paid: "Takoserver" },
+            runnerPreference: { revision: 1, runnerProfileId: "paid" },
+            runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "quoted", totalInstallMaximumMicros: 200_000 } } } }));
+        await page.goto(`/new?${new URLSearchParams({ tcsBase: store, tcsListing: id })}`);
+        const price = page.getByTestId("install-execution-consent");
+        await expect(price).toBeVisible();
+        expect(f.attempts.log.creates).toHaveLength(0);
+        expect(f.attempts.log.answers).toHaveLength(0);
+        await expectNoHorizontalOverflow(page, "first install on a phone");
+        const install = price.getByRole("button", { name: "Install (up to $0.20)", exact: true });
+        if (!reviewedBuild) {
+          await expect(install).toHaveCount(0);
+          await expect(price.getByRole("button", { name: "Start installation (up to $0.20)" })).toBeEnabled();
+          return;
+        }
+        await expect(install).toBeEnabled();
+        await expect(price).toContainText("Only new resources are created automatically");
+        await price.getByRole("button", { name: "Choose another destination" }).click();
         await expect(install).toHaveCount(0);
+        await expect(price).toContainText("Choose where to install after setup");
         await expect(price.getByRole("button", { name: "Start installation (up to $0.20)" })).toBeEnabled();
-        return;
-      }
-      await expect(install).toBeEnabled();
-      await expect(price).toContainText("Only new resources are created automatically");
-      await price.getByRole("button", { name: "Choose another destination" }).click();
-      await expect(install).toHaveCount(0);
-      await expect(price).toContainText("Choose where to install after setup");
-      await expect(price.getByRole("button", { name: "Start installation (up to $0.20)" })).toBeEnabled();
-      expect(f.attempts.log.creates).toHaveLength(0);
-      await price.getByRole("button", { name: "Use Takoserver" }).click();
-      await expect(install).toBeEnabled();
-      await page.screenshot({ path: test.info().outputPath("initial-store-install.png") });
-      await install.click();
-      await expect(page.getByTestId("background-install-progress")).toContainText("You can close this tab");
-      expect(f.attempts.log.creates).toHaveLength(1);
-      expect(f.attempts.log.creates[0]).toMatchObject({
-        source: { url: git, ref: commit }, options: { modulePath: path },
-        executionReview: { acknowledged: true, totalInstallMaximumMicros: 200_000, createWhenReady: true },
+        expect(f.attempts.log.creates).toHaveLength(0);
+        await price.getByRole("button", { name: "Use Takoserver" }).click();
+        await expect(install).toBeEnabled();
+        await expect(install).toHaveAccessibleDescription(/per started minute.*up to \$0\.20.*monthly limit/i);
+        if (stable) await expect(page.getByTestId("install-source-fields").locator("summary")).toContainText("v2.0.0");
+        const policies = page.locator(".app-shell-footer-links");
+        await policies.evaluate(node => node.scrollIntoView({ block: "start", behavior: "instant" }));
+        await expect.poll(async () => {
+          const [footer, cta] = await Promise.all([policies.boundingBox(), install.boundingBox()]);
+          return !!footer && !!cta && footer.y + footer.height <= cta.y;
+        }).toBe(true);
+        await page.screenshot({ path: test.info().outputPath("initial-store-install.png") });
+        let lookups = 0;
+        await page.route(url => url.pathname === "/api/v1/source-ref-resolutions" ||
+          url.pathname.endsWith("/source-ref-resolutions/stable-semver"), route => {
+          lookups++;
+          return route.fulfill({ json: { tag: scenario === "different tag" ? "v2.1.0" : "v2.0.0",
+            commit: scenario === "retagged" ? "c".repeat(40) : commit } });
+        });
+        await install.click();
+        if (scenario === "different tag" || scenario === "retagged") {
+          await expect(page.getByText(/The published version changed/)).toBeVisible();
+          await expect(install).toHaveCount(0);
+          await expect(price.getByRole("button", { name: "Start installation (up to $0.20)" })).toBeEnabled();
+          expect(lookups).toBe(1);
+          expect(f.attempts.log.creates).toHaveLength(0);
+          expect(f.attempts.log.answers).toHaveLength(0);
+          return;
+        }
+        await expect(page.getByTestId("background-install-progress")).toContainText("You can close this tab");
+        expect(lookups).toBe(stable ? 1 : 0);
+        expect(f.attempts.log.creates).toHaveLength(1);
+        expect(f.attempts.log.creates[0]).toMatchObject({
+          source: { url: git, ref: commit }, options: { modulePath: path },
+          executionReview: { acknowledged: true, totalInstallMaximumMicros: 200_000, createWhenReady: true },
+        });
+        // The wire format omits the default source root. Only the module is nested.
+        expect(f.attempts.log.creates[0]).not.toHaveProperty("source.path");
+        expect(f.attempts.latest()?.source.path).toBe(".");
+        expect(f.attempts.log.answers).toHaveLength(1);
+        expect(f.attempts.log.answers[0]).toMatchObject({ continue: true, installWhenReady: true });
+        expect(f.attempts.log.answers[0]).not.toHaveProperty("planExecutionReview");
+        await page.reload();
+        await expect(page.getByTestId("background-install-progress")).toBeVisible();
+        f.finish();
+        ready = true;
+        await page.reload();
+        await expect(page.getByTestId("install-complete").getByRole("link", { name: "Open", exact: true }))
+          .toHaveAttribute("href", "https://apps.example.test/inline-app");
+        await expectNoHorizontalOverflow(page, "Open after first install");
+        expect(f.attempts.log.creates).toHaveLength(1);
+        expect(f.attempts.log.answers).toHaveLength(1);
+        expect(f.mutations).not.toContain(applyMutation);
       });
-      // The wire format omits the default source root. Only the module is nested.
-      expect(f.attempts.log.creates[0]).not.toHaveProperty("source.path");
-      expect(f.attempts.latest()?.source.path).toBe(".");
-      expect(f.attempts.log.answers).toHaveLength(1);
-      expect(f.attempts.log.answers[0]).toMatchObject({ continue: true, installWhenReady: true });
-      expect(f.attempts.log.answers[0]).not.toHaveProperty("planExecutionReview");
-      await page.reload();
-      await expect(page.getByTestId("background-install-progress")).toBeVisible();
-      f.finish();
-      ready = true;
-      await page.reload();
-      await expect(page.getByTestId("install-complete").getByRole("link", { name: "Open", exact: true }))
-        .toHaveAttribute("href", "https://apps.example.test/inline-app");
-      await expectNoHorizontalOverflow(page, "Open after first install");
-      expect(f.attempts.log.creates).toHaveLength(1);
-      expect(f.attempts.log.answers).toHaveLength(1);
-      expect(f.mutations).not.toContain(applyMutation);
-    });
+    }
 
     for (const changed of [false, true]) {
       test(`the quoted install budget ${changed ? "stops when the quote changes" : "covers both steps without a second payment prompt"}`, async ({ page }) => {
