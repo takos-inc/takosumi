@@ -57,6 +57,10 @@ export async function validateOidcLiveGrant(input: {
   readonly store: AccountsStore;
   readonly operations?: ControlPlaneOperations;
   readonly client: OidcLiveGrantClient;
+  /** Bound by the serving issuer on the protocol endpoints. */
+  readonly issuer?: string;
+  /** Older grants may predate the per-token issuer field. */
+  readonly grantIssuer?: string;
   readonly scope: string;
   readonly subject?: string;
   readonly takosumiSubject?: TakosumiSubject;
@@ -130,6 +134,8 @@ export async function validateOidcLiveGrant(input: {
   }
   if (
     currentClient.capsuleId !== capsuleId ||
+    (input.issuer !== undefined && currentClient.issuerUrl !== input.issuer) ||
+    (input.grantIssuer !== undefined && currentClient.issuerUrl !== input.grantIssuer) ||
     currentClient.namespacePath !== "identity.oidc" ||
     currentClient.subjectMode !== "pairwise"
   ) {

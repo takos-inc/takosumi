@@ -515,6 +515,22 @@ After a change of subject, create and review a new Plan. Do not rewrite
 existing app data, grant a different user the initial owner role, or disable
 the application's owner check.
 
+Treat a retained registration as a separate identity until its transition is
+verified. The retired application URL does not offer interactive authorization.
+Changing the URL on the registration or forwarding its callback cannot prove
+that the same person owns an existing application account. Confirm the deployed
+client, redirect, current owner, privileges and application-side account mapping
+before changing a registration. Never merge accounts by email.
+
+Authorization checks the application registration against the serving issuer.
+New application codes and tokens record that issuer, and the live grant checks
+it again at exchange, refresh, UserInfo and introspection. Older credentials
+without an issuer still require the current registration and authority.
+Account for those credentials explicitly before any issuer migration.
+A transient Control lookup failure denies sign-in and refresh without removing
+the registration or consuming the refresh family. Retry after recovery.
+Authoritative retirement still ends access.
+
 For the initial binding addition, publish the reviewed Platform code first.
 Confirm that the staging issuer serves the expected named handler on one
 version at 100 percent. Pin the exact already-serving Platform entry and

@@ -260,6 +260,7 @@ async function authenticateOidcClient(input: {
 }
 
 async function resolveOidcAuthorizationSubject(input: {
+  issuer: string;
   client: ResolvedOidcClient | undefined;
   flow: OidcAuthorizationCodeFlow;
   sessionSubject: TakosumiSubject;
@@ -302,6 +303,7 @@ async function resolveOidcAuthorizationSubject(input: {
     store: input.store,
     operations: input.operations,
     client: input.client,
+    issuer: input.issuer,
     scope: input.scope,
     takosumiSubject: input.sessionSubject,
     capsuleId: input.client.capsuleId,
@@ -628,7 +630,7 @@ async function handleAuthorizeUncached(input: {
     client.tokenEndpointAuthMethod !== "none" ||
     client.clientSecretHash !== undefined
   )) return json({ error: "not found" }, 404);
-  if (!client) {
+  if (!client || (client.capsuleId && client.issuerUrl !== (input.issuer ?? input.url.origin))) {
     // Reject any client_id that is neither a configured static client nor a
     // dynamic registration. Falling through would issue an unauthenticated
     // anonymous code, which is unsafe for OIDC.
@@ -757,6 +759,7 @@ async function handleAuthorizeUncached(input: {
       required: true,
     });
     const authorized = await resolveOidcAuthorizationSubject({
+      issuer: input.issuer ?? input.url.origin,
       client,
       flow: input.flow,
       sessionSubject: proof.subject,
@@ -771,6 +774,7 @@ async function handleAuthorizeUncached(input: {
     if (noLongerAllowed) return noLongerAllowed;
     return await saveAuthorizeRedirect(input.store, input.url, crypto.randomUUID(), {
       ...authorized.record,
+      issuer: input.issuer ?? input.url.origin,
       clientId,
       redirectUri,
       scope,
@@ -873,6 +877,7 @@ async function handleAuthorizeUncached(input: {
       client.capsuleId !== undefined || requestedWorkspaceId !== undefined,
   });
   const subject = await resolveOidcAuthorizationSubject({
+    issuer: input.issuer ?? input.url.origin,
     client,
     flow: input.flow,
     sessionSubject: session.subject,
@@ -1017,6 +1022,7 @@ async function handleAuthorizeUncached(input: {
   }
   return await saveAuthorizeRedirect(input.store, input.url, code, {
     ...hostedMetadata,
+    ...(subject.record.capsuleId ? { issuer: input.issuer ?? input.url.origin } : {}),
     ...(client.profile !== "shared-account" && subject.record.takosumiSubject && (sessionRecord.identityGeneration ?? 0) > 0
       ? { identityGeneration: sessionRecord.identityGeneration } : {}),
     clientId,
@@ -1210,6 +1216,8 @@ async function handleTokenUncached(input: {
           client.capsuleId !== undefined || record.workspaceId !== undefined,
       });
       const liveGrant = await validateOidcLiveGrant({
+        issuer: input.issuer,
+        grantIssuer: record.issuer,
         store: input.store,
         operations,
         client,
@@ -1243,6 +1251,7 @@ async function handleTokenUncached(input: {
       if (refreshToken) {
         await input.store.saveRefreshToken(refreshToken, {
           ...hostedRecordMetadata(record),
+          ...(liveGrant.capsuleId ? { issuer: input.issuer } : {}),
           clientId: record.clientId,
           scope: record.scope,
           subject: record.subject,
@@ -1340,7 +1349,9 @@ async function handleRefreshToken(input: {
       store: input.store,
     }),
   );
-  if (!client) {
+  if (!client || (client.capsuleId && (
+    client.issuerUrl !== input.issuer || (record.issuer !== undefined && record.issuer !== input.issuer)
+  ))) {
     return json({ error: "invalid_grant" }, 400);
   }
   if (
@@ -1374,6 +1385,8 @@ async function handleRefreshToken(input: {
   });
   const liveGrant = await observeSlowOidcRefreshStage("live_grant", () =>
     validateOidcLiveGrant({
+      issuer: input.issuer,
+      grantIssuer: record.issuer,
       store: input.store,
       operations,
       client,
@@ -1440,6 +1453,7 @@ async function handleRefreshToken(input: {
   await observeSlowOidcRefreshStage("rotation_write", async () => {
     await input.store.saveRefreshToken(newRefreshToken, {
       ...hostedRecordMetadata(record),
+      ...(liveGrant.capsuleId ? { issuer: input.issuer } : {}),
       clientId: record.clientId,
       scope: record.scope,
       subject: record.subject,
@@ -1717,6 +1731,8 @@ async function handleUserInfoUncached(input: {
         client.capsuleId !== undefined || record.workspaceId !== undefined,
     });
     const liveGrant = await validateOidcLiveGrant({
+      issuer: input.issuer ?? new URL(input.request.url).origin,
+      grantIssuer: record.issuer,
       store: input.store,
       operations,
       client,
@@ -1991,6 +2007,8 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
           accessRecord.workspaceId !== undefined,
       });
       const liveGrant = await validateOidcLiveGrant({
+        issuer: input.issuer,
+        grantIssuer: accessRecord.issuer,
         store: input.store,
         operations,
         client: auth.client,
@@ -2024,6 +2042,8 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
       store: input.store,
       operations,
       client: auth.client,
+      issuer: input.issuer,
+      grantIssuer: refreshRecord.issuer,
       scope: refreshRecord.scope,
       subject: refreshRecord.subject,
       takosumiSubject: refreshRecord.takosumiSubject,
@@ -2265,9 +2285,16 @@ function hostedConsentPage(
 }
 
 function hostedRecordMetadata(record: {
+  capsuleId?: string;
   identityGeneration?: number; issuer?: string; oidcProfile?: "shared-account"; authTime?: number; sid?: string; issuerSessionId?: string; nonce?: string; familyStartedAt?: number; familyExpiresAt?: number;
 }): Partial<TokenRecord> {
-  return record.oidcProfile === "shared-account" ? {identityGeneration:record.identityGeneration,issuer:record.issuer,oidcProfile:record.oidcProfile,authTime:record.authTime,sid:record.sid,issuerSessionId:record.issuerSessionId,nonce:record.nonce,familyStartedAt:record.familyStartedAt,familyExpiresAt:record.familyExpiresAt} : (record.identityGeneration ?? 0) > 0 ? { identityGeneration: record.identityGeneration } : {};
+  if (record.oidcProfile === "shared-account") {
+    return {identityGeneration:record.identityGeneration,issuer:record.issuer,oidcProfile:record.oidcProfile,authTime:record.authTime,sid:record.sid,issuerSessionId:record.issuerSessionId,nonce:record.nonce,familyStartedAt:record.familyStartedAt,familyExpiresAt:record.familyExpiresAt};
+  }
+  return {
+    ...(record.capsuleId && record.issuer ? { issuer: record.issuer } : {}),
+    ...((record.identityGeneration ?? 0) > 0 ? { identityGeneration: record.identityGeneration } : {}),
+  };
 }
 async function hostedEmailVerified(store: AccountsStore, account: TakosumiAccountRecord|undefined): Promise<boolean> {
   if (!account?.email || account.emailVerified !== true) return false;
