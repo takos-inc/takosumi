@@ -1017,12 +1017,37 @@ snapshot commit, module, selected deployment Connection, allowed resource
 types/count, and saved price still match. An explicitly chosen Connection is
 eligible when it is the same approved Connection; a different or multiple
 destination is not. No required or sensitive inputs, supplied variable values,
-or Interface overrides may enter this continuation. The creator must still
-send the ordinary input-confirming `PATCH {continue:true,installWhenReady:true}`.
+or Interface overrides may enter this continuation. By default the creator
+sends the ordinary input-confirming `PATCH {continue:true,installWhenReady:true}`.
 The server alone attaches the exact source snapshot and private create scope
 to that Plan Run. The Run owner rechecks the actual Plan before Apply; absence
 of that proof keeps the ordinary review path. An older attempt, a read, or
 `createWhenReady` without a new combined consent never gains this authority.
+
+For an eligible new Store install the same explicit action can also set
+`executionReview.completeInBackground: true`. This requires `createWhenReady`
+and its combined price consent. Only a new, authenticated insert can schedule
+preparation. A replay with the same key, an older approval, a link or a status
+read can never schedule it. A server with this capability can finish the
+zero-input handoff under the original owner's active grant without a second
+browser command. The service rechecks the grant, membership, management
+epoch, execution destination, current pricing, release and deployment
+connection. The work stops for additional input, uncertain results or changed
+authority. A successful manual intervention ends the original continuation.
+
+While `backgroundPreparation` is `"active"` or `"unknown"`, observe this
+attempt via GET only. `"active"` means the service accepted preparation and
+the tab can close. `"unknown"` means the owner could not confirm the handoff
+or its status. Neither status permits the client to resubmit, confirm inputs
+or reconcile. After the service hands off the Plan, `backgroundInstall`
+describes its progress. Otherwise use the returned user action and let the
+person decide how to continue. A stopped preparation cannot authorize a new
+attempt. No grants, credentials or private approval details are returned.
+The hosted preparation window is twelve minutes from the initial insert,
+including the handoff. The two execution limits stay unchanged. If the owner
+cannot report its result, wait through the final 30-second coordinator lease
+before allowing manual recovery. An interrupted command cannot be retried by
+the alarm. Its recovery wake-up only clears the outstanding authorization.
 
 An install plan created with `mode: "attempt"` is owned end to end by the
 coordinator. It syncs the Source, scans modules, analyzes compatibility and

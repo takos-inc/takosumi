@@ -122,10 +122,21 @@ import { controllerErrorCode } from "./error-responses.ts";
 
 export { controlPlaneUnavailable, controllerErrorCode, controllerErrorResponse } from "./error-responses.ts";
 
-/**
- * Per-resource dispatch context: the inputs each `control/<resource>.ts`
- * handler receives from `handleControlRoute`'s dispatch table.
- */
+/** Private, authenticated handoff for one newly accepted install. Responses
+ * carry a status only. Client input cannot select a grant or wake a job. */
+export interface InstallPreparationInput {
+  readonly installPlanId: string;
+  readonly requestDigest: string;
+  readonly createdAt: string;
+}
+
+export type InstallPreparationStatus = "active" | "unknown" | undefined;
+
+export interface InstallPreparationPort {
+  start(input: InstallPreparationInput): Promise<InstallPreparationStatus>;
+  status(installPlanId: string): Promise<InstallPreparationStatus>;
+}
+
 /**
  * The authenticated control-plane caller. `workspaceId` is the credential's own
  * Workspace restriction (a workspace-scoped PAT, or an OAuth access token bound
@@ -134,6 +145,7 @@ export { controlPlaneUnavailable, controllerErrorCode, controllerErrorResponse }
  * authorization decision can see it — see {@link canAccessWorkspace}.
  */
 export interface ControlSession {
+  readonly installPreparation?: InstallPreparationPort;
   readonly subject: string;
   /** Hosted grant ID from a verified sealed external-OIDC RP cookie only. */
   readonly federatedGrantSid?: string;
@@ -183,6 +195,7 @@ export interface RunStreamTiming {
   readonly wait: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
+/** Shared inputs for a single authenticated Control operation. */
 export interface ControlDispatchContext {
   readonly diagnostics?: RequestPhaseObserver;
   readonly request: Request;

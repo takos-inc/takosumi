@@ -64,6 +64,7 @@ import {
   GIT_INSTALL_ATTEMPT_IDLE_TTL_MS,
   GIT_INSTALL_ATTEMPT_LIST_LIMIT,
   GIT_INSTALL_PLAN_RECONCILE_LEASE_MS,
+  GIT_INSTALL_PREPARATION_WINDOW_MS,
   isReconcileableGitInstallPlanPhase,
   publicGitInstallPlan,
   type GitInstallAttemptFacts,
@@ -371,7 +372,7 @@ export async function handleWorkspaceInstallPlans(
       ctx.session.reauthorizeBearer && await ctx.session.reauthorizeBearer() === "current") {
       try {
         acceptedPreparation = await ctx.session.installPreparation?.start({ installPlanId: created.plan.id,
-          requestDigest: created.plan.requestDigest, createdAt: created.plan.createdAt });
+          requestDigest: created.plan.requestDigest, createdAt: created.plan.createdAt }) ?? null;
       } catch {
         // A lost dispatch acknowledgement can still have queued the job.
         acceptedPreparation = "unknown";
@@ -2664,6 +2665,8 @@ export async function advanceReviewedInstallPreparation(
   const plan = await ctx.operations.gitInstallPlans.get(input.installPlanId);
   const approved = plan?.operatorExecutionReview?.installBudget?.createWhenReady;
   if (!plan || !approved?.completeInBackground ||
+    !Number.isFinite(Date.parse(plan.createdAt)) ||
+    Date.now() >= Date.parse(plan.createdAt) + GIT_INSTALL_PREPARATION_WINDOW_MS ||
     plan.requestDigest !== input.requestDigest || plan.createdAt !== input.createdAt ||
     plan.createdBy !== session.subject || plan.actorSubject !== session.subject ||
     plan.delegateCapsuleId || plan.mode !== "attempt" || plan.operation !== "install" ||
@@ -4145,7 +4148,12 @@ function canRequestBackgroundInstall(ctx: ControlDispatchContext, plan: StoredGi
 async function backgroundPreparationStatus(
   ctx: ControlDispatchContext, plan: StoredGitInstallPlan,
 ): Promise<"active" | "unknown" | undefined> {
+  // If the preparation owner is unavailable, wait for the last possible
+  // D1 lease to expire before offering manual review again.
   if (!plan.operatorExecutionReview?.installBudget?.createWhenReady?.completeInBackground ||
+    plan.backgroundPreparationCutoff ||
+    Date.now() >= Date.parse(plan.createdAt) + GIT_INSTALL_PREPARATION_WINDOW_MS +
+      GIT_INSTALL_PLAN_RECONCILE_LEASE_MS ||
     plan.mode !== "attempt" || plan.operation !== "install" ||
     plan.createdBy !== ctx.session.subject || plan.actorSubject !== ctx.session.subject ||
     ctx.session.credential !== "session" || ctx.session.requireCurrentMembership !== true ||
@@ -5476,11 +5484,9 @@ async function installPlanJson(
   status = 200,
   acceptedPreparation?: "active" | "unknown" | null,
 ): Promise<Response> {
-  const projected = await installPlanResponseFor(ctx, stored, true);
-  const { backgroundPreparation: observedPreparation, ...withoutPreparation } = projected;
-  const body = acceptedPreparation === null ? withoutPreparation
-    : acceptedPreparation ? { ...projected, backgroundPreparation: acceptedPreparation }
-    : observedPreparation ? projected : withoutPreparation;
+  // A fresh receipt describes the accepted command. Do not race its
+  // first alarm with a second read or replace it with a later observation.
+  const body = await installPlanResponseFor(ctx, stored, true, true, acceptedPreparation);
   return json(body, status, {
     "cache-control": "no-store",
   });
@@ -5544,6 +5550,7 @@ async function installPlanResponseFor(
   stored: StoredGitInstallPlan,
   direct = false,
   includePlanReview = true,
+  acceptedPreparation?: "active" | "unknown" | null,
 ): Promise<GitInstallPlanResponse> {
   const invalidated = await attemptInvalidation(ctx, stored);
   const backgroundInstall = direct && !invalidated && stored.backgroundPlanAccepted &&
@@ -5576,10 +5583,13 @@ async function installPlanResponseFor(
             planExecutionReview.priceReviewId === budget.planApplyPriceReviewId
           ? { planExecutionPreapproved: true as const } : {}) }
     : reviewed;
-  const backgroundPreparation = direct ? await backgroundPreparationStatus(ctx, stored) : undefined;
+  const backgroundPreparation = acceptedPreparation !== undefined
+    ? acceptedPreparation
+    : direct ? await backgroundPreparationStatus(ctx, stored) : undefined;
   const withPreparation = backgroundPreparation
     ? { ...budgeted, backgroundPreparation } : budgeted;
   if (backgroundInstall) return { ...withPreparation, backgroundInstall };
+  if (backgroundPreparation) return withPreparation;
   if (direct && !invalidated && canRequestBackgroundInstall(ctx, stored)) {
     if (!stored.options.runnerProfileId) return { ...withPreparation, canInstallInBackground: true };
     if (planExecutionReview?.status === "ready" &&

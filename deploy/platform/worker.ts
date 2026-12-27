@@ -87,6 +87,8 @@ import {
   type LegacyWorkspaceUse,
 } from "../../accounts/service/src/legacy-workspace-telemetry.ts";
 import type { RunStreamTiming } from "../../accounts/service/src/control/shared.ts";
+import { advanceReviewedInstallPreparation } from "../../accounts/service/src/control/install-plans.ts";
+import { installPreparationPort, type PreparationWork } from "./install-preparation.ts";
 import {
   APP_EXECUTION_APPROVAL_HEADER,
   acceptsAppExecutionReview,
@@ -117,6 +119,7 @@ import { privateRunFilesCompositionFor } from "../../worker/src/private_run_file
 import { PRIVATE_RUN_FILE_HTTP_PATH } from "../../core/api/private_run_file_routes.ts";
 import {
   authenticateSharedAuthRequest,
+  reviewedInstallGrantCurrent,
   externalOidcConfigured,
   handleSharedAuthRouteRequest,
   handleSharedAuthAccountBoundaryRequest,
@@ -539,6 +542,42 @@ async function controlPlaneOperationsFor(
   env: PlatformEnv,
 ): Promise<ControlPlaneOperations> {
   return await deployControlSeam(env).operations();
+}
+
+/** Alarm-only continuation. Reuse the authenticated account's live issuer
+ * grant, never the original cookie or a background login. The grant cannot
+ * dispatch arbitrary routes, choose another app or mint a new connection. */
+export async function advancePlatformInstallPreparation(
+  env: PlatformEnv, work: PreparationWork, deadline: number,
+  dependencies: {
+    readonly store?: AccountsStore;
+    readonly operations?: () => Promise<ControlPlaneOperations>;
+    readonly advance?: typeof advanceReviewedInstallPreparation;
+  } = {},
+): Promise<"pending" | "finished" | "paused"> {
+  if (env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== undefined ||
+    !externalOidcConfigured(env) || !sharedDashboardSessionEnabled(work.origin, env) ||
+    parseAppOwnershipMutationsFrozen(env.TAKOSUMI_APP_OWNERSHIP_MUTATIONS) ||
+    !Number.isSafeInteger(deadline) || Date.now() >= deadline) return "paused";
+  const store = dependencies.store ?? platformAccountsStore(env);
+  const reauthorizeBearer = async (): Promise<"current" | "denied"> => {
+    if (Date.now() >= deadline ||
+      !await reviewedInstallGrantCurrent(env, work.origin, work.subject, work.sid)) return "denied";
+    const account = await store.findAccount(work.subject as TakosumiSubject);
+    return account?.disabledAt === undefined && Date.now() < deadline ? "current" : "denied";
+  };
+  if (await reauthorizeBearer() !== "current") return "paused";
+  const operations = await (dependencies.operations?.() ?? controlPlaneOperationsFor(env));
+  // Used only by the coordinator's ordinary error responses. No HTTP
+  // dispatch, client headers or credentials enter this private call.
+  const url = new URL("/api/v1/install-plans/" + work.installPlanId, work.origin);
+  return (dependencies.advance ?? advanceReviewedInstallPreparation)({
+    url, request: new Request(url, { method: "POST" }), operations, store,
+    issuer: env.TAKOSUMI_ACCOUNTS_ISSUER, session: {
+      subject: work.subject, credential: "session", requiredAccess: "write",
+      requireCurrentMembership: true, reauthorizeBearer,
+    },
+  }, { installPlanId: work.installPlanId, requestDigest: work.requestDigest, createdAt: work.createdAt });
 }
 
 async function takosumiOperationsFor(
@@ -2475,6 +2514,11 @@ export async function handlePlatformSharedAuthControlRequest(
       subject: identity.accountId,
       credential: "session",
       ...(externalIssuer && identity.sid ? { federatedGrantSid: identity.sid } : {}),
+      ...(externalIssuer && externalIssuer === sharedIssuer && identity.sid && env.COORDINATION &&
+          env.TAKOSUMI_SHARED_AUTH_ORIGIN === url.origin
+        ? { installPreparation: installPreparationPort(env.COORDINATION, url.origin,
+            { subject: identity.accountId, sid: identity.sid }) }
+        : {}),
       ...(identity.email ? { email: identity.email } : {}),
       ...(identity.emailVerified !== undefined
         ? { emailVerified: identity.emailVerified }

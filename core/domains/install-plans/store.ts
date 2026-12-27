@@ -24,6 +24,10 @@ import { deterministicInitialCapsuleId, deterministicPlanRunId } from "./source-
 
 export const GIT_INSTALL_PLAN_RECONCILE_LEASE_MS = 30_000;
 
+/** A hosted owner may prepare the initial 10-minute job, plus handoff
+ * overhead. This never extends either accepted execution price or limit. */
+export const GIT_INSTALL_PREPARATION_WINDOW_MS = 12 * 60_000;
+
 /** Idle lifetime of an install attempt before lazy expiry on read. */
 export const GIT_INSTALL_ATTEMPT_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
 

@@ -655,6 +655,23 @@ export async function handleSharedAuthRouteRequest(
   }
 }
 
+/** Only an opaque grant previously returned by the authenticated RP is
+ * accepted here. There is no browser path for this server-owned recheck. */
+export async function reviewedInstallGrantCurrent(
+  env: SharedAuthEnvironment, origin: string, subject: string, sid: string,
+): Promise<boolean> {
+  try {
+    const auth = composition(env);
+    const issuer = env.TAKOSUMI_FEDERATED_ASSERTION_ISSUER;
+    if (auth?.mode !== "external-oidc" || auth.origin !== origin ||
+      auth.oidc.issuer !== env.TAKOSUMI_ACCOUNTS_ISSUER ||
+      !issuer || typeof issuer.isHostedGrantCurrent !== "function") return false;
+    return await boundedRpc(() => issuer.isHostedGrantCurrent({ subject, sid }), 5_000) === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function authenticateSharedAuthRequest(
   request: Request,
   env: SharedAuthEnvironment,

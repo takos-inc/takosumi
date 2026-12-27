@@ -1,7 +1,7 @@
 /** Separate entry bytes. The ordinary platform entry and its exports do not
  * activate this profile or expose these private storage read roles. */
 import platformEntry, {
-  CoordinationObject,
+  CoordinationObject as PlatformCoordinationObject,
   LocalSubstrateOpenTofuRunnerProxyObject,
   OpenTofuRunOwnerObject as PlatformOpenTofuRunOwnerObject,
   OpenTofuRunnerObject as PlatformOpenTofuRunnerObject,
@@ -13,7 +13,15 @@ import type { StoredBucketRole } from "../../worker/src/stored-service-usage.ts"
 import { composeStorageStagingEnv, readStorageRuntimeVersion, requireStorageStagingProfile, storageWorkspacesReader, type StorageStagingEnv } from "./storage-staging-profile.ts";
 import type { PlatformExecutionContext } from "./worker.ts";
 
-export { CoordinationObject, LocalSubstrateOpenTofuRunnerProxyObject, TakosumiRuntimeBindingMaterializerEntrypoint };
+export { LocalSubstrateOpenTofuRunnerProxyObject, TakosumiRuntimeBindingMaterializerEntrypoint };
+
+export class CoordinationObject extends PlatformCoordinationObject {
+  constructor(...args: ConstructorParameters<typeof PlatformCoordinationObject>) {
+    const [state, env] = args;
+    requireStorageStagingProfile(env as StorageStagingEnv);
+    super(state, composeStorageStagingEnv(env as StorageStagingEnv));
+  }
+}
 
 /** RunOwner constructors receive raw bindings, independently of fetch/scheduled. */
 export class OpenTofuRunOwnerObject extends PlatformOpenTofuRunOwnerObject {

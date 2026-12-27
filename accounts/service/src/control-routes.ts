@@ -511,6 +511,7 @@ export async function handleAuthenticatedControlRoute(
     readonly emailVerified?: boolean;
     /** Never supplied from headers or a direct local Accounts session. */
     readonly federatedGrantSid?: string;
+    readonly installPreparation?: ControlSession["installPreparation"];
     readonly workspaceId?: string;
     readonly requireCurrentMembership?: true;
     readonly reauthorizeBearer?: () => Promise<ControlCredentialRecheck>;
@@ -540,6 +541,9 @@ export async function handleAuthenticatedControlRoute(
       session: {
         subject: context.subject,
         ...(context.federatedGrantSid ? { federatedGrantSid: context.federatedGrantSid } : {}),
+        ...(context.credential === "session" && context.requireCurrentMembership && context.federatedGrantSid &&
+          context.installPreparation && context.workspaceId === undefined && context.entry === "shared_auth"
+          ? { installPreparation: context.installPreparation } : {}),
         ...(context.credential ? { credential: context.credential } : {}),
         ...(typeof context.email === "string" && context.email.trim() !== ""
           ? { email: context.email.trim() }

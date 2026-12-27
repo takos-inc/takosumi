@@ -2,7 +2,6 @@ import { runnerBillingWorkspaceAllowed } from "../../worker/src/billing_rpc.ts";
 import { readCurrentWorkspaceBinding } from "./current-workspace-binding.ts";
 import { readCancelledRunnerPlan, readFailedRunnerApply, readFailedRunnerPlan, readRunnerRequests } from "../../worker/src/runner-request-observations.ts";
 import platformWorker, {
-  CoordinationObject,
   LocalSubstrateOpenTofuRunnerProxyObject,
   OpenTofuRunnerObject,
   type CloudflareWorkerEnv,
@@ -26,9 +25,9 @@ import {
   type RuntimeBindingMaterializerCloudflareEnv,
 } from "./runtime_binding_materializer.ts";
 
+export { CoordinationObject } from "./coordination-object.ts";
 export { StateExportReviewObject } from "./state-export-review.ts";
 export {
-  CoordinationObject,
   LocalSubstrateOpenTofuRunnerProxyObject,
   OpenTofuRunOwnerObject,
   OpenTofuRunnerObject,

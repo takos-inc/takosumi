@@ -19,7 +19,7 @@ import {
 } from "../../../../core/domains/deploy-control/store.ts";
 import { WorkspacesService } from "../../../../core/domains/workspaces/mod.ts";
 import { stableJsonDigest } from "../../../../core/adapters/source/digest.ts";
-import { GIT_INSTALL_PLAN_RECONCILE_LEASE_MS, InMemoryGitInstallPlanStore } from "../../../../core/domains/install-plans/store.ts";
+import { GIT_INSTALL_PLAN_RECONCILE_LEASE_MS, GIT_INSTALL_PREPARATION_WINDOW_MS, InMemoryGitInstallPlanStore } from "../../../../core/domains/install-plans/store.ts";
 import { deterministicInitialCapsuleId } from "../../../../core/domains/install-plans/source-reservation.ts";
 import type { CapsuleCompatibilityReport } from "../../../../contract/capsules.ts";
 import type {
@@ -1662,6 +1662,7 @@ test("a newly reviewed store install starts preparation once and a trusted owner
   expect(created.status).toBe(201);
   const firstAccepted = await created.json();
   expect(firstAccepted.backgroundPreparation).toBe("active");
+  expect(statusReads).toBe(0);
   const id = firstAccepted.installPlan.id as string;
   expect(starts).toHaveLength(1);
   expect(starts[0]).toEqual({ installPlanId: id,
@@ -1729,6 +1730,21 @@ test("a newly reviewed store install starts preparation once and a trusted owner
   expect(secondAccepted.backgroundPreparation).toBe("unknown");
   const secondId = secondAccepted.installPlan.id as string;
   expect(starts).toHaveLength(2);
+  // Even if the owner is unreachable, never allow a manual takeover while
+  // an accepted step can hold a lease. No alarm can spend past its deadline.
+  const clock = Date.now;
+  const expires = Date.parse(starts[1]!.createdAt) + GIT_INSTALL_PREPARATION_WINDOW_MS;
+  try {
+    Date.now = () => expires + GIT_INSTALL_PLAN_RECONCILE_LEASE_MS - 1;
+    expect(await advanceReviewedInstallPreparation(internal, starts[1]!)).toBe("paused");
+    const waiting = await sharedRequest("/api/v1/install-plans/" + secondId, "GET");
+    expect((await waiting.json()).backgroundPreparation).toBe("unknown");
+    Date.now = () => expires + GIT_INSTALL_PLAN_RECONCILE_LEASE_MS;
+    const stopped = await sharedRequest("/api/v1/install-plans/" + secondId, "GET");
+    expect((await stopped.json()).backgroundPreparation).toBeUndefined();
+  } finally {
+    Date.now = clock;
+  }
   background = undefined; // The owner has stopped; a manual action takes over.
   expect((await sharedRequest(`/api/v1/install-plans/${secondId}/reconcile`, "POST")).status).toBe(200);
   expect((await fixture.planStore.get(secondId))?.backgroundPreparationCutoff).toBe(true);

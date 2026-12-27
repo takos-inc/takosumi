@@ -9,9 +9,11 @@
  * An install plan created with `mode: "attempt"` is an install attempt: the
  * coordinator owns the whole attempt (Source sync, module scan, compatibility
  * analysis and connection matching) and pauses in `awaiting_input` whenever it
- * needs the user, including once before it creates the Capsule. Clients follow
- * `userAction`, answer with `PATCH /api/v1/install-plans/:id`, and may discard
- * the attempt with `DELETE /api/v1/install-plans/:id`.
+ * needs input. Only an accepted, grant-rechecked request for the reviewed
+ * first creation may confirm a zero-input sheet on the creator's behalf.
+ * While `backgroundPreparation` is set clients only read status. Otherwise
+ * clients follow `userAction`, answer with `PATCH /api/v1/install-plans/:id`
+ * or discard the attempt with `DELETE /api/v1/install-plans/:id`.
  *
  * An install plan created without `mode` can also be discarded by its creator
  * while it has not recorded its Capsule (syncing the Source through creating
@@ -33,9 +35,9 @@ export type GitInstallPlanPhase =
   | "compiling_install"
   | "analyzing_compatibility"
   /**
-   * Attempt mode only. Idle and lease-free until the actor answers through
-   * PATCH; holds no execution authority and is not a Workspace management
-   * blocker. Any advance re-checks the original management admission.
+   * Attempt mode only. Idle and lease-free while awaiting an answer, which
+   * may come from the current creator or the narrowly scoped private
+   * continuation. Any advance re-checks the original management admission.
    */
   | "awaiting_input"
   | "creating_capsule"
@@ -199,8 +201,10 @@ export interface GitInstallExecutionReviewAcknowledgment {
   readonly acknowledged: true;
   /** Opt-in: one explicit approval for two separately capped Host work sessions. */
   readonly totalInstallMaximumMicros?: 200_000;
-  /** New consent only: allow a narrowly scoped first create after the later Install click. */
+  /** Permit a narrowly scoped first create on this release and destination. */
   readonly createWhenReady?: true;
+  /** New explicit click only. Also allow the service to finish source preparation. */
+  readonly completeInBackground?: true;
 }
 
 /** Current read-only execution offer for one eligible operator-backed profile. */
@@ -669,6 +673,9 @@ export interface GitInstallPlanReviewSummary {
 }
 
 export interface GitInstallPlanResponse {
+  /** Server-owned source preparation. Observe via GET only while set.
+   * Unknown means receipt or progress could not be confirmed. Never resend. */
+  readonly backgroundPreparation?: "active" | "unknown";
   /** Saved opt-in consent; present after POST replay and subsequent reads. */
   readonly totalInstallMaximumMicros?: 200_000;
   /** Current second-stage offer still matches the saved combined consent. */
