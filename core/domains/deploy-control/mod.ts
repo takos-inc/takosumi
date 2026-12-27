@@ -51,6 +51,7 @@ import type {
 } from "@takosumi/internal/deploy-control-api";
 import type { ConnectionUsageSummary } from "takosumi-contract/connections";
 import type {
+  AppExecutionApproval,
   Capsule,
   CapsuleAdoptedSourceRevision,
 } from "takosumi-contract/capsules";
@@ -1182,6 +1183,7 @@ export class OpenTofuController {
       | "planRunId"
       | "expectedWorkspaceManagementAuthority"
       | "destroyProviderConnectionReplacements"
+      | "appExecutionApproval"
     > & { readonly idempotencyKey?: string } = {},
   ): Promise<PlanRunResponse> {
     const { idempotencyKey, ...options } = internal;
@@ -1211,9 +1213,22 @@ export class OpenTofuController {
     if (existing) {
       if (existing.workspaceId !== capsule.workspaceId || existing.capsuleId !== capsuleId ||
         existing.createdBy !== context.actor || existing.operation !== "destroy" ||
+        stableStringify(existing.runnerAssignment?.appExecutionApproval ?? null) !==
+          stableStringify(options.appExecutionApproval ?? null) ||
         existing.origin !== undefined || existing.destroyConnectionRecovery?.replacements.some(
           ({ connectionId, replacementConnectionId }) => connectionId !== replacementConnectionId,
         )) throw conflict();
+      if (options.appExecutionApproval) {
+        const [owner, management] = await Promise.all([
+          this.#appOwnership?.getOwnership(capsuleId),
+          this.#store.getWorkspaceManagement(capsule.workspaceId),
+        ]);
+        if (owner?.ownerAccountId !== context.actor ||
+          owner.ownershipEpoch !== options.appExecutionApproval.ownershipEpoch ||
+          owner.managementEpoch !== options.appExecutionApproval.appManagementEpoch ||
+          owner.managementState !== "active" || management?.managementState !== "active" ||
+          management.managementEpoch !== options.appExecutionApproval.workspaceManagementEpoch) throw conflict();
+      }
       // An already-serviced replay returns its saved Plan. Queued Plans use the
       // atomic preparation path so a missing delivery can also be repaired.
       if (existing.status !== "queued") {
@@ -1556,9 +1571,10 @@ export class OpenTofuController {
     context: DeployControlActorContext & {
       readonly idempotencyKey?: string;
       readonly requireCurrentState?: true;
+      readonly appExecutionApproval?: AppExecutionApproval;
     } = {},
   ): Promise<PlanRunResponse> {
-    const { idempotencyKey, requireCurrentState, ...actorContext } = context;
+    const { idempotencyKey, requireCurrentState, appExecutionApproval, ...actorContext } = context;
     const { stateVersion } = await this.getStateVersion(stateVersionId);
     const sourceSnapshotId = await this.#sourceSnapshotIdForStateVersion(
       stateVersion,
@@ -1592,8 +1608,21 @@ export class OpenTofuController {
       if (existing) {
         if (existing.workspaceId !== stateVersion.workspaceId || existing.capsuleId !== stateVersion.capsuleId ||
           existing.createdBy !== actorContext.actor || existing.operation !== "update" ||
+          stableStringify(existing.runnerAssignment?.appExecutionApproval ?? null) !==
+            stableStringify(appExecutionApproval ?? null) ||
           existing.sourceSnapshotId !== sourceSnapshotId || existing.origin?.kind !== "rollback" ||
           existing.origin.stateVersionId !== stateVersion.id) throw conflict();
+        if (appExecutionApproval) {
+          const [owner, management] = await Promise.all([
+            this.#appOwnership?.getOwnership(stateVersion.capsuleId),
+            this.#store.getWorkspaceManagement(stateVersion.workspaceId),
+          ]);
+          if (owner?.ownerAccountId !== actorContext.actor ||
+            owner.ownershipEpoch !== appExecutionApproval.ownershipEpoch ||
+            owner.managementEpoch !== appExecutionApproval.appManagementEpoch ||
+            owner.managementState !== "active" || management?.managementState !== "active" ||
+            management.managementEpoch !== appExecutionApproval.workspaceManagementEpoch) throw conflict();
+        }
         // Queued replays still use atomic preparation to repair a lost enqueue.
         // Already-started requests retain their Plan across state changes.
         if (existing.status !== "queued") return { planRun: publicPlanRun(existing) };
@@ -1607,6 +1636,7 @@ export class OpenTofuController {
           ? { requiredCurrentState: { id: stateVersion.id, generation: stateVersion.generation } }
           : {}),
         ...(planRunId === undefined ? {} : { planRunId }),
+        ...(appExecutionApproval ? { appExecutionApproval } : {}),
       });
     } catch (error) {
       if (planRunId !== undefined && error instanceof PlanRunPreparationConflictError) throw conflict();
@@ -1616,9 +1646,10 @@ export class OpenTofuController {
 
   async createInitialCapsuleRetryPlan(
     capsuleId: string,
-    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string },
+    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string;
+      readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse> {
-    const { actor, compatibilityReportId, idempotencyKey } = request;
+    const { actor, compatibilityReportId, idempotencyKey, appExecutionApproval } = request;
     const { capsule } = await this.#capsules.getCapsule(capsuleId);
     const digest = await stableJsonDigest({
       kind: "takosumi.initial-capsule-retry@v1",
@@ -1634,12 +1665,26 @@ export class OpenTofuController {
     if (existing) {
       if (existing.workspaceId !== capsule.workspaceId || existing.capsuleId !== capsuleId ||
           existing.createdBy !== actor || existing.operation !== "create" || existing.baseStateGeneration !== 0 ||
+          stableStringify(existing.runnerAssignment?.appExecutionApproval ?? null) !==
+            stableStringify(appExecutionApproval ?? null) ||
           existing.compatibilityReportId !== compatibilityReportId) throw conflict();
+      if (appExecutionApproval) {
+        const [owner, management] = await Promise.all([
+          this.#appOwnership?.getOwnership(capsuleId),
+          this.#store.getWorkspaceManagement(capsule.workspaceId),
+        ]);
+        if (owner?.ownerAccountId !== actor ||
+          owner.ownershipEpoch !== appExecutionApproval.ownershipEpoch ||
+          owner.managementEpoch !== appExecutionApproval.appManagementEpoch ||
+          owner.managementState !== "active" || management?.managementState !== "active" ||
+          management.managementEpoch !== appExecutionApproval.workspaceManagementEpoch) throw conflict();
+      }
       if (existing.status !== "queued") return { planRun: publicPlanRun(existing) };
     }
     try {
       return await this.createCapsulePlan(capsuleId, { actor }, {
         planRunId, compatibilityReportId, requireInitialState: true, requireCurrentCompatibilityReport: true,
+        ...(appExecutionApproval ? { appExecutionApproval } : {}),
       });
     } catch (error) {
       if (error instanceof PlanRunPreparationConflictError) throw conflict();

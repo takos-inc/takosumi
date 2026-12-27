@@ -160,6 +160,7 @@ import type {
   SourceSnapshot,
 } from "takosumi-contract/sources";
 import type {
+  AppExecutionApproval,
   CapsuleAdoptedSourceRevision,
   CapsuleAppVersion,
   CapsuleCompatibilityReport,
@@ -628,7 +629,8 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
     readonly accountId: string;
     readonly workspaceId?: string;
     readonly runnerProfileId: string;
-    readonly stage?: "source_preparation" | "plan_apply" | "revision";
+    readonly stage?: "source_preparation" | "plan_apply" | "revision" | "app_operation";
+    readonly appOperation?: "create" | "update" | "destroy";
     readonly runnerPreferenceRevision?: number;
     readonly installPlanId?: string;
     readonly capsuleId?: string;
@@ -896,11 +898,13 @@ export interface TakosumiOperations {
       /** Trusted system flows only; see `DeployControlActorContext`. */
       readonly actorOwnershipEpoch?: number;
       readonly origin?: RunPlanOrigin;
+      readonly appExecutionApproval?: AppExecutionApproval;
     },
   ): Promise<PlanRunResponse>;
   createInitialCapsuleRetryPlan(
     capsuleId: string,
-    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string },
+    request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string;
+      readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   validateCapsuleConfigurationProviderBindings(input: {
     readonly capsule: Capsule;
@@ -918,6 +922,7 @@ export interface TakosumiOperations {
       readonly actorOwnershipEpoch?: number;
       readonly idempotencyKey?: string;
       readonly expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority;
+      readonly appExecutionApproval?: AppExecutionApproval;
     },
   ): Promise<PlanRunResponse>;
   /**
@@ -971,11 +976,13 @@ export interface TakosumiOperations {
   /** Creates a rollback PLAN run from a StateVersion's Run provenance. */
   createStateVersionRollbackPlan(
     stateVersionId: string,
-    options?: { readonly actor?: string; readonly idempotencyKey?: string },
+    options?: { readonly actor?: string; readonly idempotencyKey?: string;
+      readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   createCurrentStateVersionRollbackPlan(
     stateVersionId: string,
-    options?: { readonly actor?: string; readonly idempotencyKey?: string },
+    options?: { readonly actor?: string; readonly idempotencyKey?: string;
+      readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
   /** Unified Run facade (§6.8): read / approve / cancel by run id. */
   getRun(id: string): Promise<Run>;
@@ -2174,6 +2181,7 @@ export async function createTakosumiService(
         options?.planRunId ||
         options?.expectedCapsulePlanAuthority ||
         options?.expectedWorkspaceManagementAuthority ||
+        options?.appExecutionApproval ||
         options?.origin
           ? {
               ...(options?.compatibilityReportId
@@ -2203,6 +2211,8 @@ export async function createTakosumiService(
                   }
                 : {}),
               ...(options?.origin ? { origin: options.origin } : {}),
+              ...(options?.appExecutionApproval
+                ? { appExecutionApproval: options.appExecutionApproval } : {}),
             }
           : {},
       ),
@@ -2226,6 +2236,7 @@ export async function createTakosumiService(
           ...(options?.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
           ...(options?.runnerProfileId ? { runnerProfileId: options.runnerProfileId } : {}),
           ...(options?.destroyProviderConnectionReplacements !== undefined ? { destroyProviderConnectionReplacements: options.destroyProviderConnectionReplacements } : {}),
+          ...(options?.appExecutionApproval ? { appExecutionApproval: options.appExecutionApproval } : {}),
         },
       ),
     createCapsuleDriftCheck: (capsuleId, options) =>

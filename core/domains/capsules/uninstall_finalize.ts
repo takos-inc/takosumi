@@ -31,6 +31,7 @@
  */
 
 import type {
+  AppExecutionApproval,
   Capsule,
   CapsulePreDestroyExport,
   CapsuleUninstall,
@@ -51,6 +52,7 @@ import type {
 import type { ActivityRecorder } from "../activity/mod.ts";
 import { NOOP_ACTIVITY_RECORDER } from "../activity/mod.ts";
 import { OpenTofuControllerError } from "../deploy-control/errors.ts";
+import { appExecutionPlanRunId } from "../deploy-control/app_execution_approval.ts";
 import { applyExpectedGuardFromPlanRun } from "../deploy-control/validation.ts";
 import type { CapsulesService } from "./mod.ts";
 import type { AppOwnershipStore } from "../app-ownership/store.ts";
@@ -138,7 +140,8 @@ export interface CapsuleUninstallFinalizerDependencies {
     createCapsuleDestroyPlan(
       capsuleId: string,
       context: { readonly actor?: string },
-      internal: { readonly planRunId?: string; readonly origin?: { readonly kind: "scheduled_uninstall"; readonly uninstallId: string } },
+      internal: { readonly planRunId?: string; readonly origin?: { readonly kind: "scheduled_uninstall"; readonly uninstallId: string };
+        readonly appExecutionApproval?: AppExecutionApproval },
     ): Promise<PlanRunResponse>;
     approveRun(
       id: string,
@@ -470,8 +473,21 @@ async function createTeardownPlan(
   // Keep their scheduled system actor so their teardown can finish; once an
   // owner exists, every Run is still attributed to that account.
   const owner = await scheduledUninstallOwner(deps, capsule);
-  const actor = owner || SCHEDULED_UNINSTALL_ACTOR;
+  const approval = uninstall.requester?.appExecutionApproval;
+  if (approval && (owner !== approval.actor || uninstall.requester?.subject !== approval.actor)) {
+    await block(deps, capsule, uninstall, UNINSTALL_AUTHORIZATION_REASONS.denied);
+    return "blocked";
+  }
+  const actor = approval?.actor ?? owner ?? SCHEDULED_UNINSTALL_ACTOR;
   const attempt = (uninstall.destroyAttempts ?? 0) + 1;
+  if (approval && attempt > 1) {
+    await block(deps, capsule, uninstall,
+      uninstall.destroyPlanRunId !== undefined &&
+        (await deps.store.getPlanRun(uninstall.destroyPlanRunId)) === undefined
+        ? SCHEDULED_DESTROY_BLOCKED_REASONS.planMissing
+        : SCHEDULED_DESTROY_BLOCKED_REASONS.planFailed);
+    return "blocked";
+  }
   if (attempt > MAX_SCHEDULED_DESTROY_ATTEMPTS) {
     await block(
       deps,
@@ -497,7 +513,14 @@ async function createTeardownPlan(
       return "waiting";
     }
   }
-  const planRunId = scheduledDestroyRunId("plan", uninstall.id, attempt);
+  let planRunId: string;
+  try {
+    planRunId = approval ? appExecutionPlanRunId(approval)
+      : scheduledDestroyRunId("plan", uninstall.id, attempt);
+  } catch {
+    await block(deps, capsule, uninstall, SCHEDULED_DESTROY_BLOCKED_REASONS.planRefused);
+    return "blocked";
+  }
   // Marker first: once this commits, other ticks wait for this exact Plan id
   // instead of minting another teardown for the same request.
   const marked = await deps.capsules.advanceCapsuleUninstall(
@@ -514,7 +537,8 @@ async function createTeardownPlan(
     response = await deps.controller.createCapsuleDestroyPlan(
       capsule.id,
       { actor },
-      { planRunId, origin: { kind: "scheduled_uninstall", uninstallId: uninstall.id } },
+      { planRunId, origin: { kind: "scheduled_uninstall", uninstallId: uninstall.id },
+        ...(approval ? { appExecutionApproval: approval } : {}) },
     );
   } catch (error) {
     if (!isPermanentRefusal(error) || !marked.uninstall) throw error;

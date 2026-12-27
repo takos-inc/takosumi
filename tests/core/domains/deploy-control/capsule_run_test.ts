@@ -1394,6 +1394,73 @@ test("capsule plan dispatch carries sourceArchive + stateScope at the current ge
   expect(run.baseStateGeneration).toEqual(0);
 });
 
+test("app execution review is saved privately on one exact Plan and omitted from Runner dispatch", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  const seeded = await seedRunnableCapsuleModel(store, { environment: "preview" });
+  const { InMemoryAppOwnershipStore } = await import("../../../../core/domains/app-ownership/store.ts");
+  const appOwnership = new InMemoryAppOwnershipStore(store);
+  const owner = seeded.workspace.ownerUserId!;
+  expect(await appOwnership.initializeOwnershipIfMissing({
+    capsuleId: seeded.capsule.id, ownerAccountId: owner, ownershipEpoch: 1,
+    managementState: "active", managementEpoch: 1,
+    storageRoot: `apps/${seeded.capsule.id}`,
+  })).toBe(true);
+  const profile = multiProviderRunnerProfile();
+  const runner = recordingRunner();
+  const controller = controllerWith(store, runner, { appOwnership,
+    runnerProfiles: [profile], defaultRunnerProfileId: profile.id });
+  const management = (await store.getWorkspaceManagement(seeded.workspace.id))!;
+  const approval: import("takosumi-contract/capsules").AppExecutionApproval = {
+    reviewId: `aer_1798330000000_${"a".repeat(32)}_${"b".repeat(64)}`,
+    action: "plan", operation: "create", actor: owner,
+    workspaceId: seeded.workspace.id, workspaceManagementEpoch: management.managementEpoch,
+    capsuleId: seeded.capsule.id, ownershipEpoch: 1, appManagementEpoch: 1,
+    runnerProfileId: profile.id, baseStateGeneration: 0, currentStateVersionId: null,
+    computeProvider: "operator", priceReviewId: "price_review_1",
+  };
+  const { planRun } = await controller.createCapsulePlan(seeded.capsule.id, { actor: owner },
+    { appExecutionApproval: approval });
+  expect(planRun.id).toBe(`plan_${"b".repeat(64)}`);
+  expect(planRun.runnerAssignment).toBeUndefined();
+  expect((await store.getPlanRun(planRun.id))?.runnerAssignment?.appExecutionApproval).toEqual(approval);
+  expect((await store.getPlanRunInputs(planRun.id))?.runnerAssignment?.appExecutionApproval).toEqual(approval);
+  expect(runner.planJobs).toHaveLength(1);
+  expect(runner.planJobs[0]?.planRun.runnerAssignment?.appExecutionApproval).toBeUndefined();
+  expect(JSON.stringify(runner.planJobs[0])).not.toContain(approval.reviewId);
+  const replay = await controller.createCapsulePlan(seeded.capsule.id, { actor: owner },
+    { appExecutionApproval: approval });
+  expect(replay.planRun.id).toBe(planRun.id);
+  expect(runner.planJobs).toHaveLength(1);
+  const applied = await controller.createApplyRun({ planRunId: planRun.id,
+    expected: applyExpectedGuardFromPlanRun(planRun) }, { actor: owner });
+  expect(applied.applyRun.status).toBe("succeeded");
+  expect(runner.applyJobs[0]?.planRun.runnerAssignment?.appExecutionApproval).toBeUndefined();
+  expect(JSON.stringify(runner.applyJobs[0])).not.toContain(approval.reviewId);
+  expect((await controller.createCapsulePlan(seeded.capsule.id, { actor: owner },
+    { appExecutionApproval: approval })).planRun.id).toBe(planRun.id);
+  expect(runner.planJobs).toHaveLength(1);
+  await expect(controller.createCapsulePlan(seeded.capsule.id, { actor: owner }, {
+    appExecutionApproval: { ...approval,
+      reviewId: `aer_1798330000000_${"a".repeat(32)}_${"c".repeat(64)}`,
+      baseStateGeneration: 1 },
+  })).rejects.toMatchObject({ details: { reason: "app_execution_approval_mismatch" } });
+  const current = (await store.getCapsule(seeded.capsule.id))!;
+  const configuration = { targetInstallConfigId: "wrong_config", sourceSnapshotId: seeded.snapshot.id,
+    modulePath: ".", compatibilityRunId: "ccr_1234567890abcdef",
+    planRunId: "plan_1234567890abcdef" };
+  await expect(controller.createCapsulePlan(seeded.capsule.id, { actor: owner }, {
+    sourceSnapshotId: seeded.snapshot.id,
+    planRunId: configuration.planRunId,
+    origin: { kind: "configuration" },
+    appExecutionApproval: { ...approval, action: "configuration", operation: "update",
+      reviewId: `aer_1798330000000_${"a".repeat(32)}_${"e".repeat(64)}`,
+      baseStateGeneration: current.currentStateGeneration,
+      currentStateVersionId: current.currentStateVersionId ?? null,
+      configuration },
+  })).rejects.toMatchObject({ details: { reason: "app_execution_approval_mismatch" } });
+  expect(runner.planJobs).toHaveLength(1);
+});
+
 test("private Run file grants are minted only for winning capsule Plan, Apply, and Destroy leases", async () => {
   const mints: Array<{
     scope: { workspaceId: string; capsuleId: string; environment: string; slot: string };

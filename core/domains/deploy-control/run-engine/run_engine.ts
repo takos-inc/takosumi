@@ -68,10 +68,13 @@ import {
   type PrivateRunFileRefreshOwner,
 } from "../../../shared/private_run_file_refresh.ts";
 import type {
+  AppExecutionApproval,
   CapsuleCompatibilityReport,
   CapsuleProviderRequirement,
   CapsuleRootProviderRequirement,
 } from "takosumi-contract/capsules";
+import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
+import { appExecutionPlanRunId, assertAppExecutionApproval, runnerVisibleCapsule, runnerVisiblePlanRun } from "../app_execution_approval.ts";
 import {
   capsuleScopeRef,
 } from "takosumi-contract/capsules";
@@ -587,6 +590,7 @@ export { destroyRuntimeInputNonce } from "../plan_resolution.ts";
 
 /** Private preparation context assembled by RunEngine for lifecycle flows. */
 interface RunEnginePlanRunInternalContext {
+  readonly appExecutionApproval?: AppExecutionApproval;
   readonly sourceSyncPlan?: SourceSyncPlanAdmission;
   readonly rollbackInstallConfig?: PlanRun["rollbackInstallConfig"];
   readonly destroyConnectionRecovery?: PlanRun["destroyConnectionRecovery"];
@@ -1788,6 +1792,7 @@ function corePlanElapsedDiagnostic(timings: CorePlanElapsedTimings): RunDiagnost
  * carry `runGroupId`, which reads project unchanged.)
  */
 export interface CreateCapsulePlanInternal {
+  readonly appExecutionApproval?: AppExecutionApproval;
   readonly sourceSyncPlan?: SourceSyncPlanAdmission;
   /** Build and admit this Plan only while the Capsule has no applied state. */
   readonly requireInitialState?: true;
@@ -2924,7 +2929,8 @@ export class RunEngine {
     if (internal.planRunId !== undefined) {
       requireNonEmptyString(internal.planRunId, "planRunId");
     }
-    const planRunId = internal.planRunId ?? this.#newId("plan");
+    const planRunId = internal.planRunId ?? (internal.appExecutionApproval
+      ? appExecutionPlanRunId(internal.appExecutionApproval) : this.#newId("plan"));
     const sourceSnapshotId =
       legacySourcelessDestroyRecovery
         ? undefined
@@ -2960,7 +2966,37 @@ export class RunEngine {
     const lifecycleActions =
       internal.lifecycleActions ?? genericRootDispatch?.lifecycleActions;
     const appOwnership = capsule ? await this.#appOwnership?.getOwnership(capsule.id) : undefined;
+    if (internal.appExecutionApproval) {
+      assertAppExecutionApproval(internal.appExecutionApproval, {
+        actor: context.actor,
+        workspaceId,
+        workspaceManagementEpoch: expectedWorkspaceManagementAuthority?.managementEpoch,
+        capsuleId: requestCapsuleId,
+        ownerAccountId: appOwnership?.ownerAccountId,
+        ownershipEpoch: appOwnership?.ownershipEpoch,
+        appManagementEpoch: appOwnership?.managementEpoch,
+        managementState: appOwnership?.managementState,
+        operation,
+        ...(internal.origin ? { origin: internal.origin } : {}),
+        runnerProfileId: profile.id,
+        computeProvider: this.#runnerExecutors.get(profile.executorId)?.computeProvider === "customer" ||
+          selfManagedRunner(this.#runnerExecutors.get(profile.executorId)) ? "customer" : "operator",
+        baseStateGeneration,
+        currentStateVersionId: capsule?.currentStateVersionId ?? null,
+        automatic: internal.autoApplyRequested === true || internal.driftCheck === true,
+      });
+      if (context.actorOwnershipEpoch !== undefined &&
+          context.actorOwnershipEpoch !== internal.appExecutionApproval.ownershipEpoch) {
+        throw new OpenTofuControllerError("failed_precondition", "The app owner changed before Plan creation.",
+          { reason: "app_execution_approval_mismatch" });
+      }
+    }
     const customer = this.#runnerExecutors.get(profile.executorId)?.customerOwnerAccountId;
+    if (internal.appExecutionApproval?.computeProvider === "customer" && !customer) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The reviewed customer Runner is not owned by this app.",
+        { reason: "app_execution_approval_mismatch" });
+    }
     if (customer !== undefined && (typeof customer !== "string" || !customer.trim() || customer !== appOwnership?.ownerAccountId ||
       appOwnership.managementState !== "active" || !this.#runnerProfilesById.has(profile.id))) {
       throw new OpenTofuControllerError("failed_precondition", "Runner is not available to this app owner.");
@@ -2975,6 +3011,7 @@ export class RunEngine {
     const runnerAssignment = {
       runnerProfileId: profile.id, executorId: profile.executorId, selfManaged: selfManagedRunner(this.#runnerExecutors.get(profile.executorId)),
       ...(connectionTarget ? { connectionBacked: true as const } : {}),
+      ...(internal.appExecutionApproval ? { appExecutionApproval: internal.appExecutionApproval } : {}),
     };
     const planRunInputs: PlanRunInputs = {
       runnerAssignment,
@@ -3426,6 +3463,7 @@ export class RunEngine {
       | "expectedWorkspaceManagementAuthority"
       | "origin"
       | "destroyProviderConnectionReplacements"
+      | "appExecutionApproval"
     > = {},
   ): Promise<PlanRunResponse> {
     return await this.#createCapsulePlanRun(capsuleId, true, context, internal);
@@ -3470,6 +3508,65 @@ export class RunEngine {
     internal: CreateCapsulePlanInternal = {},
   ): Promise<PlanRunResponse> {
     requireNonEmptyString(capsuleId, "capsuleId");
+    const appExecutionApproval = internal.appExecutionApproval;
+    if (appExecutionApproval) {
+      if ((appExecutionApproval.action === "retry-initial") !==
+        (internal.requireInitialState === true &&
+          internal.requireCurrentCompatibilityReport === true)) {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The app execution review belongs to another Plan flow.",
+          { reason: "app_execution_approval_mismatch" });
+      }
+      const approvedPlanRunId = internal.planRunId ?? appExecutionPlanRunId(appExecutionApproval);
+      internal = { ...internal, planRunId: approvedPlanRunId };
+      context = { ...context,
+        actorOwnershipEpoch: context.actorOwnershipEpoch ?? appExecutionApproval.ownershipEpoch };
+      const existing = await this.#store.getPlanRun(approvedPlanRunId);
+      if (existing) {
+        if (existing.workspaceId !== appExecutionApproval.workspaceId ||
+          existing.capsuleId !== capsuleId || existing.createdBy !== context.actor ||
+          existing.baseStateGeneration === undefined ||
+          context.actorOwnershipEpoch !== appExecutionApproval.ownershipEpoch ||
+          stableStringify(existing.runnerAssignment?.appExecutionApproval ?? null) !==
+            stableStringify(appExecutionApproval)) {
+          throw new OpenTofuControllerError("failed_precondition",
+            "The app execution review no longer matches this Plan.",
+            { reason: "app_execution_approval_mismatch" });
+        }
+        const ownership = await this.#appOwnership?.getOwnership(capsuleId);
+        const management = await this.#captureWorkspaceManagementAuthority(existing.workspaceId);
+        assertAppExecutionApproval(appExecutionApproval, {
+          actor: context.actor,
+          workspaceId: existing.workspaceId,
+          workspaceManagementEpoch: management.managementEpoch,
+          capsuleId,
+          ownerAccountId: ownership?.ownerAccountId,
+          ownershipEpoch: ownership?.ownershipEpoch,
+          appManagementEpoch: ownership?.managementEpoch,
+          managementState: ownership?.managementState,
+          operation: existing.operation,
+          ...(existing.origin ? { origin: existing.origin } : {}),
+          runnerProfileId: existing.runnerProfileId,
+          computeProvider: existing.runnerAssignment?.selfManaged === true ? "customer" : "operator",
+          baseStateGeneration: existing.baseStateGeneration,
+          currentStateVersionId: existing.capsuleCurrentStateVersionId ?? null,
+          automatic: existing.autoApplyRequested === true || existing.driftCheck === true,
+        });
+        if (existing.status !== "queued") return { planRun: publicPlanRun(existing) };
+        const current = await this.#requireCapsule(capsuleId);
+        if (current.currentStateGeneration !== appExecutionApproval.baseStateGeneration ||
+          (current.currentStateVersionId ?? null) !== appExecutionApproval.currentStateVersionId) {
+          throw new OpenTofuControllerError("failed_precondition",
+            "The app state changed before the reviewed Plan could be resumed.",
+            { reason: "app_execution_approval_mismatch" });
+        }
+        if (existing.origin?.kind === "scheduled_uninstall") {
+          await this.#requireScheduledUninstallAuthorization(current);
+        }
+        return await this.#dispatchPreparedPlanRun({ planRun: existing,
+          profile: await this.#requireRunnerProfile(existing.runnerProfileId) });
+      }
+    }
     if (!destroy && internal.destroyProviderConnectionReplacements !== undefined) {
       throw new OpenTofuControllerError("invalid_argument", "Connection recovery is available only for a new destroy Plan.");
     }
@@ -3499,7 +3596,8 @@ export class RunEngine {
     let expectedCapsulePlanAuthority = internal.expectedCapsulePlanAuthority;
     const requiredState = internal.requiredCurrentState;
     const requiresStateCheck = internal.requireInitialState || requiredState !== undefined;
-    const requiresPlanFence = requiresStateCheck || requiredReportId !== undefined;
+    const requiresPlanFence = requiresStateCheck || requiredReportId !== undefined ||
+      internal.appExecutionApproval !== undefined;
     if (requiresPlanFence) {
       if (requiresStateCheck && (capsule.currentStateVersionId !== requiredState?.id ||
           capsule.currentStateGeneration !== (requiredState?.generation ?? 0))) {
@@ -3628,6 +3726,9 @@ export class RunEngine {
         capsule,
         runnerProfile,
         context,
+        ...(internal.origin ? { origin: internal.origin } : {}),
+        ...(internal.appExecutionApproval
+          ? { appExecutionApproval: internal.appExecutionApproval } : {}),
         ...(internal.origin === undefined && internal.planRunId !== undefined ? { planRunId: internal.planRunId } : {}),
         ...(workspaceManagementAuthority
           ? { expectedWorkspaceManagementAuthority: workspaceManagementAuthority }
@@ -3720,6 +3821,40 @@ export class RunEngine {
               compatibilityExecutionAuthorityEpoch,
             ),
           );
+    const approvalConfiguration = internal.appExecutionApproval?.configuration;
+    if (internal.appExecutionApproval?.action === "configuration") {
+      const suffix = approvalConfiguration && /^plan_([0-9a-f]{16})$/u.exec(approvalConfiguration.planRunId)?.[1];
+      const compatibilityRun = approvalConfiguration
+        ? await this.#store.getCompatibilityCheckRun(approvalConfiguration.compatibilityRunId)
+        : undefined;
+      if (!approvalConfiguration || !suffix || destroy ||
+        approvalConfiguration.targetInstallConfigId !== installConfig.id ||
+        approvalConfiguration.sourceSnapshotId !== snapshot.id ||
+        approvalConfiguration.modulePath !== normalizeCompatibilityReportModulePath(modulePath) ||
+        approvalConfiguration.planRunId !== internal.planRunId ||
+        approvalConfiguration.compatibilityRunId !== `ccr_${suffix}` ||
+        internal.sourceSnapshotId !== snapshot.id ||
+        internal.compatibilityReportId !== `caprep_${suffix}` ||
+        compatibilityReport?.id !== `caprep_${suffix}` ||
+        compatibilityReport.capsuleId !== undefined ||
+        compatibilityRun?.type !== "compatibility_check" ||
+        compatibilityRun.id !== approvalConfiguration.compatibilityRunId ||
+        compatibilityRun.workspaceId !== capsule.workspaceId ||
+        compatibilityRun.sourceId !== source.id ||
+        compatibilityRun.sourceSnapshotId !== snapshot.id ||
+        compatibilityRun.compatibilityReportId !== compatibilityReport.id ||
+        compatibilityRun.createdBy !==
+          `capsule-configuration-plan:${installConfig.id}:${suffix}` ||
+        compatibilityRun.status !== "succeeded") {
+        throw new OpenTofuControllerError("failed_precondition",
+          "The app configuration review no longer matches this Plan.",
+          { reason: "app_execution_approval_mismatch" });
+      }
+    } else if (approvalConfiguration) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The app configuration review belongs to another action.",
+        { reason: "app_execution_approval_mismatch" });
+    }
     const appliedDestroyProviderScope = hasAppliedDestroyProviderEvidence(appliedPlan) &&
       snapshot.id === appliedPlan.sourceSnapshotId
       ? { appliedDestroyProviderScope: true as const }
@@ -3791,6 +3926,8 @@ export class RunEngine {
           ? { destroyReceiptBindingProof: destroyProviderSelection.destroyReceiptBindingProof }
           : {}),
         ...(internal.planRunId ? { planRunId: internal.planRunId } : {}),
+        ...(internal.appExecutionApproval
+          ? { appExecutionApproval: internal.appExecutionApproval } : {}),
         ...(internal.sourceSyncPlan ? { sourceSyncPlan: internal.sourceSyncPlan } : {}),
         baseStateGeneration,
         ...(compatibilityReport
@@ -4872,6 +5009,8 @@ export class RunEngine {
     readonly capsule: Capsule;
     readonly runnerProfile: RunnerProfile;
     readonly context: DeployControlActorContext;
+    readonly appExecutionApproval?: AppExecutionApproval;
+    readonly origin?: RunPlanOrigin;
     readonly planRunId?: string;
     readonly expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority;
     readonly lifecycleActions?: InstallConfig["lifecycleActions"];
@@ -4972,6 +5111,8 @@ export class RunEngine {
             }
           : {}),
         ...(input.planRunId === undefined ? {} : { planRunId: input.planRunId }),
+        ...(input.appExecutionApproval ? { appExecutionApproval: input.appExecutionApproval } : {}),
+        ...(input.origin ? { origin: input.origin } : {}),
         baseStateGeneration: capsule.currentStateGeneration,
         legacySourcelessDestroyRecovery: true,
         genericRootDispatch: {
@@ -9174,7 +9315,7 @@ export class RunEngine {
       ) => {
         if (dispatch.sourceBuild) assertSourceBuildAllowed(this.#runQuota);
         const job = {
-          planRun: effectiveRunning,
+          planRun: runnerVisiblePlanRun(effectiveRunning),
           runnerProfile: profile,
           variables,
           ...(providerInstallationPolicy
@@ -11130,7 +11271,7 @@ export class RunEngine {
     const result = await runner.apply(
       {
         applyRun: running,
-        planRun,
+        planRun: runnerVisiblePlanRun(planRun),
         planArtifact,
         runnerProfile: profile,
         ...(providerInstallationPolicy ? { providerInstallationPolicy } : {}),
@@ -12584,9 +12725,9 @@ export class RunEngine {
             runner,
             {
               applyRun: effectiveRunning,
-              planRun,
+              planRun: runnerVisiblePlanRun(planRun),
               planArtifact: planRun.planArtifact!,
-              capsule,
+              capsule: runnerVisibleCapsule(capsule),
               runnerProfile: profile,
               executionEvidenceAuthority,
               executionEvidenceCommit,
@@ -13538,6 +13679,11 @@ function scheduledUninstallPlanIdentity(
   const legacy = planRun.createdBy === "system:scheduled-uninstall";
   if (origin?.kind !== "scheduled_uninstall" && !legacy) return undefined;
   const uninstall = capsule.uninstall;
+  const approval = uninstall?.requester?.appExecutionApproval;
+  const expectedPlanId = approval && approval.action === "uninstall"
+    ? appExecutionPlanRunId(approval)
+    : uninstall ? `plan_${uninstall.id.replace(/[^0-9a-zA-Z]/gu, "")}a${uninstall.destroyAttempts ?? 1}`
+      : undefined;
   if (
     planRun.operation !== "destroy" || capsule.status !== "uninstalled" ||
     uninstall === undefined || uninstall.phase === "cancelled" || uninstall.blockedReason !== undefined ||
@@ -13545,7 +13691,10 @@ function scheduledUninstallPlanIdentity(
     (origin?.kind === "scheduled_uninstall" && (
       origin.uninstallId !== uninstall.id ||
       planRun.createdBy !== (ownerAccountId ?? "system:scheduled-uninstall") ||
-      planRun.id !== `plan_${uninstall.id.replace(/[^0-9a-zA-Z]/gu, "")}a${uninstall.destroyAttempts ?? 1}`
+      planRun.id !== expectedPlanId ||
+      (approval && (uninstall.destroyAttempts !== 1 ||
+        stableStringify(planRun.runnerAssignment?.appExecutionApproval ?? null) !==
+          stableStringify(approval)))
     ))
   ) {
     throw new OpenTofuControllerError(
