@@ -74,9 +74,13 @@ describe("page errors stay inside the page", () => {
     const boundary = read("components/RouteErrorBoundary.tsx");
     expect(boundary).toContain("() => `${location.pathname}${location.search}`");
     expect(boundary).toContain("props.reset()");
-    expect(boundary).toContain("reloadForStaleAsset(props.error)");
+    // Only the outer route may opt into a verified replacement build. A
+    // navigation away must cancel that check before it can reload the page.
+    expect(boundary).toContain("reloadForStaleAsset(props.error, true)");
+    expect(boundary).toContain("cancelDashboardRecovery(props.error)");
     const rootBoundary = read("components/ErrorBoundary.tsx");
     expect(rootBoundary).toContain("reloadForStaleAsset(err)");
+    expect(rootBoundary).not.toContain("reloadForStaleAsset(err, true)");
     expect(rootBoundary).toContain("createOfflineState()");
     expect(rootBoundary).toContain("props.err instanceof OfflineRouteError");
     expect(rootBoundary).toContain("cancelDashboardRecovery(props.err)");
