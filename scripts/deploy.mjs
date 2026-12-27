@@ -645,6 +645,11 @@ if (selected === CUSTOMER_CONTAINER) {
   await runCustomerStaging(process.argv.slice(3));
   process.exit(0);
 }
+if (selected === CUSTOMER_ATTACH && process.argv[3] === "restore") {
+  const { restoreCustomerStaging } = await import("./customer-container-staging.ts");
+  await restoreCustomerStaging(process.argv.slice(4));
+  process.exit(0);
+}
 if (selected === CUSTOMER_ATTACH) {
   const { runPlatformCustomerRunnerActivation } = await import("./platform-worker-release.ts");
   await runPlatformCustomerRunnerActivation(process.argv.slice(3));

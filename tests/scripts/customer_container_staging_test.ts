@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ProviderConnection } from "takosumi-contract";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { validateCloudflareContainerConnection } from "../../providers/cloudflare/container-launch.ts";
-import { customerStagingPin, customerStagingWorkers, hasNoCustomerWorkerRoutes, runCustomerStaging } from "../../scripts/customer-container-staging.ts";
+import { customerRestoreScope, customerStagingPin, customerStagingWorkers, hasNoCustomerWorkerRoutes, runCustomerStaging } from "../../scripts/customer-container-staging.ts";
 
 const accountId = "b".repeat(32);
 const connection: ProviderConnection = {
@@ -78,4 +78,36 @@ test("private staging deploy has no production mode or anonymous create", async 
     ["plan", "--pin", "/unread", "--production"], ["host", "--pin", "/unread", "--confirmation", "x", "--reviewer", "yes"]]) {
     await expect(runCustomerStaging(args)).rejects.toThrow("arguments");
   }
+});
+
+test("disconnect restores only unchanged staging settings with matching sealed artifacts", async () => {
+  const pin = await profile();
+  const entry = "sha256:" + "5".repeat(64), executor = "sha256:" + "6".repeat(64);
+  const text = (name: string, value: string) => ({ name, type: "plain_text", text: value });
+  const baseline = [
+    text("TAKOSUMI_ENVIRONMENT", "staging"), text("TAKOSUMI_DEFAULT_RUNNER_PROFILE_ID", "opentofu-default"),
+    text("TAKOSUMI_TAKOFORM_RUNNER_IMAGE", "ghcr.io/takos-inc/takosumi-runner@" + executor),
+    { name: "TAKOSUMI_CONTROL_DB", type: "d1", id: "11111111-2222-3333-4444-555555555555" },
+  ];
+  const prior = { resources: { script_runtime: { migration_tag: "v9" }, bindings: [
+    ...baseline, text("TAKOSUMI_ENABLED_RUNNER_PROFILES", "opentofu-default"),
+  ] } };
+  const attached = [
+    ...baseline, text("TAKOSUMI_ENABLED_RUNNER_PROFILES", "opentofu-default," + pin.profileId),
+    text("TAKOSUMI_CUSTOMER_RUNNERS", JSON.stringify([pin])),
+    { name: "CUSTOMER_RUNNER_CLOUD_HOST", type: "service", service: "takosumi-customer-container-staging" },
+  ];
+  const pins = [text("TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", entry), text("TAKOSUMI_RUNNER_ARTIFACT_DIGEST", entry),
+    text("TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST", executor)];
+  const scope = (bindings: unknown[]) => customerRestoreScope({
+    annotations: { "workers/message": "takosumi-platform-staging-code " + entry },
+    resources: { ...prior.resources, bindings },
+  }, prior, accountId);
+  expect(scope(attached).profileId).toBe(pin.profileId);
+  expect(scope([...attached, ...pins]).profileId).toBe(pin.profileId);
+  expect(() => scope([...attached, pins[1]])).toThrow("restore_artifacts");
+  expect(() => scope([...attached, pins[0], pins[1], { ...pins[2], text: entry }])).toThrow("restore_artifacts");
+  expect(() => scope([...attached, text("UNREVIEWED", "1")])).toThrow("restore_profiles");
+  expect(() => scope(attached.map(item => item.name === "TAKOSUMI_DEFAULT_RUNNER_PROFILE_ID"
+    ? text(item.name, pin.profileId) : item))).toThrow("restore_delta");
 });

@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { createWorkerServiceApp } from "../../../worker/src/worker_service.ts";
+import ownerEntry from "../../../deploy/cloudflare/customer-runner-authority-entry.ts";
+import { createCustomerRunnerHost, type CustomerRunnerHostContext,
+  type CustomerRunnerHostEnv } from "../../../deploy/cloudflare/customer-runner-host.ts";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
@@ -269,6 +273,89 @@ test("deployment-only Cloudflare connection needs explicit private host mode on 
   expect(() => cloudflareCustomerRunnerAuthorityFor({ TAKOSUMI_CONTROL_DB: db,
     TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify({ ...pin,
       launchAuthority: "credential-upgrade" }) })).toThrow();
+});
+
+test("private Cloudflare offer boots with external compute, stays opt-in and survives revocation", async () => {
+  const { db, store, connection } = await seedD1();
+  const accountId = "a".repeat(32);
+  const verified = { ...connection, scopeHints: {
+    providerSettings: { accountId, workersSubdomain: "customer" },
+    moduleInputDefaults: { cloudflare_account_id: accountId, cloudflare_workers_subdomain: "customer" },
+  } };
+  await store.putConnection(verified);
+  const target = { ownerAccountId: OWNER, workspaceId: WORKSPACE, connectionId: CONNECTION_ID,
+    executorId: "customer.cloudflare", imageDigest: "sha256:" + "8".repeat(64) };
+  const revision = await stableJsonDigest(verified);
+  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
+  const pin: CustomerCloudflareRunnerEnvPin = {
+    kind: "cloudflare", ...target, profileId, accountId, imageName: "runner", instance: "standard-1",
+    serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST", label: "Cloudflare Containers",
+    launchAuthority: "private-container-host-v1",
+  };
+  const ownerEnv = { TAKOSUMI_CONTROL_DB: db, TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(pin) };
+  const calls: string[] = [];
+  class Base { constructor(_ctx: CustomerRunnerHostContext, _env: CustomerRunnerHostEnv) {} }
+  const Host = createCustomerRunnerHost(Base);
+  const host = new Host({
+    container: { images: { runner: "registry.cloudflare.com/" + accountId + "/staged@" + target.imageDigest },
+      running: false,
+      start() { throw new Error("discovery must not start a guest"); },
+      getTcpPort() { throw new Error("no guest"); },
+      async destroy() { throw new Error("no guest"); } },
+    storage: {} as CustomerRunnerHostContext["storage"],
+  }, {
+    CUSTOMER_RUNNER_OWNER: { fetch: request => ownerEntry.fetch(request, ownerEnv) },
+    CUSTOMER_RUNNER_ACCOUNT_ID: accountId, CUSTOMER_RUNNER_LAUNCH_AUTHORITY: "private-container-host-v1",
+    CUSTOMER_RUNNER_INSTANCE: "standard-1", CUSTOMER_RUNNER_IMAGE_NAME: "runner",
+    CUSTOMER_RUNNER_IMAGE_DIGEST: target.imageDigest, CUSTOMER_RUNNER_ENABLE_INTERNET: "true",
+  });
+  const raw = {
+    TAKOSUMI_CONTROL_DB: db, TAKOSUMI_CONTROL_D1_SCHEMA_MODE: "predeployed",
+    TAKOSUMI_DEPLOY_CONTROL_TOKEN: "control-test-only", TAKOSUMI_ENVIRONMENT: "test", TAKOSUMI_DEV_MODE: "1",
+    TAKOSUMI_SECRET_STORE_PASSPHRASE: "synthetic-integration-passphrase-".repeat(2),
+    TAKOSUMI_TAKOFORM_RUNNER_MODE: "required",
+    TAKOSUMI_TAKOFORM_RUNNER_IMAGE: "ghcr.io/takos-inc/takosumi-runner@" + authority.executorArtifact.digest,
+    TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS: JSON.stringify([
+      { id: "host-staging", label: "Takoserver", endpoint: "https://example-host.test", autoConnect: true },
+    ]),
+    TAKOSUMI_ENABLED_RUNNER_PROFILES: "opentofu-default," + profileId,
+    TAKOSUMI_DEFAULT_RUNNER_PROFILE_ID: "opentofu-default",
+    TAKOSUMI_EXECUTION_HOST: { async fetch() { throw new Error("no paid dispatch during setup"); } },
+    TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([pin]),
+    CUSTOMER_RUNNER_CLOUD_HOST: { async fetch(request: Request) {
+      calls.push(new URL(request.url).pathname.split("/").at(-1)!);
+      return host.fetch(request);
+    } },
+  };
+  expect(() => composeTakoserverHostedWorkerEnv(raw as unknown as CloudflareWorkerEnv))
+    .toThrow("requires release pins");
+  const env = composeTakoserverHostedWorkerEnv({ ...raw, ...releasePinEnv() } as unknown as CloudflareWorkerEnv);
+  const options = deployControlServiceOptions(env);
+  const { operations } = await createWorkerServiceApp(env, "takosumi-api", {
+    ...options, operatorInstallConfigs: [],
+  });
+  const profiles = async (subject: string) =>
+    (await operations.listRunnerProfiles(subject, WORKSPACE)).runnerProfiles.map(p => p.id);
+  const registrations = operations.runnerRegistrations!;
+  expect(await profiles(OWNER)).toEqual(["opentofu-default"]);
+  expect((await registrations.list("another", WORKSPACE)).options).toEqual([]);
+  expect(calls).toEqual([]);
+  const available = await registrations.list(OWNER, WORKSPACE);
+  expect(available.options).toHaveLength(1);
+  expect(calls).toEqual(["verify"]);
+  expect(available.registrations).toHaveLength(0);
+  const option = available.options[0]!;
+  const added = await registrations.register({ subject: OWNER, workspaceId: WORKSPACE,
+    connectionId: CONNECTION_ID, hostOptionId: option.hostOptionId,
+    expectedConnectionRevision: option.expectedConnectionRevision, acceptedCustomerComputeCost: true });
+  expect((await profiles(OWNER)).sort()).toEqual([profileId, "opentofu-default"].sort());
+  expect(await profiles("another")).toEqual(["opentofu-default"]);
+  expect(await registrations.remove({ subject: OWNER, id: added.registration.id,
+    expectedRevision: added.registration.revision })).toBe(true);
+  expect(await profiles(OWNER)).toEqual(["opentofu-default"]);
+  expect(calls.every(c => c === "verify")).toBe(true);
+  expect((await db.prepare("select * from connection_runner_launches").all()).results).toEqual([]);
+  expect((await db.prepare("select * from customer_runner_task_approvals").all()).results).toEqual([]);
 });
 
 // Keep union export type-checked for callers importing CustomerRunnerEnvPin.

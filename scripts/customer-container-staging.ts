@@ -321,3 +321,83 @@ export async function runCustomerStaging(args: string[]) {
     throw new Error("customer_staging_inspect_state");
   }
 }
+
+/** Remove only the most recent, unadopted private execution offer.
+ * Restore the immutable version that was serving immediately beforehand.
+ * This does not edit any bindings, registrations, or data in place. */
+export async function restoreCustomerStaging(args: string[]) {
+  const [failed, previous, reviewer] = args;
+  const id = process.env.CLOUDFLARE_ACCOUNT_ID, token = process.env.CLOUDFLARE_API_TOKEN;
+  check(args.length === 3 && failed && previous && uuid.test(failed) && uuid.test(previous) &&
+    failed !== previous && reviewer && /^operator:[a-zA-Z0-9._@-]{3,128}$/u.test(reviewer) &&
+    id && /^[a-f0-9]{32}$/u.test(id) && token && /^[!-~]{1,4096}$/u.test(token), "restore_arguments");
+  const get = reader(id, token);
+  const scope = "/workers/scripts/" + platform;
+  const fence = async () => {
+    const deployments = rows(row(await get(scope + "/deployments")).deployments);
+    for (const [index, wanted] of [failed, previous].entries()) {
+      const versions = rows(deployments[index]?.versions);
+      check(versions.length === 1 && versions[0]?.version_id === wanted &&
+        versions[0].percentage === 100, "restore_traffic");
+    }
+  };
+  await fence();
+  const [now, prior] = await Promise.all([failed, previous].map(v => get(scope + "/versions/" + v).then(row)));
+  check(now?.id === failed && prior?.id === previous && typeof now.number === "number" &&
+    prior.number === now.number - 1, "restore_history");
+  for (const version of [now, prior]) {
+    const annotations = row(version.annotations);
+    check(/^takosumi-platform-staging-code sha256:[a-f0-9]{64}$/u.test(String(annotations["workers/message"])) &&
+      /^tks-stg-code-[a-f0-9]{32}$/u.test(String(annotations["workers/tag"])), "restore_tag");
+  }
+  const { databaseId, profileId } = customerRestoreScope(now, prior, id);
+  const query = rows(await get("/d1/database/" + databaseId + "/query", {
+    sql: "select count(*) AS count from customer_runner_registrations where profile_id=? and status='active'",
+    params: [profileId],
+  }));
+  check(query[0]?.success === true && rows(query[0].results)[0]?.count === 0, "active_registration");
+  await fence();
+  const result = spawnSync(join(root, "node_modules/.bin/wrangler"), [
+    "versions", "deploy", previous + "@100%", "--name", platform, "--yes",
+    "--message", "Restore staging before optional customer execution",
+  ], { cwd: import.meta.dir, encoding: "utf8", timeout: 120_000, env: {
+    HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR,
+    CI: "true", WRANGLER_SEND_METRICS: "false", WRANGLER_WRITE_LOGS: "false",
+    CLOUDFLARE_ACCOUNT_ID: id, CLOUDFLARE_API_TOKEN: token,
+  } });
+  check(result.status === 0 && (await active(get, platform)).id === previous, "restore_unknown");
+  console.log(JSON.stringify({ restored: previous, reviewer, disconnected: failed }));
+}
+
+export function customerRestoreScope(now: Row, prior: Row, id: string) {
+  const current = row(now.resources), former = row(prior.resources);
+  check(isDeepStrictEqual(current.script_runtime, former.script_runtime), "restore_runtime");
+  const before = rows(former.bindings), after = rows(current.bindings).map(value => ({ ...value }));
+  const catalog = one(after, "name", "TAKOSUMI_CUSTOMER_RUNNERS");
+  const binding = one(after, "name", "CUSTOMER_RUNNER_CLOUD_HOST");
+  check(binding.type === "service" && binding.service === host && catalog.type === "plain_text" &&
+    typeof catalog.text === "string" && one(before, "name", "TAKOSUMI_ENVIRONMENT").text === "staging" &&
+    one(before, "name", "TAKOSUMI_ENABLED_RUNNER_PROFILES").text === "opentofu-default", "restore_scope");
+  const raw = rows(JSON.parse(catalog.text));
+  const databaseId = one(before, "name", "TAKOSUMI_CONTROL_DB").id;
+  check(raw.length === 1 && raw[0]?.launchAuthority === mode && raw[0].accountId === id &&
+    raw[0].kind === "cloudflare" && raw[0].serviceBindingName === binding.name &&
+    typeof raw[0].profileId === "string" && /^oci-[0-9a-f]{64}$/u.test(raw[0].profileId) &&
+    typeof databaseId === "string" && uuid.test(databaseId), "restore_pin");
+  const enabled = one(after, "name", "TAKOSUMI_ENABLED_RUNNER_PROFILES");
+  const pins = ["TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST", "TAKOSUMI_RUNNER_ARTIFACT_DIGEST",
+    "TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST"];
+  const found = after.filter(item => pins.includes(String(item.name)));
+  if (found.length > 0) {
+    const digest = String(row(now.annotations)["workers/message"]).split(" ").at(-1)!;
+    const executor = String(one(before, "name", "TAKOSUMI_TAKOFORM_RUNNER_IMAGE").text).split("@").at(-1)!;
+    check(image.test(digest) && image.test(executor) && found.length === 3 &&
+      pins.every((key, i) => isDeepStrictEqual(one(after, "name", key),
+        { name: key, type: "plain_text", text: i === 2 ? executor : digest })), "restore_artifacts");
+  }
+  check(enabled.text === "opentofu-default," + raw[0].profileId &&
+    after.length === before.length + 2 + found.length, "restore_profiles");
+  enabled.text = "opentofu-default";
+  for (const item of before) check(isDeepStrictEqual(one(after, "name", item.name), item), "restore_delta");
+  return { databaseId, profileId: raw[0].profileId };
+}
