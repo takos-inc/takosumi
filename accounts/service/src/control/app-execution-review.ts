@@ -9,7 +9,18 @@ import { currentOperatorExecutionReviewFor } from "./install-plans.ts";
 import { currentAppCustomerAdmission, operatorAppProfile, executionReviewError } from "./app-runner-selection.ts";
 import { publicPlanActionResponse, type ControlDispatchContext } from "./shared.ts";
 
-const APPROVAL = "X-Takosumi-Execution-Approval";
+// A browser submits this value for verification. It is never an identity,
+// permission or trusted internal assertion.
+export const APP_EXECUTION_APPROVAL_HEADER = "x-takosumi-execution-approval";
+
+export function acceptsAppExecutionReview(method: string, pathname: string): boolean {
+  if (method === "DELETE") return /^\/api\/v1\/capsules\/[^/]+$/u.test(pathname);
+  return method === "POST" && (
+    /^\/api\/v1\/capsules\/[^/]+\/(?:retry-initial-plan|plan|configuration-plans|destroy-plan|uninstall)$/u.test(pathname) ||
+    /^\/api\/v1\/state-versions\/[^/]+\/rollback-plan(?:-if-current)?$/u.test(pathname)
+  );
+}
+
 const CONFIRMED = /^confirm:(aer_([0-9]{13})_([a-f0-9]{32})_[a-f0-9]{64})$/u;
 const VALID_MS = 5 * 60_000;
 const NO_STORE = { "cache-control": "no-store" };
@@ -86,7 +97,7 @@ export async function reviewAppExecution(
   configuration?: AppExecutionApproval["configuration"],
 ): Promise<AppExecutionApproval | Response | undefined> {
   const { request, operations: ops, session } = ctx;
-  const header = request.headers.get(APPROVAL);
+  const header = request.headers.get(APP_EXECUTION_APPROVAL_HEADER);
   const confirmed = header === null ? null : CONFIRMED.exec(header);
   if (header !== null && !confirmed) return changed(ctx);
   const unmetered = () => header === null ? undefined : changed(ctx);

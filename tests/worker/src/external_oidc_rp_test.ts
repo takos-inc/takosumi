@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { handlePlatformSharedAuthControlRequest, type CloudflareWorkerEnv } from "../../../deploy/platform/worker.ts";
+import { appExecutionFixture, capsuleId } from "../../helpers/deploy-control/app_execution_review_fixture.ts";
 import {
   EXTERNAL_OIDC_SESSION_COOKIE,
   EXTERNAL_OIDC_TX_COOKIE,
@@ -79,6 +81,38 @@ async function signIdToken(
     input,
   );
   return `${h}.${p}.${base64Url(new Uint8Array(sig))}`;
+}
+
+/** Exercise the actual header boundary between the RP and Accounts. */
+async function verifyPaidRetry(cookie: string, env: SharedAuthEnvironment) {
+  const subject = "tsub_alice_01";
+  const f = await appExecutionFixture(false, "operator", subject);
+  const url = PROD_ORIGIN + "/api/v1/capsules/" + capsuleId + "/retry-initial-plan";
+  const send = async (approval?: string, origin = PROD_ORIGIN) => {
+    const response = await handlePlatformSharedAuthControlRequest(new Request(url, {
+      method: "POST",
+      headers: {
+        cookie, origin, "content-type": "application/json", "idempotency-key": "retry:fixture",
+        "x-takosumi-platform-subject": "untrusted", "x-takosumi-internal-actor": "untrusted",
+        ...(approval ? { "X-Takosumi-Execution-Approval": approval } : {}),
+      },
+      body: JSON.stringify({ compatibilityReportId: "caprep_selected" }),
+    }), env as CloudflareWorkerEnv, { store: f.accounts, resolveOperations: async () => f.operations });
+    return response!;
+  };
+  const offer = await send();
+  expect(offer.status).toBe(409);
+  const { error } = await offer.json();
+  expect(error.code).toBe("app_execution_review_required");
+  const id = error.details.executionReview.reviewId;
+  expect((await send("confirm:" + id, "https://other.example.test")).status).toBe(403);
+  expect((await (await send("confirm:bad")).json()).error.code).toBe("app_execution_review_changed");
+  expect(f.approvals).toHaveLength(0);
+  await send("confirm:" + id);
+  expect(f.approvals).toHaveLength(1);
+  expect(f.approvals[0]).toMatchObject({
+    actor: subject, reviewId: id, action: "retry-initial", capsuleId,
+  });
 }
 
 describe("external OIDC RP mode (no env.HOSTED)", () => {
@@ -245,6 +279,8 @@ describe("external OIDC RP mode (no env.HOSTED)", () => {
     expect(await authenticateSharedAuthRequest(protectedRequest, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding }))).toEqual({ kind: "unauthenticated" });
     expect((await handleSharedAuthRouteRequest(sessionRequest, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding })))?.status).toBe(401);
     grantCurrent = true;
+
+    await verifyPaidRetry(sessionCookie, baseEnv({ TAKOSUMI_FEDERATED_ASSERTION_ISSUER: binding }));
 
     // 5. Logout revokes only the exact sealed grant before clearing cookies.
     const wrongOrigin = await handleSharedAuthRouteRequest(new Request(`${PROD_ORIGIN}/auth/oidc/logout`, {

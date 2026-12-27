@@ -87,6 +87,10 @@ import {
   type LegacyWorkspaceUse,
 } from "../../accounts/service/src/legacy-workspace-telemetry.ts";
 import type { RunStreamTiming } from "../../accounts/service/src/control/shared.ts";
+import {
+  APP_EXECUTION_APPROVAL_HEADER,
+  acceptsAppExecutionReview,
+} from "../../accounts/service/src/control/app-execution-review.ts";
 import { errorJson as accountsErrorJson } from "../../accounts/service/src/http-helpers.ts";
 import type { OwnNotificationOperations } from "../../core/domains/notifications/compose.ts";
 import {
@@ -2426,6 +2430,10 @@ export async function handlePlatformSharedAuthControlRequest(
     if (csrfFailure) return csrfFailure;
     const headers = new Headers(request.headers);
     for (const header of [...headers.keys()]) {
+      // Forward the user's untrusted response only to the action that issued
+      // the offer. Accounts checks it again against the verified session,
+      // current owner, destination, price, state and exact request.
+      if (header === APP_EXECUTION_APPROVAL_HEADER && acceptsAppExecutionReview(request.method, url.pathname)) continue;
       if (header === "cookie" || header === "authorization" ||
         header === "proxy-authorization" || header.startsWith("x-takosumi-") ||
         header.startsWith("x-auth-")) headers.delete(header);
