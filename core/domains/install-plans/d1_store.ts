@@ -581,17 +581,18 @@ export class D1GitInstallPlanStore implements GitInstallPlanStore {
     const scope = [
       ...(input.workspaceId === undefined ? [] : ["workspace_id = ?"]),
       ...(input.actorSubject === undefined ? [] : ["actor_subject = ?"]),
+      ...(input.after === undefined ? [] : ["(updated_at < ? or (updated_at = ? and id > ?))"]),
     ];
     const result = await this.#db
       .prepare(
         `select * from git_install_plans
           where ${scope.join(" and ")}
-            and phase not in ('failed', 'discarded')
             and json_valid(record_json) = 1
             and coalesce(json_extract(record_json, '$.operation'), 'install') = 'install'
             and (
               (
-                json_extract(record_json, '$.mode') = 'attempt'
+                phase not in ('failed', 'discarded')
+                and json_extract(record_json, '$.mode') = 'attempt'
                 and (
                   phase <> 'reviewable'
                   or exists (
@@ -604,11 +605,13 @@ export class D1GitInstallPlanStore implements GitInstallPlanStore {
                 )
               )
               or (
-                json_extract(record_json, '$.mode') is not 'attempt'
+                phase not in ('failed', 'discarded')
+                and json_extract(record_json, '$.mode') is not 'attempt'
                 and phase in ('syncing_source', 'compiling_install',
                   'analyzing_compatibility', 'creating_capsule')
                 and json_extract(record_json, '$.capsuleId') is null
               )
+              ${input.includeFailed === true ? "or phase = 'failed'" : ""}
             )
           order by updated_at desc, id asc
           limit ?`,
@@ -616,6 +619,7 @@ export class D1GitInstallPlanStore implements GitInstallPlanStore {
       .bind(
         ...(input.workspaceId === undefined ? [] : [input.workspaceId]),
         ...(input.actorSubject === undefined ? [] : [input.actorSubject]),
+        ...(input.after === undefined ? [] : [input.after.updatedAt, input.after.updatedAt, input.after.id]),
         limit,
       )
       .all<GitInstallPlanD1Row>();

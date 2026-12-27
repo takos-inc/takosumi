@@ -302,7 +302,7 @@ export interface TransitionGitInstallPlanInput {
  * Workspace the listing is the actor's own open attempts across every
  * internal namespace (the account-level `GET /api/v1/install-plans?open=1`).
  */
-export type ListOpenGitInstallAttemptsInput =
+export type ListOpenGitInstallAttemptsInput = (
   | {
     readonly workspaceId: string;
     /** Absent lists every actor's open attempts (private cleanup checks). */
@@ -313,7 +313,13 @@ export type ListOpenGitInstallAttemptsInput =
     readonly workspaceId?: undefined;
     readonly actorSubject: string;
     readonly limit: number;
-  };
+  }
+) & {
+  /** Opt-in owner recovery: failed install rows before any Capsule exists. */
+  readonly includeFailed?: true;
+  /** Exclusive keyset in the existing updatedAt-desc, id-asc order. */
+  readonly after?: { readonly updatedAt: string; readonly id: string };
+};
 
 /** Rejects an unbounded listing that names neither a Workspace nor an actor. */
 export function assertListOpenGitInstallAttemptsScope(
@@ -939,15 +945,18 @@ export class InMemoryGitInstallPlanStore implements GitInstallPlanStore {
         (input.workspaceId === undefined || plan.workspaceId === input.workspaceId) &&
         (input.actorSubject === undefined || plan.actorSubject === input.actorSubject) &&
         (plan.operation ?? "install") === "install" &&
-        (plan.mode === "attempt"
-          ? isOpenGitInstallAttemptPhase(plan.phase) &&
-            // A reviewable attempt stays open only while its Capsule was never
-            // applied. Without a co-located Capsule reader the caller filters.
-            (plan.phase !== "reviewable" || plan.capsuleId === undefined ||
-              this.#workspaceManagementValidator?.isNeverAppliedCapsule?.(
-                plan.capsuleId,
-              ) !== false)
-          : isUnfinishedNonAttemptInstall(plan))
+        (input.after === undefined || plan.updatedAt < input.after.updatedAt ||
+          (plan.updatedAt === input.after.updatedAt && plan.id > input.after.id)) &&
+        ((input.includeFailed === true && plan.phase === "failed") ||
+          (plan.mode === "attempt"
+            ? isOpenGitInstallAttemptPhase(plan.phase) &&
+              // A reviewable attempt stays open only while its Capsule was never
+              // applied. Without a co-located Capsule reader the caller filters.
+              (plan.phase !== "reviewable" || plan.capsuleId === undefined ||
+                this.#workspaceManagementValidator?.isNeverAppliedCapsule?.(
+                  plan.capsuleId,
+                ) !== false)
+            : isUnfinishedNonAttemptInstall(plan)))
       )
       .sort((left, right) =>
         right.updatedAt.localeCompare(left.updatedAt) ||

@@ -330,14 +330,14 @@ describe("account-level Activity", () => {
 });
 
 describe("account-level open install attempts", () => {
-  async function seedAttempt(h: Harness, actor: string, id: string) {
+  async function seedAttempt(h: Harness, actor: string, id: string, phase: StoredGitInstallPlan["phase"] = "syncing_source", updatedAt = NOW, extra: Partial<StoredGitInstallPlan> = {}) {
     const authority = await h.core.workspaces.captureManagementAuthority(WORKSPACE);
     const plan: StoredGitInstallPlan = {
       id, workspaceId: WORKSPACE, workspaceManagementAuthority: authority,
       createdBy: actor, actorSubject: actor, idempotencyKeyHash: `key_${id}`, requestDigest: `digest_${id}`,
       source: { name: "repo", url: "https://github.com/takos/example.git", ref: "main", path: "." },
       capsule: { name: `app-${id}`, environment: "production" }, options: {},
-      operation: "install", phase: "syncing_source", generation: 0, createdAt: NOW, updatedAt: NOW,
+      operation: "install", phase, generation: 0, createdAt: NOW, updatedAt, ...extra,
     };
     expect((await h.core.gitInstallPlans.create(plan, authority)).status).toBe("created");
   }
@@ -371,6 +371,56 @@ describe("account-level open install attempts", () => {
     expect((await h.call("GET", "/install-plans", h.headers.session(OWNER))).status).toBe(400);
     // POST still reaches the workspace-less install route (and validates its body).
     expect((await h.call("POST", "/install-plans", h.headers.session(OWNER), {})).status).toBe(400);
+  });
+
+  test("opt-in recovery includes only the creator's pre-Capsule failures and pages without work", async () => {
+    const h = await fixture();
+    for (let i = 0; i < 23; i++) {
+      await seedAttempt(h, OWNER, `gip_recover_${String(i).padStart(2, "0")}`, "failed",
+        new Date(Date.parse(NOW) + i * 1000).toISOString(),
+        i === 22 ? { initialVariables: { PASSWORD: "fixture-private" } } : {});
+    }
+    await seedAttempt(h, MEMBER, "gip_member_failed", "failed");
+    await seedAttempt(h, OWNER, "gip_other_creator", "failed", NOW, { createdBy: MEMBER });
+    await seedAttempt(h, OWNER, "gip_has_capsule", "failed", NOW, { capsuleId: CAPSULE });
+    await seedAttempt(h, OWNER, "gip_assigned_missing", "failed",
+      new Date(Date.parse(NOW) + 24_000).toISOString(), { capsuleId: "cap_not_created" });
+    await seedAttempt(h, OWNER, "gip_discarded", "discarded");
+    await seedAttempt(h, OWNER, "gip_open", "syncing_source", new Date(Date.parse(NOW) - 1000).toISOString());
+    const ordinary = await h.call("GET", "/install-plans?open=1", h.headers.session(OWNER));
+    expect(ordinary.body).not.toHaveProperty("includeFailed");
+    expect(ordinary.body).not.toHaveProperty("nextCursor");
+    expect((ordinary.body.installPlans as { installPlan: { id: string } }[]).map((entry) => entry.installPlan.id))
+      .toEqual(["gip_open"]);
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 3; page++) {
+      const response = await h.call("GET", `/install-plans?open=1&includeFailed=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        h.headers.session(OWNER));
+      expect(response.status).toBe(200);
+      expect(response.body.includeFailed).toBe(true);
+      const rows = response.body.installPlans as { installPlan: { id: string }; userAction: { kind: string; restart?: boolean } }[];
+      expect(rows.length).toBeLessThanOrEqual(20);
+      for (const row of rows) {
+        seen.push(row.installPlan.id);
+        if (row.installPlan.id !== "gip_open") expect(row.userAction).toMatchObject({ kind: "retry", restart: true });
+        expect(row.installPlan).not.toHaveProperty("initialVariables");
+      }
+      cursor = response.body.nextCursor as string | undefined;
+      if (!cursor) break;
+    }
+    expect(seen).toEqual(["gip_assigned_missing",
+      ...Array.from({ length: 23 }, (_, i) => `gip_recover_${String(22 - i).padStart(2, "0")}`), "gip_open"]);
+    const detail = await h.call("GET", "/install-plans/gip_recover_22", h.headers.session(OWNER));
+    expect(detail.status).toBe(200);
+    expect(detail.body.installPlan).not.toHaveProperty("initialVariables");
+    const repeated = await h.call("GET", "/install-plans?open=1&includeFailed=1", h.headers.session(OWNER));
+    expect(repeated.body.installPlans).toEqual((await h.call("GET", "/install-plans?open=1&includeFailed=1", h.headers.session(OWNER))).body.installPlans);
+    const stranger = await h.call("GET", "/install-plans?open=1&includeFailed=1", h.headers.session(STRANGER));
+    expect(stranger.body.installPlans).toEqual([]);
+    const denied = await h.call("GET", "/install-plans?open=1&includeFailed=1", h.headers.pat(OWNER, { appIds: [CAPSULE] }));
+    expect([denied.status, denied.code]).toEqual([403, "app_access_denied"]);
+    expect((await h.call("GET", "/install-plans?open=1&includeFailed=1&cursor=invalid", h.headers.session(OWNER))).status).toBe(400);
   });
 });
 

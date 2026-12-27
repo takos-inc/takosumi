@@ -42,6 +42,7 @@ import type {
   SourceSnapshot,
   SourceSyncRun,
 } from "takosumi-contract/sources";
+import { decodeCursor, encodeCursor } from "takosumi-contract/pagination";
 
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../../../core/domains/deploy-control/runner_profiles.ts";
@@ -720,10 +721,28 @@ export async function listOpenInstallAttempts(
   // Account history follows the creator across namespaces. The execution
   // settings sheet may quote only the selected funding scope.
   const withProfiles = ctx.url.searchParams.get("runnerProfiles") === "1";
+  const failedParam = ctx.url.searchParams.get("includeFailed");
+  const includeFailed = failedParam === "1";
+  const cursorParam = ctx.url.searchParams.get("cursor");
+  if (failedParam !== null && !includeFailed ||
+    (includeFailed && (workspaceId !== undefined || withProfiles)) ||
+    (cursorParam !== null && !includeFailed)) {
+    return errorJson("invalid_request", "Invalid recovery list options.", 400, ctx.request);
+  }
+  const cursor = cursorParam === null || cursorParam.length > 512
+    ? undefined : decodeCursor(cursorParam);
+  if (cursorParam !== null && (cursorParam.length > 512 || cursor === undefined ||
+    cursor.createdAt.length > 40 || Number.isNaN(Date.parse(cursor.createdAt)) ||
+    cursor.id.length > 256 || cursor.id.length === 0)) {
+    return errorJson("invalid_request", "Invalid recovery cursor.", 400, ctx.request);
+  }
   const candidates = workspaceId !== undefined || !withProfiles
     ? await ctx.operations.gitInstallPlans.listOpenAttempts({
         ...(workspaceId === undefined ? {} : { workspaceId }),
-        actorSubject: ctx.session.subject, limit: GIT_INSTALL_ATTEMPT_LIST_LIMIT,
+        actorSubject: ctx.session.subject,
+        limit: GIT_INSTALL_ATTEMPT_LIST_LIMIT + (includeFailed ? 1 : 0),
+        ...(includeFailed ? { includeFailed: true as const } : {}),
+        ...(cursor ? { after: { updatedAt: cursor.createdAt, id: cursor.id } } : {}),
       })
     : (await Promise.all((await ctx.operations.workspaces.listWorkspacesByOwner(ctx.session.subject))
         .filter((workspace) => workspace.type === "personal" &&
@@ -735,7 +754,14 @@ export async function listOpenInstallAttempts(
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
       .slice(0, GIT_INSTALL_ATTEMPT_LIST_LIMIT);
   const installPlans: GitInstallPlanResponse[] = [];
-  for (const plan of candidates) {
+  const pageCandidates = includeFailed ? candidates.slice(0, GIT_INSTALL_ATTEMPT_LIST_LIMIT) : candidates;
+  for (const plan of pageCandidates) {
+    if (includeFailed && plan.phase === "failed" &&
+      (!(await installAttemptCreatorContinues(ctx, plan)) ||
+        (plan.capsuleId !== undefined && await getCapsuleIfPresent(ctx.operations, plan.capsuleId)) ||
+        await getCapsuleIfPresent(ctx.operations, deterministicInitialCapsuleId(plan.id)))) {
+      continue;
+    }
     // Defense in depth for a store without a co-located Capsule reader.
     if (
       plan.phase === "reviewable" &&
@@ -765,6 +791,13 @@ export async function listOpenInstallAttempts(
     }
   }
   const body: ListOpenGitInstallPlansResponse = {
+    ...(includeFailed ? { includeFailed: true as const } : {}),
+    ...(includeFailed && candidates.length > GIT_INSTALL_ATTEMPT_LIST_LIMIT
+      ? { nextCursor: encodeCursor({
+          createdAt: pageCandidates[pageCandidates.length - 1]!.updatedAt,
+          id: pageCandidates[pageCandidates.length - 1]!.id,
+        }) }
+      : {}),
     ...(preference ? { runnerPreference: preference } : {}),
     ...(defaultRunnerAvailable === undefined ? {} : { defaultRunnerAvailable }),
     installPlans,
@@ -775,6 +808,10 @@ export async function listOpenInstallAttempts(
     ...(customerIds?.length ? { customerApprovalRequiredProfileIds: customerIds } : {}),
     ...(runnerExecutionReviews ? { runnerExecutionReviews } : {}),
   };
+  if (includeFailed && ctx.session.reauthorizeBearer &&
+    await ctx.session.reauthorizeBearer() !== "current") {
+    return errorJson("forbidden", "The account session is no longer current.", 403, ctx.request);
+  }
   return json(body, 200, { "cache-control": "no-store" });
 }
 

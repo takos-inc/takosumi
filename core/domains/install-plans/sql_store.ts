@@ -658,32 +658,38 @@ export class SqlGitInstallPlanStore implements GitInstallPlanStore {
       params.push(input.actorSubject);
       scope.push(`actor_subject = $${params.length}`);
     }
+    if (input.after !== undefined) {
+      params.push(input.after.updatedAt, input.after.id);
+      scope.push(`(updated_at < $${params.length - 1} or (updated_at = $${params.length - 1} and id > $${params.length}))`);
+    }
     params.push(limit);
     const result = await this.#client.query<GitInstallPlanRow>(
       `select * from ${TABLE}
         where ${scope.join(" and ")}
-          and phase not in ('failed', 'discarded')
           and coalesce(record_json ->> 'operation', 'install') = 'install'
           and (
             (
-              record_json ->> 'mode' = 'attempt'
+              phase not in ('failed', 'discarded')
+              and record_json ->> 'mode' = 'attempt'
               and (
                 phase <> 'reviewable'
                 or exists (
                   select 1 from takosumi_capsules as capsule
-                   where capsule.id = ${TABLE}.record_json ->> 'capsuleId'
-                     and capsule.status <> 'destroyed'
-                     and capsule.current_state_version_id is null
-                     and coalesce(capsule.installation_json ->> 'currentStateGeneration', '0') = '0'
+                  where capsule.id = ${TABLE}.record_json ->> 'capsuleId'
+                    and capsule.status <> 'destroyed'
+                    and capsule.current_state_version_id is null
+                    and coalesce(capsule.installation_json ->> 'currentStateGeneration', '0') = '0'
                 )
               )
             )
             or (
-              record_json ->> 'mode' is distinct from 'attempt'
+              phase not in ('failed', 'discarded')
+              and record_json ->> 'mode' is distinct from 'attempt'
               and phase in ('syncing_source', 'compiling_install',
                 'analyzing_compatibility', 'creating_capsule')
               and record_json ->> 'capsuleId' is null
             )
+            ${input.includeFailed === true ? "or phase = 'failed'" : ""}
           )
         order by updated_at desc, id asc
         limit $${params.length}`,

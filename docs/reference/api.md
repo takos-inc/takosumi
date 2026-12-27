@@ -514,6 +514,7 @@ These routes replace the Workspace-addressed reads. They never read Workspace me
 | Method | Path | Permission and result |
 | --- | --- | --- |
 | GET | `/api/v1/install-plans?open=1` | Account credential (session, or a PAT without `workspaceId`/`appIds`). The caller's own open install attempts and unfinished non-attempt installs in every internal namespace, newest first, at most 20, as `{ installPlans: [...] }` (same shape as the Workspace route). Attempts are their creator's work: an app member does not see the owner's attempts. `open=1` (or `true`) is required |
+| GET | `/api/v1/install-plans?open=1&includeFailed=1[&cursor=…]` | Explicit account recovery read. Includes the caller's failed pre-Capsule installs alongside open attempts. Returns at most 20 per page as `{ installPlans, includeFailed: true, nextCursor? }`; echo the opaque `nextCursor` to continue. The list is read-only; a failed row's `userAction` tells the caller to restart after checking the current plan. Invalid cursors are rejected. |
 | GET | `/api/v1/activity?cursor&limit` | Activity of the apps the caller owns or is a member of, newest first (`limit` 1–100, default 50), as `{ events, nextCursor? }` |
 | GET | `/api/v1/capsules/{capsuleId}/activity?cursor&limit` | `view` on the app. That app's Activity in the same shape |
 | GET | `/api/v1/capsules/{capsuleId}/backups?cursor&limit` | `view`. Backups taken of this app (`capsuleId` recorded on the backup), newest first. Workspace-wide backups name no app and are not listed |

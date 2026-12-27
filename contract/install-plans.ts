@@ -675,6 +675,10 @@ export interface GitInstallPlanResponse {
  * that stopped there can be discarded. The listing itself never writes.
  */
 export interface ListOpenGitInstallPlansResponse {
+  /** Acknowledges the explicit account recovery query; absent on legacy open lists. */
+  readonly includeFailed?: true;
+  /** Opaque continuation of an opt-in recovery list. */
+  readonly nextCursor?: string;
   /** Only for the signed-in user on an explicit Runner settings read. */
   readonly runnerPreference?: { readonly revision: number; readonly runnerProfileId: string | null };
   /** Explicit settings read only. Absence makes no assertion about the default. */

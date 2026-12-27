@@ -593,11 +593,12 @@ test("open listing without a Workspace returns only the actor's attempts in ever
   ];
   try {
     for (const { label, control, store } of adapters) {
-      const rows: { readonly id: string; readonly workspaceId: string; readonly actor: string; readonly phase: StoredGitInstallPlan["phase"] }[] = [
+      const rows: { readonly id: string; readonly workspaceId: string; readonly actor: string; readonly phase: StoredGitInstallPlan["phase"]; readonly capsuleId?: string }[] = [
         { id: `acct_open_a_${label}`, workspaceId: `acct_ns_a_${label}`, actor: "user_one", phase: "syncing_source" },
         { id: `acct_open_b_${label}`, workspaceId: `acct_ns_b_${label}`, actor: "user_one", phase: "compiling_install" },
         { id: `acct_failed_${label}`, workspaceId: `acct_ns_b_${label}`, actor: "user_one", phase: "failed" },
         { id: `acct_other_${label}`, workspaceId: `acct_ns_a_${label}`, actor: "user_two", phase: "syncing_source" },
+        { id: `acct_failed_assigned_${label}`, workspaceId: `acct_ns_b_${label}`, actor: "user_one", phase: "failed", capsuleId: "cap_not_created" },
       ];
       for (const workspaceId of new Set(rows.map((row) => row.workspaceId))) {
         await control.putWorkspace(workspace(workspaceId));
@@ -618,6 +619,7 @@ test("open listing without a Workspace returns only the actor's attempts in ever
           createdBy: item.actor,
           operation: "install",
           phase: item.phase,
+          ...(item.capsuleId ? { capsuleId: item.capsuleId } : {}),
           createdAt: at,
           updatedAt: at,
         }, authority)).status, `${label} ${item.id}`).toBe("created");
@@ -630,6 +632,13 @@ test("open listing without a Workspace returns only the actor's attempts in ever
         (await store.listOpenAttempts({ actorSubject: "user_one", limit: 1 })).map((item) => item.id),
         label,
       ).toEqual([`acct_open_b_${label}`]);
+      const recoverable = await store.listOpenAttempts({ actorSubject: "user_one", limit: 20, includeFailed: true });
+      expect(recoverable.map((item) => item.id), label).toEqual([
+        `acct_failed_assigned_${label}`, `acct_failed_${label}`, `acct_open_b_${label}`, `acct_open_a_${label}`,
+      ]);
+      expect((await store.listOpenAttempts({ actorSubject: "user_one", limit: 20,
+        includeFailed: true, after: { updatedAt: recoverable[0]!.updatedAt, id: recoverable[0]!.id },
+      })).map((item) => item.id), label).toEqual([`acct_failed_${label}`, `acct_open_b_${label}`, `acct_open_a_${label}`]);
       expect(
         (await store.listOpenAttempts({ actorSubject: "user_three", limit: 20 })),
         label,
