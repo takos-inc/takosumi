@@ -708,6 +708,10 @@ function releaseCommandRunId(applyRunId: string): string {
 
 function isRetryableRunnerInfrastructureError(error: unknown): boolean {
   if (!(error instanceof OpenTofuRunnerInfrastructureError)) return false;
+  // The generic runner_rejected fallback can follow an attempted dispatch.
+  // Without a trusted pre-dispatch receipt, relaunching a metered Plan would
+  // hide this failure and may create another physical execution hold.
+  if (error.reason === "runner_rejected" && error.preDispatch !== true) return false;
   // Never retry a mid-execution timeout; `run_deadline_exceeded` is only safe
   // when explicitly proven to be a pre-dispatch refusal (`preDispatch === true`).
   if (error.reason === "runner_timeout") return false;
