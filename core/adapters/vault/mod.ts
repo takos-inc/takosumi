@@ -385,7 +385,7 @@ export class PhaseMintBundle {
     return this.#providerCredentialEvidence;
   }
 
-  /** Non-secret updated env name sets when a verified connection refreshed its material. */
+  /** Non-secret dispatch names after renewal and any validated per-Run additions. */
   get updatedConnectionEnvNames(): ReadonlyMap<string, readonly string[]> {
     return this.#updatedConnectionEnvNames;
   }
@@ -421,7 +421,7 @@ interface MintedProviderValues {
   readonly values: Readonly<Record<string, string>>;
   readonly evidence: ProviderCredentialMintEvidence;
   readonly files?: readonly MintedFile[];
-  readonly connectionEnvNames?: readonly string[];
+  readonly connectionEnvNames: readonly string[];
 }
 
 interface ProviderSecretMaterial {
@@ -2173,10 +2173,13 @@ export class StaticSecretConnectionVault implements ConnectionVault {
           })))) {
           throw new ConnectionVaultError("failed_precondition", "Destroy credential delivery changed before mint");
         }
-        if (minted.connectionEnvNames) {
-          updatedConnectionEnvNames.set(connection.id, minted.connectionEnvNames);
-        }
         mergeCredentialEnv(env, delivered, entry);
+        // Aliases may share a Connection and receive the same optional field
+        // only on one mint. The narrower Destroy delivery still takes precedence.
+        const previous = updatedConnectionEnvNames.get(connection.id);
+        updatedConnectionEnvNames.set(connection.id, previous
+          ? [...new Set([...previous, ...minted.connectionEnvNames])]
+          : minted.connectionEnvNames);
         if (minted.files) files.push(...minted.files);
       }
       if (mintLease) {
@@ -3081,6 +3084,11 @@ export class StaticSecretConnectionVault implements ConnectionVault {
         values: minted.env,
         ...(minted.files ? { files: minted.files } : {}),
         evidence,
+        // A driver can add an optional recipe value at mint time. Carry only
+        // the validated names into this dispatch, never into the stored row.
+        connectionEnvNames: [
+          ...new Set([...connection.envNames, ...Object.keys(minted.env)]),
+        ],
       };
     } catch (error) {
       throw wrapDriverError(error);
