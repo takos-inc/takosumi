@@ -784,6 +784,20 @@ test("a destructive update stops at waiting_approval and is never auto-applied",
   ]);
 });
 
+for (const flag of [{ moved: true }, { unverified: true }] as const) {
+  test(`an automatic update stops before applying a ${Object.keys(flag)[0]} resource`, async () => {
+    const { store, controller, runner, initialApplyCalls } = await buildActiveCapsule({ autoUpdate: true });
+    runner.planResourceChanges = [{
+      address: "cloudflare_workers_script.app", type: "cloudflare_workers_script", actions: ["create"], ...flag,
+    }];
+    await syncNewCommit(controller);
+    const plan = (await planRunsOf(controller, store)).find((row) => row.autoApplyRequested === true);
+    expect(plan?.planResourceChanges?.[0]).toMatchObject(flag);
+    expect(plan?.appliedApplyRunId).toBeUndefined();
+    expect(runner.applyCalls).toBe(initialApplyCalls);
+  });
+}
+
 test("a no-op import requires approval and is never auto-applied", async () => {
   const { store, controller, runner, initialApplyCalls } = await buildActiveCapsule({
     autoUpdate: true,

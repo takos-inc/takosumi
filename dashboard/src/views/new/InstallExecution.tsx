@@ -446,6 +446,7 @@ export function reviewNeedsConfirmation(
     purpose === "uninstall" ||
     !counts ||
     (counts.destroy ?? 0) > 0 ||
+    run?.planResources?.some(change => change.importing || change.moved || change.unverified) === true ||
     run?.requiresApproval === true
   );
 }

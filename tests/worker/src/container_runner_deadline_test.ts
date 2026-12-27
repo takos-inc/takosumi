@@ -488,6 +488,15 @@ test("a known-empty resource change list reaches Core as empty, not unknown", as
     } as Parameters<CloudflareContainerOpenTofuRunner["plan"]>[0]);
 
   expect((await plan(planEnv([]))).planResourceChanges).toEqual([]);
+  const resource = { address: "vendor_service.app", type: "vendor_service", actions: ["create"] };
+  for (const flag of [{ moved: true }, { unverified: true }]) {
+    const entry = { ...resource, ...flag };
+    expect((await plan(planEnv([entry]))).planResourceChanges).toEqual([entry]);
+  }
+  expect((await plan(planEnv([{ ...resource, moved: "unknown" }]))).planResourceChanges)
+    .toEqual([{ ...resource, unverified: true }]);
+  expect((await plan(planEnv([{ ...resource, actions: ["create", null] }]))).planResourceChanges)
+    .toBeUndefined();
   // Absent stays unknown, and so does a list with a row that cannot be read.
   expect((await plan(planEnv(undefined))).planResourceChanges).toBeUndefined();
   expect(

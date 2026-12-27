@@ -1150,6 +1150,19 @@ test("an uninstalled Capsule refuses every operation except its teardown", async
   expect(h.destroyJobs).toHaveLength(0);
 });
 
+for (const flag of [{ moved: true }, { unverified: true }] as const) {
+  test(`scheduled removal stops at a ${Object.keys(flag)[0]} resource`, async () => {
+    const h = await appliedCapsule();
+    h.destroyPlanChanges = [{
+      address: "cloudflare_workers_script.app", type: "cloudflare_workers_script", actions: ["delete"], ...flag,
+    }];
+    await h.capsules.scheduleCapsuleUninstall(h.capsuleId, { requester: { subject: "user_test" } });
+    await jumpToDue(h);
+    expect(await h.finalize()).toMatchObject({ blocked: 1, destroysStarted: 0 });
+    expect(h.destroyJobs).toHaveLength(0);
+  });
+}
+
 test("a teardown Plan that is not delete-only is left for the owner", async () => {
   const h = await appliedCapsule();
   h.destroyPlanChanges = [

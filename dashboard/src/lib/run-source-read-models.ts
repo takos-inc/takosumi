@@ -36,14 +36,8 @@ export interface RunChangeSummary {
   readonly destroy?: number;
 }
 
-export interface RunPlanResource {
-  readonly address: string;
-  readonly type: string;
-  readonly actions: readonly string[];
-  readonly scope?: {
-    readonly facts: Readonly<Record<string, string | number | boolean>>;
-  };
-}
+/** Keep review flags identical to the server projection on every Run screen. */
+export type RunPlanResource = NonNullable<ContractRun["planResources"]>[number];
 
 export interface RunApplyExpectedGuard {
   readonly planId: string;

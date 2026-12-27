@@ -299,6 +299,10 @@ export interface RunChangeSummary {
  * appear on Run records.
  */
 export interface RunPlanResource {
+  /** Markers only. The original address and import values remain private. */
+  readonly importing?: true;
+  readonly moved?: true;
+  readonly unverified?: true;
   readonly address: string;
   readonly type: string;
   readonly actions: readonly string[];

@@ -62,6 +62,9 @@ describe("shared deploy-approval predicate (run list ↔ run view)", () => {
       { planResources: [{ ...change, actions: ["create", "delete"] }] },
       { planResources: [{ ...change, actions: ["update"] }] },
       { planResources: [{ ...change, actions: ["unknown"] }] },
+      { planResources: [{ ...change, moved: true as const }] },
+      { planResources: [{ ...change, unverified: true as const }] },
+      { planResources: [{ ...change, importing: true as const }] },
     ]) expect(isFirstInstallReview({ ...run, ...delta })).toBe(false);
     expect(isFirstInstallReview({ ...run, type: "destroy_plan" })).toBe(false);
   });

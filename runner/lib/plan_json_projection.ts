@@ -145,9 +145,8 @@ export function resourceChangesFromPlanJson(
     const nonemptyBeforeCreate = Array.isArray(actions) && actions.length === 1 &&
       actions[0] === "create" && isRecord(change) &&
       Object.hasOwn(change, "before") && change.before !== null;
-    if (!address || !type || !Array.isArray(actions) || deposed || ambiguousImport ||
-      nonemptyBeforeCreate ||
-      actions.some((action) => typeof action !== "string")) {
+    if (!address || !type || !Array.isArray(actions) ||
+      actions.some((action) => typeof action !== "string" || !action)) {
       out.push({ address: address ?? "", type: type ?? "", actions: [], unverified: true });
       continue;
     }
@@ -160,6 +159,9 @@ export function resourceChangesFromPlanJson(
       ),
       ...(isRecord(importing) ? { importing: true as const } : {}),
       ...(moved ? { moved: true as const } : {}),
+      // Keep readable changes and redacted scope facts for manual review.
+      // Contradictory evidence must never qualify as an unattended creation.
+      ...(deposed || ambiguousImport || nonemptyBeforeCreate ? { unverified: true as const } : {}),
       ...scopeProjectionForPlanResource(type, change, scopeSelectors),
     };
     out.push(resourceChange);

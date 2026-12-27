@@ -29,7 +29,8 @@ export function isFirstInstallReview(run: Run): boolean {
     !!run.summary && run.summary.change === 0 && run.summary.destroy === 0 &&
     typeof run.summary.add === "number" && Number.isSafeInteger(run.summary.add) && run.summary.add > 0 &&
     Array.isArray(changes) && changes.length === run.summary.add && changes.every((change) =>
-      Array.isArray(change?.actions) && change.actions.length === 1 && change.actions[0] === "create"
+      Array.isArray(change?.actions) && change.actions.length === 1 && change.actions[0] === "create" &&
+      !change.importing && !change.moved && !change.unverified
     );
 }
 

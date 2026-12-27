@@ -1869,7 +1869,8 @@ function planResourceChangesFromContainerResult(
     const address = stringFromRecord(entry, "address");
     const type = stringFromRecord(entry, "type");
     const actions = stringArrayFromRecord(entry, "actions");
-    if (!address || !type || !actions) return [];
+    if (!address || !type || !actions || !Array.isArray(entry.actions) ||
+      actions.length !== entry.actions.length) return [];
     const providerSource = stringFromRecord(entry, "providerSource");
     const scope = recordFromRecord(entry, "scope");
     const projectedScope = normalizePlanResourceScope(scope);
@@ -1880,6 +1881,9 @@ function planResourceChangesFromContainerResult(
         actions,
         ...(providerSource ? { providerSource } : {}),
         ...(entry.importing === true ? { importing: true as const } : {}),
+        ...(entry.moved === true ? { moved: true as const } : {}),
+        ...(entry.unverified !== undefined || (entry.moved !== undefined && entry.moved !== true)
+          ? { unverified: true as const } : {}),
         ...(projectedScope ? { scope: projectedScope } : {}),
       },
     ];

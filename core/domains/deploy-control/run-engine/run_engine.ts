@@ -13949,7 +13949,8 @@ function isEligibleAutomaticPlan(plan: PlanRun): boolean {
   // list cannot establish that approval for a destructive change is unnecessary.
   return plan.autoApplyRequested === true && plan.status === "succeeded" &&
     plan.policy.status === "passed" && plan.operation === "update" && plan.driftCheck !== true && plan.requiresApproval !== true &&
-    Array.isArray(plan.planResourceChanges);
+    Array.isArray(plan.planResourceChanges) && plan.planResourceChanges.every((change) =>
+      !change.moved && !change.unverified && change.actions.length > 0);
 }
 
 export function initialInstallBillingProvesZero(plan: PlanRun): boolean {

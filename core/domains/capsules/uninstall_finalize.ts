@@ -739,8 +739,8 @@ export function verifyTeardownPlan(
   }
   for (const change of plan.planResourceChanges) {
     if (
-      change.importing === true ||
-      change.actions.some((action) => action !== "delete" && action !== "no-op")
+      change.importing === true || change.moved === true || change.unverified === true ||
+      change.actions.length === 0 || change.actions.some((action) => action !== "delete" && action !== "no-op")
     ) {
       return SCHEDULED_DESTROY_BLOCKED_REASONS.planNotDeleteOnly;
     }
