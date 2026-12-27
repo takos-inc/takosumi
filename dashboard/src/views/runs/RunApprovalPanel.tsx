@@ -13,12 +13,15 @@
  */
 import {
   type Component,
+  createMemo,
   ErrorBoundary,
   type JSX,
   Show,
   Suspense,
 } from "solid-js";
-import type { Run } from "../../lib/control-api-core.ts";
+import type { Capsule, Run } from "../../lib/control-api-core.ts";
+import { initialRetryScope, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
+import InitialRetryButton from "./InitialRetryButton.tsx";
 import type { RunCostDisplayState } from "../../lib/run-cost.ts";
 import type { CostSummaryProps } from "../../components/run/CostSummary.tsx";
 import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
@@ -125,10 +128,11 @@ export interface RunApprovalPanelProps {
     readonly error: () => string | null;
     readonly run: () => Promise<unknown>;
   };
+  readonly retryCapsule: () => Capsule | undefined;
   readonly retryPlan: {
     readonly busy: () => boolean;
     readonly error: () => string | null;
-    readonly run: () => Promise<unknown>;
+    readonly run: (offer?: InitialRetryOffer) => Promise<unknown>;
   };
   readonly preloadDecisionActions: () => void;
   readonly preloadRetryActions: () => void;
@@ -276,6 +280,9 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
 
   const CostSummary = props.CostSummary;
   const r = () => props.run;
+  const retryScope = createMemo(() => initialRetryScope(r(), props.retryCapsule()), undefined, {
+    equals: sameRetryScope,
+  });
 
   return (
     <>
@@ -394,6 +401,49 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
           )}
         </Show>
 
+        {/* Same-source first-install retries preserve their exact
+            review; an installed app's change repeats the change
+            its plan records (lib/run-retry.ts). */}
+        <Show
+          when={
+            Boolean(r().capsuleId) &&
+            props.ordinaryRetryAllowed() &&
+            ((isTerminalRunStatus(r().status) && r().status !== "succeeded") ||
+              props.isPolicyBlockedReview(r()) ||
+              props.connectionVerificationRequired())
+          }
+        >
+          <Show when={retryScope()} keyed fallback={
+            <Button
+              ref={(el: HTMLButtonElement) => {
+                props.actionRefs.retryPlan = el;
+              }}
+              variant="secondary"
+              type="button"
+              disabled={props.restartFailedInitialPlan.busy()}
+              busy={props.retryPlan.busy()}
+              onPointerEnter={props.preloadRetryActions}
+              onFocus={props.preloadRetryActions}
+              onTouchStart={props.preloadRetryActions}
+              onClick={() => void props.retryPlan.run()}
+            >
+              {t("run.retryPlan")}
+            </Button>
+          }>
+            {(scope) => (
+              <InitialRetryButton
+                scope={scope}
+                blocked={props.restartFailedInitialPlan.busy() || props.isRouting()}
+                busy={props.retryPlan.busy()}
+                failed={() => Boolean(props.retryPlan.error())}
+                trigger={(el) => { props.actionRefs.retryPlan = el; }}
+                preload={props.preloadRetryActions}
+                submit={(offer) => props.retryPlan.run(offer)}
+              />
+            )}
+          </Show>
+        </Show>
+
         {/* A failed first-install Plan must abandon its never-
             applied Capsule before resolving fresh source. Retrying
             the same Plan would reuse its immutable stale snapshot. */}
@@ -409,35 +459,6 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
             onClick={() => void props.restartFailedInitialPlan.run()}
           >
             {t("run.restartLatestSource")}
-          </Button>
-        </Show>
-
-        {/* Same-source first-install retries preserve their exact
-            review; an installed app's change repeats the change
-            its plan records (lib/run-retry.ts). */}
-        <Show
-          when={
-            Boolean(r().capsuleId) &&
-            props.ordinaryRetryAllowed() &&
-            ((isTerminalRunStatus(r().status) && r().status !== "succeeded") ||
-              props.isPolicyBlockedReview(r()) ||
-              props.connectionVerificationRequired())
-          }
-        >
-          <Button
-            ref={(el: HTMLButtonElement) => {
-              props.actionRefs.retryPlan = el;
-            }}
-            variant="secondary"
-            type="button"
-            disabled={props.restartFailedInitialPlan.busy()}
-            busy={props.retryPlan.busy()}
-            onPointerEnter={props.preloadRetryActions}
-            onFocus={props.preloadRetryActions}
-            onTouchStart={props.preloadRetryActions}
-            onClick={() => void props.retryPlan.run()}
-          >
-            {t("run.retryPlan")}
           </Button>
         </Show>
 

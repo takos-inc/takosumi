@@ -156,14 +156,14 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
     const restartSlice = between(
       decisionActionsSource,
       "  const restartFailedInitialPlan = createAction(async () => {",
-      "  const retryPlan = createAction(async () => {",
+      "  const retryPlan = createAction(async (offer?: InitialRetryOffer) => {",
     );
     expect(restartSlice).toContain("deps.hasHandoffSearch() && !deps.appHandoffModule()");
     expect(restartSlice).toContain("deps.ensureAppHandoffModule()");
 
     const retrySlice = between(
       decisionActionsSource,
-      "  const retryPlan = createAction(async () => {",
+      "  const retryPlan = createAction(async (offer?: InitialRetryOffer) => {",
       "  const reset = () => {",
     );
     expect(retrySlice).toContain("deps.hasHandoffSearch() && !deps.appHandoffModule()");

@@ -60,6 +60,8 @@ const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   state_generation_mismatch: "runError.stateGenerationMismatch",
   state_version_mismatch: "runError.stateGenerationMismatch",
   provider_credential_env_conflict: "runError.providerCredentialEnvConflict",
+  runner_mutation_not_dispatched: "runError.notDispatched",
+  runner_rejected: "runError.runnerRejected",
   runner_mutation_indeterminate: "runError.mutationIndeterminate",
   apply_output_projection_failed: "runError.outputProjectionFailed",
   opentofu_resource_precondition_failed: "runError.resourcePreconditionFailed",

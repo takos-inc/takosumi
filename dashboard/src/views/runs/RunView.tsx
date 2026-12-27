@@ -13,6 +13,7 @@
  * finished policy-passed plan. Destructive plans need an explicit second
  * confirmation. Billing `blocked` gates the deploy button.
  */
+import type { InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
 import "../../styles/wave-a.css";
 import "../../styles/wave-b.css";
 import {
@@ -1048,7 +1049,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     return Boolean(
       r &&
         r.capsuleId &&
-        r.type === "plan" &&
+        (r.type === "plan" || (r.type === "apply" && r.errorCode === "runner_mutation_not_dispatched")) &&
         isTerminalRunStatus(r.status) &&
         r.status !== "succeeded" &&
         !runApplyRequiresRecovery(r) &&
@@ -1059,6 +1060,10 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   const ordinaryRetryAllowed = createMemo(() => {
     const r = runLatest();
     if (runApplyRequiresRecovery(r)) return false;
+    if (r?.type === "apply" && r.errorCode === "runner_mutation_not_dispatched") {
+      // Don't offer a generic retry while the priced action is loading.
+      return !capsule.error && capsuleLatest()?.id === r.capsuleId;
+    }
     if (
       !r ||
       r.type !== "plan" ||
@@ -1684,7 +1689,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   const retryPlan = {
     busy: () => loadingDecisionAction() === "retryPlan" || Boolean(decisionActions()?.retryPlan.busy()),
     error: () => decisionActions()?.retryPlan.error() ?? null,
-    run: () => runDecisionAction("retryPlan", (actions) => actions.retryPlan.run()),
+    run: (offer?: InitialRetryOffer) => runDecisionAction("retryPlan", (actions) => actions.retryPlan.run(offer)),
   };
 
   // Reset per-run UI state when the same component navigates to another Run.
@@ -2474,6 +2479,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                           recheckApply={recheckApply}
                           restartFailedInitialPlan={restartFailedInitialPlan}
                           retryPlan={retryPlan}
+                          retryCapsule={capsuleLatest}
                           preloadDecisionActions={preloadDecisionActions}
                           preloadRetryActions={preloadRetryActions}
                           actionRefs={actionRefs}

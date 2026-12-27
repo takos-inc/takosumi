@@ -30,6 +30,7 @@ import {
   type Run,
 } from "./control-api.ts";
 import { initialPlanRetryReport } from "./initial-plan-retry.ts";
+import { initialRetryKey, offerMatches, type InitialRetryOffer } from "./initial-retry-offer.ts";
 import { randomUuid } from "./random-uuid.ts";
 import {
   getOrCreateRevisionPlanAttempt,
@@ -170,12 +171,16 @@ export async function previewRetryChange(
   capsule: Capsule,
   api: Pick<RetryPlanApi, "getRun" | "getStateVersion"> = STANDARD_REQUESTS,
   isCurrent?: () => boolean,
+  offer?: InitialRetryOffer,
 ): Promise<RetryChange> {
   const planId = run.type === "apply" ? run.planRunId : undefined;
   let plan: Run | undefined;
   if (planId) {
     plan = await api.getRun(planId, isCurrent ? { isCurrent } : {});
-    if (!plan || !matchesReviewedApplyRun(plan, run)) {
+    if (!plan || !matchesReviewedApplyRun(plan, run) || (offer && (
+      plan.id !== offer.reviewedPlanId || plan.sourceSnapshotId !== offer.sourceSnapshotId ||
+      initialPlanRetryReport(plan, capsule) !== offer.compatibilityReportId
+    ))) {
       throw new ControlApiError(409, "retry_plan_identity_mismatch", t("controlError.sourceRevisionMismatch"));
     }
   }
@@ -198,10 +203,26 @@ export async function retryPlanForRun(
   api: RetryPlanApi,
   isCurrent?: () => boolean,
   executionReview?: Pick<AppExecutionReviewRequest<unknown>, "confirm">,
+  inlineOffer?: InitialRetryOffer,
 ): Promise<string | undefined> {
-  const change = await previewRetryChange(run, capsule, api, isCurrent);
+  const change = await previewRetryChange(run, capsule, api, isCurrent, inlineOffer);
   if (isCurrent && !isCurrent()) return undefined;
   const capsuleId = capsule.id;
+  if (inlineOffer) {
+    if (change.kind !== "initial" || change.compatibilityReportId !== inlineOffer.compatibilityReportId ||
+      !offerMatches(inlineOffer, run, capsule)) {
+      throw new ControlApiError(409, "app_execution_review_changed", "The reviewed execution changed.");
+    }
+    // A lost response may already have created this exact Plan. Only open it.
+    if (inlineOffer.kind === "existing") return inlineOffer.existingPlanRunId;
+    // Send only the offer the person saw. A stale response cannot open another
+    // dialog, launch a fallback destination or approve different terms.
+    return extractRunId(await api.planCapsule(capsuleId, {
+      compatibilityReportId: change.compatibilityReportId,
+      initialRetryKey: initialRetryKey(run.id), isCurrent,
+      approvalHeader: `confirm:${inlineOffer.review.reviewId}`,
+    }));
+  }
   const reviewed = (action: AppExecutionAction, send: (approvalHeader?: string) => Promise<string | undefined>) =>
     executionReview
       ? withAppExecutionReview({ action, capsuleId, isCurrent: isCurrent ?? (() => true),
@@ -215,7 +236,7 @@ export async function retryPlanForRun(
     case "initial":
       return reviewed("retry-initial", async (approvalHeader) => extractRunId(await api.planCapsule(capsuleId, {
         compatibilityReportId: change.compatibilityReportId,
-        initialRetryKey: `install-retry:${run.id}`, isCurrent, approvalHeader,
+        initialRetryKey: initialRetryKey(run.id), isCurrent, approvalHeader,
       })));
     case "revision":
       return await api.planRevision(capsuleId, change.ref, isCurrent);

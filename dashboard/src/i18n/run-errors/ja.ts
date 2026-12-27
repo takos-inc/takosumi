@@ -34,6 +34,8 @@ export const jaRunErrors = {
   "runError.billingSetupCta": "支払い方法を登録する",
   "runError.applyFailed": "一部の変更はすでに適用されている可能性があります。再試行の前に、ログと接続先のリソースを確認してください。",
   "runError.backupFailed": "復元ポイントの作成に失敗しました。もう一度お試しください。",
+  "runError.notDispatched": "クラウドに変更を送信する前に停止しました。変更内容をもう一度確認できます。",
+  "runError.runnerRejected": "実行先で処理を受け付けられませんでした。実行先の設定と処理状況を確認してください。",
   "runError.mutationIndeterminate": "操作が完了したか確認できません。実行を繰り返す前に、管理者に結果の確認を依頼してください。",
   "runError.outputProjectionFailed": "変更は適用され、状態も保存されました。アプリの出力を利用できません。削除内容を確認するか、管理者に復旧を相談してください。",
   "runError.planBillingSubscriptionRequired": "この実行には契約が必要です。請求先の管理者に契約状況を確認してください。",

@@ -36,6 +36,8 @@ export const enRunErrors: Record<keyof typeof jaRunErrors, string> = {
   "runError.billingSetupCta": "Add a payment method",
   "runError.applyFailed": "Some changes may already be in place. Check the logs and cloud resources before retrying.",
   "runError.backupFailed": "The restore point could not be created. Please try again.",
+  "runError.notDispatched": "Execution stopped before sending any changes to the cloud. You can review the changes again.",
+  "runError.runnerRejected": "The execution destination declined the request. Check its settings and the run status.",
   "runError.mutationIndeterminate": "The operation's outcome is unknown. Ask an operator to check it before running it again.",
   "runError.outputProjectionFailed": "The changes were applied and their state was saved. The app's outputs are unavailable. Review the uninstall or ask an operator about recovery.",
   "runError.planBillingSubscriptionRequired": "This operation requires a subscription. Ask the billing administrator to check the subscription status.",

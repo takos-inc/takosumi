@@ -6,6 +6,7 @@
  * full `error-copy.ts` off cold `/runs/:id` visits while preloading on button
  * pointer/focus/touch intent for 0ms click latency.
  */
+import type { InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import { currentSessionCheck, type SessionRecord } from "../account/lib/session.ts";
 import { createAction, type Action } from "../account/lib/action.tsx";
@@ -80,7 +81,7 @@ export interface RunDecisionActions {
   readonly recheckApply: Action<[], void>;
   readonly deploy: Action<[confirmedReview?: boolean], void>;
   readonly restartFailedInitialPlan: Action<[], void>;
-  readonly retryPlan: Action<[], void>;
+  readonly retryPlan: Action<[offer?: InitialRetryOffer], void>;
   readonly unconfirmedApply: () => ApplyAttempt | undefined;
   readonly checkingApply: () => boolean;
   readonly clearUnconfirmedApply: () => void;
@@ -300,7 +301,7 @@ export function createRunDecisionActions(
     }
   }, { friendlyError });
 
-  const retryPlan = createAction(async () => {
+  const retryPlan = createAction(async (offer?: InitialRetryOffer) => {
     if (restartFailedInitialPlan.busy()) return;
     const currentRun = deps.runLatest();
     const instId = currentRun?.capsuleId;
@@ -325,6 +326,7 @@ export function createRunDecisionActions(
       if (!isCurrent()) return;
       await runRetryPlan({
         currentRun,
+        offer,
         instId,
         isCurrent,
         confirm: deps.confirm,

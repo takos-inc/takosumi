@@ -9,7 +9,7 @@ export type AppExecutionAction =
   | "retry-initial" | "plan" | "configuration" | "rollback"
   | "destroy-plan" | "uninstall" | "remove-now";
 
-interface ExecutionReview {
+export interface ExecutionReview {
   readonly reviewId: string;
   readonly action: AppExecutionAction;
   readonly capsuleId: string;
@@ -32,7 +32,12 @@ export function executionReviewFromError(
     cause.code !== "app_execution_review_required") return;
   const details = cause.details;
   if (!details || typeof details !== "object" || Array.isArray(details)) return;
-  const value = (details as { executionReview?: unknown }).executionReview;
+  return parseExecutionReview((details as { executionReview?: unknown }).executionReview, action, capsuleId);
+}
+
+export function parseExecutionReview(
+  value: unknown, action: AppExecutionAction, capsuleId: string,
+): ExecutionReview | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
   const review = value as Partial<ExecutionReview>;
   if (typeof review.reviewId !== "string" || !reviewIdPattern.test(review.reviewId) ||

@@ -415,13 +415,13 @@ not a public API and known retired paths fail closed with 404. OIDC/OAuth,
 well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
-The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 131
+The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 132
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
 ### App ownership and personal resources
 
-`GET /api/v1/apps?cursor&limit` lists the caller's owned and shared apps, with a live `role`, owner display name, app state and primary action. `projection=home` selects the Home launcher response `{ projection: "home", apps, nextCursor?, appliedQuery? }`; it keeps the same safe launcher fields and authorization checks, reads dependency facts that affect lifecycle health, and omits uninstall-admission reads. Connection inventory is read only for apps with bindings. Unknown projections return `400`; an absent projection keeps the legacy response. An action is a navigation hint; the destination rechecks authority before acting. Using an app does not grant management access.
+`GET /api/v1/apps?cursor&limit` lists the caller's owned and shared apps, with a live `role`, owner display name, app state and primary action. `projection=home` selects the Home launcher response `{ projection: "home", apps, nextCursor?, appliedQuery? }`; it keeps the same safe launcher fields and authorization checks, reads dependency facts that affect lifecycle health, and skips uninstall-admission reads for applied apps. A draft without a saved state is checked against its mutation history before discard. Connection inventory is read only for apps with bindings. Unknown projections return `400`; an absent projection keeps the legacy response. An action is a navigation hint; the destination rechecks authority before acting. Using an app does not grant management access.
 
 For `projection=home&q=...`, the server can examine up to three candidate pages in one request. Each candidate is checked against current access before matching. A response with `nextCursor` can have more matches on later pages, even when it contains no apps. The cursor is scoped to the same account, query and projection.
 
@@ -666,6 +666,15 @@ To retry an initial install, include `requireInitialState: true` in the body of
 generation 0 and no current StateVersion before preparation and when saving
 the Plan. If the condition no longer holds, it returns `409` without creating
 a Plan Run.
+
+Before offering a paid retry, the web client requests a quote with
+`POST /api/v1/capsules/{capsuleId}/retry-initial-plan-review`. It uses the same
+`compatibilityReportId` and `Idempotency-Key` as the intended retry. This read
+cannot start or resume a Run. It returns the execution offer, a null offer for
+a free destination, or the previously accepted Plan ID. The owner can approve the
+displayed price and destination by sending the matching
+`X-Takosumi-Execution-Approval` header with the retry. Changed terms require a
+new review.
 
 To recover an initial install retry whose response was lost, send the reviewed
 `compatibilityReportId` and an `Idempotency-Key` to the Accounts route

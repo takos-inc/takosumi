@@ -1,3 +1,4 @@
+import type { InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
 import { getCapsule, abandonUnappliedCapsule } from "../../lib/control-api-apps.ts";
 import { getInstallConfig, getSource } from "../../lib/control-api-source-read.ts";
 import type { Run } from "../../lib/control-api-core.ts";
@@ -137,6 +138,7 @@ export async function runRestartFailedInitialPlan(input: {
 }
 
 export async function runRetryPlan(input: {
+  readonly offer?: InitialRetryOffer;
   readonly currentRun: Run;
   readonly instId: string;
   readonly isCurrent: () => boolean;
@@ -151,18 +153,18 @@ export async function runRetryPlan(input: {
   const { currentRun, instId, isCurrent, revisionRetryAttempts, rollbackAttemptKeys } = input;
   const retryApi = defaultRetryPlanApi(revisionRetryAttempts, rollbackAttemptKeys, input.rollbackScope);
   try {
-    const capsule = await getCapsule(instId, { isCurrent });
+    const capsule = await getCapsule(instId, { isCurrent, cache: "no-store" });
     if (!isCurrent()) return;
-    const change = await previewRetryChange(currentRun, capsule, retryApi, isCurrent);
+    const change = input.offer ? undefined : await previewRetryChange(currentRun, capsule, retryApi, isCurrent);
     if (!isCurrent()) return;
     // The app's version screen rechecks its exact execution destination and
     // price review before a revision. The generic Run retry has no such proof.
-    if (change.kind === "revision") {
+    if (change?.kind === "revision") {
       const base = input.withAppHistoryOrigin(appPageHref(instId));
       input.navigate(`${appendAppHandoff(base, input.appHandoff()) ?? base}#version`);
       return;
     }
-    const newRunId = await retryPlanForRun(currentRun, capsule, retryApi, isCurrent, { confirm: input.confirm });
+    const newRunId = await retryPlanForRun(currentRun, capsule, retryApi, isCurrent, { confirm: input.confirm }, input.offer);
     if (newRunId && isCurrent()) {
       input.navigate(
         input.withAppHistoryOrigin(

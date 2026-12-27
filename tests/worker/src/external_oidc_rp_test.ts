@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { handlePlatformSharedAuthControlRequest, type CloudflareWorkerEnv } from "../../../deploy/platform/worker.ts";
-import { appExecutionFixture, capsuleId } from "../../helpers/deploy-control/app_execution_review_fixture.ts";
+import { appExecutionFixture, capsuleId, readyInitialRetry } from "../../helpers/deploy-control/app_execution_review_fixture.ts";
 import {
   EXTERNAL_OIDC_SESSION_COOKIE,
   EXTERNAL_OIDC_TX_COOKIE,
@@ -88,8 +88,9 @@ async function verifyPaidRetry(cookie: string, env: SharedAuthEnvironment) {
   const subject = "tsub_alice_01";
   const f = await appExecutionFixture(false, "operator", subject);
   const url = PROD_ORIGIN + "/api/v1/capsules/" + capsuleId + "/retry-initial-plan";
-  const send = async (approval?: string, origin = PROD_ORIGIN) => {
-    const response = await handlePlatformSharedAuthControlRequest(new Request(url, {
+  await readyInitialRetry(f);
+  const send = async (approval?: string, origin = PROD_ORIGIN, preview = false) => {
+    const response = await handlePlatformSharedAuthControlRequest(new Request(preview ? url + "-review" : url, {
       method: "POST",
       headers: {
         cookie, origin, "content-type": "application/json", "idempotency-key": "retry:fixture",
@@ -100,11 +101,19 @@ async function verifyPaidRetry(cookie: string, env: SharedAuthEnvironment) {
     }), env as CloudflareWorkerEnv, { store: f.accounts, resolveOperations: async () => f.operations });
     return response!;
   };
+  expect((await send(undefined, "https://other.example.test", true)).status).toBe(403);
+  const preview = await send(undefined, PROD_ORIGIN, true);
+  expect(preview.status).toBe(200);
+  expect(preview.headers.get("cache-control")).toContain("no-store");
+  const { executionReview } = await preview.json();
+  expect(executionReview).toMatchObject({ action: "retry-initial", capsuleId, computeProvider: "operator" });
+  expect(f.approvals).toHaveLength(0);
   const offer = await send();
   expect(offer.status).toBe(409);
   const { error } = await offer.json();
   expect(error.code).toBe("app_execution_review_required");
-  const id = error.details.executionReview.reviewId;
+  expect(error.details.executionReview.action).toBe("retry-initial");
+  const id = executionReview.reviewId;
   expect((await send("confirm:" + id, "https://other.example.test")).status).toBe(403);
   expect((await (await send("confirm:bad")).json()).error.code).toBe("app_execution_review_changed");
   expect(f.approvals).toHaveLength(0);

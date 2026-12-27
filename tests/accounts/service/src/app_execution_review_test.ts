@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { acceptsAppExecutionReview } from "../../../../accounts/service/src/control/app-execution-review.ts";
 import { keyedAppPlanRunId } from "../../../../core/domains/deploy-control/app_execution_approval.ts";
 import {
-  appExecutionFixture as fixture, owner, profile, capsuleId,
+  appExecutionFixture as fixture, owner, profile, capsuleId, readyInitialRetry,
 } from "../../../helpers/deploy-control/app_execution_review_fixture.ts";
 
 test("approval input is limited to the current app execution actions", () => {
@@ -21,19 +21,6 @@ test("approval input is limited to the current app execution actions", () => {
     expect(acceptsAppExecutionReview("POST", path)).toBe(false);
   }
 });
-
-async function readyInitialRetry(f: Awaited<ReturnType<typeof fixture>>) {
-  const capsule = (await f.db.getCapsule(capsuleId))!;
-  const sourceId = capsule.sourceId!;
-  await f.db.putCapsuleCompatibilityReport({
-    id: "caprep_selected", sourceId, sourceSnapshotId: "snap_fixture",
-    modulePath: ".", level: "ready", findings: [], providerPackages: [],
-    rootProviderRequirements: [], resources: [], dataSources: [], provisioners: [],
-    createdAt: capsule.createdAt,
-  });
-  await f.db.putCapsule({ ...capsule, status: "error", compatibilityStatus: "ready",
-    compatibilityReportId: "caprep_selected" });
-}
 
 async function readReview(r: Response, action: string, provider = "operator"): Promise<string> {
   expect(r.status).toBe(409);

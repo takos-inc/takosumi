@@ -4,6 +4,7 @@
  * default ref holds for an installed app.
  */
 import { describe, expect, test } from "bun:test";
+import { initialRetryScope, sameRetryScope } from "../../../../../dashboard/src/lib/initial-retry-offer.ts";
 import {
   defaultRetryPlanApi,
   retryChangeForRun,
@@ -56,6 +57,33 @@ const plan = (origin: Run["origin"]): Run =>
   run({ id: "run_plan_failed", type: "plan", status: "succeeded", ...(origin ? { origin } : {}) });
 
 describe("retryPlanForRun", () => {
+  test("an inline retry is bound to the unapplied app, failed attempt and payer", async () => {
+    const app = capsule({ currentStateGeneration: 0, currentStateVersionId: undefined,
+      compatibilityReportId: "r1", operatorApprovalRequired: true });
+    const prior = run({ type: "apply", planRunId: "plan_before", baseStateGeneration: undefined,
+      sourceSnapshotId: "source1", compatibilityReportId: "r1", errorCode: "runner_mutation_not_dispatched" });
+    const scope = initialRetryScope(prior, app)!;
+    expect(scope).toMatchObject({ runId: prior.id, reviewedPlanId: "plan_before", computeProvider: "operator" });
+    expect(sameRetryScope(scope, initialRetryScope({ ...prior }, { ...app }))).toBe(true);
+    for (const change of [
+      { currentStateGeneration: 1 }, { currentStateVersionId: "saved" }, { workspaceId: "other" },
+      { compatibilityReportId: "r2" }, { customerApprovalRequired: true as const },
+      { operatorApprovalRequired: "unavailable" as const },
+    ]) expect(initialRetryScope(prior, { ...app, ...change })).toBeUndefined();
+    expect(initialRetryScope({ ...prior, planRunId: undefined }, app)).toBeUndefined();
+    expect(initialRetryScope({ ...prior, errorCode: "runner_mutation_indeterminate" }, app)).toBeUndefined();
+    const customer = { ...app, operatorApprovalRequired: false as const, customerApprovalRequired: true as const };
+    expect(sameRetryScope(scope, initialRetryScope(prior, customer))).toBe(false);
+    const p = run({ id: "plan_before", type: "plan", status: "succeeded", baseStateGeneration: 0,
+      sourceSnapshotId: "source1", compatibilityReportId: "r1" });
+    const { calls, api } = recorder({ plan_before: p });
+    const earlier = { ...scope, kind: "existing" as const, existingPlanRunId: "plan_accepted" };
+    await expect(retryPlanForRun(prior, customer, api, undefined, undefined, earlier))
+      .rejects.toMatchObject({ code: "app_execution_review_changed" });
+    expect(await retryPlanForRun(prior, app, api, undefined, undefined, earlier)).toBe("plan_accepted");
+    expect(calls).toEqual(["read plan_before", "read plan_before"]);
+  });
+
   test("keeps a rollback attempt until the active view receives a Plan id", async () => {
     const realFetch = globalThis.fetch;
     const prior = run({ type: "plan", origin: { kind: "rollback", stateVersionId: "sv_1" } });

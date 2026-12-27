@@ -1469,8 +1469,20 @@ test.describe("Takosumi dashboard browser surface", () => {
     )).toBe(true);
   });
 
-  for (const change of ["none", "review", "applied", "approval", "declined"] as const) {
-    const title = change === "applied"
+  for (const change of ["none", "review", "applied", "approval", "declined", "inline", "updated", "existing", "apply", "wrongPlan"] as const) {
+    const applyFailed = change === "apply" || change === "wrongPlan";
+    const inline = applyFailed || change === "inline" || change === "updated" || change === "existing";
+    const title = change === "apply"
+      ? "shows the paid failed initial Plan action after an Apply stopped before dispatch"
+      : change === "wrongPlan"
+      ? "a failed initial Plan action cannot pay for a different Apply snapshot"
+      : change === "inline"
+      ? "shows one priced action without an extra modal for a paid failed initial Plan"
+      : change === "updated"
+      ? "a paid failed initial Plan rechecks the pinned source before the single priced action"
+      : change === "existing"
+      ? "a paid failed initial Plan can open the already accepted review without a second submission"
+      : change === "applied"
       ? "refuses a failed initial Plan retry when another Apply commits before the click"
       : change === "review"
       ? "refuses a failed initial Plan retry when its reviewed source changes before the click"
@@ -1488,7 +1500,8 @@ test.describe("Takosumi dashboard browser surface", () => {
       const traffic = monitorDashboardTraffic(page, mode);
       const capsuleId = "cap_retry_initial";
       const oldRunId = "run_initial_failed";
-      const nextRunId = "run_initial_retried";
+      const nextRunId = change === "existing" ? "plan_" + "c".repeat(64) : "run_initial_retried";
+      let previews = 0;
       const compatibilityReportId = "report_initial_reviewed";
       let currentReportId = compatibilityReportId;
       let currentStateGeneration = 0;
@@ -1499,6 +1512,20 @@ test.describe("Takosumi dashboard browser surface", () => {
       await page.route("**/api/v1/**", async (route) => {
         const request = route.request();
         const path = new URL(request.url()).pathname;
+        if (path === `/api/v1/capsules/${capsuleId}/retry-initial-plan-review`) {
+          expect(inline).toBe(true);
+          expect(request.method()).toBe("POST");
+          expect(request.headers()["x-takosumi-execution-approval"]).toBeUndefined();
+          expect(request.headers()["idempotency-key"]).toBe(`install-retry:${oldRunId}`);
+          expect(request.postDataJSON()).toEqual({ compatibilityReportId });
+          previews++;
+          return route.fulfill({ json: change === "existing" ? { existingPlanRunId: nextRunId } : {
+            executionReview: {
+              reviewId: executionReviewId, action: "retry-initial", capsuleId, runnerProfileId: "runner_1",
+              computeProvider: "operator", destinationLabel: "Takoserver",
+            },
+          } });
+        }
         if (request.method() !== "GET") {
           const approval = request.headers()["x-takosumi-execution-approval"];
           mutations.push({ path, body: request.postDataJSON(), ...(approval ? { approval } : {}) });
@@ -1506,6 +1533,7 @@ test.describe("Takosumi dashboard browser surface", () => {
         if (path === `/api/v1/capsules/${capsuleId}`) {
           return route.fulfill({
             json: {
+              ...(inline ? { operatorApprovalRequired: true, customerApprovalRequired: false } : {}),
               capsule: {
                 id: capsuleId,
                 workspaceId: "ws_alpha",
@@ -1540,7 +1568,8 @@ test.describe("Takosumi dashboard browser surface", () => {
             json: { run: { id: nextRunId } },
           });
         }
-        const runId = [oldRunId, nextRunId].find((id) =>
+        const reviewedId = "plan_before_failed_apply";
+        const runId = [oldRunId, nextRunId, reviewedId].find((id) =>
           path.startsWith(`/api/v1/runs/${id}`)
         );
         if (runId && path === `/api/v1/runs/${runId}`) {
@@ -1550,11 +1579,12 @@ test.describe("Takosumi dashboard browser surface", () => {
                 id: runId,
                 workspaceId: "ws_alpha",
                 capsuleId,
-                type: "plan",
-                baseStateGeneration: 0,
-                status: runId === oldRunId ? "failed" : "running",
+                ...(applyFailed && runId === oldRunId
+                  ? { type: "apply", planRunId: reviewedId, errorCode: "runner_mutation_not_dispatched" }
+                  : { type: "plan", baseStateGeneration: 0 }),
+                status: runId === oldRunId ? "failed" : runId === reviewedId ? "succeeded" : "running",
                 policyStatus: "pass",
-                sourceSnapshotId: "snapshot_retained",
+                sourceSnapshotId: change === "wrongPlan" && runId === reviewedId ? "other_snapshot" : "snapshot_retained",
                 compatibilityReportId,
                 createdBy: "portable-e2e",
                 createdAt: now,
@@ -1593,13 +1623,27 @@ test.describe("Takosumi dashboard browser surface", () => {
       });
       await gotoDashboardDocument(page, `/runs/${oldRunId}`);
       const retry = page.getByRole("button", {
-        name: /もう一度変更を確認|Review changes again/u,
+        name: change === "existing" ? /受け付けた内容を開く|Open existing review/u
+          : inline ? /上限 \$0\.10 で再確認|Review again for up to \$0\.10/u
+          : /もう一度変更を確認|Review changes again/u,
       });
       await expect(retry).toBeVisible();
+      if (inline) {
+        expect(mutations).toEqual([]);
+        expect(previews).toBe(1);
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        if (change !== "existing") {
+          await expect(page.getByTestId("initial-retry-offer")).toContainText("Takoserver");
+          await expect(page.getByTestId("initial-retry-offer")).toContainText("$0.01");
+        }
+      }
       await expect(page.getByRole("button", {
         name: /最新のソースで最初からやり直す|latest source/u,
-      })).toBeVisible();
-      if (change === "review") {
+      })).toBeVisible({ visible: !applyFailed });
+      if (applyFailed) {
+        await expect(page.getByText(/クラウドに変更を送信する前に停止|stopped before sending any changes/u).first()).toBeVisible();
+      }
+      if (change === "review" || change === "updated") {
         currentReportId = "report_replaced_after_page_load";
       } else if (change === "applied") {
         currentStateGeneration = 1;
@@ -1621,12 +1665,23 @@ test.describe("Takosumi dashboard browser surface", () => {
           await dialog.getByRole("button", { name: /Approve up to \$0\.10|上限 \$0\.10/u }).click();
         }
       }
-      if (change === "review" || change === "applied") {
+      if (change === "wrongPlan") {
+        await expect(page.getByRole("alert")).toBeVisible();
+        await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
+        expect(mutations).toEqual([]);
+      } else if (change === "review" || change === "applied" || change === "updated") {
         await expect(page.getByRole("alert")).toContainText(
           /確認結果が古くなりました|The check result is out of date/u,
         );
         await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
         expect(mutations).toEqual([]);
+      } else if (change === "inline" || change === "apply" || change === "existing") {
+        await expect(page).toHaveURL(new RegExp(`/runs/${nextRunId}$`, "u"));
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        expect(mutations).toEqual(change === "existing" ? [] : [{
+          path: `/api/v1/capsules/${capsuleId}/retry-initial-plan`,
+          body: { compatibilityReportId }, approval: `confirm:${executionReviewId}`,
+        }]);
       } else if (change === "approval" || change === "none") {
         await expect(page).toHaveURL(new RegExp(`/runs/${nextRunId}$`, "u"));
         expect(mutations).toEqual([{

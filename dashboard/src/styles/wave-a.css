@@ -169,6 +169,21 @@
 }
 
 /* --- Form action rows ------------------------------------------------------- */
+.run-retry-offer {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-4);
+  min-width: 0;
+}
+.run-retry-offer p {
+  flex: 1 1 21rem;
+  margin: 0;
+  font-size: var(--tg-fs-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
 .wa-form-actions {
   display: flex;
   flex-wrap: wrap;

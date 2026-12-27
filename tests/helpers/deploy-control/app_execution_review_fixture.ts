@@ -89,3 +89,16 @@ export async function appExecutionFixture(installed = true, provider: "operator"
   }
   return { db, call, approvals, selection, accounts, operations };
 }
+
+export async function readyInitialRetry(f: Awaited<ReturnType<typeof appExecutionFixture>>) {
+  const capsule = (await f.db.getCapsule(capsuleId))!;
+  const sourceId = capsule.sourceId!;
+  await f.db.putCapsuleCompatibilityReport({
+    id: "caprep_selected", sourceId, sourceSnapshotId: "snap_fixture",
+    modulePath: ".", level: "ready", findings: [], providerPackages: [],
+    rootProviderRequirements: [], resources: [], dataSources: [], provisioners: [],
+    createdAt: capsule.createdAt,
+  });
+  await f.db.putCapsule({ ...capsule, status: "error", compatibilityStatus: "ready",
+    compatibilityReportId: "caprep_selected" });
+}
