@@ -1,0 +1,311 @@
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { ProviderConnection } from "takosumi-contract";
+import { stableJsonDigest, stableStringify } from "../core/shared/runtime/digest.ts";
+import { validateCloudflarePrivateContainerHostConnection } from "../providers/cloudflare/container-launch.ts";
+import type { CustomerCloudflareRunnerEnvPin } from "../worker/src/customer_runner_env.ts";
+
+const root = resolve(import.meta.dir, "..");
+const platform = "takosumi-staging";
+const compute = "takoserver-compute-staging";
+const authority = "takosumi-customer-authority-staging";
+const host = "takosumi-customer-container-staging";
+const className = "CustomerRunnerHostObject";
+const mode = "private-container-host-v1";
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+const image = /^sha256:[a-f0-9]{64}$/u;
+const sha = (bytes: string | Uint8Array) => "sha256:" + createHash("sha256").update(bytes).digest("hex");
+
+function check(ok: unknown, code: string): asserts ok {
+  if (!ok) throw new Error("customer_staging_" + code);
+}
+type Row = Record<string, unknown>;
+function row(value: unknown): Row {
+  check(typeof value === "object" && value !== null && !Array.isArray(value), "read_shape");
+  return value as Row;
+}
+function rows(value: unknown): Row[] {
+  check(Array.isArray(value), "read_list");
+  return value.map(row);
+}
+function one(list: Row[], key: string, value: unknown): Row {
+  const found = list.filter(v => v[key] === value);
+  check(found.length === 1, "identity");
+  return found[0]!;
+}
+
+export async function customerStagingPin(value: unknown, accountId: string, connection: ProviderConnection) {
+  const pin = row(value);
+  const { connectionId, workspaceId, ownerAccountId, imageDigest, executorId } = pin;
+  const target = { connectionId, workspaceId, ownerAccountId, imageDigest, executorId };
+  check(Object.values(target).every(v => typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,127}$/u.test(v)) &&
+    executorId === "customer.cloudflare" && typeof imageDigest === "string" && image.test(imageDigest) &&
+    /^[a-f0-9]{32}$/u.test(accountId) && connection.ownerAccountId === ownerAccountId &&
+    connection.id === connectionId && validateCloudflarePrivateContainerHostConnection(connection, accountId).ok &&
+    ((connection.scope === "personal" && connection.workspaceId === undefined) ||
+      (connection.scope === "workspace" && connection.workspaceId === workspaceId)), "connection");
+  const revision = await stableJsonDigest(connection);
+  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
+  check(isDeepStrictEqual(pin, { kind: "cloudflare", launchAuthority: mode, profileId, ...target,
+    accountId, imageName: "runner", instance: "standard-1", serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST",
+    label: "Cloudflare Containers" }), "pin");
+  return value as CustomerCloudflareRunnerEnvPin;
+}
+
+export function customerStagingWorkers(pin: CustomerCloudflareRunnerEnvPin, databaseId: string) {
+  check(uuid.test(databaseId) && pin.launchAuthority === mode && image.test(pin.imageDigest) &&
+    /^[0-9a-f]{32}$/u.test(pin.accountId), "scope");
+  const mirror = "registry.cloudflare.com/" + pin.accountId + "/takoserver-staging-runner@" + pin.imageDigest;
+  const base = {
+    main: "index.mjs", compatibility_date: "2026-12-25",
+    compatibility_flags: ["nodejs_compat", "enable_request_signal"], workers_dev: false, preview_urls: false,
+  };
+  return {
+    authority: { ...base, name: authority,
+      d1_databases: [{ binding: "TAKOSUMI_CONTROL_DB", database_id: databaseId }],
+      vars: { TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(pin) } },
+    host: { ...base, name: host,
+      services: [{ binding: "CUSTOMER_RUNNER_OWNER", service: authority }],
+      durable_objects: { bindings: [{ name: "CUSTOMER_RUNNER_DO", class_name: className }] },
+      exports: { [className]: { type: "durable-object", storage: "sqlite" } },
+      containers: [{ name: host, class_name: className, scheduling_policy: "durable_object",
+        images: { runner: { image: mirror } } }],
+      vars: { CUSTOMER_RUNNER_LAUNCH_AUTHORITY: mode, CUSTOMER_RUNNER_ACCOUNT_ID: pin.accountId,
+        CUSTOMER_RUNNER_IMAGE_NAME: pin.imageName, CUSTOMER_RUNNER_IMAGE_DIGEST: pin.imageDigest,
+        CUSTOMER_RUNNER_INSTANCE: pin.instance, CUSTOMER_RUNNER_ENABLE_INTERNET: "true" } },
+  };
+}
+
+async function bundle(role: "authority" | "host") {
+  const file = role === "authority" ? "customer-runner-authority-entry.ts" : "customer-runner-entry.ts";
+  const result = await Bun.build({ entrypoints: [join(root, "deploy/cloudflare", file)],
+    target: "browser", minify: true, external: ["cloudflare:workers", "node:*"], throw: false });
+  check(result.success && result.outputs.length === 1, "bundle");
+  return new Uint8Array(await result.outputs[0]!.arrayBuffer());
+}
+
+function reader(accountId: string, token: string) {
+  return async (path: string, sql?: { sql: string; params: unknown[] }, absent = false) => {
+    const response = await fetch("https://api.cloudflare.com/client/v4/accounts/" + accountId + path, {
+      method: sql ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(30_000),
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      ...(sql ? { body: JSON.stringify(sql) } : {}),
+    });
+    const body = row(await response.json());
+    if (absent) {
+      check(!sql && response.status === 404 && body.success === false &&
+        rows(body.errors).length === 1 && rows(body.errors)[0]?.code === 10007, "already_exists_or_unknown");
+      return;
+    }
+    check(response.ok, "provider_" + response.status);
+    check(body.success === true, "provider");
+    if (body.result_info && Array.isArray(body.result)) {
+      const info = row(body.result_info);
+      check(!info.cursor && !info.cursors && Number(info.total_pages ?? 1) <= 1 &&
+        Number(info.total_count ?? body.result.length) === body.result.length, "incomplete_inventory");
+    }
+    return body.result;
+  };
+}
+type Read = ReturnType<typeof reader>;
+async function active(get: Read, name: string) {
+  const prefix = "/workers/scripts/" + name;
+  const latest = rows(row(await get(prefix + "/deployments")).deployments)[0];
+  const versions = rows(latest?.versions);
+  const id = versions[0]?.version_id;
+  check(versions.length === 1 && versions[0]?.percentage === 100 && typeof id === "string" && uuid.test(id), "sole_serving");
+  const version = row(await get(prefix + "/versions/" + id));
+  check(version.id === id, "version");
+  const resources = row(version.resources);
+  return { id, bindings: rows(resources.bindings), runtime: row(resources.script_runtime),
+    message: row(version.annotations)["workers/message"] };
+}
+type Active = Awaited<ReturnType<typeof active>>;
+
+async function verifyPrivate(get: Read, scripts: Row[], name: string, live: Active, expected: Record<string, string>) {
+  const prefix = "/workers/scripts/" + name;
+  const [subdomain, domains, schedules] = await Promise.all([
+    get(prefix + "/subdomain"), get("/workers/domains?service=" + name + "&environment=production"),
+    get(prefix + "/schedules"),
+  ]);
+  check(row(subdomain).enabled === false && row(subdomain).previews_enabled === false &&
+    rows(domains).length === 0 && rows(row(schedules).schedules).length === 0 &&
+    rows(one(scripts, "id", name).routes).length === 0, "public_route");
+  for (const [key, text] of Object.entries(expected)) {
+    const item = one(live.bindings, "name", key);
+    check(item.type === "plain_text" && item.text === text, "pin_mismatch");
+  }
+}
+function currentImage(live: Active, expected: string) {
+  const maps = rows(live.runtime.containers);
+  check(maps.length === 1 && row(maps[0]?.images).runner === expected, "image");
+}
+
+// Use only the identity already verified by the staging control plane.
+// The CLI never receives the user's token or creates a registration.
+async function verifiedPin(get: Read, accountId: string, profile: Row, db: string) {
+  const sql = `select k.connection_json,k.owner_account_id from connections k
+    join workspaces w on w.id=?1 and w.management_state='active'
+    join workspace_members m on m.workspace_id=w.id and m.account_id=k.owner_account_id and m.status='active'
+    where k.id=?2 and k.owner_account_id=?3 and k.status='verified'
+    and (k.space_id is null or k.space_id=w.id) and json_extract(w.record_json,'$.archivedAt') is null
+    and exists (select 1 from json_each(m.record_json,'$.roles') role where role.value in ('owner','admin','member'))
+    and exists (select 1 from schema_migrations where version=83)`;
+  const result = rows(await get("/d1/database/" + db + "/query", {
+    sql, params: [profile.workspaceId, profile.connectionId, profile.ownerAccountId],
+  }));
+  check(result.length === 1 && result[0]?.success === true, "ledger");
+  const records = rows(result[0].results);
+  check(records.length === 1 && typeof records[0]?.connection_json === "string", "membership");
+  const connection = { ...row(JSON.parse(records[0].connection_json)), ownerAccountId: records[0].owner_account_id };
+  return customerStagingPin(profile, accountId, connection as ProviderConnection);
+}
+
+async function inventory(get: Read, accountId: string, rawPin: Row) {
+  const [web, runningCompute, scripts, applications] = await Promise.all([
+    active(get, platform), active(get, compute), get("/workers/scripts").then(rows),
+    get("/containers/applications").then(rows),
+  ]);
+  check(scripts.some(item => item.id === platform) && scripts.some(item => item.id === compute) &&
+    one(web.bindings, "name", "TAKOSUMI_ENVIRONMENT").text === "staging" &&
+    one(web.bindings, "name", "TAKOSUMI_EXECUTION_HOST").service === "takoserver-control-staging", "platform");
+  const binding = one(web.bindings, "name", "TAKOSUMI_CONTROL_DB");
+  const db = binding.id;
+  check(binding.type === "d1" && typeof db === "string" && uuid.test(db) && binding.database_id === db, "database");
+  const pin = await verifiedPin(get, accountId, rawPin, db);
+  const config = customerStagingWorkers(pin, db);
+  const mirror = config.host.containers[0]!.images.runner.image;
+  currentImage(runningCompute, mirror);
+  const current = { authority: "", host: "" };
+  if (scripts.some(item => item.id === authority)) {
+    const version = await active(get, authority);
+    await verifyPrivate(get, scripts, authority, version, config.authority.vars);
+    const attached = one(version.bindings, "name", "TAKOSUMI_CONTROL_DB");
+    check(version.bindings.length === 2 && attached.type === "d1" &&
+      attached.id === db && attached.database_id === db, "owner_database");
+    current.authority = version.id;
+  }
+  if (scripts.some(item => item.id === host)) {
+    const version = await active(get, host);
+    await verifyPrivate(get, scripts, host, version, config.host.vars);
+    const owner = one(version.bindings, "name", "CUSTOMER_RUNNER_OWNER");
+    const storage = one(version.bindings, "name", "CUSTOMER_RUNNER_DO");
+    check(current.authority && version.bindings.length === 8 && owner.service === authority &&
+      owner.type === "service" && owner.environment === "production" && !owner.entrypoint &&
+      storage.type === "durable_object_namespace" && storage.class_name === className &&
+      typeof storage.namespace_id === "string" && /^[a-f0-9]{32}$/u.test(storage.namespace_id), "host_bindings");
+    currentImage(version, mirror);
+    const app = one(applications, "name", host);
+    check(app.account_id === accountId && app.scheduling_policy === "durable_object" &&
+      row(app.durable_objects).namespace_id === storage.namespace_id, "application");
+    current.host = version.id;
+  } else {
+    check(!applications.some(item => item.name === host), "orphan_application");
+  }
+  return { config, current, platformVersion: web.id, computeVersion: runningCompute.id };
+}
+
+function committedSource(): string {
+  const git = (...args: string[]) => {
+    const result = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 30_000 });
+    check(result.status === 0, "git");
+    return result.stdout.trim();
+  };
+  const commit = git("rev-parse", "HEAD");
+  check(/^[a-f0-9]{40}$/u.test(commit) && !git("status", "--porcelain"), "uncommitted_source");
+  return commit;
+}
+
+async function upload(config: { name: string }, bytes: Uint8Array, id: string, token: string,
+  create?: () => Promise<void>) {
+  const wrangler = process.env.TAKOSUMI_CONTAINER_WRANGLER;
+  const tmp = process.env.TMPDIR;
+  check(wrangler && isAbsolute(wrangler) && tmp && isAbsolute(tmp) &&
+    !realpathSync(tmp).startsWith(root + sep), "operator_paths");
+  const dir = mkdtempSync(join(tmp, "customer-container-"));
+  try {
+    const run = (...args: string[]) => spawnSync(wrangler, args, {
+      cwd: dir, encoding: "utf8", timeout: 300_000, maxBuffer: 4 * 1024 * 1024,
+      env: { HOME: process.env.HOME, TMPDIR: dir, PATH: process.env.PATH, CI: "true", NO_COLOR: "1",
+        WRANGLER_SEND_METRICS: "false", WRANGLER_WRITE_LOGS: "false", CLOUDFLARE_ACCOUNT_ID: id,
+        CLOUDFLARE_API_TOKEN: token },
+    });
+    check(run("--version").stdout?.trim() === "4.177.0", "wrangler_version");
+    writeFileSync(join(dir, "index.mjs"), bytes, { flag: "wx", mode: 0o600 });
+    writeFileSync(join(dir, "wrangler.json"), JSON.stringify(config), { flag: "wx", mode: 0o600 });
+    const args = ["deploy", "--no-bundle", "--config", "wrangler.json", "--strict",
+      "--message", "customer staging " + sha(bytes)];
+    const dry = run(...args, "--dry-run", "--outdir", "bundle");
+    check(dry.status === 0, "invalid_" + (config.name === host ? "host" : "authority") + "_bundle");
+    if (!create) return;
+    await create();
+    const result = run(...args);
+    check(result.status === 0, "upload_unknown_inspect_before_retry");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function runCustomerStaging(args: string[]) {
+  const [action, pinArg, file, digestArg, confirmation, reviewerArg, reviewer] = args;
+  const plan = action === "plan";
+  check((plan && args.length === 3 || (action === "authority" || action === "host") && args.length === 7 &&
+    digestArg === "--confirmation" && image.test(confirmation ?? "") && reviewerArg === "--reviewer" &&
+    /^operator:[a-zA-Z0-9._@-]{3,128}$/u.test(reviewer ?? "")) &&
+    pinArg === "--pin" && file && isAbsolute(file), "arguments");
+  try {
+    const stat = lstatSync(file);
+    check(stat.isFile() && stat.nlink === 1 && (stat.mode & 0o077) === 0 &&
+      stat.size < 16384 && !realpathSync(file).startsWith(root + sep), "operator_pin");
+    const pin = row(JSON.parse(readFileSync(file, "utf8")));
+    const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+    const token = process.env.CLOUDFLARE_API_TOKEN;
+    check(account && /^[0-9a-f]{32}$/u.test(account) && account === pin.accountId &&
+      token && /^[!-~]{1,4096}$/u.test(token), "credentials");
+    const get = reader(account, token);
+    const commit = plan ? undefined : committedSource();
+    const [ownerBytes, hostBytes, before] = await Promise.all([
+      bundle("authority"), bundle("host"), inventory(get, account, pin),
+    ]);
+    const source = { authority: sha(ownerBytes), host: sha(hostBytes) };
+    const digest = sha(stableStringify({ source, before }));
+    const next = !before.current.authority ? "authority" : !before.current.host ? "host" : "ready";
+    if (plan) {
+      await upload(before.config.authority, ownerBytes, account, token);
+      await upload(before.config.host, hostBytes, account, token);
+      return console.log(JSON.stringify({ next, source, confirmation: digest, ...before.current }));
+    }
+    check(next === action && digest === confirmation, "changed");
+    const bytes = action === "host" ? hostBytes : ownerBytes;
+    const config = before.config[action];
+    // Serialize this operator's first provisioning, and check the exact Worker
+    // again immediately before Wrangler. A list omission is not absence.
+    const lockRoot = join(homedir(), ".local", "state", "takos");
+    mkdirSync(lockRoot, { recursive: true, mode: 0o700 });
+    const lock = join(lockRoot, "customer-container-staging.lock");
+    mkdirSync(lock, { mode: 0o700 });
+    try {
+      await upload(config, bytes, account, token, async () => {
+        check(committedSource() === commit && isDeepStrictEqual(await inventory(get, account, pin), before), "drift");
+        await get("/workers/scripts/" + config.name + "/deployments", undefined, true);
+      });
+      const after = await inventory(get, account, pin);
+      const other = action === "host" ? "authority" : "host";
+      check(after.current[action] && after.current[other] === before.current[other] &&
+        before.platformVersion === after.platformVersion && before.computeVersion === after.computeVersion &&
+        isDeepStrictEqual(before.config, after.config), "incomplete");
+      const version = await active(get, after.config[action].name);
+      check(version.id === after.current[action] && version.message === "customer staging " + sha(bytes), "upload_identity");
+      console.log(JSON.stringify({ stage: action, version: version.id, status: "private-ready", reviewer, commit, confirmation }));
+    } finally {
+      rmdirSync(lock);
+    }
+  } catch (error) {
+    if (error instanceof Error && /^customer_staging_[a-z0-9_]+$/u.test(error.message)) throw error;
+    throw new Error("customer_staging_inspect_state");
+  }
+}

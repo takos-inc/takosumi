@@ -81,6 +81,8 @@ const PLATFORM_STAGING_TOPOLOGY = {
   target: "cloudflare-worker:takosumi-staging",
 };
 
+const CUSTOMER_CONTAINER = "takosumi-customer-container-staging";
+const CUSTOMER_ATTACH = "takosumi-platform-staging-customer-runner";
 const INSTALL_LIMITS = "takosumi-platform-staging-install-limits";
 const NEXT_ACCOUNT = "takosumi-platform-staging-next-account";
 const CAPSULE_OWNER_SUBJECT = "takosumi-platform-staging-capsule-owner-subject";
@@ -204,6 +206,36 @@ const CONTRACT = {
         "post-conditions": "checks the immutable uploaded Version, sole 100-percent serving Version, exact D1/DO/R2 identities and allowlist, one Auth ownerSubject Service, no Container or legacy billing/throttles, unchanged non-versioned topology, and public discovery and login start",
         reversal: "records the exact predecessor Version for a separately reviewed historical restore only while its data and Auth contracts remain compatible; never rewrites D1, DO or R2 state",
         "failure-handling": "an ambiguous upload or activation prints incomplete with known Version and tag; no automatic retry or rollback, and provider history must be reconciled before a new attempt",
+      },
+    },
+    {
+      surface: CUSTOMER_CONTAINER,
+      target: "cloudflare-worker:takosumi-customer-container-staging",
+      lineage: "integration",
+      triggers: ["irreversible", "authority"],
+      requiresScripts: ["deploy"],
+      requiresTools: ["bun", "wrangler"],
+      requiresEnv: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "TAKOSUMI_CONTAINER_WRANGLER"],
+      obligations: {
+        provenance: "Use the operator-only staging profile, pinned image from the existing staging compute Worker and two exact private Worker bundles.",
+        "pre-mutation-proof": "Prove the staging D1 identity, current connection and membership, account, image and next absent Worker before one create.",
+        "independent-review": "Review the private binding graph and the digest returned by plan before creating the authority or the Container Worker.",
+        "post-conditions": "Read back the only active version, image map, bindings and absence of public URLs. The separate opt-in does not approve a task.",
+        reversal: "A new Container and SQLite namespace cannot be reversed by code rollback. Leave them disconnected and retain state.",
+        "failure-handling": "Do not replay an ambiguous create. Reconcile the private inventory before continuing.",
+      },
+    },
+    {
+      surface: CUSTOMER_ATTACH,
+      target: PLATFORM_STAGING.target,
+      lineage: "integration",
+      triggers: ["authority"],
+      obligations: {
+        provenance: "Use the same reviewed private Cloudflare profile, staging predecessor and exact Asset and Worker digests.",
+        "independent-review": "Review both private worker versions, their account and image pins and the one new staging execution destination.",
+        "post-conditions": "Verify the only active version and the exact additional private service and profile. The default execution destination is unchanged.",
+        reversal: "Restore the prior staged version to disconnect the optional host and retain existing registrations.",
+        "failure-handling": "Reject mismatched pins and unexpected changes. Inspect an incomplete publication before retrying.",
       },
     },
     {
@@ -608,6 +640,16 @@ if (!requested || !known.includes(requested)) {
 }
 
 const selected = requested;
+if (selected === CUSTOMER_CONTAINER) {
+  const { runCustomerStaging } = await import("./customer-container-staging.ts");
+  await runCustomerStaging(process.argv.slice(3));
+  process.exit(0);
+}
+if (selected === CUSTOMER_ATTACH) {
+  const { runPlatformCustomerRunnerActivation } = await import("./platform-worker-release.ts");
+  await runPlatformCustomerRunnerActivation(process.argv.slice(3));
+  process.exit(0);
+}
 if (selected === "takosumi-runner-next-staging" || selected === "takosumi-runner-next-schema" || selected === "takosumi-runner-next-owner") {
   const { deployRunnerRehearsal } = await import("./next-runner-staging.ts");
   await deployRunnerRehearsal(process.argv.slice(3), selected === "takosumi-runner-next-schema", selected === "takosumi-runner-next-owner");
