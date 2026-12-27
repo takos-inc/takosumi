@@ -233,7 +233,7 @@ async function claimD1ConnectionCompatibilityLaunch(
   const leaseToken = lease.leaseToken;
   const configurationDigest = configuration.kind === "current" ? await stableJsonDigest(configuration.approval) : undefined;
   const configurationFence = configuration.kind === "current" ? `
-      and r.run_json=?31 and r.installation_id is null
+      and r.run_json=?31 and (r.installation_id is null or r.installation_id=?17)
       and json_extract(r.run_json,'$.appExecutionApproval.action')='configuration'
       and exists (select 1 from customer_runner_registrations app_registration
         where app_registration.id=json_extract(r.run_json,'$.appExecutionApproval.registrationId')
@@ -297,7 +297,7 @@ async function claimD1ConnectionCompatibilityLaunch(
             and c.source_id=s.id and c.owner_account_id=?8 and c.management_state='active'
             and c.status<>'destroyed' and c.ownership_epoch=?25 and c.management_epoch=?26)
           and ${configuration.kind === "current"
-            ? `r.installation_id is null and json_extract(r.run_json,'$.ownerCapsuleId')=?17`
+            ? `(r.installation_id is null or r.installation_id=?17) and json_extract(r.run_json,'$.ownerCapsuleId')=?17`
             : `r.installation_id=?17 and json_extract(r.run_json,'$.capsuleId')=?17`}
           and json_extract(r.run_json,'$.ownershipEpoch')=?25
           and json_extract(r.run_json,'$.appManagementEpoch')=?26`

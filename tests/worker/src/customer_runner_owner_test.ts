@@ -260,6 +260,10 @@ test("configuration compatibility uses one registered app review without a Git p
   expect(await reader(await stableJsonDigest(invocation))).toBeDefined();
   const check = await claimD1ConnectionLaunch(f.db, invocation, control, issued, host.hostOptionId);
   await check();
+  await f.db.prepare("update runs set installation_id=? where id=?")
+    .bind(capsule.id,runId).run();
+  expect(await reader(await stableJsonDigest(invocation))).toBeDefined();
+  await check();
   await f.db.prepare("update runs set status='succeeded',run_json=? where id=?")
     .bind(JSON.stringify({ ...run, status: "succeeded" }),runId).run();
   await f.db.prepare("update capsules set install_config_id=?,record_json=json_set(record_json,'$.installConfigId',?) where id=?")
