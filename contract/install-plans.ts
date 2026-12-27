@@ -196,16 +196,36 @@ export interface GitInstallExecutionReviewAcknowledgment {
   readonly payer: "operator";
   readonly priceReviewId: string;
   readonly acknowledged: true;
+  /** Opt-in: one explicit approval for two separately capped Host work sessions. */
+  readonly totalInstallMaximumMicros?: 200_000;
 }
 
 /** Current read-only execution offer for one eligible operator-backed profile. */
 export type OperatorInstallExecutionReview =
-  | { readonly status: "ready"; readonly priceReviewId: string }
+  | { readonly status: "ready"; readonly priceReviewId: string;
+      /** Offered only when the Host can enforce the two $0.10 session caps. */
+      readonly totalInstallMaximumMicros?: 200_000 }
   | { readonly status:
       | "unavailable" | "connection_required" | "connection_expired"
       | "connection_unverified" | "connection_ambiguous" | "connection_host_mismatch"
       | "payment_required" | "payment_method_required" | "billing_permission_required"
       | "spending_limit_reached" };
+
+/** Private, exact second-stage proof for an opt-in combined install consent. */
+export type OperatorInitialInstallBudgetReview =
+  | { readonly status: "ready"; readonly preparationPriceReviewId: string;
+      readonly planApplyPriceReviewId: string; readonly totalInstallMaximumMicros: 200_000 }
+  | Exclude<OperatorInstallExecutionReview, { readonly status: "ready" }>;
+
+export interface OperatorInitialInstallBudgetReviewInput {
+  readonly accountId: string;
+  readonly workspaceId?: string;
+  readonly runnerProfileId: string;
+  readonly runnerPreferenceRevision: number;
+  readonly installPlanId: string;
+  readonly capsuleId: string;
+  readonly planRunId: string;
+}
 
 /** Only a configured ID. Never accepts a URL or executor configuration. */
 export interface GitInstallAttemptOptions extends GitInstallPlanOptions {
@@ -263,7 +283,7 @@ export interface PatchGitInstallPlanRequest {
   readonly installWhenReady?: true;
 }
 
-export interface GitInstallPlanApplyReviewAcknowledgment extends GitInstallExecutionReviewAcknowledgment {
+export interface GitInstallPlanApplyReviewAcknowledgment extends Omit<GitInstallExecutionReviewAcknowledgment, "totalInstallMaximumMicros"> {
   readonly capsuleId: string;
   readonly planRunId: string;
 }
@@ -642,6 +662,10 @@ export interface GitInstallPlanReviewSummary {
 }
 
 export interface GitInstallPlanResponse {
+  /** Saved opt-in consent; present after POST replay and subsequent reads. */
+  readonly totalInstallMaximumMicros?: 200_000;
+  /** Current second-stage offer still matches the saved combined consent. */
+  readonly planExecutionPreapproved?: true;
   /** Only a current owner browser session may request this on the input sheet. */
   readonly canInstallInBackground?: true;
   /** Read-only status of the exact first Plan handed to the Run service. */

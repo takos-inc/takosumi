@@ -5,6 +5,7 @@ import { PartitionedSecretBoundaryCrypto } from "../../../core/adapters/secret-s
 import { StaticSecretConnectionVault } from "../../../core/adapters/vault/mod.ts";
 import { REFERENCE_CREDENTIAL_RECIPE_COMPOSITION } from "../../../providers/registry.ts";
 import type { ProviderConnection } from "takosumi-contract/connections";
+import { deterministicInitialCapsuleId, deterministicPlanRunId } from "../../../core/domains/install-plans/source-reservation.ts";
 
 const accountId = "test-owner";
 const profile = "profile-1";
@@ -17,6 +18,31 @@ const offer = {
 };
 const settings = { accountId, runnerProfileId: profile };
 const run = { action: "source_sync", runId: "ssr_1", workspaceId: "ws_1" };
+
+test("combined install review pins both distinct work prices to one current Host offer", async () => {
+  const { manager, requests, state } = await fixture();
+  const initial = await manager.review(settings);
+  if (initial.status !== "ready") throw new Error("Expected preparation review");
+  expect(initial.totalInstallMaximumMicros).toBe(200_000);
+  const installPlanId = "gip_0123456789abcdef";
+  const scope = { accountId, runnerProfileId: profile, runnerPreferenceRevision: 1,
+    installPlanId, capsuleId: deterministicInitialCapsuleId(installPlanId),
+    planRunId: deterministicPlanRunId(installPlanId) };
+  const combined = await manager.reviewInitialInstallBudget(scope);
+  expect(combined).toMatchObject({ status: "ready", totalInstallMaximumMicros: 200_000,
+    preparationPriceReviewId: initial.priceReviewId });
+  if (combined.status !== "ready") throw new Error("Expected combined review");
+  expect(combined.planApplyPriceReviewId).not.toBe(combined.preparationPriceReviewId);
+  expect(requests.at(-2)?.headers.get("x-execution-work")).toBeNull();
+  expect(requests.at(-1)?.headers.get("x-execution-work")).toBe(scope.planRunId);
+  let quote = 0;
+  state.review = () => Response.json({ ...offer, priceReviewId: ++quote % 2
+    ? offer.priceReviewId : "cpr_" + "d".repeat(64) });
+  expect(await manager.reviewInitialInstallBudget(scope)).toEqual({ status: "unavailable" });
+  expect(await manager.reviewInitialInstallBudget({ ...scope, capsuleId: "cap_wrong" }))
+    .toEqual({ status: "unavailable" });
+  expect(requests.every((request) => request.method === "GET")).toBe(true);
+});
 
 test("app operation review pins Capsule and action without a future Plan id", async () => {
   const { manager, requests, state } = await fixture();
@@ -164,7 +190,7 @@ test("only the reviewed organization can start, reach and retire the private pro
   state.job = async req => Response.json({ ...await req.clone().json() as object, organization });
   const read = await manager.review(settings);
   if (read.status !== "ready") throw new Error("Expected review");
-  expect(Object.keys(read).sort()).toEqual(["priceReviewId", "status"]);
+  expect(Object.keys(read).sort()).toEqual(["priceReviewId", "status", "totalInstallMaximumMicros"]);
   expect(JSON.stringify(read)).not.toContain(organization);
   state.approved = async () => ({ ...settings, phase: "source_sync", workId: "install_1",
     appId: "cap_1", priceReviewId: read.priceReviewId });

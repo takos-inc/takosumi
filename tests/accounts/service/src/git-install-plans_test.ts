@@ -1328,6 +1328,152 @@ test("paid Plan and Apply need a distinct current confirmation before Capsule an
   expect(fixture.counts.plan).toBe(0);
 });
 
+test("opt-in combined $0.20 review authorizes only a later explicit input-confirmed Plan", async () => {
+  const fixture = attemptFixture();
+  const profile = "opentofu-default";
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: [profile],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  fixture.operations.readOperatorInstallExecutionReview = async ({ stage }) => ({
+    status: "ready", priceReviewId: stage === "plan_apply" ? "review-plan-01" : "review-source-01",
+    ...(stage === "plan_apply" ? {} : { totalInstallMaximumMicros: 200_000 }),
+  });
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  expect((await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
+    expectedRevision: 0, runnerProfileId: profile,
+  })).status).toBe(200);
+  const settings = await fixture.requestAsSession(endpoint + "?open=1&runnerProfiles=1", "GET");
+  expect((await settings.json()).runnerExecutionReviews[profile]).toMatchObject({
+    status: "ready", totalInstallMaximumMicros: 200_000,
+  });
+  const budgetInput = { ...attemptBody(), options: { runnerProfileId: profile }, executionReview: {
+    runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+    priceReviewId: "review-source-01", acknowledged: true, totalInstallMaximumMicros: 200_000,
+  } };
+  const create = () => fixture.requestAsSession(endpoint, "POST", budgetInput,
+    undefined, undefined, "combined-first-install");
+  const unsupported = await create();
+  expect([unsupported.status, (await unsupported.json()).error.code]).toEqual([503, "paid_install_budget_unavailable"]);
+  expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
+  fixture.operations.readOperatorInitialInstallBudgetReview = async () => ({
+    status: "ready", preparationPriceReviewId: "review-other",
+    planApplyPriceReviewId: "review-plan-01", totalInstallMaximumMicros: 200_000,
+  });
+  const changedBeforeCreate = await create();
+  expect([changedBeforeCreate.status, (await changedBeforeCreate.json()).error.code])
+    .toEqual([409, "paid_install_budget_changed"]);
+  expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
+  fixture.operations.readOperatorInitialInstallBudgetReview = async ({ installPlanId, capsuleId, planRunId }) => {
+    expect(installPlanId).toMatch(/^gip_[A-Za-z0-9]{16}$/u);
+    expect(capsuleId).toMatch(/^cap_[A-Za-z0-9]{16}$/u);
+    expect(planRunId).toMatch(/^plan_[A-Za-z0-9]{16}$/u);
+    return { status: "ready", preparationPriceReviewId: "review-source-01",
+      planApplyPriceReviewId: "review-plan-01", totalInstallMaximumMicros: 200_000 };
+  };
+  const created = await create();
+  expect(created.status).toBe(201);
+  const initial = await created.json();
+  const id = initial.installPlan.id as string;
+  expect(initial.totalInstallMaximumMicros).toBe(200_000);
+  expect(initial.installPlan.operatorExecutionReview).toBeUndefined();
+  const replay = await create();
+  expect(replay.status).toBe(200);
+  expect(await replay.json()).toMatchObject({ totalInstallMaximumMicros: 200_000,
+    installPlan: { id } });
+  const cannotChangeConsent = await fixture.requestAsSession(endpoint, "POST", {
+    ...budgetInput, executionReview: { ...budgetInput.executionReview, totalInstallMaximumMicros: undefined },
+  }, undefined, undefined, "combined-first-install");
+  expect([cannotChangeConsent.status, (await cannotChangeConsent.json()).error.code])
+    .toEqual([409, "idempotency_conflict"]);
+  const reconcile = async () => (await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST")).json();
+  await reconcile();
+  await reconcile();
+  fixture.succeedSourceSync();
+  let paused: any;
+  for (let step = 0; step < 6; step++) {
+    paused = await reconcile();
+    if (paused.installPlan.phase === "awaiting_input") break;
+  }
+  expect(paused.installPlan.phase).toBe("awaiting_input");
+  expect(paused.totalInstallMaximumMicros).toBe(200_000);
+  expect(paused.planExecutionPreapproved).toBe(true);
+  expect(fixture.counts.capsule).toBe(0);
+  expect(fixture.counts.plan).toBe(0);
+  const confirmed = await fixture.requestAsSession(`/api/v1/install-plans/${id}`, "PATCH", {
+    expectedGeneration: paused.installPlan.generation, continue: true, variables: { region: "east" },
+  });
+  expect(confirmed.status).toBe(200);
+  expect((await fixture.planStore.get(id))?.operatorPlanApplyApproval).toMatchObject({
+    priceReviewId: "review-plan-01", confirmedGeneration: paused.installPlan.generation,
+  });
+  expect(fixture.counts.capsule).toBe(1);
+  expect(fixture.counts.plan).toBe(0);
+  await reconcile();
+  expect(fixture.counts.plan).toBe(1);
+});
+
+test("changed combined Plan quote stops before work and accepts only a fresh explicit second review", async () => {
+  const fixture = attemptFixture();
+  const profile = "opentofu-default";
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: [profile],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  let planPrice = "review-plan-01";
+  let planBlocked = false;
+  fixture.operations.readOperatorInstallExecutionReview = async ({ stage }) =>
+    stage === "plan_apply" && planBlocked
+      ? { status: "payment_required" }
+      : { status: "ready", priceReviewId: stage === "plan_apply" ? planPrice : "review-source-01",
+          ...(stage === "plan_apply" ? {} : { totalInstallMaximumMicros: 200_000 }) };
+  fixture.operations.readOperatorInitialInstallBudgetReview = async () => ({
+    status: "ready", preparationPriceReviewId: "review-source-01",
+    planApplyPriceReviewId: "review-plan-01", totalInstallMaximumMicros: 200_000,
+  });
+  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
+    expectedRevision: 0, runnerProfileId: profile,
+  });
+  const created = await fixture.requestAsSession(endpoint, "POST", {
+    ...attemptBody(), options: { runnerProfileId: profile }, executionReview: {
+      runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+      priceReviewId: "review-source-01", acknowledged: true, totalInstallMaximumMicros: 200_000,
+    },
+  }, undefined, undefined, "combined-price-change");
+  expect(created.status).toBe(201);
+  const id = (await created.json()).installPlan.id as string;
+  const reconcile = async () => (await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST")).json();
+  await reconcile(); await reconcile(); fixture.succeedSourceSync();
+  let paused: any;
+  for (let step = 0; step < 6; step++) {
+    paused = await reconcile();
+    if (paused.installPlan.phase === "awaiting_input") break;
+  }
+  const patch = (planExecutionReview?: unknown) => fixture.requestAsSession(`/api/v1/install-plans/${id}`, "PATCH", {
+    expectedGeneration: paused.installPlan.generation, continue: true, variables: { region: "east" },
+    ...(planExecutionReview ? { planExecutionReview } : {}),
+  });
+  planBlocked = true;
+  const unfunded = await patch();
+  expect([unfunded.status, (await unfunded.json()).error.code]).toEqual([409, "payment_required"]);
+  expect(fixture.counts.capsule).toBe(0);
+  planBlocked = false;
+  planPrice = "review-plan-new";
+  const current = await fixture.requestAsSession(`/api/v1/install-plans/${id}`, "GET");
+  expect((await current.json()).planExecutionPreapproved).toBeUndefined();
+  const changed = await patch();
+  expect([changed.status, (await changed.json()).error.code]).toEqual([409, "paid_install_budget_changed"]);
+  expect(fixture.counts.capsule).toBe(0);
+  expect(fixture.counts.plan).toBe(0);
+  const review = (await (await fixture.requestAsSession(`/api/v1/install-plans/${id}`, "GET")).json()).planExecutionReview;
+  const accepted = await patch({ runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
+    priceReviewId: review.priceReviewId, acknowledged: true,
+    capsuleId: review.capsuleId, planRunId: review.planRunId });
+  expect(accepted.status).toBe(200);
+  expect((await fixture.planStore.get(id))?.operatorPlanApplyApproval?.priceReviewId).toBe("review-plan-new");
+});
+
 test("paid confirmation adopts lost Capsule and Plan acknowledgements without launching replacement work", async () => {
   const fixture = attemptFixture({ loseAckOnce: ["capsule", "plan"],
     compatibilityRootModuleVariableDeclarations: [] });

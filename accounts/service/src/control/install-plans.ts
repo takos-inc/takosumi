@@ -304,6 +304,12 @@ export async function handleWorkspaceInstallPlans(
       ctx, workspaceId, options.accountInstall === true, selected, catalog, attempt.executionReview,
     );
     if (paidReview instanceof Response) return paidReview;
+    const newAttemptId = installPlanId();
+    const installBudget = await paidInstallBudgetAtCreate(
+      ctx, workspaceId, options.accountInstall === true, newAttemptId,
+      paidReview, attempt.executionReview,
+    );
+    if (installBudget instanceof Response) return installBudget;
     const customerConsent = await customerPreparationAtCreate(
       ctx, workspaceId, options.accountInstall === true, selected, catalog, attempt.customerExecutionConsent,
     );
@@ -314,10 +320,11 @@ export async function handleWorkspaceInstallPlans(
       : installComputeProvider(ctx, workspaceId, selected, catalog);
     const attemptPlan: StoredGitInstallPlan = {
       ...(compute ? { runnerComputeProvider: compute } : {}),
-      ...(paidReview ? { operatorExecutionReview: paidReview } : {}),
+      ...(paidReview ? { operatorExecutionReview: installBudget
+        ? { ...paidReview, installBudget } : paidReview } : {}),
       ...(customerConsent ? { customerPreparationConsent: customerConsent,
         customerApprovalRequired: true as const } : {}),
-      id: installPlanId(),
+      id: newAttemptId,
       workspaceId,
       createdBy: ctx.session.subject,
       actorSubject: ctx.session.subject,
@@ -921,7 +928,9 @@ export async function currentOperatorExecutionReviewFor(
     const review = await operations.readOperatorInstallExecutionReview?.(input);
     if (review?.status === "ready") {
       return PRICE_REVIEW_ID.test(review.priceReviewId)
-        ? { status: "ready", priceReviewId: review.priceReviewId }
+        ? { status: "ready", priceReviewId: review.priceReviewId,
+            ...(review.totalInstallMaximumMicros === 200_000
+              ? { totalInstallMaximumMicros: 200_000 as const } : {}) }
         : { status: "unavailable" };
     }
     if (review && ["unavailable", "connection_required", "connection_expired", "connection_unverified",
@@ -1119,6 +1128,31 @@ async function confirmPlanApplyReview(
   // Permit only the read-only adoption probe; createCapsule refuses new work
   // without a separately accepted second review.
   if (resubmitting && !acknowledged) return undefined;
+  const budget = preparation.installBudget;
+  if (budget && !acknowledged) {
+    if (!canUseRunnerPreference(ctx) || budget.totalMaximumMicros !== 200_000 ||
+      budget.capsuleId !== capsuleId || budget.planRunId !== planRunId ||
+      budget.planApplyPriceReviewId === preparation.priceReviewId) {
+      return errorJson("paid_install_budget_changed", "Review the combined install price again.", 409, ctx.request);
+    }
+    const reviewWorkspaceId = preparation.scope === "account" ? undefined : plan.workspaceId;
+    const preference = await readRunnerPreference(ctx, reviewWorkspaceId);
+    if (!preference || preference.revision !== preparation.runnerPreferenceRevision ||
+      preference.runnerProfileId !== preparation.runnerProfileId) {
+      return errorJson("runner_preference_conflict", "Reload Runner settings and review the execution again.", 409, ctx.request);
+    }
+    const review = await currentPlanApplyReview(ctx.operations, plan);
+    if (review.status !== "ready") return paidPreparationStatusError(ctx, review);
+    if (review.priceReviewId !== budget.planApplyPriceReviewId) {
+      return errorJson("paid_install_budget_changed", "Review the current Plan and Apply price again.", 409, ctx.request);
+    }
+    const denied = await recheckRunnerSettingsAccess(ctx, reviewWorkspaceId);
+    if (denied) return denied;
+    return { scope: preparation.scope, runnerProfileId: preparation.runnerProfileId,
+      runnerPreferenceRevision: preparation.runnerPreferenceRevision,
+      priceReviewId: review.priceReviewId, capsuleId, planRunId,
+      confirmedGeneration: plan.generation };
+  }
   if (!acknowledged || !canUseRunnerPreference(ctx)) {
     return errorJson("paid_plan_review_required", "Review the Plan and Apply execution before installing.", 409, ctx.request);
   }
@@ -1287,6 +1321,9 @@ async function paidPreparationReviewAtCreate(
   }
   const review = await currentOperatorExecutionReview(ctx, reviewWorkspaceId, selected);
   if (review.status !== "ready") return paidPreparationStatusError(ctx, review);
+  if (acknowledged.totalInstallMaximumMicros === 200_000 && review.totalInstallMaximumMicros !== 200_000) {
+    return errorJson("paid_install_budget_unavailable", "The combined install price review is unavailable.", 503, ctx.request);
+  }
   if (review.priceReviewId !== acknowledged.priceReviewId) {
     return errorJson("paid_execution_review_changed", "Review the current execution price again.", 409, ctx.request);
   }
@@ -1298,6 +1335,57 @@ async function paidPreparationReviewAtCreate(
     runnerPreferenceRevision: preference.revision,
     priceReviewId: review.priceReviewId,
   };
+}
+
+async function paidInstallBudgetAtCreate(
+  ctx: ControlDispatchContext, workspaceId: string, accountInstall: boolean,
+  installPlanId: string,
+  preparation: StoredGitInstallPlan["operatorExecutionReview"] | undefined,
+  acknowledged: GitInstallExecutionReviewAcknowledgment | undefined,
+): Promise<NonNullable<NonNullable<StoredGitInstallPlan["operatorExecutionReview"]>["installBudget"]> | undefined | Response> {
+  if (acknowledged?.totalInstallMaximumMicros !== 200_000) return undefined;
+  if (!preparation || !ctx.operations.readOperatorInitialInstallBudgetReview) {
+    return errorJson("paid_install_budget_unavailable", "The combined install price review is unavailable.", 503, ctx.request);
+  }
+  const capsuleId = deterministicInitialCapsuleId(installPlanId);
+  const planRunId = deterministicPlanRunId(installPlanId);
+  let review;
+  try {
+    review = await ctx.operations.readOperatorInitialInstallBudgetReview({
+      accountId: ctx.session.subject,
+      ...(accountInstall ? {} : { workspaceId }),
+      runnerProfileId: preparation.runnerProfileId,
+      runnerPreferenceRevision: preparation.runnerPreferenceRevision,
+      installPlanId, capsuleId, planRunId,
+    });
+  } catch {
+    return errorJson("paid_install_budget_unavailable", "The combined install price review is unavailable.", 503, ctx.request);
+  }
+  if (review.status !== "ready") return paidPreparationStatusError(ctx, review);
+  if (review.totalInstallMaximumMicros !== 200_000 ||
+    !PRICE_REVIEW_ID.test(review.preparationPriceReviewId) ||
+    !PRICE_REVIEW_ID.test(review.planApplyPriceReviewId) ||
+    review.preparationPriceReviewId !== preparation.priceReviewId ||
+    review.planApplyPriceReviewId === preparation.priceReviewId) {
+    return errorJson("paid_install_budget_changed", "The combined install price review changed.", 409, ctx.request);
+  }
+  if (accountInstall && !await personalReviewWorkspaceIsOwned(ctx, workspaceId)) {
+    return errorJson("forbidden", "The personal install namespace changed.", 403, ctx.request);
+  }
+  let preference;
+  try {
+    preference = await readRunnerPreference(ctx, accountInstall ? undefined : workspaceId);
+  } catch {
+    return runnerSettingsUnavailable(ctx);
+  }
+  if (!preference || preference.revision !== preparation.runnerPreferenceRevision ||
+    preference.runnerProfileId !== preparation.runnerProfileId) {
+    return errorJson("runner_preference_conflict", "Reload Runner settings and review the execution again.", 409, ctx.request);
+  }
+  const denied = await recheckRunnerSettingsAccess(ctx, accountInstall ? undefined : workspaceId);
+  if (denied) return denied;
+  return { totalMaximumMicros: 200_000, planApplyPriceReviewId: review.planApplyPriceReviewId,
+    capsuleId, planRunId };
 }
 
 async function customerPreparationAtCreate(
@@ -4358,17 +4446,20 @@ function parseCreateAttemptRequest(
 function executionReviewValue(value: unknown): GitInstallExecutionReviewAcknowledgment | undefined {
   if (!isRecord(value) || !hasOnlyKeys(value, [
     "runnerProfileId", "runnerPreferenceRevision", "payer", "priceReviewId", "acknowledged",
+    "totalInstallMaximumMicros",
   ]) || typeof value.runnerProfileId !== "string" || !RUNNER_CHOICE.test(value.runnerProfileId) ||
     typeof value.runnerPreferenceRevision !== "number" ||
     !Number.isSafeInteger(value.runnerPreferenceRevision) || value.runnerPreferenceRevision < 0 ||
     value.payer !== "operator" || value.acknowledged !== true ||
-    typeof value.priceReviewId !== "string" || !PRICE_REVIEW_ID.test(value.priceReviewId)) return undefined;
+    typeof value.priceReviewId !== "string" || !PRICE_REVIEW_ID.test(value.priceReviewId) ||
+    (value.totalInstallMaximumMicros !== undefined && value.totalInstallMaximumMicros !== 200_000)) return undefined;
   return {
     runnerProfileId: value.runnerProfileId,
     runnerPreferenceRevision: value.runnerPreferenceRevision,
     payer: "operator",
     priceReviewId: value.priceReviewId,
     acknowledged: true,
+    ...(value.totalInstallMaximumMicros === 200_000 ? { totalInstallMaximumMicros: 200_000 } : {}),
   };
 }
 
@@ -5244,11 +5335,18 @@ async function installPlanResponseFor(
   const planExecutionReview = includePlanReview && !omitSummary
     ? await planApplyReviewForSheet(ctx, stored) : undefined;
   const reviewed = planExecutionReview ? { ...response, planExecutionReview } : response;
-  if (backgroundInstall) return { ...reviewed, backgroundInstall };
+  const budget = stored.operatorExecutionReview?.installBudget;
+  const budgeted = budget?.totalMaximumMicros === 200_000
+    ? { ...reviewed, totalInstallMaximumMicros: 200_000 as const,
+        ...(planExecutionReview?.status === "ready" &&
+            planExecutionReview.priceReviewId === budget.planApplyPriceReviewId
+          ? { planExecutionPreapproved: true as const } : {}) }
+    : reviewed;
+  if (backgroundInstall) return { ...budgeted, backgroundInstall };
   if (direct && !invalidated && canRequestBackgroundInstall(ctx, stored)) {
-    return { ...reviewed, canInstallInBackground: true };
+    return { ...budgeted, canInstallInBackground: true };
   }
-  return reviewed;
+  return budgeted;
 }
 
 async function committedReviewSummary(

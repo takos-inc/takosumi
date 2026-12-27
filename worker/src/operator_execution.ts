@@ -1,10 +1,11 @@
-import type { OperatorInstallExecutionReview } from "takosumi-contract";
+import type { OperatorInstallExecutionReview, OperatorInitialInstallBudgetReview, OperatorInitialInstallBudgetReviewInput } from "takosumi-contract";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import type { StaticSecretConnectionVault } from "../../core/adapters/vault/mod.ts";
 import { OpenTofuControllerError } from "../../core/domains/deploy-control/errors.ts";
 import { normalizeTakoformHostOrigin, validatePinnedOciImageRef } from "../../providers/takoform/container-launch.ts";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
 import type { TakoformEphemeralRunnerLease, TakoformEphemeralRunnerProvisionInput } from "./takoform_ephemeral_runner.ts";
+import { deterministicInitialCapsuleId, deterministicPlanRunId } from "../../core/domains/install-plans/source-reservation.ts";
 
 type Binding = NonNullable<CloudflareWorkerEnv["TAKOSUMI_EXECUTION_HOST"]>;
 type BaseReview = Parameters<NonNullable<import("../../core/bootstrap.ts").CreateTakosumiServiceOptions["readOperatorInstallExecutionReview"]>>[0];
@@ -64,6 +65,8 @@ type Ready = {
   readonly priceReviewId: string;
   readonly offer: string;
   readonly organization?: string;
+  readonly connectionId: string;
+  readonly connectionUpdatedAt: string;
 };
 const REASONS = {
   unavailable: "runner_host_unavailable",
@@ -177,6 +180,7 @@ export function operatorExecution(options: Options) {
         ...(input.stage === "app_operation" ? [input.capsuleId, input.appOperation] : []),
       ]));
       return await use({ status: "ready", priceReviewId, offer: data.priceReviewId,
+        connectionId: conn.id, connectionUpdatedAt: conn.updatedAt,
         ...(scope ? { organization: scope } : {}) }, host, headers);
     });
   }
@@ -184,7 +188,28 @@ export function operatorExecution(options: Options) {
   return {
     async review(input: Review): Promise<OperatorInstallExecutionReview> {
       try {
-        return await withOffer(input, async ({ priceReviewId }) => ({ status: "ready" as const, priceReviewId }));
+        return await withOffer(input, async ({ priceReviewId }) => ({ status: "ready" as const, priceReviewId,
+          ...(input.stage === undefined || input.stage === "source_preparation"
+            ? { totalInstallMaximumMicros: 200_000 as const } : {}) }));
+      } catch (error) {
+        return { status: reason(error) };
+      }
+    },
+    async reviewInitialInstallBudget(input: OperatorInitialInstallBudgetReviewInput): Promise<OperatorInitialInstallBudgetReview> {
+      try {
+        if (!Number.isSafeInteger(input.runnerPreferenceRevision) || input.runnerPreferenceRevision < 1 ||
+          !/^gip_[A-Za-z0-9]{16}$/u.test(input.installPlanId) ||
+          input.capsuleId !== deterministicInitialCapsuleId(input.installPlanId) ||
+          input.planRunId !== deterministicPlanRunId(input.installPlanId)) throw closed();
+        const preparation = await withOffer({ accountId: input.accountId,
+          ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+          runnerProfileId: input.runnerProfileId, stage: "source_preparation" }, async (offer) => offer);
+        const planApply = await withOffer({ ...input, stage: "plan_apply" }, async (offer) => offer);
+        if (preparation.offer !== planApply.offer || preparation.organization !== planApply.organization ||
+          preparation.connectionId !== planApply.connectionId ||
+          preparation.connectionUpdatedAt !== planApply.connectionUpdatedAt) throw closed();
+        return { status: "ready", preparationPriceReviewId: preparation.priceReviewId,
+          planApplyPriceReviewId: planApply.priceReviewId, totalInstallMaximumMicros: 200_000 };
       } catch (error) {
         return { status: reason(error) };
       }

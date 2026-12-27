@@ -83,6 +83,13 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
     readonly runnerProfileId: string;
     readonly runnerPreferenceRevision: number;
     readonly priceReviewId: string;
+    /** Exact future Host quote, saved only by a new combined-price consent. */
+    readonly installBudget?: {
+      readonly totalMaximumMicros: 200_000;
+      readonly planApplyPriceReviewId: string;
+      readonly capsuleId: string;
+      readonly planRunId: string;
+    };
   };
   /** Accepted once by an input-confirming PATCH; private and immutable afterward. */
   readonly operatorPlanApplyApproval?: {

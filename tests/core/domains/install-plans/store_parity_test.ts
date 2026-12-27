@@ -38,9 +38,16 @@ test("paid pre-install review evidence is private and immutable across coordinat
     operatorExecutionReview: {
       scope: "account", runnerProfileId: "opentofu-default",
       runnerPreferenceRevision: 3, priceReviewId: "review-current-01",
+      installBudget: { totalMaximumMicros: 200_000, planApplyPriceReviewId: "review-plan-01",
+        capsuleId: "cap_paid_review", planRunId: "plan_paid_review" },
     },
   };
   expect(publicGitInstallPlan(accepted)).not.toHaveProperty("operatorExecutionReview");
+  expect(() => assertImmutableScope(accepted, { ...accepted,
+    operatorExecutionReview: { ...accepted.operatorExecutionReview!,
+      installBudget: { ...accepted.operatorExecutionReview!.installBudget!,
+        planApplyPriceReviewId: "review-plan-other" } },
+  })).toThrow("immutable request scope changed");
   expect(() => assertImmutableScope(accepted, { ...accepted,
     operatorExecutionReview: { ...accepted.operatorExecutionReview!, priceReviewId: "review-other" },
   })).toThrow("immutable request scope changed");
@@ -115,6 +122,19 @@ test("Git install-plan store has idempotency and CAS parity", async () => {
       new D1GitInstallPlanStore(d1),
     ].entries()) {
       await expectStoreParity(store);
+      const budgetPlan: StoredGitInstallPlan = {
+        ...plan(`budget_${index}`, `budget_digest_${index}`),
+        idempotencyKeyHash: `budget_key_${index}`, mode: "attempt",
+        options: { runnerProfileId: "opentofu-default" },
+        operatorExecutionReview: { scope: "account", runnerProfileId: "opentofu-default",
+          runnerPreferenceRevision: 1, priceReviewId: "review-source-01",
+          installBudget: { totalMaximumMicros: 200_000, planApplyPriceReviewId: "review-plan-01",
+            capsuleId: `cap_budget_${index}`, planRunId: `plan_budget_${index}` } },
+      };
+      expect((await store.create(budgetPlan)).status).toBe("created");
+      expect((await store.get(budgetPlan.id))?.operatorExecutionReview?.installBudget)
+        .toEqual(budgetPlan.operatorExecutionReview?.installBudget);
+      expect(publicGitInstallPlan((await store.get(budgetPlan.id))!)).not.toHaveProperty("operatorExecutionReview");
       const active = {
         ...plan(`source_reference_${index}`, `source_reference_digest_${index}`),
         idempotencyKeyHash: `source_reference_key_${index}`,

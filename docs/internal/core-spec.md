@@ -139,6 +139,19 @@ Re-delivery reuses that identity. Apply admission checks the same reservation
 and the current authority under the store's normal concurrency controls.
 A pending reservation excludes competing manual Apply requests.
 
+For an operator-funded first install, the selected Host may offer one explicit
+combined execution consent. It covers two separate, metered work sessions:
+Source preparation up to $0.10 and Plan plus Apply up to $0.10, for a total
+maximum of $0.20. The Host verifies both current offers under the same payer,
+connection, image, price and organization before Takosumi saves a private
+second-stage price identity. Only the creator's later input-confirming action
+may promote that identity into the exact Plan approval; a read, retry or old
+preparation-only consent does not. A changed offer or funding status stops new
+work and requires a current explicit confirmation. The Run's Plan content and
+Apply approval remain separate; this consent never authorizes automatic Apply
+or any update, restore or destroy operation. Host reservations and settlement
+remain separate for the two work sessions.
+
 This requires an unblocked zero estimate, passed policy, no required approval
 and three explicit zero counts for adds, changes and deletions. Every change
 entry must be a no-op without imports, or the change list must be empty. The

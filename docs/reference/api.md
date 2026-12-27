@@ -985,6 +985,28 @@ attempt. The Run owner checks the selected profile
 and provider policy at execution. Selecting a profile does not provide a
 Runner URL, access to credentials or approval to spend.
 
+An operator-backed first install can opt in to one combined execution price
+confirmation. A ready `runnerExecutionReviews[runnerProfileId]` may offer
+`totalInstallMaximumMicros: 200000`. Only after showing that preparation is
+capped at $0.10 and Plan plus Apply at another $0.10 (total at most $0.20,
+excluding app hosting) may the client send the same value inside the existing
+POST `executionReview` acknowledgment. The server verifies the two current
+Host offers and stores their different stage price identities privately. The
+POST response and subsequent exact Plan GET include
+`totalInstallMaximumMicros: 200000` only for an accepted combined consent.
+At the input sheet, `planExecutionPreapproved: true` means the present Plan
+offer still matches that consent; the creator's explicit `PATCH` with
+`continue: true` may then omit `planExecutionReview`. This starts only the
+reviewable Plan. A missing marker with a ready `planExecutionReview` means
+the current price needs a fresh explicit second-stage acknowledgment. A
+changed quote without one returns 409 `paid_install_budget_changed` before
+Capsule or Plan creation. Payment, connection and permission failures remain
+blocked with their existing status codes. Older POSTs without the opt-in
+retain the second review requirement. Keyed replay returns the original
+consent and Plan; it cannot upgrade an older attempt. Apply and Destroy retain
+their own explicit Run controls. The initial quote is a spending cap, not a
+reservation guaranteeing funds at the later stage.
+
 An install plan created with `mode: "attempt"` is owned end to end by the
 coordinator. It syncs the Source, scans modules, analyzes compatibility and
 matches Provider Connections itself, and pauses in the non-terminal
