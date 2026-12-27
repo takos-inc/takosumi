@@ -502,8 +502,20 @@
   min-height: 44px;
   white-space: nowrap;
 }
-.tcs-source-outage { flex-wrap: wrap; }
+.tcs-source-outage {
+  flex-wrap: wrap;
+  gap: 0 var(--tg-s-2, 8px);
+  margin-bottom: var(--tg-s-2, 8px);
+  padding: 0 0 0 var(--tg-s-2, 8px);
+  border: 0;
+  border-inline-start: 2px solid var(--tg-warn, #b26a09);
+  border-radius: 0;
+  background: transparent;
+}
 .tcs-source-outage > span { min-width: 0; flex: 1 1 18rem; overflow-wrap: anywhere; }
+.tcs-source-outage .tcs-btn {
+  padding-inline: var(--tg-s-2, 8px);
+}
 .tcs-inventory { justify-content: space-between; }
 .tcs-inventory span { min-width: 0; overflow-wrap: anywhere; }
 .tcs-inventory .tcs-btn { flex: none; min-width: 44px; min-height: 44px; white-space: nowrap; }

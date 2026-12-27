@@ -98,6 +98,10 @@ const STR = {
     en: "Couldn’t load the next page.",
   },
   none: { ja: "該当するアプリがありません", en: "No matching apps" },
+  nonePartial: {
+    ja: "取得できたストアには該当するアプリがありません。取得できなかったストアは未確認です。",
+    en: "No matches in the available stores. Apps from the unavailable store have not been checked.",
+  },
   noneUnfetched: {
     ja: "読み込み済みの範囲には該当がありません。続きを読み込むと検索対象が増えます。",
     en: "No matches in what's loaded yet. Load more to search more listings.",
@@ -107,11 +111,10 @@ const STR = {
     en: "The store could not be reached.",
   },
   partialOutage: {
-    ja: "「{stores}」から一覧を取得できませんでした。ほかのストアのアプリは表示しています。",
-    en: "Couldn’t load listings from {stores}. Apps from other stores are still shown.",
+    ja: "一部の結果です。「{stores}」のアプリは取得できませんでした。",
+    en: "Partial results: apps from {stores} could not be loaded.",
   },
   additionalStore: { ja: "追加したストア", en: "Additional store" },
-  onlyDefault: { ja: "既定のストアだけ表示", en: "Show only the default store" },
   retry: { ja: "再試行", en: "Retry" },
   reload: { ja: "再読み込み", en: "Reload" },
   offline: {
@@ -1526,21 +1529,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         <Show when={partialOutage()}>{outageMessage()}</Show>
       </p>
 
-      {/* One unreachable store among several silently dropped its listings
-          (the only hint was a dot inside the collapsed Advanced panel). The
-          announcement is handled by the persistent region above, so this
-          visible notice carries no role. */}
+      {/* Keep partial results and the affected store visible without turning
+          a working catalog into a full-size error panel. The persistent
+          region above handles the announcement, so this carries no role. */}
       <Show when={partialOutage()}>
-        <p class="tcs-partial tcs-source-outage">
+        <p class="tcs-partial tcs-source-outage" data-testid="store-partial-results">
           <span>{outageMessage()}</span>
-          <Show when={health().availableDefault}>
-            {(base) => (
-              <button type="button" class="tcs-btn tcs-sm" onClick={() => {
-                setActiveStore(base());
-                optionsTriggerEl?.focus();
-              }}>{s("onlyDefault", props.locale)}</button>
-            )}
-          </Show>
           <button
             type="button"
             ref={catalogRetry}
@@ -1591,7 +1585,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                           lie — the match may simply not be loaded yet. */}
                       <p>
                         {health().complete
-                          ? s("none", props.locale)
+                          ? s(partialOutage() ? "nonePartial" : "none", props.locale)
                           : s("noneUnfetched", props.locale)}
                       </p>
                       <Show when={searchInput().trim() || activeStore()}>
