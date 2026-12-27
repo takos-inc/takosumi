@@ -244,6 +244,12 @@ function fixture(scope: "account" | "workspace" = "account") {
       planPhase = next === "plan" ? "planning" : "reviewable";
       planLinkPersisted = true;
     },
+    setBackgroundHandoff(linked: boolean) {
+      phase = "plan";
+      runStatus = "running";
+      planPhase = linked ? "reviewable" : "planning";
+      Object.assign(plan, { planRunId: linked ? planRunId : undefined, backgroundPlanAccepted: linked || undefined });
+    },
     setCreatingBeforePlanLink() {
       phase = "plan";
       runStatus = "running";
@@ -293,6 +299,55 @@ test("approved install run returns exact Plan and Apply identities only with liv
     runnerPreferenceRevision: 7,
   });
 });
+
+for (const offer of ["combined", "prepared"] as const) {
+  test(`verified ${offer} first creation can start before and after the coordinator links the Plan`, async () => {
+    const f = fixture();
+    const ref = f.snapshot.resolvedCommit;
+    f.snapshot.ref = ref;
+    f.source.defaultRef = ref;
+    const { initialInstall, ownershipEpoch, appManagementEpoch } = f.planRun;
+    f.manual();
+    Object.assign(f.epochs, { ownershipEpoch, managementEpoch: appManagementEpoch });
+    const scope = { runnerProfileId: profileId, sourceCommit: ref, connectionId: "conn_cloudflare01",
+      maxAdditions: 1,
+      allowedResources: [{ providerSource: "registry.opentofu.org/takos-inc/edge", type: "edge_worker" }] };
+    const installSource = { url: f.snapshot.url, ref, path: ".", modulePath: "deploy/edge" };
+    Object.assign(f.planRun, { ownershipEpoch, appManagementEpoch, initialInstall: {
+      ...initialInstall, authorizedCreate: { ...scope, sourceSnapshotId: f.snapshot.id },
+    } });
+    if (offer === "combined") {
+      Object.assign(f.plan.operatorExecutionReview!, { installBudget: {
+        totalMaximumMicros: 200_000, planApplyPriceReviewId: acceptedPrice,
+        capsuleId, planRunId, createWhenReady: { scope, installSource },
+      } });
+    } else {
+      Object.assign(f.plan.operatorPlanApplyApproval!, { preparedCreate: {
+        scope, installSource, reviewId: "pcr_" + "a".repeat(64),
+      } });
+    }
+
+    f.setBackgroundHandoff(false);
+    expect(await f.admit()).toMatchObject({ phase: "plan", workId: planRunId, priceReviewId: acceptedPrice });
+    f.setBackgroundHandoff(true);
+    expect(await f.admit()).toMatchObject({ phase: "plan", workId: planRunId, priceReviewId: acceptedPrice });
+    Object.assign(f.plan, { backgroundPlanAccepted: undefined });
+    expect(await f.admit()).toBeUndefined();
+    f.setBackgroundHandoff(true);
+    Object.assign(f.plan, { planRunId: undefined });
+    expect(await f.admit()).toBeUndefined();
+    f.setBackgroundHandoff(true);
+    f.setLeaseValid(false);
+    expect(await f.admit()).toBeUndefined();
+    f.setLeaseValid(true);
+    f.setPhase("apply");
+    expect(await f.admit()).toMatchObject({ phase: "apply", workId: planRunId });
+    scope.connectionId = "conn_cloudflare02";
+    expect(await f.admit()).toBeUndefined();
+    f.setBackgroundHandoff(false);
+    expect(await f.admit()).toBeUndefined();
+  });
+}
 
 test("approved install run fails closed for changed payer, owner, workspace, profile or lease", async () => {
   const f = fixture();

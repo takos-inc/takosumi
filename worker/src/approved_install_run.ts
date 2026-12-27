@@ -1,3 +1,4 @@
+import { stableStringify } from "../../core/shared/runtime/digest.ts";
 import { reviewedInstallAttemptId, reviewedInstallSourceMatches } from "./reviewed_install_identity.ts";
 import type { AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import type { OpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
@@ -78,16 +79,21 @@ export async function approvedInstallRun(
   const accepted = plan?.operatorPlanApplyApproval;
   const prepared = plan?.operatorExecutionReview;
   const creatingBeforePlanLink = !!initial && phase === "plan" && plan?.phase === "creating_capsule";
-  // A queued Run may start before the coordinator stores its committed id.
-  // The manual path already pins the Capsule and both approved ids.
-  const linkingPlan = phase === "plan" && (creatingBeforePlanLink || (!initial && plan?.phase === "planning"));
+  // A verified initial Run may be claimed on either side of the
+  // coordinator's planning -> reviewable commit. Require the exact handoff
+  // after it and the exact owner/approval/source on both sides.
+  const create = initial?.authorizedCreate;
+  const linkingPlan = phase === "plan" && (creatingBeforePlanLink ||
+    ((!initial || create) && plan?.phase === "planning"));
+  const handedOff = phase === "plan" && !!create && plan?.phase === "reviewable" &&
+    plan.backgroundPlanAccepted === true && plan.planRunId === planRun.id;
   if (!plan || !accepted || !prepared || plan.id !== attemptId || plan.workspaceId !== planRun.workspaceId ||
     (plan.planRunId !== planRun.id && !(linkingPlan && plan.planRunId === undefined)) ||
     (plan.capsuleId !== planRun.capsuleId && !(creatingBeforePlanLink && plan.capsuleId === undefined)) ||
     accepted.capsuleId !== planRun.capsuleId || accepted.planRunId !== planRun.id ||
     plan.mode !== "attempt" || plan.operation !== "install" || plan.creationAttempted !== true ||
     (phase === "plan"
-      ? plan.phase !== "planning" && !creatingBeforePlanLink
+      ? plan.phase !== "planning" && !creatingBeforePlanLink && !handedOff
       : plan.phase !== "reviewable") ||
     plan.sourceSnapshotId !== planRun.sourceSnapshotId || plan.delegateCapsuleId !== undefined ||
     plan.createdBy !== actor || plan.actorSubject !== actor || plan.runnerComputeProvider !== "operator" ||
@@ -106,7 +112,18 @@ export async function approvedInstallRun(
     !Number.isSafeInteger(accepted.confirmedGeneration) || accepted.confirmedGeneration < 0 ||
     accepted.confirmedGeneration >= plan.generation || !plan.workspaceManagementAuthority) return;
 
-  if (!initial) {
+  if (create) {
+    const budget = prepared.installBudget;
+    const grant = accepted.preparedCreate ?? budget?.createWhenReady;
+    if (!grant || !plan.source || (accepted.preparedCreate && budget) ||
+      (budget && (budget.planApplyPriceReviewId !== accepted.priceReviewId ||
+        budget.capsuleId !== planRun.capsuleId || budget.planRunId !== planRun.id)) ||
+      grant.installSource.url !== plan.source.url || grant.installSource.ref !== plan.source.ref ||
+      grant.installSource.path !== plan.source.path || grant.installSource.modulePath !== plan.installModulePath ||
+      grant.installSource.ref !== create.sourceCommit || plan.source.authConnectionId !== undefined ||
+      stableStringify({ ...grant.scope, sourceSnapshotId: plan.sourceSnapshotId }) !== stableStringify(create)) return;
+  }
+  if (!initial || create) {
     if (!plan.sourceId) return;
     const [source, snapshot] = await Promise.all([
       store.getSource(plan.sourceId), store.getSourceSnapshot(planRun.sourceSnapshotId),
