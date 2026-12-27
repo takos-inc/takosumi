@@ -782,15 +782,17 @@ export interface ControlPlaneOperations {
       readonly origin?: RunPlanOrigin;
     },
   ): Promise<PlanRunResponse>;
-  /**
-   * Read-only Core preflight for the complete value-free ProviderBinding set
-   * proposed by a Configuration Plan. It must succeed before any successor CAS.
-   */
+  /** Recover delivery using only the private approval of the already committed Run. */
+  resumeKeyedAppPlan?(planRunId: string, capsuleId: string, actor: string): Promise<PlanRunResponse>;
   createInitialCapsuleRetryPlan?(
     capsuleId: string,
     request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string;
       readonly appExecutionApproval?: AppExecutionApproval },
   ): Promise<PlanRunResponse>;
+  /**
+   * Read-only Core preflight for the complete value-free ProviderBinding set
+   * proposed by a Configuration Plan. It must succeed before any successor CAS.
+   */
   validateCapsuleConfigurationProviderBindings(input: {
     readonly capsule: Capsule;
     readonly installConfig: InstallConfig;

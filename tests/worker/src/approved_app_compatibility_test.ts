@@ -61,7 +61,13 @@ test("checked configuration uses only its saved archive and the current owner an
   expect(await approvedAppCompatibility(f.db, f.input, "not-owner")).toBeUndefined();
   expect(await approvedAppCompatibility(f.db, { ...f.input, runLease: { ...f.input.runLease,
     leaseToken: "another-config-lease" } }, f.actor)).toBeUndefined();
+  await f.db.prepare("update runs set installation_id=? where id=?").bind(f.capsule.id, f.run.id).run();
+  expect(await f.read()).toBeDefined();
+  await f.db.prepare("update runs set installation_id=? where id=?").bind("other", f.run.id).run();
+  expect(await f.read()).toBeUndefined();
+  await f.db.prepare("update runs set installation_id=null where id=?").bind(f.run.id).run();
   for (const change of [
+    { capsuleId: "other" }, { appExecutionApproval: { ...f.approval, idempotentPlanRunId: "plan_" + "0".repeat(64) } },
     { appExecutionApproval: undefined }, { appExecutionApproval: { ...f.approval, action: "rollback" } },
     { appExecutionApproval: { ...f.approval, computeProvider: "customer" } }, { sourceSnapshotId: "other" },
     { modulePath: "different" }, { ownershipEpoch: 1 }, { capsuleExecutionAuthorityEpoch: 2 },

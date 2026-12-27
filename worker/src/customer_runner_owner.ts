@@ -9,6 +9,7 @@ import { CUSTOMER_RUNNER_OWNER_ORIGIN, type CustomerRunnerInstance } from "../..
 import { createCloudflareD1OpenTofuControlStore } from "./d1_opentofu_store.ts";
 import { proposeD1CustomerRunner } from "./d1_connection_runner.ts";
 import type { D1Database } from "./bindings.ts";
+import { appExecutionPlanRunId } from "../../core/domains/deploy-control/app_execution_approval.ts";
 import type { AppExecutionApproval } from "../../contract/capsules.ts";
 
 const profilePattern = /^oci-[a-f0-9]{64}$/u;
@@ -166,9 +167,14 @@ export async function currentAppExecutionApproval(
   }
   const action = approval.action;
   const origin = record(plan.origin) ? plan.origin : undefined;
-  if (input.planRunId !== (action === "configuration"
-    ? (record(approval.configuration) ? approval.configuration.planRunId : undefined)
-    : `plan_${String(approval.reviewId).slice(-64)}`)) return { kind: "invalid" };
+  if (plan.initialInstall !== undefined || plan.autoApplyRequested === true || plan.driftCheck === true ||
+    plan.refreshOnly === true || origin?.kind === "revision" || plan.pendingAutoApplyRunId !== undefined ||
+    (action !== "configuration" && approval.configuration !== undefined)) return { kind: "invalid" };
+  try {
+    const reviewed = action === "configuration" && record(approval.configuration)
+      ? approval.configuration.planRunId : appExecutionPlanRunId(approval as AppExecutionApproval);
+    if (input.planRunId !== reviewed) return { kind: "invalid" };
+  } catch { return { kind: "invalid" }; }
   if ((action === "retry-initial" && (approval.operation !== "create" || approval.baseStateGeneration !== 0 || approval.currentStateVersionId !== null)) ||
     (action === "plan" && approval.operation !== "create" && approval.operation !== "update") ||
     (action === "rollback" && approval.operation !== "update") ||

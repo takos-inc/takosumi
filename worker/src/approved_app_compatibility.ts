@@ -38,7 +38,9 @@ export async function approvedAppCompatibility(
     join install_configs i on i.id=c.install_config_id
     join runner_profiles p on p.id=json_extract(r.run_json,'$.runnerProfileId')
     where r.id=? and r.space_id=? and r.type='compatibility_check' and r.status='running'
-      and r.installation_id is null and r.lease_token=? and r.heartbeat_at>?
+      and (r.installation_id is null or r.installation_id=c.id)
+      and (json_type(r.run_json,'$.capsuleId') is null or json_extract(r.run_json,'$.capsuleId')=c.id)
+      and r.lease_token=? and r.heartbeat_at>?
       and c.owner_account_id=? and c.management_state='active'
       and c.status not in ('destroyed','uninstalled','disabled')
       and json_extract(w.record_json,'$.archivedAt') is null
@@ -74,6 +76,7 @@ export async function approvedAppCompatibility(
     (approval.operation !== "create" && approval.operation !== "update") ||
     !/^aer_[0-9]{13}_[0-9a-f]{32}_[0-9a-f]{64}$/u.test(approval.reviewId) ||
     !/^prep_[0-9a-f]{64}$/u.test(approval.priceReviewId) ||
+    approval.idempotentPlanRunId !== undefined ||
     !approval.configuration || approval.configuration.compatibilityRunId !== runId ||
     approval.configuration.planRunId !== "plan_" + runId.slice(4) ||
     approval.configuration.sourceSnapshotId !== run.sourceSnapshotId ||

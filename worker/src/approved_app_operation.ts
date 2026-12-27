@@ -1,7 +1,7 @@
 /** Recheck one server-captured app execution consent before paid Host dispatch. */
 import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
 import type { AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
-import { assertAppExecutionApproval } from "../../core/domains/deploy-control/app_execution_approval.ts";
+import { appExecutionPlanRunId, assertAppExecutionApproval } from "../../core/domains/deploy-control/app_execution_approval.ts";
 import type { OpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
 import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID, DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
 import { stableStringify } from "../../core/shared/runtime/digest.ts";
@@ -45,7 +45,8 @@ export async function approvedAppOperation(
       approval.workspaceId !== planRun.workspaceId ||
       !/^prep_[0-9a-f]{64}$/u.test(approval.priceReviewId) ||
       planRun.initialInstall !== undefined || planRun.autoApplyRequested === true ||
-      planRun.driftCheck === true || planRun.origin?.kind === "revision" ||
+      planRun.driftCheck === true || planRun.refreshOnly === true ||
+      planRun.pendingAutoApplyRunId !== undefined || planRun.origin?.kind === "revision" ||
       planRun.appliedApplyRunId !== undefined ||
       planRun.runnerProfileId !== approval.runnerProfileId ||
       planRun.runnerAssignment?.runnerProfileId !== approval.runnerProfileId ||
@@ -136,6 +137,7 @@ export async function approvedAppOperation(
           compatibility.compatibilityReportId !== planRun.compatibilityReportId ||
           compatibility.sourceSnapshotId !== planRun.sourceSnapshotId))) return;
   try {
+    if (approval.action !== "configuration" && appExecutionPlanRunId(approval) !== planRun.id) return;
     assertWorkspaceManagementAdmission(management, planRun.workspaceId, {
       workspaceId: planRun.workspaceId, managementState: "active",
       managementEpoch: approval.workspaceManagementEpoch,

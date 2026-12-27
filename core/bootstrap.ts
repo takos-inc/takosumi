@@ -901,6 +901,7 @@ export interface TakosumiOperations {
       readonly appExecutionApproval?: AppExecutionApproval;
     },
   ): Promise<PlanRunResponse>;
+  resumeKeyedAppPlan?(planRunId: string, capsuleId: string, actor: string): Promise<PlanRunResponse>;
   createInitialCapsuleRetryPlan(
     capsuleId: string,
     request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string;
@@ -2216,6 +2217,8 @@ export async function createTakosumiService(
             }
           : {},
       ),
+    resumeKeyedAppPlan: (planRunId, capsuleId, actor) =>
+      opentofuController.resumeKeyedAppPlan(planRunId, capsuleId, actor),
     createInitialCapsuleRetryPlan: (capsuleId, request) =>
       opentofuController.createInitialCapsuleRetryPlan(capsuleId, request),
     validateCapsuleConfigurationProviderBindings: (input) =>

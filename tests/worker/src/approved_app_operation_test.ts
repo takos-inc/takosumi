@@ -7,7 +7,7 @@ import { DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID } from "../../../core/domains/deplo
 import { approvedAppOperation } from "../../../worker/src/approved_app_operation.ts";
 
 const actor = "account_owner", workspaceId = "workspace_app", capsuleId = "capsule_app";
-const planId = "plan_existing_idempotency", applyId = "apply_app";
+const planId = "plan_" + "c".repeat(64), applyId = "apply_app";
 const profileId = "profile_operator";
 const priceReviewId = `prep_${"a".repeat(64)}`;
 const approval: AppExecutionApproval = {
@@ -123,6 +123,21 @@ test("operator app Plan authorizes only its current owner, state, profile and le
   f.setLease(true);
   f.setMemberStatus("suspended");
   expect(await approvedAppOperation(f.store, f.hasLease, f.input("plan"), actor, f.ownership)).toBeUndefined();
+});
+
+test("operator dispatch cannot move a keyed or ordinary approval to another Plan", async () => {
+  const f = fixture();
+  const read = () => approvedAppOperation(f.store, f.hasLease, f.input("plan"), actor, f.ownership);
+  const otherReview = { ...approval, reviewId: approval.reviewId.slice(0, -64) + "e".repeat(64) };
+  f.setApproval(otherReview);
+  expect(await read()).toBeUndefined();
+  const rollback = { ...otherReview, action: "rollback" as const, idempotentPlanRunId: planId };
+  f.setPlan({ ...f.plan(), origin: { kind: "rollback", stateVersionId: "state_1" } });
+  f.setApproval(rollback);
+  expect(await read()).toMatchObject({ workId: planId });
+  f.setApproval({ ...rollback, idempotentPlanRunId: "plan_" + "f".repeat(64) });
+  expect(await read()).toBeUndefined();
+  expect(f.leases).toHaveLength(1);
 });
 
 test("Apply requires the same immutable Plan artifact and expected state", async () => {

@@ -54,9 +54,10 @@ test("registered customer app review admits one exact retry Plan without a Git c
   const management = await f.store.getWorkspaceManagement(workspaceId);
   const physical = await f.db.prepare("select execution_authority_epoch from capsules where id=?")
     .bind(capsule.id).first<{ execution_authority_epoch: number }>();
-  const planRunId = `plan_${"b".repeat(64)}`;
+  const planRunId = `plan_${"9".repeat(64)}`;
   const appExecutionApproval = { reviewId: `aer_${Date.now()}_${"a".repeat(32)}_${"b".repeat(64)}`,
     action: "retry-initial", operation: "create", actor: owner, workspaceId,
+    idempotentPlanRunId: planRunId,
     workspaceManagementEpoch: management!.managementEpoch,
     capsuleId: capsule.id, ownershipEpoch: 1, appManagementEpoch: 0,
     runnerProfileId: f.profileId, baseStateGeneration: 0, currentStateVersionId: null,
@@ -147,7 +148,7 @@ test("registered customer app review admits one exact retry Plan without a Git c
       '$.currentStateGeneration',1,'$.currentStateVersionId',?) where id=?`)
     .bind(stateId,stateId,capsule.id).run();
   const updatePlanId = `plan_${"f".repeat(64)}`;
-  const updateReview = { ...appExecutionApproval,
+  const updateReview = { ...appExecutionApproval, idempotentPlanRunId: undefined,
     reviewId: `aer_${Date.now()}_${"c".repeat(32)}_${"f".repeat(64)}`,
     action: "plan", operation: "update", baseStateGeneration: 1,
     currentStateVersionId: stateId };

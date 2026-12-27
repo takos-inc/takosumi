@@ -2,10 +2,12 @@ import type { AppExecutionAction, AppExecutionApproval } from "takosumi-contract
 import type { Capsule } from "takosumi-contract/install-configs";
 import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
-import { errorJson } from "../http-helpers.ts";
+import { keyedAppPlanRunId } from "../../../../core/domains/deploy-control/app_execution_approval.ts";
+import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
+import { errorJson, json } from "../http-helpers.ts";
 import { currentOperatorExecutionReviewFor } from "./install-plans.ts";
 import { currentAppCustomerAdmission, operatorAppProfile, executionReviewError } from "./app-runner-selection.ts";
-import type { ControlDispatchContext } from "./shared.ts";
+import { publicPlanActionResponse, type ControlDispatchContext } from "./shared.ts";
 
 const APPROVAL = "X-Takosumi-Execution-Approval";
 const CONFIRMED = /^confirm:(aer_([0-9]{13})_([a-f0-9]{32})_[a-f0-9]{64})$/u;
@@ -20,6 +22,54 @@ function changed(ctx: ControlDispatchContext) {
 function unavailable(ctx: ControlDispatchContext) {
   return errorJson("runner_host_unavailable", "The execution destination is unavailable.",
     503, ctx.request, NO_STORE);
+}
+
+async function keyedOperation(
+  ctx: ControlDispatchContext, capsule: Capsule, action: AppExecutionAction, intent: unknown,
+): Promise<string | undefined> {
+  const key = ctx.request.headers.get("idempotency-key");
+  if (!key) return;
+  const scope = { actor: ctx.session.subject, workspaceId: capsule.workspaceId,
+    capsuleId: capsule.id, idempotencyKey: key };
+  if (action === "retry-initial" || action === "remove-now") return keyedAppPlanRunId({ ...scope, action });
+  if (action === "rollback" && intent && typeof intent === "object" &&
+    "stateVersionId" in intent && typeof intent.stateVersionId === "string" && "requireCurrentState" in intent) {
+    return keyedAppPlanRunId({ ...scope, action, stateVersionId: intent.stateVersionId,
+      requireCurrentState: intent.requireCurrentState === true });
+  }
+}
+
+/** A dropped HTTP reply after a committed Plan is recovered by reading that
+ * exact Run. Only a still-queued Plan can need delivery repair. It keeps
+ * its committed approval, original Run id and atomic execution claim. */
+async function recoverKeyedResponse(
+  ctx: ControlDispatchContext, capsule: Capsule, action: AppExecutionAction, intent: unknown,
+  planRunId: string, ownershipEpoch: number, managementEpoch: number,
+): Promise<Response | undefined> {
+  const previous = await ctx.operations.getPlanRun(planRunId).catch((error: unknown) => {
+    if (error instanceof OpenTofuControllerError && error.code === "not_found") return undefined;
+    throw error;
+  });
+  if (!previous) return;
+  const p = previous.planRun;
+  if (p.id !== planRunId || p.workspaceId !== capsule.workspaceId || p.capsuleId !== capsule.id ||
+    p.createdBy !== ctx.session.subject || p.ownershipEpoch !== ownershipEpoch || p.appManagementEpoch !== managementEpoch ||
+    (action === "remove-now" && (p.operation !== "destroy" || p.origin !== undefined)) ||
+    (action === "retry-initial" && (p.operation !== "create" || p.baseStateGeneration !== 0 ||
+      !intent || typeof intent !== "object" || !("compatibilityReportId" in intent) ||
+      p.compatibilityReportId !== intent.compatibilityReportId)) ||
+    (action === "rollback" && (p.operation !== "update" || p.origin?.kind !== "rollback" ||
+      !intent || typeof intent !== "object" || !("stateVersionId" in intent) ||
+      p.origin.stateVersionId !== intent.stateVersionId))) return changed(ctx);
+  let response = previous;
+  if (p.status === "queued") {
+    if (!ctx.operations.resumeKeyedAppPlan || await ctx.session.reauthorizeBearer?.() !== "current") return changed(ctx);
+    response = await ctx.operations.resumeKeyedAppPlan(p.id, capsule.id, ctx.session.subject);
+  }
+  const result = await publicPlanActionResponse(ctx.operations, response);
+  if (result.run.id !== p.id || result.run.capsuleId !== capsule.id ||
+    await ctx.session.reauthorizeBearer?.() !== "current") return changed(ctx);
+  return json(result, action === "remove-now" ? 202 : 201, NO_STORE);
 }
 
 /**
@@ -73,6 +123,12 @@ export async function reviewAppExecution(
       !Number.isSafeInteger(executionEpoch) || executionEpoch < 1 ||
       management.workspaceId !== capsule.workspaceId || management.managementState !== "active" ||
       !Number.isSafeInteger(management.managementEpoch) || management.managementEpoch < 1) return rejectOwner();
+    const idempotentPlanRunId = await keyedOperation(ctx, capsule, action, intent);
+    if (idempotentPlanRunId) {
+      const replay = await recoverKeyedResponse(ctx, capsule, action, intent,
+        idempotentPlanRunId, owner.ownershipEpoch, owner.managementEpoch);
+      if (replay) return replay;
+    }
     const operation = action === "uninstall" || action === "remove-now" || action === "destroy-plan"
       ? "destroy" as const : capsule.currentStateGeneration === 0 ? "create" as const : "update" as const;
     if ((action === "retry-initial" && operation !== "create") ||
@@ -102,6 +158,7 @@ export async function reviewAppExecution(
       /[\u0000-\u001f\u007f]/u.test(destinationLabel)) return unavailable(ctx);
     if ((action === "configuration") !== (configuration !== undefined)) return changed(ctx);
     const authority = {
+      ...(idempotentPlanRunId ? { idempotentPlanRunId } : {}),
       ...(configuration ? { configuration } : {}),
       action, operation, actor, runnerProfileId, workspaceId: capsule.workspaceId,
       workspaceManagementEpoch: management.managementEpoch, capsuleId: capsule.id,

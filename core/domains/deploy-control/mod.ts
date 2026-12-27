@@ -1,3 +1,4 @@
+import { keyedAppPlanRunId } from "./app_execution_approval.ts";
 import {
   capsuleWithOwnershipForAdmission,
   isPlanRunRecord,
@@ -1196,14 +1197,9 @@ export class OpenTofuController {
       throw new OpenTofuControllerError("invalid_argument", "Idempotency-Key is only supported for ordinary immediate uninstall.");
     }
     const { capsule } = await this.#capsules.getCapsule(capsuleId);
-    const digest = await stableJsonDigest({
-      kind: "takosumi.immediate-uninstall@v1",
-      actor: context.actor,
-      workspaceId: capsule.workspaceId,
-      capsuleId,
-      idempotencyKey,
+    const planRunId = await keyedAppPlanRunId({
+      action: "remove-now", actor: context.actor!, workspaceId: capsule.workspaceId, capsuleId, idempotencyKey,
     });
-    const planRunId = `plan_${digest.slice("sha256:".length)}`;
     const conflict = () => new OpenTofuControllerError(
       "failed_precondition",
       "The previous uninstall request no longer matches the current Plan inputs. Check the original Run.",
@@ -1594,16 +1590,11 @@ export class OpenTofuController {
     let planRunId: string | undefined;
     if (idempotencyKey !== undefined) {
       requireNonEmptyString(actorContext.actor, "actor");
-      const digest = await stableJsonDigest({
-        kind: "takosumi.state-version-rollback@v1",
-        actor: actorContext.actor,
-        workspaceId: stateVersion.workspaceId,
-        capsuleId: stateVersion.capsuleId,
-        stateVersionId: stateVersion.id,
-        ...(requireCurrentState ? { requireCurrentState } : {}),
-        idempotencyKey,
+      planRunId = await keyedAppPlanRunId({
+        action: "rollback", actor: actorContext.actor!, workspaceId: stateVersion.workspaceId,
+        capsuleId: stateVersion.capsuleId, idempotencyKey,
+        stateVersionId: stateVersion.id, requireCurrentState: requireCurrentState === true,
       });
-      planRunId = `plan_${digest.slice("sha256:".length)}`;
       const existing = await this.#store.getPlanRun(planRunId);
       if (existing) {
         if (existing.workspaceId !== stateVersion.workspaceId || existing.capsuleId !== stateVersion.capsuleId ||
@@ -1644,6 +1635,10 @@ export class OpenTofuController {
     }
   }
 
+  resumeKeyedAppPlan(planRunId: string, capsuleId: string, actor: string): Promise<PlanRunResponse> {
+    return this.#runEngine.resumeKeyedAppPlan(planRunId, capsuleId, actor);
+  }
+
   async createInitialCapsuleRetryPlan(
     capsuleId: string,
     request: { readonly actor: string; readonly compatibilityReportId: string; readonly idempotencyKey: string;
@@ -1651,11 +1646,9 @@ export class OpenTofuController {
   ): Promise<PlanRunResponse> {
     const { actor, compatibilityReportId, idempotencyKey, appExecutionApproval } = request;
     const { capsule } = await this.#capsules.getCapsule(capsuleId);
-    const digest = await stableJsonDigest({
-      kind: "takosumi.initial-capsule-retry@v1",
-      actor, workspaceId: capsule.workspaceId, capsuleId, idempotencyKey,
+    const planRunId = await keyedAppPlanRunId({
+      action: "retry-initial", actor, workspaceId: capsule.workspaceId, capsuleId, idempotencyKey,
     });
-    const planRunId = `plan_${digest.slice("sha256:".length)}`;
     const conflict = () => new OpenTofuControllerError(
       "failed_precondition",
       "The saved retry does not match this installation review.",

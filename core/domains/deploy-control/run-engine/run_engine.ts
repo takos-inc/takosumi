@@ -3501,6 +3501,68 @@ export class RunEngine {
     );
   }
 
+  /** Redeliver only a previously committed, explicitly approved keyed Plan.
+   * Never create work or substitute a new approval on a missing receipt. */
+  async resumeKeyedAppPlan(planRunId: string, capsuleId: string, actor: string): Promise<PlanRunResponse> {
+    const existing = await this.#store.getPlanRun(planRunId);
+    const approval = existing?.runnerAssignment?.appExecutionApproval;
+    if (!existing || !approval || existing.id !== planRunId || approval.idempotentPlanRunId !== planRunId ||
+      appExecutionPlanRunId(approval) !== planRunId || existing.initialInstall !== undefined ||
+      existing.pendingAutoApplyRunId !== undefined || existing.refreshOnly === true ||
+      existing.origin?.kind === "revision") {
+      throw new OpenTofuControllerError("failed_precondition", "The previously reviewed Plan is unavailable.",
+        { reason: "app_execution_approval_mismatch" });
+    }
+    return this.#resumeReviewedAppPlan(existing, capsuleId, { actor, actorOwnershipEpoch: approval.ownershipEpoch }, approval);
+  }
+
+  async #resumeReviewedAppPlan(
+    existing: PlanRun, capsuleId: string, context: DeployControlActorContext, appExecutionApproval: AppExecutionApproval,
+  ): Promise<PlanRunResponse> {
+    if (existing.workspaceId !== appExecutionApproval.workspaceId ||
+      existing.capsuleId !== capsuleId || existing.createdBy !== context.actor ||
+      existing.baseStateGeneration === undefined ||
+      context.actorOwnershipEpoch !== appExecutionApproval.ownershipEpoch ||
+      stableStringify(existing.runnerAssignment?.appExecutionApproval ?? null) !==
+        stableStringify(appExecutionApproval)) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The app execution review no longer matches this Plan.",
+        { reason: "app_execution_approval_mismatch" });
+    }
+    const ownership = await this.#appOwnership?.getOwnership(capsuleId);
+    const management = await this.#captureWorkspaceManagementAuthority(existing.workspaceId);
+    assertAppExecutionApproval(appExecutionApproval, {
+      actor: context.actor,
+      workspaceId: existing.workspaceId,
+      workspaceManagementEpoch: management.managementEpoch,
+      capsuleId,
+      ownerAccountId: ownership?.ownerAccountId,
+      ownershipEpoch: ownership?.ownershipEpoch,
+      appManagementEpoch: ownership?.managementEpoch,
+      managementState: ownership?.managementState,
+      operation: existing.operation,
+      ...(existing.origin ? { origin: existing.origin } : {}),
+      runnerProfileId: existing.runnerProfileId,
+      computeProvider: existing.runnerAssignment?.selfManaged === true ? "customer" : "operator",
+      baseStateGeneration: existing.baseStateGeneration,
+      currentStateVersionId: existing.capsuleCurrentStateVersionId ?? null,
+      automatic: existing.autoApplyRequested === true || existing.driftCheck === true,
+    });
+    if (existing.status !== "queued") return { planRun: publicPlanRun(existing) };
+    const current = await this.#requireCapsule(capsuleId);
+    if (current.currentStateGeneration !== appExecutionApproval.baseStateGeneration ||
+      (current.currentStateVersionId ?? null) !== appExecutionApproval.currentStateVersionId) {
+      throw new OpenTofuControllerError("failed_precondition",
+        "The app state changed before the reviewed Plan could be resumed.",
+        { reason: "app_execution_approval_mismatch" });
+    }
+    if (existing.origin?.kind === "scheduled_uninstall") {
+      await this.#requireScheduledUninstallAuthorization(current);
+    }
+    return await this.#dispatchPreparedPlanRun({ planRun: existing,
+      profile: await this.#requireRunnerProfile(existing.runnerProfileId) });
+  }
+
   async #createCapsulePlanRun(
     capsuleId: string,
     destroy: boolean,
@@ -3518,53 +3580,17 @@ export class RunEngine {
           { reason: "app_execution_approval_mismatch" });
       }
       const approvedPlanRunId = internal.planRunId ?? appExecutionPlanRunId(appExecutionApproval);
+      if (appExecutionApproval.idempotentPlanRunId !== undefined &&
+        appExecutionPlanRunId(appExecutionApproval) !== internal.planRunId) {
+        throw new OpenTofuControllerError("failed_precondition", "The reviewed Plan identity changed.",
+          { reason: "app_execution_approval_mismatch" });
+      }
       internal = { ...internal, planRunId: approvedPlanRunId };
       context = { ...context,
         actorOwnershipEpoch: context.actorOwnershipEpoch ?? appExecutionApproval.ownershipEpoch };
       const existing = await this.#store.getPlanRun(approvedPlanRunId);
       if (existing) {
-        if (existing.workspaceId !== appExecutionApproval.workspaceId ||
-          existing.capsuleId !== capsuleId || existing.createdBy !== context.actor ||
-          existing.baseStateGeneration === undefined ||
-          context.actorOwnershipEpoch !== appExecutionApproval.ownershipEpoch ||
-          stableStringify(existing.runnerAssignment?.appExecutionApproval ?? null) !==
-            stableStringify(appExecutionApproval)) {
-          throw new OpenTofuControllerError("failed_precondition",
-            "The app execution review no longer matches this Plan.",
-            { reason: "app_execution_approval_mismatch" });
-        }
-        const ownership = await this.#appOwnership?.getOwnership(capsuleId);
-        const management = await this.#captureWorkspaceManagementAuthority(existing.workspaceId);
-        assertAppExecutionApproval(appExecutionApproval, {
-          actor: context.actor,
-          workspaceId: existing.workspaceId,
-          workspaceManagementEpoch: management.managementEpoch,
-          capsuleId,
-          ownerAccountId: ownership?.ownerAccountId,
-          ownershipEpoch: ownership?.ownershipEpoch,
-          appManagementEpoch: ownership?.managementEpoch,
-          managementState: ownership?.managementState,
-          operation: existing.operation,
-          ...(existing.origin ? { origin: existing.origin } : {}),
-          runnerProfileId: existing.runnerProfileId,
-          computeProvider: existing.runnerAssignment?.selfManaged === true ? "customer" : "operator",
-          baseStateGeneration: existing.baseStateGeneration,
-          currentStateVersionId: existing.capsuleCurrentStateVersionId ?? null,
-          automatic: existing.autoApplyRequested === true || existing.driftCheck === true,
-        });
-        if (existing.status !== "queued") return { planRun: publicPlanRun(existing) };
-        const current = await this.#requireCapsule(capsuleId);
-        if (current.currentStateGeneration !== appExecutionApproval.baseStateGeneration ||
-          (current.currentStateVersionId ?? null) !== appExecutionApproval.currentStateVersionId) {
-          throw new OpenTofuControllerError("failed_precondition",
-            "The app state changed before the reviewed Plan could be resumed.",
-            { reason: "app_execution_approval_mismatch" });
-        }
-        if (existing.origin?.kind === "scheduled_uninstall") {
-          await this.#requireScheduledUninstallAuthorization(current);
-        }
-        return await this.#dispatchPreparedPlanRun({ planRun: existing,
-          profile: await this.#requireRunnerProfile(existing.runnerProfileId) });
+        return this.#resumeReviewedAppPlan(existing, capsuleId, context, appExecutionApproval);
       }
     }
     if (!destroy && internal.destroyProviderConnectionReplacements !== undefined) {

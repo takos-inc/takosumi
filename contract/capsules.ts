@@ -93,6 +93,8 @@ export type AppExecutionAction =
 export type AppExecutionApproval = {
   readonly reviewId: string;
   readonly action: AppExecutionAction;
+  /** Exact pre-existing idempotency identity for retry, rollback or immediate deletion. */
+  readonly idempotentPlanRunId?: string;
   /** One check of this archive followed by its one matching configuration Plan. */
   readonly configuration?: {
     readonly targetInstallConfigId: string;

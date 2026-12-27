@@ -2,13 +2,38 @@
 import type { AppExecutionApproval, Capsule } from "takosumi-contract/capsules";
 import type { PlanRun } from "@takosumi/internal/deploy-control-api";
 import type { RunPlanOrigin } from "takosumi-contract/runs";
+import { stableJsonDigest } from "../../shared/runtime/digest.ts";
 import { OpenTofuControllerError } from "./errors.ts";
 
 const REVIEW_ID = /^aer_[0-9]{13}_[0-9a-f]{32}_([0-9a-f]{64})$/u;
 
+/** Preserve the established identities for lost-response recovery. The review
+ * nonce must not turn the same request into another billable Plan. */
+export async function keyedAppPlanRunId(input: {
+  actor: string; workspaceId: string; capsuleId: string; idempotencyKey: string;
+} & (
+  | { action: "retry-initial" | "remove-now" }
+  | { action: "rollback"; stateVersionId: string; requireCurrentState: boolean }
+)): Promise<string> {
+  const digest = await stableJsonDigest({
+    kind: input.action === "retry-initial" ? "takosumi.initial-capsule-retry@v1"
+      : input.action === "remove-now" ? "takosumi.immediate-uninstall@v1" : "takosumi.state-version-rollback@v1",
+    actor: input.actor, workspaceId: input.workspaceId, capsuleId: input.capsuleId,
+    idempotencyKey: input.idempotencyKey,
+    ...(input.action === "rollback" ? { stateVersionId: input.stateVersionId,
+      ...(input.requireCurrentState ? { requireCurrentState: true } : {}) } : {}),
+  });
+  return "plan_" + digest.slice(7);
+}
+
 export function appExecutionPlanRunId(approval: AppExecutionApproval): string {
   const digest = REVIEW_ID.exec(approval.reviewId)?.[1];
   if (!digest) throw invalidApproval();
+  if (approval.idempotentPlanRunId !== undefined) {
+    if (!["retry-initial", "remove-now", "rollback"].includes(approval.action) ||
+      !/^plan_[0-9a-f]{64}$/u.test(approval.idempotentPlanRunId)) throw invalidApproval();
+    return approval.idempotentPlanRunId;
+  }
   return `plan_${digest}`;
 }
 
