@@ -2696,7 +2696,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await failed.promise;
       await expect(page.locator('[data-tcs-listing-id="example/cloudflare-service"]')
         .getByTestId("store-check-install-status")).toBeVisible();
-      await expect(page.getByRole("button", { name: "Install other-app", exact: true })).toBeEnabled();
+      const other = page.locator('[data-tcs-listing-id="example/other-app"]');
+      await expect(other.getByTestId("store-check-install-status")).toHaveCount(0);
+      await page.route(`${store}/tcs/v2/listings/example/other-app`, route => route.fulfill({ json: items[1] }));
+      await other.getByRole("button", { name: "other-app", exact: true }).click();
+      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeEnabled();
       expect(fixture.mutations).toEqual(before);
       expect(fixture.attempts.log.answers).toHaveLength(1);
     });
