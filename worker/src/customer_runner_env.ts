@@ -24,7 +24,7 @@ import type { CustomerRunnerOwnerOptions } from "./customer_runner_owner.ts";
 import type { D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
 import { createCloudflareD1OpenTofuControlStore } from "./d1_opentofu_store.ts";
 import { storedOwnerDatabase } from "./stored-object-owner-resolver.ts";
-import { validateCloudflareContainerConnection } from "../../providers/cloudflare/container-launch.ts";
+import { validateCloudflareContainerConnection, validateCloudflarePrivateContainerHostConnection } from "../../providers/cloudflare/container-launch.ts";
 import {
   normalizeTakoformEgressConfig,
   type TakoformContainerCpu,
@@ -99,7 +99,7 @@ const ALLOWED_CLOUDFLARE_ENTRY_KEYS = new Set([
   "kind", "profileId", "connectionId", "ownerAccountId", "workspaceId",
   "executorId", "imageDigest", "accountId", "imageName", "instance",
   "serviceBindingName", "label", "standardExecutorId", "standardImageDigest",
-  "profileName", "expiresAt",
+  "profileName", "expiresAt", "launchAuthority",
 ]);
 const CLOUDFLARE_ACCOUNT_ID = /^[a-f0-9]{32}$/u;
 const CLOUDFLARE_IMAGE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/u;
@@ -165,6 +165,8 @@ export interface CustomerCloudflareRunnerEnvPin {
   readonly imageName: string;
   readonly instance: "lite" | "basic" | "standard-1" | "standard-2" | "standard-3" | "standard-4";
   readonly serviceBindingName: string;
+  /** Independent private Container host; never a Provider credential capability. */
+  readonly launchAuthority?: "private-container-host-v1";
   readonly label?: string;
   readonly standardExecutorId?: string;
   readonly standardImageDigest?: string;
@@ -407,6 +409,7 @@ function buildWorkspaceAuthorizer(
 function cloudflareImagePolicy(
   env: Pick<CloudflareWorkerEnv, "TAKOSUMI_CONTROL_DB">,
   common: ReturnType<typeof parseCommonFields>, accountId: string,
+  launchAuthority?: CustomerCloudflareRunnerEnvPin["launchAuthority"],
 ) {
   const basePolicy = buildImagePolicy(common);
   return Object.freeze({ ...basePolicy,
@@ -420,11 +423,19 @@ function cloudflareImagePolicy(
           { schemaMode: "predeployed" });
         const connection = await store.getConnection(common.connectionId);
         const ok = connection?.ownerAccountId === common.ownerAccountId &&
-          validateCloudflareContainerConnection(connection, accountId).ok;
+          (launchAuthority === "private-container-host-v1"
+            ? validateCloudflarePrivateContainerHostConnection(connection, accountId)
+            : validateCloudflareContainerConnection(connection, accountId)).ok;
         return { imageDigest: candidate.imageDigest, trusted: ok, compatible: ok };
       } catch { return { imageDigest: candidate.imageDigest, trusted: false, compatible: false }; }
     },
   });
+}
+
+function cloudflareLaunchAuthority(raw: Record<string, unknown>): CustomerCloudflareRunnerEnvPin["launchAuthority"] {
+  if (raw.launchAuthority === undefined) return undefined;
+  if (raw.launchAuthority !== "private-container-host-v1") invalid("unknown Cloudflare launchAuthority");
+  return raw.launchAuthority;
 }
 
 function buildImagePolicy(params: {
@@ -559,22 +570,25 @@ function parseCloudflareEntry(
   const imageName = requireMatchedString(rawEntry, "imageName", CLOUDFLARE_IMAGE_NAME);
   const instance = requireMatchedString(rawEntry, "instance", /^[a-z0-9-]+$/u);
   if (!CLOUDFLARE_INSTANCES.has(instance)) invalid("unsupported Cloudflare Container instance");
+  const launchAuthority = cloudflareLaunchAuthority(rawEntry);
   const serviceBindingName = requireMatchedString(rawEntry, "serviceBindingName", SERVICE_BINDING_NAME_PATTERN);
   if (serviceBindingName === "CUSTOMER_RUNNER_OWNER") invalid("Cloudflare host binding cannot be the owner authority");
   const client = resolveRunnerFetcherBinding(env, serviceBindingName, pinnedBindings);
   const target = Object.freeze({ connectionId: common.connectionId,
     ownerAccountId: common.ownerAccountId, workspaceId: common.workspaceId,
     executorId: common.executorId, imageDigest: common.imageDigest });
-  const imagePolicy = cloudflareImagePolicy(env, common, accountId);
+  const imagePolicy = cloudflareImagePolicy(env, common, accountId, launchAuthority);
   const { executionEvidenceAuthority: _ignored, ...baseProfile } = createDefaultRunnerProfiles(1)[0]!;
   const profile = Object.freeze({ ...baseProfile,
     name: common.profileName ?? `Customer Runner (${common.label})`, substrate: "oci-remote",
     description: "Isolated single-run OCI task on an enrolled customer Cloudflare Container host.",
   });
   return Object.freeze({ approved: Object.freeze({ profileId: common.profileId, target }),
-    profile, remote: Object.freeze({ origin: CUSTOMER_RUNNER_HOST_ORIGIN, client }),
+    profile, remote: Object.freeze({ origin: CUSTOMER_RUNNER_HOST_ORIGIN, client,
+      ...(launchAuthority ? { launchAuthority, accountId, imageName } : {}) }),
     cloudflare: Object.freeze({ accountId, imageName,
-      instance: instance as CustomerCloudflareRunnerEnvPin["instance"] }),
+      instance: instance as CustomerCloudflareRunnerEnvPin["instance"],
+      ...(launchAuthority ? { launchAuthority } : {}) }),
     imagePolicy, canRunInWorkspace: buildWorkspaceAuthorizer(env, common.ownerAccountId, common.workspaceId),
     authorize: "cloudflare-owner" as const,
   });
@@ -912,18 +926,20 @@ export function cloudflareCustomerRunnerAuthorityFor(env: {
   const imageName = requireMatchedString(parsed, "imageName", CLOUDFLARE_IMAGE_NAME);
   const instance = requireMatchedString(parsed, "instance", /^[a-z0-9-]+$/u);
   if (!CLOUDFLARE_INSTANCES.has(instance)) invalid("unsupported Cloudflare Container instance");
+  const launchAuthority = cloudflareLaunchAuthority(parsed);
   if (requireMatchedString(parsed, "serviceBindingName", SERVICE_BINDING_NAME_PATTERN) ===
     "CUSTOMER_RUNNER_OWNER") invalid("Cloudflare host binding cannot be the owner authority");
   const target = Object.freeze({ connectionId: common.connectionId,
     ownerAccountId: common.ownerAccountId, workspaceId: common.workspaceId,
     executorId: common.executorId, imageDigest: common.imageDigest });
-  const imagePolicy = cloudflareImagePolicy({ TAKOSUMI_CONTROL_DB: db }, common, accountId);
+  const imagePolicy = cloudflareImagePolicy({ TAKOSUMI_CONTROL_DB: db }, common, accountId, launchAuthority);
   const canRunInWorkspace = buildWorkspaceAuthorizer({ TAKOSUMI_CONTROL_DB: db },
     common.ownerAccountId, common.workspaceId);
   const options: CustomerRunnerOwnerOptions = {
     db: storedOwnerDatabase(db), target, profileId: common.profileId, accountId,
     imageName, instance: instance as CustomerCloudflareRunnerEnvPin["instance"],
     imagePolicy, canRunInWorkspace,
+    ...(launchAuthority ? { launchAuthority } : {}),
   };
   const host: D1CustomerRunnerHostOption = {
     hostOptionId: common.profileId, destinationLabel: common.label, target,

@@ -22,6 +22,8 @@ export interface CustomerRunnerProfileStatus {
   readonly imageDigest: string;
   readonly imageName: string;
   readonly instance: CustomerRunnerInstance;
+  readonly launchAuthority?: "private-container-host-v1";
+  readonly accountId?: string;
 }
 
 export interface CustomerRunnerTaskStatus extends CustomerRunnerProfileStatus {
@@ -101,7 +103,11 @@ function validProfile(value: unknown, nonce: string): value is CustomerRunnerPro
     typeof row.profileId === "string" && PROFILE.test(row.profileId) &&
     typeof row.imageDigest === "string" && IMAGE.test(row.imageDigest) &&
     typeof row.imageName === "string" && IMAGE_NAME.test(row.imageName) &&
-    typeof row.instance === "string" && INSTANCES.has(row.instance as CustomerRunnerInstance);
+    typeof row.instance === "string" && INSTANCES.has(row.instance as CustomerRunnerInstance) &&
+    (row.launchAuthority === undefined
+      ? row.accountId === undefined
+      : row.launchAuthority === "private-container-host-v1" &&
+        typeof row.accountId === "string" && /^[a-f0-9]{32}$/u.test(row.accountId));
 }
 
 export async function readCurrentCustomerRunnerProfile(

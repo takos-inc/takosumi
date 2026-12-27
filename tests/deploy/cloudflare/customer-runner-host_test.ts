@@ -17,6 +17,7 @@ const invocation = {
 const approvalId = "approval_1";
 
 function setup(options: { revoked?: boolean; wrongImage?: boolean; wrongNonce?: boolean;
+  privateAuthority?: boolean; ownerDowngrade?: boolean; taskDowngrade?: boolean; wrongAccount?: boolean;
   expired?: boolean; taskInvocation?: ConnectionRunnerInvocation } = {}) {
   const rows = new Map<string, unknown>();
   let alarmAt = 0;
@@ -24,7 +25,9 @@ function setup(options: { revoked?: boolean; wrongImage?: boolean; wrongNonce?: 
   let destroys = 0;
   let portCalls = 0;
   let revoked = options.revoked ?? false;
-  const image = `registry.cloudflare.com/account/runner@${imageDigest}`;
+  const account = "a".repeat(32);
+  const image = `registry.cloudflare.com/${options.privateAuthority
+    ? options.wrongAccount ? "b".repeat(32) : account : "account"}/runner@${imageDigest}`;
   const container: CustomerRunnerContainer = {
     images: { base: options.wrongImage ? `registry.cloudflare.com/account/runner@sha256:${"c".repeat(64)}` : image },
     running: false,
@@ -50,12 +53,16 @@ function setup(options: { revoked?: boolean; wrongImage?: boolean; wrongNonce?: 
     if (new URL(request.url).pathname.endsWith("/profile")) return Response.json({
       nonce: options.wrongNonce ? "other" : input.nonce, enrollmentCurrent: true,
       profileId, imageDigest, imageName: "base", instance: "lite",
+      ...(options.privateAuthority && !options.ownerDowngrade
+        ? { launchAuthority: "private-container-host-v1", accountId: account } : {}),
     });
     return Response.json({
       nonce: options.wrongNonce ? "other" : input.nonce, enrollmentCurrent: true, leaseCurrent: true,
       invocationDigest: input.invocationDigest, invocation: options.taskInvocation ?? invocation,
       profileId, imageDigest,
       imageName: "base", instance: "lite", executionApproved: true, spendingApproved: true,
+      ...(options.privateAuthority && !options.ownerDowngrade && !options.taskDowngrade
+        ? { launchAuthority: "private-container-host-v1", accountId: account } : {}),
       approvalId, expiresAt: options.expired ? Date.now() - 1 : Date.now() + 600_000,
     });
   } };
@@ -63,6 +70,8 @@ function setup(options: { revoked?: boolean; wrongImage?: boolean; wrongNonce?: 
     CUSTOMER_RUNNER_OWNER: owner,
     CUSTOMER_RUNNER_IMAGE_NAME: "base", CUSTOMER_RUNNER_IMAGE_DIGEST: imageDigest,
     CUSTOMER_RUNNER_INSTANCE: "lite", CUSTOMER_RUNNER_ENABLE_INTERNET: "false",
+    ...(options.privateAuthority ? { CUSTOMER_RUNNER_LAUNCH_AUTHORITY: "private-container-host-v1" as const,
+      CUSTOMER_RUNNER_ACCOUNT_ID: account } : {}),
   };
   class Base { constructor(_ctx: CustomerRunnerHostContext, _env: CustomerRunnerHostEnv) {} }
   const Host = createCustomerRunnerHost(Base);
@@ -118,6 +127,47 @@ test("private owner enrollment, per-run approval and exact named Container gover
   expect(counters().portCalls).toBe(calls);
   expect((await host.fetch(req("/retire", {}))).status).toBe(204);
   expect(counters().destroys).toBe(1);
+});
+
+test("private launch authority requires matching owner, host, account and named image before verify", async () => {
+  const digest = await stableJsonDigest(invocation);
+  const root = `https://customer-runner.internal/v1/tasks/${profileId.slice(4)}`;
+  const verify = (mode?: string) => new Request(root + "/verify", { method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ nonce: crypto.randomUUID(), imageDigest,
+      ...(mode ? { launchAuthority: mode } : {}) }) });
+  const valid = setup({ privateAuthority: true });
+  expect((await valid.host.fetch(verify())).status).toBe(403);
+  const response = await valid.host.fetch(verify("private-container-host-v1"));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ launchAuthority: "private-container-host-v1",
+    capability: "runner.oci.launch", profileId, imageDigest,
+    accountId: "a".repeat(32), imageName: "base" });
+  const ticket = { profileId, imageDigest, runId: invocation.runId,
+    planRunId: invocation.planRunId, phase: invocation.phase,
+    expiresAt: Date.now() + 300_000, approvalDigest: await stableJsonDigest(approvalId) };
+  const opened = await valid.host.fetch(new Request(`https://customer-runner.internal/v1/tasks/${digest.slice(7)}/open`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ticket),
+  }));
+  expect(opened.status).toBe(201);
+  expect(valid.counters().starts).toBe(1);
+  const downgrade = setup({ privateAuthority: true, ownerDowngrade: true });
+  expect((await downgrade.host.fetch(verify("private-container-host-v1"))).status).toBe(403);
+  expect(downgrade.counters().starts).toBe(0);
+  const taskDowngrade = setup({ privateAuthority: true, taskDowngrade: true });
+  expect((await taskDowngrade.host.fetch(verify("private-container-host-v1"))).status).toBe(200);
+  expect((await taskDowngrade.host.fetch(new Request(
+    `https://customer-runner.internal/v1/tasks/${digest.slice(7)}/approval`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nonce: crypto.randomUUID() }),
+    }))).status).toBe(403);
+  expect(taskDowngrade.counters().starts).toBe(0);
+  const wrongAccount = setup({ privateAuthority: true, wrongAccount: true });
+  expect((await wrongAccount.host.fetch(verify("private-container-host-v1"))).status).toBe(503);
+  expect(wrongAccount.counters().starts).toBe(0);
+  const wrongImage = setup({ privateAuthority: true, wrongImage: true });
+  expect((await wrongImage.host.fetch(verify("private-container-host-v1"))).status).toBe(503);
+  expect(wrongImage.counters().starts).toBe(0);
 });
 
 test("wrong image and missing owner cannot start a Container", async () => {
@@ -193,6 +243,30 @@ test("existing private Worker verify and approval clients interoperate without a
   expect(fixture.counters().portCalls).toBe(0);
   expect((await fixture.host.fetch(new Request("https://customer-runner.internal/v1/other"))).status).toBe(404);
   expect((await fixture.host.fetch(new Request("https://external.example/v1/tasks/" + "a".repeat(64) + "/verify"))).status).toBe(404);
+});
+
+test("private host verifier pins authority mode before enrollment and cannot downgrade", async () => {
+  const fixture = setup({ privateAuthority: true });
+  const remote = { origin: "https://customer-runner.internal", profileId, imageDigest,
+    launchAuthority: "private-container-host-v1" as const,
+    accountId: "a".repeat(32), imageName: "base",
+    client: { fetch: (request: Request) => fixture.host.fetch(request) },
+    contextForRun: async () => { throw new Error("not used"); } };
+  const enrolled = enrolledRemoteConnection({} as never, remote);
+  expect(enrolled.launchVerifier.verifyBeforeRegistration).toBe(true);
+  expect(await enrolled.launchVerifier.verify()).toBe(true);
+  expect(await enrolledRemoteConnection({} as never,
+    { ...remote, accountId: "b".repeat(32) }).launchVerifier.verify()).toBe(false);
+  expect(await enrolledRemoteConnection({} as never,
+    { ...remote, imageName: "other" }).launchVerifier.verify()).toBe(false);
+  expect(await enrolledRemoteConnection({} as never,
+    { ...remote, launchAuthority: undefined, accountId: undefined,
+      imageName: undefined }).launchVerifier.verify()).toBe(false);
+  const revoked = setup({ privateAuthority: true, ownerDowngrade: true });
+  expect(await enrolledRemoteConnection({} as never,
+    { ...remote, client: { fetch: (request: Request) => revoked.host.fetch(request) } })
+    .launchVerifier.verify()).toBe(false);
+  expect(fixture.counters().starts + revoked.counters().starts).toBe(0);
 });
 
 test("owner nonce mismatch or expired approval fails before Container access", async () => {

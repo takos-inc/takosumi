@@ -23,6 +23,8 @@ export interface CustomerRunnerHostEnv {
   readonly CUSTOMER_RUNNER_IMAGE_DIGEST?: string;
   readonly CUSTOMER_RUNNER_INSTANCE?: CustomerRunnerInstance;
   readonly CUSTOMER_RUNNER_ENABLE_INTERNET?: "true" | "false";
+  readonly CUSTOMER_RUNNER_LAUNCH_AUTHORITY?: "private-container-host-v1";
+  readonly CUSTOMER_RUNNER_ACCOUNT_ID?: string;
 }
 
 export interface CustomerRunnerContainer {
@@ -74,16 +76,23 @@ function refuse(status = 403): never { throw new Refusal(status); }
 
 function config(env: CustomerRunnerHostEnv) {
   const { CUSTOMER_RUNNER_IMAGE_NAME: imageName, CUSTOMER_RUNNER_IMAGE_DIGEST: imageDigest,
-    CUSTOMER_RUNNER_INSTANCE: instance, CUSTOMER_RUNNER_ENABLE_INTERNET: internet } = env;
+    CUSTOMER_RUNNER_INSTANCE: instance, CUSTOMER_RUNNER_ENABLE_INTERNET: internet,
+    CUSTOMER_RUNNER_LAUNCH_AUTHORITY: launchAuthority, CUSTOMER_RUNNER_ACCOUNT_ID: accountId } = env;
   if (!imageName || !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/u.test(imageName) ||
     !imageDigest || !IMAGE.test(imageDigest) || !instance || !INSTANCES.has(instance) ||
-    (internet !== "true" && internet !== "false")) refuse(503);
-  return { imageName, imageDigest, instance, enableInternet: internet === "true" };
+    (internet !== "true" && internet !== "false") ||
+    (launchAuthority !== undefined && launchAuthority !== "private-container-host-v1") ||
+    (launchAuthority === "private-container-host-v1"
+      ? !accountId || !/^[a-f0-9]{32}$/u.test(accountId)
+      : accountId !== undefined)) refuse(503);
+  return { imageName, imageDigest, instance, enableInternet: internet === "true",
+    launchAuthority, accountId };
 }
 
 function profileMatches(status: CustomerRunnerProfileStatus, expected: ReturnType<typeof config>) {
   return status.imageName === expected.imageName && status.imageDigest === expected.imageDigest &&
-    status.instance === expected.instance;
+    status.instance === expected.instance && status.launchAuthority === expected.launchAuthority &&
+    status.accountId === expected.accountId;
 }
 
 async function readBoundedJson(request: Request, maxBytes: number): Promise<unknown> {
@@ -195,12 +204,20 @@ export function createCustomerRunnerHost(Base: new (ctx: CustomerRunnerHostConte
           if (request.method !== "POST") refuse(405);
           const input = await readBoundedJson(request, MAX_TICKET_BYTES) as Record<string, unknown>;
           const profileId = `oci-${route[1]}`;
-          if (!PROFILE.test(profileId) || input?.imageDigest !== config(this.#env).imageDigest ||
+          const trusted = config(this.#env);
+          if (!PROFILE.test(profileId) || input?.imageDigest !== trusted.imageDigest ||
+            input?.launchAuthority !== trusted.launchAuthority ||
             typeof input.nonce !== "string" || input.nonce.length > 128) refuse();
           const profile = await readCurrentCustomerRunnerProfile(this.#env.CUSTOMER_RUNNER_OWNER, profileId);
-          if (!profileMatches(profile, config(this.#env))) refuse();
+          if (!profileMatches(profile, trusted)) refuse();
+          if (trusted.launchAuthority === "private-container-host-v1") {
+            const image = this.#ctx.container?.images[trusted.imageName];
+            if (!image?.startsWith(`registry.cloudflare.com/${trusted.accountId}/`) ||
+              !image.endsWith(`@${trusted.imageDigest}`)) refuse(503);
+          }
           return json({ capability: "runner.oci.launch", profileId, imageDigest: profile.imageDigest,
-            nonce: input.nonce });
+            nonce: input.nonce, ...(trusted.launchAuthority ? { launchAuthority: trusted.launchAuthority,
+              accountId: trusted.accountId, imageName: trusted.imageName } : {}) });
         }
         if (action === "approval") {
           if (request.method !== "POST") refuse(405);
@@ -225,7 +242,9 @@ export function createCustomerRunnerHost(Base: new (ctx: CustomerRunnerHostConte
           const selectedImage = container?.images[trusted.imageName];
           if (await this.#ctx.storage.get<TaskState>("task")) refuse(409);
           if (!container || container.running || !selectedImage ||
-            !selectedImage.endsWith(`@${trusted.imageDigest}`)) refuse(503);
+            !selectedImage.endsWith(`@${trusted.imageDigest}`) ||
+            (trusted.launchAuthority === "private-container-host-v1" &&
+              !selectedImage.startsWith(`registry.cloudflare.com/${trusted.accountId}/`))) refuse(503);
           await this.#ctx.storage.transaction(async (txn) => {
             if (await txn.get<TaskState>("task")) refuse(409);
             await txn.put<TaskState>("task", { invocationDigest: digest, ticket,

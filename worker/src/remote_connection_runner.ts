@@ -10,6 +10,9 @@ type RemoteHost = {
   readonly client: { fetch(request: Request): Promise<Response> };
   readonly contextForRun: (runId: string) => Promise<ContainerHostContext>;
   readonly profileId: string;
+  readonly launchAuthority?: "private-container-host-v1";
+  readonly accountId?: string;
+  readonly imageName?: string;
 };
 
 function unavailable(): never {
@@ -18,31 +21,53 @@ function unavailable(): never {
 
 /** Use this pair together so the approval check and launch share one private endpoint. */
 export function enrolledRemoteConnection(env: CloudflareWorkerEnv, host: RemoteHost & { readonly imageDigest: string }) {
-  const { origin, client, profileId, imageDigest } = host;
+  const { profileId, imageDigest } = host;
   const withIsolatedRunner = remoteConnectionLauncher(env, host);
   if (!/^sha256:[a-f0-9]{64}$/.test(imageDigest)) unavailable();
   const launchVerifier = Object.freeze({
     profileId, imageDigest,
+    ...(host.launchAuthority ? { verifyBeforeRegistration: true as const } : {}),
     async verify() {
-      const nonce = crypto.randomUUID();
-      const signal = AbortSignal.timeout(5000);
-      const response = await client.fetch(new Request(origin + "/v1/tasks/" + profileId.slice(4) + "/verify", {
-        method: "POST", redirect: "manual", signal, headers: { "content-type": "application/json" },
-        body: JSON.stringify({ imageDigest, nonce }),
-      }));
-      if (response.status !== 200 || response.redirected || response.type === "opaqueredirect" ||
-          response.headers.get("content-type") !== "application/json") {
-        await response.body?.cancel().catch(() => {});
-        return false;
-      }
-      const proof = JSON.parse(new TextDecoder().decode(
-        await readBoundedResponseBytes(response, "runner_response", 1024, signal),
-      ));
-      return proof?.capability === "runner.oci.launch" && proof.profileId === profileId &&
-        proof.imageDigest === imageDigest && proof.nonce === nonce && !signal.aborted;
+      return verifyRemoteConnectionHost(host);
     },
   });
   return { withIsolatedRunner, launchVerifier };
+}
+
+/** The explicit private-host mode requires the exact same proof on both sides. */
+export async function verifyRemoteConnectionHost(host: Pick<RemoteHost,
+  "origin" | "client" | "profileId" | "launchAuthority" | "accountId" | "imageName"> & { readonly imageDigest: string }): Promise<boolean> {
+  const { origin, client, profileId, imageDigest, launchAuthority, accountId, imageName } = host;
+  if (launchAuthority !== undefined && launchAuthority !== "private-container-host-v1") return false;
+  if (launchAuthority === "private-container-host-v1" &&
+    (!accountId || !/^[a-f0-9]{32}$/u.test(accountId) ||
+      !imageName || !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/u.test(imageName))) return false;
+  if (launchAuthority === undefined && (accountId !== undefined || imageName !== undefined)) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "https:" || parsed.origin !== origin || parsed.username || parsed.password ||
+      !/^oci-[a-f0-9]{64}$/.test(profileId) || !/^sha256:[a-f0-9]{64}$/.test(imageDigest)) return false;
+    const nonce = crypto.randomUUID();
+    const signal = AbortSignal.timeout(5_000);
+    const response = await client.fetch(new Request(origin + "/v1/tasks/" + profileId.slice(4) + "/verify", {
+      method: "POST", redirect: "manual", signal, headers: { "content-type": "application/json" },
+      body: JSON.stringify({ imageDigest, nonce, ...(launchAuthority ? { launchAuthority } : {}) }),
+    }));
+    if (response.status !== 200 || response.redirected || response.type === "opaqueredirect" ||
+        response.headers.get("content-type") !== "application/json") {
+      await response.body?.cancel().catch(() => {});
+      return false;
+    }
+    const proof = JSON.parse(new TextDecoder().decode(
+      await readBoundedResponseBytes(response, "runner_response", 1024, signal),
+    ));
+    return proof?.capability === "runner.oci.launch" && proof.profileId === profileId &&
+      proof.imageDigest === imageDigest && proof.nonce === nonce &&
+      proof.launchAuthority === launchAuthority &&
+      (launchAuthority === "private-container-host-v1"
+        ? proof.accountId === accountId && proof.imageName === imageName
+        : proof.accountId === undefined && proof.imageName === undefined) && !signal.aborted;
+  } catch { return false; }
 }
 
 export function remoteConnectionLauncher(env: CloudflareWorkerEnv, host: RemoteHost) {
@@ -55,6 +80,8 @@ export function remoteConnectionLauncher(env: CloudflareWorkerEnv, host: RemoteH
     async withTask(input, control, approval, use) {
       if (input.profileId !== profileId || input.computeProvider === "operator" ||
           !approval.executionApproved || !approval.spendingApproved) unavailable();
+      if (host.launchAuthority && !await verifyRemoteConnectionHost({ ...host,
+        imageDigest: input.imageDigest })) unavailable();
       const digest = await stableJsonDigest(input);
       const root = origin + "/v1/tasks/" + digest.slice(7);
       const expiresAt = Math.floor(Math.min(approval.expiresAt, control.deadlineAt ?? Infinity, Date.now() + 900_000));

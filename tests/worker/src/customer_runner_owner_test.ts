@@ -14,7 +14,7 @@ import { cloudflareCustomerRunnerAuthorityFor, customerRunnerRegistrationsFor } 
 import { ownerRunnerComposition } from "../../../worker/src/customer_runner_registration.ts";
 import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
 import { currentD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_runner_registrations.ts";
-import { validateCloudflareContainerConnection } from "../../../providers/cloudflare/container-launch.ts";
+import { validateCloudflareContainerConnection, validateCloudflarePrivateContainerHostConnection } from "../../../providers/cloudflare/container-launch.ts";
 import { createD1CustomerRunnerRegistrationPort } from "../../../worker/src/d1_customer_runner_registrations.ts";
 import { readD1CustomerRunnerApprovedTask, writeD1CustomerRunnerApproval } from "../../../worker/src/d1_customer_runner_approval.ts";
 import { remoteRunnerDelegatedApproval } from "../../../worker/src/remote_runner_approval.ts";
@@ -22,6 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import { runnerTaskHandler } from "../../../deploy/node-postgres/src/runner-task-host.ts";
 import { createRunnerTaskApprovalStore } from "../../../deploy/node-postgres/src/runner-task-approvals.ts";
 import { claimD1ConnectionLaunch, d1ConnectionRunnerComposition } from "../../../worker/src/d1_connection_runner.ts";
+import { proposeD1CustomerRunner } from "../../../worker/src/d1_connection_runner.ts";
 import { withD1CustomerRunnerEnrollment } from "../../../worker/src/d1_customer_runner_registrations.ts";
 import { revisionSourceEvidence } from "../../../core/domains/install-plans/revision-evidence.ts";
 import { acquireControlD1MaintenanceFence, releaseControlD1MaintenanceFence } from "../../../worker/src/d1_schema_maintenance.ts";
@@ -395,6 +396,59 @@ test("scheduled uninstall review is bound to its one reservation and cancellatio
     .bind(capsule.id).run();
   expect(await reader(await stableJsonDigest(destroyInvocation))).toBeUndefined();
   await expect(checkDestroy()).rejects.toThrow("not admitted");
+});
+
+test("private Cloudflare owner profile accepts verified deployment account only with explicit host authority", async () => {
+  const f = await fixture();
+  const fence = await acquireControlD1MaintenanceFence(f.db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
+  await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  await f.store.putWorkspaceMember({ id: "wsm_cf_authority", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const deploymentOnly = { ...connection, credentialVerification: {
+    ...connection.credentialVerification,
+    capabilities: ["cloudflare.account-workers-subdomain.v1"],
+  } };
+  await f.store.putConnection(deploymentOnly);
+  const revision = await stableJsonDigest(deploymentOnly);
+  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
+  await f.store.putRunnerProfile({ ...createDefaultRunnerProfiles(1)[0]!, id: profileId,
+    executorId: target.executorId, executionEvidenceAuthority: authority });
+  const pin = { kind: "cloudflare", profileId, connectionId: connection.id,
+    ownerAccountId: owner, workspaceId, executorId: target.executorId,
+    imageDigest: target.imageDigest, accountId, imageName: "CustomerRunner",
+    instance: "lite", serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST",
+    launchAuthority: "private-container-host-v1" };
+  expect(validateCloudflarePrivateContainerHostConnection(
+    await f.store.getConnection(connection.id),accountId)).toMatchObject({ ok: true });
+  const pinned = cloudflareCustomerRunnerAuthorityFor({ TAKOSUMI_CONTROL_DB: f.db,
+    TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(pin) });
+  expect(pinned.options.launchAuthority).toBe("private-container-host-v1");
+  expect(await pinned.options.imagePolicy.verify(target)).toMatchObject({ trusted: true });
+  expect(await pinned.options.canRunInWorkspace(owner,workspaceId)).toBe(true);
+  expect((await proposeD1CustomerRunner(f.db,target,pinned.host)).profileId).toBe(profileId);
+  const profile = (raw: object) => {
+    const parsed = cloudflareCustomerRunnerAuthorityFor({ TAKOSUMI_CONTROL_DB: f.db,
+      TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(raw) });
+    const handler = createCustomerRunnerOwnerHandler({ ...parsed.options,
+      readApprovedTask: async () => undefined });
+    return handler(new Request("https://customer-runner-owner.internal/v1/runner-owner/profile", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ profileId, nonce: crypto.randomUUID() }),
+    }));
+  };
+  const current = await profile(pin);
+  expect(current.status).toBe(200);
+  expect(await current.json()).toMatchObject({ profileId,
+    launchAuthority: "private-container-host-v1", accountId });
+  expect((await profile({ ...pin, launchAuthority: undefined })).status).toBe(403);
+  expect((await profile({ ...pin, accountId: "b".repeat(32) })).status).toBe(403);
+  await f.store.putConnection({ ...deploymentOnly, displayName: "Changed after review" });
+  expect((await profile(pin)).status).toBe(403);
 });
 
 async function fixture(seed: SeedCapsuleModelOptions = {}) {

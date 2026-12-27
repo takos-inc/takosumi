@@ -1,7 +1,7 @@
 import type { ConnectionRunnerInvocation, ConnectionRunnerTarget, ConnectionRunnerHost } from "../../core/domains/deploy-control/connection_runner.ts";
 import type { LaunchApproval } from "../../core/domains/deploy-control/connection_launch.ts";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
-import { validateCloudflareContainerConnection } from "../../providers/cloudflare/container-launch.ts";
+import { validateCloudflareContainerConnection, validateCloudflarePrivateContainerHostConnection } from "../../providers/cloudflare/container-launch.ts";
 import { deterministicInitialCapsuleId, deterministicInstallSourceId } from "../../core/domains/install-plans/source-reservation.ts";
 import { RUN_HEARTBEAT_STALE_MS } from "../../core/domains/deploy-control/run_lifecycle.ts";
 import { sourceTaskPhase, validRunnerTaskSourceInvocation } from "../../deploy/shared/runner-task-protocol.ts";
@@ -36,6 +36,7 @@ export interface CustomerRunnerOwnerOptions {
   readonly accountId: string;
   readonly imageName: string;
   readonly instance: CustomerRunnerInstance;
+  readonly launchAuthority?: "private-container-host-v1";
   readonly imagePolicy: NonNullable<ConnectionRunnerHost["imagePolicy"]>;
   readonly canRunInWorkspace: (accountId: string, workspaceId: string) => Promise<boolean>;
   readonly readApprovedTask?: (invocationDigest: string) => Promise<CustomerRunnerApprovedTask | undefined>;
@@ -380,10 +381,11 @@ async function inputBody(request: Request, fields: readonly string[]): Promise<R
 }
 
 async function currentEnrollment(options: CustomerRunnerOwnerOptions) {
-  const { target, profileId, accountId, imageName, instance, db } = options;
+  const { target, profileId, accountId, imageName, instance, db, launchAuthority } = options;
   if (!profilePattern.test(profileId) || !digestPattern.test(target.imageDigest) ||
     target.computeProvider === "operator" || !/^[a-f0-9]{32}$/u.test(accountId) ||
-    !imageNamePattern.test(imageName) || !instances.has(instance)) return undefined;
+    !imageNamePattern.test(imageName) || !instances.has(instance) ||
+    (launchAuthority !== undefined && launchAuthority !== "private-container-host-v1")) return undefined;
   const store = createCloudflareD1OpenTofuControlStore(db, { schemaMode: "predeployed" });
   const [connection, physicalConnection, workspace, profile, proposed] = await Promise.all([
     store.getConnection(target.connectionId),
@@ -400,7 +402,9 @@ async function currentEnrollment(options: CustomerRunnerOwnerOptions) {
   if (!workspace || workspace.management_state !== "active" ||
     !connection || !physicalConnection || physicalConnection.status !== "verified" ||
     connection.ownerAccountId !== target.ownerAccountId ||
-    !validateCloudflareContainerConnection(connection, accountId).ok ||
+    !(launchAuthority === "private-container-host-v1"
+      ? validateCloudflarePrivateContainerHostConnection(connection, accountId)
+      : validateCloudflareContainerConnection(connection, accountId)).ok ||
     !proposed || proposed.profileId !== profileId ||
     !profile || profile.id !== profileId || profile.executorId !== target.executorId ||
     profile.lifecycle.state !== "active" || profile.availability.state !== "available" ||
@@ -413,7 +417,8 @@ async function currentEnrollment(options: CustomerRunnerOwnerOptions) {
   catch { return undefined; }
   if (!record(physical) || await stableJsonDigest({ ...physical, ownerAccountId: target.ownerAccountId }) !==
     await stableJsonDigest(connection)) return undefined;
-  return { profileId, imageDigest: target.imageDigest, imageName, instance } as const;
+  return { profileId, imageDigest: target.imageDigest, imageName, instance,
+    ...(launchAuthority ? { launchAuthority, accountId } : {}) } as const;
 }
 
 export async function currentCustomerRunnerRun(options: CustomerRunnerRunAuthority, approved: CustomerRunnerApprovedTask): Promise<boolean> {

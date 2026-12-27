@@ -45,6 +45,7 @@ import {
   seedCapsuleModel,
 } from "../../helpers/deploy-control/model_fixture.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
+import { validateCloudflareContainerConnection, validateCloudflarePrivateContainerHostConnection } from "../../../providers/cloudflare/container-launch.ts";
 
 const OWNER = "tsub_owner_1";
 const WORKSPACE = "ws_customer_1";
@@ -205,6 +206,7 @@ test("explicit Cloudflare customer Runner pin uses only the private host binding
     { ...pin, instance: "unknown" },
     { ...pin, serviceBindingName: "HOSTED" },
     { ...pin, serviceBindingName: "CUSTOMER_RUNNER_OWNER" },
+    { ...pin, launchAuthority: "credential-upgrade" },
   ]) {
     expect(() => customerRunnerRegistrationsFor({ ...releasePinEnv(), TAKOSUMI_CONTROL_DB: db,
       TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([invalidPin]), CUSTOMER_RUNNER_CLOUD_HOST: fetcher,
@@ -216,6 +218,57 @@ test("explicit Cloudflare customer Runner pin uses only the private host binding
   expect(() => cloudflareCustomerRunnerAuthorityFor({ TAKOSUMI_CONTROL_DB: db,
     TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify([pin]),
   })).toThrow("one closed cloudflare entry");
+});
+
+test("deployment-only Cloudflare connection needs explicit private host mode on both pins", async () => {
+  const { db, store, connection } = await seedD1();
+  const accountId = "a".repeat(32);
+  const verified = { ...connection, scopeHints: {
+    providerSettings: { accountId, workersSubdomain: "customer" },
+    moduleInputDefaults: { cloudflare_account_id: accountId,
+      cloudflare_workers_subdomain: "customer" },
+  } };
+  await store.putConnection(verified);
+  expect(validateCloudflareContainerConnection(verified, accountId)).toMatchObject({
+    ok: false, reason: "deployment_only_connection",
+  });
+  expect(validateCloudflarePrivateContainerHostConnection(verified, accountId)).toMatchObject({ ok: true });
+  const pin: CustomerCloudflareRunnerEnvPin = {
+    kind: "cloudflare", profileId: "oci-" + "c".repeat(64),
+    connectionId: CONNECTION_ID, ownerAccountId: OWNER, workspaceId: WORKSPACE,
+    executorId: "cloudflare.customer_1", imageDigest: IMAGE_DIGEST,
+    accountId, imageName: "CustomerRunner", instance: "lite",
+    serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST", label: "Customer Cloudflare",
+    launchAuthority: "private-container-host-v1",
+  };
+  const fetcher = { async fetch() { return new Response(null, { status: 503 }); } };
+  const env = { ...releasePinEnv(), TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([pin]), CUSTOMER_RUNNER_CLOUD_HOST: fetcher } as unknown as CloudflareWorkerEnv;
+  const [registered] = customerRunnerRegistrationsFor(env);
+  expect(registered?.remote?.launchAuthority).toBe("private-container-host-v1");
+  expect(registered?.remote?.accountId).toBe(accountId);
+  expect(registered?.remote?.imageName).toBe(pin.imageName);
+  expect(registered?.cloudflare?.launchAuthority).toBe("private-container-host-v1");
+  expect(composeTakoserverHostedWorkerEnv(env).TAKOSUMI_RUNNER_HOST_COMPOSITION
+    ?.connectionRunners?.[0]?.host.launchVerifier?.verifyBeforeRegistration).toBe(true);
+  expect(await registered?.imagePolicy.verify({ connectionId: CONNECTION_ID,
+    ownerAccountId: OWNER, workspaceId: WORKSPACE,
+    executorId: pin.executorId, imageDigest: IMAGE_DIGEST })).toMatchObject({ trusted: true });
+  const authorityPin = cloudflareCustomerRunnerAuthorityFor({ TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify(pin) });
+  expect(authorityPin.options.launchAuthority).toBe("private-container-host-v1");
+  expect(await authorityPin.options.imagePolicy.verify({ connectionId: CONNECTION_ID,
+    ownerAccountId: OWNER, workspaceId: WORKSPACE,
+    executorId: pin.executorId, imageDigest: IMAGE_DIGEST })).toMatchObject({ trusted: true });
+  const legacy = customerRunnerRegistrationsFor({ ...releasePinEnv(), TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CUSTOMER_RUNNERS: JSON.stringify([{ ...pin, launchAuthority: undefined }]),
+    CUSTOMER_RUNNER_CLOUD_HOST: fetcher } as unknown as CloudflareWorkerEnv)[0];
+  expect(await legacy?.imagePolicy.verify({ connectionId: CONNECTION_ID,
+    ownerAccountId: OWNER, workspaceId: WORKSPACE,
+    executorId: pin.executorId, imageDigest: IMAGE_DIGEST })).toMatchObject({ trusted: false });
+  expect(() => cloudflareCustomerRunnerAuthorityFor({ TAKOSUMI_CONTROL_DB: db,
+    TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify({ ...pin,
+      launchAuthority: "credential-upgrade" }) })).toThrow();
 });
 
 // Keep union export type-checked for callers importing CustomerRunnerEnvPin.

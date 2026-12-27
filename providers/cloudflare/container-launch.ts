@@ -111,6 +111,25 @@ export function validateCloudflareContainerConnection(
   expectedAccountId?: string,
   now: () => number = Date.now,
 ): CloudflareContainerConnectionValidation {
+  return validateCloudflareConnection(connection, expectedAccountId, now, true);
+}
+
+/** A deployment Connection identifies the account; only a separate private
+ * Container host can grant launch. This never upgrades credential capabilities. */
+export function validateCloudflarePrivateContainerHostConnection(
+  connection: ProviderConnection | undefined,
+  expectedAccountId: string,
+  now: () => number = Date.now,
+): CloudflareContainerConnectionValidation {
+  return validateCloudflareConnection(connection, expectedAccountId, now, false);
+}
+
+function validateCloudflareConnection(
+  connection: ProviderConnection | undefined,
+  expectedAccountId: string | undefined,
+  now: () => number,
+  requireCredentialLaunch: boolean,
+): CloudflareContainerConnectionValidation {
   if (
     !connection ||
     connection.kind !== undefined ||
@@ -146,7 +165,7 @@ export function validateCloudflareContainerConnection(
   // without `runner.oci.launch`; never allow it to boot Runner Containers.
   if (
     !verification.capabilities.includes(CLOUDFLARE_ACCOUNT_WORKERS_SUBDOMAIN_CAPABILITY) ||
-    !verification.capabilities.includes(CLOUDFLARE_CONTAINER_LAUNCH_CAPABILITY)
+    (requireCredentialLaunch && !verification.capabilities.includes(CLOUDFLARE_CONTAINER_LAUNCH_CAPABILITY))
   ) {
     return { ok: false, reason: "deployment_only_connection" };
   }

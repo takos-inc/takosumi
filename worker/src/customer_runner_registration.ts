@@ -46,7 +46,7 @@ type TakoformRegistration = {
   readonly authorize: Host["authorize"];
 };
 type CloudflareRegistration = Omit<RemoteRegistration, "authorize" | "cloudflare"> & {
-  readonly cloudflare: Pick<CustomerRunnerOwnerOptions, "accountId" | "imageName" | "instance">;
+  readonly cloudflare: Pick<CustomerRunnerOwnerOptions, "accountId" | "imageName" | "instance" | "launchAuthority">;
   readonly authorize: "cloudflare-owner";
 };
 type Registration = RemoteRegistration | TakoformRegistration;

@@ -17,7 +17,7 @@ The profile response represents current enrollment. The task response comes from
 
 Bind the host Worker at `https://customer-runner.internal` for the existing `remote_connection_runner.ts` and `remote_runner_approval.ts` clients. It accepts only `/v1/tasks/{digest}/verify`, `approval`, `open`, `relay/...`, and `retire`. Bind `CUSTOMER_RUNNER_DO` to `CustomerRunnerHostObject` with SQLite storage and a Container application with the `durable_object` scheduling policy. The private router uses `idFromName("task:" + digest)` for invocation calls and a separate profile object for verify.
 
-Set non-secret `CUSTOMER_RUNNER_IMAGE_NAME`, `CUSTOMER_RUNNER_IMAGE_DIGEST`, `CUSTOMER_RUNNER_INSTANCE`, and `CUSTOMER_RUNNER_ENABLE_INTERNET`. The Container application's named image must resolve via `ctx.container.images` to exactly that digest. Requests cannot choose image or instance. The Runner listens on port 8080. The host uses `ctx.container.start()`, `getTcpPort(8080)`, and `destroy()`; it passes no Cloudflare API token to the guest.
+Set non-secret `CUSTOMER_RUNNER_IMAGE_NAME`, `CUSTOMER_RUNNER_IMAGE_DIGEST`, `CUSTOMER_RUNNER_INSTANCE`, and `CUSTOMER_RUNNER_ENABLE_INTERNET`. The Container application's named image must resolve via `ctx.container.images` to exactly that digest. For the explicit private launch mode, also set `CUSTOMER_RUNNER_LAUNCH_AUTHORITY=private-container-host-v1` and `CUSTOMER_RUNNER_ACCOUNT_ID` to the verified 32-hex Cloudflare account. `/verify` checks the owner's nonce-bound profile proof, both launch-authority pins, the account, image name, and the actual named `ctx.container.images` reference under that account before it returns a capability. Its private reply includes the account ID and image name; the catalog's verifier matches both against its own pins. `/open` checks the image again. The task proof must carry the same mode and account. Missing or downgraded pins fail closed. Requests cannot choose image or instance. The Runner listens on port 8080. The host uses `ctx.container.start()`, `getTcpPort(8080)`, and `destroy()`; it passes no Cloudflare API token to the guest.
 
 One durable task record is written before startup and mutation paths are fenced before forwarding. Uncertain mutations cannot be replayed. The alarm destroys the Container on ticket expiry after a DO restart as well. An unanswered Apply or Destroy is not explicitly retired before expiry.
 
@@ -32,6 +32,14 @@ the verified Cloudflare `accountId`, `imageName`, `instance`, and a dedicated
 `CUSTOMER_RUNNER_*` `serviceBindingName` bound to the private Container host
 Worker. The origin is fixed to `https://customer-runner.internal`; the entry
 cannot set a URL, token, alternate image, or a generic Provider launcher.
+Optional `launchAuthority: "private-container-host-v1"` selects the independent
+private Container host as compute authority. Use it on both this catalog entry
+and the owner authority's matching private pin. The default, absent mode keeps
+the credential-backed `runner.oci.launch` requirement. The new mode accepts a
+deployment-only Connection only when the current verified account and Workers
+subdomain match and `/verify` proves the separately provisioned private host;
+the credential's capabilities are never rewritten or promoted. The API offer
+and actual Run each recheck this private proof. The host must have no public URL.
 Optional `label`, `standardExecutorId`, `standardImageDigest`, `profileName`,
 and `expiresAt` follow the same reviewed profile contract. The existing Docker
 `kind: "remote"` and Takoform modes retain their separate configuration and
@@ -47,8 +55,10 @@ Platform entrypoint does not import this module; no public route, custom
 domain, workers.dev, or preview endpoint may point to either private Worker.
 
 The API and RunOwner use the same pinned catalog. A verified Provider
-Connection must prove `runner.oci.launch` and the exact authoritative
-Cloudflare account; a Provider source alone is insufficient. After a physical
+Connection must prove the exact authoritative Cloudflare account; the default
+mode also requires `runner.oci.launch`. The explicit private mode uses the
+independently deployed host proof for launch authority. A Provider source alone
+is insufficient. After a physical
 Run lease is admitted, the RunOwner's host authorization writes one D1 approval
 only when the exact registration, Connection revision and that Run's persisted
 execution consent still match. The authority Worker only reads that approval;
