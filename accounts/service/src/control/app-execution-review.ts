@@ -1,4 +1,5 @@
-import type { AppExecutionAction, AppExecutionApproval } from "takosumi-contract/capsules";
+import { normalizeCompatibilityReportModulePath, type AppExecutionAction,
+  type AppExecutionApproval } from "takosumi-contract/capsules";
 import type { Capsule } from "takosumi-contract/install-configs";
 import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
@@ -56,6 +57,7 @@ async function keyedOperation(
 async function recoverKeyedResponse(
   ctx: ControlDispatchContext, capsule: Capsule, action: AppExecutionAction, intent: unknown,
   planRunId: string, ownershipEpoch: number, managementEpoch: number,
+  preview?: { readonly sourceSnapshotId: string; readonly runnerProfileId: string },
 ): Promise<Response | undefined> {
   const previous = await ctx.operations.getPlanRun(planRunId).catch((error: unknown) => {
     if (error instanceof OpenTofuControllerError && error.code === "not_found") return undefined;
@@ -72,6 +74,16 @@ async function recoverKeyedResponse(
     (action === "rollback" && (p.operation !== "update" || p.origin?.kind !== "rollback" ||
       !intent || typeof intent !== "object" || !("stateVersionId" in intent) ||
       p.origin.stateVersionId !== intent.stateVersionId))) return changed(ctx);
+  if (preview) {
+    if (action !== "retry-initial" || p.runnerProfileId !== preview.runnerProfileId ||
+      p.sourceSnapshotId !== preview.sourceSnapshotId || p.driftCheck === true ||
+      p.autoApplyRequested === true || p.origin !== undefined || p.source?.kind !== "git" ||
+      !["queued", "running", "waiting_approval", "succeeded", "failed", "cancelled", "expired"].includes(p.status) ||
+      p.baseStateGeneration !== capsule.currentStateGeneration ||
+      (p.capsuleCurrentStateVersionId ?? null) !== (capsule.currentStateVersionId ?? null) ||
+      await ctx.session.reauthorizeBearer?.() !== "current") return changed(ctx);
+    return json({ existingPlanRunId: p.id }, 200, NO_STORE);
+  }
   let response = previous;
   if (p.status === "queued") {
     if (!ctx.operations.resumeKeyedAppPlan || await ctx.session.reauthorizeBearer?.() !== "current") return changed(ctx);
@@ -95,13 +107,16 @@ export async function reviewAppExecution(
   intent: unknown,
   selectedProfile?: string,
   configuration?: AppExecutionApproval["configuration"],
+  preview?: { readonly sourceSnapshotId: string },
 ): Promise<AppExecutionApproval | Response | undefined> {
   const { request, operations: ops, session } = ctx;
   const header = request.headers.get(APP_EXECUTION_APPROVAL_HEADER);
+  if (preview && header !== null) return changed(ctx);
   const confirmed = header === null ? null : CONFIRMED.exec(header);
   if (header !== null && !confirmed) return changed(ctx);
-  const unmetered = () => header === null ? undefined : changed(ctx);
-  if (!ops.readOperatorInstallExecutionReview && !ops.defaultInstallComputeProvider &&
+  const unmetered = () => preview ? json({ executionReview: null }, 200, NO_STORE)
+    : header === null ? undefined : changed(ctx);
+  if (!preview && !ops.readOperatorInstallExecutionReview && !ops.defaultInstallComputeProvider &&
     !ops.customerRunnerApprovalRequired && !ops.runnerRegistrations) return unmetered();
   try {
     const config = await ops.capsules.getInstallConfig(capsule.installConfigId);
@@ -114,7 +129,8 @@ export async function reviewAppExecution(
     const paid = profile.operator || (runnerProfileId === DEFAULT_OPENTOFU_RUNNER_PROFILE_ID &&
       ops.defaultInstallComputeProvider?.(actor, capsule.workspaceId) === "operator");
     const customer = await currentAppCustomerAdmission(ops, actor, capsule, runnerProfileId);
-    if (!paid && customer.kind === "unmetered") return unmetered();
+    const free = !paid && customer.kind === "unmetered";
+    if (free && !preview) return unmetered();
     if (!profile.available || paid !== profile.operator ||
       (paid && customer.kind !== "unmetered") || saved !== runnerProfileId) return unavailable(ctx);
     const rejectOwner = () => errorJson("forbidden", "Only the current app owner can review this work.",
@@ -137,13 +153,18 @@ export async function reviewAppExecution(
     const idempotentPlanRunId = await keyedOperation(ctx, capsule, action, intent);
     if (idempotentPlanRunId) {
       const replay = await recoverKeyedResponse(ctx, capsule, action, intent,
-        idempotentPlanRunId, owner.ownershipEpoch, owner.managementEpoch);
+        idempotentPlanRunId, owner.ownershipEpoch, owner.managementEpoch,
+        preview ? { ...preview, runnerProfileId } : undefined);
       if (replay) return replay;
     }
     const operation = action === "uninstall" || action === "remove-now" || action === "destroy-plan"
       ? "destroy" as const : capsule.currentStateGeneration === 0 ? "create" as const : "update" as const;
     if ((action === "retry-initial" && operation !== "create") ||
       (action === "rollback" && operation !== "update")) return changed(ctx);
+    if (free) {
+      if (await session.reauthorizeBearer() !== "current") return rejectOwner();
+      return unmetered();
+    }
 
     let destinationLabel: string;
     let destination: (
@@ -188,12 +209,18 @@ export async function reviewAppExecution(
       compatibilityReportId: capsule.compatibilityReportId ?? null,
       sourceId: capsule.sourceId, uninstall: capsule.uninstall?.id ?? null,
       uninstallRevision: capsule.uninstall?.revision ?? null,
-      method: request.method, path: ctx.url.pathname + ctx.url.search, intent,
+      method: request.method,
+      path: (preview ? ctx.url.pathname.replace(/-review$/u, "") : ctx.url.pathname) + ctx.url.search,
+      intent,
       idempotencyKey: request.headers.get("idempotency-key"),
     });
     const reviewId = "aer_" + issued + "_" + nonce + "_" + digest.slice(7);
     if (await session.reauthorizeBearer() !== "current") return rejectOwner();
     if (!confirmed) {
+      if (preview) return json({ executionReview: {
+        reviewId, action, capsuleId: capsule.id, runnerProfileId,
+        computeProvider: destination.computeProvider, destinationLabel,
+      } }, 200, NO_STORE);
       return errorJson("app_execution_review_required", "Review the execution cost before continuing.",
         409, request, NO_STORE, { executionReview: {
           reviewId, action, capsuleId: capsule.id, runnerProfileId,
@@ -204,5 +231,49 @@ export async function reviewAppExecution(
     return { ...authority, reviewId };
   } catch {
     return unavailable(ctx);
+  }
+}
+
+/** Read-only preflight for the exact failed-install retry target. */
+export async function quoteInitialRetryPlanReview(
+  ctx: ControlDispatchContext,
+  capsule: Capsule,
+  intent: { readonly compatibilityReportId: string },
+): Promise<Response> {
+  if (capsule.currentStateGeneration !== 0 || capsule.currentStateVersionId != null ||
+    capsule.compatibilityReportId !== intent.compatibilityReportId || !capsule.sourceId) return changed(ctx);
+  try {
+    const [config, result, sourceResult] = await Promise.all([
+      ctx.operations.capsules.getInstallConfig(capsule.installConfigId),
+      ctx.operations.getCompatibilityReport(intent.compatibilityReportId),
+      ctx.operations.getSource(capsule.sourceId),
+    ]);
+    const report = result.report;
+    const source = sourceResult.source;
+    if (!config || config.id !== capsule.installConfigId ||
+      (config.workspaceId !== undefined && config.workspaceId !== capsule.workspaceId) ||
+      source.id !== capsule.sourceId || source.workspaceId !== capsule.workspaceId ||
+      source.status !== "active" ||
+      (source.ownerCapsuleId !== undefined && source.ownerCapsuleId !== capsule.id) ||
+      report.id !== intent.compatibilityReportId || report.sourceId !== capsule.sourceId ||
+      (report.capsuleId !== undefined && report.capsuleId !== capsule.id) ||
+      !report.modulePath || normalizeCompatibilityReportModulePath(report.modulePath) !==
+        normalizeCompatibilityReportModulePath(config.modulePath)) return changed(ctx);
+    const snapshot = await ctx.operations.getSourceSnapshot(report.sourceSnapshotId);
+    if (snapshot.id !== report.sourceSnapshotId || snapshot.sourceId !== capsule.sourceId ||
+      snapshot.workspaceId !== capsule.workspaceId || snapshot.origin !== "git" ||
+      snapshot.url !== source.url ||
+      (config.installExperience?.repositoryInstallUx?.status === "accepted"
+        ? config.internal?.sourceSnapshotId !== snapshot.id ||
+          snapshot.repositoryManifest?.status !== "present" ||
+          config.internal.repositoryInstallUxDigest !== snapshot.repositoryManifest.digest
+        : snapshot.ref !== source.defaultRef || snapshot.path !== source.defaultPath)) return changed(ctx);
+    const response = await reviewAppExecution(ctx, capsule, "retry-initial", intent,
+      undefined, undefined, { sourceSnapshotId: snapshot.id });
+    return response instanceof Response ? response : changed(ctx);
+  } catch (error) {
+    return error instanceof OpenTofuControllerError &&
+      (error.code === "not_found" || error.code === "failed_precondition")
+      ? changed(ctx) : unavailable(ctx);
   }
 }

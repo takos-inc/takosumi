@@ -130,7 +130,7 @@ import { capsuleDeleteIsImmediate } from "../../../../core/domains/capsules/dele
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { decodeCursor, pageSorted } from "takosumi-contract/pagination";
 import { base64UrlEncodeBytes } from "../encoding.ts";
-import { reviewAppExecution } from "./app-execution-review.ts";
+import { quoteInitialRetryPlanReview, reviewAppExecution } from "./app-execution-review.ts";
 import { handleCapsuleRevisionPlans } from "./revision-plans.ts";
 import { handleCapsuleInstallConfigReAdoption } from "./install-config-re-adoptions.ts";
 import { handleCapsuleConfigurationPlans, readCapsuleConfigurationPlanContext } from "./configuration-plans.ts";
@@ -441,16 +441,33 @@ export async function handleCapsules(
       });
       return json({ capsule: publicCapsule(updated) });
     }
-    if (leaf === "retry-initial-plan" && segments.length === 3) {
+    if ((leaf === "retry-initial-plan" || leaf === "retry-initial-plan-review") && segments.length === 3) {
       if (method !== "POST") return methodNotAllowed("POST");
       const key = request.headers.get("idempotency-key");
       if (key === null || !validCapsuleIdempotencyKey(key)) {
-        return errorJson("invalid_argument", "Idempotency-Key must be 1-256 bytes without control characters.", 400);
+        return errorJson("invalid_argument", "Idempotency-Key must be 1-256 bytes without control characters.",
+          400, request, leaf === "retry-initial-plan-review" ? { "cache-control": "no-store" } : {});
       }
       const body = await readJsonObject(request);
       const compatibilityReportId = stringValue(body?.compatibilityReportId);
       if (!compatibilityReportId?.trim()) {
-        return errorJson("invalid_request", "compatibilityReportId is required.", 400);
+        return errorJson("invalid_request", "compatibilityReportId is required.",
+          400, request, leaf === "retry-initial-plan-review" ? { "cache-control": "no-store" } : {});
+      }
+      if (leaf === "retry-initial-plan-review") {
+        if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||
+          ctx.session.appIds !== undefined || auth.authority !== "app" ||
+          auth.access.role !== "owner" || auth.access.ownerAccountId !== actor ||
+          await ctx.session.reauthorizeBearer?.() !== "current") {
+          return errorJson("forbidden", "Only the current app owner can review this work.",
+            403, request, { "cache-control": "no-store" });
+        }
+        if (!body || Object.keys(body).length !== 1 ||
+          !Object.hasOwn(body, "compatibilityReportId")) {
+          return errorJson("invalid_request", "Only compatibilityReportId is accepted.",
+            400, request, { "cache-control": "no-store" });
+        }
+        return quoteInitialRetryPlanReview(ctx, capsule, { compatibilityReportId });
       }
       if (!operations.createInitialCapsuleRetryPlan) {
         return errorJson("not_implemented", "Initial install retry is unavailable in this control service.", 501);
@@ -762,6 +779,7 @@ async function capsuleRouteAppAction(
     case "plan":
     case "dismiss-plan":
     case "retry-initial-plan":
+    case "retry-initial-plan-review":
     case "revision-plans":
     case "drift-check":
     case "interface-materialization-failures":

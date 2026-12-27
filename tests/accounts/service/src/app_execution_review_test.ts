@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { acceptsAppExecutionReview } from "../../../../accounts/service/src/control/app-execution-review.ts";
+import { keyedAppPlanRunId } from "../../../../core/domains/deploy-control/app_execution_approval.ts";
 import {
   appExecutionFixture as fixture, owner, profile, capsuleId,
 } from "../../../helpers/deploy-control/app_execution_review_fixture.ts";
@@ -14,11 +15,25 @@ test("approval input is limited to the current app execution actions", () => {
     expect(acceptsAppExecutionReview("POST", "/api/v1/state-versions/sv_current/" + action)).toBe(true);
   }
   expect(acceptsAppExecutionReview("DELETE", app)).toBe(true);
+  expect(acceptsAppExecutionReview("POST", app + "/retry-initial-plan-review")).toBe(false);
   for (const path of [app, app + "/abandon", app + "/force-remove", app + "/members", app + "/plan/other",
     "/api/v1/connections/login", "/extensions/hosted/api/v1/capsules/cap_1/plan", "/api/v1/billing"]) {
     expect(acceptsAppExecutionReview("POST", path)).toBe(false);
   }
 });
+
+async function readyInitialRetry(f: Awaited<ReturnType<typeof fixture>>) {
+  const capsule = (await f.db.getCapsule(capsuleId))!;
+  const sourceId = capsule.sourceId!;
+  await f.db.putCapsuleCompatibilityReport({
+    id: "caprep_selected", sourceId, sourceSnapshotId: "snap_fixture",
+    modulePath: ".", level: "ready", findings: [], providerPackages: [],
+    rootProviderRequirements: [], resources: [], dataSources: [], provisioners: [],
+    createdAt: capsule.createdAt,
+  });
+  await f.db.putCapsule({ ...capsule, status: "error", compatibilityStatus: "ready",
+    compatibilityReportId: "caprep_selected" });
+}
 
 async function readReview(r: Response, action: string, provider = "operator"): Promise<string> {
   expect(r.status).toBe(409);
@@ -55,6 +70,145 @@ test("initial retry binds its cost review to the session, report, key and curren
     actor: owner, action: "retry-initial", operation: "create", computeProvider: "operator",
     priceReviewId: price, reviewId: id, ownershipEpoch: 0, appManagementEpoch: 0,
   });
+});
+
+test("initial retry quote is read only and confirms on the existing action", async () => {
+  const f = await fixture(false);
+  await readyInitialRetry(f);
+  const input = { key: "retry:quoted", body: { compatibilityReportId: "caprep_selected" } };
+  const quote = await f.call("/retry-initial-plan-review", undefined, input);
+  expect(quote.status).toBe(200);
+  expect(quote.headers.get("cache-control")).toContain("no-store");
+  const offer = (await quote.json()).executionReview;
+  expect(offer).toMatchObject({ action: "retry-initial", capsuleId,
+    runnerProfileId: profile, computeProvider: "operator", destinationLabel: "Test compute" });
+  expect(offer.reviewId).toMatch(/^aer_[0-9]{13}_[a-f0-9]{32}_[a-f0-9]{64}$/u);
+  expect(Object.keys(offer).sort()).toEqual([
+    "action", "capsuleId", "computeProvider", "destinationLabel", "reviewId", "runnerProfileId",
+  ]);
+  expect(f.approvals).toHaveLength(0);
+  const again = await f.call("/retry-initial-plan-review", undefined, input);
+  expect(again.status).toBe(200);
+  expect(f.approvals).toHaveLength(0);
+  await f.call("/retry-initial-plan", offer.reviewId, input);
+  expect(f.approvals).toHaveLength(1);
+  expect(f.approvals[0]).toMatchObject({ reviewId: offer.reviewId,
+    action: "retry-initial", priceReviewId: f.selection.price });
+  expect((await f.call("/retry-initial-plan-review", offer.reviewId, input)).status).toBe(409);
+  expect((await f.call("/retry-initial-plan-review", undefined, { ...input,
+    body: { compatibilityReportId: "caprep_selected", unexpected: true } })).status).toBe(400);
+  expect((await f.call("/retry-initial-plan-review", undefined, { ...input,
+    key: "" })).status).toBe(400);
+});
+
+test("quoted retry rejects changed report, key, session, actor and price before work", async () => {
+  const f = await fixture(false);
+  await readyInitialRetry(f);
+  const input = { key: "retry:locked", body: { compatibilityReportId: "caprep_selected" } };
+  const response = await f.call("/retry-initial-plan-review", undefined, input);
+  const id = (await response.json()).executionReview.reviewId as string;
+  for (const change of [{ key: "other-key" },
+    { body: { compatibilityReportId: "other-report" } },
+    { token: "session-review-B" }]) {
+    const refused = await f.call("/retry-initial-plan", id, { ...input, ...change });
+    expect((await refused.json()).error.code).toBe("app_execution_review_changed");
+  }
+  f.selection.price = "prep_" + "c".repeat(64);
+  expect((await (await f.call("/retry-initial-plan", id, input)).json()).error.code)
+    .toBe("app_execution_review_changed");
+  const refreshed = await f.call("/retry-initial-plan-review", undefined, input);
+  expect(refreshed.status).toBe(200);
+  expect((await refreshed.json()).executionReview.reviewId).not.toBe(id);
+  expect(f.approvals).toHaveLength(0);
+  const now = Date.now();
+  f.accounts.saveAccount({ subject: "attacker", createdAt: now, updatedAt: now });
+  f.accounts.saveAccountSession({ sessionId: "attacker-session", subject: "attacker",
+    createdAt: now, expiresAt: now + 600_000 });
+  expect((await f.call("/retry-initial-plan", id, { ...input,
+    token: "attacker-session" })).status).toBe(403);
+  expect((await f.call("/retry-initial-plan-review", undefined, { ...input,
+    token: "attacker-session" })).status).toBe(403);
+  expect(f.approvals).toHaveLength(0);
+  const capsule = (await f.db.getCapsule(capsuleId))!;
+  await f.db.putCapsule({ ...capsule, currentStateGeneration: 1, currentStateVersionId: "state_changed" });
+  expect((await f.call("/retry-initial-plan-review", undefined, input)).status).toBe(409);
+  f.accounts.deleteAccountSession("session-review-A");
+  expect((await f.call("/retry-initial-plan-review", undefined, input)).status).toBe(401);
+});
+
+test("free initial retry quote returns null without creating an offer or Plan", async () => {
+  const f = await fixture(false);
+  await readyInitialRetry(f);
+  const originalList = f.operations.listRunnerProfiles.bind(f.operations);
+  f.operations.listRunnerProfiles = async (...args) => ({
+    ...(await originalList(...args)), operatorRunnerProfileIds: [],
+  });
+  f.operations.defaultInstallComputeProvider = () => undefined;
+  f.operations.customerRunnerApprovalRequired = () => false;
+  f.operations.readOperatorInstallExecutionReview = async () => {
+    throw new Error("free quote must not read a paid offer");
+  };
+  const input = { key: "retry:free", body: { compatibilityReportId: "caprep_selected" } };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await f.call("/retry-initial-plan-review", undefined, input);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toEqual({ executionReview: null });
+  }
+  expect(f.approvals).toHaveLength(0);
+  const now = Date.now();
+  f.accounts.saveAccount({ subject: "attacker", createdAt: now, updatedAt: now });
+  f.accounts.saveAccountSession({ sessionId: "free-attacker", subject: "attacker",
+    createdAt: now, expiresAt: now + 600_000 });
+  expect((await f.call("/retry-initial-plan-review", undefined, { ...input,
+    token: "free-attacker" })).status).toBe(403);
+});
+
+test("keyed initial retry quote reads an existing Plan without resuming queued work", async () => {
+  const f = await fixture(false);
+  await readyInitialRetry(f);
+  const input = { key: "retry:existing", body: { compatibilityReportId: "caprep_selected" } };
+  const id = await keyedAppPlanRunId({ actor: owner, workspaceId: "ws_app_review",
+    capsuleId, idempotencyKey: input.key, action: "retry-initial" });
+  const originalGet = f.operations.getPlanRun.bind(f.operations);
+  let actor = owner;
+  let snapshot = "snap_fixture";
+  f.operations.getPlanRun = async (requested) => requested === id ? { planRun: {
+    id, workspaceId: "ws_app_review", capsuleId, createdBy: actor,
+    ownershipEpoch: 0, appManagementEpoch: 0, operation: "create",
+    baseStateGeneration: 0, capsuleCurrentStateVersionId: null,
+    compatibilityReportId: "caprep_selected", sourceSnapshotId: snapshot,
+    runnerProfileId: profile, status: "queued",
+    source: { kind: "git", url: "https://git.example.com/example/app.git", ref: "main" },
+  } as never } : originalGet(requested);
+  let resumes = 0;
+  f.operations.resumeKeyedAppPlan = async () => {
+    resumes += 1;
+    throw new Error("quote must not resume a queued Plan");
+  };
+  const response = await f.call("/retry-initial-plan-review", undefined, input);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.json()).toEqual({ existingPlanRunId: id });
+  expect(resumes).toBe(0);
+  expect(f.approvals).toHaveLength(0);
+  snapshot = "other_snapshot";
+  expect((await f.call("/retry-initial-plan-review", undefined, input)).status).toBe(409);
+  snapshot = "snap_fixture";
+  actor = "other_actor";
+  expect((await f.call("/retry-initial-plan-review", undefined, input)).status).toBe(409);
+  expect(resumes).toBe(0);
+});
+
+test("over-budget initial retry quote refuses without creating a Plan", async () => {
+  const f = await fixture(false);
+  await readyInitialRetry(f);
+  f.selection.exhausted = true;
+  const response = await f.call("/retry-initial-plan-review", undefined,
+    { key: "retry:budget", body: { compatibilityReportId: "caprep_selected" } });
+  expect(response.status).toBe(409);
+  expect((await response.json()).error.code).toBe("runner_spending_limit_reached");
+  expect(f.approvals).toHaveLength(0);
 });
 
 test("customer cloud approval follows its current registration and connection", async () => {
