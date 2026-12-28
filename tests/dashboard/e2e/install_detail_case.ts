@@ -6261,6 +6261,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       ["operator", "install", false], ["customer", "install", false],
       ["operator", "app", false], ["operator", "history", false],
       ["operator", "app", true], ["operator", "install", true], ["operator", "history", true],
+      ["operator", "stale-app", true],
     ] as const) {
     test(missingSource
       ? `partial install blocks a generic paid retry without a snapshot on ${entry}`
@@ -6275,7 +6276,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(sourceUrl); await openInstallSheet(page);
       await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
       await page.route(`**/api/v1/capsules/${capId}`, (route) => route.fulfill({ json: {
-        capsule: f.capsule(), graceDays: 7, operatorApprovalRequired: paid, customerApprovalRequired: !paid,
+        capsule: entry === "stale-app"
+          ? { ...f.capsule(), currentStateGeneration: 0, currentStateVersionId: undefined }
+          : f.capsule(),
+        graceDays: 7, operatorApprovalRequired: paid, customerApprovalRequired: !paid,
         installConfigReAdoption: { authorityGuard: `sha256:${"c".repeat(64)}` },
       } }));
       await page.route(`**/api/v1/runs/${applyId}`, (route) => route.fulfill({ json: { run: {
@@ -6308,7 +6312,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       f.fail(true);
       f.failRetry(true);
-      if (entry === "app") await page.goto(`/apps/${capId}#attention`);
+      if (entry === "stale-app") {
+        await page.route(`**/api/v1/runs/${planId}`, route => route.fulfill({ status: 503, json: { error: "unavailable" } }));
+      }
+      if (entry === "app" || entry === "stale-app") await page.goto(`/apps/${capId}#attention`);
       if (entry === "history") await page.goto(`/runs/${applyId}`);
       if (missingSource) {
         const notice = page.getByTestId("retry-terms-unavailable");

@@ -2030,7 +2030,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     if (!problem?.runId) return false;
     if (retryPreview.state === "ready") return retryPreview()?.quoteRequired === true;
     return retryPreview.state === "errored" && problem.runType === "apply" &&
-      inst.currentStateGeneration === 1 && Boolean(inst.operatorApprovalRequired || inst.customerApprovalRequired);
+      inst.currentStateGeneration <= 1 && Boolean(inst.operatorApprovalRequired || inst.customerApprovalRequired);
   };
   const retryCandidate = () => {
     const view = app();
