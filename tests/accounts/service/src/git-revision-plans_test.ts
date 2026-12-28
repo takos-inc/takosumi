@@ -314,6 +314,64 @@ test("Git revision recovers a lost sync acknowledgement after same-lane snapshot
   expect(fixture.counts).toEqual({ sync: 1, compatibility: 1, plan: 1 });
 });
 
+test("a matching running compatibility Run stays pending without a second execution", async () => {
+  const fixture = revisionFixture();
+  const created = await fixture.request("/api/v1/capsules/cap_revision/revision-plans", "POST",
+    { ref: "release/v2" }, { "idempotency-key": "running-compatibility" });
+  const id = (await created.json()).revisionPlan.id as string;
+  await fixture.reconcile(id);
+  fixture.succeedSourceSync();
+  const prepared = (await (await fixture.reconcile(id)).json()).revisionPlan;
+  const runId = prepared.compatibilityCheckRunId as string;
+  const original: Run = {
+    id: runId, workspaceId: WORKSPACE.id, sourceId: fixture.source.id,
+    capsuleId: fixture.capsule.id, sourceSnapshotId: prepared.sourceSnapshotId,
+    type: "compatibility_check", status: "running",
+    createdBy: `git-revision-plan:${id}:${runId.slice(4)}`,
+    createdAt: new Date().toISOString(), startedAt: new Date().toISOString(),
+  };
+  fixture.runs.set(runId, original);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const waiting = await fixture.reconcile(id);
+    expect(waiting.status).toBe(200);
+    expect((await waiting.json()).revisionPlan).toMatchObject({
+      id, phase: "analyzing_compatibility", compatibilityCheckRunId: runId,
+      compatibilityReportId: prepared.compatibilityReportId,
+    });
+    expect(fixture.counts.compatibility).toBe(0);
+    expect(fixture.runs.get(runId)).toEqual(original);
+  }
+});
+
+test("a running compatibility Run for another scope cannot be adopted", async () => {
+  for (const patch of [
+    { createdBy: "another-actor" },
+    { sourceSnapshotId: "snap_other" },
+    { runnerProfileId: "another-runner" },
+  ]) {
+    const fixture = revisionFixture();
+    const created = await fixture.request("/api/v1/capsules/cap_revision/revision-plans", "POST",
+      { ref: "release/v2" }, { "idempotency-key": `wrong-running-${Object.keys(patch)[0]}` });
+    const id = (await created.json()).revisionPlan.id as string;
+    await fixture.reconcile(id);
+    fixture.succeedSourceSync();
+    const prepared = (await (await fixture.reconcile(id)).json()).revisionPlan;
+    const runId = prepared.compatibilityCheckRunId as string;
+    fixture.runs.set(runId, {
+      id: runId, workspaceId: WORKSPACE.id, sourceId: fixture.source.id,
+      capsuleId: fixture.capsule.id, sourceSnapshotId: prepared.sourceSnapshotId,
+      type: "compatibility_check", status: "running",
+      createdBy: `git-revision-plan:${id}:${runId.slice(4)}`,
+      createdAt: new Date().toISOString(), ...patch,
+    });
+    const refused = await fixture.reconcile(id);
+    expect((await refused.json()).revisionPlan).toMatchObject({
+      phase: "failed", diagnostic: { code: "compatibility_evidence_identity_conflict" },
+    });
+    expect(fixture.counts.compatibility).toBe(0);
+  }
+});
+
 test("Git revision cannot replace an un-applied accepted install review", async () => {
   const fixture = revisionFixture({
     unAppliedInitialInstall: true,
@@ -796,7 +854,7 @@ test("a newly created Git revision Plan must retain the requesting account actor
   expect((await fixture.planStore.get(planId))?.createdBy).toBe(WORKSPACE.ownerUserId);
 });
 
-test("Git revision plan terminalizes deterministic evidence identity conflicts", async () => {
+test("Git revision plan terminalizes proven sync conflict but retains unconfirmed compatibility conflict", async () => {
   for (const kind of ["sync", "compatibility"] as const) {
     const fixture = revisionFixture({ deterministicConflict: kind });
     const created = await fixture.request(
@@ -813,16 +871,10 @@ test("Git revision plan terminalizes deterministic evidence identity conflicts",
       await fixture.reconcile(planId);
     }
     const conflicted = await fixture.reconcile(planId);
-    expect(conflicted.status).toBe(200);
-    expect((await conflicted.json()).revisionPlan).toMatchObject({
-      phase: "failed",
-      diagnostic: {
-        code:
-          kind === "sync"
-            ? "source_sync_identity_conflict"
-            : "compatibility_evidence_identity_conflict",
-      },
-    });
+    expect(conflicted.status).toBe(kind === "sync" ? 200 : 202);
+    expect((await conflicted.json()).revisionPlan).toMatchObject(kind === "sync"
+      ? { phase: "failed", diagnostic: { code: "source_sync_identity_conflict" } }
+      : { phase: "analyzing_compatibility", diagnostic: { code: "revision_plan_reconcile_retryable" } });
   }
 });
 

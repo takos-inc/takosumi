@@ -951,15 +951,47 @@ async function analyzeRevisionCompatibility(
   catch (error) {
     if (!(error instanceof OpenTofuControllerError) || error.code !== "not_found") throw error;
   }
+  if (existingCheck?.status === "running") {
+    await assertPendingRevisionCompatibilityRun(existingCheck, plan, identity, snapshot, evidence, operations);
+    // The original execution still owns its Run lease. A second call would
+    // mint a different lease token and could turn an otherwise healthy check
+    // into a permanent identity conflict. Leave the coordinator pending.
+    return plan;
+  }
   if (!existingCheck) await assertRevisionCustomerConsentForNewWork(plan, operations);
-  const compatibility = await operations.createSourceCompatibilityCheck(
-    identity.source.id,
-    request,
-    {
-      kind: "captured",
-      authority: plan.workspaceManagementAuthority ?? null,
-    },
-  );
+  let compatibility: CapsuleCompatibilityReportResponse;
+  try {
+    compatibility = await operations.createSourceCompatibilityCheck(
+      identity.source.id,
+      request,
+      {
+        kind: "captured",
+        authority: plan.workspaceManagementAuthority ?? null,
+      },
+    );
+  } catch (error) {
+    const reason = structuredErrorReason(error);
+    if (reason !== "compatibility_evidence_identity_conflict" &&
+      reason !== "compatibility_evidence_incomplete") throw error;
+    // The first read may have raced an original admission. Re-read its exact
+    // deterministic row before classifying this as a permanent conflict.
+    let raced: Run | undefined;
+    try { raced = await operations.getRun(evidence.runId); }
+    catch (readError) {
+      if (!(readError instanceof OpenTofuControllerError) || readError.code !== "not_found") throw readError;
+    }
+    if (raced?.status === "running") {
+      await assertPendingRevisionCompatibilityRun(raced, plan, identity, snapshot, evidence, operations);
+      return plan;
+    }
+    if (raced) {
+      await assertPendingRevisionCompatibilityRun(raced, plan, identity, snapshot, evidence, operations);
+      return plan;
+    }
+    // A conflict without authoritative readback is uncertain, not proof of a
+    // different identity. Keep the same coordinator and do not mint another.
+    throw new Error("Revision compatibility evidence could not be read back.");
+  }
   assertRevisionCompatibilityMatches({
     compatibility,
     plan,
@@ -986,6 +1018,59 @@ async function analyzeRevisionCompatibility(
     });
   }
   return progressed(plan, { phase: "planning" });
+}
+
+function assertRevisionCompatibilityRunScope(
+  run: Run,
+  plan: StoredGitRevisionPlan,
+  snapshot: SourceSnapshot,
+  evidence: RevisionCompatibilityEvidence,
+): void {
+  if (run.id !== evidence.runId || run.workspaceId !== plan.workspaceId ||
+    run.sourceId !== plan.sourceId || run.capsuleId !== plan.capsuleId ||
+    run.type !== "compatibility_check" || run.sourceSnapshotId !== snapshot.id ||
+    run.createdBy !== evidence.createdBy ||
+    (run.compatibilityReportId !== undefined && run.compatibilityReportId !== evidence.reportId)) {
+    throw permanent("compatibility_evidence_identity_conflict",
+      "The deterministic compatibility evidence is bound to a different revision.");
+  }
+}
+
+async function assertPendingRevisionCompatibilityRun(
+  run: Run,
+  plan: StoredGitRevisionPlan,
+  identity: RevisionIdentity,
+  snapshot: SourceSnapshot,
+  evidence: RevisionCompatibilityEvidence,
+  operations: ControlPlaneOperations,
+): Promise<void> {
+  assertRevisionCompatibilityRunScope(run, plan, snapshot, evidence);
+  const runnerProfileId = identity.installConfig.runnerId;
+  if (run.runnerProfileId !== runnerProfileId ||
+    (runnerProfileId === undefined &&
+      (run.actorAccountId !== undefined || run.ownerCapsuleId !== undefined ||
+        run.ownershipEpoch !== undefined || run.appManagementEpoch !== undefined)) ||
+    (runnerProfileId !== undefined &&
+      (run.ownerCapsuleId !== plan.capsuleId ||
+        run.sourceArchiveRef !== snapshot.archiveRef ||
+        run.modulePath === undefined ||
+        normalizeCompatibilityReportModulePath(run.modulePath) !== identity.modulePath ||
+        run.installPlanId !== undefined)) ||
+    (runnerProfileId === undefined && run.modulePath !== undefined &&
+      normalizeCompatibilityReportModulePath(run.modulePath) !== identity.modulePath)) {
+    throw permanent("compatibility_evidence_identity_conflict",
+      "The running compatibility execution is bound to a different revision.");
+  }
+  if (runnerProfileId !== undefined) {
+    const owner = await operations.appOwnership?.getOwnership(plan.capsuleId);
+    if (!owner || owner.managementState !== "active" ||
+      owner.ownerAccountId !== plan.createdBy || run.actorAccountId !== owner.ownerAccountId ||
+      run.ownershipEpoch !== owner.ownershipEpoch ||
+      run.appManagementEpoch !== owner.managementEpoch) {
+      throw permanent("compatibility_evidence_identity_conflict",
+        "The running compatibility execution authority changed.");
+    }
+  }
 }
 
 async function createOrObserveRevisionPlanRun(
