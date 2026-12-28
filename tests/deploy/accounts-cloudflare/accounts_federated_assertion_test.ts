@@ -71,8 +71,66 @@ test("private issuer signs only a current Hosted RP grant for the fixed staging 
   expect(await isStagingAccountAllowed(closed, { subject })).toBe(false);
   const original = (await store.findAccount(subject))!;
   await store.saveAccount({ ...original, emailVerified: true, updatedAt: now + 1 });
-  expect(await isHostedGrantCurrent(closed, { subject, sid })).toBe(true);
+  // The schema gate still runs. Account, session and revocation decisions
+  // should each observe one current snapshot, never cached approval.
+  const prepare = db.prepare.bind(db);
+  let decisions = 0;
+  db.prepare = (query) => {
+    if (/\bfrom\s+takosumi_accounts_documents\b/iu.test(query) &&
+        !query.includes("WHERE bucket = 'oidc_clients'")) decisions++;
+    return prepare(query);
+  };
+  try {
+    expect(await isHostedGrantCurrent(closed, { subject, sid })).toBe(true);
+    expect(decisions).toBe(1);
+    decisions = 0;
+    expect(await isStagingAccountAllowed(closed, { subject })).toBe(true);
+    expect(decisions).toBe(1);
+  } finally {
+    db.prepare = prepare;
+  }
+  const grant = (await store.findHostedOidcGrant(sid))!;
+  const put = (bucket: string, key: string, value: unknown) => db.prepare(
+    "INSERT OR REPLACE INTO takosumi_accounts_documents (bucket, key, document, updated_at) VALUES (?, ?, ?, 0)",
+  ).bind(bucket, key, JSON.stringify(value)).run();
+  const ref = { subject, sid };
+  // Session and client revocation are row markers even when the JSON is null.
+  // A pending identity merge, alias or suspension also blocks direct access.
+  for (const [bucket, key, value, blocksDirect] of [
+    ["hosted_oidc_revoked_sessions", grant.issuerSessionId, null, false],
+    ["hosted_oidc_revoked_clients", hostedClientId, null, false],
+    ["authentication_generations", subject, { generation: 1 }, false],
+    ["authentication_generations", subject, { generation: false }, false],
+    ["identity_merge_locks", subject, { operationId: "pending" }, true],
+    ["canonical_accounts", subject, { targetSubject: "tsub_different" }, true],
+  ] as const) {
+    await put(bucket, key, value);
+    expect(await isHostedGrantCurrent(closed, ref)).toBe(false);
+    expect(await isStagingAccountAllowed(closed, { subject })).toBe(!blocksDirect);
+    await db.prepare("DELETE FROM takosumi_accounts_documents WHERE bucket = ? AND key = ?").bind(bucket, key).run();
+    expect(await isHostedGrantCurrent(closed, ref)).toBe(true);
+  }
+  const invited = (await store.findAccount(subject))!;
+  for (const patch of [{ disabledAt: now }, { disabledAt: null }, { subject: "tsub_other" }]) {
+    await put("accounts", subject, { ...invited, ...patch });
+    expect(await isHostedGrantCurrent(closed, ref)).toBe(false);
+    expect(await isStagingAccountAllowed(closed, { subject })).toBe(false);
+  }
+  await put("accounts", subject, invited);
+  await put("identity_merge_locks", subject, { operationId: "completed" });
+  await put("identity_merge_operations", "completed", { status: "active" });
+  expect(await isHostedGrantCurrent(closed, ref)).toBe(true);
   expect(await isStagingAccountAllowed(closed, { subject })).toBe(true);
+  for (const patch of [
+    { sid: otherSid }, { subject: "tsub_other" }, { issuer: "https://other.example.test" },
+    { clientId: "other" }, { issuerSessionId: "" }, { scope: "email" },
+    { authTime: null }, { absoluteExpiresAt: now - 1 }, { revokedAt: now },
+  ]) {
+    await put("hosted_oidc_grants", sid, { ...grant, ...patch });
+    expect(await isHostedGrantCurrent(closed, ref)).toBe(false);
+  }
+  await put("hosted_oidc_grants", sid, grant);
+  expect(await isHostedGrantCurrent(closed, ref)).toBe(true);
   expect(await isStagingAccountAllowed(env, { subject })).toBe(false);
   expect(await isStagingAccountAllowed({ ...closed, TAKOSUMI_ENVIRONMENT: "production" }, { subject })).toBe(false);
   expect(await isStagingAccountAllowed({ ...closed, TAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST_REQUIRE_VERIFIED: "false" }, { subject })).toBe(false);

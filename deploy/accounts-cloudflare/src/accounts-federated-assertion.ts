@@ -1,7 +1,6 @@
 import { D1AccountsStore } from "../../../accounts/service/src/d1-store.ts";
-import type { HostedOidcGrantRecord } from "../../../accounts/service/src/identity-state.ts";
 import { ensureAccountsD1WorkerSchema } from "./d1-schema-gate.ts";
-import { accountMatchesLoginAllowlist, type LoginEmailAllowlist } from "../../../accounts/service/src/login-email-allowlist.ts";
+import { accountMatchesLoginAllowlist } from "../../../accounts/service/src/login-email-allowlist.ts";
 import { federatedAssertionIssuerFromEnv, parseLoginEmailAllowlist, type CloudflareWorkerEnv } from "./handler.ts";
 import { AUTH_PRODUCTION_ISSUER, AUTH_STAGING_ISSUER, assertAuthTargetVariables, resolveAuthTarget } from "./auth-target.ts";
 
@@ -38,12 +37,7 @@ function validRef(input: unknown): input is HostedFederatedGrantRef {
     /^hsid_[A-Za-z0-9_-]{43}$/u.test((input as HostedFederatedGrantRef).sid);
 }
 
-async function loadGrant(env: CloudflareWorkerEnv, input: HostedFederatedGrantRef): Promise<{
-  store: D1AccountsStore;
-  grant: HostedOidcGrantRecord | undefined;
-  issuer: string;
-  clientId: string;
-} | undefined> {
+async function openAuthority(env: CloudflareWorkerEnv) {
   assertAuthTargetVariables(env);
   if (!env.TAKOSUMI_ACCOUNTS_DB || typeof env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT !== "string") return undefined;
   const target = resolveAuthTarget(env);
@@ -52,15 +46,17 @@ async function loadGrant(env: CloudflareWorkerEnv, input: HostedFederatedGrantRe
   const store = new D1AccountsStore(env.TAKOSUMI_ACCOUNTS_DB, {
     schemaMode: "predeployed", sessionHashSalt: env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT,
   });
-  const grant = await store.findHostedOidcGrant(input.sid);
-  if (grant && (grant.subject !== input.subject || grant.clientId !== target.hostedClient.clientId || grant.issuer !== target.issuer)) return undefined;
-  return { store, grant, issuer: target.issuer, clientId: target.hostedClient.clientId };
+  return { store, issuer: target.issuer, clientId: target.hostedClient.clientId };
 }
 
-async function currentInvitation(store: D1AccountsStore, subject: `tsub_${string}`, allowlist: LoginEmailAllowlist): Promise<boolean> {
-  const account = await store.findCanonicalAccount(subject);
-  return !!account && account.subject === subject && account.disabledAt === undefined &&
-    accountMatchesLoginAllowlist(account, allowlist);
+// Logout must work even after an invitation or grant has been withdrawn.
+async function loadGrant(env: CloudflareWorkerEnv, input: HostedFederatedGrantRef) {
+  const authority = await openAuthority(env);
+  if (!authority) return undefined;
+  const grant = await authority.store.findHostedOidcGrant(input.sid);
+  if (grant && (grant.subject !== input.subject || grant.clientId !== authority.clientId ||
+      grant.issuer !== authority.issuer)) return undefined;
+  return { ...authority, grant };
 }
 
 /** Private staging services already verified the direct OIDC subject.
@@ -83,7 +79,8 @@ export async function isStagingAccountAllowed(env: CloudflareWorkerEnv, input: {
       schemaMode: "predeployed", sessionHashSalt: env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT,
     });
     const subject = input.subject as `tsub_${string}`;
-    return await currentInvitation(store, subject, allowlist) && !await store.isAccountAuthenticationFenced(subject);
+    const account = await store.findCurrentCanonicalAccount(subject);
+    return !!account && accountMatchesLoginAllowlist(account, allowlist);
   } catch {
     return false;
   }
@@ -93,23 +90,21 @@ export async function isStagingAccountAllowed(env: CloudflareWorkerEnv, input: {
 export async function isHostedGrantCurrent(env: CloudflareWorkerEnv, input: HostedFederatedGrantRef): Promise<boolean> {
   if (!validRef(input)) return false;
   try {
-    const context = await loadGrant(env, input);
-    const grant = context?.grant;
-    if (!grant || grant.revokedAt !== undefined || grant.absoluteExpiresAt <= Date.now() ||
-        !grant.scope.split(/\s+/u).includes("openid")) return false;
-    // The grant can predate an invitation change. Check the current account
-    // on both sides of assertion signing and on every linked-session check.
-    const allowlist = parseLoginEmailAllowlist(env, context.issuer);
-    if (allowlist && !await currentInvitation(context.store, grant.subject, allowlist)) return false;
-    const snapshot = await context.store.findHostedGrantAuthority({ sid: input.sid, subject: input.subject as `tsub_${string}`,
-      issuerSessionId: grant.issuerSessionId, clientId: context.clientId });
-    return snapshot?.grant.sid === grant.sid && snapshot.grant.subject === input.subject &&
-      snapshot.grant.issuer === context.issuer && snapshot.grant.clientId === context.clientId &&
-      snapshot.grant.issuerSessionId === grant.issuerSessionId && snapshot.grant.authTime === grant.authTime &&
-      snapshot.grant.scope.split(/\s+/u).includes("openid") && snapshot.grant.revokedAt === undefined &&
-      snapshot.grant.absoluteExpiresAt > Date.now() &&
-      (snapshot.grant.identityGeneration ?? 0) === snapshot.authenticationGeneration &&
-      !(await context.store.isAccountAuthenticationFenced(input.subject as `tsub_${string}`));
+    const context = await openAuthority(env);
+    if (!context) return false;
+    const snapshot = await context.store.findLinkedHostedGrantAuthority({
+      sid: input.sid, subject: input.subject as `tsub_${string}`, clientId: context.clientId,
+    });
+    if (!snapshot) return false;
+    const { grant, account, authenticationGeneration } = snapshot;
+    // Issue and post-signing checks each take a new snapshot. No grant or
+    // invitation decision is reused between RPCs.
+    return grant.issuer === context.issuer && grant.revokedAt === undefined &&
+      Number.isSafeInteger(grant.authTime) && grant.authTime >= 0 &&
+      Number.isSafeInteger(grant.absoluteExpiresAt) && grant.absoluteExpiresAt > Date.now() &&
+      grant.scope.split(/\s+/u).includes("openid") &&
+      (grant.identityGeneration ?? 0) === authenticationGeneration &&
+      accountMatchesLoginAllowlist(account, parseLoginEmailAllowlist(env, context.issuer));
   } catch {
     return false;
   }
