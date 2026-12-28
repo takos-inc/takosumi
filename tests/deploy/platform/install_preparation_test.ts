@@ -15,7 +15,7 @@ const input = { installPlanId: id, requestDigest: "sha256:" + "b".repeat(64),
   createdAt: new Date(created).toISOString() };
 const work: PreparationWork = { ...input, subject, sid, origin };
 
-function fixture(advance: PreparationAdvance) {
+function fixture(advance: PreparationAdvance, matches: (candidate: string) => boolean = candidate => candidate === id) {
   let clock = created;
   let alarm = 0;
   let failCommit = false;
@@ -40,7 +40,7 @@ function fixture(advance: PreparationAdvance) {
       return value;
     },
   };
-  const restart = () => installPreparationOwner(storage, origin, ref => ref === id, advance, () => clock);
+  const restart = () => installPreparationOwner(storage, origin, matches, advance, () => clock);
   return { restart, state: () => JSON.stringify([...data]), due: () => alarm,
     fail: () => { failCommit = true; }, tick: (time = alarm) => { clock = time; } };
 }
@@ -68,6 +68,47 @@ test("the caller has a private job per install, status never starts it and an un
   expect(await port.start({ ...input, installPlanId: "../other" })).toBe("unknown");
   expect(starts).toEqual([work]);
   expect(names).toEqual(Array(3).fill(INSTALL_OWNER_PREFIX + id));
+});
+
+test("the private preparation port accepts exact revision IDs without widening install IDs", async () => {
+  const revisionId = `grp_${"c".repeat(16)}`;
+  const names: string[] = [];
+  const started: string[] = [];
+  const port = installPreparationPort({
+    idFromName(name) { names.push(name); return name; },
+    get: () => ({
+      fetch: async () => { throw new Error("not HTTP"); },
+      startReviewedInstall: async row => { started.push(row.installPlanId); return "active"; },
+      readReviewedInstall: async () => "active",
+    }),
+  }, origin, { subject, sid });
+  expect(await port.start({ ...input, installPlanId: revisionId })).toBe("active");
+  expect(await port.status(revisionId)).toBe("active");
+  expect(await port.start({ ...input, installPlanId: `grp_${"C".repeat(16)}` })).toBe("unknown");
+  expect(await port.start({ ...input, installPlanId: `gip_${"c".repeat(15)}` })).toBe("unknown");
+  expect(started).toEqual([revisionId]);
+  expect(names).toEqual(Array(2).fill(INSTALL_OWNER_PREFIX + revisionId));
+});
+
+test("a healthy revision preparation turn is not closed by the 35 second watchdog", async () => {
+  const entered = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<"finished">();
+  const revisionId = `grp_${"e".repeat(16)}`;
+  const revisionWork: PreparationWork = { ...work, installPlanId: revisionId };
+  let calls = 0;
+  const f = fixture(async () => { calls++; entered.resolve(); return held.promise; }, candidate => candidate === revisionId);
+  await f.restart().start(revisionWork);
+  const slow = f.restart().alarm();
+  await entered.promise;
+  f.tick(created + 35_001);
+  await f.restart().alarm();
+  expect(await f.restart().status(revisionId, subject)).toBe("active");
+  expect(calls).toBe(1);
+  held.resolve("finished");
+  await slow;
+  expect(await f.restart().status(revisionId, subject)).toBeUndefined();
+  expect(f.state()).not.toContain(sid);
+  expect(calls).toBe(1);
 });
 
 test("the receipt and alarm commit together and survive restart without replaying pending or closed turns", async () => {
@@ -229,4 +270,33 @@ test("only a current hosted grant reaches the private coordinator, which can rec
       work, until, deps)).toBe("paused");
   }
   expect(commands).toBe(1);
+});
+
+test("a revision preparation dispatch uses the same rechecked grant at its exact private endpoint", async () => {
+  const revisionId = `grp_${"d".repeat(16)}`;
+  const revisionWork: PreparationWork = { ...work, installPlanId: revisionId };
+  const env = {
+    TAKOSUMI_ENVIRONMENT: "staging", TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
+    TAKOSUMI_SHARED_AUTH_ORIGIN: origin, TAKOSUMI_ACCOUNTS_ISSUER: "https://auth-staging.takos.jp",
+    TAKOSUMI_SHARED_AUTH_ISSUER: "https://auth-staging.takos.jp",
+    TAKOSUMI_SHARED_AUTH_CLIENT_SECRET: "fixture-rp-client-secret",
+    TAKOSUMI_SHARED_AUTH_SESSION_SECRET: "fixture-session-secret-at-least-32-bytes-long",
+    TAKOSUMI_FEDERATED_ASSERTION_ISSUER: { async isHostedGrantCurrent() { return true; } },
+  } as unknown as CloudflareWorkerEnv;
+  let calls = 0;
+  const deps: NonNullable<Parameters<typeof advancePlatformInstallPreparation>[3]> = {
+    store: { findAccount: async () => undefined } as never,
+    operations: async () => ({} as never),
+    advance: async (ctx, input) => {
+      calls++;
+      expect(ctx.url.href).toBe(`${origin}/api/v1/revision-plans/${revisionId}`);
+      expect(ctx.request.method).toBe("POST");
+      expect(ctx.request.body).toBeNull();
+      expect(input).toEqual({ installPlanId: revisionId, requestDigest: work.requestDigest, createdAt: work.createdAt });
+      expect(await ctx.session.reauthorizeBearer!()).toBe("current");
+      return "pending";
+    },
+  };
+  expect(await advancePlatformInstallPreparation(env, revisionWork, Date.now() + 60_000, deps)).toBe("pending");
+  expect(calls).toBe(1);
 });

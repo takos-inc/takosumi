@@ -110,7 +110,7 @@ test("explicit revision action carries only its current execution consent", asyn
     connectionRevision: `sha256:${"a".repeat(64)}` as const, acceptedCustomerComputeCost: true as const };
   expect(await api.planRevision("cap_1", "v3", () => true, customerExecutionConsent)).toBe("plan_run_1");
   expect(bodies).toEqual([
-    { ref: "v2", operatorRevisionReview },
+    { ref: "v2", operatorRevisionReview, prepareInBackground: true },
     { ref: "v3", customerExecutionConsent },
   ]);
 });
@@ -138,6 +138,37 @@ test("a revision retry with an inline offer stops if its freshly read target cha
   await expect(retryPlanForRun(run, capsule, api, undefined, undefined, { kind: "revision", ref: "release-a" }))
     .rejects.toMatchObject({ code: "retry_plan_review_mismatch" });
   expect(writes).toBe(0);
+});
+
+test("background revision follows the same review with GET only, even if the owner pauses", async () => {
+  for (const outcome of ["ready", "unknown", "paused", "lost", "changed"] as const) {
+    const methods: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      methods.push(method);
+      const pending = revisionResponse("reconcile") as { revisionPlan: object };
+      if (methods.length === 1) {
+        expect(JSON.parse(String(init?.body)).prepareInBackground).toBe(true);
+        return json({ ...pending, backgroundPreparation: "active" }, 201);
+      }
+      expect(method).toBe("GET");
+      expect(String(input)).toBe("/api/v1/revision-plans/revision_plan_1");
+      if (methods.length === 2) return json({ ...pending, backgroundPreparation: "active" });
+      if (outcome === "ready") return json(revisionResponse("review_run"));
+      if (outcome === "changed") return json({ ...pending, revisionPlan: { ...pending.revisionPlan, capsuleId: "other" } });
+      return json({ ...pending, ...(outcome !== "lost" ? { backgroundPreparation: outcome } : {}) });
+    }) as typeof fetch;
+    const attempt = createReviewableGitRevisionPlan("capsule_1", {
+      ref: "release/v2",
+      operatorRevisionReview: { runnerProfileId: "cloud", capsuleId: "capsule_1",
+        priceReviewId: "quote-1", payer: "operator", acknowledged: true },
+    }, { pollCadence: { wait: async () => {} } });
+    if (outcome === "ready") await expect(attempt).resolves.toMatchObject({ nextAction: "review_run" });
+    else await expect(attempt).rejects.toMatchObject({
+      code: outcome === "changed" ? "revision_identity_changed" : "revision_plan_preparing",
+    });
+    expect(methods).toEqual(["POST", "GET", "GET"]);
+  }
 });
 
 test("revision coordinator sends one ref, reconciles, and stops at review_run", async () => {

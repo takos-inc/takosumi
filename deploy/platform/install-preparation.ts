@@ -17,8 +17,12 @@ export const INSTALL_OWNER_PREFIX = "store-install:v1:";
 const KEY = "preparation";
 const START_WINDOW = 60_000;
 const WATCHDOG = GIT_INSTALL_PLAN_RECONCILE_LEASE_MS + 5_000;
-const validPlan = (id: unknown): id is string =>
+const validInstallPlan = (id: unknown): id is string =>
   typeof id === "string" && /^gip_[a-zA-Z0-9]{16}$/u.test(id);
+const validRevisionPlan = (id: unknown): id is string =>
+  typeof id === "string" && /^grp_[a-f0-9]{16}$/u.test(id);
+const validPreparationPlan = (id: unknown): id is string =>
+  validInstallPlan(id) || validRevisionPlan(id);
 
 export interface PreparationWork extends InstallPreparationInput, HostedFederatedGrantRef {
   readonly origin: string;
@@ -63,7 +67,7 @@ function validGrant(ref: HostedFederatedGrantRef) {
 function validWork(job: PreparationWork, origin: string, matches: (id: string) => boolean) {
   return !!job && typeof job === "object" &&
     Object.keys(job).sort().join(",") === "createdAt,installPlanId,origin,requestDigest,sid,subject" &&
-    job.origin === origin && validGrant(job) && validPlan(job.installPlanId) && matches(job.installPlanId) &&
+    job.origin === origin && validGrant(job) && validPreparationPlan(job.installPlanId) && matches(job.installPlanId) &&
     typeof job.requestDigest === "string" && /^sha256:[a-f0-9]{64}$/u.test(job.requestDigest) &&
     typeof job.createdAt === "string" && Number.isFinite(Date.parse(job.createdAt)) &&
     new Date(job.createdAt).toISOString() === job.createdAt;
@@ -75,7 +79,7 @@ export function installPreparationPort(
   const call = async (
     id: string, invoke: (stub: PreparationStub) => Promise<InstallPreparationStatus>,
   ): Promise<InstallPreparationStatus> => {
-    if (!validGrant(grant) || !validPlan(id)) return "unknown";
+    if (!validGrant(grant) || !validPreparationPlan(id)) return "unknown";
     try {
       const name = INSTALL_OWNER_PREFIX + id;
       const stub = ns.get(ns.idFromName(name)) as unknown as PreparationStub;
@@ -139,7 +143,7 @@ export function installPreparationOwner(
       });
     },
     async status(id: string, subject: string): Promise<InstallPreparationStatus> {
-      if (!validPlan(id) || !matches(id)) return "unknown";
+      if (!validPreparationPlan(id) || !matches(id)) return "unknown";
       const row = await storage.get<RecordState>(KEY);
       if (!row) return;
       if ("closedUntil" in row) return row.installPlanId === id && row.subject === subject
@@ -166,10 +170,16 @@ export function installPreparationOwner(
           await tx.setAlarm(row.due);
           return;
         }
-        // A crash can hide a completed side effect. The watchdog only
-        // releases authority: it never calls the coordinator again.
-        if (row.inFlight) return close(tx, row.work, "unknown");
-        const next = { work: row.work, turn: row.turn + 1, due: time + WATCHDOG, inFlight: true as const };
+        // A revision reconcile may legitimately take longer than the account
+        // lease. Never let its watchdog overtake a healthy call. Install
+        // preparations retain the existing 35s fail-closed watchdog.
+        if (row.inFlight) {
+          if (!validRevisionPlan(row.work.installPlanId)) return close(tx, row.work, "unknown");
+          await tx.setAlarm(deadline);
+          return;
+        }
+        const watchdog = validRevisionPlan(row.work.installPlanId) ? deadline : time + WATCHDOG;
+        const next = { work: row.work, turn: row.turn + 1, due: watchdog, inFlight: true as const };
         await tx.put<Work>(KEY, next);
         await tx.setAlarm(next.due);
         return { ...next, deadline };

@@ -3,6 +3,8 @@ import type { RunnerRegistrationPort } from "../../../../contract/runner-registr
 
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { handleAuthenticatedControlRoute } from "../../../../accounts/service/src/control-routes.ts";
+import { advanceReviewedRevisionPreparation } from "../../../../accounts/service/src/control/revision-plans.ts";
+import type { ControlDispatchContext, InstallPreparationInput, InstallPreparationStatus } from "../../../../accounts/service/src/control/shared.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { defaultCapsuleInstallConfig } from "../../../../core/domains/capsules/default_install_config.ts";
 import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
@@ -20,6 +22,7 @@ import type { CapsuleCompatibilityAnalysis } from "../../../../core/domains/sour
 import type { StoredSource } from "../../../../core/domains/deploy-control/store.ts";
 import { stableJsonDigest } from "../../../../core/adapters/source/digest.ts";
 import {
+  GIT_INSTALL_PREPARATION_WINDOW_MS,
   GIT_REVISION_PREPARATION_STALL_AFTER_MS,
   InMemoryGitInstallPlanStore,
   type StoredGitInstallPlan,
@@ -43,6 +46,68 @@ const WORKSPACE = {
   createdAt: "2026-08-21T00:00:00.000Z",
   updatedAt: "2026-08-21T00:00:00.000Z",
 };
+
+function reviewedBackgroundRevisionFixture() {
+  const fixture = revisionFixture({ runnerId: "managed", displayCompute: true });
+  fixture.attachOwnership("active");
+  const subject = WORKSPACE.ownerUserId;
+  const reviewId = "review-background-revision";
+  let grantCurrent = true;
+  let executionEpoch = 1;
+  let background: InstallPreparationStatus = "active";
+  const starts: InstallPreparationInput[] = [];
+  const statusReads: string[] = [];
+  Object.assign(fixture.operations, {
+    appAccess: { resolveAppAccess: async (actor: string, capsuleId: string) =>
+      actor === subject && capsuleId === fixture.capsule.id
+        ? { capsuleId, role: "owner" as const, ownerAccountId: subject, ownershipEpoch: 1 }
+        : undefined },
+    members: { getMember: async (workspaceId: string, accountId: string) =>
+      workspaceId === WORKSPACE.id && accountId === subject
+        ? { workspaceId, accountId, status: "active" as const, roles: ["owner" as const] }
+        : undefined, listMembers: async () => [] },
+    readOperatorInstallExecutionReview: async () => ({ status: "ready" as const, priceReviewId: reviewId }),
+  });
+  Object.assign(fixture.operations.capsules, {
+    getCapsuleExecutionAuthorityEpoch: async () => executionEpoch,
+  });
+  const preparation = {
+    start: async (input: InstallPreparationInput) => { starts.push(input); return background; },
+    status: async (id: string) => { statusReads.push(id); return background; },
+  };
+  const route = "/api/v1/capsules/cap_revision/revision-plans";
+  const body = { ref: "release/v2", prepareInBackground: true,
+    operatorRevisionReview: { runnerProfileId: "managed", capsuleId: fixture.capsule.id,
+      payer: "operator", priceReviewId: reviewId, acknowledged: true } };
+  const sharedRequest = async (path: string, method: string, requestBody?: unknown,
+    key?: string, actor = subject): Promise<Response> => {
+    const url = new URL(`https://app.example.test${path}`);
+    const response = await handleAuthenticatedControlRoute({
+      request: new Request(url, { method,
+        headers: { ...(requestBody === undefined ? {} : { "content-type": "application/json" }),
+          ...(key ? { "idempotency-key": key } : {}) },
+        ...(requestBody === undefined ? {} : { body: JSON.stringify(requestBody) }) }),
+      url, store: fixture.accountsStore, operations: fixture.operations,
+      subject: actor, credential: "session", entry: "shared_auth",
+      federatedGrantSid: "fixture-grant", requireCurrentMembership: true,
+      reauthorizeBearer: async () => grantCurrent ? "current" as const : "denied" as const,
+      installPreparation: preparation,
+    });
+    if (!response) throw new Error("Missing revision route response");
+    return response;
+  };
+  const internal = (id: string, actor = subject): ControlDispatchContext => {
+    const url = new URL(`https://app.example.test/api/v1/revision-plans/${id}`);
+    return { request: new Request(url, { method: "POST" }), url,
+      operations: fixture.operations, store: fixture.accountsStore,
+      session: { subject: actor, credential: "session", requireCurrentMembership: true,
+        requiredAccess: "write", reauthorizeBearer: async () => grantCurrent ? "current" : "denied" } };
+  };
+  return { fixture, subject, route, body, starts, statusReads, sharedRequest, internal,
+    setBackground: (value: InstallPreparationStatus) => { background = value; },
+    setGrantCurrent: (value: boolean) => { grantCurrent = value; },
+    setExecutionEpoch: (value: number) => { executionEpoch = value; } };
+}
 
 test("revision review pins the saved execution provider and never guesses for an unknown profile", async () => {
   for (const [runnerId, expected] of [["remote", "customer"], ["missing", undefined]] as const) {
@@ -102,6 +167,80 @@ test("operator revision needs one current reviewed confirmation before new work"
   expect(fixture.counts.compatibility).toBe(0);
   expect(quoteInputs).toContainEqual({ stage: "revision", accountId: WORKSPACE.ownerUserId,
     workspaceId: WORKSPACE.id, capsuleId: "cap_revision", runnerProfileId: "managed", installPlanId: plan.id });
+});
+
+test("reviewed browser revision starts one background owner and prepares only a Plan", async () => {
+  const f = reviewedBackgroundRevisionFixture();
+  const created = await f.sharedRequest(f.route, "POST", f.body, "reviewed-background-revision");
+  expect(created.status).toBe(201);
+  const first = await created.json();
+  expect(first.backgroundPreparation).toBe("active");
+  const id = first.revisionPlan.id as string;
+  expect(f.starts).toEqual([{ installPlanId: id,
+    requestDigest: (await f.fixture.planStore.get(id))!.requestDigest,
+    createdAt: (await f.fixture.planStore.get(id))!.createdAt }]);
+  expect((await f.fixture.planStore.get(id))?.operatorRevisionApproval?.prepareInBackground).toBe(true);
+  expect(f.fixture.counts).toEqual({ sync: 0, compatibility: 0, plan: 0 });
+
+  const replay = await f.sharedRequest(f.route, "POST", f.body, "reviewed-background-revision");
+  expect(replay.status).toBe(200);
+  expect((await replay.json()).backgroundPreparation).toBe("active");
+  const read = await f.sharedRequest(`/api/v1/revision-plans/${id}`, "GET");
+  expect((await read.json()).backgroundPreparation).toBe("active");
+  const blocked = await f.sharedRequest(`/api/v1/revision-plans/${id}/reconcile`, "POST");
+  expect(blocked.status).toBe(202);
+  expect((await blocked.json()).revisionPlan.phase).toBe("syncing_source");
+  expect(f.starts).toHaveLength(1);
+  expect(f.fixture.counts).toEqual({ sync: 0, compatibility: 0, plan: 0 });
+
+  const concurrent = await Promise.all([
+    advanceReviewedRevisionPreparation(f.internal(id), f.starts[0]!),
+    advanceReviewedRevisionPreparation(f.internal(id), f.starts[0]!),
+  ]);
+  expect(concurrent).toContain("pending");
+  expect(concurrent.every((value) => value === "pending" || value === "unknown")).toBe(true);
+  expect(f.fixture.counts.sync).toBe(1);
+  f.fixture.succeedSourceSync();
+  let result: "pending" | "finished" | "paused" | "unknown" = "pending";
+  for (let step = 0; step < 5 && result !== "finished"; step++) {
+    result = await advanceReviewedRevisionPreparation(f.internal(id), f.starts[0]!);
+  }
+  expect(result).toBe("finished");
+  expect((await f.fixture.planStore.get(id))?.phase).toBe("reviewable");
+  expect(f.fixture.counts).toEqual({ sync: 1, compatibility: 1, plan: 1 });
+  expect(f.fixture.approvalCalls).toBe(0);
+  expect(f.fixture.applyCalls).toBe(0);
+  expect(f.starts).toHaveLength(1);
+});
+
+test("background revision pauses on unknown owner status, revoked grant, changed epoch or another actor", async () => {
+  const f = reviewedBackgroundRevisionFixture();
+  f.setBackground("unknown");
+  const created = await f.sharedRequest(f.route, "POST", f.body, "background-unknown");
+  expect(created.status).toBe(201);
+  const id = (await created.json()).revisionPlan.id as string;
+  expect(f.starts).toHaveLength(1);
+  const blocked = await f.sharedRequest(`/api/v1/revision-plans/${id}/reconcile`, "POST");
+  expect(blocked.status).toBe(202);
+  expect((await blocked.json()).backgroundPreparation).toBe("unknown");
+  expect(f.fixture.counts.sync).toBe(0);
+  expect(await advanceReviewedRevisionPreparation(f.internal(id, "tsub_other"), f.starts[0]!)).toBe("paused");
+  f.setGrantCurrent(false);
+  expect(await advanceReviewedRevisionPreparation(f.internal(id), f.starts[0]!)).toBe("paused");
+  f.setGrantCurrent(true);
+  f.setExecutionEpoch(2);
+  expect(await advanceReviewedRevisionPreparation(f.internal(id), f.starts[0]!)).toBe("paused");
+  f.setExecutionEpoch(1);
+  const actualNow = Date.now;
+  try {
+    Date.now = () => Date.parse(f.starts[0]!.createdAt) + GIT_INSTALL_PREPARATION_WINDOW_MS;
+    expect(await advanceReviewedRevisionPreparation(f.internal(id), f.starts[0]!)).toBe("paused");
+  } finally {
+    Date.now = actualNow;
+  }
+  expect(f.fixture.counts).toEqual({ sync: 0, compatibility: 0, plan: 0 });
+  expect(f.fixture.applyCalls).toBe(0);
+  expect((await f.fixture.planStore.get(id))?.phase).toBe("syncing_source");
 });
 
 test("registered customer revision confirms the saved Runner and live connection before Source sync", async () => {
@@ -1797,6 +1936,7 @@ function revisionFixture(
 
   return {
     operations,
+    accountsStore,
     planStore,
     runs,
     enableRealSourcesService,

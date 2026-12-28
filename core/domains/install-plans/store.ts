@@ -130,6 +130,8 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
   };
   /** One reviewed operator revision, bound to the saved app execution profile. */
   readonly operatorRevisionApproval?: {
+    /** A fresh, approved session asked to prepare the Plan even if it disconnects. */
+    readonly prepareInBackground?: true;
     readonly runnerProfileId: string;
     readonly priceReviewId: string;
     readonly capsuleId: string;

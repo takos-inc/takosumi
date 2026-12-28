@@ -338,6 +338,8 @@ export interface CreateGitRevisionPlanRequest {
   readonly customerExecutionConsent?: GitInstallCustomerExecutionConsent;
   /** One explicit update action covering both operator-funded revision phases. */
   readonly operatorRevisionReview?: GitRevisionOperatorReviewAcknowledgment;
+  /** Prepare this review while the initiating browser is away. Never apply. */
+  readonly prepareInBackground?: true;
 }
 
 export interface GitRevisionOperatorReviewAcknowledgment {
@@ -768,6 +770,8 @@ export interface ListOpenGitInstallPlansResponse {
 
 export interface GitRevisionPlanResponse {
   readonly revisionPlan: GitRevisionPlan;
+  /** Read-only progress of the private preparation owner, when present. */
+  readonly backgroundPreparation?: "active" | "paused" | "unknown";
   readonly nextAction: "reconcile" | "review_run" | "none";
   readonly links: {
     readonly self: string;

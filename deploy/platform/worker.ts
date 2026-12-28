@@ -88,6 +88,7 @@ import {
 } from "../../accounts/service/src/legacy-workspace-telemetry.ts";
 import type { RunStreamTiming } from "../../accounts/service/src/control/shared.ts";
 import { advanceReviewedInstallPreparation } from "../../accounts/service/src/control/install-plans.ts";
+import { advanceReviewedRevisionPreparation } from "../../accounts/service/src/control/revision-plans.ts";
 import { installPreparationPort, type PreparationWork } from "./install-preparation.ts";
 import {
   APP_EXECUTION_APPROVAL_HEADER,
@@ -552,13 +553,15 @@ export async function advancePlatformInstallPreparation(
   dependencies: {
     readonly store?: AccountsStore;
     readonly operations?: () => Promise<ControlPlaneOperations>;
-    readonly advance?: typeof advanceReviewedInstallPreparation;
+    readonly advance?: typeof advanceReviewedInstallPreparation | typeof advanceReviewedRevisionPreparation;
   } = {},
 ): Promise<"pending" | "finished" | "paused" | "unknown"> {
+  const isInstallPlan = /^gip_[a-zA-Z0-9]{16}$/u.test(work.installPlanId);
+  const isRevisionPlan = /^grp_[a-f0-9]{16}$/u.test(work.installPlanId);
   if (env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== undefined ||
     !externalOidcConfigured(env) || !sharedDashboardSessionEnabled(work.origin, env) ||
     parseAppOwnershipMutationsFrozen(env.TAKOSUMI_APP_OWNERSHIP_MUTATIONS) ||
-    !Number.isSafeInteger(deadline) || Date.now() >= deadline) return "paused";
+    (!isInstallPlan && !isRevisionPlan) || !Number.isSafeInteger(deadline) || Date.now() >= deadline) return "paused";
   const store = dependencies.store ?? platformAccountsStore(env);
   const reauthorizeBearer = async (): Promise<"current" | "denied"> => {
     if (Date.now() >= deadline ||
@@ -570,8 +573,12 @@ export async function advancePlatformInstallPreparation(
   const operations = await (dependencies.operations?.() ?? controlPlaneOperationsFor(env));
   // Used only by the coordinator's ordinary error responses. No HTTP
   // dispatch, client headers or credentials enter this private call.
-  const url = new URL("/api/v1/install-plans/" + work.installPlanId, work.origin);
-  return (dependencies.advance ?? advanceReviewedInstallPreparation)({
+  const url = new URL(isRevisionPlan
+    ? "/api/v1/revision-plans/" + encodeURIComponent(work.installPlanId)
+    : "/api/v1/install-plans/" + encodeURIComponent(work.installPlanId), work.origin);
+  const advance = dependencies.advance ??
+    (isRevisionPlan ? advanceReviewedRevisionPreparation : advanceReviewedInstallPreparation);
+  return advance({
     url, request: new Request(url, { method: "POST" }), operations, store,
     issuer: env.TAKOSUMI_ACCOUNTS_ISSUER, session: {
       subject: work.subject, credential: "session", requiredAccess: "write",
