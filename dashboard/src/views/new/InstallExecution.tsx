@@ -1606,7 +1606,11 @@ export default function InstallExecution(props: Props) {
 
   const showVisibleReviewHead = () => {
     const current = runLatest();
-    return Boolean(current && !(isInstall() && (planReady() || isApplyRun(current.type))));
+    // The active Apply status card already names the work and explains that it
+    // continues after navigation. Keep the heading for aria-labelledby, but
+    // show that copy only once, beside its progress indicator.
+    return Boolean(current && !applyProgressVisible(current) &&
+      !(isInstall() && (planReady() || isApplyRun(current.type))));
   };
   const reviewHeadingText = () => {
     const current = runLatest();

@@ -6762,6 +6762,32 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
   test.describe("Installed app page", () => {
     test.skip(mode !== "portable", "controlled API fixture; not production evidence");
 
+    test("an active Apply has one visible progress message and a labelled review section", async ({ page }) => {
+      const f = await detailFixture(page, base); f.finish();
+      const running = { id: applyId, planRunId: planId, workspaceId: "ws_alpha", capsuleId: capId,
+        type: "apply", status: "running", createdAt: now, createdBy: "portable-e2e" };
+      await page.route(`**/api/v1/runs/${applyId}`, route => route.fulfill({ json: { run: running } }));
+      await page.route(`**/api/v1/capsules/${capId}/app`, route => route.fulfill({ json: { app: {
+        ...f.appView(), viewerRole: "owner", state: "updating", primaryAction: "none",
+        latestRun: running,
+        progress: { revisionPreparing: false,
+          run: { id: applyId, type: "apply", status: "running", createdAt: now } },
+      } } }));
+      await page.goto(`/apps/${capId}#attention`);
+      const review = page.getByTestId("app-review");
+      await expect(review).toHaveAttribute("data-review-purpose", "apply");
+      const progress = review.getByTestId("install-apply-progress");
+      await expect(progress).toBeVisible();
+      await expect(progress).toHaveAttribute("role", "status");
+      await expect(progress).toContainText("Applying");
+      await expect(progress).toContainText("This continues if you leave the page.");
+      await expect(review.locator(".iv-execution")).toHaveAttribute("aria-labelledby", "iv-review-title");
+      await expect(review.locator("#iv-review-title")).toHaveText("Applying");
+      await expect(review.locator(".iv-review-head")).toHaveClass(/iv-visually-hidden/u);
+      await expect(review.locator(".iv-review-head p")).toHaveCount(0);
+      expect(f.mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
+    });
+
     async function openUninstall(page: Page): Promise<Locator> {
       const management = page.getByTestId("app-management");
       const row = management.locator('[data-app-section-link="danger"]');
