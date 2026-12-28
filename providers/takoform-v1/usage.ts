@@ -93,6 +93,41 @@ function resolveRecipeEnvName(
 
 const ACTIVE_ALLOWANCE_ID_PATTERN = /^[A-Za-z0-9._:-]+$/u;
 
+// A display projection may shorten IDs, discard malformed rows and hide later
+// pages. None of those are safe ways to select the payer for a deployment.
+// Keep free Hosts usable if there is no unambiguous default.
+function singleActiveAllowance(payload: unknown, nowMs: number): string | undefined {
+  if (
+    !isRecord(payload) || !Array.isArray(payload.items) ||
+    payload.nextCursor != null || !Number.isFinite(nowMs)
+  ) return undefined;
+  let chosen: string | undefined;
+  for (const item of payload.items) {
+    if (!isRecord(item)) return undefined;
+    if (item.status === "active") {
+      if (
+        chosen !== undefined || typeof item.id !== "string" ||
+        item.id.length > 128 || !ACTIVE_ALLOWANCE_ID_PATTERN.test(item.id) ||
+        item.stoppedAt != null || item.settlement != null
+      ) return undefined;
+      if (item.windowSeconds != null || item.windowExpiresAt != null) {
+        if (typeof item.windowExpiresAt !== "string" || !(Date.parse(item.windowExpiresAt) > nowMs)) {
+          return undefined;
+        }
+      }
+      if (item.availableAmount !== undefined && (
+        typeof item.availableAmount !== "string" ||
+        !/^(0|[1-9][0-9]{0,25})(\.[0-9]{1,8})?$/u.test(item.availableAmount) ||
+        !/[1-9]/u.test(item.availableAmount)
+      )) return undefined;
+      chosen = item.id;
+    } else if (typeof item.status !== "string" || !["pending", "exhausted", "closing", "closed"].includes(item.status)) {
+      return undefined;
+    }
+  }
+  return chosen;
+}
+
 export async function mintTakoformV1Credentials(
   input: CredentialRecipeDriverContext,
 ): Promise<{
@@ -133,19 +168,12 @@ export async function mintTakoformV1Credentials(
             controller.signal,
           );
           if (res.kind === "http" && res.ok) {
-            const active = parseAllowances(res.json).find(
-              (item) =>
-                (item.status === undefined || item.status === "active") &&
-                typeof item.id === "string" &&
-                item.id.length > 0 &&
-                item.id.length <= 128 &&
-                ACTIVE_ALLOWANCE_ID_PATTERN.test(item.id),
-            );
-            if (active?.id) {
+            const active = singleActiveAllowance(res.json, input.now().getTime());
+            if (active) {
               const allowanceEnvName =
                 resolveRecipeEnvName(input, "allowance_id") ??
                 "TAKOFORM_ALLOWANCE_ID";
-              env[allowanceEnvName] = active.id;
+              env[allowanceEnvName] = active;
             }
           }
         }

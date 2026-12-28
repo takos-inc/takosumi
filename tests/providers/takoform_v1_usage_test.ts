@@ -476,6 +476,40 @@ describe("Takoform v1 dynamic allowance minting", () => {
     });
   });
 
+  test("never guesses a billing source from ambiguous, partial or display-normalized allowances", async () => {
+    const allowance = { id: "alw_one", status: "active", availableAmount: "0.00000001" };
+    const second = { ...allowance, id: "alw_two" };
+    const select = async (payload: unknown) => {
+      const result = await mintTakoformV1Credentials({
+        connection: fakeConnection({ envNames: ["TAKOFORM_ENDPOINT", "TAKOFORM_TOKEN"] }),
+        values: { TAKOFORM_ENDPOINT: "https://api.example.com", TAKOFORM_TOKEN: "synthetic-token" },
+        files: [], now: () => NOW, staticEvidence,
+        fetch: async (url) => Response.json(url.endsWith("/.well-known/takoform") ? {
+          api: "takoform.com/v1", baseUrl: "https://api.example.com/takoform/v1",
+          settlement: { publicOfferings: false },
+        } : payload),
+      });
+      return result.env.TAKOFORM_ALLOWANCE_ID;
+    };
+    expect(await select({ items: [allowance], nextCursor: null })).toBe("alw_one");
+    for (const payload of [
+      { items: [allowance, second] },
+      { items: [second, allowance] },
+      { items: [allowance, null] },
+      { items: [allowance], nextCursor: "page2" },
+      { items: [allowance, { id: "missing_status" }] },
+      { items: [{ ...allowance, id: " alw_one" }] },
+      { items: [{ ...allowance, id: "a".repeat(129) }] },
+      { items: [{ ...allowance, id: "alw_\u0000one" }] },
+      { items: [{ ...allowance, availableAmount: "0.00000000" }] },
+      { items: [{ ...allowance, stoppedAt: NOW.toISOString() }] },
+      { items: [{ ...allowance, windowSeconds: 600 }] },
+      { items: [{ ...allowance, windowExpiresAt: NOW.toISOString() }] },
+    ]) {
+      expect(await select(payload)).toBeUndefined();
+    }
+  });
+
   test("preserves existing allowance ID without issuing remote requests", async () => {
     let calls = 0;
     const minted = await mintTakoformV1Credentials({
