@@ -180,7 +180,9 @@ describe("attempt-driven install page", () => {
     expect(preview).toContain("aria-describedby={installDescription()}");
     expect(preview).toContain("handoff() && view().readyToConfirm");
     expect(preview).toContain("connectionOrLink(block()) || showInlineHint()");
-    expect(preview).toContain("[hint, price].filter(Boolean)");
+    expect(preview).toContain('[hint, price, preparedInstallerMcp() ? "iv-installer-mcp-plan-consent" : undefined]');
+    expect(preview).toContain('.filter(Boolean).join(" ") || undefined');
+    expect(preview).toContain('id="iv-installer-mcp-plan-consent"');
     expect(preview).toContain('id="iv-install-price-summary"');
     expect(preview).toContain('? "iv-background-note"');
     expect(preview).toContain('? "iv-install-price-summary"');

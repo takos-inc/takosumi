@@ -13,7 +13,7 @@ export const stagingInstallReleases = [
     installerMcp: { definitionDigest: "sha256:ef0ad3579e6bfb4f71d0933a1d799472f87185825368e3659415eb1b31e69c57" },
     maxAdditions: 3, resources: ["random_bytes", "edge_object_bucket", "edge_worker"] },
   { listing: "tako/takos-office", git: "https://github.com/takos-inc/takos-office",
-    path: "deploy/takoform-edge-v2", commit: "b658409446aaf6f3a01f627e7baedfa884220504",
+    path: "deploy/takoform-edge-v2", commit: "def10956a8cfb55ea318e00b717247f39c655799",
     maxAdditions: 4, resources: ["random_bytes", "edge_object_bucket", "edge_worker"] },
   { listing: "tako/yurucommu", git: "https://github.com/takos-inc/yurucommu",
     path: "deploy/takoform-edge-v2", commit: "9c503f175147c39ae1d44eb7d13c506b282b8947",
