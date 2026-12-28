@@ -61,9 +61,11 @@ export default function AppVersionSection(props: {
   readonly onRefreshRunner: () => void;
   readonly runnerApprovalUnavailable?: boolean;
   readonly reviewBusy: boolean;
+  /** A current Plan, Apply, or revision coordinator already owns this change. */
+  readonly existingChange: boolean;
   readonly starting: boolean;
   readonly startingTarget?: string;
-  readonly revisionStatus?: "preparing" | "checking" | "stalled";
+  readonly revisionStatus?: "checking" | "stalled";
   readonly refreshingProgress: boolean;
   readonly onRefreshProgress: () => void;
   readonly attentionHref: string;
@@ -255,6 +257,7 @@ export default function AppVersionSection(props: {
           </p>
         )}
       </Show>
+      <Show when={!props.existingChange}>
       <div class="ap-callout" classList={{ "ap-callout-info": updateAvailable() }} data-testid="app-update">
         <Show when={saved() || updateAvailable()}>
           <div>
@@ -298,17 +301,17 @@ export default function AppVersionSection(props: {
           </Button>
         </Show>
       </div>
+      </Show>
 
       <Show when={props.revisionStatus}>
         {(status) => (
           <div class="ap-row-actions" data-testid="app-version-revision-status">
             <p class="ap-notice" role="status">
-              {status() === "preparing" ? t("app.progress.preparing") :
-                status() === "stalled" ? t("app.progress.revisionStalled") :
+              {status() === "stalled" ? t("app.progress.revisionStalled") :
                   t("app.version.revisionStatusUnconfirmed")}
             </p>
             <Button type="button" variant="secondary" busy={props.refreshingProgress}
-              onClick={props.onRefreshProgress}>{t("common.refresh")}</Button>
+              onClick={props.onRefreshProgress}>{t("app.version.checkProgress")}</Button>
             <Show when={status() === "stalled"}>
               <Button variant="secondary" href={props.attentionHref}>{t("app.progress.continueRevision")}</Button>
             </Show>
@@ -478,6 +481,7 @@ export default function AppVersionSection(props: {
         </Show>
       </details>
 
+      <Show when={!props.existingChange}>
       <details class="ap-subsection ap-version-disclosure" onToggle={(event) => setManualOpen(event.currentTarget.open)}>
         <summary><strong>{t("app.version.pinTitle")}</strong></summary>
         <Show when={manualOpen() && !showPreparation()}>{updateCost()}</Show>
@@ -517,6 +521,7 @@ export default function AppVersionSection(props: {
           </div>
         </form>
       </details>
+      </Show>
     </AppSection>
   );
 }

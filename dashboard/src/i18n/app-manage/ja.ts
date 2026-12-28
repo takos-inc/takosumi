@@ -347,6 +347,7 @@ export const jaAppManage = {
   "app.version.retryPrice": "Takoserverの従量料金が適用されます。",
   "app.version.retryOwnPrice": "クラウド利用料は接続先の契約に従います。",
   "app.version.retryAction": "更新をやり直す",
+  "app.version.checkProgress": "状況を確認",
   "app.version.revisionStatusUnconfirmed": "更新の受付は記録されています。現在の進行状況を読み直してから次の操作を選んでください。",
   "app.version.costDetails": "料金の詳細",
   "app.version.checkingCost": "実行先と料金を確認中…",

@@ -3035,15 +3035,19 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                     (revisionRunnerApproval.state === "errored" ||
                       (capsule()?.customerApprovalRequired === true &&
                         revisionRunnerApproval.state === "ready" && !revisionRunnerApproval())))}
-                  reviewBusy={reviewBusy() || versionChangeBusy(view()) || revisionReadback()?.capsuleId === capsuleId()}
+                  reviewBusy={reviewBusy() || versionChangeBusy(view()) || Boolean(view().progress.revisionPlanId) ||
+                    revisionReadback()?.capsuleId === capsuleId()}
+                  existingChange={Boolean(view().progress.run || view().progress.review || view().progress.revisionPreparing ||
+                    view().progress.revisionPlanId || review() || revisionReadback()?.capsuleId === capsuleId())}
                   starting={startingIn("version")}
                   startingTarget={startingIn("version") ? starting()?.target : undefined}
                   revisionStatus={(() => {
                     const progress = view().progress;
                     const pending = revisionReadback();
+                    if (progress.run || progress.review) return undefined;
                     if (pending && pending.capsuleId === capsuleId() &&
                       progress.revisionPlanId !== pending.id) return "checking";
-                    if (progress.revisionPreparing) return "preparing";
+                    if (progress.revisionPreparing) return undefined;
                     if (progress.revisionPlanId && !progress.review && !progress.run) return "stalled";
                     return undefined;
                   })()}

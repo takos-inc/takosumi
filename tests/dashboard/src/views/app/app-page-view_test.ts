@@ -477,8 +477,12 @@ describe("installed app page", () => {
     expect(workspace).toContain("reviewBusy={reviewBusy() || versionChangeBusy(view())}");
     // Settings wait too, and say why: a settings change beside a running or
     // pending version change would make that change fail when applied.
-    expect(workspace).toContain("reviewBusy={reviewBusy() || versionChangeBusy(view()) || revisionReadback()?.capsuleId === capsuleId()}");
+    expect(workspace).toContain("reviewBusy={reviewBusy() || versionChangeBusy(view()) || Boolean(view().progress.revisionPlanId) ||");
     expect(workspace.split("reviewBusy={reviewBusy() || versionChangeBusy(view())}").length).toBe(2);
+    expect(workspace).toContain("existingChange={Boolean(view().progress.run || view().progress.review || view().progress.revisionPreparing ||");
+    expect(version.split("<Show when={!props.existingChange}>").length - 1).toBe(2);
+    expect(version).toContain('t("app.version.checkProgress")');
+    expect(version).not.toContain('status() === "preparing"');
     expect(workspace).toContain("changeWaits={!reviewBusy() && versionChangeBusy(view())}");
     expect(settings).toContain('t("app.settings.changeWaits")');
     expect(page).toContain('view.state === "installed" && !versionChangeBusy(view);');

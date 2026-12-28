@@ -6590,7 +6590,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Schedule removal in 7 days (with data export)", exact: true })).toBeDisabled();
       await showAppOverview(page);
       await openAppPane(page, "version");
-      await expect(app.getByTestId("app-version").getByRole("button", { name: "Check for updates", exact: true })).toBeDisabled();
+      await expect(app.getByTestId("app-version")).toBeVisible();
+      await expect(app.getByTestId("app-version").getByTestId("app-update")).toHaveCount(0);
+      await expect(problems.getByTestId("app-review")).toContainText("Applying");
       await showAppOverview(page);
 
       // A policy block names its structured reasons on the card and in history;
@@ -6721,7 +6723,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(problems.locator('[data-problem="review-waiting"]')).toBeVisible();
       await expect(header.getByRole("button", { name: "Update", exact: true })).toHaveCount(0);
       await openAppPane(page, "version");
-      await expect(app.getByTestId("app-version").getByRole("button", { name: "Review changes", exact: true })).toBeDisabled();
+      await expect(app.getByTestId("app-version")).toBeVisible();
+      await expect(app.getByTestId("app-version").getByTestId("app-update")).toHaveCount(0);
+      await expect(problems.locator('[data-problem="review-waiting"]')).toBeAttached();
       // Settings wait too, and say why.
       await showAppOverview(page);
       await openAppPane(page, "settings");
