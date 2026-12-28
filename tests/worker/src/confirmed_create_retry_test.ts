@@ -13,6 +13,9 @@ import {
   confirmedCreateGuestRequest,
   restoreConfirmedCreateCopy,
 } from "../../../worker/src/confirmed-create-retry.ts";
+import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
+import { createOpenTofuRunnerRelayClass, LocalContainerRuntime } from "../../../worker/src/connection_run_relay.ts";
+import { REMOTE_RUNNER_AUTH_HEADER, REMOTE_RUNNER_URL_HEADER } from "../../../worker/src/takoform_ephemeral_runner.ts";
 import { StateArtifactCrypto } from "../../../worker/src/state_crypto.ts";
 
 const encoder = new TextEncoder();
@@ -222,6 +225,64 @@ test("the real guest verifies the uploaded copy for both Plan and Apply, without
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("the private compute relay preserves the approved job identity when projecting a working copy", async () => {
+  const f = await fixture();
+  const { original, scope } = f.input;
+  const prior = scope.priorState!;
+  const { ciphertext } = await StateArtifactCrypto.fromEnv({
+    TAKOSUMI_SECRET_STORE_PASSPHRASE: passphrase,
+  }).seal(original);
+  const bucket = { async get(key: string) {
+    return key === prior.stateRef ? {
+      key, size: ciphertext.byteLength, customMetadata: {
+        "takosumi-content-digest": prior.digest, "takosumi-run-id": prior.createdByRunId,
+        "takosumi-generation": "1", "takosumi-ciphertext-length": String(ciphertext.length),
+      },
+      async arrayBuffer() { return Uint8Array.from(ciphertext).buffer; },
+    } : f.r2.get(key);
+  } };
+  const envelope = {
+    kind: "takosumi.opentofu-run@v1", runId: f.plan.id, action: "plan", requestedAt: new Date().toISOString(),
+    request: { planRun: f.current, priorState: prior, stateScope: {
+      workspaceId, subject: { kind: "capsule", id: capsuleId }, environment: scope.environment,
+      generation: 1, stateRef: prior.stateRef, priorState: prior,
+    } },
+  };
+  const route = "/v1/tasks/" + "a".repeat(64) + "/12345678-1234-4123-8123-123456789abc/relay";
+  const job = route + "/runs/" + f.plan.id;
+  let upload: Uint8Array | undefined;
+  const posts: unknown[] = [];
+  const binding = { async fetch(r: Request) {
+    const path = new URL(r.url).pathname;
+    if (path === route + "/healthz") return Response.json({ ok: true });
+    if (path === job + "/artifacts/tfstate" && r.method === "PUT") {
+      upload = new Uint8Array(await r.arrayBuffer());
+      return Response.json({ ok: true });
+    }
+    if (path === job && r.method === "POST") {
+      posts.push(await r.json());
+      return Response.json({ status: "failed", exitCode: 1, errorCode: "fixture_stop" });
+    }
+    throw new Error("Unexpected guest call");
+  } };
+  const Runner = createOpenTofuRunnerRelayClass(LocalContainerRuntime);
+  const relay = new Runner({ storage: {} } as ConstructorParameters<typeof Runner>[0], {
+    ...f.input.env, R2_STATE: bucket, TAKOSUMI_TAKOFORM_RUNNER_MODE: "required",
+    TAKOSUMI_EXECUTION_HOST: binding, TAKOSUMI_SECRET_STORE_PASSPHRASE: passphrase,
+  } as unknown as CloudflareWorkerEnv);
+  const result = await relay.fetch(new Request("https://opentofu-runner.internal/runs/" + f.plan.id, {
+    method: "POST", headers: { "content-type": "application/json",
+      [REMOTE_RUNNER_URL_HEADER]: "https://execution.internal" + route,
+      [REMOTE_RUNNER_AUTH_HEADER]: "b".repeat(64) },
+    body: JSON.stringify(envelope),
+  }));
+  assert.equal(result.status, 200);
+  assert.deepEqual(upload, confirmedCreateCopy(original, targets));
+  const projected = { ...prior, digest: await sha256Digest(upload!) };
+  assert.deepEqual(posts, [{ ...envelope, request: { ...envelope.request, priorState: projected,
+    stateScope: { ...envelope.request.stateScope, priorState: projected } } }]);
 });
 
 test("a terminal rejected read-only predecessor requires new approval and cannot authorize an ambiguous failure", async () => {

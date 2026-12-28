@@ -7422,7 +7422,10 @@ function parseRunEnvelope(bodyText: string): {
 } {
   const body = JSON.parse(bodyText) as unknown;
   if (!isRecord(body)) return { action: undefined, request: undefined };
+  // Re-serialization after a credential refresh or a verified State restore
+  // must preserve kind, runId and requestedAt on the original Run envelope.
   return {
+    ...body,
     action: stringField(body, "action"),
     request: body.request,
   };
