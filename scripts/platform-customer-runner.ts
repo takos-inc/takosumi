@@ -18,6 +18,7 @@ const HEX32 = /^[a-f0-9]{32}$/u;
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/u;
 const PROFILE = /^oci-[a-f0-9]{64}$/u;
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
+const WEB_RUNNER_IMAGE = /^ghcr\.io\/takos-inc\/takosumi-runner@(sha256:[a-f0-9]{64})$/u;
 
 function invalid(): never { throw new Error("platform_customer_runner_config_invalid"); }
 function object(value: unknown): value is Record<string, unknown> {
@@ -99,7 +100,7 @@ export function customerRunnerPinFromConfig(config: unknown, environment: "stagi
   return customerRunnerPinsFromConfig(config, environment)?.[0];
 }
 
-/** Candidate minus exactly the one binding and pin must equal the prior config. */
+/** Candidate may attach a pin or rotate the enrolled pair to the serving image. */
 export function customerRunnerPredecessorSource(target: string, previous: string): string {
   let before: unknown, after: unknown;
   try { before = Bun.TOML.parse(previous); after = Bun.TOML.parse(target); } catch { invalid(); }
@@ -108,19 +109,38 @@ export function customerRunnerPredecessorSource(target: string, previous: string
   const oldPins = customerRunnerPinsFromConfig(before, "staging");
   const newPins = customerRunnerPinsFromConfig(after, "staging");
   if (!newPins) invalid();
+  let rotation = false;
   if (!oldPins) {
     if (newPins.length !== 1 || Object.hasOwn(before.vars, "TAKOSUMI_CUSTOMER_RUNNERS") ||
       before.services.some(entry => object(entry) &&
         (entry.binding === HOST_BINDING.binding || entry.service === HOST_BINDING.service))) invalid();
-  } else if (oldPins.length !== 1 || newPins.length !== 2 ||
-    !same(oldPins[0], newPins[0]) || !same(before.services, after.services)) invalid();
+  } else if (oldPins.length === 1) {
+    if (newPins.length !== 2 || !same(oldPins[0], newPins[0]) ||
+      !same(before.services, after.services)) invalid();
+  } else {
+    if (newPins.length !== 2 || !same(before.services, after.services) ||
+      oldPins[0].imageDigest === newPins[0].imageDigest ||
+      oldPins.some(old => newPins.some(next => old.profileId === next.profileId)) ||
+      oldPins.some((old, index) => !same(old, {
+        ...newPins[index], profileId: old.profileId, imageDigest: old.imageDigest,
+      }))) invalid();
+    const webImage = after.vars.TAKOSUMI_TAKOFORM_RUNNER_IMAGE;
+    if (typeof webImage !== "string" ||
+      WEB_RUNNER_IMAGE.exec(webImage)?.[1] !== newPins[0].imageDigest) invalid();
+    rotation = true;
+  }
   const priorEnabled = before.vars.TAKOSUMI_ENABLED_RUNNER_PROFILES;
   const nextEnabled = after.vars.TAKOSUMI_ENABLED_RUNNER_PROFILES;
   let expectedEnabled: string | undefined;
   if (priorEnabled !== undefined) {
     if (typeof priorEnabled !== "string" || typeof nextEnabled !== "string") invalid();
-    try { expectedEnabled = [...parseEnabledRunnerProfileIds(priorEnabled),
-      oldPins ? newPins[1]!.profileId : newPins[0].profileId].join(","); }
+    try {
+      const priorIds = [...parseEnabledRunnerProfileIds(priorEnabled)];
+      expectedEnabled = rotation
+        ? priorIds.map(id => id === oldPins![0].profileId ? newPins[0].profileId :
+          id === oldPins![1]!.profileId ? newPins[1]!.profileId : id).join(",")
+        : [...priorIds, oldPins ? newPins[1]!.profileId : newPins[0].profileId].join(",");
+    }
     catch { invalid(); }
   } else if (oldPins) invalid();
   if (nextEnabled !== expectedEnabled) invalid();

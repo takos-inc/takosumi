@@ -8,6 +8,7 @@ import type { ProviderConnection } from "takosumi-contract";
 import { stableJsonDigest, stableStringify } from "../core/shared/runtime/digest.ts";
 import { validateCloudflarePrivateContainerHostConnection } from "../providers/cloudflare/container-launch.ts";
 import type { CustomerCloudflareRunnerEnvPin } from "../worker/src/customer_runner_env.ts";
+import { assertCustomerImageQuiescence } from "./customer-image-quiescence.ts";
 
 const root = resolve(import.meta.dir, "..");
 const platform = "takosumi-staging";
@@ -289,7 +290,66 @@ export async function verifiedAccountPair(get: Read, db: string, workspacePin: C
   return customerStagingAccountPair(workspacePin, connection);
 }
 
-async function inventory(get: Read, accountId: string, rawPin: Row, operation?: "code-only") {
+type CustomerPair = Awaited<ReturnType<typeof verifiedAccountPair>>;
+type StagingImageChange = { nextPin: Row };
+
+/** Both sets are independently derived from the current personal connection
+ * and its Workspace. An image change never adds a scope, moves an owner,
+ * carries a profile forward or opts in a customer. */
+export function assertCustomerImagePair(prior: CustomerPair, next: CustomerPair) {
+  const identities = [...prior, ...next].map(p => p.profileId);
+  check(prior.length === 2 && next.length === 2 && new Set(identities).size === 4 &&
+    prior[0].imageDigest !== next[0].imageDigest &&
+    prior[1].imageDigest === prior[0].imageDigest && next[1].imageDigest === next[0].imageDigest &&
+    prior[0].executorId === "customer.cloudflare" && prior[1].executorId === "customer.cloudflare.account" &&
+    prior[0].registrationScope === undefined && prior[1].registrationScope === "account" &&
+    prior.every((old, i) => isDeepStrictEqual(next[i], {
+      ...old, profileId: next[i]!.profileId, imageDigest: next[0].imageDigest,
+    })), "image_pair");
+}
+
+type HostImageChange = { accountId: string; priorDigest: string; nextDigest: string };
+
+/** A new image can change exactly two places on this private Worker.
+ * In particular the DO namespace, service and runtime settings stay put. */
+export function assertCustomerHostImageVersion(before: Active, after: Active, change: HostImageChange) {
+  const { accountId, priorDigest, nextDigest } = change;
+  check(/^[a-f0-9]{32}$/u.test(accountId) && image.test(priorDigest) && image.test(nextDigest) &&
+    priorDigest !== nextDigest, "host_image");
+  const ref = "registry.cloudflare.com/" + accountId + "/takoserver-staging-runner@";
+  const expected = structuredClone(before);
+  const prior = one(expected.bindings, "name", "CUSTOMER_RUNNER_IMAGE_DIGEST");
+  const tenant = one(expected.bindings, "name", "CUSTOMER_RUNNER_ACCOUNT_ID");
+  check(prior.type === "plain_text" && prior.text === priorDigest &&
+    tenant.type === "plain_text" && tenant.text === accountId &&
+    isDeepStrictEqual(expected.runtime.containers, [{ class_name: className, name: host,
+      images: { runner: ref + priorDigest } }]), "host_image");
+  prior.text = nextDigest;
+  expected.runtime.containers = [{ class_name: className, name: host, images: { runner: ref + nextDigest } }];
+  assertCustomerCodeOnlyVersion(expected, after, "host");
+}
+
+async function rotationFor(get: Read, db: string, pin: CustomerCloudflareRunnerEnvPin,
+  connection: ProviderConnection, rawNext: Row, web: Active, running: Active) {
+  const next = await customerStagingPin(rawNext, pin.accountId, connection);
+  const priorPair = await verifiedAccountPair(get, db, pin, connection);
+  const nextPair = await customerStagingAccountPair(next, connection);
+  assertCustomerImagePair(priorPair, nextPair);
+  // Require the same standard artifact in the serving Web release and the
+  // account-local Compute mirror. A tag or an arbitrary image is insufficient.
+  const standard = one(web.bindings, "name", "TAKOSUMI_TAKOFORM_RUNNER_IMAGE");
+  check(standard.type === "plain_text" && standard.text ===
+    "ghcr.io/takos-inc/takosumi-runner@" + next.imageDigest, "image_source");
+  assertCustomerStagingImage(running, pin.accountId, next);
+  assertCustomerStagingImage(running, pin.accountId, pin,
+    { web: web.bindings, owner: JSON.stringify(priorPair) });
+  return { priorPair, nextPair, previous: customerStagingWorkers(priorPair, db),
+    target: customerStagingWorkers(nextPair, db) };
+}
+
+export async function customerStagingInventory(
+  get: Read, accountId: string, rawPin: Row, operation?: "code-only" | StagingImageChange,
+) {
   const [web, runningCompute, scripts, applications] = await Promise.all([
     active(get, platform), active(get, compute), get("/workers/scripts").then(rows),
     get("/containers/applications").then(rows),
@@ -301,14 +361,17 @@ async function inventory(get: Read, accountId: string, rawPin: Row, operation?: 
   const db = binding.id;
   check(binding.type === "d1" && typeof db === "string" && uuid.test(db) && binding.database_id === db, "database");
   const { pin, connection } = await verifiedPin(get, accountId, rawPin, db);
-  let config = customerStagingWorkers(pin, db);
-  const mirror = config.host.containers[0]!.images.runner.image;
+  const rotation = typeof operation === "object"
+    ? await rotationFor(get, db, pin, connection, operation.nextPin, web, runningCompute)
+    : undefined;
+  let config = rotation?.previous ?? customerStagingWorkers(pin, db);
   const current = { authority: "", host: "" };
   if (scripts.some(item => item.id === authority)) {
     const version = await active(get, authority);
     const ownerPin = one(version.bindings, "name", "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER");
     if (ownerPin.text !== config.authority.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER) {
-      config = customerStagingWorkers(await verifiedAccountPair(get, db, pin, connection), db);
+      config = rotation ? { ...config, authority: rotation.target.authority }
+        : customerStagingWorkers(await verifiedAccountPair(get, db, pin, connection), db);
     }
     await verifyPrivate(get, scripts, authority, version, config.authority.vars);
     const attached = one(version.bindings, "name", "TAKOSUMI_CONTROL_DB");
@@ -318,6 +381,11 @@ async function inventory(get: Read, accountId: string, rawPin: Row, operation?: 
   }
   if (scripts.some(item => item.id === host)) {
     const version = await active(get, host);
+    if (rotation && one(version.bindings, "name", "CUSTOMER_RUNNER_IMAGE_DIGEST").text ===
+      rotation.nextPair[0].imageDigest) {
+      check(config.authority === rotation.target.authority, "image_order");
+      config = rotation.target;
+    }
     await verifyPrivate(get, scripts, host, version, config.host.vars);
     const owner = one(version.bindings, "name", "CUSTOMER_RUNNER_OWNER");
     const storage = one(version.bindings, "name", "CUSTOMER_RUNNER_DO");
@@ -325,7 +393,7 @@ async function inventory(get: Read, accountId: string, rawPin: Row, operation?: 
       owner.type === "service" && owner.environment === "production" && !owner.entrypoint &&
       storage.type === "durable_object_namespace" && storage.class_name === className &&
       typeof storage.namespace_id === "string" && /^[a-f0-9]{32}$/u.test(storage.namespace_id), "host_bindings");
-    currentImage(version, mirror);
+    currentImage(version, config.host.containers[0]!.images.runner.image);
     const app = one(applications, "name", host);
     check(app.account_id === accountId && app.scheduling_policy === "durable_object" &&
       row(app.durable_objects).namespace_id === storage.namespace_id, "application");
@@ -333,12 +401,22 @@ async function inventory(get: Read, accountId: string, rawPin: Row, operation?: 
   } else {
     check(!applications.some(item => item.name === host), "orphan_application");
   }
+  if (rotation) {
+    check(current.authority && current.host, "image_requires_existing_pair");
+    await assertCustomerImageQuiescence(get, db, rotation.priorPair, rotation.nextPair);
+    const step = config.authority !== rotation.target.authority ? "authority"
+      : config.host !== rotation.target.host ? "host" : "web";
+    return { config, current, platformVersion: web.id, computeVersion: runningCompute.id,
+      rotation: { target: rotation.target, step } };
+  }
   assertCustomerStagingImage(runningCompute, accountId, pin,
     operation === "code-only" && current.host && current.authority
       ? { web: web.bindings, owner: config.authority.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER }
       : undefined);
   return { config, current, platformVersion: web.id, computeVersion: runningCompute.id };
 }
+
+const inventory = customerStagingInventory;
 
 function committedSource(): string {
   const git = (...args: string[]) => {
@@ -353,7 +431,7 @@ function committedSource(): string {
 
 async function upload(config: { name: string }, bytes: Uint8Array, id: string, token: string,
   create?: () => Promise<void>, code?: { get: Read; role: PrivateRole; prior: Active;
-    account?: { legacy: string; pair: string } }) {
+    account?: { legacy: string; pair: string }; hostImage?: HostImageChange }) {
   const wrangler = process.env.TAKOSUMI_CONTAINER_WRANGLER;
   const tmp = process.env.TMPDIR;
   check(wrangler && isAbsolute(wrangler) && tmp && isAbsolute(tmp) &&
@@ -399,18 +477,21 @@ async function upload(config: { name: string }, bytes: Uint8Array, id: string, t
     const candidate = await versionAt(code.get, config.name, candidateId);
     check(candidate.message === "customer staging " + sha(bytes), "code_candidate_identity");
     if (code.account) assertCustomerAccountVersion(code.prior, candidate, code.account.legacy, code.account.pair);
+    else if (code.hostImage) assertCustomerHostImageVersion(code.prior, candidate, code.hostImage);
     else assertCustomerCodeOnlyVersion(code.prior, candidate, code.role);
     await create();
     const activated = run("versions", "deploy", candidateId + "@100%", "--config", "wrangler.json",
       "--message", "customer staging " + sha(bytes), "--yes");
     check(activated.status === 0, "code_activation_unknown_inspect_before_retry");
+    return candidateId;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 export async function runCustomerStaging(args: string[]) {
-  if (args[0] === "code-plan" || args[0] === "code-update") {
+  if (args[0] === "code-plan" || args[0] === "code-update" ||
+    args[0] === "image-plan" || args[0] === "image-update") {
     return runCustomerStagingCode(args);
   }
   if (args[0] === "account-plan" || args[0] === "account-update") {
@@ -481,13 +562,57 @@ export async function runCustomerStaging(args: string[]) {
   }
 }
 
-/** Refresh only the code bytes of one existing private staging Worker. The
- * bootstrap path remains create-only, and this path never creates a Worker. */
+type Inventory = Awaited<ReturnType<typeof customerStagingInventory>>;
+
+/** The authority switch closes the old host's ability to verify or launch.
+ * A registration or task that raced the last read is kept, never migrated.
+ * Reconcile it while the two sides cannot launch, before proceeding. */
+export async function readCustomerUpdate(
+  get: Read, accountId: string, pin: Row, operation: "code-only" | StagingImageChange,
+  before: Inventory, role: PrivateRole, activated: string, bundleDigest: string,
+) {
+  const rotating = typeof operation === "object";
+  try {
+    const after = await inventory(get, accountId, pin, operation);
+    const target = before.rotation?.target;
+    const config = (target ?? before.config)[role];
+    const other: PrivateRole = role === "host" ? "authority" : "host";
+    check(after.current[role] === activated && activated !== before.current[role] &&
+      after.current[other] === before.current[other] &&
+      after.platformVersion === before.platformVersion &&
+      after.computeVersion === before.computeVersion &&
+      isDeepStrictEqual(after.config, { ...before.config, [role]: config }) &&
+      (!rotating || (before.rotation?.step === role &&
+        after.rotation?.step === (role === "authority" ? "host" : "web"))), "code_incomplete");
+    const updated = await active(get, config.name);
+    check(updated.id === activated && updated.message === "customer staging " + bundleDigest, "code_identity");
+    return updated;
+  } catch (error) {
+    if (!rotating) throw error;
+    throw new Error("customer_staging_image_switched_reconcile_before_continuing");
+  }
+}
+
+function readOperatorPin(file: string) {
+  const stat = lstatSync(file);
+  check(stat.isFile() && stat.nlink === 1 && (stat.mode & 0o077) === 0 &&
+    stat.size < 16384 && !realpathSync(file).startsWith(root + sep), "operator_pin");
+  return row(JSON.parse(readFileSync(file, "utf8")));
+}
+
+/** Change code or rotate the existing image, never both in the same
+ * operation. This path cannot bootstrap a Worker or register a user. */
 export async function runCustomerStagingCode(args: string[]) {
-  const [action, roleFlag, roleValue, pinFlag, file, predecessorFlag, predecessor,
-    confirmationFlag, confirmation, reviewerFlag, reviewer] = args;
-  const plan = action === "code-plan";
-  check((plan && args.length === 5 || action === "code-update" && args.length === 11 &&
+  const [action, roleFlag, roleValue, pinFlag, file] = args;
+  const rotate = action === "image-plan" || action === "image-update";
+  const plan = action === "code-plan" || action === "image-plan";
+  const update = rotate ? "image-update" : "code-update";
+  const nextFile = rotate ? args[6] : undefined;
+  if (rotate) check(args[5] === "--next-pin" && nextFile && isAbsolute(nextFile) &&
+    nextFile !== file, "image_arguments");
+  const tail = args.slice(rotate ? 7 : 5);
+  const [predecessorFlag, predecessor, confirmationFlag, confirmation, reviewerFlag, reviewer] = tail;
+  check((plan && tail.length === 0 || action === update && tail.length === 6 &&
     predecessorFlag === "--predecessor" && uuid.test(predecessor ?? "") &&
     confirmationFlag === "--confirmation" && image.test(confirmation ?? "") &&
     reviewerFlag === "--reviewer" && /^operator:[a-zA-Z0-9._@-]{3,128}$/u.test(reviewer ?? "")) &&
@@ -495,19 +620,19 @@ export async function runCustomerStagingCode(args: string[]) {
     pinFlag === "--pin" && file && isAbsolute(file), "code_arguments");
   const role = roleValue as PrivateRole;
   try {
-    const stat = lstatSync(file);
-    check(stat.isFile() && stat.nlink === 1 && (stat.mode & 0o077) === 0 &&
-      stat.size < 16384 && !realpathSync(file).startsWith(root + sep), "operator_pin");
-    const pin = row(JSON.parse(readFileSync(file, "utf8")));
+    const pin = readOperatorPin(file);
+    const operation = nextFile ? { nextPin: readOperatorPin(nextFile) } : "code-only" as const;
     const account = process.env.CLOUDFLARE_ACCOUNT_ID;
     const token = process.env.CLOUDFLARE_API_TOKEN;
     check(account && /^[0-9a-f]{32}$/u.test(account) && account === pin.accountId &&
       token && /^[!-~]{1,4096}$/u.test(token), "credentials");
     const commit = committedSource();
     const get = reader(account, token);
-    const [bytes, before] = await Promise.all([bundle(role), inventory(get, account, pin, "code-only")]);
+    const [bytes, before] = await Promise.all([bundle(role), inventory(get, account, pin, operation)]);
     check(before.current.authority && before.current.host, "code_requires_existing_pair");
-    const config = before.config[role];
+    check(rotate ? before.rotation?.step === role : !before.rotation, "image_step");
+    const target = before.rotation?.target;
+    const config = (target ?? before.config)[role];
     const prior = await active(get, config.name);
     check(prior.id === before.current[role], "code_predecessor_changed");
     const priorMessage = reviewedPrivateBundle(prior);
@@ -515,11 +640,21 @@ export async function runCustomerStagingCode(args: string[]) {
     // even preparing an update. Every other setting is read back unchanged.
     assertCustomerCodeOnlyVersion(prior, prior, role);
     const candidateDigest = sha(bytes);
-    check(priorMessage !== "customer staging " + candidateDigest, "code_unchanged");
-    const seal = sha(stableStringify({ role, commit, candidateDigest, before, prior }));
+    const sameBundle = priorMessage === "customer staging " + candidateDigest;
+    check(rotate ? sameBundle : !sameBundle, rotate ? "image_requires_same_code" : "code_unchanged");
+    const accountChange = target && role === "authority" ? {
+      legacy: before.config.authority.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER,
+      pair: target.authority.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER,
+    } : undefined;
+    const hostImage = target && role === "host" ? {
+      accountId: account, priorDigest: before.config.host.vars.CUSTOMER_RUNNER_IMAGE_DIGEST,
+      nextDigest: target.host.vars.CUSTOMER_RUNNER_IMAGE_DIGEST,
+    } : undefined;
+    const candidate = { get, role, prior, account: accountChange, hostImage };
+    const seal = sha(stableStringify({ update, role, commit, candidateDigest, before, prior }));
     if (plan) {
-      await upload(config, bytes, account, token, undefined, { get, role, prior });
-      return console.log(JSON.stringify({ action: "code-update", role, commit,
+      await upload(config, bytes, account, token, undefined, candidate);
+      return console.log(JSON.stringify({ action: update, role, commit,
         predecessor: prior.id, priorBundle: priorMessage.slice("customer staging ".length),
         candidateBundle: candidateDigest, confirmation: seal }));
     }
@@ -531,23 +666,17 @@ export async function runCustomerStagingCode(args: string[]) {
     try {
       const preflight = async () => {
         check(committedSource() === commit &&
-          isDeepStrictEqual(await inventory(get, account, pin, "code-only"), before) &&
+          isDeepStrictEqual(await inventory(get, account, pin, operation), before) &&
           isDeepStrictEqual(await active(get, config.name), prior), "code_drift");
       };
-      await upload(config, bytes, account, token, preflight, { get, role, prior });
-      const after = await inventory(get, account, pin, "code-only");
-      const other: PrivateRole = role === "host" ? "authority" : "host";
-      check(after.current[role] && after.current[role] !== prior.id &&
-        after.current[other] === before.current[other] &&
-        after.platformVersion === before.platformVersion &&
-        after.computeVersion === before.computeVersion &&
-        isDeepStrictEqual(after.config, before.config), "code_incomplete");
-      const updated = await active(get, config.name);
-      check(updated.id === after.current[role] &&
-        updated.message === "customer staging " + candidateDigest, "code_identity");
-      assertCustomerCodeOnlyVersion(prior, updated, role);
+      const activated = await upload(config, bytes, account, token, preflight, candidate);
+      check(activated, "code_activation_unknown_inspect_before_retry");
+      const updated = await readCustomerUpdate(get, account, pin, operation, before, role, activated, candidateDigest);
+      if (accountChange) assertCustomerAccountVersion(prior, updated, accountChange.legacy, accountChange.pair);
+      else if (hostImage) assertCustomerHostImageVersion(prior, updated, hostImage);
+      else assertCustomerCodeOnlyVersion(prior, updated, role);
       console.log(JSON.stringify({ stage: role, predecessor: prior.id,
-        version: updated.id, bundle: candidateDigest, status: "private-code-ready",
+        version: updated.id, bundle: candidateDigest, status: rotate ? "private-image-ready" : "private-code-ready",
         reviewer, commit, confirmation: seal }));
     } finally {
       rmdirSync(lock);

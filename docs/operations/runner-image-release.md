@@ -63,6 +63,58 @@ standard Runner. It never changes a running host or publishes a Git release.
    If the tag exists, never overwrite it. A missing result or digest mismatch
    must keep the previous image active until reconciled.
 
+### Rotate an attached staging customer image
+
+Use the existing staging customer Container surface. The image of an
+enrolled customer host stays pinned when Takoserver updates its own
+Compute deployment. For code-only maintenance, compare each service
+against its own pin and keep all bindings and runtime settings unchanged.
+
+For an image update, keep the current operator pin and a separate candidate
+pin outside the repository. Use the same customer, verified connection and
+Workspace. Derive the new profile IDs from the connection revision and
+the new image digest. The standard Web runner, active Compute image and
+mirrored image in the same Cloudflare account must agree on the candidate
+digest. Preserve both the Workspace and personal options.
+
+1. Reconcile running tasks, uncertain results and outstanding approvals.
+   The customer retires existing registrations from settings. An operator
+   cannot transfer consent or remove a registration through this operation.
+   Use fresh target profiles with no registration or run history. Read
+   the current state again immediately before changing the authority.
+2. If code has changed, review and deploy that code separately while the
+   old pair is intact. An image update requires unchanged code. Run each
+   step with a clean reviewed commit and the private pin files.
+
+```sh
+bun run deploy -- takosumi-customer-container-staging image-plan \
+  --role authority --pin "$CURRENT_PIN" --next-pin "$NEXT_PIN"
+bun run deploy -- takosumi-customer-container-staging image-update \
+  --role authority --pin "$CURRENT_PIN" --next-pin "$NEXT_PIN" \
+  --predecessor "$VERSION" --confirmation "$REVIEWED_PLAN" --reviewer "$REVIEWER"
+```
+
+3. Inspect the serving authority and repeat both commands for `--role host`
+   using the host's own predecessor and plan. Only the authority's pin and
+   then the host's digest and matching Container image can change. Keep
+   the same Durable Object namespace, storage, private routes and owner.
+4. Use the existing `takosumi-platform-staging-customer-runner` surface
+   after both dependencies serve the new pins. Replace only the two profile
+   IDs, their digest and their positions in the enabled list. Changing Web
+   defaults, the connection or who pays requires a different operation.
+5. The customer registers the replacement option, accepts its costs and
+   selects it in settings. A new run needs new evidence and approval.
+   Check the actual launch and the user's app before reporting success.
+
+Switching the authority first prevents the old host from verifying new
+requests. The initial D1 check alone cannot exclude a concurrent action.
+If a registration or launch raced the switch, the readback reports
+`customer_staging_image_switched_reconcile_before_continuing` and the
+host cannot advance. Keep the registration and resolve any pending work.
+Re-read both serving versions, registrations and active tasks before
+continuing from the first incomplete step. Never infer success from an upload or roll back to reactivate an old
+registration. Do not repeat a task whose outcome is unknown.
+
 ## Source and configuration gates
 
 Build, reconciliation, journal recovery, and activation verification require

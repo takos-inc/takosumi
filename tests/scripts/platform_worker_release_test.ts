@@ -2463,6 +2463,39 @@ function customerRunnerAccountFixture() {
   return { previous: original.target, target, workspacePin: original.pin, accountPin };
 }
 
+test("customer Runner paired rotation changes only both fresh profiles and the serving image digest", () => {
+  const { target: previous, workspacePin, accountPin } = customerRunnerAccountFixture();
+  const nextDigest = executionHostFixture().reviewedImage.split("@")[1]!;
+  const workspaceNext = { ...workspacePin, profileId: `oci-${"c".repeat(64)}`,
+    imageDigest: nextDigest };
+  const accountNext = { ...accountPin, profileId: `oci-${"d".repeat(64)}`,
+    imageDigest: nextDigest };
+  const nextPins = [workspaceNext, accountNext];
+  const target = previous
+    .replace(JSON.stringify([workspacePin, accountPin]), JSON.stringify(nextPins))
+    .replace(`opentofu-default,${workspacePin.profileId},${accountPin.profileId}`,
+      `opentofu-default,${workspaceNext.profileId},${accountNext.profileId}`);
+  expect(customerRunnerPredecessorSource(target, previous)).toBe(previous);
+  expect(customerRunnerPinsFromConfig(Bun.TOML.parse(target), "staging")).toEqual(nextPins);
+  const withPins = (pins: unknown) => target.replace(JSON.stringify(nextPins), JSON.stringify(pins));
+  for (const invalid of [
+    withPins([workspacePin, accountNext]),
+    withPins([workspaceNext, accountPin]),
+    withPins([workspaceNext, { ...accountNext, profileId: workspacePin.profileId }]),
+    withPins([{ ...workspaceNext, profileId: accountPin.profileId }, accountNext]),
+    withPins([{ ...workspaceNext, imageDigest: workspacePin.imageDigest }, accountNext]),
+    withPins([workspaceNext, { ...accountNext, imageDigest: accountPin.imageDigest }]),
+    withPins([workspaceNext, { ...accountNext, connectionId: "conn_changed" }]),
+    withPins([workspaceNext]),
+    target.replace(nextDigest, `sha256:${"f".repeat(64)}`),
+    target.replace(`opentofu-default,${workspaceNext.profileId},${accountNext.profileId}`,
+      `opentofu-default,${workspacePin.profileId},${accountNext.profileId}`),
+    target.replace('service = "takosumi-customer-container-staging"', 'service = "other"'),
+    target.replace("[vars]\n", '[vars]\nOTHER = "changed"\n'),
+    previous,
+  ]) expect(() => customerRunnerPredecessorSource(invalid, previous)).toThrow();
+});
+
 test("customer Runner personal extension preserves the exact Workspace pin and private Host", () => {
   const { previous, target, workspacePin, accountPin } = customerRunnerAccountFixture();
   expect(customerRunnerPredecessorSource(target, previous)).toBe(previous);
@@ -2581,6 +2614,24 @@ test("customer Runner dependency versions match both serving Workers and the Pla
     .toThrow("dependency_invalid");
   expect(() => assertCustomerRunnerDependencyVersions({ ...pairedProof,
     pin: [account.accountPin, account.workspacePin] as const })).toThrow("dependency_invalid");
+  const newDigest = executionHostFixture().reviewedImage.split("@")[1]!;
+  const rotated = [{ ...account.workspacePin, profileId: `oci-${"c".repeat(64)}`,
+    imageDigest: newDigest }, { ...account.accountPin, profileId: `oci-${"d".repeat(64)}`,
+    imageDigest: newDigest }] as const;
+  const rotatedHost = { ...host, resources: { ...host.resources,
+    script_runtime: { containers: [{ ...host.resources.script_runtime.containers[0],
+      images: { runner: `registry.cloudflare.com/${pin.accountId}/takoserver-staging-runner@${newDigest}` } }] },
+    bindings: host.resources.bindings.map(entry => entry.name === "CUSTOMER_RUNNER_IMAGE_DIGEST"
+      ? { ...entry, text: newDigest } : entry) } };
+  const rotatedAuthority = { ...authority, resources: { ...authority.resources,
+    bindings: authority.resources.bindings.map(entry => entry.name === "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER"
+      ? { ...entry, text: JSON.stringify(rotated) } : entry) } };
+  const rotatedProof = { ...proof, pin: rotated, host: rotatedHost, authority: rotatedAuthority };
+  expect(() => assertCustomerRunnerDependencyVersions(rotatedProof)).not.toThrow();
+  expect(() => assertCustomerRunnerDependencyVersions({ ...rotatedProof, host }))
+    .toThrow("dependency_invalid");
+  expect(() => assertCustomerRunnerDependencyVersions({ ...rotatedProof, authority: pairedAuthority }))
+    .toThrow("dependency_invalid");
   for (const wrong of [
     { ...proof, host: { ...host, resources: { ...host.resources, script_runtime: {
       containers: [{ ...host.resources.script_runtime.containers[0], images: { runner: "foreign" } }],
