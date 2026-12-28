@@ -828,6 +828,7 @@ function requiresSharedAuthRead(request: Request, url: URL): boolean {
   }
   const path = url.pathname;
   return path === "/api/v1/apps" || path === "/api/v1/dashboard/bootstrap" ||
+    (path === "/api/v1/install-plans/runner-preference" && url.search === "?selection=current") ||
     path === "/api/v1/usage" || path === "/api/v1/credential-recipes" ||
     (path === "/api/v1/connections" && !url.searchParams.has("workspaceId")) ||
     (path === "/api/v1/ownership-transfers" && url.searchParams.get("state") === "pending") ||

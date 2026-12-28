@@ -2364,6 +2364,28 @@ test("D1 revision Plan lookup does not treat an absent SELECT result array as no
   await expect(store.revisionForPlanRun("cap_fixture", "ws_fixture", "plan_fixture")).rejects.toThrow("did not return rows");
 });
 
+test("a warm D1 store remembers a present preference table, never an actor's selection", async () => {
+  const db = new SqliteFakeD1();
+  const store = new D1GitInstallPlanStore(db);
+  const prepare = db.prepare.bind(db);
+  let checks = 0;
+  db.prepare = (sql) => {
+    if (sql.includes("sqlite_master") && sql.includes("install_runner_preferences")) checks++;
+    return prepare(sql);
+  };
+  expect(await store.supportsRunnerPreferences()).toBe(false);
+  await db.exec("CREATE TABLE install_runner_preferences (actor_subject TEXT, scope_key TEXT, revision INTEGER, runner_profile_id TEXT, PRIMARY KEY(actor_subject, scope_key))");
+  expect(await store.supportsRunnerPreferences()).toBe(true);
+  expect(await store.readRunnerPreference("actor")).toEqual({ revision: 0, runnerProfileId: null });
+  await store.saveRunnerPreference({ actorSubject: "actor", expectedRevision: 0, runnerProfileId: "runner_one" });
+  expect(await store.supportsRunnerPreferences()).toBe(true);
+  expect(await store.readRunnerPreference("actor")).toEqual({ revision: 1, runnerProfileId: "runner_one" });
+  expect(checks).toBe(2);
+  await db.exec("DROP TABLE install_runner_preferences");
+  await expect(store.readRunnerPreference("actor")).rejects.toThrow();
+  expect(await new D1GitInstallPlanStore(db).supportsRunnerPreferences()).toBe(false);
+});
+
 test("Runner preference persistence has scoped revision CAS parity", async () => {
   const postgres = await PGliteSqlClient.create();
   const d1 = new SqliteFakeD1();

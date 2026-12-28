@@ -47,7 +47,9 @@ export async function readInstallRunnerSettings(
   let body: Partial<ListOpenGitInstallPlansResponse>;
   try {
     body = await controlFetch<Partial<ListOpenGitInstallPlansResponse>>(
-      `${BASE}/install-plans/runner-preference${query}`, { ...scope, cache: "no-store" },
+      `${BASE}/install-plans/runner-preference${query}`, {
+        ...scope, cache: "no-store", reuseRecentSharedAuthProbe: selection === "current",
+      },
     );
   } catch (error) {
     if (!isMissingControlRoute(error)) throw error;

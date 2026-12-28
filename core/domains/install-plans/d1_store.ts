@@ -66,14 +66,21 @@ interface GitInstallPlanD1Row {
 export class D1GitInstallPlanStore implements GitInstallPlanStore {
   readonly durable = true;
   readonly #db: GitInstallPlanD1Database;
+  #runnerPreferencesInstalled = false;
 
   constructor(db: GitInstallPlanD1Database) {
     this.#db = db;
   }
 
   async supportsRunnerPreferences(): Promise<boolean> {
+    // The migration is additive. Recheck an absent table on the next call.
+    // Never cache the actor's choice. If a restore drops the table, the live
+    // read or save must fail, not silently use a different execution target.
+    if (this.#runnerPreferencesInstalled) return true;
     const row = await this.#db.prepare("select name from sqlite_master where type = 'table' and name = 'install_runner_preferences'").first<{ name: string }>();
-    return row !== null;
+    if (row?.name !== "install_runner_preferences") return false;
+    this.#runnerPreferencesInstalled = true;
+    return true;
   }
 
   async readRunnerPreference(actorSubject: string, workspaceId?: string): Promise<RunnerPreference> {

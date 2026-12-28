@@ -68,6 +68,24 @@ test("home app projection keeps authorized launcher facts without unrelated mana
   expect(counts.listCapsuleInterfaceLinks ?? 0).toBe(0);
   expect(counts.listProviderCapsuleInterfaceLinks ?? 0).toBe(0);
 
+  trace(operations.interfaces, "listAuthorizedUiSurfaceCandidatesForPrincipalPage");
+  const expectStoreState = async (state: string) => {
+    const before = { ...counts };
+    const target = new URL("https://app.fixture.invalid/api/v1/apps?projection=installed");
+    const inventory = await handleAuthenticatedControlRoute({
+      request: new Request(target), url: target, store, operations, subject: "home-owner", credential: "session",
+    });
+    expect(inventory?.status).toBe(200);
+    expect(await inventory!.json()).toMatchObject({
+      projection: "installed", complete: true, installedApps: [{ capsuleId: capsule.id, state }],
+    });
+    for (const key of ["uninstallAdmission", "listProviderCapsuleInterfaceLinks",
+      "listAuthorizedUiSurfaceCandidatesForPrincipalPage"]) {
+      expect(counts[key] ?? 0, key).toBe(before[key] ?? 0);
+    }
+  };
+  await expectStoreState("installed");
+
   const invalidUrl = new URL("https://app.fixture.invalid/api/v1/apps?projection=other");
   const invalid = await handleAuthenticatedControlRoute({
     request: new Request(invalidUrl), url: invalidUrl, store, operations,
@@ -100,6 +118,7 @@ test("home app projection keeps authorized launcher facts without unrelated mana
     apps: [{ capsuleId: capsule.id, state: "needs_attention", primaryAction: "fix_connection" }],
   });
 
+  await expectStoreState("needs_attention");
   await ledger.putInstallConfig({
     ...installConfig,
     requiredInterfaces: [{
@@ -131,4 +150,5 @@ test("home app projection keeps authorized launcher facts without unrelated mana
   expect(await dependency!.json()).toMatchObject({
     apps: [{ capsuleId: capsule.id, state: "needs_attention", primaryAction: "fix_interface_link" }],
   });
+  await expectStoreState("needs_attention");
 });

@@ -315,6 +315,7 @@ test("a shared-profile dashboard read cannot use an ordinary Accounts session af
   for (const path of [
     url,
     "https://app.takosumi.test/api/v1/apps?q=office",
+    "https://app.takosumi.test/api/v1/install-plans/runner-preference?selection=current",
     "https://app.takosumi.test/api/v1/capsules/cap_fixture/state-versions",
     "https://app.takosumi.test/api/v1/capsules/cap_fixture/activity?limit=100",
     "https://app.takosumi.test/api/v1/ui-surfaces?capsuleId=cap_fixture",

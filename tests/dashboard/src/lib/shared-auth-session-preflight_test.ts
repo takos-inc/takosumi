@@ -19,6 +19,7 @@ import {
   listProviderConnectionsWithSignal,
   resetAppOwnershipCache,
 } from "../../../../dashboard/src/lib/control-api.ts";
+import { readInstallRunnerSettings } from "../../../../dashboard/src/lib/control-api-install-profiles.ts";
 import { apiFetch } from "../../../../dashboard/src/views/account/lib/http.ts";
 import { loadCommercialBillingTransactions } from "../../../../dashboard/src/lib/commercial-billing.ts";
 import { listWorkspacesCached, clearWorkspaceListCache } from "../../../../dashboard/src/lib/workspace-list.ts";
@@ -546,6 +547,35 @@ test("session bootstrap and app list reads share a recent availability observati
       apps: [], appliedQuery: "storage",
     });
     expect(calls.slice(-2)).toEqual([healthPath, "/api/v1/apps?q=storage"]);
+  } finally {
+    time.mockRestore();
+  }
+});
+
+test("selected execution settings keep the live GET and require a verified shared response", async () => {
+  const selected = "/api/v1/install-plans/runner-preference?selection=current";
+  const calls: string[] = [];
+  let marked = true;
+  const time = jest.spyOn(Date, "now").mockReturnValue(32_000);
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    calls.push(path);
+    if (path === healthPath) return Response.json({ authenticated: true });
+    expect(path).toBe(selected);
+    expect(init?.method).toBe("GET");
+    expect(init?.cache).toBe("no-store");
+    expect(new Headers(init?.headers).get("x-takosumi-shared-auth-read")).toBe("1");
+    return Response.json({ runnerProfileIds: ["current"] }, {
+      headers: marked ? { "x-takosumi-shared-auth-read": "1" } : {},
+    });
+  }) as typeof fetch;
+  try {
+    await probeInitialSharedAuthSession();
+    expect((await readInstallRunnerSettings(undefined, {}, "current")).profiles).toEqual([{ id: "current" }]);
+    marked = false;
+    await expect(readInstallRunnerSettings(undefined, {}, "current")).rejects.toMatchObject({ status: 503 });
+    expect(calls).toEqual([healthPath, selected, selected]);
+    expect(canReuseRecentSharedAuthProbe()).toBe(false);
   } finally {
     time.mockRestore();
   }

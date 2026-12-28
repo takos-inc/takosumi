@@ -121,7 +121,16 @@ async function fixture(options: {
     expect(response.status).toBe(200);
     return ((await response.json()) as { app: CapsuleAppView }).app;
   }
-  return { ledger, core, seeded, request, app, owner, stranger, interfaceStores, accounts, operations };
+  async function storeState() {
+    const url = new URL(`${ORIGIN}/api/v1/apps?projection=installed`);
+    const response = await handleControlRoute({
+      request: new Request(url, { headers: { cookie: owner } }), url, store: accounts, operations,
+    });
+    expect(response?.status).toBe(200);
+    const body = await response!.json() as { installedApps: { capsuleId: string; state: string }[] };
+    return body.installedApps.find((item) => item.capsuleId === CAPSULE)?.state;
+  }
+  return { ledger, core, seeded, request, app, storeState, owner, stranger, interfaceStores, accounts, operations };
 }
 
 async function configureManagedOidc(
@@ -828,6 +837,7 @@ test("cancelled recovery Plan leaves the current State's failed first Apply avai
     latestRun: { id: retryPlanId, type: "plan", status: "cancelled" },
     problems: [{ code: "run_failed", runId: firstApplyId, runType: "apply" }],
   });
+  expect(await h.storeState()).toBe(app.state);
   await h.ledger.putPlanRun({ ...(await h.ledger.getPlanRun(retryPlanId))!,
     auditEvents: [] });
   const unsafe = await h.app();
@@ -2064,6 +2074,7 @@ test("a scheduled uninstall the finalizer blocked before teardown needs the pers
       scheduled: { phase: "scheduled", blocked: true, cancellable: true },
     },
   });
+  expect(await h.storeState()).toBe(app.state);
   // The view's "cancellable" is the cancel command's own answer.
   expect((await h.request("/cancel-uninstall", h.owner, "POST")).status).toBe(200);
   expect((await h.app()).state).toBe("installed");

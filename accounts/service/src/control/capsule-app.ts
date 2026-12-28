@@ -266,6 +266,25 @@ export async function readCapsuleAppSummaries(
   return readCapsuleAppSummaryPage(ctx, capsules, now, preloadedConfigs, false);
 }
 
+/** The Store shows state before a separate authorized launcher read. Never
+ * return a screen or action derived without that read. */
+export async function readInstalledAppStates(
+  ctx: ControlDispatchContext,
+  capsules: readonly Capsule[],
+  now: number,
+  configs: ReadonlyMap<string, InstallConfig>,
+) {
+  const inventory = appReadInventory(ctx.operations, "workspace");
+  const rows = await Promise.all(capsules.map(async (capsule) => {
+    const value = configs.get(capsule.installConfigId);
+    if (!value) return undefined;
+    const { view } = await readAppOverview(ctx, capsule, now, Promise.resolve({ value, failed: false }),
+      inventory, { projection: "installed" });
+    return [capsule.id, view.state] as const;
+  }));
+  return new Map(rows.filter((row) => row !== undefined));
+}
+
 /** Home skips management inventory. Only a draft needs the discard safety check. */
 export async function readCapsuleAppHomeSummaries(
   ctx: ControlDispatchContext,
@@ -299,7 +318,7 @@ async function readCapsuleAppSummaryPage(
     const config = batch
       ? batch.then((result) => ({ value: result.value?.get(capsule.installConfigId), failed: result.failed || !result.value?.has(capsule.installConfigId) }))
       : optional(() => configs.getInstallConfig(capsule.installConfigId));
-    const { view } = await readAppOverview(ctx, capsule, now, config, inventory, { homeProjection });
+    const { view } = await readAppOverview(ctx, capsule, now, config, inventory, homeProjection ? { projection: "home" } : undefined);
     return {
       capsuleId: view.capsuleId,
       name: view.name,
@@ -493,7 +512,7 @@ async function readAppOverview(
   now: number,
   config: Promise<Optional<InstallConfig>>,
   inventory: AppReadInventory,
-  options?: { readonly owner?: AppAccess; readonly includeDrift?: boolean; readonly homeProjection?: boolean },
+  options?: { readonly owner?: AppAccess; readonly includeDrift?: boolean; readonly projection?: "home" | "installed" },
 ): Promise<{
   view: Omit<CapsuleAppView, "version">;
   linkedApps: ReadonlyMap<string, Capsule>;
@@ -533,7 +552,7 @@ async function readAppOverview(
           },
         ),
         readConnectionIssues(operations, capsule, inventory, now),
-        options?.homeProjection && applied
+        options?.projection && applied
           ? Promise.resolve<UninstallAdmission>({ schedule: false, cancel: false })
           : readUninstallAdmission(operations, capsule, applied),
         !applied && capsule.status === "pending"
@@ -560,7 +579,7 @@ async function readAppOverview(
     managed && ctx.appSignInIssuer
       ? config.then(({ value }) => appSignInMismatch(ctx, capsule, value))
       : Promise.resolve<Optional<boolean>>({ failed: false }),
-    managed &&
+    managed && options?.projection !== "installed" &&
       (capsule.status === "active" || capsule.status === "stale")
       ? optional(() => readScreens(ctx, capsule))
       : Promise.resolve<Optional<readonly CapsuleAppScreen[]>>({
@@ -586,11 +605,13 @@ async function readAppOverview(
           failed: false,
         }),
   ]);
-  const revisionHint = options?.homeProjection
+  const revisionHint = options?.projection
     ? { value: undefined, failed: false }
     : await optional(() => readFailedRevisionPlanHint(ctx, capsule, latestRun));
   if (revisionHint.failed) incomplete.add("version");
-  const currentStateFailedApply = !options?.homeProjection && latestRun &&
+  // A cancelled recovery Plan can still refer to a failed Apply. This affects
+  // Store state even though the inventory never includes the review itself.
+  const currentStateFailedApply = options?.projection !== "home" && latestRun &&
     endedCurrentStateRetryPlanHint(capsule, latestRun)
     ? await optional(() => readCurrentStateFailedApply(operations, capsule, latestRun))
     : { value: undefined, failed: false };
@@ -601,7 +622,7 @@ async function readAppOverview(
     incomplete.add("screen_problems");
   }
   if (signIn.failed) incomplete.add("identity");
-  const links = options?.homeProjection
+  const links = options?.projection
     ? installConfig.value
       ? await optional(() => readAppLinks(ctx, capsule, installConfig.value?.requiredInterfaces ?? [], { homeProjection: true }))
       : { failed: true } as const

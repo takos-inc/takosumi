@@ -1257,6 +1257,7 @@ test("guarded shared-auth GET allowlist covers app, runs, usage, credential-reci
   const env = configured(rpc) as CloudflareWorkerEnv;
 
   const allowlistedPaths = [
+    "/api/v1/install-plans/runner-preference?selection=current",
     `/api/v1/capsules/${capsule.id}/app`,
     `/api/v1/capsules/${capsule.id}/runs?limit=5`,
     "/api/v1/usage?limit=5",
@@ -1315,6 +1316,9 @@ test("guarded shared-auth GET allowlist covers app, runs, usage, credential-reci
     ["GET", `/api/v1/connections/${connection.id}/usage/extra`],
     ["GET", "/api/v1/usage/extra"],
     ["GET", "/api/v1/credential-recipes/extra"],
+    ["GET", "/api/v1/install-plans/runner-preference"],
+    ["GET", "/api/v1/install-plans/runner-preference?selection=current&selection=current"],
+    ["POST", "/api/v1/install-plans/runner-preference?selection=current"],
   ] as const) {
     const response = await handlePlatformSharedAuthControlRequest(
       request(path, { method, headers: { cookie, origin, [marker]: "1" } }),
