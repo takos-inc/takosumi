@@ -10,7 +10,7 @@
  *   details stay inside a subtle collapsed link/disclosure.
  */
 import "./app-page-panes.css";
-import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, type JSX, Match, Show, Switch } from "solid-js";
 import { ExternalLink } from "lucide-solid";
 import type { DestroyProviderConnectionReplacement } from "takosumi-contract";
 import { Button } from "../../components/ui/index.ts";
@@ -152,6 +152,27 @@ export default function AppAttentionSection(props: {
   readonly actions: AttentionActions;
 }): JSX.Element {
   const app = () => props.app;
+  const [supportReferenceStatus, setSupportReferenceStatus] = createSignal<"copied" | "select" | undefined>();
+  let supportReferenceField: HTMLTextAreaElement | undefined;
+  // Keep each value on one line, including pasted names with line separators
+  // or text-direction controls. Never put the reference into the support URL.
+  const supportReference = () => [
+    [t("app.problem.signInReferenceName"), props.displayName],
+    [t("app.problem.signInReferenceAppId"), app().capsuleId],
+    [t("app.problem.signInReferenceWorkspaceId"), app().workspaceId],
+  ].map(([label, value]) => label + "  " +
+    (value ?? "").replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, " ").trim()).join("\n");
+  const copySupportReference = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(supportReference());
+      setSupportReferenceStatus("copied");
+    } catch {
+      supportReferenceField?.focus();
+      supportReferenceField?.select();
+      setSupportReferenceStatus("select");
+    }
+  };
   const first = () => primaryProblem(app());
   /** True when this card's action matches the server's primary action. */
   const isPrimary = (problem: CapsuleAppProblem, action: CapsuleAppAction | undefined) => {
@@ -596,6 +617,29 @@ export default function AppAttentionSection(props: {
           <p>{t("app.problem.errorHint")}</p>
         </Match>
       </Switch>
+      <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>
+        <details class="ap-problem-details" data-testid="sign-in-support-reference">
+          <summary>{t("app.problem.signInReferenceTitle")}</summary>
+          <div class="ap-problem-details-body">
+            <p>{t("app.problem.signInReferenceHint")}</p>
+            <textarea
+              ref={supportReferenceField}
+              readOnly
+              rows={4}
+              value={supportReference()}
+              aria-label={t("app.problem.signInReferenceTitle")}
+              style={{ width: "100%", "box-sizing": "border-box" }}
+            />
+            <Button variant="secondary" type="button" onClick={() => void copySupportReference()}>
+              {t("app.problem.signInReferenceCopy")}
+            </Button>
+            <Show when={supportReferenceStatus()}>
+              {(status) => <p role="status">{t(status() === "copied"
+                ? "app.problem.signInReferenceCopied" : "app.problem.signInReferenceSelect")}</p>}
+            </Show>
+          </div>
+        </details>
+      </Show>
       <div class="ap-row-actions">
         {actionButton(problem(), lead)}
         <Show when={problem().code === "oidc_issuer_mismatch" && app().viewerRole === "owner"}>

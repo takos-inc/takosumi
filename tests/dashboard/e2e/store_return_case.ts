@@ -1466,6 +1466,9 @@ export function registerStoreReturnCases(mode: string): void {
       await page.goto("/new");
       const notice = page.getByTestId("store-partial-results");
       await expect(notice).toBeVisible();
+      await expect(notice).toContainText("Additional store unavailable");
+      await expect(notice).toContainText(new URL(origin).host);
+      await expect(notice).not.toContainText("/tcs-fixture/");
       const target = page.getByRole("button", { name: "Needle alpha app 01", exact: true });
       await target.click();
       await expect.poll(fixture.detailReads).toBe(1);

@@ -114,6 +114,10 @@ const STR = {
     ja: "一部の結果です。「{stores}」のアプリは取得できませんでした。",
     en: "Partial results: apps from {stores} could not be loaded.",
   },
+  additionalOutage: {
+    ja: "追加したストア「{stores}」に接続できません。ほかのストアのアプリを表示しています。",
+    en: "Additional store unavailable ({stores}). You can still browse other stores.",
+  },
   additionalStore: { ja: "追加したストア", en: "Additional store" },
   retry: { ja: "再試行", en: "Retry" },
   reload: { ja: "再読み込み", en: "Reload" },
@@ -719,7 +723,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       } catch { /* An old saved entry may no longer parse. */ }
       return s("additionalStore", props.locale);
     });
-    return s("partialOutage", props.locale).replace("{stores}", Array.from(new Set(labels)).join(props.locale === "ja" ? "、" : ", "));
+    const kind = health().failed.some(item => item.isDefault) ? "partialOutage" : "additionalOutage";
+    return s(kind, props.locale).replace("{stores}", () => Array.from(new Set(labels)).join(props.locale === "ja" ? "、" : ", "));
   };
 
   // Search is deliberately local. Store discovery only needs the canonical

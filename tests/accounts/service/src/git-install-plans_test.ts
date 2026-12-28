@@ -963,6 +963,53 @@ test("settings preserve local-only choices on older stores and deny a session re
   expect(await denied.text()).not.toContain("review-stale");
 });
 
+test("Runner settings start catalog and preference reads together, then price only after current access", async () => {
+  for (const path of [
+    "/api/v1/install-plans/runner-preference",
+    "/api/v1/workspaces/ws_install/install-plans/runner-preference",
+  ]) {
+    const fixture = installFixture();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let catalogStarted!: () => void;
+    const catalogRead = new Promise<void>((resolve) => { catalogStarted = resolve; });
+    let preferenceStarted!: () => void;
+    const preferenceRead = new Promise<void>((resolve) => { preferenceStarted = resolve; });
+    let priceReads = 0;
+    fixture.operations.listRunnerProfiles = async () => {
+      catalogStarted();
+      await gate;
+      return { runnerProfiles: [{ id: "paid", lifecycle: { state: "active" },
+        availability: { state: "available" } }], operatorRunnerProfileIds: ["paid"] } as
+        Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>;
+    };
+    fixture.operations.gitInstallPlans.supportsRunnerPreferences = async () => {
+      preferenceStarted();
+      await gate;
+      return true;
+    };
+    fixture.operations.readOperatorInstallExecutionReview = async () => {
+      priceReads++;
+      return { status: "ready", priceReviewId: "review-settings-current-01" };
+    };
+    const pending = fixture.requestAsSession(path);
+    const concurrent = await Promise.race([
+      Promise.all([catalogRead, preferenceRead]).then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 1_000)),
+    ]);
+    expect(priceReads).toBe(0);
+    release();
+    expect(concurrent).toBe(true);
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+      runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "review-settings-current-01" } },
+    });
+    expect(priceReads).toBe(1);
+  }
+});
+
 test("Runner settings sync per account and Workspace and stay pinned across a replay", async () => {
   const fixture = installFixture();
   const account = "/api/v1/install-plans";

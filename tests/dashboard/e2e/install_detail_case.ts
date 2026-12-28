@@ -4555,6 +4555,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.log.creates).toHaveLength(0);
       expect(f.mutations).not.toContain(applyMutation);
       await page.screenshot({ path: test.info().outputPath("paid-preparation-light-320-200.png") });
+      await expandDetails(page, "install-source-fields");
+      await expect(page.locator(".iv-install-facts")).toBeVisible();
+      await expectNoHorizontalOverflow(page, "installation terms at 320px and 200% text");
     });
 
     test("customer execution starts on explicit Install without a paid review or upsell", async ({ page }) => {
@@ -4722,6 +4725,23 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(install).not.toHaveAccessibleDescription(/Takoserver|\$0\.20|\$2/u);
         await expandDetails(page, "install-source-fields");
         await expect(settings).toContainText("A new app will be created");
+        const facts = settings.locator(".iv-install-facts");
+        await expect(facts.getByRole("term")).toHaveCount(3);
+        await expect(facts).toContainText("Hosting usage is billed separately on the same account");
+        await expect(facts).not.toContainText("Runs on Takoserver. Takoserver bills for execution.");
+        if (scenario === "candidate") {
+          const version = settings.getByRole("group", { name: "Version", exact: true });
+          const selected = version.getByRole("button", { name: "Staging version", exact: true });
+          await expect(selected).toHaveAttribute("aria-pressed", "true");
+          await captureInstallState(page, "install-cost-settings");
+          await version.getByRole("button", { name: "Development preview", exact: true }).click();
+          await expect(selected).toHaveAttribute("aria-pressed", "false");
+          await expect(install).toHaveCount(0);
+          await selected.click();
+          await expect(selected).toHaveAttribute("aria-pressed", "true");
+          await expect(install).toBeEnabled();
+          expect(f.attempts.log.creates).toHaveLength(0);
+        }
         await expect(settings.locator("#iv-preparation-price")).toBeVisible();
         await expect(settings).toContainText("Preparation and installation each cost up to $0.10");
         await expect(settings).toContainText("$2 monthly fee is charged once per organization");

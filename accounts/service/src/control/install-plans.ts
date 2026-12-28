@@ -868,23 +868,33 @@ async function installRunnerSettings(
   ctx: ControlDispatchContext,
   workspaceId?: string,
 ): Promise<Omit<ListOpenGitInstallPlansResponse, "installPlans"> | Response> {
-  const { ids: runnerProfileIds, names, images, operatorIds, customerIds } = await selectableRunners(ctx, workspaceId);
+  const catalogRead = selectableRunners(ctx, workspaceId);
+  let catalog: Awaited<typeof catalogRead>;
   let preference;
   let defaultRunnerAvailable;
   let runnerExecutionReviews: Readonly<Record<string, OperatorInstallExecutionReview>> | undefined;
   if (canUseRunnerPreference(ctx)) {
     try {
-      preference = await readRunnerPreference(ctx, workspaceId);
-      defaultRunnerAvailable = ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject);
-      const denied = await recheckRunnerSettingsAccess(ctx, workspaceId);
+      // Catalog, preference and admission are independent reads. The current
+      // access check must finish before any price review, and the final check
+      // below still fences a session or membership revoked during that review.
+      const [selected, saved, denied] = await Promise.all([
+        catalogRead,
+        readRunnerPreference(ctx, workspaceId),
+        recheckRunnerSettingsAccess(ctx, workspaceId),
+      ]);
       if (denied) return denied;
-      runnerExecutionReviews = await operatorExecutionReviews(ctx, workspaceId, operatorIds ?? []);
+      catalog = selected;
+      preference = saved;
+      defaultRunnerAvailable = ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject);
+      runnerExecutionReviews = await operatorExecutionReviews(ctx, workspaceId, catalog.operatorIds ?? []);
       const stale = await recheckRunnerSettingsAccess(ctx, workspaceId);
       if (stale) return stale;
     } catch {
       return runnerSettingsUnavailable(ctx);
     }
-  }
+  } else catalog = await catalogRead;
+  const { ids: runnerProfileIds, names, images, operatorIds, customerIds } = catalog;
   return {
     ...(preference ? { runnerPreference: preference } : {}),
     ...(defaultRunnerAvailable === undefined ? {} : { defaultRunnerAvailable }),

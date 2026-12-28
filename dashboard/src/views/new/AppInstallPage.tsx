@@ -1804,18 +1804,40 @@ export default function AppInstallPage(props: {
                             </button>
                           </Show>
                         </div>
-                        <p>{t("installStore.runnerProfile")} · <bdi>{offer().label}</bdi></p>
-                        <p>{t("installStore.runnerOperatorSummary")}</p>
+                        <dl class="iv-install-facts">
+                          <div>
+                            <dt>{t("installStore.runnerProfile")}</dt>
+                            <dd><bdi>{offer().label}</bdi>
+                              <Show when={!offer().createWhenReady}>
+                                <span>{t("installStore.runnerOperatorSummary")}</span>
+                              </Show>
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>{t("installStore.installCharge")}</dt>
+                            <dd>
+                              <span id="iv-preparation-price">{t(offer().createWhenReady ? "installStore.allInCap" :
+                                offer().totalInstallMaximumMicros === 200_000
+                                ? "installStore.combinedCap" : "installStore.executionConsentCap")}</span>
+                              <Show when={offer().createWhenReady}>
+                                <span>{t("installStore.installPriceParts")}</span>
+                              </Show>
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>{t("installStore.billing")}</dt>
+                            <dd>
+                              <span>{t("installStore.planSharedBase")}</span>
+                              <Show when={offer().createWhenReady} fallback={
+                                <span id="iv-install-price">{t(offer().totalInstallMaximumMicros === 200_000
+                                  ? "installStore.combinedHint" : "installStore.executionConsentHint")}</span>
+                              }>
+                                <span>{t("installStore.hostedUsage")}</span>
+                              </Show>
+                            </dd>
+                          </div>
+                        </dl>
                         <Show when={offer().createWhenReady}><p>{t("installStore.createIfReady")}</p></Show>
-                        <p id="iv-preparation-price">{t(offer().createWhenReady ? "installStore.allInCap" :
-                          offer().totalInstallMaximumMicros === 200_000
-                          ? "installStore.combinedCap" : "installStore.executionConsentCap")}</p>
-                        <Show when={!offer().createWhenReady}>
-                          <p id="iv-install-price">{t(offer().totalInstallMaximumMicros === 200_000
-                            ? "installStore.combinedHint" : "installStore.executionConsentHint")}</p>
-                        </Show>
-                        <Show when={offer().createWhenReady}><p>{t("installStore.installPriceParts")}</p></Show>
-                        <p>{t("installStore.planSharedBase")}</p>
                       </div>}
                     </Show>
                   </Portal>}
@@ -1979,7 +2001,14 @@ export default function AppInstallPage(props: {
               <div ref={setInstallSettingsMount} />
               <p class="iv-muted">{t("installStore.versionLabel")} · {versionSummary()}</p>
               <Show when={fromStore()}>
-                <div class="iv-version-modes" role="group" aria-label={t("installStore.versionLabel")}>
+                <div class="iv-version-modes" classList={{ "iv-with-candidate": !!candidateCommit() }}
+                  role="group" aria-label={t("installStore.versionLabel")}>
+                  <Show when={candidateCommit()}>
+                    {(commit) => <Button type="button" size="sm" variant="ghost"
+                      aria-pressed={ref().trim() === commit()} onClick={() => setRef(commit())}>
+                      {t("installStore.candidateVersion")}
+                    </Button>}
+                  </Show>
                   <Button type="button" size="sm" variant="ghost" aria-pressed={!ref().trim()}
                     onClick={() => setRef("")}>{t("installStore.latest")}</Button>
                   <Button type="button" size="sm" variant="ghost" aria-pressed={ref().trim() === "HEAD"}
@@ -1988,18 +2017,19 @@ export default function AppInstallPage(props: {
               </Show>
               <Show when={candidateCommit()}>
                 {(commit) => (
-                  <div class="iv-action-row">
-                    <Show when={ref().trim() !== commit()}>
+                  <>
+                    <Show when={!fromStore() && ref().trim() !== commit()}>
                       <Button type="button" variant="secondary" onClick={() => setRef(commit())}>
                         {t("installStore.candidateVersion")} · {commit().slice(0, 7)}
                       </Button>
                     </Show>
-                    <Show when={prefill()?.ref && prefill()!.ref !== ref().trim()}>
+                    <Show when={prefill()?.ref && prefill()!.ref !== ref().trim() &&
+                      prefill()!.ref !== commit() && (!fromStore() || prefill()!.ref !== "HEAD")}>
                       <Button type="button" variant="secondary" onClick={() => setRef(prefill()!.ref!)}>
                         {t("installStore.restoreLinkVersion")}
                       </Button>
                     </Show>
-                  </div>
+                  </>
                 )}
               </Show>
               <FormField

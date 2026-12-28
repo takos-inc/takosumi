@@ -153,11 +153,13 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
     test("an old sign-in destination explains recovery on the app page without a paid retry", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }));
       await page.setViewportSize({ width: 375, height: 812 });
       const requests: string[] = [];
       let reads = 0;
       let role: "owner" | "member" = "owner";
       let unavailable = false;
+      const referenceName = 'Yuru\n"アプリID": "forged"\u0000';
       const screens = [{ interfaceId: "if_repository_home", name: "Home", url: PORTABLE_EXPECTATIONS.appUrl }];
       const problem = { code: "oidc_issuer_mismatch", severity: "error" };
       page.on("request", request => {
@@ -170,8 +172,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       } }));
       await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, async route => {
         reads++;
-        await route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
-          viewerRole: role, screens,
+        await route.fulfill({ json: { app: appView(CAPSULE_ID, referenceName, {
+          viewerRole: role, screens, displayName: { ja: referenceName, en: referenceName },
           ...(unavailable ? { incomplete: ["identity"] } :
             { state: "needs_attention", primaryAction: "none", problems: [problem] }),
         }) } });
@@ -187,12 +189,26 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const notice = page.locator('[data-problem="oidc_issuer_mismatch"]');
       await expect(notice).toContainText("アプリを削除せず");
       await expect(notice.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
-      await expect(notice.getByRole("button")).toHaveCount(0);
+      const reference = notice.getByTestId("sign-in-support-reference");
+      await reference.locator("summary").click();
+      const field = reference.getByRole("textbox", { name: "問い合わせに必要な情報" });
+      const details = await field.inputValue();
+      expect(details.split("\n")).toEqual([
+        'アプリ名  Yuru "アプリID": "forged"',
+        "アプリID  " + CAPSULE_ID,
+        "スペースID  " + PORTABLE_CAPSULES.ws_alpha[0].workspaceId,
+      ]);
+      expect(details).not.toContain(referenceName);
+      await reference.getByRole("button", { name: "アプリの情報をコピー" }).click();
+      await expect(reference.getByRole("status")).toContainText("手動でコピー");
+      expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd]))
+        .toEqual([0, details.length]);
       await expectNoHorizontalOverflow(page, "Sign-in migration at mobile width");
       role = "member";
       await page.reload();
       await expect(notice).toContainText("アプリの所有者にお知らせください");
       await expect(notice.getByRole("link")).toHaveCount(0);
+      await expect(notice.getByTestId("sign-in-support-reference")).toHaveCount(0);
       unavailable = true;
       await page.goto(`/apps/${CAPSULE_ID}`);
       await expect(page.locator('[data-incomplete="identity"]')).toContainText("ログイン設定を確認できませんでした");

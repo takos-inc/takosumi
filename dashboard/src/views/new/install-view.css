@@ -207,6 +207,11 @@
   border-radius: var(--tg-r-lg);
   background: var(--tg-bg-subtle);
 }
+.iv-version-modes.iv-with-candidate { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.iv-version-modes.iv-with-candidate .tg-btn { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 360px) {
+  .iv-version-modes.iv-with-candidate { grid-template-columns: minmax(0, 1fr); }
+}
 .iv-version-modes .tg-btn {
   min-width: 0;
   min-height: 44px;
@@ -389,6 +394,23 @@
   gap: 0 var(--tg-s-3);
 }
 .iv-destination-row h3 { margin: 0; }
+.iv-install-facts { margin: 0; }
+.iv-install-facts > div {
+  display: grid;
+  grid-template-columns: minmax(5.5rem, 26%) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--tg-s-3);
+  padding: var(--tg-s-2) 0;
+  border-top: 1px solid var(--tg-line);
+  overflow-wrap: anywhere;
+}
+.iv-install-facts dt { font-weight: 500; }
+.iv-install-facts dd { margin: 0; }
+.iv-install-facts dd span { display: block; text-wrap: pretty; }
+.iv-install-facts dd > :not(:first-child) { font-size: var(--tg-fs-sm); }
+@media (max-width: 420px) {
+  .iv-install-facts > div { grid-template-columns: minmax(0, 1fr); gap: var(--tg-s-1); }
+}
 .iv-destination-switch {
   color: var(--tg-accent-text);
   border: none;
