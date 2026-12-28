@@ -6,7 +6,7 @@
  * its bindings. Recheck the exact permission separately for each installer. */
 export const stagingInstallReleases = [
   { listing: "tako/takos", git: "https://github.com/takos-inc/takos",
-    path: "deploy/takoform-edge-v2", commit: "470341a7753912e9b3d3b22a89b8bf75beecb8e3",
+    path: "deploy/takoform-edge-v2", commit: "341fb7752d2cc609d82a604c180c334272d6b573",
     maxAdditions: 32, resources: ["random_bytes", "tls_private_key", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_actor_namespace", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/takos-storage", git: "https://github.com/takos-inc/takos-storage",
     path: "deploy/takoform-edge-v2", commit: "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba",
