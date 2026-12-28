@@ -4626,18 +4626,20 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
     });
 
     const reviewedBuild = process.env.TAKOSUMI_E2E_REVIEWED_RELEASE === "1";
-    const reviewCases = reviewedBuild ? ["candidate", "stable", "different tag", "retagged"] : ["candidate", "stable"];
+    const reviewCases = reviewedBuild ? ["candidate", "installer MCP", "stable", "different tag", "retagged"] : ["candidate", "stable"];
     for (const scenario of reviewCases) {
       test(`a Store install hands the reviewed release off once and never starts it from a URL (${scenario})`, async ({ page }) => {
         const store = "https://store.example.test";
-        const stable = scenario !== "candidate";
-        const slug = stable ? "beepbox" : "yurucommu";
+        const withMcp = scenario === "installer MCP";
+        const stable = !withMcp && scenario !== "candidate";
+        const slug = stable ? "beepbox" : withMcp ? "takos-storage" : "yurucommu";
         const id = `tako/${slug}`;
         const git = `https://github.com/takos-inc/${slug}`;
         const path = "deploy/takoform-edge-v2";
-        const commit = stable ? "05403aceb4c81df39254204cbad820982f3e8e90" : "9c503f175147c39ae1d44eb7d13c506b282b8947";
+        const commit = stable ? "05403aceb4c81df39254204cbad820982f3e8e90"
+          : withMcp ? "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba" : "9c503f175147c39ae1d44eb7d13c506b282b8947";
         const listing = { id, source: { git, path }, suggestedName: slug,
-          name: { en: stable ? "BeepBox" : "Yurucommu" }, createdAt: now, updatedAt: now };
+          name: { en: stable ? "BeepBox" : withMcp ? "Takos Storage" : "Yurucommu" }, createdAt: now, updatedAt: now };
         let ready = false;
         const f = await detailFixture(page, base, false, false, "rated_zero", {
           runnerComputeProvider: "operator", combinedInstall: () => "create",
@@ -4669,8 +4671,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         }
         await expect(install).toBeEnabled();
         await expect(price).toContainText("Only new resources are created automatically");
+        const disclosure = price.getByTestId("install-installer-mcp-consent");
+        if (withMcp) {
+          await expect(disclosure).toContainText("this app through MCP");
+          await expect(install).toHaveAccessibleDescription(/External tools require separate authorization/u);
+        } else await expect(disclosure).toHaveCount(0);
         await price.getByRole("button", { name: "Choose another destination" }).click();
         await expect(install).toHaveCount(0);
+        await expect(disclosure).toHaveCount(0);
         await expect(price).toContainText("Choose where to install after setup");
         await expect(price.getByRole("button", { name: "Start installation (up to $0.20)" })).toBeEnabled();
         expect(f.attempts.log.creates).toHaveLength(0);
@@ -4710,6 +4718,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           executionReview: { acknowledged: true, totalInstallMaximumMicros: 200_000,
             createWhenReady: true, completeInBackground: true },
         });
+        expect(f.attempts.log.creates[0]?.executionReview?.allowInstallerMcp).toBe(withMcp ? true : undefined);
         // The wire format omits the default source root. Only the module is nested.
         expect(f.attempts.log.creates[0]).not.toHaveProperty("source.path");
         expect(f.attempts.latest()?.source.path).toBe(".");
@@ -4924,6 +4933,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare (up to $0.10)" }).click();
       const install = page.getByRole("button", { name: "Install (up to $0.10)" });
       await expect(install).toBeEnabled();
+      await expect(page.getByTestId("install-prepared-installer-mcp-consent")).toHaveCount(0);
       await expect(install).toHaveAccessibleDescription(/continue if you leave.*\$0\.10.*(?:hosting separately|Cloudflare bills your account for app hosting)/i);
       expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
       await page.reload();
@@ -4936,6 +4946,41 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           planExecutionReview: { acknowledged: true, payer: "operator", priceReviewId: "plan-price-fixture",
             runnerProfileId: "paid", runnerPreferenceRevision: 2 } });
       expect(f.mutations).not.toContain(applyMutation);
+    });
+
+    test("the prepared Install click alone grants installer MCP for its unchanged review", async ({ page }) => {
+      const marker = `pcr_${"d".repeat(64)}`;
+      let allowed: true | undefined = true;
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "operator", preparedCreateReviewId: () => marker,
+        preparedInstallerMcp: () => allowed,
+        backgroundInstall: () => ({ stage: "preparing" }),
+        connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+          id: "pc_mcp", displayName: "Only Cloudflare", status: "verified" }],
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+          runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare (up to $0.10)" }).click();
+      const install = page.getByRole("button", { name: "Install (up to $0.10)" });
+      const note = page.getByTestId("install-prepared-installer-mcp-consent");
+      await expect(note).toContainText("External tools require separate authorization");
+      expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
+      allowed = undefined;
+      await install.click();
+      await expect(installSheet(page).getByRole("alert").filter({ hasText: "price review changed" })).toBeVisible();
+      expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
+      allowed = true;
+      await page.reload();
+      await expect(note).toBeVisible();
+      expect(f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue)).toHaveLength(0);
+      await install.click();
+      await expect.poll(() => f.attempts.log.answers.filter(answer => (answer as { continue?: boolean }).continue).length).toBe(1);
+      expect(f.attempts.log.answers.find(answer => (answer as { continue?: boolean }).continue))
+        .toMatchObject({ continue: true, installWhenReady: true, preparedCreateReviewId: marker,
+          allowInstallerMcp: true });
     });
 
     test("a changed prepared creation review needs another deliberate Install click", async ({ page }) => {

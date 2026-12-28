@@ -1817,8 +1817,10 @@ export function platformDashboardBuildEnvironment(
     ...(environment === "staging" ? {
       VITE_TAKOSUMI_STORE_CANDIDATES: JSON.stringify({
         origin: TARGETS.staging.origin, store: DASHBOARD_STORE_ORIGINS.staging,
-        candidates: stagingInstallReleases.map(({ listing, git, path, commit }) =>
-          ({ listing, git, path, commit })),
+        candidates: stagingInstallReleases.map((release) => ({
+          listing: release.listing, git: release.git, path: release.path, commit: release.commit,
+          ...("installerMcp" in release ? { installerMcp: true } : {}),
+        })),
       }),
     } : {}),
   };

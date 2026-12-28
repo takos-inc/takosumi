@@ -387,7 +387,7 @@ import {
 import { readFailedFirstApplyCleanupEvidence } from "./failed_first_apply_cleanup_evidence.ts";
 import {
   assertPlanHasNoRetiredDependencies,
-  initialInstallApplyInputsAreSideEffectFree,
+  initialInstallInputsMatchReview,
   moduleDispatchFromInputs,
   requirePreparedPlanRunInputs,
   verifiedRollbackInstallConfig,
@@ -6778,8 +6778,8 @@ export class RunEngine {
       // build or lifecycle commands after the user has left the setup flow.
       const inputs = await requirePreparedPlanRunInputs(this.#store, plan);
       const scope = plan.initialInstall?.authorizedCreate;
-      if (!initialInstallApplyInputsAreSideEffectFree(
-        inputs, scope ? plan.initialInstall?.ownerAccountId : undefined,
+      if (!initialInstallInputsMatchReview(
+        inputs, scope ? plan.initialInstall?.ownerAccountId : undefined, scope?.installerMcp,
       )) return false;
       if (!scope) return true;
       // The exact binding set is re-read at Apply as well. The unattended

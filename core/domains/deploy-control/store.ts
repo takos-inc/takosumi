@@ -1025,6 +1025,18 @@ export function initialInstallPlanIdentityMatches(plan: PlanRun): boolean {
       initialInstallCreateScopeMatchesPlan(plan));
 }
 
+/** Only an operator-reviewed interface identity can accompany a create grant.
+ * Installation clients can acknowledge it but never supply an endpoint or subject. */
+export function validInstallerMcpReview(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+    Object.keys(value).sort().join(",") !== "name,title") return false;
+  const { name, title } = value as Record<string, unknown>;
+  return typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,121}\.mcp$/u.test(name) &&
+    typeof title === "string" && title.length > 0 && title.length <= 128 && title.trim() === title &&
+    !/\p{Cc}/u.test(title);
+}
+
 /** A create grant is tied to this immutable first-install source and runner, never a later selection. */
 function initialInstallCreateScopeMatchesPlan(plan: PlanRun): boolean {
   const scope = plan.initialInstall?.authorizedCreate;
@@ -1035,7 +1047,7 @@ function initialInstallCreateScopeMatchesPlan(plan: PlanRun): boolean {
     !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(scope.sourceCommit) ||
     typeof scope.connectionId !== "string" || scope.connectionId.trim() === "" ||
     !Number.isSafeInteger(scope.maxAdditions) || scope.maxAdditions < 1 ||
-    scope.maxAdditions > 64 || !Array.isArray(scope.allowedResources) ||
+    scope.maxAdditions > 64 || !validInstallerMcpReview(scope.installerMcp) || !Array.isArray(scope.allowedResources) ||
     scope.allowedResources.length < 1 || scope.allowedResources.length > 64) return false;
   const keys = new Set<string>();
   for (const entry of scope.allowedResources) {

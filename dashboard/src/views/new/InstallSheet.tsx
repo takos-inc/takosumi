@@ -466,6 +466,7 @@ function PlanPreview(props: {
   const isWorking = () => isActivelyWorking(props.attempt);
   const included = () => planIncludedInInstall(props.attempt.response());
   const preparedHandoff = () => props.attempt.preparedCreateHandoffEligible();
+  const preparedInstallerMcp = () => preparedHandoff() && props.attempt.response()?.preparedInstallerMcp === true;
   const handoff = () => canHandOffInstall(props.attempt.response(), props.attempt.drafts()) || preparedHandoff();
   const customerApprovalScope = createMemo(() => {
     const plan = props.attempt.response()?.installPlan;
@@ -506,7 +507,8 @@ function PlanPreview(props: {
       ? APPLY_REASON_ID : undefined;
     const price = props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
       (!included() || billingReadOnly()) ? "iv-install-price-summary" : undefined;
-    return [hint, price].filter(Boolean).join(" ") || undefined;
+    return [hint, price, preparedInstallerMcp() ? "iv-installer-mcp-plan-consent" : undefined]
+      .filter(Boolean).join(" ") || undefined;
   };
   const planned = () => (
     <details class="iv-disclosure iv-resource-disclosure" data-testid="install-planned-resources" ref={(element) => revealWhen(element, () => props.attempt.sheet()?.resources.some((resource) => !resource.allowed))}>
@@ -536,6 +538,11 @@ function PlanPreview(props: {
           </Show>
           <div class="iv-action-row">
             <Show when={showSubmitInstall()}>
+              <Show when={preparedInstallerMcp()}>
+                <p class="iv-setup-note" id="iv-installer-mcp-plan-consent" data-testid="install-prepared-installer-mcp-consent">
+                  {t("installStore.installerMcpConsent")}
+                </p>
+              </Show>
               <Show when={customerApprovalScope()}>
                 <div class="iv-setup-note" data-testid="install-customer-plan-consent">
                   <Show when={customerApproval()} fallback={<p role="alert">{t("installStore.executionUnavailable")}</p>}>

@@ -84,6 +84,9 @@ test("a selected Runner survives restart and replan independently of the destina
     createWhenReady: true as const, completeInBackground: true as const };
   expect(attemptCreateRequest({ ...candidate, runnerProfileId, executionReview: backgroundReview }).executionReview)
     .toEqual(backgroundReview);
+  expect(attemptCreateRequest({ ...candidate, runnerProfileId,
+    executionReview: { ...backgroundReview, allowInstallerMcp: true } }).executionReview)
+    .toEqual({ ...backgroundReview, allowInstallerMcp: true });
   expect(restartRequest(plan({ options: { runnerProfileId } })).executionReview).toBeUndefined();
   const customerExecutionConsent = { runnerProfileId, runnerPreferenceRevision: 4,
     registrationId: "reg", registrationRevision: 2, connectionId: "conn",
@@ -94,6 +97,18 @@ test("a selected Runner survives restart and replan independently of the destina
   expect(restartRequest(current).options).toEqual({ modulePath: "cloudflare", runnerProfileId });
   expect(replanRequest(current, { name: "office", ref: COMMIT, modulePath: "host", providerBindings: [] }).options)
     .toEqual({ modulePath: "host", runnerProfileId });
+});
+
+test("installer MCP disclosure names the app-local capability and separate external authorization in both languages", () => {
+  const previous = locale();
+  try {
+    setLocale("en");
+    expect(t("installStore.installerMcpConsent")).toMatch(/Only you.*this app.*MCP.*External tools require separate authorization/u);
+    setLocale("ja");
+    expect(t("installStore.installerMcpConsent")).toMatch(/このアプリ.*MCP.*あなたにだけ.*外部ツール.*別途許可/u);
+  } finally {
+    setLocale(previous);
+  }
 });
 
 function respond(

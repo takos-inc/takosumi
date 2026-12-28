@@ -34,6 +34,7 @@ import {
   normalizeCompatibilityReportModulePath,
   type CapsuleRootModuleVariableDeclaration,
   type CapsuleCompatibilityReportResponse,
+  type CapsuleResourceSummary,
 } from "takosumi-contract/capsules";
 import type { Run } from "takosumi-contract/runs";
 import type {
@@ -58,6 +59,7 @@ import {
 } from "../../../../core/domains/deploy-control/errors.ts";
 import {
   WorkspaceManagementAdmissionConflictError,
+  validInstallerMcpReview,
   type WorkspaceManagementAuthority,
 } from "../../../../core/domains/deploy-control/store.ts";
 import {
@@ -66,6 +68,7 @@ import {
   GIT_INSTALL_PLAN_RECONCILE_LEASE_MS,
   GIT_INSTALL_PREPARATION_WINDOW_MS,
   isReconcileableGitInstallPlanPhase,
+  initialInstallRunScope,
   publicGitInstallPlan,
   type GitInstallAttemptFacts,
   type ReviewedInitialCreation,
@@ -1369,13 +1372,46 @@ async function paidPreparationReviewAtCreate(
   };
 }
 
+function validReviewedDeclarations(declarations: ReviewedInitialCreation["scope"]["declaredResources"]): boolean {
+  if (declarations === undefined) return true;
+  if (!isRecord(declarations)) return false;
+  const entries = Object.entries(declarations);
+  return entries.length > 0 && entries.length <= 64 &&
+    entries.every(([type, count]) => isOpenTofuIdentifier(type) &&
+      Number.isSafeInteger(count) && count > 0 && count <= 64) &&
+    entries.reduce((total, [, count]) => total + count, 0) <= 64;
+}
+
+/** Compatibility sees all declared blocks, including those with count = 0.
+ * Only an exact, separately reviewed inventory may differ from the create limit. */
+function matchesInitialResourceReview(
+  scope: ReviewedInitialCreation["scope"], resources: readonly CapsuleResourceSummary[],
+): boolean {
+  const declarations = scope.declaredResources;
+  if (!validReviewedDeclarations(declarations) || !scope.allowedResources.length) return false;
+  const seen = new Set<string>();
+  let total = 0;
+  for (const resource of resources) {
+    const count = resource.count ?? 1;
+    if (resource.allowed !== true || !Number.isSafeInteger(count) || count < 1) return false;
+    if (declarations) {
+      if (seen.has(resource.type) || !Object.hasOwn(declarations, resource.type) ||
+        declarations[resource.type] !== count) return false;
+      seen.add(resource.type);
+    } else if (!scope.allowedResources.some((entry) => entry.type === resource.type)) return false;
+    total += count;
+  }
+  return declarations ? seen.size === Object.keys(declarations).length : total <= scope.maxAdditions;
+}
+
 /** Both the initial Store offer and the prepared sheet use the same Host limits. */
 function matchesInitialCreateOffer(
   scope: ReviewedInitialCreation["scope"] | undefined,
   runnerProfileId: string,
   ref: string,
 ): scope is ReviewedInitialCreation["scope"] {
-  return !!scope && scope.runnerProfileId === runnerProfileId &&
+  return !!scope && validInstallerMcpReview(scope.installerMcp) &&
+    validReviewedDeclarations(scope.declaredResources) && scope.runnerProfileId === runnerProfileId &&
     ref === scope.sourceCommit && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(ref) &&
     CONNECTION_REFERENCE_PATTERN.test(scope.connectionId) &&
     Number.isSafeInteger(scope.maxAdditions) && scope.maxAdditions >= 1 && scope.maxAdditions <= 64 &&
@@ -1427,7 +1463,8 @@ async function paidInstallBudgetAtCreate(
   }
   const createScope = review.createScope;
   if (acknowledged.createWhenReady === true &&
-    (!installSource || !matchesInitialCreateOffer(createScope, preparation.runnerProfileId, installSource.ref))) {
+    (!installSource || !matchesInitialCreateOffer(createScope, preparation.runnerProfileId, installSource.ref) ||
+      (acknowledged.allowInstallerMcp === true) !== (createScope.installerMcp !== undefined))) {
     return errorJson("automatic_create_unavailable", "This release cannot use automatic first creation.", 409, ctx.request);
   }
   if (accountInstall && !await personalReviewWorkspaceIsOwned(ctx, workspaceId)) {
@@ -2084,6 +2121,7 @@ async function answerInstallAttempt(
     return await continueInstallAttempt(
       ctx, observed, next, patch.variables ?? {}, patch.observedInterfaces ?? [], patch.installWhenReady === true,
       patch.planExecutionReview, patch.customerExecutionConsent, false, patch.preparedCreateReviewId,
+      patch.allowInstallerMcp,
     );
   }
   if (next.phase === "awaiting_input" && next.diagnostic?.code !== undefined &&
@@ -2156,6 +2194,7 @@ async function continueInstallAttempt(
   customerConsent: GitInstallCustomerExecutionConsent | undefined,
   backgroundPreparation = false,
   preparedCreateReviewId?: string,
+  allowInstallerMcp?: true,
 ): Promise<Response> {
   if (observed.awaitingInput !== "inputs") {
     return errorJson(
@@ -2186,7 +2225,8 @@ async function continueInstallAttempt(
     const preparedCreate = approval && planReview && installWhenReady && !resubmitting && !backgroundPreparation
       ? await reviewPreparedCreation(ctx, observed, approval.priceReviewId)
       : undefined;
-    if (!approval || !preparedCreate || preparedCreate.reviewId !== preparedCreateReviewId) {
+    if (!approval || !preparedCreate || preparedCreate.reviewId !== preparedCreateReviewId ||
+      (allowInstallerMcp === true) !== (preparedCreate.scope.installerMcp !== undefined)) {
       return errorJson("automatic_create_unavailable",
         "The release, connection or price changed. Check the current install details.", 409, ctx.request);
     }
@@ -4276,12 +4316,7 @@ async function initialCreateScopeForPlan(
     facts.variables.some((variable) => variable.required || variable.sensitive) ||
     (plan.transientVariableNames?.length ?? 0) !== 0 ||
     (facts.requiredInterfaces?.length ?? 0) !== 0 ||
-    scope.allowedResources.length === 0 ||
-    facts.resources.some((resource) => resource.allowed !== true ||
-      (resource.count !== undefined &&
-        (!Number.isSafeInteger(resource.count) || resource.count < 1)) ||
-      !scope.allowedResources.some((allowed) => allowed.type === resource.type)) ||
-    facts.resources.reduce((total, resource) => total + (resource.count ?? 1), 0) > scope.maxAdditions ||
+    !matchesInitialResourceReview(scope, facts.resources) ||
     (confirmed && (!plan.operatorPlanApplyApproval ||
       (!prepared && plan.operatorPlanApplyApproval.priceReviewId !== budget?.planApplyPriceReviewId)))) return undefined;
   try {
@@ -4328,8 +4363,11 @@ async function initialInstallOptions(ctx: ControlDispatchContext, plan: StoredGi
     owner.ownerAccountId !== session.subject || owner.ownershipEpoch !== access.access.ownershipEpoch ||
     !Number.isSafeInteger(executionAuthorityEpoch) || executionAuthorityEpoch < 1 ||
     await session.reauthorizeBearer() !== "current") throw denied();
-  const authorizedCreate = await initialCreateScopeForPlan(ctx, plan, true);
-  if (authorizedCreate && await session.reauthorizeBearer() !== "current") throw denied();
+  const reviewed = await initialCreateScopeForPlan(ctx, plan, true);
+  if (reviewed && await session.reauthorizeBearer() !== "current") throw denied();
+  const authorizedCreate = reviewed && {
+    ...initialInstallRunScope(reviewed), sourceSnapshotId: reviewed.sourceSnapshotId,
+  };
   return {
     actorOwnershipEpoch: owner.ownershipEpoch,
     requireInitialState: true as const,
@@ -4761,7 +4799,7 @@ function parseCreateAttemptRequest(
 function executionReviewValue(value: unknown): GitInstallExecutionReviewAcknowledgment | undefined {
   if (!isRecord(value) || !hasOnlyKeys(value, [
     "runnerProfileId", "runnerPreferenceRevision", "payer", "priceReviewId", "acknowledged",
-    "totalInstallMaximumMicros", "createWhenReady", "completeInBackground",
+    "totalInstallMaximumMicros", "createWhenReady", "completeInBackground", "allowInstallerMcp",
   ]) || typeof value.runnerProfileId !== "string" || !RUNNER_CHOICE.test(value.runnerProfileId) ||
     typeof value.runnerPreferenceRevision !== "number" ||
     !Number.isSafeInteger(value.runnerPreferenceRevision) || value.runnerPreferenceRevision < 0 ||
@@ -4770,6 +4808,8 @@ function executionReviewValue(value: unknown): GitInstallExecutionReviewAcknowle
     (value.totalInstallMaximumMicros !== undefined && value.totalInstallMaximumMicros !== 200_000) ||
     (value.createWhenReady !== undefined &&
       (value.createWhenReady !== true || value.totalInstallMaximumMicros !== 200_000)) ||
+    (value.allowInstallerMcp !== undefined &&
+      (value.allowInstallerMcp !== true || value.createWhenReady !== true)) ||
     (value.completeInBackground !== undefined &&
       (value.completeInBackground !== true || value.createWhenReady !== true))) return undefined;
   return {
@@ -4781,6 +4821,7 @@ function executionReviewValue(value: unknown): GitInstallExecutionReviewAcknowle
     ...(value.totalInstallMaximumMicros === 200_000 ? { totalInstallMaximumMicros: 200_000 } : {}),
     ...(value.createWhenReady === true ? { createWhenReady: true } : {}),
     ...(value.completeInBackground === true ? { completeInBackground: true } : {}),
+    ...(value.allowInstallerMcp === true ? { allowInstallerMcp: true } : {}),
   };
 }
 
@@ -4831,6 +4872,7 @@ function parsePatchRequest(
       "continue",
       "installWhenReady",
       "preparedCreateReviewId",
+      "allowInstallerMcp",
       "planExecutionReview",
       "customerExecutionConsent",
     ])
@@ -4857,10 +4899,12 @@ function parsePatchRequest(
   if (body.planExecutionReview !== undefined &&
     (planExecutionReview === undefined || body.continue !== true)) return undefined;
   const preparedCreateReviewId = body.preparedCreateReviewId;
+  if (body.allowInstallerMcp !== undefined &&
+    (body.allowInstallerMcp !== true || preparedCreateReviewId === undefined)) return undefined;
   if (preparedCreateReviewId !== undefined &&
     (typeof preparedCreateReviewId !== "string" || !/^pcr_[0-9a-f]{64}$/u.test(preparedCreateReviewId) ||
       body.installWhenReady !== true || !planExecutionReview ||
-      !hasOnlyKeys(body, ["expectedGeneration", "continue", "installWhenReady", "preparedCreateReviewId", "planExecutionReview"]))) {
+      !hasOnlyKeys(body, ["expectedGeneration", "continue", "installWhenReady", "preparedCreateReviewId", "allowInstallerMcp", "planExecutionReview"]))) {
     return undefined;
   }
   const customerExecutionConsent = body.customerExecutionConsent === undefined
@@ -4890,6 +4934,7 @@ function parsePatchRequest(
     ...(body.continue === true ? { continue: true } : {}),
     ...(body.installWhenReady === true ? { installWhenReady: true } : {}),
     ...(preparedCreateReviewId ? { preparedCreateReviewId } : {}),
+    ...(body.allowInstallerMcp === true ? { allowInstallerMcp: true } : {}),
     ...(planExecutionReview ? { planExecutionReview } : {}),
     ...(customerExecutionConsent ? { customerExecutionConsent } : {}),
   };
@@ -5687,7 +5732,10 @@ async function installPlanResponseFor(
   if (direct && (ctx.request.method === "GET" || ctx.request.method === "PATCH") && !invalidated &&
     response.userAction.kind === "provide_inputs" && planExecutionReview?.status === "ready" && !budget) {
     const offer = await reviewPreparedCreation(ctx, stored, planExecutionReview.priceReviewId);
-    if (offer) return { ...withPreparation, canInstallInBackground: true, preparedCreateReviewId: offer.reviewId };
+    if (offer) return {
+      ...withPreparation, canInstallInBackground: true, preparedCreateReviewId: offer.reviewId,
+      ...(offer.scope.installerMcp ? { preparedInstallerMcp: true as const } : {}),
+    };
   }
   // A one-click preparation was requested only at creation. Once its owner
   // has stopped, this attempt may use ordinary manual review, never another

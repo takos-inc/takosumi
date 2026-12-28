@@ -225,6 +225,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.combinedCap": "Preparation and installation each cost up to $0.10 at $0.01 per started minute, up to $0.20 in total.",
   "installStore.combinedHint": "Execution charges start with preparation. App hosting is billed separately.",
   "installStore.createIfReady": "Only new resources are created automatically. Hosting is billed separately within your monthly limit.",
+  "installStore.installerMcpConsent": "Only you get permission to use this app through MCP. External tools require separate authorization.",
   "installStore.installNowButton": "Install (up to $0.20)",
   "installStore.combinedButton": "Start installation (up to $0.20)",
   "installStore.reviewInputs": "Review installation",

@@ -1476,7 +1476,7 @@ test("changed combined Plan quote stops before work and accepts only a fresh exp
   expect((await fixture.planStore.get(id))?.operatorPlanApplyApproval?.priceReviewId).toBe("review-plan-new");
 });
 
-test("combined first-create consent hands one fixed release and chosen connection to the initial Run", async () => {
+test.each([false, true])("combined first-create pins the release, connection and installer MCP choice (%s)", async (withMcp) => {
   const fixture = attemptFixture({ compatibilityRootModuleVariableDeclarations: [],
     providerConnections: [providerConnection(CLOUDFLARE, "conn_cloudflare01"),
       providerConnection(CLOUDFLARE, "conn_cloudflare02")] });
@@ -1484,7 +1484,7 @@ test("combined first-create consent hands one fixed release and chosen connectio
   const createScope = { runnerProfileId: profile, sourceCommit: "a".repeat(40),
     connectionId: "conn_cloudflare01",
     allowedResources: [{ providerSource: CLOUDFLARE, type: "cloudflare_workers_script" }],
-    maxAdditions: 1 };
+    maxAdditions: 1, ...(withMcp ? { installerMcp: { name: "notes.mcp", title: "Notes" } } : {}) };
   fixture.operations.listRunnerProfiles = async () => ({
     runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
     operatorRunnerProfileIds: [profile],
@@ -1510,7 +1510,7 @@ test("combined first-create consent hands one fixed release and chosen connectio
     options: { runnerProfileId: profile }, executionReview: {
       runnerProfileId: profile, runnerPreferenceRevision: 1, payer: "operator",
       priceReviewId: "review-source-01", acknowledged: true, totalInstallMaximumMicros: 200_000,
-      createWhenReady: true,
+      createWhenReady: true, ...(withMcp ? { allowInstallerMcp: true } : {}),
     },
   };
   const create = () => fixture.requestAsSession(endpoint, "POST", createBody,
@@ -1520,6 +1520,15 @@ test("combined first-create consent hands one fixed release and chosen connectio
     .toEqual([409, "automatic_create_unavailable"]);
   expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
   offeredCreateScope = createScope;
+  const changed = await fixture.requestAsSession(endpoint, "POST", {
+    ...createBody, executionReview: { ...createBody.executionReview, allowInstallerMcp: withMcp ? undefined : true },
+  }, undefined, undefined, "different-mcp-consent");
+  expect([changed.status, (await changed.json()).error.code]).toEqual([409, "automatic_create_unavailable"]);
+  const invalid = await fixture.requestAsSession(endpoint, "POST", {
+    ...createBody, executionReview: { ...createBody.executionReview, createWhenReady: undefined, allowInstallerMcp: true },
+  }, undefined, undefined, "no-creation-consent");
+  expect(invalid.status).toBe(400);
+  expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
   const mutableRef = await fixture.requestAsSession(endpoint, "POST", {
     ...createBody, source: { ...createBody.source, ref: "main" },
   }, undefined, undefined, "mutable-ref-create-consent");
@@ -1600,9 +1609,11 @@ test("combined first-create consent hands one fixed release and chosen connectio
   expect(fixture.applyCalls).toBe(0);
 });
 
-test("a prepared first-create offer needs a fresh explicit Plan approval and hands off once", async () => {
+test.each([false, true])("a prepared first-create needs a fresh explicit Plan and matching installer MCP choice (%s)", async (withMcp) => {
+  const declarations = { cloudflare_workers_script: 1, cloudflare_custom_hostname: 1 };
   const fixture = attemptFixture({
     compatibilityRootModuleVariableDeclarations: [],
+    compatibilityResources: Object.entries(declarations).map(([type, count]) => ({ type, count, allowed: true })),
     providerConnections: [providerConnection(CLOUDFLARE, "conn_cloudflare01"),
       providerConnection(CLOUDFLARE, "conn_cloudflare02")],
   });
@@ -1611,7 +1622,7 @@ test("a prepared first-create offer needs a fresh explicit Plan approval and han
   const createScope = { runnerProfileId: profile, sourceCommit,
     connectionId: "conn_cloudflare01",
     allowedResources: [{ providerSource: CLOUDFLARE, type: "cloudflare_workers_script" }],
-    maxAdditions: 1 };
+    maxAdditions: 1, ...(withMcp ? { installerMcp: { name: "notes.mcp", title: "Notes" } } : {}) };
   fixture.operations.listRunnerProfiles = async () => ({
     runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
     operatorRunnerProfileIds: [profile],
@@ -1619,7 +1630,8 @@ test("a prepared first-create offer needs a fresh explicit Plan approval and han
   fixture.operations.readOperatorInstallExecutionReview = async ({ stage }) => ({
     status: "ready", priceReviewId: stage === "plan_apply" ? "review-plan-01" : "review-source-01",
   });
-  let preparedScope = createScope;
+  const reviewed = { ...createScope, declaredResources: declarations };
+  let preparedScope: typeof createScope & { declaredResources?: Readonly<Record<string, number>> } = reviewed;
   fixture.operations.readOperatorInitialInstallBudgetReview = async () => ({ status: "ready",
     preparationPriceReviewId: "review-source-01", planApplyPriceReviewId: "review-plan-01",
     totalInstallMaximumMicros: 200_000, createScope: preparedScope });
@@ -1682,6 +1694,8 @@ test("a prepared first-create offer needs a fresh explicit Plan approval and han
   expect(offered.planExecutionPreapproved).toBeUndefined();
   expect(offered.totalInstallMaximumMicros).toBeUndefined();
   expect(offered.createScope).toBeUndefined();
+  expect(offered.preparedInstallerMcp).toBe(withMcp ? true : undefined);
+  expect(JSON.stringify(offered)).not.toContain("notes.mcp");
   expect(JSON.stringify(offered)).not.toContain('"allowedResources"');
   expect(JSON.stringify(offered)).not.toContain('"sourceCommit"');
   const countsAfterRead = { ...fixture.counts };
@@ -1707,6 +1721,16 @@ test("a prepared first-create offer needs a fresh explicit Plan approval and han
     priceReviewId: planReview.priceReviewId, acknowledged: true,
     capsuleId: planReview.capsuleId, planRunId: planReview.planRunId,
   };
+  const wrongMcp = await sessionPlanRequest("PATCH", {
+    expectedGeneration: generation, continue: true, installWhenReady: true, preparedCreateReviewId,
+    planExecutionReview: explicitPlanApproval, ...(withMcp ? {} : { allowInstallerMcp: true }),
+  });
+  expect([wrongMcp.status, (await wrongMcp.json()).error.code]).toEqual([409, "automatic_create_unavailable"]);
+  const wrongScope = await sessionPlanRequest("PATCH", {
+    expectedGeneration: generation, continue: true, allowInstallerMcp: true, planExecutionReview: explicitPlanApproval,
+  });
+  expect(wrongScope.status).toBe(400);
+  expect(fixture.counts).toEqual(countsAfterRead);
   const staleGeneration = await sessionPlanRequest("PATCH", {
     expectedGeneration: generation + 1, continue: true, installWhenReady: true,
     preparedCreateReviewId, planExecutionReview: explicitPlanApproval,
@@ -1757,7 +1781,19 @@ test("a prepared first-create offer needs a fresh explicit Plan approval and han
 
   // A changed scope fact invalidates the prepared marker; no create can be
   // promoted until the owner reads and accepts a fresh offer.
-  preparedScope = { ...createScope, connectionId: "conn_cloudflare02" };
+  for (const declaredResources of [undefined, {}, { cloudflare_workers_script: 1 },
+    { ...declarations, cloudflare_custom_hostname: 2 }, { ...declarations, extra: 1 },
+    { ...declarations, cloudflare_custom_hostname: 0 }, { ...declarations, cloudflare_custom_hostname: 65 }]) {
+    preparedScope = { ...createScope, declaredResources };
+    const stale = await sessionPlanRequest("PATCH", {
+      expectedGeneration: generation, continue: true, installWhenReady: true,
+      preparedCreateReviewId, planExecutionReview: explicitPlanApproval,
+      ...(withMcp ? { allowInstallerMcp: true } : {}),
+    });
+    expect([stale.status, (await stale.json()).error.code]).toEqual([409, "automatic_create_unavailable"]);
+    expect(fixture.counts).toEqual(countsAfterRead);
+  }
+  preparedScope = { ...reviewed, connectionId: "conn_cloudflare02" };
   const changedScope = await sessionPlanRequest("PATCH", {
     expectedGeneration: generation, continue: true, installWhenReady: true,
     preparedCreateReviewId, planExecutionReview: explicitPlanApproval,
@@ -1766,10 +1802,11 @@ test("a prepared first-create offer needs a fresh explicit Plan approval and han
     .toEqual([409, "automatic_create_unavailable"]);
   expect(fixture.counts).toEqual(countsAfterRead);
 
-  preparedScope = createScope;
+  preparedScope = reviewed;
   const confirmed = await sessionPlanRequest("PATCH", {
     expectedGeneration: generation, continue: true, installWhenReady: true,
     preparedCreateReviewId, planExecutionReview: explicitPlanApproval,
+    ...(withMcp ? { allowInstallerMcp: true } : {}),
   });
   expect(confirmed.status).toBe(200);
   const accepted = await confirmed.json();
@@ -1778,12 +1815,14 @@ test("a prepared first-create offer needs a fresh explicit Plan approval and han
     attemptId: id, authorizedCreate: { ...createScope,
       sourceSnapshotId: accepted.installPlan.sourceSnapshotId },
   } });
+  expect(fixture.backgroundPlanOptions).not.toHaveProperty("initialInstall.authorizedCreate.declaredResources");
   expect(fixture.counts).toEqual({ ...countsAfterRead, capsule: 1, plan: 1 });
   expect(fixture.applyCalls).toBe(0);
 
   const replay = await sessionPlanRequest("PATCH", {
     expectedGeneration: generation, continue: true, installWhenReady: true,
     preparedCreateReviewId, planExecutionReview: explicitPlanApproval,
+    ...(withMcp ? { allowInstallerMcp: true } : {}),
   });
   expect(replay.status).toBe(409);
   expect(fixture.counts).toEqual({ ...countsAfterRead, capsule: 1, plan: 1 });

@@ -456,6 +456,7 @@ export interface InstallAttemptFixtureOptions {
   readonly runnerPreference?: () => { readonly revision: number; readonly runnerProfileId: string | null };
   readonly planExecutionReviewId?: () => string;
   readonly preparedCreateReviewId?: () => string | undefined;
+  readonly preparedInstallerMcp?: () => true | undefined;
   readonly combinedInstall?: () => "included" | "changed" | "create";
   readonly runnerConnectionNames?: Record<string, string>;
   readonly runnerProfileIds?: () => readonly string[];
@@ -753,7 +754,8 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
           action.interfaces.length === 0 && action.connections.every((row) =>
             row.candidates.some((candidate) => candidate.id === row.selectedConnectionId && candidate.status === "verified")) &&
           options.preparedCreateReviewId?.()
-          ? { preparedCreateReviewId: options.preparedCreateReviewId!(), canInstallInBackground: true } : {}),
+          ? { preparedCreateReviewId: options.preparedCreateReviewId!(), canInstallInBackground: true,
+              ...(options.preparedInstallerMcp?.() === true ? { preparedInstallerMcp: true as const } : {}) } : {}),
         nextAction: action.kind === "wait" ? "reconcile" : action.kind === "review_run" ? "review_run" : "none",
         userAction: action,
         ...(options.backgroundInstall && action.kind === "provide_inputs" ? { canInstallInBackground: true } : {}),

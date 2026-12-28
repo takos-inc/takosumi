@@ -457,6 +457,15 @@ export interface InitialInstallCreateScope {
   readonly connectionId: string;
   readonly allowedResources: readonly { readonly providerSource: string; readonly type: string }[];
   readonly maxAdditions: number;
+  /** Reviewed server-side identity for one installer-only OAuth MCP interface. */
+  readonly installerMcp?: { readonly name: string; readonly title: string };
+}
+
+/** Compatibility lists declarations before OpenTofu evaluates count.
+ * An exact static inventory may include disabled resources. It is never
+ * forwarded as an Apply grant or merged into allowedResources. */
+export interface ReviewedInitialInstallScope extends InitialInstallCreateScope {
+  readonly declaredResources?: Readonly<Record<string, number>>;
 }
 
 export interface InitialInstallContinuation {

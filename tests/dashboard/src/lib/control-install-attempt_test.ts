@@ -15,6 +15,7 @@ import {
   resetAppOwnershipCache,
 } from "../../../../dashboard/src/lib/control-api.ts";
 import { readInstallRunnerSettings } from "../../../../dashboard/src/lib/control-api-install-profiles.ts";
+import { attemptCreateRequest } from "../../../../dashboard/src/views/new/install-attempt.ts";
 
 const ID = "gip_0123456789abcdef";
 const originalFetch = globalThis.fetch;
@@ -59,6 +60,34 @@ test("starting sends the value-free attempt body with the caller's key", async (
     key: "key_one",
     body: { mode: "attempt", source: { url: "https://github.com/example/office.git" } },
   }]);
+});
+
+test("one explicit installer MCP choice reaches POST and prepared PATCH without broadening other requests", async () => {
+  const calls = record();
+  const candidate = { url: "https://github.com/takos-inc/takos-storage", ref: "a".repeat(40),
+    sourcePath: ".", modulePath: "deploy/takoform-edge-v2", runnerProfileId: "paid" };
+  const review = { runnerProfileId: "paid", runnerPreferenceRevision: 2, payer: "operator" as const,
+    priceReviewId: "quoted", totalInstallMaximumMicros: 200_000 as const,
+    createWhenReady: true as const, completeInBackground: true as const,
+    acknowledged: true as const };
+  await createGitInstallAttempt(undefined, attemptCreateRequest({ ...candidate,
+    executionReview: { ...review, allowInstallerMcp: true } }), "with-consent");
+  await createGitInstallAttempt(undefined, attemptCreateRequest({ ...candidate,
+    executionReview: review }), "without-consent");
+  await answerGitInstallAttempt(ID, { generation: 2, continue: true, installWhenReady: true,
+    preparedCreateReviewId: `pcr_${"a".repeat(64)}`, allowInstallerMcp: true });
+  await answerGitInstallAttempt(ID, { generation: 2, continue: true, installWhenReady: true,
+    preparedCreateReviewId: `pcr_${"b".repeat(64)}` });
+  expect(calls.filter(({ method }) => method === "POST").map(({ body }) => body)).toEqual([
+    expect.objectContaining({ executionReview: { ...review, allowInstallerMcp: true } }),
+    expect.objectContaining({ executionReview: review }),
+  ]);
+  expect(calls.filter(({ method }) => method === "PATCH").map(({ body }) => body)).toEqual([
+    { generation: 2, continue: true, installWhenReady: true,
+      preparedCreateReviewId: `pcr_${"a".repeat(64)}`, allowInstallerMcp: true },
+    { generation: 2, continue: true, installWhenReady: true,
+      preparedCreateReviewId: `pcr_${"b".repeat(64)}` },
+  ]);
 });
 
 test.each([

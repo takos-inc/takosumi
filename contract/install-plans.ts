@@ -28,7 +28,7 @@ import type {
 } from "./install-configs.ts";
 import type { CapsuleResourceSummary } from "./capsules.ts";
 import type { ProviderConnection } from "./connections.ts";
-import type { InitialInstallCreateScope } from "./internal-deploy-control-api.ts";
+import type { ReviewedInitialInstallScope } from "./internal-deploy-control-api.ts";
 
 export type GitInstallPlanPhase =
   | "syncing_source"
@@ -203,6 +203,8 @@ export interface GitInstallExecutionReviewAcknowledgment {
   readonly totalInstallMaximumMicros?: 200_000;
   /** Permit a narrowly scoped first create on this release and destination. */
   readonly createWhenReady?: true;
+  /** This click includes the reviewed app's installer-only MCP binding. */
+  readonly allowInstallerMcp?: true;
   /** New explicit click only. Also allow the service to finish source preparation. */
   readonly completeInBackground?: true;
 }
@@ -222,7 +224,7 @@ export type OperatorInstallExecutionReview =
 export type OperatorInitialInstallBudgetReview =
   | { readonly status: "ready"; readonly preparationPriceReviewId: string;
       readonly planApplyPriceReviewId: string; readonly totalInstallMaximumMicros: 200_000;
-      readonly createScope?: InitialInstallCreateScope }
+      readonly createScope?: ReviewedInitialInstallScope }
   | Exclude<OperatorInstallExecutionReview, { readonly status: "ready" }>;
 
 export interface OperatorInitialInstallBudgetReviewInput {
@@ -295,9 +297,11 @@ export interface PatchGitInstallPlanRequest {
   /** Echo the current prepared offer only with a new, explicit Plan/Apply
    * approval and installWhenReady. Never starts or pays for preparation. */
   readonly preparedCreateReviewId?: string;
+  /** Explicitly accepted with the matching prepared offer, never on a settings edit. */
+  readonly allowInstallerMcp?: true;
 }
 
-export interface GitInstallPlanApplyReviewAcknowledgment extends Omit<GitInstallExecutionReviewAcknowledgment, "totalInstallMaximumMicros"> {
+export interface GitInstallPlanApplyReviewAcknowledgment extends Omit<GitInstallExecutionReviewAcknowledgment, "totalInstallMaximumMicros" | "allowInstallerMcp"> {
   readonly capsuleId: string;
   readonly planRunId: string;
 }
@@ -689,6 +693,8 @@ export interface GitInstallPlanResponse {
   /** Value-free offer on a fixed, prepared release with no combined budget.
    * A read does not grant permission to spend, start work, or apply. */
   readonly preparedCreateReviewId?: string;
+  /** Disclose the installer-only MCP binding with this prepared offer. */
+  readonly preparedInstallerMcp?: true;
   /** Only a current owner browser session may request this on the input sheet. */
   readonly canInstallInBackground?: true;
   /** Read-only status of the exact first Plan handed to the Run service. */

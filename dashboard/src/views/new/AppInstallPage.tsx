@@ -400,7 +400,7 @@ export default function AppInstallPage(props: {
     const candidate = storeCandidate(import.meta.env.VITE_TAKOSUMI_STORE_CANDIDATES, ...args);
     const stable = storeRelease(import.meta.env.VITE_TAKOSUMI_STORE_RELEASES, ...args);
     if (candidate && stable) return;
-    return { candidate, stable };
+    return { candidate: candidate?.commit, stable, installerMcp: (candidate ?? stable)?.installerMcp };
   });
   const candidateCommit = () => storeReview()?.candidate;
   // A Git handoff is always opt-in. Only new internal Store visits default to
@@ -868,6 +868,7 @@ export default function AppInstallPage(props: {
     ((candidateCommit() && ref().trim() === candidateCommit()) || stableReview()) &&
     !selectedSourceAuth() && candidateSourcePath() === "." &&
     candidateModulePath() && !existingApps().length && !related().length && !partialInventory());
+  const installerMcpOffer = () => reviewedStoreInstall() && storeReview()?.installerMcp === true;
   const activeExecutionOffer = createMemo(() => {
     const decision = candidateExecutionDecision();
     if (decision.kind !== "operator" || missingRunner() || runnerSettingsLoading() ||
@@ -876,6 +877,7 @@ export default function AppInstallPage(props: {
       id: decision.id, revision: decision.revision, priceReviewId: decision.priceReviewId,
       totalInstallMaximumMicros: decision.totalInstallMaximumMicros,
       createWhenReady: decision.totalInstallMaximumMicros === 200_000 && reviewedStoreInstall() && !chooseDeployment(),
+      installerMcp: decision.totalInstallMaximumMicros === 200_000 && installerMcpOffer() && !chooseDeployment(),
       label: decision.label, intent: installIntent(), workspaceId: currentWorkspaceId(),
       preferenceKey: preference.key(), localRevision: preference.revision(), separateFrom: relatedIds(),
     };
@@ -956,6 +958,7 @@ export default function AppInstallPage(props: {
             consent.priceReviewId !== decision.priceReviewId || consent.label !== decision.label ||
             consent.totalInstallMaximumMicros !== decision.totalInstallMaximumMicros ||
             consent.createWhenReady !== (decision.totalInstallMaximumMicros === 200_000 && reviewedStoreInstall() && !chooseDeployment()) ||
+            consent.installerMcp !== (decision.totalInstallMaximumMicros === 200_000 && installerMcpOffer() && !chooseDeployment()) ||
             consent.intent !== clicked || consent.workspaceId !== workspaceId ||
             consent.preferenceKey !== preference.key() || consent.localRevision !== preference.revision() ||
             consent.separateFrom !== separateFrom) {
@@ -1016,7 +1019,8 @@ export default function AppInstallPage(props: {
           ...(verifiedDecision.totalInstallMaximumMicros === 200_000
             ? { totalInstallMaximumMicros: 200_000 as const,
               ...(consent?.createWhenReady ? { createWhenReady: true as const,
-                completeInBackground: true as const } : {}) } : {}),
+                completeInBackground: true as const,
+                ...(consent.installerMcp ? { allowInstallerMcp: true as const } : {}) } : {}) } : {}),
           acknowledged: true as const,
         } } : {}),
         ...(customerConsent ? { customerExecutionConsent: customerConsent } : {}),
@@ -1779,6 +1783,11 @@ export default function AppInstallPage(props: {
                     <p id="iv-install-price">{t(offer().createWhenReady ? "installStore.createIfReady" :
                       offer().totalInstallMaximumMicros === 200_000
                       ? "installStore.combinedHint" : "installStore.executionConsentHint")}</p>
+                    <Show when={offer().createWhenReady && offer().installerMcp}>
+                      <p id="iv-installer-mcp-consent" data-testid="install-installer-mcp-consent">
+                        {t("installStore.installerMcpConsent")}
+                      </p>
+                    </Show>
                     <Show when={existingApps().length > 0 || related().length > 0 || partialInventory()}>
                       <p>{t("installStore.installAnotherHint")}</p>
                     </Show>
@@ -1789,7 +1798,9 @@ export default function AppInstallPage(props: {
                     </details>
                     <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
                       <Button type="button" variant="primary" busy={verifyingInstalled()} disabled={!canStartInstall() || verifyingInstalled()}
-                        aria-describedby="iv-preparation-price iv-install-price"
+                        aria-describedby={offer().createWhenReady && offer().installerMcp
+                          ? "iv-preparation-price iv-install-price iv-installer-mcp-consent"
+                          : "iv-preparation-price iv-install-price"}
                         onClick={() => install(offer().separateFrom, undefined, offer())}>
                         {t(offer().createWhenReady ? "installStore.installNowButton" :
                           offer().totalInstallMaximumMicros === 200_000

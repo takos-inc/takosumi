@@ -9,7 +9,7 @@ import type {
 import type { JsonValue } from "takosumi-contract";
 import type { CapsuleResourceSummary } from "takosumi-contract/capsules";
 import type { CapsuleRequiredInterface } from "takosumi-contract/interfaces";
-import type { InitialInstallCreateScope } from "../../../contract/internal-deploy-control-api.ts";
+import type { ReviewedInitialInstallScope } from "../../../contract/internal-deploy-control-api.ts";
 import {
   assertWorkspaceFreezeExpectation,
   assertWorkspaceManagementAuthorityInput,
@@ -79,9 +79,16 @@ export interface GitInstallAttemptFacts {
   };
 }
 
+/** Keep the compatibility inventory with the attempt. It is evidence about
+ * the module, not a list of resources the Run is authorized to create. */
+export function initialInstallRunScope(scope: ReviewedInitialInstallScope) {
+  const { declaredResources: _inventory, ...grant } = scope;
+  return grant;
+}
+
 /** Host-reviewed resource envelope stored only on the private attempt. */
 export interface ReviewedInitialCreation {
-  readonly scope: InitialInstallCreateScope;
+  readonly scope: ReviewedInitialInstallScope;
   readonly installSource: { readonly url: string; readonly ref: string;
     readonly path: string; readonly modulePath: string };
 }

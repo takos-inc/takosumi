@@ -3537,6 +3537,17 @@ test("official platform builds pin the matching Takosumi Store by environment", 
   ).toBe("https://store.takosumi.com");
 });
 
+test("staging discloses only the two reviewed installer MCP capabilities", () => {
+  const staging = platformDashboardBuildEnvironment("staging");
+  const production = platformDashboardBuildEnvironment("production");
+  const candidates = JSON.parse(staging.VITE_TAKOSUMI_STORE_CANDIDATES!).candidates;
+  expect(candidates.filter((row: { installerMcp?: boolean }) => row.installerMcp === true)
+    .map((row: { listing: string }) => row.listing).sort()).toEqual(["tako/takos-git", "tako/takos-storage"]);
+  expect(JSON.stringify(candidates)).not.toContain("mcp_url");
+  expect(production.VITE_TAKOSUMI_STORE_CANDIDATES).toBeUndefined();
+  expect(production.VITE_TAKOSUMI_STORE_RELEASES).not.toContain("installerMcp");
+});
+
 test("production config must bind the isolated production Hosted service", () => {
   const broker = (overrides: Record<string, unknown> = {}) => {
     const base: Record<string, unknown> = {

@@ -359,6 +359,12 @@ with `oauth2`, and all four permissions `storage.object.list`,
 with `oauth2.app-data.v1`. These are exact permission/delivery profiles;
 recombinations and permission subsets are rejected. Proposals pass through the
 reviewed install plan and do not grant Workspace-wide or operator authority.
+An eligible [first install](api.md) can include one disclosed OAuth
+`mcp.invoke` binding for the person installing the app. It requires a matching
+operator review, the exact compiled `mcp_url` output and the installer's click.
+Declaring an Interface alone cannot authorize background creation or connect
+an external tool.
+
 Shared-data access separately requires current Link approval and runtime
 identity/app checks described in [Interfaces](../concepts/interfaces.md).
 The operator-owned InstallConfig remains the policy ceiling; other profiles

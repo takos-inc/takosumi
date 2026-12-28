@@ -316,6 +316,8 @@ for (const offer of ["combined", "prepared"] as const) {
     Object.assign(f.planRun, { ownershipEpoch, appManagementEpoch, initialInstall: {
       ...initialInstall, authorizedCreate: { ...scope, sourceSnapshotId: f.snapshot.id },
     } });
+    // An optional container was declared but never approved for creation.
+    Object.assign(scope, { declaredResources: { edge_worker: 1, edge_container: 1 } });
     if (offer === "combined") {
       Object.assign(f.plan.operatorExecutionReview!, { installBudget: {
         totalMaximumMicros: 200_000, planApplyPriceReviewId: acceptedPrice,
@@ -341,6 +343,12 @@ for (const offer of ["combined", "prepared"] as const) {
     expect(await f.admit()).toBeUndefined();
     f.setLeaseValid(true);
     f.setPhase("apply");
+    expect(await f.admit()).toMatchObject({ phase: "apply", workId: planRunId });
+    const grant = f.planRun.initialInstall!.authorizedCreate!;
+    Object.assign(grant, { allowedResources: [...scope.allowedResources,
+      { providerSource: scope.allowedResources[0]!.providerSource, type: "edge_container" }] });
+    expect(await f.admit()).toBeUndefined();
+    Object.assign(grant, { allowedResources: scope.allowedResources });
     expect(await f.admit()).toMatchObject({ phase: "apply", workId: planRunId });
     scope.connectionId = "conn_cloudflare02";
     expect(await f.admit()).toBeUndefined();

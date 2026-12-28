@@ -282,6 +282,20 @@ test("stable modules are unique and bound to their own Host, immutable revision 
     expect(reviewedStoreCreation("production", production, { ...source, ref: release.tag })).toBeUndefined();
   }
   for (const release of stagingInstallReleases) {
+    const approved = reviewedStoreCreation("staging", endpoint, {
+      url: release.git, ref: release.commit, path: ".", modulePath: release.path,
+    });
+    const expected = release.listing === "tako/takos-storage" ? { name: "takos-storage.mcp", title: "Takos Storage" }
+      : release.listing === "tako/takos-git" ? { name: "takos-git.mcp", title: "Takos Git" } : undefined;
+    expect(approved?.installerMcp).toEqual(expected);
+    if (release.listing === "tako/takos-git") {
+      expect(approved?.declaredResources?.edge_container).toBe(1);
+      expect(approved?.declaredResources?.edge_custom_domain).toBe(1);
+      expect(approved?.maxAdditions).toBe(6);
+      expect(approved?.allowedResources.map(item => item.type)).toEqual([
+        "random_bytes", "edge_object_bucket", "edge_sqlite_database", "edge_worker", "edge_cron_trigger",
+      ]);
+    } else expect(approved?.declaredResources).toBeUndefined();
     expect(reviewedStoreCreation("production", production, {
       url: release.git, ref: release.commit, path: ".", modulePath: release.path,
     })).toBeUndefined();

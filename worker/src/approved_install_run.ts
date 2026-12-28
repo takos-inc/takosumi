@@ -2,7 +2,7 @@ import { stableStringify } from "../../core/shared/runtime/digest.ts";
 import { reviewedInstallAttemptId, reviewedInstallSourceMatches } from "./reviewed_install_identity.ts";
 import type { AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import type { OpenTofuControlStore } from "../../core/domains/deploy-control/store.ts";
-import type { GitInstallPlanStore } from "../../core/domains/install-plans/store.ts";
+import { type GitInstallPlanStore, initialInstallRunScope } from "../../core/domains/install-plans/store.ts";
 import { initialInstallPlanIdentityMatches } from "../../core/domains/deploy-control/store.ts";
 import { assertWorkspaceManagementAdmission } from "../../core/domains/workspaces/management_admission.ts";
 import { workspaceAccountAuthorityAllowed } from "../../core/domains/workspaces/membership_authority.ts";
@@ -115,13 +115,13 @@ export async function approvedInstallRun(
   if (create) {
     const budget = prepared.installBudget;
     const grant = accepted.preparedCreate ?? budget?.createWhenReady;
-    if (!grant || !plan.source || (accepted.preparedCreate && budget) ||
+    if (!grant?.scope || !plan.source || (accepted.preparedCreate && budget) ||
       (budget && (budget.planApplyPriceReviewId !== accepted.priceReviewId ||
         budget.capsuleId !== planRun.capsuleId || budget.planRunId !== planRun.id)) ||
       grant.installSource.url !== plan.source.url || grant.installSource.ref !== plan.source.ref ||
       grant.installSource.path !== plan.source.path || grant.installSource.modulePath !== plan.installModulePath ||
       grant.installSource.ref !== create.sourceCommit || plan.source.authConnectionId !== undefined ||
-      stableStringify({ ...grant.scope, sourceSnapshotId: plan.sourceSnapshotId }) !== stableStringify(create)) return;
+      stableStringify({ ...initialInstallRunScope(grant.scope), sourceSnapshotId: plan.sourceSnapshotId }) !== stableStringify(create)) return;
   }
   if (!initial || create) {
     if (!plan.sourceId) return;

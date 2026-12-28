@@ -4,6 +4,7 @@ import type {
   DispatchRuntimeInputs,
   DispatchStateAdoption,
   InstallConfig,
+  InitialInstallCreateScope,
   PlanRun,
 } from "@takosumi/internal/deploy-control-api";
 import type { JsonValue } from "takosumi-contract";
@@ -12,6 +13,7 @@ import { OpenTofuControllerError } from "../errors.ts";
 import type { RunModuleDispatch } from "../runner_contract.ts";
 import {
   planRunExecutionInputsDigestMaterial,
+  validInstallerMcpReview,
   type OpenTofuControlStore,
   type PlanRunInputs,
 } from "../store.ts";
@@ -118,36 +120,60 @@ export async function requirePreparedPlanRunInputs(
 }
 
 /**
- * Initial-install continuation is safe only when the reviewed inputs carry no
- * additional Apply-time values, credentials, historical state, or commands.
- * The app can publish a screen and revalidate non-secret module values.
- * Creating Interface bindings would grant access and needs review.
+ * A first install can continue only within the scope of its original click.
+ * No extra commands, prior state or apply-time credentials are authorized.
+ * A normal launch binding targets only the installer. That same installer
+ * can opt into one reviewed app-local MCP interface at the original click.
+ * OAuth client authorization is separate from this binding.
  */
-export function initialInstallApplyInputsAreSideEffectFree(
+export function initialInstallInputsMatchReview(
   inputs: PlanRunInputs,
   ownerAccountId?: string,
+  installerMcp?: InitialInstallCreateScope["installerMcp"],
 ): boolean {
   const empty = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
+  if (inputs.operatorModule !== undefined || inputs.sourceBuild !== undefined ||
+    !empty(inputs.lifecycleActions) || !empty(inputs.runtimeInputs) || !empty(inputs.privateRunFileSlots) ||
+    inputs.stateAdoption !== undefined || inputs.priorState !== undefined ||
+    !validInstallerMcpReview(installerMcp)) return false;
   const interfaces = inputs.interfaceMaterialization;
-  return inputs.operatorModule === undefined && inputs.sourceBuild === undefined &&
-    empty(inputs.lifecycleActions) && empty(inputs.runtimeInputs) &&
-    empty(inputs.privateRunFileSlots) &&
-    inputs.stateAdoption === undefined && inputs.priorState === undefined &&
-    (interfaces === undefined || (Array.isArray(interfaces?.blueprints) &&
-      interfaces.blueprints.every((blueprint) => blueprint &&
-        (empty(blueprint.bindings) ||
-          (ownerAccountId !== undefined && blueprint.spec.type === "interface.ui.surface" &&
-            blueprint.spec.version === "1" &&
-            blueprint.spec.access?.visibility === "workspace" &&
-            Object.keys(blueprint.spec.access).length === 1 &&
-            Array.isArray(blueprint.bindings) && blueprint.bindings.length === 1 &&
-            blueprint.bindings[0]?.subjectRef?.kind === "Principal" &&
-            blueprint.bindings[0].subjectRef.id === ownerAccountId &&
-            blueprint.bindings[0].subject === undefined &&
-            blueprint.bindings[0].permissions.length === 1 &&
-            blueprint.bindings[0].permissions[0] === "ui.open" &&
-            blueprint.bindings[0].delivery?.type === "none" &&
-            Object.keys(blueprint.bindings[0].delivery).length === 1)))));
+  if (interfaces === undefined) return !installerMcp;
+  if (!Array.isArray(interfaces?.blueprints)) return false;
+  let matchedMcp = false;
+  for (const blueprint of interfaces.blueprints) {
+    if (!blueprint) return false;
+    if (installerMcp && (blueprint.key === "mcp" || blueprint.name === installerMcp.name ||
+      blueprint.spec?.type === "mcp.server")) {
+      // Pin the entire blueprint, including the endpoint's output reference.
+      // No literal URL, custom policy, other client, subject or extra scope.
+      if (!ownerAccountId || matchedMcp || stableStringify(blueprint) !== stableStringify({
+        key: "mcp", name: installerMcp.name,
+        spec: {
+          type: "mcp.server", version: "2025-11-25",
+          document: { transport: "streamable-http", display: { title: installerMcp.title } },
+          inputs: { endpoint: { source: "capsule_output", outputName: "mcp_url" } },
+          access: { visibility: "workspace", resourceUriInput: "endpoint" },
+        },
+        bindings: [{
+          key: "installer", subjectRef: { kind: "Principal", id: ownerAccountId },
+          permissions: ["mcp.invoke"], delivery: { type: "oauth2" },
+        }],
+      })) return false;
+      matchedMcp = true;
+      continue;
+    }
+    if (empty(blueprint.bindings)) continue;
+    const binding = blueprint.bindings?.[0];
+    if (!ownerAccountId || blueprint.spec?.type !== "interface.ui.surface" ||
+      blueprint.spec.version !== "1" || blueprint.spec.access?.visibility !== "workspace" ||
+      Object.keys(blueprint.spec.access).length !== 1 ||
+      !Array.isArray(blueprint.bindings) || blueprint.bindings.length !== 1 ||
+      binding?.subjectRef?.kind !== "Principal" || binding.subjectRef.id !== ownerAccountId ||
+      binding.subject !== undefined || !Array.isArray(binding.permissions) ||
+      binding.permissions.length !== 1 || binding.permissions[0] !== "ui.open" ||
+      binding.delivery?.type !== "none" || Object.keys(binding.delivery).length !== 1) return false;
+  }
+  return matchedMcp === (installerMcp !== undefined);
 }
 
 export async function verifiedRollbackInstallConfig(

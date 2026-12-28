@@ -1050,12 +1050,30 @@ is authorized by reading the sheet. Show the destination, the remaining
 Plan and Apply price (up to $0.10 together), separate hosting charges and
 the conditions for continuing in the background. After the creator clicks
 Install, recheck the same generation, offer, selected connections and price.
-Send only `expectedGeneration`, `continue: true`, `installWhenReady: true`,
+Send `expectedGeneration`, `continue: true`, `installWhenReady: true`,
 `preparedCreateReviewId` and the explicit `planExecutionReview` in one PATCH.
+Include `allowInstallerMcp: true` only for the disclosed offer below.
 The Host verifies the release and connection again. It does not repeat
 preparation. A changed offer or a stale click grants no permission to
 continue. With additional input, use ordinary Plan review. An interrupted
 command is recovered by reading the same attempt, never by automatic replay.
+
+A reviewed release may request access for the installer to invoke this app
+through MCP. Show this next to Install before accepting a click. For the
+initial combined POST, the trusted release configuration must mark the exact
+source with `installerMcp: true`. Send `executionReview.allowInstallerMcp: true`
+with `createWhenReady`. For a prepared offer, recheck `preparedInstallerMcp: true`
+and the same `preparedCreateReviewId` before sending the top-level PATCH flag.
+A missing or unexpected acknowledgement on a reviewed creation request fails
+closed. The server checks the compiled endpoint, owner and permission against
+the reviewed release. A listing, link, status read or older receipt grants no
+access. External OAuth clients still require separate authorization.
+
+For a fixed release with conditional resources, a Host can separately review
+the exact count of declared blocks by type. Compatibility must match this
+inventory, even for disabled options. The Run receives only the narrower
+creation allowlist and maximum. An actual Plan that includes an unapproved
+resource, a change or a deletion cannot apply in the background.
 
 For an eligible new Store install the same explicit action can also set
 `executionReview.completeInBackground: true`. This requires `createWhenReady`
@@ -1086,8 +1104,9 @@ An install plan created with `mode: "attempt"` is owned end to end by the
 coordinator. It syncs the Source, scans modules, analyzes compatibility and
 matches Provider Connections itself, and pauses in the non-terminal
 `awaiting_input` phase whenever it needs the user (several module candidates,
-missing connections, required settings, a name collision) and once before it
-creates the Capsule. `userAction` names the single next step (`wait`,
+missing connections, required settings, a name collision). A reviewed
+first creation can continue through an unchanged zero-input step under
+the original click. All other attempts pause before creating the Capsule. `userAction` names the single next step (`wait`,
 `choose_module`, `provide_inputs`, `review_run`, `retry` or `none`); a
 requirement with exactly one eligible connection is selected automatically.
 Only the member who started the attempt may `PATCH` or `DELETE` it. The new

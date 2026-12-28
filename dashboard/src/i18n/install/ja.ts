@@ -223,6 +223,7 @@ export const jaInstall = {
   "installStore.combinedCap": "準備とインストールは各 $0.10 まで。開始した1分ごとに $0.01 で、合計は最大 $0.20 です。",
   "installStore.combinedHint": "準備を始めると実行料金がかかります。アプリの稼働料金は別です。",
   "installStore.createIfReady": "既存のデータを変更する場合は確認します。稼働料金は月間上限の範囲で別途かかります。",
+  "installStore.installerMcpConsent": "このアプリを MCP 経由で操作する権限を、あなたにだけ付与します。外部ツールの接続には別途許可が必要です。",
   "installStore.installNowButton": "インストール（最大 $0.20）",
   "installStore.combinedButton": "インストールを始める（最大 $0.20）",
   "installStore.reviewInputs": "内容を確認",

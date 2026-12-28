@@ -1809,6 +1809,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     customerExecutionConsent?: PatchGitInstallPlanRequest["customerExecutionConsent"],
     includedQuote?: GitInstallPlanResponse,
     preparedCreateReviewId?: string,
+    allowInstallerMcp = false,
   ): Promise<void> => {
     if (confirming() || locked()) return;
     const expected = epoch;
@@ -1871,6 +1872,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           ...(customerExecutionConsent ? { customerExecutionConsent } : {}),
           ...(handoff ? { installWhenReady: true as const } : {}),
           ...(preparedHandoff ? { preparedCreateReviewId } : {}),
+          ...(preparedHandoff && allowInstallerMcp && current.preparedInstallerMcp === true
+            ? { allowInstallerMcp: true as const } : {}),
           ...(endpointRow && endpointOrigin ? { providerBindings: bindingsWith(action.connections, endpointRow, endpointOrigin.connectionId) } : {}),
           ...(observedInterfaces.length > 0 ? { observedInterfaces } : {}),
           ...(Object.keys(values.variables).length > 0 ? { variables: values.variables } : {}),
@@ -2419,6 +2422,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
             fresh.userAction.kind !== "provide_inputs" || !reviewed || reviewed.status !== "ready" ||
             planIncludedInInstall(fresh) !== included ||
             fresh.preparedCreateReviewId !== current.preparedCreateReviewId ||
+            fresh.preparedInstallerMcp !== current.preparedInstallerMcp ||
             fresh.canCreateInBackground !== current.canCreateInBackground ||
             fresh.canInstallInBackground !== current.canInstallInBackground ||
             (prepared !== undefined && (!samePreparedCreateScope(current, fresh) ||
@@ -2451,7 +2455,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
               refDraft() === undefined && bindingsToSend() === undefined &&
               interfaceLinksToSend() === undefined
               ? preparedCreateReview(current, drafts()) : undefined;
-            await confirm(true, acknowledgment, undefined, undefined, prepared);
+            await confirm(true, acknowledgment, undefined, undefined, prepared,
+              fromStoreClick === undefined && prepared !== undefined && current.preparedInstallerMcp === true);
           }
           return;
         }

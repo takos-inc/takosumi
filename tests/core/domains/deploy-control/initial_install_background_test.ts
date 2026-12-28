@@ -22,7 +22,7 @@ import { SourcesService } from "../../../../core/domains/sources/mod.ts";
 import { fakeProviderVault, FIXTURE_CLOUDFLARE_MIRROR_EVIDENCE, FIXTURE_CLOUDFLARE_PROVIDER,
   FIXTURE_EXECUTION_EVIDENCE_AUTHORITY, fixtureExecutionEvidence, seedCapsuleModel,
   seedProviderConnections } from "../../../helpers/deploy-control/model_fixture.ts";
-import { initialInstallApplyInputsAreSideEffectFree } from "../../../../core/domains/deploy-control/run-engine/prepared_plan_inputs.ts";
+import { initialInstallInputsMatchReview } from "../../../../core/domains/deploy-control/run-engine/prepared_plan_inputs.ts";
 import { initialInstallBillingProvesZero } from "../../../../core/domains/deploy-control/run-engine/run_engine.ts";
 import type { PlanRun } from "../../../../core/domains/deploy-control/store.ts";
 import type { JsonValue } from "takosumi-contract";
@@ -47,13 +47,13 @@ const CREATE_SCOPE: InitialInstallCreateScope & { sourceSnapshotId: string } = {
 
 test("initial install input allowlist rejects extra values, authority, commands, and prior state", () => {
   const base: PlanRunInputs = { planRunId: PLAN, variables: {} };
-  expect(initialInstallApplyInputsAreSideEffectFree(base)).toBe(true);
+  expect(initialInstallInputsMatchReview(base)).toBe(true);
   const launch = {
     key: "launch", name: "app.launcher",
     spec: { type: "app.launcher", version: "1", document: {}, access: { visibility: "public" } },
   } as const;
   const screen = { installConfigId: "cfg_install", blueprints: [launch], blueprintsDigest: PLAN_DIGEST };
-  expect(initialInstallApplyInputsAreSideEffectFree({
+  expect(initialInstallInputsMatchReview({
     ...base, moduleVariableMaterializationDigest: PLAN_DIGEST, interfaceMaterialization: screen,
   })).toBe(true);
   const granted = {
@@ -74,7 +74,7 @@ test("initial install input allowlist rejects extra values, authority, commands,
     { ...base, lifecycleActions: [{} as InstallConfigLifecycleAction] },
   ];
   for (const inputs of rejected) {
-    expect(initialInstallApplyInputsAreSideEffectFree(inputs)).toBe(false);
+    expect(initialInstallInputsMatchReview(inputs)).toBe(false);
   }
 });
 
@@ -92,15 +92,53 @@ test("bounded creation permits only the owner's workspace ui.open with no creden
   const input = (value: unknown) => ({ planRunId: PLAN, variables: {}, interfaceMaterialization: {
     installConfigId: "cfg_install", blueprints: [value], blueprintsDigest: PLAN_DIGEST,
   } }) as PlanRunInputs;
-  expect(initialInstallApplyInputsAreSideEffectFree(input(blueprint))).toBe(false);
-  expect(initialInstallApplyInputsAreSideEffectFree(input(blueprint), OWNER)).toBe(true);
+  expect(initialInstallInputsMatchReview(input(blueprint))).toBe(false);
+  expect(initialInstallInputsMatchReview(input(blueprint), OWNER)).toBe(true);
   for (const invalid of [
     { ...blueprint, bindings: [{ ...binding, subjectRef: { kind: "Principal", id: "other" } }] },
     { ...blueprint, bindings: [{ ...binding, permissions: ["ui.inspect"] }] },
     { ...blueprint, bindings: [{ ...binding, delivery: { type: "oauth2" } }] },
     { ...blueprint, spec: { ...blueprint.spec, access: { visibility: "public" } } },
     { ...blueprint, spec: { ...blueprint.spec, access: { visibility: "workspace", policyRef: "extra" } } },
-  ]) expect(initialInstallApplyInputsAreSideEffectFree(input(invalid), OWNER)).toBe(false);
+  ]) expect(initialInstallInputsMatchReview(input(invalid), OWNER)).toBe(false);
+});
+
+test("a reviewed MCP binding is specific to one installer, output and exact OAuth permission", () => {
+  const review = { name: "notes.mcp", title: "Notes" };
+  const binding = { key: "installer", subjectRef: { kind: "Principal", id: OWNER },
+    permissions: ["mcp.invoke"], delivery: { type: "oauth2" } };
+  const spec = {
+    type: "mcp.server", version: "2025-11-25",
+    document: { transport: "streamable-http", display: { title: review.title } },
+    inputs: { endpoint: { source: "capsule_output", outputName: "mcp_url" } },
+    access: { visibility: "workspace", resourceUriInput: "endpoint" },
+  };
+  const blueprint = { key: "mcp", name: review.name, spec, bindings: [binding] };
+  const input = (...blueprints: unknown[]) => ({ planRunId: PLAN, variables: {}, interfaceMaterialization: {
+    installConfigId: "cfg_install", blueprints, blueprintsDigest: PLAN_DIGEST,
+  } }) as PlanRunInputs;
+  expect(initialInstallInputsMatchReview(input(blueprint), OWNER, review)).toBe(true);
+  expect(initialInstallInputsMatchReview(input(blueprint), OWNER)).toBe(false);
+  expect(initialInstallInputsMatchReview(input(blueprint), "other", review)).toBe(false);
+  expect(initialInstallInputsMatchReview(input(blueprint), undefined, review)).toBe(false);
+  expect(initialInstallInputsMatchReview(input(blueprint), OWNER, { ...review, title: "Other" })).toBe(false);
+  expect(initialInstallInputsMatchReview(input(blueprint, blueprint), OWNER, review)).toBe(false);
+  expect(initialInstallInputsMatchReview(input(), OWNER, review)).toBe(false);
+  expect(initialInstallInputsMatchReview({ planRunId: PLAN, variables: {} }, OWNER, review)).toBe(false);
+  for (const invalid of [
+    { ...blueprint, name: "other.mcp" }, { ...blueprint, key: "other" },
+    { ...blueprint, spec: { ...spec, version: "next" } },
+    { ...blueprint, spec: { ...spec, access: { ...spec.access, visibility: "public" } } },
+    { ...blueprint, spec: { ...spec, access: { ...spec.access, policyRef: "extra" } } },
+    { ...blueprint, spec: { ...spec, inputs: { endpoint: { source: "literal", value: "https://other.example" } } } },
+    { ...blueprint, spec: { ...spec, inputs: { endpoint: { source: "output", outputName: "mcp_url", outputType: "url" } } } },
+    { ...blueprint, spec: { ...spec, inputs: { endpoint: { ...spec.inputs.endpoint, outputName: "other" } } } },
+    { ...blueprint, bindings: [binding, binding] },
+    ...[{ subjectRef: { kind: "Capsule", id: OWNER } }, { subjectRef: { kind: "Principal", id: "other" } },
+      { subject: { source: "installing_principal" } }, { permissions: ["mcp.invoke", "other"] },
+      { delivery: { type: "none" } }, { delivery: { type: "oauth2", audience: "other" } }]
+      .map(change => ({ ...blueprint, bindings: [{ ...binding, ...change }] })),
+  ]) expect(initialInstallInputsMatchReview(input(invalid), OWNER, review)).toBe(false);
 });
 
 class InstallRunner implements OpenTofuRunner {
