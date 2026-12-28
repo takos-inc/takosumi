@@ -126,11 +126,11 @@ export async function requirePreparedPlanRunInputs(
  * can opt into one reviewed app-local MCP interface at the original click.
  * OAuth client authorization is separate from this binding.
  */
-export function initialInstallInputsMatchReview(
+export async function initialInstallInputsMatchReview(
   inputs: PlanRunInputs,
   ownerAccountId?: string,
   installerMcp?: InitialInstallCreateScope["installerMcp"],
-): boolean {
+): Promise<boolean> {
   const empty = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
   if (inputs.operatorModule !== undefined || inputs.sourceBuild !== undefined ||
     !empty(inputs.lifecycleActions) || !empty(inputs.runtimeInputs) || !empty(inputs.privateRunFileSlots) ||
@@ -142,23 +142,18 @@ export function initialInstallInputsMatchReview(
   let matchedMcp = false;
   for (const blueprint of interfaces.blueprints) {
     if (!blueprint) return false;
-    if (installerMcp && (blueprint.key === "mcp" || blueprint.name === installerMcp.name ||
-      blueprint.spec?.type === "mcp.server")) {
-      // Pin the entire blueprint, including the endpoint's output reference.
-      // No literal URL, custom policy, other client, subject or extra scope.
-      if (!ownerAccountId || matchedMcp || stableStringify(blueprint) !== stableStringify({
-        key: "mcp", name: installerMcp.name,
-        spec: {
-          type: "mcp.server", version: "2025-11-25",
-          document: { transport: "streamable-http", display: { title: installerMcp.title } },
-          inputs: { endpoint: { source: "capsule_output", outputName: "mcp_url" } },
-          access: { visibility: "workspace", resourceUriInput: "endpoint" },
-        },
-        bindings: [{
+    if (installerMcp && blueprint.spec?.type === "mcp.server") {
+      const { bindings, ...definition } = blueprint;
+      const { access, inputs } = definition.spec;
+      // Pin the complete mapping as compiled from the reviewed module. Never
+      // infer an endpoint from the name of an OpenTofu output.
+      const inputName = access?.resourceUriInput;
+      if (!ownerAccountId || matchedMcp || access?.visibility !== "workspace" ||
+        access.policyRef !== undefined || !inputName || inputs?.[inputName]?.source !== "capsule_output" ||
+        stableStringify(bindings) !== stableStringify([{
           key: "installer", subjectRef: { kind: "Principal", id: ownerAccountId },
           permissions: ["mcp.invoke"], delivery: { type: "oauth2" },
-        }],
-      })) return false;
+        }]) || await stableJsonDigest(definition) !== installerMcp.definitionDigest) return false;
       matchedMcp = true;
       continue;
     }

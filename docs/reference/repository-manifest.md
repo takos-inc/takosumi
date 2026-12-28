@@ -361,7 +361,7 @@ recombinations and permission subsets are rejected. Proposals pass through the
 reviewed install plan and do not grant Workspace-wide or operator authority.
 An eligible [first install](api.md) can include one disclosed OAuth
 `mcp.invoke` binding for the person installing the app. It requires a matching
-operator review, the exact compiled `mcp_url` output and the installer's click.
+operator review, the exact compiled endpoint mapping and the installer's click.
 Declaring an Interface alone cannot authorize background creation or connect
 an external tool.
 

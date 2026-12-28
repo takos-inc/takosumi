@@ -457,8 +457,9 @@ export interface InitialInstallCreateScope {
   readonly connectionId: string;
   readonly allowedResources: readonly { readonly providerSource: string; readonly type: string }[];
   readonly maxAdditions: number;
-  /** Reviewed server-side identity for one installer-only OAuth MCP interface. */
-  readonly installerMcp?: { readonly name: string; readonly title: string };
+  /** Stable JSON digest of the reviewed, compiled MCP definition without
+   * bindings. The Run verifies the installing Principal separately. */
+  readonly installerMcp?: { readonly definitionDigest: string };
 }
 
 /** Compatibility lists declarations before OpenTofu evaluates count.

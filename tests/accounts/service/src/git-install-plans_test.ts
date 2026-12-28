@@ -1484,7 +1484,7 @@ test.each([false, true])("combined first-create pins the release, connection and
   const createScope = { runnerProfileId: profile, sourceCommit: "a".repeat(40),
     connectionId: "conn_cloudflare01",
     allowedResources: [{ providerSource: CLOUDFLARE, type: "cloudflare_workers_script" }],
-    maxAdditions: 1, ...(withMcp ? { installerMcp: { name: "notes.mcp", title: "Notes" } } : {}) };
+    maxAdditions: 1, ...(withMcp ? { installerMcp: { definitionDigest: "sha256:" + "b".repeat(64) } } : {}) };
   fixture.operations.listRunnerProfiles = async () => ({
     runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
     operatorRunnerProfileIds: [profile],
@@ -1622,7 +1622,7 @@ test.each([false, true])("a prepared first-create needs a fresh explicit Plan an
   const createScope = { runnerProfileId: profile, sourceCommit,
     connectionId: "conn_cloudflare01",
     allowedResources: [{ providerSource: CLOUDFLARE, type: "cloudflare_workers_script" }],
-    maxAdditions: 1, ...(withMcp ? { installerMcp: { name: "notes.mcp", title: "Notes" } } : {}) };
+    maxAdditions: 1, ...(withMcp ? { installerMcp: { definitionDigest: "sha256:" + "b".repeat(64) } } : {}) };
   fixture.operations.listRunnerProfiles = async () => ({
     runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
     operatorRunnerProfileIds: [profile],

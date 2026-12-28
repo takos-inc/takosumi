@@ -1026,15 +1026,13 @@ export function initialInstallPlanIdentityMatches(plan: PlanRun): boolean {
 }
 
 /** Only an operator-reviewed interface identity can accompany a create grant.
- * Installation clients can acknowledge it but never supply an endpoint or subject. */
+ * Clients can acknowledge it but never supply an endpoint or subject. */
 export function validInstallerMcpReview(value: unknown): boolean {
   if (value === undefined) return true;
   if (!value || typeof value !== "object" || Array.isArray(value) ||
-    Object.keys(value).sort().join(",") !== "name,title") return false;
-  const { name, title } = value as Record<string, unknown>;
-  return typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,121}\.mcp$/u.test(name) &&
-    typeof title === "string" && title.length > 0 && title.length <= 128 && title.trim() === title &&
-    !/\p{Cc}/u.test(title);
+    Object.keys(value).length !== 1 || !Object.hasOwn(value, "definitionDigest")) return false;
+  const { definitionDigest } = value as Record<string, unknown>;
+  return typeof definitionDigest === "string" && /^sha256:[a-f0-9]{64}$/u.test(definitionDigest);
 }
 
 /** A create grant is tied to this immutable first-install source and runner, never a later selection. */

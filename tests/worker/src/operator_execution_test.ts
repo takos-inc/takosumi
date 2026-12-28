@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { stableInstallReleases, stagingInstallReleases, reviewedStoreCreation } from "../../../deploy/platform/reviewed-store-installations.ts";
 import { operatorExecution, type ApprovedPreparation } from "../../../worker/src/operator_execution.ts";
 import { InMemoryOpenTofuControlStore } from "../../../core/domains/deploy-control/store.ts";
@@ -266,7 +267,7 @@ test("wrong-scope offers and replies never redirect a lease or leak the ephemera
   expect(requests.some(req => req.url.includes(other) || req.url.endsWith("/healthz"))).toBe(false);
 });
 
-test("stable modules are unique and bound to their own Host, immutable revision and budget", () => {
+test("stable modules are unique and bound to their own Host, immutable revision and budget", async () => {
   const releases = [...stableInstallReleases, ...stagingInstallReleases];
   expect(new Set(releases.map(r => r.listing)).size).toBe(releases.length);
   const production = "https://api.takoserver.com";
@@ -287,7 +288,15 @@ test("stable modules are unique and bound to their own Host, immutable revision 
     });
     const expected = release.listing === "tako/takos-storage" ? { name: "takos-storage.mcp", title: "Takos Storage" }
       : release.listing === "tako/takos-git" ? { name: "takos-git.mcp", title: "Takos Git" } : undefined;
-    expect(approved?.installerMcp).toEqual(expected);
+    expect(approved?.installerMcp).toEqual(expected ? { definitionDigest: await stableJsonDigest({
+      key: "mcp", name: expected.name,
+      spec: {
+        type: "mcp.server", version: "2025-11-25",
+        document: { transport: "streamable-http", display: { title: expected.title } },
+        inputs: { endpoint: { source: "capsule_output", outputName: "mcp_url" } },
+        access: { visibility: "workspace", resourceUriInput: "endpoint" },
+      },
+    }) } : undefined);
     if (release.listing === "tako/takos-git") {
       expect(approved?.declaredResources?.edge_container).toBe(1);
       expect(approved?.declaredResources?.edge_custom_domain).toBe(1);

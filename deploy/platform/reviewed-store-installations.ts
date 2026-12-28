@@ -1,14 +1,16 @@
 /** Operator-reviewed, immutable sources for initial installs. Never derive
  * creation authority from a Store listing, a branch, or a browser request.
  * Keep the resource budget with the reviewed commit when rotating a release.
- * Container activation and custom domains require a separate decision. */
+ * Container activation and custom domains require a separate decision.
+ * For installer MCP, pin stableJsonDigest of the compiled blueprint without
+ * its bindings. Recheck the exact permission separately for each installer. */
 export const stagingInstallReleases = [
   { listing: "tako/takos", git: "https://github.com/takos-inc/takos",
     path: "deploy/takoform-edge-v2", commit: "470341a7753912e9b3d3b22a89b8bf75beecb8e3",
     maxAdditions: 32, resources: ["random_bytes", "tls_private_key", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_actor_namespace", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/takos-storage", git: "https://github.com/takos-inc/takos-storage",
     path: "deploy/takoform-edge-v2", commit: "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba",
-    installerMcp: { name: "takos-storage.mcp", title: "Takos Storage" },
+    installerMcp: { definitionDigest: "sha256:ef0ad3579e6bfb4f71d0933a1d799472f87185825368e3659415eb1b31e69c57" },
     maxAdditions: 3, resources: ["random_bytes", "edge_object_bucket", "edge_worker"] },
   { listing: "tako/takos-office", git: "https://github.com/takos-inc/takos-office",
     path: "deploy/takoform-edge-v2", commit: "b658409446aaf6f3a01f627e7baedfa884220504",
@@ -21,7 +23,7 @@ export const stagingInstallReleases = [
     maxAdditions: 12, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/takos-git", git: "https://github.com/takos-inc/takos-git",
     path: "deploy/takoform-edge-v2", commit: "be2ce965cdcbccccecfa0cafb3295ae95ecdb755",
-    installerMcp: { name: "takos-git.mcp", title: "Takos Git" },
+    installerMcp: { definitionDigest: "sha256:3d7c4699b11d2059db74d5a045cac5cd5ceb4b099afbd12cb5256fcf51c31a77" },
     // Actions and the custom domain default to disabled. Compatibility counts
     // their declarations, but only the default six additions can be created.
     declaredResources: { random_bytes: 4, edge_object_bucket: 2, edge_sqlite_database: 1,

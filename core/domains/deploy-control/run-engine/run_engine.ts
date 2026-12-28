@@ -6778,7 +6778,7 @@ export class RunEngine {
       // build or lifecycle commands after the user has left the setup flow.
       const inputs = await requirePreparedPlanRunInputs(this.#store, plan);
       const scope = plan.initialInstall?.authorizedCreate;
-      if (!initialInstallInputsMatchReview(
+      if (!await initialInstallInputsMatchReview(
         inputs, scope ? plan.initialInstall?.ownerAccountId : undefined, scope?.installerMcp,
       )) return false;
       if (!scope) return true;
