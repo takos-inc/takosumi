@@ -72,7 +72,7 @@ import {
   isReviewRun,
 } from "../../lib/run-approval.ts";
 import { canCancelRun } from "../../lib/run-cancel.ts";
-import { initialPlanRetryReport } from "../../lib/initial-plan-retry.ts";
+import { initialPlanRetryReport, needsInstallRetryContext } from "../../lib/initial-plan-retry.ts";
 import type { StateVersionReadiness } from "../../lib/state-version-readiness.ts";
 import {
   operationLabel,
@@ -1050,7 +1050,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     return Boolean(
       r &&
         r.capsuleId &&
-        (r.type === "plan" || (r.type === "apply" && r.errorCode === "runner_mutation_not_dispatched")) &&
+        (r.type === "plan" || needsInstallRetryContext(r)) &&
         isTerminalRunStatus(r.status) &&
         r.status !== "succeeded" &&
         !runApplyRequiresRecovery(r) &&
@@ -1061,7 +1061,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   const ordinaryRetryAllowed = createMemo(() => {
     const r = runLatest();
     if (runApplyRequiresRecovery(r)) return false;
-    if (r?.type === "apply" && r.errorCode === "runner_mutation_not_dispatched") {
+    if (r && needsInstallRetryContext(r)) {
       // Don't offer a generic retry while the priced action is loading.
       return !capsule.error && capsuleLatest()?.id === r.capsuleId;
     }

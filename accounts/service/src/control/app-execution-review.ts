@@ -5,6 +5,8 @@ import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../../../core/domains/dep
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { keyedAppPlanRunId } from "../../../../core/domains/deploy-control/app_execution_approval.ts";
 import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
+import type { StateVersion } from "takosumi-contract/state-versions";
+import { assertRunExecutionEvidence } from "takosumi-contract/runs";
 import { errorJson, json } from "../http-helpers.ts";
 import { currentOperatorExecutionReviewFor } from "./install-plans.ts";
 import { currentAppCustomerAdmission, operatorAppProfile, executionReviewError } from "./app-runner-selection.ts";
@@ -27,6 +29,7 @@ const VALID_MS = 5 * 60_000;
 const NO_STORE = { "cache-control": "no-store" };
 type AppExecutionPreview =
   | { readonly sourceSnapshotId: string }
+  | { readonly stateVersionId: string }
   | { readonly uninstallAction: "uninstall" | "remove-now" };
 
 /** The mutation and preview bind the same live deletion terms. */
@@ -89,6 +92,17 @@ async function recoverKeyedResponse(
       if (action !== "remove-now" || preview.uninstallAction !== "remove-now" ||
         p.runnerProfileId !== preview.runnerProfileId || p.driftCheck === true ||
         p.autoApplyRequested === true || p.origin !== undefined ||
+        !["queued", "running", "waiting_approval", "succeeded", "failed", "cancelled", "expired"].includes(p.status) ||
+        p.baseStateGeneration !== capsule.currentStateGeneration ||
+        (p.capsuleCurrentStateVersionId ?? null) !== (capsule.currentStateVersionId ?? null) ||
+        await ctx.session.reauthorizeBearer?.() !== "current") return changed(ctx);
+      return json({ existingPlanRunId: p.id }, 200, NO_STORE);
+    }
+    if ("stateVersionId" in preview) {
+      if (action !== "rollback" || p.operation !== "update" || p.origin?.kind !== "rollback" ||
+        p.origin.stateVersionId !== preview.stateVersionId ||
+        p.runnerProfileId !== preview.runnerProfileId || p.driftCheck === true ||
+        p.autoApplyRequested === true ||
         !["queued", "running", "waiting_approval", "succeeded", "failed", "cancelled", "expired"].includes(p.status) ||
         p.baseStateGeneration !== capsule.currentStateGeneration ||
         (p.capsuleCurrentStateVersionId ?? null) !== (capsule.currentStateVersionId ?? null) ||
@@ -295,6 +309,88 @@ export async function quoteInitialRetryPlanReview(
     const response = await reviewAppExecution(ctx, capsule, "retry-initial", intent,
       undefined, undefined, { sourceSnapshotId: snapshot.id });
     return response instanceof Response ? response : changed(ctx);
+  } catch (error) {
+    return error instanceof OpenTofuControllerError &&
+      (error.code === "not_found" || error.code === "failed_precondition")
+      ? changed(ctx) : unavailable(ctx);
+  }
+}
+
+/** Quote a failed first Apply's exact current partial state without creating or resuming work. */
+export async function quoteCurrentStateRetryPlanReview(
+  ctx: ControlDispatchContext,
+  state: StateVersion,
+  failedApplyRunId: string,
+): Promise<Response> {
+  const ops = ctx.operations;
+  try {
+    const capsule = await ops.capsules.getCapsule(state.capsuleId);
+    if (capsule.id !== state.capsuleId || capsule.workspaceId !== state.workspaceId ||
+      capsule.environment !== state.environment || capsule.status !== "error" ||
+      capsule.currentStateVersionId !== state.id || capsule.currentStateGeneration !== state.generation ||
+      state.generation !== 1 || capsule.currentOutputId !== undefined || !capsule.sourceId ||
+      !ops.getApplyRun) return changed(ctx);
+    const [applyResponse, config] = await Promise.all([
+      ops.getApplyRun(failedApplyRunId), ops.capsules.getInstallConfig(capsule.installConfigId),
+    ]);
+    const apply = applyResponse.applyRun;
+    if (!config || config.id !== capsule.installConfigId ||
+      (config.workspaceId !== undefined && config.workspaceId !== capsule.workspaceId) ||
+      apply.id !== failedApplyRunId || apply.status !== "failed" || apply.operation !== "create" ||
+      apply.workspaceId !== state.workspaceId || apply.capsuleId !== state.capsuleId ||
+      apply.runnerProfileId !== (config.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID) ||
+      apply.outputId !== undefined) return changed(ctx);
+    if (state.createdByRunId !== apply.id || apply.stateVersionId !== state.id) return changed(ctx);
+    let evidence: ReturnType<typeof assertRunExecutionEvidence>;
+    try {
+      evidence = assertRunExecutionEvidence(apply.executionEvidence);
+    } catch {
+      return changed(ctx);
+    }
+    if (evidence.runId !== apply.id || evidence.planRunId !== apply.planRunId ||
+      evidence.action !== "apply" || evidence.outcome !== "provider_failed_state_persisted" ||
+      evidence.receipt.operationId !== apply.id || evidence.commit.stateVersionId !== state.id ||
+      evidence.authority.runnerProfileId !== apply.runnerProfileId) return changed(ctx);
+    const [planResponse, sourceResponse] = await Promise.all([
+      ops.getPlanRun(apply.planRunId), ops.getSource(capsule.sourceId),
+    ]);
+    const plan = planResponse.planRun;
+    const source = sourceResponse.source;
+    if (plan.id !== apply.planRunId || plan.operation !== "create" || plan.status !== "succeeded" ||
+      plan.baseStateGeneration !== 0 || plan.capsuleCurrentStateVersionId != null ||
+      plan.workspaceId !== state.workspaceId || plan.capsuleId !== state.capsuleId ||
+      plan.runnerProfileId !== apply.runnerProfileId ||
+      plan.appliedApplyRunId !== apply.id ||
+      plan.capsuleContext?.workspaceId !== state.workspaceId ||
+      plan.capsuleContext.capsuleId !== state.capsuleId ||
+      plan.capsuleContext.environment !== state.environment ||
+      !plan.planDigest || !plan.planArtifact?.digest ||
+      evidence.plan.digest !== plan.planDigest ||
+      evidence.plan.artifactDigest !== plan.planArtifact.digest ||
+      !plan.sourceSnapshotId || !plan.compatibilityReportId ||
+      plan.compatibilityReportId !== capsule.compatibilityReportId ||
+      source.id !== capsule.sourceId || source.workspaceId !== capsule.workspaceId ||
+      source.status !== "active" ||
+      (source.ownerCapsuleId !== undefined && source.ownerCapsuleId !== capsule.id)) return changed(ctx);
+    const [snapshot, reportResult] = await Promise.all([
+      ops.getSourceSnapshot(plan.sourceSnapshotId),
+      ops.getCompatibilityReport(plan.compatibilityReportId),
+    ]);
+    const report = reportResult.report;
+    if (snapshot.id !== plan.sourceSnapshotId || snapshot.sourceId !== source.id ||
+      snapshot.workspaceId !== state.workspaceId || snapshot.origin !== "git" ||
+      snapshot.url !== source.url || plan.source.kind !== "git" ||
+      plan.source.url !== snapshot.url ||
+      plan.source.commit?.toLowerCase() !== snapshot.resolvedCommit.toLowerCase() ||
+      report.id !== plan.compatibilityReportId || report.sourceId !== source.id ||
+      report.sourceSnapshotId !== snapshot.id ||
+      (report.capsuleId !== undefined && report.capsuleId !== capsule.id) ||
+      !report.modulePath || normalizeCompatibilityReportModulePath(report.modulePath) !==
+        normalizeCompatibilityReportModulePath(config.modulePath)) return changed(ctx);
+    const result = await reviewAppExecution(ctx, capsule, "rollback",
+      { stateVersionId: state.id, requireCurrentState: true },
+      undefined, undefined, { stateVersionId: state.id });
+    return result instanceof Response ? result : changed(ctx);
   } catch (error) {
     return error instanceof OpenTofuControllerError &&
       (error.code === "not_found" || error.code === "failed_precondition")

@@ -415,7 +415,7 @@ not a public API and known retired paths fail closed with 404. OIDC/OAuth,
 well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
-The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 135
+The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 136
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
@@ -1323,6 +1323,7 @@ management is temporary and stays retryable with
 | GET | `/api/v1/state-versions/{stateVersionId}` | Read a StateVersion projection |
 | POST | `/api/v1/state-versions/{stateVersionId}/rollback-plan` | Create a StateVersion rollback plan |
 | POST | `/api/v1/state-versions/{stateVersionId}/rollback-plan-if-current` | Create a recovery plan only while the selected state is current |
+| POST | `/api/v1/state-versions/{stateVersionId}/rollback-plan-if-current-review` | Review the current partial state from one failed first Apply without creating a Plan |
 
 A rollback Plan takes the saved Snapshot and module path from the selected
 StateVersion. When repository settings have changed, it uses the verified
@@ -1337,6 +1338,15 @@ the request returns 409 without creating a Plan. Replaying the same
 already-started request with its `Idempotency-Key` returns its original Plan.
 A control service without this recovery condition returns 501. Use
 `rollback-plan` to select a StateVersion from history.
+The session-only `rollback-plan-if-current-review` route accepts no body and
+requires `Idempotency-Key: install-retry:<failed Apply Run id>`. It checks the
+current partial StateVersion and that Apply's persisted failure evidence before
+returning `{executionReview}` or `{existingPlanRunId}` with `Cache-Control:
+no-store`. An unmetered destination returns `{executionReview:null}`. A paid
+review is confirmed on `rollback-plan-if-current` with the same key and
+`X-Takosumi-Execution-Approval: confirm:<reviewId>`; planning still never
+applies the result. State recovered by a separate recovery Run keeps its
+existing manual route.
 
 A plan Run that policy blocked or that requires approval carries
 `policyReasons`: `{ code, layer, provider?, resourceType? }` items whose `code`

@@ -56,6 +56,7 @@ import { billingSetupUrlForRunFailure, isBillingOrPaymentFailure, isPlanBillingD
 import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, previewRetryChange, retryPlanForRun } from "../../lib/run-retry.ts";
+import { needsInstallRetryContext } from "../../lib/initial-plan-retry.ts";
 import { initialRetryScope, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
 import InitialRetryButton from "../../components/run/InitialRetryButton.tsx";
 import { AppExecutionReviewCancelled } from "../../lib/app-execution-review.ts";
@@ -1386,14 +1387,13 @@ export default function InstallExecution(props: Props) {
 
   // The first install retries against its reviewed source or retained partial
   // state. Other reviews retry via the request that created them.
-  // Reopening a failed sheet must not start another job. The exact reviewed
-  // source is eligible only while this app still has no committed State.
+  // Reopening a failed sheet may quote work. Only a click can start it.
   const [retryContext, { refetch: reloadRetryContext }] = createResource(() => {
     const current = runLatest();
     return isInstall() && current?.status === "failed" && !!current.sourceSnapshotId &&
       !!current.compatibilityReportId && !applyRequiresRecovery() && !planBillingDenied() &&
       (current.type === "plan" && current.baseStateGeneration === 0 ||
-        current.type === "apply" && current.errorCode === "runner_mutation_not_dispatched")
+        needsInstallRetryContext(current))
       ? readScope() : false;
   }, async (scope) => {
     const app = await getCapsule(props.capsuleId, { cache: "no-store", isCurrent: () => ownsRead(scope) });

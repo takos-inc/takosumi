@@ -9,6 +9,7 @@ import {
 import { getInstallConfig } from "../../lib/control-api-source-read.ts";
 import { releaseObservedRevisionPlanAttempt } from "../../lib/revision-plan-attempt.ts";
 import { defaultRetryPlanApi, previewRetryChange, retryPlanForRun } from "../../lib/run-retry.ts";
+export { initialRetryScope } from "../../lib/initial-retry-offer.ts";
 
 export {
   advanceGitInstallPlan,

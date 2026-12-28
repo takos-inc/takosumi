@@ -358,6 +358,13 @@ test("[memory] Review again after an initial persisted Apply failure reviews the
   });
   expect(originalPlan).toMatchObject({ baseStateGeneration: 0, appliedApplyRunId: failed.id });
   expect(failedLedger!.outputId).toBeUndefined();
+  const reviewed = await fixture.route("POST",
+    `/api/v1/state-versions/${partial!.id}/rollback-plan-if-current-review`,
+    undefined, `install-retry:${failed.id}`);
+  expect(reviewed.status).toBe(200);
+  expect(reviewed.headers.get("cache-control")).toContain("no-store");
+  expect(await reviewed.json()).toHaveProperty("executionReview");
+  expect(fixture.planJobs).toHaveLength(1);
   const sourceBefore = await fixture.deployStore.getSource(fixture.sourceId);
   const bindingsBefore = await fixture.deployStore.getProviderBindingSetByCapsule(fixture.capsuleId, "production");
   expect(bindingsBefore).toBeDefined();

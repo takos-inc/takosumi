@@ -6257,6 +6257,77 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(issue).toHaveCount(0);
       expect(f.mutations).toEqual(mutations);
     });
+    for (const [provider, entry] of [
+      ["operator", "install"], ["customer", "install"], ["operator", "app"], ["operator", "history"],
+    ] as const) {
+    test(`partial install shows ${provider} terms inline on ${entry} and requests only the remaining review`, async ({ page }) => {
+      const f = await detailFixture(page, base);
+      const path = "/api/v1/state-versions/sv_inline/rollback-plan-if-current";
+      const id = `aer_1766800000000_${"a".repeat(32)}_${"b".repeat(64)}`;
+      const quotes: string[] = [];
+      const approvals: string[] = [];
+      const paid = provider === "operator";
+      await page.setViewportSize({ width: paid ? 375 : 1280, height: 860 });
+      await page.goto(sourceUrl); await openInstallSheet(page);
+      await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
+      await page.route(`**/api/v1/capsules/${capId}`, (route) => route.fulfill({ json: {
+        capsule: f.capsule(), graceDays: 7, operatorApprovalRequired: paid, customerApprovalRequired: !paid,
+        installConfigReAdoption: { authorityGuard: `sha256:${"c".repeat(64)}` },
+      } }));
+      await page.route(`**/api/v1/runs/${applyId}`, (route) => route.fulfill({ json: { run: {
+        id: applyId, planRunId: planId, capsuleId: capId, workspaceId: "ws_alpha", type: "apply",
+        status: "failed", sourceSnapshotId: "snap_inline", compatibilityReportId,
+        createdAt: now, createdBy: "portable-e2e", errorCode: "runner_apply_failed",
+        executionEvidence: {
+          format: "takosumi.run-execution-evidence/v1", action: "apply", outcome: "provider_failed_state_persisted",
+          runId: applyId, planRunId: planId, receipt: { operationId: applyId, version: 1, fence: 1 },
+          commit: { stateVersionId: "sv_inline" },
+        },
+      } } }));
+      await page.route(`**${path}-review`, async route => {
+        const req = route.request();
+        expect(req.method()).toBe("POST");
+        expect(req.postData()).toBeNull();
+        expect(req.headers()["x-takosumi-execution-approval"]).toBeUndefined();
+        quotes.push(req.headers()["idempotency-key"]!);
+        return route.fulfill({ json: { executionReview: {
+          reviewId: id, action: "rollback", capsuleId: capId, runnerProfileId: "selected",
+          computeProvider: provider, destinationLabel: paid ? "Takoserver" : "Connected Cloud",
+        } } });
+      });
+      await page.route(`**${path}`, async route => {
+        const req = route.request();
+        expect(req.headers()["idempotency-key"]).toBe(`install-retry:${applyId}`);
+        expect(req.postData()).toBeNull();
+        approvals.push(req.headers()["x-takosumi-execution-approval"]!);
+        return route.fallback();
+      });
+      f.fail(true);
+      f.failRetry(true);
+      if (entry === "app") await page.goto(`/apps/${capId}#attention`);
+      if (entry === "history") await page.goto(`/runs/${applyId}`);
+      const card = page.getByTestId("initial-retry-offer");
+      await expect(card).toContainText("Nothing will be applied yet", { timeout: 15_000 });
+      await expect(card).toContainText(paid ? "Takoserver" : "Connected Cloud");
+      const button = card.getByRole("button");
+      await expect(button).toContainText(paid ? "$0.10" : "Accept cloud charges");
+      expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      expect(quotes).toEqual([`install-retry:${applyId}`]);
+      expect(approvals).toEqual([]);
+      const before = [...f.mutations];
+      await button.click();
+      if (entry === "install") {
+        await expect(page.getByTestId("install-live-status").getByRole("link", { name: "Technical details", exact: true }))
+          .toHaveAttribute("href", "/runs/run_retry_fixture_1");
+      } else {
+        await expect.poll(() => approvals.length).toBe(1);
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        if (entry === "history") await expect(page).toHaveURL(/\/runs\/run_retry_fixture_1/u);
+      }
+      expect(approvals).toEqual([`confirm:${id}`]);
+      expect(f.mutations).toEqual([...before, "POST " + path]);
+    });
+    }
     for (const scenario of ["partial", "initial", "superseded", "concurrent"] as const) {
     test({
       partial: "inline retry reviews the partial state retained by its failed Apply",

@@ -43,6 +43,7 @@ export const jaRunErrors = {
   "run.retryOpenExisting": "受け付けた内容を開く",
   "run.retryTakoserver": "{destination} で確認と適用を合わせて最大10分。開始した1分ごとに $0.01。基本料の重複はなく、アプリの稼働料は別です。",
   "run.retryCustomer": "実行先は「{destination}」です。計算費用はこの接続先の契約に従い、アプリの稼働料は別です。",
+  "run.retrySavedState": "途中まで保存した状態から変更内容を確認します。この操作では変更を適用しません。",
   "run.retryWithCap": "上限 $0.10 で再確認",
   "run.retryAtDestination": "接続先の費用を負担して再確認",
   "runError.notDispatched": "クラウドに変更を送信する前に停止しました。変更内容をもう一度確認できます。",

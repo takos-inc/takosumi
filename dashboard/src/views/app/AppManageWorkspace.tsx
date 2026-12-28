@@ -109,6 +109,7 @@ import {
 } from "../../lib/app-url.ts";
 import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";
 import type { RetryPlanApi } from "../../lib/run-retry.ts";
+import type { InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
 import { createRevisionRetry, type RetryRevisionOffer } from "./revision-offers.ts";
 import { ensurePageMessages, locale, t, type MessageKey } from "../../i18n/index.ts";
 import type { ReviewPurpose } from "../new/InstallExecution.tsx";
@@ -1922,11 +1923,14 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   // configuration change, the installed version is planned again with the
   // current configuration — never the Source's default ref. The app is re-read
   // first.
-  const retry = (problem: CapsuleAppProblem | undefined, shownOffer?: RetryRevisionOffer) => {
+  const retry = (problem: CapsuleAppProblem | undefined, shownOffer?: RetryRevisionOffer, initial?: InitialRetryOffer) => {
     const runId = problem?.runId;
     const removal = problem?.runType === "destroy_plan" || problem?.runType === "destroy_apply";
     const purpose: ReviewPurpose = removal ? "uninstall" : applied() ? "apply" : "install";
-    void startReview("attention", purpose, async (isCurrent) => {
+    return startReview("attention", purpose, async (isCurrent) => {
+      if (initial && (!runId || runId !== initial.runId || !isOwner() || initialRetry()?.runId !== runId)) {
+        throw new ControlApiError(409, "app_execution_review_changed", t("controlError.sourceRevisionMismatch"));
+      }
       if (!runId) {
         if (!applied()) {
           const { planCapsule } = await loadRunsManageApi();
@@ -1969,8 +1973,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         },
       };
       return await retryPlanForRun(run, fresh, retryApi, isCurrent, { confirm },
-        shownOffer ? { kind: "revision", ref: shownOffer.ref } : undefined);
-    }, { action: "retry" });
+        initial ?? (shownOffer ? { kind: "revision", ref: shownOffer.ref } : undefined));
+    }, { action: "retry", ...(initial ? { restartable: false } : {}) });
   };
   // Continuing an install advances the install attempt that owns this app
   // (its own reconciliation), never a plan beside it; only an app with no
@@ -1983,7 +1987,9 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       const view = app();
       const problem = view && primaryProblem(view);
       const inst = capsule();
-      return view?.applied && view.primaryAction === "retry" && problem?.runId && inst
+      const initial = inst?.currentStateGeneration === 0 &&
+        (inst.customerApprovalRequired === true || inst.operatorApprovalRequired === true);
+      return view?.primaryAction === "retry" && (view.applied || initial) && problem?.runId && inst
         ? JSON.stringify([
             problem.runId,
             inst.id,
@@ -1993,6 +1999,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
             inst.currentStateGeneration,
             inst.status,
             inst.compatibilityReportId ?? null,
+            inst.customerApprovalRequired, inst.operatorApprovalRequired, inst.installConfigId,
+            props.accountId, props.principalId,
           ])
         : null;
     },
@@ -2000,10 +2008,20 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       const [runId] = JSON.parse(key) as [string];
       const inst = capsule();
       if (!inst) return undefined;
-      const [{ previewRetryChange }, run] = await Promise.all([loadSecondaryActions(), getRun(runId)]);
-      return previewRetryChange(run, inst);
+      const [{ previewRetryChange, initialRetryScope }, run] = await Promise.all([
+        loadSecondaryActions(), getRun(runId, { cache: "no-store" }),
+      ]);
+      const change = await previewRetryChange(run, inst);
+      return { ...change, initial: initialRetryScope(run, inst) };
     },
   );
+  const initialRetry = () => {
+    const view = app();
+    const initial = retryPreview.state === "ready" ? retryPreview()?.initial : undefined;
+    if (initial && isOwner() && view?.primaryAction === "retry" && appPrimaryAllowed(appRole(), view) &&
+      primaryProblem(view)?.runId === initial.runId && view.capsuleId === initial.capsuleId &&
+      view.workspaceId === initial.workspaceId) return initial;
+  };
   const retryCandidate = () => {
     const view = app();
     const runId = view && primaryProblem(view)?.runId;
@@ -2418,8 +2436,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         }
         return;
       case "retry":
-        if (revisionRetry()) openSection("attention");
-        else retry(step.problem);
+        if (revisionRetry() || initialRetry() || retryPreview.loading) openSection("attention");
+        else void retry(step.problem);
         return;
       case "retry_screen":
         void retryScreen(step.problem);
@@ -2735,6 +2753,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                     switchableReviewId={switchableUninstallReview(view())?.runId}
                     review={reviewPanel("attention")}
                     revisionRetry={revisionRetry()}
+                    initialRetry={initialRetry()}
+                    checkingRetry={retryPreview.loading}
                     actions={{
                       retry,
                       recheckRetry: () => {

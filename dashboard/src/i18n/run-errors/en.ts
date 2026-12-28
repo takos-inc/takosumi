@@ -45,6 +45,7 @@ export const enRunErrors: Record<keyof typeof jaRunErrors, string> = {
   "run.retryOpenExisting": "Open existing review",
   "run.retryTakoserver": "{destination} charges $0.01 per started minute, up to 10 minutes for review and installation together. The base fee applies once. App running costs are separate.",
   "run.retryCustomer": "Execution is billed to your connection at {destination}. App running costs are separate.",
+  "run.retrySavedState": "Review the remaining changes from the last saved state. Nothing will be applied yet.",
   "run.retryWithCap": "Review again for up to $0.10",
   "run.retryAtDestination": "Accept cloud charges and review again",
   "runError.notDispatched": "Execution stopped before sending any changes to the cloud. You can review the changes again.",

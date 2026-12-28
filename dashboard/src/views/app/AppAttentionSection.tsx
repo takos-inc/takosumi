@@ -21,6 +21,8 @@ import type {
   RunType,
 } from "../../lib/control-api-core.ts";
 import type { RevisionRetry, RetryRevisionOffer } from "./revision-offers.ts";
+import InitialRetryButton from "../../components/run/InitialRetryButton.tsx";
+import type { InitialRetryOffer, InitialRetryScope } from "../../lib/initial-retry-offer.ts";
 import {
   appVersionChangeBusy,
   appViewIncomplete,
@@ -52,7 +54,7 @@ import type { AppDangerActionKind } from "./AppDangerSection.tsx";
 export { consolidateAttentionProblems, problemKey };
 
 export interface AttentionActions {
-  readonly retry: (problem: CapsuleAppProblem, offeredRevision?: RetryRevisionOffer) => void;
+  readonly retry: (problem: CapsuleAppProblem, offeredRevision?: RetryRevisionOffer, initial?: InitialRetryOffer) => void | Promise<void>;
   readonly recheckRetry: () => void;
   readonly retryScreen: (problem: CapsuleAppProblem) => void;
   readonly fixConnection: () => void;
@@ -140,6 +142,8 @@ export default function AppAttentionSection(props: {
   readonly review: JSX.Element;
   /** The exact destination and target displayed beside the retry action. */
   readonly revisionRetry?: RevisionRetry;
+  readonly initialRetry?: InitialRetryScope;
+  readonly checkingRetry?: boolean;
   readonly actions: AttentionActions;
 }): JSX.Element {
   const app = () => props.app;
@@ -410,7 +414,11 @@ export default function AppAttentionSection(props: {
               {t(!problem.runId && app().applied ? "app.problem.retryInstalled" : "app.problem.retry")}
             </Button>
           }>
-            <Match when={retry()?.status === "checking"}>
+            <Match when={isPrimary(problem, "retry") && props.initialRetry?.runId === problem.runId && props.initialRetry} keyed>
+              {(scope) => <InitialRetryButton scope={scope} busy={busy()} blocked={disabled()}
+                failed={() => Boolean(props.error)} submit={async (offer) => props.actions.retry(problem, undefined, offer)} />}
+            </Match>
+            <Match when={retry()?.status === "checking" || (isPrimary(problem, "retry") && props.checkingRetry)}>
               <p role="status">{t("app.version.checkingCost")}</p>
             </Match>
             <Match when={refusal()}>
@@ -520,7 +528,9 @@ export default function AppAttentionSection(props: {
               {t("app.problem.healthyStillRunning")}
             </p>
           </Show>
-          <p>{runFailureHint(problem().errorCode)}</p>
+          <Show when={!props.initialRetry?.partialStateVersionId || props.initialRetry.runId !== problem().runId}>
+            <p>{runFailureHint(problem().errorCode)}</p>
+          </Show>
         </Match>
         <Match when={problem().code === "capsule_error"}>
           <strong>{t("app.problem.error")}</strong>

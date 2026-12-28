@@ -88,6 +88,7 @@ export interface RetryPlanApi {
     currentStateVersionId?: string,
     requireCurrentState?: true,
     approvalHeader?: string,
+    approvedRetryKey?: string,
   ) => Promise<unknown>;
   /** Plans the app's tracked ref as configured. */
   readonly planTracked: (capsuleId: string, isCurrent?: () => boolean, approvalHeader?: string) => Promise<unknown>;
@@ -179,7 +180,10 @@ export async function previewRetryChange(
     plan = await api.getRun(planId, isCurrent ? { isCurrent } : {});
     if (!plan || !matchesReviewedApplyRun(plan, run) || (offer && (
       plan.id !== offer.reviewedPlanId || plan.sourceSnapshotId !== offer.sourceSnapshotId ||
-      initialPlanRetryReport(plan, capsule) !== offer.compatibilityReportId
+      (offer.partialStateVersionId
+        ? plan.status !== "succeeded" || plan.baseStateGeneration !== 0 ||
+          plan.compatibilityReportId !== offer.compatibilityReportId
+        : initialPlanRetryReport(plan, capsule) !== offer.compatibilityReportId)
     ))) {
       throw new ControlApiError(409, "retry_plan_identity_mismatch", t("controlError.sourceRevisionMismatch"));
     }
@@ -215,18 +219,25 @@ export async function retryPlanForRun(
   }
   const capsuleId = capsule.id;
   if (inlineOffer) {
-    if (change.kind !== "initial" || change.compatibilityReportId !== inlineOffer.compatibilityReportId ||
-      !offerMatches(inlineOffer, run, capsule)) {
+    const sameTarget = change.kind === "installed"
+      ? change.requireCurrentState === true && inlineOffer.partialStateVersionId === change.stateVersionId
+      : change.kind === "initial" && !inlineOffer.partialStateVersionId &&
+        change.compatibilityReportId === inlineOffer.compatibilityReportId;
+    if (!sameTarget || !offerMatches(inlineOffer, run, capsule)) {
       throw new ControlApiError(409, "app_execution_review_changed", "The reviewed execution changed.");
     }
     // A lost response may already have created this exact Plan. Only open it.
     if (inlineOffer.kind === "existing") return inlineOffer.existingPlanRunId;
     // Send only the offer the person saw. A stale response cannot open another
     // dialog, launch a fallback destination or approve different terms.
+    const approvalHeader = `confirm:${inlineOffer.review.reviewId}`;
+    const key = initialRetryKey(run.id);
+    if (change.kind === "installed") return extractRunId(await api.planRollback(
+      change.stateVersionId, isCurrent, capsule.currentStateVersionId, true, approvalHeader, key,
+    ));
     return extractRunId(await api.planCapsule(capsuleId, {
-      compatibilityReportId: change.compatibilityReportId,
-      initialRetryKey: initialRetryKey(run.id), isCurrent,
-      approvalHeader: `confirm:${inlineOffer.review.reviewId}`,
+      compatibilityReportId: inlineOffer.compatibilityReportId,
+      initialRetryKey: key, isCurrent, approvalHeader,
     }));
   }
   const reviewed = (action: AppExecutionAction, send: (approvalHeader?: string) => Promise<string | undefined>) =>
@@ -282,8 +293,15 @@ export function defaultRetryPlanApi(
 ): RetryPlanApi {
   return {
     ...STANDARD_REQUESTS,
-    planRollback: async (stateVersionId, isCurrent, currentStateVersionId, requireCurrentState, approvalHeader) => {
+    planRollback: async (stateVersionId, isCurrent, currentStateVersionId, requireCurrentState, approvalHeader, approvedRetryKey) => {
       if (isCurrent && !isCurrent()) return;
+      if (approvedRetryKey !== undefined) {
+        if (!requireCurrentState || stateVersionId !== currentStateVersionId || !approvalHeader)
+          throw new ControlApiError(409, "app_execution_review_changed", "The reviewed execution changed.");
+        return createStateVersionRollbackPlan(stateVersionId, {
+          idempotencyKey: approvedRetryKey, requireCurrentState, isCurrent, approvalHeader,
+        });
+      }
       const viewScope = rollbackViewScope?.();
       const target = requireCurrentState ? `current:${stateVersionId}` : stateVersionId;
       const scope = viewScope && currentStateVersionId

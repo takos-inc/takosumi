@@ -1,4 +1,5 @@
 /** Read-only quote for the same saved source. Never POST the execution route on render. */
+import { runApplyRequiresRecovery } from "takosumi-contract";
 import { BASE, ControlApiError, type Capsule, type Run } from "./control-api-core.ts";
 import { controlFetch, withControlDeadline } from "./control-transport.ts";
 import { parseExecutionReview, type ExecutionReview } from "./execution-review-data.ts";
@@ -13,6 +14,8 @@ export interface InitialRetryScope {
   readonly capsuleId: string;
   readonly compatibilityReportId: string;
   readonly sourceSnapshotId: string;
+  /** Set only for generation one committed by this exact failed initial Apply. */
+  readonly partialStateVersionId?: string;
   readonly computeProvider: "operator" | "customer";
 }
 
@@ -25,14 +28,23 @@ export function initialRetryScope(run: Run, capsule: Capsule | undefined): Initi
   if (!capsule || !run.sourceSnapshotId?.trim() ||
     (capsule.operatorApprovalRequired === true) === (capsule.customerApprovalRequired === true) ||
     capsule.operatorApprovalRequired === "unavailable" || capsule.customerApprovalRequired === "unavailable") return;
-  // An Apply has no base generation in the public projection. Only a
-  // pre-dispatch failure is eligible. On click we also read the linked Plan
-  // and require its original snapshot, report and generation to match.
-  const apply = run.type === "apply" && run.status === "failed" &&
-    run.errorCode === "runner_mutation_not_dispatched" && run.planRunId?.trim() && run.planRunId !== run.id &&
-    run.workspaceId === capsule.workspaceId && run.capsuleId === capsule.id &&
+  // The Apply projection omits the base generation. A saved first generation
+  // must have its own matching receipt. Re-read the Plan and State on click.
+  const evidence = run.executionEvidence;
+  const partialStateVersionId = run.type === "apply" && !runApplyRequiresRecovery(run) &&
+    run.errorCode !== "runner_mutation_not_dispatched" &&
+    capsule.status === "error" && capsule.currentStateGeneration === 1 &&
+    evidence?.format === "takosumi.run-execution-evidence/v1" && evidence.action === "apply" &&
+    evidence.outcome === "provider_failed_state_persisted" && evidence.runId === run.id &&
+    evidence.planRunId === run.planRunId && evidence.receipt?.operationId === run.id &&
+    evidence.commit?.stateVersionId === capsule.currentStateVersionId
+    ? capsule.currentStateVersionId : undefined;
+  const beforeDispatch = run.errorCode === "runner_mutation_not_dispatched" && !evidence &&
     capsule.currentStateGeneration === 0 && !capsule.currentStateVersionId &&
-    (capsule.status === "pending" || capsule.status === "error") &&
+    (capsule.status === "pending" || capsule.status === "error");
+  const apply = run.type === "apply" && run.status === "failed" &&
+    (beforeDispatch || partialStateVersionId?.trim()) && run.planRunId?.trim() && run.planRunId !== run.id &&
+    run.workspaceId === capsule.workspaceId && run.capsuleId === capsule.id &&
     run.compatibilityReportId === capsule.compatibilityReportId;
   const compatibilityReportId = apply ? run.compatibilityReportId : initialPlanRetryReport(run, capsule);
   const reviewedPlanId = apply ? run.planRunId : run.id;
@@ -40,6 +52,7 @@ export function initialRetryScope(run: Run, capsule: Capsule | undefined): Initi
   return {
     runId: run.id, workspaceId: run.workspaceId, reviewedPlanId, capsuleId: capsule.id,
     compatibilityReportId, sourceSnapshotId: run.sourceSnapshotId,
+    ...(partialStateVersionId ? { partialStateVersionId } : {}),
     computeProvider: capsule.operatorApprovalRequired ? "operator" : "customer",
   };
 }
@@ -48,7 +61,7 @@ export function sameRetryScope(a: InitialRetryScope | undefined, b: InitialRetry
   return a === b || (!!a && !!b && a.runId === b.runId && a.workspaceId === b.workspaceId &&
     a.reviewedPlanId === b.reviewedPlanId && a.capsuleId === b.capsuleId &&
     a.compatibilityReportId === b.compatibilityReportId && a.sourceSnapshotId === b.sourceSnapshotId &&
-    a.computeProvider === b.computeProvider);
+    a.partialStateVersionId === b.partialStateVersionId && a.computeProvider === b.computeProvider);
 }
 
 export function initialRetryKey(runId: string): string {
@@ -63,7 +76,8 @@ export function offerMatches(offer: InitialRetryOffer, run: Run, capsule: Capsul
   const scope = initialRetryScope(run, capsule);
   return !!scope && sameRetryScope(offer, scope) && (offer.kind === "existing" || (
       reviewCanBeAccepted() && performance.now() < offer.validUntil &&
-      offer.review.capsuleId === capsule.id && offer.review.action === "retry-initial" &&
+      offer.review.capsuleId === capsule.id &&
+      offer.review.action === (scope.partialStateVersionId ? "rollback" : "retry-initial") &&
       offer.review.computeProvider === scope.computeProvider
     ));
 }
@@ -72,12 +86,16 @@ export async function readInitialRetryOffer(scope: InitialRetryScope, signal: Ab
   const start = performance.now();
   const invalid = () => new ControlApiError(409, "app_execution_review_changed", "Execution review unavailable");
   if (!reviewCanBeAccepted()) throw invalid();
+  const state = scope.partialStateVersionId;
+  const path = state
+    ? `${BASE}/state-versions/${encodeURIComponent(state)}/rollback-plan-if-current-review`
+    : `${BASE}/capsules/${encodeURIComponent(scope.capsuleId)}/retry-initial-plan-review`;
   const response = await withControlDeadline("Initial install review", { signal },
     (opts) => controlFetch<{ executionReview?: unknown; existingPlanRunId?: unknown }>(
-      `${BASE}/capsules/${encodeURIComponent(scope.capsuleId)}/retry-initial-plan-review`, {
+      path, {
         ...opts, method: "POST", cache: "no-store",
         headers: { "idempotency-key": initialRetryKey(scope.runId) },
-        body: { compatibilityReportId: scope.compatibilityReportId },
+        ...(state ? {} : { body: { compatibilityReportId: scope.compatibilityReportId } }),
       }));
   if (!response || typeof response !== "object" || Array.isArray(response)) throw invalid();
   if (response.existingPlanRunId !== undefined) {
@@ -85,7 +103,7 @@ export async function readInitialRetryOffer(scope: InitialRetryScope, signal: Ab
       !/^plan_[0-9a-f]{64}$/u.test(response.existingPlanRunId)) throw invalid();
     return { ...scope, kind: "existing", existingPlanRunId: response.existingPlanRunId };
   }
-  const review = parseExecutionReview(response.executionReview, "retry-initial", scope.capsuleId);
+  const review = parseExecutionReview(response.executionReview, state ? "rollback" : "retry-initial", scope.capsuleId);
   if (!review || review.computeProvider !== scope.computeProvider) throw invalid();
   // Use elapsed time instead of assuming the browser and server clocks agree.
   // The issuer also checks the five-minute expiry against its own clock.

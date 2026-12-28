@@ -3,7 +3,7 @@
  * rollback-plan control routes. Extracted from `control-routes.ts` (P3
  * god-file split).
  */
-import { reviewAppExecution } from "./app-execution-review.ts";
+import { quoteCurrentStateRetryPlanReview, reviewAppExecution } from "./app-execution-review.ts";
 import type {
   ApplyExpectedGuard,
   ApplyRunResponse,
@@ -87,7 +87,6 @@ import {
   json,
   methodNotAllowed,
   readJsonObject,
-  readOptionalJsonObject,
   stringValue,
 } from "../http-helpers.ts";
 import {
@@ -145,6 +144,7 @@ export async function handleStateVersions(
   if (segments[0] === "state-versions" && segments.length >= 2) {
     const stateVersionId = decodeURIComponent(segments[1] ?? "");
     const { stateVersion } = await operations.getStateVersion(stateVersionId);
+    const reviewCurrentState = segments[2] === "rollback-plan-if-current-review" && segments.length === 3;
     // A StateVersion belongs to its Capsule: reading is view, planning a
     // return to it is rollback.
     const auth = await requireResourceAccess({
@@ -157,10 +157,44 @@ export async function handleStateVersions(
       ...(ctx.assertActive ? { assertActive: ctx.assertActive } : {}),
       ...(ctx.diagnostics ? { diagnostics: ctx.diagnostics } : {}),
     });
-    if (!auth.ok) return auth.response;
+    if (!auth.ok) {
+      if (!reviewCurrentState) return auth.response;
+      const headers = new Headers(auth.response.headers);
+      headers.set("cache-control", "no-store");
+      return new Response(auth.response.body, { status: auth.response.status, headers });
+    }
     if (segments.length === 2) {
       if (method !== "GET") return methodNotAllowed("GET");
       return json({ stateVersion: publicStateVersion(stateVersion) });
+    }
+    if (reviewCurrentState) {
+      if (method !== "POST") return methodNotAllowed("POST");
+      if (stateVersion.id !== stateVersionId) {
+        return errorJson("not_found", "not found", 404, request, { "cache-control": "no-store" });
+      }
+      const key = request.headers.get("idempotency-key");
+      if (!key || key.trim() !== key || /[\u0000-\u001f\u007f]/u.test(key) ||
+        new TextEncoder().encode(key).byteLength > 256 || !key.startsWith("install-retry:") ||
+        !key.slice("install-retry:".length)) {
+        return errorJson("invalid_argument", "Idempotency-Key must identify the failed Apply.",
+          400, request, { "cache-control": "no-store" });
+      }
+      if (request.body !== null) {
+        return errorJson("invalid_request", "This review accepts no body.",
+          400, request, { "cache-control": "no-store" });
+      }
+      if (request.headers.has("x-takosumi-execution-approval")) {
+        return errorJson("invalid_request", "This review does not accept an approval.",
+          400, request, { "cache-control": "no-store" });
+      }
+      if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||
+        ctx.session.appIds !== undefined || auth.authority !== "app" ||
+        auth.access.role !== "owner" || auth.access.ownerAccountId !== ctx.session.subject ||
+        await ctx.session.reauthorizeBearer?.() !== "current") {
+        return errorJson("forbidden", "Only the current app owner can review this work.",
+          403, request, { "cache-control": "no-store" });
+      }
+      return quoteCurrentStateRetryPlanReview(ctx, stateVersion, key.slice("install-retry:".length));
     }
     const requireCurrentState = segments[2] === "rollback-plan-if-current";
     if ((segments[2] === "rollback-plan" || requireCurrentState) && segments.length === 3) {

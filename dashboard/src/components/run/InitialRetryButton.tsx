@@ -67,6 +67,9 @@ export default function InitialRetryButton(props: {
     <div class="run-retry-offer" data-testid="initial-retry-offer">
       <Show when={reviewCanBeAccepted()} fallback={<p role="status">{t("run.retryReadOnly")}</p>}>
         <p id={detailsId} role="status">
+          <Show when={visible()?.kind === "quote" && props.scope.partialStateVersionId}>
+            {t("run.retrySavedState")}{" "}
+          </Show>
           {(() => {
             if (loading()) return t("run.retryPricing");
             const value = visible();

@@ -1,0 +1,217 @@
+import { expect, test } from "bun:test";
+import { handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
+import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
+import { keyedAppPlanRunId } from "../../../../core/domains/deploy-control/app_execution_approval.ts";
+import { RUN_EXECUTION_EVIDENCE_CONTRACT } from "takosumi-contract/runs";
+import { appExecutionFixture, capsuleId, owner, profile } from "../../../helpers/deploy-control/app_execution_review_fixture.ts";
+import { FIXTURE_EXECUTION_EVIDENCE_AUTHORITY } from "../../../helpers/deploy-control/model_fixture.ts";
+
+const stateId = "state_partial_retry";
+const applyId = "run_failed_first_apply";
+const planId = "run_initial_plan";
+
+async function setup() {
+  const f = await appExecutionFixture(false);
+  const capsule = (await f.db.getCapsule(capsuleId))!;
+  const source = (await f.db.getSource(capsule.sourceId!))!;
+  const snapshot = (await f.db.getSourceSnapshot("snap_fixture"))!;
+  const reportId = "caprep_partial_retry";
+  await f.db.putCapsuleCompatibilityReport({
+    id: reportId, sourceId: source.id, sourceSnapshotId: snapshot.id,
+    modulePath: ".", level: "ready", findings: [], providerPackages: [],
+    rootProviderRequirements: [], resources: [], dataSources: [], provisioners: [],
+    createdAt: capsule.createdAt,
+  });
+  await f.db.putCapsule({ ...capsule, status: "error", currentStateGeneration: 1,
+    currentStateVersionId: stateId, compatibilityReportId: reportId });
+  const state = { id: stateId, workspaceId: capsule.workspaceId, capsuleId,
+    environment: capsule.environment, generation: 1, stateRef: "private-state-ref",
+    digest: `sha256:${"a".repeat(64)}`, createdByRunId: applyId,
+    createdAt: capsule.createdAt };
+  const planDigest = `sha256:${"b".repeat(64)}`;
+  const artifactDigest = `sha256:${"c".repeat(64)}`;
+  const apply = { id: applyId, planRunId: planId, status: "failed", operation: "create",
+    workspaceId: capsule.workspaceId, capsuleId, stateVersionId: stateId,
+    runnerProfileId: profile,
+    executionEvidence: {
+      format: RUN_EXECUTION_EVIDENCE_CONTRACT, runId: applyId, planRunId: planId,
+      action: "apply", outcome: "provider_failed_state_persisted",
+      authority: { ...FIXTURE_EXECUTION_EVIDENCE_AUTHORITY, runnerProfileId: profile,
+        executorId: "fixture-executor", providerArtifacts: [] },
+      plan: { digest: planDigest, artifactDigest },
+      commit: { stateVersionId: stateId },
+      receipt: { operationId: applyId, version: 1, fence: 1 },
+      committedAt: "2026-12-28T00:00:00.000Z",
+    },
+  };
+  const plan = { id: planId, workspaceId: capsule.workspaceId, capsuleId,
+    status: "succeeded", operation: "create", baseStateGeneration: 0,
+    appliedApplyRunId: applyId, planDigest,
+    planArtifact: { kind: "runner-local", ref: "fixture-plan", digest: artifactDigest },
+    capsuleCurrentStateVersionId: null, runnerProfileId: profile,
+    compatibilityReportId: reportId, sourceSnapshotId: snapshot.id,
+    capsuleContext: { workspaceId: capsule.workspaceId, capsuleId,
+      environment: capsule.environment },
+    source: { kind: "git", url: snapshot.url, commit: snapshot.resolvedCommit } };
+  f.operations.getStateVersion = async () => ({ stateVersion: state });
+  f.operations.getApplyRun = async () => ({ applyRun: apply as never });
+  f.operations.getPlanRun = async (id) => {
+    if (id !== planId) throw new OpenTofuControllerError("not_found", "Plan not found");
+    return { planRun: plan as never };
+  };
+  let starts = 0;
+  f.operations.createCurrentStateVersionRollbackPlan = async (_id, options) => {
+    starts++;
+    f.approvals.push(options?.appExecutionApproval!);
+    throw new OpenTofuControllerError("failed_precondition", "Plan entry reached");
+  };
+  async function call(opts: { key?: string; body?: unknown; approval?: string; token?: string;
+    stateVersionId?: string; review?: boolean; unfundedManagement?: boolean } = {}) {
+    const url = new URL(`https://app.example.test/api/v1/state-versions/${opts.stateVersionId ?? stateId}/rollback-plan-if-current${opts.review === false ? "" : "-review"}`);
+    const response = await handleControlRoute({ request: new Request(url, {
+      method: "POST", headers: {
+        authorization: `Bearer ${opts.token ?? "session-review-A"}`,
+        ...(opts.key === undefined ? {} : { "idempotency-key": opts.key }),
+        ...(opts.approval ? { "x-takosumi-execution-approval": `confirm:${opts.approval}` } : {}),
+        ...(opts.body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
+    }), url, store: f.accounts, operations: f.operations,
+      ...(opts.unfundedManagement ? { officialManagementAuthorization: async () => false } : {}),
+    });
+    expect(response).toBeDefined();
+    return response!;
+  }
+  return { ...f, call, state, apply, plan, get starts() { return starts; } };
+}
+
+test("current failed first Apply quotes rollback without work and confirms on the existing route", async () => {
+  const f = await setup();
+  const key = `install-retry:${applyId}`;
+  const quote = await f.call({ key, unfundedManagement: true });
+  expect(quote.status).toBe(200);
+  expect(quote.headers.get("cache-control")).toContain("no-store");
+  const review = (await quote.json()).executionReview;
+  expect(review).toMatchObject({ action: "rollback", capsuleId, runnerProfileId: profile,
+    computeProvider: "operator", destinationLabel: "Test compute" });
+  expect(f.starts).toBe(0);
+  expect(f.approvals).toHaveLength(0);
+  expect((await f.call({ key, approval: review.reviewId })).status).toBe(400);
+  const confirmed = await f.call({ key, approval: review.reviewId, review: false });
+  expect(confirmed.status).toBe(409);
+  expect(f.starts).toBe(1);
+  expect(f.approvals[0]).toMatchObject({ reviewId: review.reviewId, action: "rollback",
+    operation: "update", priceReviewId: f.selection.price, actor: owner });
+});
+
+test("current-state quote refuses stale, foreign and mismatched failed Apply evidence", async () => {
+  const f = await setup();
+  const key = `install-retry:${applyId}`;
+  expect((await f.call({ key: `install-retry:another_apply` })).status).toBe(409);
+  expect((await f.call({ key, stateVersionId: "state_other" })).status).toBe(404);
+  expect((await f.call({ key, body: {} })).status).toBe(400);
+  expect((await f.call({ key, body: { unexpected: true } })).status).toBe(400);
+  expect((await f.call({ key: "wrong-key" })).status).toBe(400);
+  const workspace = f.plan.workspaceId;
+  f.plan.workspaceId = "other-workspace";
+  expect((await f.call({ key })).status).toBe(409);
+  f.plan.workspaceId = workspace;
+  f.apply.status = "succeeded";
+  expect((await f.call({ key })).status).toBe(409);
+  f.apply.status = "failed";
+  f.apply.executionEvidence.outcome = "committed";
+  expect((await f.call({ key })).status).toBe(409);
+  f.apply.executionEvidence.outcome = "provider_failed_state_persisted";
+  f.apply.executionEvidence.receipt.operationId = "other_apply";
+  expect((await f.call({ key })).status).toBe(409);
+  f.apply.executionEvidence.receipt.operationId = applyId;
+  f.state.createdByRunId = "state_recovery_run";
+  expect((await f.call({ key })).status).toBe(409);
+  f.state.createdByRunId = applyId;
+  f.plan.sourceSnapshotId = "other_snapshot";
+  expect((await f.call({ key })).status).toBe(409);
+  f.plan.sourceSnapshotId = "snap_fixture";
+  const capsule = (await f.db.getCapsule(capsuleId))!;
+  await f.db.putCapsule({ ...capsule, currentStateGeneration: 2 });
+  expect((await f.call({ key })).status).toBe(409);
+  await f.db.putCapsule(capsule);
+  const now = Date.now();
+  f.accounts.saveAccount({ subject: "other_user", createdAt: now, updatedAt: now });
+  f.accounts.saveAccountSession({ sessionId: "other-session", subject: "other_user",
+    createdAt: now, expiresAt: now + 600_000 });
+  expect((await f.call({ key, token: "other-session" })).status).toBe(403);
+  f.accounts.deleteAccountSession("session-review-A");
+  expect((await f.call({ key })).status).toBe(401);
+  expect(f.starts).toBe(0);
+});
+
+test("current-state recovery rechecks the price, session, ownership and state after quoting", async () => {
+  const f = await setup();
+  const key = `install-retry:${applyId}`;
+  const quote = await f.call({ key });
+  expect(quote.status).toBe(200);
+  const approval = (await quote.json()).executionReview.reviewId;
+  const confirm = { key, approval, review: false };
+  const before = f.selection.price;
+  f.selection.price = "prep_" + "c".repeat(64);
+  expect((await f.call(confirm)).status).toBe(409);
+  f.selection.price = before;
+  expect((await f.call({ ...confirm, key: "install-retry:different" })).status).toBe(409);
+  expect((await f.call({ ...confirm, token: "session-review-B" })).status).toBe(409);
+  const capsule = (await f.db.getCapsule(capsuleId))!;
+  await f.db.putCapsule({ ...capsule, currentStateVersionId: "sv_later", currentStateGeneration: 2 });
+  expect((await f.call(confirm)).status).toBe(409);
+  await f.db.putCapsule(capsule);
+  const capture = f.operations.workspaces.captureManagementAuthority.bind(f.operations.workspaces);
+  f.operations.workspaces.captureManagementAuthority = async (ws) => {
+    const current = await capture(ws);
+    return { ...current, managementEpoch: current.managementEpoch + 1 };
+  };
+  expect((await f.call(confirm)).status).toBe(409);
+  expect(f.starts).toBe(0);
+  expect(f.approvals).toHaveLength(0);
+});
+
+test("current-state quote reads a keyed Plan without resuming its queued work", async () => {
+  const f = await setup();
+  const key = `install-retry:${applyId}`;
+  const id = await keyedAppPlanRunId({ actor: owner, workspaceId: f.state.workspaceId,
+    capsuleId, idempotencyKey: key, action: "rollback", stateVersionId: stateId,
+    requireCurrentState: true });
+  const originalGet = f.operations.getPlanRun;
+  f.operations.getPlanRun = async (requested) => requested === id ? { planRun: {
+    id, workspaceId: f.state.workspaceId, capsuleId, createdBy: owner,
+    ownershipEpoch: 0, appManagementEpoch: 0, operation: "update",
+    origin: { kind: "rollback", stateVersionId: stateId },
+    baseStateGeneration: 1, capsuleCurrentStateVersionId: stateId,
+    runnerProfileId: profile, status: "queued",
+  } as never } : originalGet(requested);
+  let resumes = 0;
+  f.operations.resumeKeyedAppPlan = async () => {
+    resumes++;
+    throw new Error("quote must not resume work");
+  };
+  const result = await f.call({ key });
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ existingPlanRunId: id });
+  expect(resumes).toBe(0);
+  expect(f.starts).toBe(0);
+});
+
+test("free current-state quote needs no execution offer or paid price", async () => {
+  const f = await setup();
+  const originalList = f.operations.listRunnerProfiles.bind(f.operations);
+  f.operations.listRunnerProfiles = async (...args) => ({
+    ...(await originalList(...args)), operatorRunnerProfileIds: [],
+  });
+  f.operations.defaultInstallComputeProvider = () => undefined;
+  f.operations.customerRunnerApprovalRequired = () => false;
+  f.operations.readOperatorInstallExecutionReview = async () => {
+    throw new Error("free quote must not read paid price");
+  };
+  const result = await f.call({ key: `install-retry:${applyId}` });
+  expect(result.status).toBe(200);
+  expect(result.headers.get("cache-control")).toContain("no-store");
+  expect(await result.json()).toEqual({ executionReview: null });
+  expect(f.starts).toBe(0);
+});
