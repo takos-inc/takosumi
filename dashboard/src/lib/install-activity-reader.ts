@@ -74,6 +74,7 @@ export function followInstallActivity(
       return item.attemptId === next.attemptId && item.workspaceId === next.workspaceId &&
         item.capsuleId === next.capsuleId &&
         item.label === next.label && item.stage === next.stage && item.modulePath === next.modulePath &&
+        item.awaitingInputs === next.awaitingInputs &&
         item.source.url === next.source.url && item.source.path === next.source.path && item.source.ref === next.source.ref;
     }),
   });
@@ -222,6 +223,10 @@ export function followInstallActivity(
             : {}),
           label: humanActivityLabel(plan.capsule.name, plan.source.url),
           stage,
+          ...(stage === "setup" && plan.operation === "install" && !plan.capsuleId && !plan.planRunId &&
+            !plan.source.authConnectionId && !result.backgroundPreparation && !result.backgroundInstall &&
+            plan.phase === "awaiting_input" && result.userAction.kind === "provide_inputs"
+            ? { awaitingInputs: true as const } : {}),
           href: `/new?installPlan=${encodeURIComponent(attemptId)}`,
         });
         const stage = result.backgroundInstall?.stage;

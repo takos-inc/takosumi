@@ -4878,6 +4878,72 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
     }
 
+    test("a reviewed Store app returns directly to one prepared input sheet without submitting it", async ({ page }) => {
+      const store = "https://store.example.test";
+      const id = "tako/yurucommu";
+      const git = "https://github.com/takos-inc/yurucommu";
+      const path = "deploy/takoform-edge-v2";
+      const ref = "9c503f175147c39ae1d44eb7d13c506b282b8947";
+      const listing = { id, source: { git, path }, suggestedName: "yurucommu",
+        name: { en: "Yurucommu" }, createdAt: now, updatedAt: now };
+      const f = await detailFixture(page, base, false, false, "estimated", {
+        runnerComputeProvider: "operator", variables: [], modules: [{ path, providers: [] }],
+        preparedCreateReviewId: () => "pcr_" + "b".repeat(64),
+      });
+      await page.addInitScript((value) => localStorage.setItem("tcs.stores", JSON.stringify([value])), store);
+      await page.route(`${store}/tcs/v2/listings/${id}`, route => route.fulfill({ json: listing }));
+      await page.route(`${store}/tcs/v2/listings/${id}/reviews**`, route => route.fulfill({ json: { items: [] } }));
+      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1",
+        route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
+          runnerPreference: { revision: 2, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
+      const query = new URLSearchParams({ tcsBase: store, tcsListing: id });
+      await page.goto(`/new?${new URLSearchParams({ git, ref, path })}`);
+      await page.getByRole("button", { name: "Prepare (up to $0.10)" }).click();
+      const install = page.getByRole("button", { name: "Install (up to $0.10)", exact: true });
+      await expect(install).toBeEnabled();
+      const plan = new URL(page.url()).searchParams.get("installPlan");
+      expect(plan).toMatch(/^gip_[a-f0-9]{16}$/);
+      const mutations = [...f.mutations];
+      await page.goto("about:blank");
+      await page.goto(`/new?${query}`);
+      if (reviewedBuild) {
+        await expect(install).toBeEnabled();
+        await expect(page.getByTestId("install-saved-activity")).toHaveCount(0);
+        expect(new URL(page.url()).searchParams.get("installPlan")).toBe(plan);
+        await page.reload();
+        await expect(install).toBeEnabled();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+
+        // A competing decision must keep the normal receipt link. Do not
+        // switch pages when a slow status read completes after keyboard input.
+        const held = Promise.withResolvers<void>();
+        const started = Promise.withResolvers<void>();
+        await page.route(url => url.pathname.endsWith(`/install-plans/${plan}`) &&
+          url.searchParams.get("summary") === "0", async route => {
+          started.resolve();
+          await held.promise;
+          await route.fallback();
+        });
+        try {
+          await page.goto(`/new?${query}`, { waitUntil: "domcontentloaded" });
+          await started.promise;
+          await expect(page.getByTestId("install-activity-pending")).toBeVisible();
+          await page.keyboard.press("Tab");
+        } finally {
+          held.resolve();
+        }
+        await expect(page.getByTestId("install-saved-activity").getByRole("link")).toBeVisible();
+        expect(new URL(page.url()).searchParams.has("installPlan")).toBe(false);
+      } else {
+        await expect(page.getByTestId("install-saved-activity").getByRole("link")).toBeVisible();
+        expect(new URL(page.url()).searchParams.has("installPlan")).toBe(false);
+      }
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.answers.some(answer => (answer as { continue?: boolean }).continue)).toBe(false);
+      expect(f.mutations).toEqual(mutations);
+    });
+
     test("a paid preparation is resumable from its app after closing the page without a new charge", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "operator",

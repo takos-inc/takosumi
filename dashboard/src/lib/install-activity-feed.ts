@@ -13,6 +13,8 @@ export interface VerifiedInstallActivity {
   readonly modulePath?: string;
   readonly label: string;
   readonly stage: InstallActivityStage;
+  /** A verified input sheet can be opened by GET. Never an instruction to continue. */
+  readonly awaitingInputs?: true;
   readonly href: string;
 }
 

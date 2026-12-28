@@ -179,8 +179,12 @@ The execution destination comes from your settings and can differ from the cloud
 For a reviewed release that only creates new resources, one press can cover preparation,
 the plan and installation within the displayed limit. Once Takosumi accepts background
 installation, you can leave the page. Return to the same app in the Store to see progress
-or continue setup. If the version, destination, permissions or charges change, or the
-app needs input, Takosumi pauses. Read the new details before you continue.
+or continue setup. When one saved request matches the reviewed version and has no
+existing app, the Store opens its settings directly. Opening or refreshing this
+page does not submit another request or authorize a charge. If several requests
+match, choose the one you want. If the version, destination, permissions or charges
+change, or the app needs input, Takosumi pauses. Read the new details before you
+continue.
 
 ## What the person opening it sees
 

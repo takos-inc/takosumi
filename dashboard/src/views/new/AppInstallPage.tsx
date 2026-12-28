@@ -1186,6 +1186,35 @@ export default function AppInstallPage(props: {
   const [retryActivityFrom, setRetryActivityFrom] = createSignal<HTMLButtonElement>();
   const activityUnavailable = () => !attemptId() &&
     (props.installActivity.unavailable(gitUrl()) || (retryActivityFrom() && checkingActivity()));
+  // Opening an app with one verified, unfinished setup should lead straight
+  // to its input sheet. The attempt route performs a fresh GET only. Never
+  // replace a choice between apps, an edited Git link or an active operation.
+  const entryWorkspace = currentWorkspaceId();
+  let canResumeStoreEntry = Boolean(handoffStore && new URLSearchParams(location.search).size === 2);
+  createEffect(() => {
+    if (!canResumeStoreEntry) return;
+    if (attemptId() || pendingStart() || verifyingInstalled() || activityUnavailable() ||
+      entryWorkspace !== currentWorkspaceId() || location.pathname + location.search !== candidateRoute) {
+      canResumeStoreEntry = false;
+      return;
+    }
+    if (listing.loading || installedApps.loading || checkingActivity()) {
+      onCleanup(onListInteraction(() => { canResumeStoreEntry = false; }));
+      return;
+    }
+    if (listing.state !== "ready" || installedApps.state !== "ready") return;
+    canResumeStoreEntry = false;
+    const [pending, other] = submissions();
+    const reviewedCommit = candidateCommit() ?? stableReview()?.commit;
+    if (!pending?.awaitingInputs || other || !reviewedCommit || pending.source.ref !== reviewedCommit ||
+      pending.source.url !== gitUrl() || (candidateCommit() && ref().trim() !== reviewedCommit) ||
+      !resolvedListing()?.verifiedModulePath || listingInDevelopment() || sourceMismatch() ||
+      existingApps().length || related().length || partialInventory() || !sameSession() ||
+      (entryWorkspace && pending.workspaceId !== entryWorkspace) ||
+      window.location.pathname + window.location.search !== candidateRoute) return;
+    navigate(location.pathname + withInstallAttempt(location.search, pending.attemptId),
+      { replace: true, state: installHistoryState(location) });
+  });
   const clearPendingRunnerStart = () => {
     batch(() => {
       setPendingStart(undefined);
