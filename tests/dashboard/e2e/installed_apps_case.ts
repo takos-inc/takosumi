@@ -1074,7 +1074,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
         ids: [installingId, reviewId, otherModuleId, staleId],
         otherActorId,
       });
-      await page.route("**/api/v1/install-plans/*", (route) => {
+      await page.route(url => /^\/api\/v1\/install-plans\/gip_[a-f0-9]{16}$/u.test(url.pathname), (route) => {
         const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
         if (route.request().method() !== "GET") return route.fallback();
         planReads.push(id);

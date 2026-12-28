@@ -418,7 +418,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const cacheKey = (state: TcsAggregateState) => JSON.stringify([state.sort, state.servers]);
   const remember = (state: TcsAggregateState) => {
     if (props.catalogCache) {
-      props.catalogCache.entry = state.status.every((server) => server.ok)
+      // Keep a usable page on Back even if another Store failed. Retain the
+      // warning and its failed cursors, so Retry contacts only those sources.
+      const usable = state.status.every((server) => server.ok) ||
+        (state.items.length > 0 && state.status.some((server) => server.ok));
+      props.catalogCache.entry = usable && !state.loading
         ? { key: cacheKey(state), expiresAt: Date.now() + 60_000, state, pages: loadedPages }
         : undefined;
     }
@@ -473,16 +477,17 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     // Share the first page's deadline. Keep the last successful page and its
     // cursor if an extra read fails, or the user starts browsing again.
     while (returnTarget && loadedPages < returnPages && !next.done &&
-      props.catalogCache?.browse?.focusListing === returnTarget &&
-      next.status.every((server) => server.ok)) {
+      props.catalogCache?.browse?.focusListing === returnTarget) {
       const remaining = deadline - performance.now();
       if (remaining <= 0) break;
       setAgg({ ...next, loading: true });
       if (displayed().some((listing) => listingKey(listing) === returnTarget)) break;
       const more = await loadMoreTcs(next, remaining);
       if (token !== reqToken) return;
+      // loadMoreTcs skips exhausted or failed sources. An earlier failure
+      // elsewhere must not strand a healthy Store on page one.
       if (props.catalogCache?.browse?.focusListing !== returnTarget ||
-        !more.status.every((server) => server.ok)) break;
+        more.status.some((server) => !server.ok && next.cursors[server.base] !== null)) break;
       loadedPages++;
       next = more;
     }

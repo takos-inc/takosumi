@@ -4,6 +4,10 @@ import { createHash } from "node:crypto";
 const PAGE_SIZE = 24;
 const listPath = (server: "alpha" | "beta") => `/tcs-fixture/${server}/tcs/v2/listings`;
 
+// Status reads target a remembered attempt, never the runner-preference GET.
+const isInstallPlanStatusPath = (url: URL) =>
+  /^\/api\/v1\/install-plans\/gip_[a-f0-9]{16}$/u.test(url.pathname);
+
 function portableActivityKey(workspaceId = "ws_alpha") {
   return "takosumi.installActivity.v1." + createHash("sha256").update(JSON.stringify([
     "sub_portable_e2e", "sub_portable_e2e", workspaceId,
@@ -194,7 +198,7 @@ export function registerStoreReturnCases(mode: string): void {
           ? { projection: "installed", installedApps: [], complete: true }
           : { projection: "home", apps: [] } });
       });
-      await page.route(url => url.pathname.startsWith("/api/v1/install-plans/"), async route => {
+      await page.route(isInstallPlanStatusPath, async route => {
         const attemptId = new URL(route.request().url()).pathname.split("/").at(-1)!;
         reads.push(attemptId);
         if (variant === "pair" && !failKnown && attemptId === unknownId) {
@@ -341,7 +345,7 @@ export function registerStoreReturnCases(mode: string): void {
           ? { projection: "installed", installedApps: [], complete: true }
           : { projection: "home", apps: [] } });
       });
-      await page.route("**/api/v1/install-plans/*", route => {
+      await page.route(isInstallPlanStatusPath, route => {
         planReads++;
         return route.fulfill({ json: catalogInstallStatus(id) });
       });
@@ -396,7 +400,7 @@ export function registerStoreReturnCases(mode: string): void {
             ? { projection: "installed", installedApps: [], complete: true }
             : { projection: "home", apps: [] } });
         });
-        await page.route("**/api/v1/install-plans/*", async route => {
+        await page.route(isInstallPlanStatusPath, async route => {
           if (route.request().method() !== "GET") return route.fallback();
           planRequests++;
           if (failure === "progress read" && planRequests === 1) {
@@ -520,7 +524,7 @@ export function registerStoreReturnCases(mode: string): void {
           ? { projection: "installed", installedApps: [], complete: true }
           : { projection: "home", apps: [] } });
       });
-      await page.route("**/api/v1/install-plans/*", async (route) => {
+      await page.route(isInstallPlanStatusPath, async (route) => {
         const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
         if (id === firstId) {
           firstReads++;
@@ -585,7 +589,7 @@ export function registerStoreReturnCases(mode: string): void {
           installedFrom: { url: "https://github.com/store-return-alpha/app-01.git", path: "." },
         }], complete: true } });
       });
-      await page.route("**/api/v1/install-plans/*", async (route) => {
+      await page.route(isInstallPlanStatusPath, async (route) => {
         await firstInventory.promise;
         const result = installStatus(id, "Notes", complete ? "complete" : "installing");
         result.installPlan.source.url = "https://github.com/store-return-alpha/app-01.git";
@@ -660,7 +664,7 @@ export function registerStoreReturnCases(mode: string): void {
           if (url.searchParams.get("projection") !== "home") return route.fallback();
           return route.fulfill({ json: { projection: "home", appliedQuery: url.searchParams.get("q") ?? "", apps: [] } });
         });
-        await page.route("**/api/v1/install-plans/*", async (route) => {
+        await page.route(isInstallPlanStatusPath, async (route) => {
           if (new URL(route.request().url()).pathname !== "/api/v1/install-plans/" + id) return route.fallback();
           planReads++;
           const details = new URL(route.request().url()).searchParams.get("summary") !== "0";
@@ -763,7 +767,7 @@ export function registerStoreReturnCases(mode: string): void {
             applied: true, displayName: { ja: "朝のノート", en: "Morning notes" }, iconUrl: face, screens: [] }] : []),
         ] } });
       });
-      await page.route("**/api/v1/install-plans/*", route => {
+      await page.route(isInstallPlanStatusPath, route => {
         planReads++;
         return route.fulfill({ json: installStatus(id, "Notes", "complete") });
       });
@@ -814,7 +818,7 @@ export function registerStoreReturnCases(mode: string): void {
           installedFrom: { url: "https://github.com/store-return-alpha/app-01.git", path: "." },
         }] : [] } });
       });
-      await page.route("**/api/v1/install-plans/*", route => {
+      await page.route(isInstallPlanStatusPath, route => {
         planReads++;
         const result = installStatus(id, "Long Wait", stage);
         result.installPlan.source.url = "https://github.com/store-return-alpha/app-01.git";
@@ -880,7 +884,7 @@ export function registerStoreReturnCases(mode: string): void {
       });
       let otherReads = 0;
       const other = "gip_0000000000000012";
-      await page.route("**/api/v1/install-plans/*", (route) => {
+      await page.route(isInstallPlanStatusPath, (route) => {
         if (new URL(route.request().url()).pathname.endsWith(other)) otherReads++;
         else planReads++;
         return route.fulfill({ status: 503, json: { error: "temporary_failure" } });
@@ -942,7 +946,7 @@ export function registerStoreReturnCases(mode: string): void {
           appDetailReads++;
           return route.fulfill({ status: 403, json: { error: { code: "forbidden" } } });
         });
-        await page.route("**/api/v1/install-plans/*", route => {
+        await page.route(isInstallPlanStatusPath, route => {
           planReads++;
           if (scenario === "revoked") return route.fulfill({ status: 403, json: { error: { code: "forbidden" } } });
           const result = catalogInstallStatus(id);
@@ -997,7 +1001,7 @@ export function registerStoreReturnCases(mode: string): void {
           ? { projection: "installed", installedApps: [], complete: true }
           : { projection: "home", apps: [] } });
       });
-      await page.route("**/api/v1/install-plans/*", route => {
+      await page.route(isInstallPlanStatusPath, route => {
         const attemptId = new URL(route.request().url()).pathname.split("/").at(-1)!;
         planReads.push(attemptId);
         if (attemptId !== id) return route.fulfill({ status: 404, json: { error: "not_found" } });
@@ -1075,7 +1079,7 @@ export function registerStoreReturnCases(mode: string): void {
           ? { projection: "installed", installedApps: [], complete: true }
           : { projection: "home", apps: [] } });
       });
-      await page.route("**/api/v1/install-plans/*", route => {
+      await page.route(isInstallPlanStatusPath, route => {
         const attemptId = new URL(route.request().url()).pathname.split("/").at(-1)!;
         reads.push(attemptId);
         const result = catalogInstallStatus(attemptId);
@@ -1126,7 +1130,7 @@ export function registerStoreReturnCases(mode: string): void {
           homeReads++;
           return route.fulfill({ json: { projection: "home", apps: complete ? reordered : baseline } });
         });
-        await page.route("**/api/v1/install-plans/*", route => {
+        await page.route(isInstallPlanStatusPath, route => {
           planReads++;
           return route.fulfill({ json: installStatus(id, "ZzzTarget", "complete") });
         });
@@ -1190,7 +1194,7 @@ export function registerStoreReturnCases(mode: string): void {
           })),
         } });
       });
-      await page.route("**/api/v1/install-plans/*", route => {
+      await page.route(isInstallPlanStatusPath, route => {
         const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
         const index = ids.indexOf(id);
         const status = installStatus(id, index === 0 ? "First" : "Second", complete ? "complete" : "installing");
@@ -1258,7 +1262,7 @@ export function registerStoreReturnCases(mode: string): void {
           return route.fulfill({ json: installed ? { projection: "installed", installedApps: [], complete: true }
             : { projection: "home", apps: [] } });
         });
-        await page.route(url => url.pathname.startsWith("/api/v1/install-plans/"), route => {
+        await page.route(isInstallPlanStatusPath, route => {
           const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
           reads.add(id);
           const index = ids.indexOf(id);
@@ -1364,7 +1368,7 @@ export function registerStoreReturnCases(mode: string): void {
         }
         return route.fallback();
       });
-      await page.route("**/api/v1/install-plans/*", async (route) => {
+      await page.route(isInstallPlanStatusPath, async (route) => {
         const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
         if (id !== attemptId && id !== foreignId && id !== expiredId) return route.fallback();
         planReads.set(id, (planReads.get(id) ?? 0) + 1);
@@ -1442,6 +1446,40 @@ export function registerStoreReturnCases(mode: string): void {
       await expect(firstCard.getByRole("link", { name: "Open Needle alpha app 01" })).toHaveCount(0);
       expect(writes).toEqual([]);
       expect(fixture.listReads.get("alpha")).toBe(1);
+    });
+
+    test("a Store outage keeps the working result on Back and retries only the unavailable catalogue", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const fixture = await storeFixture(page, origin);
+      await page.addInitScript((stores) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify(stores));
+      }, [origin + "/tcs-fixture/alpha", origin + "/tcs-fixture/beta"]);
+      let offline = true;
+      let attempts = 0;
+      await page.route(url => url.pathname === listPath("beta"), route => {
+        attempts++;
+        return offline
+          ? route.fulfill({ status: 503, json: { error: "fixture_maintenance" } })
+          : route.fallback();
+      });
+      await page.goto("/new");
+      const notice = page.getByTestId("store-partial-results");
+      await expect(notice).toBeVisible();
+      const target = page.getByRole("button", { name: "Needle alpha app 01", exact: true });
+      await target.click();
+      await expect.poll(fixture.detailReads).toBe(1);
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect(target).toBeFocused();
+      await expect(notice).toBeVisible();
+      expect(fixture.listReads.get("alpha")).toBe(1);
+      expect(attempts).toBe(1);
+      offline = false;
+      await notice.getByRole("button", { name: "Retry" }).click();
+      await expect.poll(() => fixture.listReads.get("beta")).toBe(1);
+      expect(attempts).toBe(2);
+      expect(fixture.listReads.get("alpha")).toBe(1);
+      await expect(target).toBeVisible();
     });
 
     test("back restores the filtered card and scroll without rereading the catalogue", async ({ page, baseURL }) => {

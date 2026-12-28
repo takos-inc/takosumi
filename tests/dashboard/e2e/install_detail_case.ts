@@ -2935,7 +2935,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expectNoHorizontalOverflow(page, "background progress at 320px");
       const writes = [...fixture.mutations];
       let failedReads = 0;
-      await page.route("**/api/v1/install-plans/*", (route) => {
+      const attemptId = fixture.attempts.latest()!.id;
+      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, (route) => {
         if (route.request().method() !== "GET" || running) return route.fallback();
         failedReads++;
         return route.fulfill({ status: 503, json: { error: "unavailable" } });
