@@ -49,7 +49,7 @@ export const jaPublic = {
   "common.dismiss": "閉じる",
   "common.empty": "データがありません",
   "common.retry": "再試行",
-  "errorBoundary.body": "予期しないエラーで画面を表示できませんでした。ページを再読み込みしてください。",
+  "errorBoundary.body": "画面を表示できません。再読み込みしてください。",
   "errorBoundary.offlineTitle": "オフラインです",
   "errorBoundary.routeOffline": "オフラインです。接続が戻ったら、もう一度表示してください。",
   "errorBoundary.routeReconnected": "オンラインです",

@@ -300,7 +300,7 @@ test("Runner choices use only the settings route and never accept URLs, malforme
   ] }));
   expect((await readInstallRunnerSettings("ws_one")).profiles).toEqual([{ id: "team-1", connectionName: "Tokyo" }, { id: "other.local_2" }]);
   expect(calls.map(({ method, url }) => [method, url])).toEqual([
-    ["GET", "/api/v1/apps?projection=home"], ["GET", "/api/v1/install-plans/runner-preference"],
+    ["GET", "/api/v1/install-plans/runner-preference"],
   ]);
   record(() => ({ installPlans: [] }));
   expect((await readInstallRunnerSettings(undefined)).profiles).toEqual([]);
@@ -311,16 +311,31 @@ test("legacy Runner discovery reads only the selected Workspace and never create
   const calls: string[] = [];
   globalThis.fetch = (async (input, init) => {
     calls.push(`${init?.method ?? "GET"} ${input}`);
-    if (String(input).startsWith("/api/v1/apps")) {
+    if (String(input) === "/api/v1/install-plans/runner-preference") {
       return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
     }
     return Response.json({ installPlans: [], runnerProfileIds: ["workspace-runner"] });
   }) as typeof fetch;
   expect((await readInstallRunnerSettings("ws_one")).profiles).toEqual([{ id: "workspace-runner" }]);
   expect(calls).toEqual([
-    "GET /api/v1/apps?projection=home",
+    "GET /api/v1/install-plans/runner-preference",
     "GET /api/v1/workspaces/ws_one/install-plans/runner-preference",
   ]);
+});
+
+test.each([
+  [401, "unauthorized"],
+  [403, "forbidden"],
+  [404, "not_found"],
+] as const)("Runner settings %i never fall back to another Workspace", async (status, code) => {
+  resetAppOwnershipCache();
+  const calls: string[] = [];
+  globalThis.fetch = (async (input) => {
+    calls.push(String(input));
+    return Response.json({ error: { code } }, { status });
+  }) as typeof fetch;
+  await expect(readInstallRunnerSettings("ws_one")).rejects.toThrow();
+  expect(calls).toEqual(["/api/v1/install-plans/runner-preference"]);
 });
 
 test("Runner settings save only the chosen ID with the observed revision and check the response", async () => {

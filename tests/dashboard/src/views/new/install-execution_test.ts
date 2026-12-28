@@ -201,7 +201,7 @@ test("shared credential setting conflicts explain an explicit new removal review
 
 test("waiting approval exposes technical run details before approval", () => {
   const waitingApproval = source.match(
-    /<Show when=\{current\(\)\.status === "waiting_approval"\}>([\s\S]*?)<\/Show>/,
+    /<Show when=\{current\(\)\.status === "waiting_approval"\}>\s*<div class="iv-action-row">([\s\S]*?)<\/div>\s*<\/Show>/u,
   )?.[1];
 
   expect(waitingApproval).toBeDefined();
@@ -218,6 +218,8 @@ test("waiting approval exposes technical run details before approval", () => {
   );
   expect(details).toContain('t("installStore.runDetails")');
   expect(waitingApproval).toContain('t("installStore.approve")');
+  expect(waitingApproval).toContain("cancellableRecovery(current())");
+  expect(waitingApproval).toContain('t("installStore.cancelRecovery")');
 });
 
 test("readiness read failures stay retryable without swallowing auth or cancellation", () => {

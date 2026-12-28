@@ -1,5 +1,5 @@
 import type { ListOpenGitInstallPlansResponse } from "takosumi-contract";
-import { appOwnershipAvailable, BASE, legacyWorkspaceFor404 } from "./control-api-core.ts";
+import { BASE, isMissingControlRoute, legacyWorkspaceFor404 } from "./control-api-core.ts";
 import { controlFetch, type RequestOpts } from "./control-transport.ts";
 
 type Preference = NonNullable<ListOpenGitInstallPlansResponse["runnerPreference"]>;
@@ -38,13 +38,25 @@ export async function readInstallRunnerSettings(
   workspaceId: string | undefined,
   scope: Scope = {},
 ): Promise<InstallRunnerSettings> {
-  const personal = await appOwnershipAvailable(scope.signal);
-  const legacyId = personal ? undefined : await legacyWorkspaceFor404(workspaceId, scope);
-  if (!personal && !legacyId) return { profiles: [], executionReviews: {} };
+  // The preference route itself identifies the current namespace. A cold
+  // Store visit must not wait for the unrelated account-wide app list first.
+  // Only an explicit missing-route response may select legacy Workspace paths.
+  let legacyId: string | undefined;
+  let body: Partial<ListOpenGitInstallPlansResponse>;
+  try {
+    body = await controlFetch<Partial<ListOpenGitInstallPlansResponse>>(
+      `${BASE}/install-plans/runner-preference`, { ...scope, cache: "no-store" },
+    );
+  } catch (error) {
+    if (!isMissingControlRoute(error)) throw error;
+    legacyId = await legacyWorkspaceFor404(workspaceId, scope);
+    if (!legacyId) return { profiles: [], executionReviews: {} };
+    body = await controlFetch<Partial<ListOpenGitInstallPlansResponse>>(
+      `${BASE}/workspaces/${encodeURIComponent(legacyId)}/install-plans/runner-preference`,
+      { ...scope, cache: "no-store" },
+    );
+  }
   const prefix = legacyId ? `${BASE}/workspaces/${encodeURIComponent(legacyId)}` : BASE;
-  const body = await controlFetch<Partial<ListOpenGitInstallPlansResponse>>(
-    `${prefix}/install-plans/runner-preference`, { ...scope, cache: "no-store" },
-  );
   const ids = Array.isArray(body.runnerProfileIds) ? body.runnerProfileIds : [];
   const operator = new Set(body.operatorRunnerProfileIds);
   const customerApprovalRequiredProfileIds = Array.isArray(body.customerApprovalRequiredProfileIds)

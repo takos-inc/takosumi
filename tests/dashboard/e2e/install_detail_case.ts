@@ -6487,6 +6487,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       }
       const card = page.getByTestId("initial-retry-offer");
       await expect(card).toContainText("Your progress was saved", { timeout: 15_000 });
+      const partialFailure = page.getByTestId("app-problems").locator('[data-problem="run_failed"]');
+      if (entry === "app") {
+        await expect(partialFailure).toContainText("The first install stopped partway through");
+        await expect(partialFailure).toHaveClass(/ap-problem-warn/u);
+        await expect(partialFailure).toContainText("Some resources may already exist");
+      }
       expect(await card.innerText()).not.toMatch(/Takoserver|Connected Cloud|\$0\./u);
       const button = card.getByRole("button", { name: "Resume", exact: true });
       await expect(button).toBeVisible();
@@ -6505,6 +6511,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       } else {
         await expect.poll(() => approvals.length).toBe(1);
         await expect(page.getByRole("dialog")).toHaveCount(0);
+        if (entry === "app") {
+          const review = page.getByTestId("app-review");
+          await expect(review).toHaveAttribute("data-review-purpose", "apply");
+          await expect(partialFailure).toHaveCount(0);
+          await expect(review.getByRole("link", { name: "Technical details", exact: true }))
+            .toHaveAttribute("href", "/runs/run_retry_fixture_1");
+        }
         if (entry === "history") await expect(page).toHaveURL(/\/runs\/run_retry_fixture_1/u);
       }
       expect(approvals).toEqual([`confirm:${id}`]);

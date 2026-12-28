@@ -17,6 +17,9 @@ export interface InitialRetryScope {
   readonly sourceSnapshotId: string;
   /** Set only for generation one committed by this exact failed initial Apply. */
   readonly partialStateVersionId?: string;
+  /** A cancelled rollback Plan observed in the current app projection. The
+   * server review endpoint still verifies the complete retry chain. */
+  readonly afterPlanRunId?: string;
   readonly computeProvider: "operator" | "customer";
 }
 
@@ -36,7 +39,11 @@ export function needsRecoveryQuote(run: Run | undefined, capsule: Capsule | unde
     Boolean(capsule.operatorApprovalRequired || capsule.customerApprovalRequired);
 }
 
-export function initialRetryScope(run: Run, capsule: Capsule | undefined): InitialRetryScope | undefined {
+export function initialRetryScope(
+  run: Run,
+  capsule: Capsule | undefined,
+  latestRun?: { readonly id?: string; readonly type?: string; readonly status?: string },
+): InitialRetryScope | undefined {
   if (!capsule || !run.sourceSnapshotId?.trim() ||
     (capsule.operatorApprovalRequired === true) === (capsule.customerApprovalRequired === true) ||
     capsule.operatorApprovalRequired === "unavailable" || capsule.customerApprovalRequired === "unavailable") return;
@@ -61,10 +68,14 @@ export function initialRetryScope(run: Run, capsule: Capsule | undefined): Initi
   const compatibilityReportId = apply ? run.compatibilityReportId : initialPlanRetryReport(run, capsule);
   const reviewedPlanId = apply ? run.planRunId : run.id;
   if (!compatibilityReportId?.trim() || !reviewedPlanId) return;
+  const afterPlanRunId = partialStateVersionId && latestRun?.type === "plan" &&
+    latestRun.status === "cancelled" && typeof latestRun.id === "string" &&
+    /^plan_[0-9a-f]{64}$/u.test(latestRun.id) ? latestRun.id : undefined;
   return {
     runId: run.id, workspaceId: run.workspaceId, reviewedPlanId, capsuleId: capsule.id,
     compatibilityReportId, sourceSnapshotId: run.sourceSnapshotId,
     ...(partialStateVersionId ? { partialStateVersionId } : {}),
+    ...(afterPlanRunId ? { afterPlanRunId } : {}),
     computeProvider: capsule.operatorApprovalRequired ? "operator" : "customer",
   };
 }
@@ -73,11 +84,20 @@ export function sameRetryScope(a: InitialRetryScope | undefined, b: InitialRetry
   return a === b || (!!a && !!b && a.runId === b.runId && a.workspaceId === b.workspaceId &&
     a.reviewedPlanId === b.reviewedPlanId && a.capsuleId === b.capsuleId &&
     a.compatibilityReportId === b.compatibilityReportId && a.sourceSnapshotId === b.sourceSnapshotId &&
-    a.partialStateVersionId === b.partialStateVersionId && a.computeProvider === b.computeProvider);
+    a.partialStateVersionId === b.partialStateVersionId && a.afterPlanRunId === b.afterPlanRunId &&
+    a.computeProvider === b.computeProvider);
 }
 
 export function initialRetryKey(runId: string, afterPlanRunId?: string): string {
   return `install-retry:${runId}${afterPlanRunId ? `:after:${afterPlanRunId}` : ""}`;
+}
+
+/** The app-projection hint selects a lookup key, but is not part of the
+ * execution offer's identity. The server revalidates it on the review call. */
+function offerScope(scope: InitialRetryScope): Omit<InitialRetryScope, "afterPlanRunId"> {
+  const verified = { ...scope };
+  delete verified.afterPlanRunId;
+  return verified;
 }
 
 export function reviewCanBeAccepted(): boolean {
@@ -106,7 +126,7 @@ export async function readInitialRetryOffer(scope: InitialRetryScope, signal: Ab
   const path = state
     ? `${BASE}/state-versions/${encodeURIComponent(state)}/rollback-plan-if-current-review`
     : `${BASE}/capsules/${encodeURIComponent(scope.capsuleId)}/retry-initial-plan-review`;
-  let key = initialRetryKey(scope.runId);
+  let key = initialRetryKey(scope.runId, scope.afterPlanRunId);
   const seen = new Set<string>();
   // The cancelled chain is followed by exact Run reads. Nothing creates a
   // Plan until the user accepts the final review on the action screen.
@@ -124,7 +144,7 @@ export async function readInitialRetryOffer(scope: InitialRetryScope, signal: Ab
       const id = response.existingPlanRunId;
       if (response.executionReview !== undefined || typeof id !== "string" ||
         !/^plan_[0-9a-f]{64}$/u.test(id) || seen.has(id)) throw invalid();
-      if (!state) return { ...scope, kind: "existing", existingPlanRunId: id, idempotencyKey: key };
+      if (!state) return { ...offerScope(scope), kind: "existing", existingPlanRunId: id, idempotencyKey: key };
       const plan = await getRun(id, { signal, cache: "no-store" });
       if (plan.id !== id || plan.type !== "plan" ||
         plan.workspaceId !== scope.workspaceId || plan.capsuleId !== scope.capsuleId ||
@@ -133,7 +153,7 @@ export async function readInitialRetryOffer(scope: InitialRetryScope, signal: Ab
         plan.sourceSnapshotId !== scope.sourceSnapshotId ||
         plan.compatibilityReportId !== scope.compatibilityReportId) throw invalid();
       if (plan.status !== "cancelled") {
-        return { ...scope, kind: "existing", existingPlanRunId: id, idempotencyKey: key };
+        return { ...offerScope(scope), kind: "existing", existingPlanRunId: id, idempotencyKey: key };
       }
       if (!plan.finishedAt) throw invalid();
       seen.add(id);
@@ -145,7 +165,7 @@ export async function readInitialRetryOffer(scope: InitialRetryScope, signal: Ab
       state ? "rollback" : "retry-initial", scope.capsuleId);
     if (!review || review.computeProvider !== scope.computeProvider) throw invalid();
     // Use elapsed time instead of assuming the browser and server clocks agree.
-    return { ...scope, kind: "quote", review, validUntil: start + 280_000,
+    return { ...offerScope(scope), kind: "quote", review, validUntil: start + 280_000,
       idempotencyKey: key };
   }
   throw invalid();

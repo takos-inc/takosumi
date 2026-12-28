@@ -145,6 +145,8 @@ export default function AppAttentionSection(props: {
   /** The exact destination and target displayed beside the retry action. */
   readonly revisionRetry?: RevisionRetry;
   readonly initialRetry?: InitialRetryScope;
+  /** Exact partial install whose quote/review is currently being resumed. */
+  readonly initialRetryInProgress?: InitialRetryScope;
   readonly checkingRetry?: boolean;
   readonly retryTermsUnavailable?: boolean;
   readonly actions: AttentionActions;
@@ -180,9 +182,22 @@ export default function AppAttentionSection(props: {
     Boolean(scheduled() || uninstallFailed() || uninstallBlocked());
   const uninstallConnectionNotice = () =>
     showUninstallCard() ? appUninstallConnectionNotice(app()) : undefined;
+  const partialRetryScopeFor = (problem: CapsuleAppProblem) => {
+    if (problem.code !== "run_failed" || problem.runType !== "apply" || !problem.runId) return;
+    return [props.initialRetryInProgress, props.initialRetry].find(scope =>
+      scope !== undefined && scope.runId === problem.runId && !!scope.partialStateVersionId);
+  };
+  const isSavedPartialInstallFailure = (problem: CapsuleAppProblem) =>
+    partialRetryScopeFor(problem) !== undefined;
+  const hideResumedPartialInstallFailure = (problem: CapsuleAppProblem) => {
+    const inProgress = props.initialRetryInProgress;
+    return props.busy && isSavedPartialInstallFailure(problem) && !!inProgress &&
+      inProgress.runId === problem.runId &&
+      inProgress.partialStateVersionId === partialRetryScopeFor(problem)?.partialStateVersionId;
+  };
   const cards = createMemo(() =>
     consolidateAttentionProblems(
-      app().problems,
+      app().problems.filter(problem => !hideResumedPartialInstallFailure(problem)),
       uninstallFailed(),
       Boolean(uninstallConnectionNotice()),
     ),
@@ -475,6 +490,8 @@ export default function AppAttentionSection(props: {
           ? "ap-problem ap-problem-info"
           : problem().severity === "warning"
             ? "ap-problem ap-problem-warn"
+            : isSavedPartialInstallFailure(problem())
+              ? "ap-problem ap-problem-warn"
             : "ap-problem"
       }
       data-problem={problem().code}
@@ -539,13 +556,17 @@ export default function AppAttentionSection(props: {
           </Show>
         </Match>
         <Match when={problem().code === "run_failed"}>
-          <strong>{t(failedRunTitle(problem()))}</strong>
+          <strong>{t(isSavedPartialInstallFailure(problem())
+            ? "app.problem.initialInstallPartial" : failedRunTitle(problem()))}</strong>
+          <Show when={isSavedPartialInstallFailure(problem())}>
+            <p class="ap-notice">{t("app.problem.initialInstallPartialHint")}</p>
+          </Show>
           <Show when={problem().dismissible}>
             <p class="ap-notice" data-testid="healthy-app-reassurance">
               {t("app.problem.healthyStillRunning")}
             </p>
           </Show>
-          <Show when={!props.initialRetry?.partialStateVersionId || props.initialRetry.runId !== problem().runId}>
+          <Show when={!isSavedPartialInstallFailure(problem())}>
             <p>{runFailureHint(problem().errorCode)}</p>
           </Show>
         </Match>
