@@ -1658,19 +1658,87 @@ test("platform side effects leave the response path through waitUntil", async ()
   await scheduled;
 });
 
-test("platform assets are served with immutable cache headers", async () => {
+test("platform fingerprinted build assets are served with immutable cache headers", async () => {
   const response = withPlatformAssetCacheHeaders(
-    new Request("https://app.takosumi.com/assets/index-abc123.js"),
-    new URL("https://app.takosumi.com/assets/index-abc123.js"),
+    new Request("https://app.takosumi.com/assets/index-JClLg-Vp.js"),
+    new URL("https://app.takosumi.com/assets/index-JClLg-Vp.js"),
     new Response("console.log('ok')", {
-      headers: { "cache-control": "public, max-age=0, must-revalidate" },
+      headers: {
+        "cache-control": "public, max-age=0, must-revalidate",
+        "content-type": "text/javascript; charset=utf-8",
+        etag: '"asset-digest"',
+      },
     }),
   );
 
   expect(response.headers.get("cache-control")).toBe(
     "public, max-age=31536000, immutable",
   );
+  expect(response.headers.get("etag")).toBe('"asset-digest"');
   expect(await response.text()).toBe("console.log('ok')");
+});
+
+test("platform asset fallback and unversioned files are revalidated", () => {
+  for (const [path, contentType] of [
+    ["/assets/theme-init.js", "text/javascript"],
+    ["/assets/chunk-KLmN0123.js", "text/html; charset=utf-8"],
+    ["/assets/chunk-KLmN0123.js", "text/plain"],
+    ["/assets/style-KLmN0123.css", "text/javascript"],
+    ["/capsules/cap_navigation", "text/html; charset=utf-8"],
+  ] as const) {
+    const request = new Request(`https://app.takosumi.com${path}`);
+    const response = withPlatformAssetCacheHeaders(
+      request,
+      new URL(request.url),
+      new Response("fallback", { headers: { "content-type": contentType } }),
+    );
+
+    expect(response.headers.get("cache-control"), path).toBe(
+      "no-cache",
+    );
+  }
+});
+
+test("platform asset redirects are not cached and conditional 304s stay untouched", () => {
+  const redirectRequest = new Request(
+    "https://app.takosumi.com/assets/index-JClLg-Vp.js",
+  );
+  const redirect = withPlatformAssetCacheHeaders(
+    redirectRequest,
+    new URL(redirectRequest.url),
+    new Response(null, {
+      status: 302,
+      headers: { location: "/assets/other.js", "cache-control": "public, max-age=3600" },
+    }),
+  );
+  expect(redirect.headers.get("cache-control")).toBe("no-store");
+
+  const conditionalRequest = new Request(redirectRequest.url, {
+    headers: { "if-none-match": '"asset-digest"' },
+  });
+  const notModified = new Response(null, { status: 304, headers: { etag: '"asset-digest"' } });
+  expect(
+    withPlatformAssetCacheHeaders(
+      conditionalRequest,
+      new URL(conditionalRequest.url),
+      notModified,
+    ),
+  ).toBe(notModified);
+});
+
+test("platform asset cache policy preserves private, no-store and cookie responses", () => {
+  const url = new URL(
+    "https://app.takosumi.com/assets/index-JClLg-Vp.js",
+  );
+  const request = new Request(url);
+  for (const headers of [
+    { "cache-control": "private, max-age=60" },
+    { "cache-control": "no-store" },
+    { "content-type": "text/javascript", "set-cookie": "session=secret" },
+  ]) {
+    const original = new Response("asset", { headers });
+    expect(withPlatformAssetCacheHeaders(request, url, original)).toBe(original);
+  }
 });
 
 test("platform asset cache helper leaves non-assets untouched", () => {

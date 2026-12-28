@@ -25,6 +25,19 @@ function fixture(): Record<string, string> {
 const verify = (files: Record<string, string>) =>
   checkDashboardRouteAssets(Object.keys(files), (name) => files[name]!);
 
+test("Vite preload checks accept exact template literals and reject incomplete quoting", () => {
+  const files = fixture();
+  const name = "startup-X.js";
+  const entry = files[name]!;
+  const target = '"./InstallView-X.js"';
+  const specifier = "`./InstallView-X.js`";
+  verify({ ...files, [name]: entry.replace(target, specifier) });
+  expect(() => verify({ ...files, [name]: entry.replace(target, '`./InstallView-X.js"') }))
+    .toThrow(/Missing Vite preload/);
+  expect(() => verify({ ...files, [name]: entry.replace(target, specifier).replace("mapDeps([0])", "mapDeps([0,2])") }))
+    .toThrow(/preloads deferred/);
+});
+
 test("checks built file identity, missing assets, consolidation and byte limits", () => {
   const files = fixture();
   files["startup-X.css"] = "色".repeat(4_166) + "ab";

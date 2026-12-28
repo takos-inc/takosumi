@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { replacementEntryAvailable } from "./retired-route-entry.ts";
 import { entryFailures, failedEntryModules, failedRouteModule } from "./route-module.ts";
 
 const RELOAD_KEY = "takosumi.dashboard.stale-asset-reload@v1";
@@ -41,9 +42,14 @@ function requestReload(error: unknown, automatic: boolean, replacementEntryCheck
   // WebKit can retain a failed module preload across a document reload.
   // Revalidate only failed static scripts. Never import the responses.
   void refreshModules(moduleUrl, entry, check.controller).then(async (status) => {
+    // A retired shell can fail before the route boundary has mounted. Only
+    // verified initial imports on the original, query-free shell navigation
+    // can opt in here. Callback and install parameters must never be replayed.
+    const replacement = automatic && entry && !window.location.search
+      ? replacementEntryAvailable : moduleUrl && replacementEntryCheck;
     const recovered = status === AVAILABLE ||
-      (replacementEntryCheck && moduleUrl && status === RETIRED && activeCheck() === check &&
-        window.location.href === page && await replacementEntryCheck(check.controller));
+      (replacement && status === RETIRED && activeCheck() === check &&
+        window.location.href === page && await replacement(check.controller));
     if (activeCheck() !== check) return;
     setActiveCheck(undefined);
     // A failed recheck must not throw away a working shell or consume the
@@ -133,8 +139,8 @@ export function reloadForStaleAsset(value: unknown, replacementEntryCheck?: Repl
   // An offline chunk failure cannot be fixed by loading a new document.
   // Preserve the current page so the user can recover once connected again.
   if (window.navigator.onLine === false) return false;
-  // Never fetch a URL from browser error text. Only a proven route preload
-  // on the outer boundary can opt into the changed-build check.
+  // Never fetch a URL from browser error text. Only a real failed preload
+  // can trigger a check for a replacement build.
   if (!failedRouteModule(value) && !isLikelyStaleAssetError(value)) return false;
   if (recentReload(window.location.href, Date.now())) return false;
   return requestReload(value, true, replacementEntryCheck);

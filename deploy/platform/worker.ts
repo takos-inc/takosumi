@@ -2,6 +2,7 @@ import { runnerBillingWorkspaceAllowed } from "../../worker/src/billing_rpc.ts";
 import { runnerObservationReady } from "../../worker/src/runner-request-observations.ts";
 import { runSourceMaintenanceSchedule } from "../../worker/src/source_maintenance_schedule.ts";
 import { disabledInventoryResponse } from "../../core/api/inventory_response.ts";
+import { DASHBOARD_HASHED_ASSET_REQUEST_PATTERN, isDashboardDocumentPath } from "./request-data-access.ts";
 import {
   attachInvocationWaitUntil,
   runOwnNotificationDispatch,
@@ -2964,10 +2965,32 @@ export function withPlatformAssetCacheHeaders(
   response: Response,
 ): Response {
   if (request.method !== "GET" && request.method !== "HEAD") return response;
-  if (response.status < 200 || response.status >= 400) return response;
-  if (!url.pathname.startsWith("/assets/")) return response;
+  const path = url.pathname;
+  const asset = path.startsWith("/assets/");
+  const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (!asset && !(type === "text/html" && isDashboardDocumentPath(path))) return response;
+  // Never promote a revalidation response or a restricted resource to public.
+  const prior = response.headers.get("cache-control") ?? "";
+  if (
+    response.status === 304 || response.headers.has("set-cookie") ||
+    /(?:^|,)\s*(?:private|no-store|no-cache)\b/iu.test(prior)
+  ) return response;
+
+  let policy: string;
+  if (asset && response.status >= 300 && response.status < 400) {
+    policy = "no-store";
+  } else if (response.status === 200) {
+    // Vite emits JS and CSS here. A missing module may return a successful
+    // HTML fallback during a rollout. Its URL alone cannot prove its type.
+    const versioned = DASHBOARD_HASHED_ASSET_REQUEST_PATTERN.test(path) && (
+      (path.endsWith(".js") && (type === "application/javascript" || type === "text/javascript")) ||
+      (path.endsWith(".css") && type === "text/css")
+    );
+    policy = versioned ? "public, max-age=31536000, immutable" : "no-cache";
+  } else return response;
+  if (policy === prior) return response;
   const headers = new Headers(response.headers);
-  headers.set("cache-control", "public, max-age=31536000, immutable");
+  headers.set("cache-control", policy);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,

@@ -157,7 +157,9 @@ export default defineConfig(({ isSsrBuild }) => ({
     outDir: resolve(__dirname, "dist"),
     emptyOutDir: true,
     sourcemap: false,
-    minify: "esbuild",
+    // Use the bundled Vite minifier for the browser. This leaves room for
+    // initial navigation recovery within the existing startup byte budget.
+    minify: isSsrBuild ? "esbuild" : "oxc",
     modulePreload: {
       polyfill: false,
       // InstallView imports chunks that also use the running entry module.

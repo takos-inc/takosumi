@@ -3222,6 +3222,64 @@ test.describe("Takosumi dashboard browser surface", () => {
     });
   }
 
+  for (const withQuery of [false, true]) {
+    test(`a retired initial shell ${withQuery ? "leaves parameterized navigation to the user" : "recovers once from a verified new entry"}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses an isolated dashboard build transition");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const destination = withQuery ? "/account?from=review" : "/account";
+      const documents: string[] = [];
+      const writes: string[] = [];
+      let inspected = 0;
+      let verified = false;
+      let rechecked = 0;
+      page.on("request", request => {
+        if (request.isNavigationRequest()) documents.push(new URL(request.url()).pathname);
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route("**/assets/ShellLayout-*.js", route => {
+        if (verified) return route.continue();
+        if (route.request().resourceType() === "fetch") rechecked++;
+        return route.fulfill({ status: 404, body: "" });
+      });
+      await page.route(url => url.pathname === "/", async route => {
+        if (route.request().resourceType() !== "fetch") return route.continue();
+        inspected++;
+        const source = await route.fetch();
+        const html = await source.text();
+        const old = html.match(/\/assets\/startup-[\w-]{8}\.js/u)?.[0];
+        expect(old).toBeTruthy();
+        return route.fulfill({
+          status: 200, contentType: "text/html",
+          body: html.replace(old!, "/assets/startup-next1234.js"),
+        });
+      });
+      await page.route("**/assets/startup-next1234.js", route => {
+        expect(route.request().resourceType()).toBe("fetch");
+        verified = true;
+        return route.fulfill({ status: 200, contentType: "application/javascript", body: "throw Error('probe executed')" });
+      });
+      await page.goto(destination, { waitUntil: "domcontentloaded" });
+      if (withQuery) {
+        const reload = page.getByRole("button", { name: "Reload", exact: true });
+        await expect(reload).toBeVisible();
+        await expect(reload).not.toHaveAttribute("aria-busy", "true");
+        expect(verified).toBe(false);
+        expect(inspected).toBe(0);
+        expect(documents).toEqual(["/account"]);
+        expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
+      } else {
+        await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
+        expect(inspected).toBe(1);
+        expect(verified).toBe(true);
+        expect(documents).toEqual(["/account", "/account"]);
+        const marker = await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"));
+        expect(JSON.parse(marker ?? "null")?.href).toBe(page.url());
+      }
+      expect(rechecked).toBe(1);
+      expect(writes).toEqual([]);
+    });
+  }
+
   test("a retired route chunk reopens its destination only after a new dashboard entry is available", async ({ page }) => {
     test.skip(mode !== "portable", "uses an isolated dashboard build transition");
     await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));

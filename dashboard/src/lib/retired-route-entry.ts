@@ -1,5 +1,5 @@
-// Loaded with the authenticated route boundary, before any destination route
-// import can fail. Recovery must never depend on importing a retired chunk.
+// Loaded by the entry itself, before the shell or a destination can fail.
+// Recovery must never depend on importing a retired chunk.
 const STARTUP_SCRIPT = /^\/assets\/startup-[\w-]{8}\.js$/u;
 
 function startupScript(root: ParentNode): string | undefined {
