@@ -4,6 +4,7 @@ import {
   takoformRunnerRequired,
 } from "./takoform_ephemeral_runner.ts";
 import { runnerBillingWorkspaceAllowed } from "./billing_rpc.ts";
+import { restoreConfirmedCreateCopy } from "./confirmed-create-retry.ts";
 import { recordRunnerRequest } from "./runner-request-observations.ts";
 import type {
   CloudflareWorkerEnv,
@@ -3096,6 +3097,8 @@ export const createOpenTofuRunnerRelayClass = (
           url,
           envelope.action,
           stateAdoption,
+          reviewedPlanId,
+          envelope.request,
         );
       } else if (stateKeys.length > 0) {
         canonicalStateMetadata = await this.#restoreStateArtifact(
@@ -3786,6 +3789,8 @@ export const createOpenTofuRunnerRelayClass = (
     baseUrl: URL,
     action: string | undefined,
     adoption: StateAdoption | undefined,
+    reviewedPlanId: string,
+    request: unknown,
   ): Promise<OpenTofuStateMetadata> {
     const bucket = this.#r2State(runId, scope);
     assertStateRefForScope(scope);
@@ -3831,10 +3836,11 @@ export const createOpenTofuRunnerRelayClass = (
       "state",
       maxStateArtifactCiphertextBytes(this.#artifactLimits.state),
     );
-    const plaintext = await this.#stateCrypto().open(
-      ciphertext,
-      pointer.digest,
-    );
+    const crypto = this.#stateCrypto();
+    const original = await crypto.open(ciphertext, pointer.digest);
+    const plaintext = await restoreConfirmedCreateCopy({
+      env: this.env, crypto, original, scope, action, reviewedPlanId, request,
+    });
     assertArtifactSize(
       "state",
       this.#artifactLimits.state,
