@@ -30,17 +30,18 @@ test("same, older, untagged and inconsistent candidates never become revision ta
 
 test("a version check sends the adopted SHA on the account read and returns only the new SHA", async () => {
   const previous = globalThis.fetch;
-  const requests: { url: string; method: string; cache?: RequestCache }[] = [];
+  const requests: { url: string; method: string; cache?: RequestCache; body: unknown }[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    requests.push({ url: String(input), method: init?.method ?? "GET", ...(init?.cache ? { cache: init.cache } : {}) });
+    requests.push({ url: String(input), method: init?.method ?? "GET",
+      ...(init?.cache ? { cache: init.cache } : {}), body: JSON.parse(String(init?.body)) });
     return Response.json({ tag: "v1.1.0", commit: candidate,
       currentTag: "v1.0.0", newerThanCurrent: true });
   }) as typeof fetch;
   try {
     expect(await resolvePinnedStableRevisionTarget("https://example.test/app.git", installed)).toBe(candidate);
     expect(requests).toEqual([{
-      url: `/api/v1/source-ref-resolutions?url=https%3A%2F%2Fexample.test%2Fapp.git&currentCommit=${installed}`,
-      method: "GET", cache: "no-store",
+      url: "/api/v1/source-ref-resolutions", method: "POST", cache: "no-store",
+      body: { url: "https://example.test/app.git", currentCommit: installed },
     }]);
   } finally {
     globalThis.fetch = previous;
@@ -66,11 +67,10 @@ test("free discovery never falls back to a job after refusal or an unverified ta
       Response.json({ ...current, tag: current.currentTag, commit: installed, newerThanCurrent: false }),
     ];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(init?.method ?? "GET").toBe("GET");
+      expect(String(input)).toBe("/api/v1/source-ref-resolutions");
+      expect(init?.method).toBe("POST");
       expect(init?.cache).toBe("no-store");
-      const params = new URL(String(input), "https://example.test").searchParams;
-      expect(params.get("metadataOnly")).toBe("1");
-      expect(params.get("currentCommit")).toBe(installed);
+      expect(JSON.parse(String(init?.body))).toEqual({ url: repository, currentCommit: installed, metadataOnly: true });
       return responses[calls++]!;
     }) as typeof fetch;
     for (const status of ["failed", "manual", "failed", "failed", "failed"]) {

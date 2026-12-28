@@ -17,11 +17,15 @@ async function readTags(
     !installedAppSourceIsMatchable(repositoryUrl) || !/^[0-9a-f]{40}$/iu.test(currentCommit)) {
     throw new ControlApiError(400, "invalid_request", "A public HTTPS Git URL and installed commit are required.");
   }
-  const query = new URLSearchParams({ url: parsed.toString(), currentCommit: currentCommit.toLowerCase() });
-  if (metadataOnly) query.set("metadataOnly", "1");
-  return await controlFetch<StableSourceTagResolutionResponse>(
-    `${BASE}/source-ref-resolutions?${query}`, { cache: "no-store" },
-  );
+  return await controlFetch<StableSourceTagResolutionResponse>(`${BASE}/source-ref-resolutions`, {
+    method: "POST",
+    cache: "no-store",
+    body: {
+      url: parsed.toString(),
+      currentCommit: currentCommit.toLowerCase(),
+      ...(metadataOnly ? { metadataOnly: true } : {}),
+    },
+  });
 }
 
 /** An explicit check on installations where looking up Git tags may start a Runner. */

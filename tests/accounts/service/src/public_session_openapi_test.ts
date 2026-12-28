@@ -27,7 +27,32 @@ test("Core without an Accounts composition does not claim unmounted app routes",
 });
 
 
-test("app transfer and personal source resolution query contracts reach composed OpenAPI", () => {
+test("install, update and recovery actions are discoverable through the session API", () => {
+  const { paths } = createTakosumiOpenApiDocument({ publicSessionControlEndpoints: PUBLIC_SESSION_CONTROL_ENDPOINTS });
+  for (const path of [
+    "/api/v1/install-plans/runner-preference",
+    "/api/v1/workspaces/{workspaceId}/install-plans/runner-preference",
+    "/api/v1/runner-registrations",
+    "/api/v1/capsules/{capsuleId}/revision-plans",
+  ]) {
+    expect(paths[path]?.get).toBeDefined();
+  }
+  for (const path of [
+    "/api/v1/runner-registrations",
+    "/api/v1/capsules/{capsuleId}/uninstall-review",
+    "/api/v1/capsules/{capsuleId}/retry-initial-plan-review",
+    "/api/v1/state-versions/{stateVersionId}/rollback-plan-if-current-review",
+  ]) {
+    expect(paths[path]?.post).toBeDefined();
+  }
+  expect(paths["/api/v1/runner-registrations/{registrationId}"]?.delete).toBeDefined();
+  const parameters = paths["/api/v1/install-plans"]?.get?.parameters;
+  for (const name of ["open", "includeFailed", "cursor"]) {
+    expect(parameters?.some(parameter => parameter.name === name)).toBe(true);
+  }
+});
+
+test("app transfer queries and personal source resolution reach composed OpenAPI", () => {
   const document = createTakosumiOpenApiDocument({ publicSessionControlEndpoints: PUBLIC_SESSION_CONTROL_ENDPOINTS });
   for (const path of ["/api/v1/capsules/{capsuleId}/ownership-transfers", "/api/v1/ownership-transfers"]) {
     expect(document.paths[path]?.get?.parameters).toContainEqual({ name: "state", in: "query", schema: { type: "string", enum: ["pending"], default: "pending" } });

@@ -445,6 +445,14 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.route("**/api/v1/**", route => {
         const request = route.request();
         const url = new URL(request.url());
+        if (url.pathname === "/api/v1/source-ref-resolutions") {
+          expect(request.method()).toBe("POST");
+          expect(url.search).toBe("");
+          expect(request.postDataJSON()).toEqual({ url: repository.url, currentCommit: PORTABLE_SOURCE_COMMIT, metadataOnly: true });
+          checks++;
+          return route.fulfill({ json: { tag: "v2.0.0", commit: NEW_COMMIT,
+            currentTag: checks === 1 ? "v0.9.0" : "v1.0.0", newerThanCurrent: true } });
+        }
         if (request.method() !== "GET") {
           writes.push(url.pathname);
           return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
@@ -459,12 +467,6 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             version: { repository, current, updateAvailable: false, stale: false, autoUpdate: false },
           }),
         } });
-        if (url.pathname === "/api/v1/source-ref-resolutions") {
-          checks++;
-          expect(url.searchParams.get("metadataOnly")).toBe("1");
-          return route.fulfill({ json: { tag: "v2.0.0", commit: NEW_COMMIT,
-            currentTag: checks === 1 ? "v0.9.0" : "v1.0.0", newerThanCurrent: true } });
-        }
         if (url.pathname === `${base}/revision-plans`) return route.fulfill({ json: {
           runnerProfileId: "takoserver", customerApprovalRequired: false,
           operatorExecutionReview: { status: "ready", runnerProfileId: "takoserver",
@@ -498,7 +500,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const base = `/api/v1/capsules/${CAPSULE_ID}`;
       const repositoryUrl = "https://github.com/example/repository-office.git";
       const retargetedCommit = "1".repeat(40);
-      const checks: URLSearchParams[] = [];
+      const checks: unknown[] = [];
       const posts: unknown[] = [];
       const unexpectedWrites: string[] = [];
       const externalRequests: string[] = [];
@@ -510,18 +512,21 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.route("**/api/v1/**", route => {
         const request = route.request();
         const url = new URL(request.url());
-        if (request.method() !== "GET" && !(url.pathname === `${base}/revision-plans` && request.method() === "POST")) {
-          unexpectedWrites.push(`${request.method()} ${url.pathname}`);
-          return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
-        }
         if (url.pathname === "/api/v1/source-ref-resolutions") {
-          expect(request.method()).toBe("GET");
-          checks.push(new URLSearchParams(url.search));
+          expect(request.method()).toBe("POST");
+          expect(url.search).toBe("");
+          const body = request.postDataJSON();
+          expect(body).toEqual({ url: repositoryUrl, currentCommit: PORTABLE_SOURCE_COMMIT, metadataOnly: true });
+          checks.push(body);
           return route.fulfill({ json: {
             tag: latest === "current" ? "v1.0.0" : "v2.0.0", currentTag: "v1.0.0",
             commit: latest === "current" ? PORTABLE_SOURCE_COMMIT : latest === "new" ? NEW_COMMIT : retargetedCommit,
             newerThanCurrent: latest !== "current",
           } });
+        }
+        if (request.method() !== "GET" && !(url.pathname === `${base}/revision-plans` && request.method() === "POST")) {
+          unexpectedWrites.push(`${request.method()} ${url.pathname}`);
+          return route.fulfill({ status: 409, json: { error: "unexpected_write" } });
         }
         if (url.pathname === base) return route.fulfill({ json: {
           capsule: PORTABLE_CAPSULES.ws_alpha[0], installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
@@ -558,9 +563,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const status = version.getByTestId("app-release-status");
       await expect(status).toContainText(/up to date/iu);
       expect(checks).toHaveLength(1);
-      expect([...checks[0]!.entries()]).toEqual([
-        ["url", repositoryUrl], ["currentCommit", PORTABLE_SOURCE_COMMIT], ["metadataOnly", "1"],
-      ]);
+      expect(checks[0]).toEqual({ url: repositoryUrl, currentCommit: PORTABLE_SOURCE_COMMIT, metadataOnly: true });
       await expect(version.getByTestId("app-update").getByTestId("app-operator-revision-review")).toHaveCount(0);
       await expect(version.getByTestId("app-update")).not.toContainText("$0.20");
       await expect(version.getByTestId("app-update").getByRole("button", { name: /Prepare update/iu })).toHaveCount(0);
