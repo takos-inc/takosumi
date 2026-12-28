@@ -88,6 +88,68 @@ function service(fetchImpl: typeof fetch) {
 }
 
 describe("Takoform v1 login and explicit Allowance binding", () => {
+  test("bootstrap routes Direct Login and authenticated Host reads through the injected Vault fetch", async () => {
+    const calls: Array<{ url: string; method: string; authorization: string | null; body?: unknown }> = [];
+    const vaultFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      expect(init?.redirect).toBe("manual");
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      const headers = new Headers(init?.headers);
+      const method = init?.method ?? "GET";
+      calls.push({ url, method, authorization: headers.get("authorization"),
+        ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+      if (url === `${origin}/.well-known/takoform`) return json({
+        api: "takoform.com/v1", baseUrl, login: true,
+        settlement: { paymentMethods: [{ method: approval.method, asset: "USD", billingModel: "postpaid" }] },
+      });
+      if (url === `${baseUrl}/login`) return json({
+        id: "login_1", status: "pending", pollSecret: "poll_secret_1",
+        userCode: "ABCD-1234", verificationUrl: `${origin}/verify`,
+        expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      });
+      if (url === `${baseUrl}/login/login_1/poll`) return json({
+        status: "approved", credential: { scheme: "Bearer", token: "tf_token_1" },
+      });
+      if (url === `${baseUrl}/me`) return json({ principal: "org_1", label: null });
+      if (url === `${baseUrl}/allowances/alw_1`) return json({
+        id: "alw_1", status: "active", method: approval.method, asset: "USD",
+        maxAmount: "10.00", availableAmount: "8.00", windowSeconds: null, stoppedAt: null,
+      });
+      if (url === `${baseUrl}/offerings/off_1/revisions/rev_1`) return json({
+        id: "off_1", revision: "rev_1", pricing: "metered", asset: "USD",
+        acceptedMethods: [approval.method],
+      });
+      throw new Error(`Unexpected fixture Host request: ${method} ${url}`);
+    };
+    const built = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      runtimeEnv: {
+        TAKOSUMI_TAKOFORM_V1_LOGIN_STATE_SECRET: secret,
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+      },
+      opentofuControlStore: new InMemoryOpenTofuControlStore(),
+      secretCrypto: new PartitionedSecretBoundaryCrypto({ globalPassphrase: secret }),
+      vaultFetch,
+    });
+    const direct = built.operations.takoformV1DirectLogin;
+    expect(direct).toBeDefined();
+    const started = await direct!.start({ subject: "user_1", endpoint: origin, scope: "personal" });
+    const result = await direct!.poll({ subject: "user_1", state: started.state, approvedAllowance: approval });
+    expect(result).toMatchObject({ status: "approved", allowanceId: "alw_1",
+      request: { ownerAccountId: "user_1", values: { TAKOFORM_ALLOWANCE_ID: "alw_1" } } });
+    expect(calls.map(({ url }) => url)).toEqual([
+      `${origin}/.well-known/takoform`, `${baseUrl}/login`, `${baseUrl}/login/login_1/poll`,
+      `${origin}/.well-known/takoform`, `${baseUrl}/me`, `${baseUrl}/allowances/alw_1`,
+      `${baseUrl}/offerings/off_1/revisions/rev_1`,
+    ]);
+    expect(calls.find(({ url }) => url.endsWith("/poll"))?.body).toEqual({ pollSecret: "poll_secret_1" });
+    expect(calls.filter(({ authorization }) => authorization !== null)).toEqual([
+      { url: `${baseUrl}/me`, method: "GET", authorization: "Bearer tf_token_1" },
+      { url: `${baseUrl}/allowances/alw_1`, method: "GET", authorization: "Bearer tf_token_1" },
+      { url: `${baseUrl}/offerings/off_1/revisions/rev_1`, method: "GET", authorization: "Bearer tf_token_1" },
+    ]);
+  });
+
   test("validates public HTTPS origins and rejects monetary login presets", () => {
     expect(validateTakoformV1Origin("https://HOST.example/")).toBe(origin);
     for (const bad of ["", "http://host.example", "https://localhost", "https://127.0.0.1",

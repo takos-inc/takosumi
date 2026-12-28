@@ -1937,6 +1937,7 @@ export async function createTakosumiService(
     createTakoformV1DirectLoginServiceFromEnv({
       env: runtimeEnv,
       credentialRecipes,
+      ...(options.vaultFetch ? { fetchImpl: options.vaultFetch } : {}),
     });
   const app = await createApiApp({
     role,
