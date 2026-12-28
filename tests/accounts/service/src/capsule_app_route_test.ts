@@ -832,6 +832,26 @@ test("cancelled recovery Plan leaves the current State's failed first Apply avai
     auditEvents: [] });
   const unsafe = await h.app();
   expect(unsafe.problems.some((problem) => problem.runId === firstApplyId)).toBe(false);
+  const failedAt = now + 1_000;
+  const failureMessage = "runner failure (runner_rejected)";
+  const failedRetry = { ...(await h.ledger.getPlanRun(retryPlanId))!, status: "failed" as const,
+    finishedAt: failedAt, planDigest: undefined, planArtifact: undefined,
+    diagnostics: [{ code: "runner_rejected", severity: "error" as const,
+      message: failureMessage }],
+    auditEvents: [{ id: `${retryPlanId}:plan.failed:${failedAt}`, type: "plan.failed",
+      at: failedAt, data: { message: failureMessage } }] };
+  await h.ledger.putPlanRun(failedRetry);
+  const observedFailed = (await h.operations.getPlanRun(retryPlanId)).planRun;
+  expect(observedFailed).toMatchObject({ id: retryPlanId, status: "failed",
+    diagnostics: [{ code: "runner_rejected" }] });
+  const failed = await h.app();
+  expect(failed).toMatchObject({
+    latestRun: { id: retryPlanId, type: "plan", status: "failed", errorCode: "runner_rejected" },
+    problems: [{ code: "run_failed", runId: firstApplyId, runType: "apply" }],
+  });
+  await h.ledger.putPlanRun({ ...failedRetry, diagnostics: [{ ...failedRetry.diagnostics[0],
+    code: "plan_failed" }] });
+  expect((await h.app()).problems.some((problem) => problem.runId === firstApplyId)).toBe(false);
 });
 
 test("a policy-denied plan warns on a healthy running app, asks for review on an unapplied install, and the Run list projects structured reasons", async () => {

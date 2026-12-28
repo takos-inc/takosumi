@@ -55,6 +55,7 @@ export const jaRunReview = {
   "installStore.replaceTitle": "置き換えるリソース（{count}件）",
   "installStore.replaceRisk": "現在のリソースを削除して作り直します。保存したデータが失われる可能性があります。",
   "installStore.cancelRecovery": "この変更を取り消す",
+  "installStore.remainingReviewFailed": "残りの変更を確認できませんでした",
   "installStore.recoveryTitle": "インストールを続ける前に",
   "installStore.resumeHint": "前回の続きから再開できます。変更はまだ適用していません。",
   "installStore.confirmTitle": "変更内容をご確認ください",

@@ -34,6 +34,7 @@ import type {
   RunPolicyStatus,
   RunType,
 } from "takosumi-contract/runs";
+import type { PlanRun } from "@takosumi/internal/deploy-control-api";
 
 /** A never-applied app with no progress this long needs the person. */
 export const CAPSULE_APP_INSTALL_STALL_AFTER_MS = 30 * 60 * 1000;
@@ -53,6 +54,37 @@ export interface CapsuleAppLatestRun extends CapsuleAppRunSummary {
   readonly baseStateGeneration?: number;
   readonly policyStatus?: RunPolicyStatus;
   readonly summary?: RunChangeSummary;
+}
+
+/** Public hint only. The server verifies the private terminal Run and Apply lineage. */
+export function endedCurrentStateRetryPlanHint(
+  capsule: Pick<Capsule, "status" | "currentStateVersionId" | "currentStateGeneration">,
+  run: CapsuleAppLatestRun | undefined,
+): boolean {
+  return capsule.status === "error" && capsule.currentStateGeneration === 1 &&
+    !!capsule.currentStateVersionId && run?.type === "plan" && !!run.finishedAt &&
+    run.origin?.kind === "rollback" && run.origin.stateVersionId === capsule.currentStateVersionId &&
+    run.baseStateGeneration === 1 &&
+    (run.status === "cancelled" ||
+      (run.status === "failed" && run.errorCode === "runner_rejected"));
+}
+
+/** Only a failed read-only Plan with a terminal runner refusal can start a new review. */
+export function isDefinitiveReadOnlyRunnerRejectedPlan(plan: PlanRun): boolean {
+  const last = Array.isArray(plan.auditEvents) ? plan.auditEvents.at(-1) : undefined;
+  const diagnostic = plan.diagnostics?.[0];
+  const message = "runner failure (runner_rejected)";
+  return plan.status === "failed" && plan.operation === "update" &&
+    plan.origin?.kind === "rollback" && plan.driftCheck !== true &&
+    plan.refreshOnly !== true && plan.autoApplyRequested !== true &&
+    plan.appliedApplyRunId === undefined && plan.pendingAutoApplyRunId === undefined &&
+    plan.planDigest === undefined && plan.planArtifact === undefined &&
+    (plan.planResourceChanges === undefined || plan.planResourceChanges.length === 0) &&
+    typeof plan.finishedAt === "number" && Number.isSafeInteger(plan.finishedAt) &&
+    plan.diagnostics?.length === 1 && diagnostic?.code === "runner_rejected" &&
+    diagnostic.severity === "error" && diagnostic.message === message &&
+    last?.type === "plan.failed" && last.id === `${plan.id}:plan.failed:${plan.finishedAt}` &&
+    last.at === plan.finishedAt && last.data?.message === message;
 }
 
 export interface CapsuleAppConnectionIssue {
@@ -90,7 +122,7 @@ export interface CapsuleAppFacts {
   readonly capsule: CapsuleFacts;
   /** The newest lifecycle Run ({@link CAPSULE_APP_LIFECYCLE_RUN_TYPES}). */
   readonly latestRun?: CapsuleAppLatestRun;
-  /** Proven failed first Apply that created the current partial State, retained after a retry Plan is cancelled. */
+  /** Proven failed first Apply that created the current partial State, retained after a settled retry Plan. */
   readonly currentStateFailedApply?: CapsuleAppLatestRun;
   /** A fresh rollback Plan for this exact current State, verified by the reader. */
   readonly currentStateReviewRunId?: string;
@@ -468,16 +500,11 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
   }
   const review = reviewablePlan(latestRun, applied);
   const latestFailed = latestRun?.status === "failed" ? latestRun : undefined;
-  const cancelledInitialFailure = applied && capsule.status === "error" &&
-    capsule.currentStateGeneration === 1 && latestRun?.type === "plan" &&
-    latestRun.status === "cancelled" && latestRun.finishedAt &&
-    latestRun.origin?.kind === "rollback" &&
-    latestRun.origin.stateVersionId === capsule.currentStateVersionId &&
-    latestRun.baseStateGeneration === 1 &&
+  const settledInitialFailure = applied && endedCurrentStateRetryPlanHint(capsule, latestRun) &&
     facts.currentStateFailedApply?.type === "apply" &&
     facts.currentStateFailedApply.status === "failed"
     ? facts.currentStateFailedApply : undefined;
-  const retryFailure = latestFailed ?? cancelledInitialFailure;
+  const retryFailure = settledInitialFailure ?? latestFailed;
 
   // A teardown that reached the provider failed (`error` + `destroying`) and
   // its newest lifecycle Run is still a removal: a retry is running, waits

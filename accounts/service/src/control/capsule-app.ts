@@ -86,6 +86,8 @@ import {
   CAPSULE_APP_LIFECYCLE_RUN_TYPES,
   capsuleIsApplied,
   deriveCapsuleAppStatus,
+  endedCurrentStateRetryPlanHint,
+  isDefinitiveReadOnlyRunnerRejectedPlan,
   isDismissibleReadOnlyPlanFailure,
   liveCapsuleUninstall,
   reviewablePlan,
@@ -588,9 +590,8 @@ async function readAppOverview(
     ? { value: undefined, failed: false }
     : await optional(() => readFailedRevisionPlanHint(ctx, capsule, latestRun));
   if (revisionHint.failed) incomplete.add("version");
-  const currentStateFailedApply = !options?.homeProjection && latestRun?.type === "plan" &&
-    latestRun.status === "cancelled" && capsule.status === "error" &&
-    capsule.currentStateGeneration === 1 && capsule.currentStateVersionId
+  const currentStateFailedApply = !options?.homeProjection && latestRun &&
+    endedCurrentStateRetryPlanHint(capsule, latestRun)
     ? await optional(() => readCurrentStateFailedApply(operations, capsule, latestRun))
     : { value: undefined, failed: false };
   if (currentStateFailedApply.failed) incomplete.add("version");
@@ -1033,17 +1034,14 @@ async function readLatestLifecycleRun(
   };
 }
 
-/** A cancelled recovery Plan cannot erase the failed Apply that wrote the current partial State. */
+/** A settled read-only recovery Plan cannot erase the failed Apply that wrote the partial State. */
 async function readCurrentStateFailedApply(
   operations: ControlPlaneOperations,
   capsule: Capsule,
   latest: CapsuleAppLatestRun,
 ): Promise<CapsuleAppLatestRun | undefined> {
   const stateId = capsule.currentStateVersionId;
-  if (!stateId || capsule.status !== "error" || capsule.currentStateGeneration !== 1 ||
-    latest.type !== "plan" || latest.status !== "cancelled" || !latest.finishedAt ||
-    latest.origin?.kind !== "rollback" || latest.origin.stateVersionId !== stateId ||
-    latest.baseStateGeneration !== 1) return;
+  if (!stateId || !endedCurrentStateRetryPlanHint(capsule, latest)) return;
   const [{ stateVersion: state }, { planRun: retry }] = await Promise.all([
     operations.getStateVersion(stateId), operations.getPlanRun(latest.id),
   ]);
@@ -1051,14 +1049,17 @@ async function readCurrentStateFailedApply(
     state.workspaceId !== capsule.workspaceId || state.environment !== capsule.environment ||
     state.generation !== 1 || !state.createdByRunId ||
     retry.id !== latest.id || retry.workspaceId !== capsule.workspaceId ||
-    retry.capsuleId !== capsule.id || retry.status !== "cancelled" ||
+    retry.capsuleId !== capsule.id || retry.status !== latest.status ||
     retry.operation !== "update" || retry.origin?.kind !== "rollback" ||
     retry.origin.stateVersionId !== stateId || retry.baseStateGeneration !== 1 ||
     retry.capsuleCurrentStateVersionId !== stateId || retry.appliedApplyRunId !== undefined ||
-    retry.autoApplyRequested === true || typeof retry.finishedAt !== "number" ||
+    retry.autoApplyRequested === true ||
+    typeof retry.finishedAt !== "number" ||
     new Date(retry.finishedAt).toISOString() !== latest.finishedAt ||
-    !retry.auditEvents.some((event) => event.type === "plan.cancelled" &&
-      event.at === retry.finishedAt && event.id === `${retry.id}:plan.cancelled:${event.at}`)) return;
+    !(retry.status === "cancelled"
+      ? retry.auditEvents.some((event) => event.type === "plan.cancelled" &&
+        event.at === retry.finishedAt && event.id === `${retry.id}:plan.cancelled:${event.at}`)
+      : isDefinitiveReadOnlyRunnerRejectedPlan(retry))) return;
   const original = await operations.getRun(state.createdByRunId);
   if (original.id !== state.createdByRunId || original.type !== "apply" ||
     original.status !== "failed" || original.workspaceId !== state.workspaceId ||

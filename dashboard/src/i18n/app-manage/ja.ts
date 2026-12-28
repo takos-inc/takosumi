@@ -101,7 +101,6 @@ export const jaAppManage = {
   "app.manage.sectionUnavailable": "この項目は利用できません。",
   "app.problem.applyFailed": "処理が完了しませんでした",
   "app.problem.initialInstallPartial": "初回インストールが途中で止まりました",
-  "app.problem.initialInstallPartialHint": "一部のリソースは作成済みの可能性があります。保存した State からの復旧内容を確認できます。許可するまで変更は行われません。",
   "app.problem.connection": "クラウド接続を確認してください",
   "app.problem.connectionHint": "このアプリの接続設定を確認し、必要なら対応する接続を選び直すか追加してください。変更対象を確認するまで切り替わりません。",
   "app.problem.connectionMissingTitle": "保存したクラウド接続を使えません",

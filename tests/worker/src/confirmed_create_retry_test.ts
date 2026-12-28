@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { restoreUploadedState, workspaceForRun } from "../../../runner/lib/artifacts.ts";
 import { keyedAppPlanRunId } from "../../../core/domains/deploy-control/app_execution_approval.ts";
 import { sha256Digest } from "../../../core/shared/runtime/digest.ts";
 import {
   confirmedCreateAuthority,
   confirmedCreateCopy,
   confirmedCreateKey,
+  confirmedCreateGuestRequest,
   restoreConfirmedCreateCopy,
 } from "../../../worker/src/confirmed-create-retry.ts";
 import { StateArtifactCrypto } from "../../../worker/src/state_crypto.ts";
@@ -169,6 +174,77 @@ test("sealed proof gives the same working copy to a new Plan and its matching Ap
   assert.deepEqual(applyCopy, planCopy);
   assert.equal(applied.db.reads, 1);
   assert.equal(applied.db.primaryReads, 1);
+});
+
+test("the real guest verifies the uploaded copy for both Plan and Apply, without changing ledger identity", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "confirmed-create-guest-"));
+  try {
+    const workspace = { ...workspaceForRun("confirmed-guest"), restoredStatePath: join(dir, "restored.tfstate") };
+    for (const action of ["plan", "apply"] as const) {
+      const f = await fixture(action);
+      const { scope } = f.input;
+      const copy = await restoreConfirmedCreateCopy(f.input);
+      const prior = scope.priorState!;
+      const stateScope = { workspaceId, subject: { kind: "capsule", id: capsuleId },
+        environment: scope.environment, generation: action === "plan" ? 1 : 2, priorState: { ...prior } };
+      const request = { stateScope, priorState: { ...prior }, privateRunFiles: ["initial"] };
+      const unchanged = JSON.stringify(request);
+      const digest = await sha256Digest(copy);
+      const guest = confirmedCreateGuestRequest(request, scope, digest);
+      assert.equal(JSON.stringify(request), unchanged);
+      request.privateRunFiles = ["refreshed"];
+      const outbound = JSON.parse(JSON.stringify(guest()));
+      assert.deepEqual(outbound.privateRunFiles, ["refreshed"]);
+      assert.deepEqual(outbound.priorState, { ...prior, digest });
+      assert.deepEqual(outbound.stateScope.priorState, { ...prior, digest });
+      assert.equal(outbound.stateScope.generation, stateScope.generation);
+      await writeFile(workspace.restoredStatePath, copy);
+      await assert.rejects(restoreUploadedState(workspace, dir, request), /does not match/u);
+      await restoreUploadedState(workspace, dir, outbound);
+      assert.deepEqual(new Uint8Array(await readFile(join(dir, "terraform.tfstate"))), copy);
+      const nestedOnly = confirmedCreateGuestRequest({ stateScope }, scope, digest)();
+      assert.equal(Object.hasOwn(nestedOnly, "priorState"), false);
+      await restoreUploadedState(workspace, dir, nestedOnly);
+      await writeFile(workspace.restoredStatePath, f.input.original);
+      await assert.rejects(restoreUploadedState(workspace, dir, outbound), /does not match/u);
+      await restoreUploadedState(workspace, dir, request);
+      for (const change of [{ stateRef: "wrong" }, { generation: 2 }, { createdByRunId: "other" },
+        { digest }, { legacyDigestMissing: true }, { digest: undefined }]) {
+        const altered = { ...prior, ...change };
+        assert.throws(() => confirmedCreateGuestRequest({ ...request, priorState: altered }, scope, digest));
+        assert.throws(() => confirmedCreateGuestRequest({ ...request,
+          stateScope: { ...stateScope, priorState: altered } }, scope, digest));
+      }
+      assert.throws(() => confirmedCreateGuestRequest({ stateScope: { ...stateScope,
+        subject: { kind: "capsule", id: "different" } } }, scope, digest));
+      assert.throws(() => confirmedCreateGuestRequest(request, scope, prior.digest!));
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a terminal rejected read-only predecessor requires new approval and cannot authorize an ambiguous failure", async () => {
+  const f = await fixture();
+  const finishedAt = Date.now() - 5_000;
+  const message = "runner failure (runner_rejected)";
+  const previous = { ...f.previous, status: "failed", finishedAt, planDigest: undefined,
+    planArtifact: undefined, planResourceChanges: undefined,
+    diagnostics: [{ severity: "error", code: "runner_rejected", message }],
+    auditEvents: [{ type: "plan.failed", id: previousId + ":plan.failed:" + finishedAt,
+      at: finishedAt, data: { message } }] };
+  f.setPrevious(previous);
+  assert.deepEqual(await restoreConfirmedCreateCopy(f.input), confirmedCreateCopy(f.input.original, targets));
+  for (const change of [{ status: "running" }, { planDigest }, { planArtifact: { digest: artifactDigest } },
+    { planResourceChanges: f.plan.planResourceChanges }, { diagnostics: [] }, { auditEvents: [] },
+    { autoApplyRequested: true }, { pendingAutoApplyRunId: "pending" }, { appliedApplyRunId: "applied" },
+    { diagnostics: [{ severity: "error", code: "unknown", message }] }]) {
+    f.setPrevious({ ...previous, ...change });
+    await refused(f.input);
+  }
+  f.setPrevious(previous);
+  f.setCurrent({ ...f.current, runnerAssignment: {} });
+  await refused(f.input);
 });
 
 test("ordinary runs, other deployments and absent proof leave canonical State unchanged", async () => {

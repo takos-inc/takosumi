@@ -706,6 +706,55 @@ describe("retryPlanForRun", () => {
     }
   });
 
+  test("a failed read-only rollback follows only runner_rejected to a new review key", async () => {
+    const failedId = `plan_${"d".repeat(64)}`;
+    const base = initialRetryScope(partialApply, partialApp)!;
+    const failed = run({ id: failedId, type: "plan", status: "failed",
+      errorCode: "runner_rejected", finishedAt: "2026-12-28T09:01:00.000Z",
+      workspaceId: base.workspaceId, capsuleId: base.capsuleId,
+      origin: { kind: "rollback", stateVersionId: base.partialStateVersionId! },
+      baseStateGeneration: 1, sourceSnapshotId: base.sourceSnapshotId,
+      compatibilityReportId: base.compatibilityReportId });
+    const hinted = initialRetryScope(partialApply, partialApp, failed)!;
+    expect(hinted.afterPlanRunId).toBe(failedId);
+    for (const change of [
+      { status: "running" as const }, { status: "succeeded" as const },
+      { errorCode: "plan_failed" }, { finishedAt: undefined },
+    ]) expect(initialRetryScope(partialApply, partialApp, { ...failed, ...change })?.afterPlanRunId)
+      .toBeUndefined();
+    const realFetch = globalThis.fetch;
+    const keys: string[] = [];
+    const baseKey = `install-retry:${partialApply.id}`;
+    const successor = `${baseKey}:after:${failedId}`;
+    const reviewId = `aer_1766800000000_${"b".repeat(32)}_${"c".repeat(64)}`;
+    globalThis.fetch = (async (input, init) => {
+      const path = String(input);
+      if (path === "/auth/oidc/session") return Response.json({ authenticated: true });
+      if (path === `/api/v1/runs/${failedId}`) return Response.json({ run: failed });
+      const key = new Headers(init?.headers).get("idempotency-key") ?? "";
+      keys.push(key);
+      if (key === baseKey) return Response.json({ existingPlanRunId: failedId });
+      if (key === successor) return Response.json({ executionReview: {
+        reviewId, action: "rollback", capsuleId: base.capsuleId,
+        runnerProfileId: "runner_a", computeProvider: "operator", destinationLabel: "Takoserver",
+      } });
+      throw new Error("unexpected retry key");
+    }) as typeof fetch;
+    try {
+      await probeInitialSharedAuthSession();
+      const offer = await readInitialRetryOffer(base, new AbortController().signal);
+      expect(offer).toMatchObject({ kind: "quote", idempotencyKey: successor });
+      expect(keys).toEqual([baseKey, successor]);
+      keys.length = 0;
+      const direct = await readInitialRetryOffer(hinted, new AbortController().signal);
+      expect(direct).toMatchObject({ kind: "quote", idempotencyKey: successor });
+      expect(keys).toEqual([successor]);
+    } finally {
+      globalThis.fetch = realFetch;
+      clearSharedAuthSessionPreflight();
+    }
+  });
+
   test("a cancelled retry never follows a foreign or unfinished Run", async () => {
     const scope = initialRetryScope(partialApply, partialApp)!;
     const realFetch = globalThis.fetch;

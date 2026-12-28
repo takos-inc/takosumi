@@ -6,6 +6,7 @@ import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { keyedAppPlanRunId } from "../../../../core/domains/deploy-control/app_execution_approval.ts";
 import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
 import type { StateVersion } from "takosumi-contract/state-versions";
+import { isDefinitiveReadOnlyRunnerRejectedPlan } from "../../../../core/domains/capsules/app_view.ts";
 import { assertRunExecutionEvidence } from "takosumi-contract/runs";
 import { errorJson, json } from "../http-helpers.ts";
 import { currentOperatorExecutionReviewFor } from "./install-plans.ts";
@@ -411,7 +412,7 @@ export function parseCurrentStateRetryKey(key: string): {
     ? { failedApplyRunId, afterPlanRunId } : null;
 }
 
-/** Fail closed unless the predecessor is a cancelled member of this exact retry chain. */
+/** Fail closed unless the predecessor is a settled member of this exact retry chain. */
 export async function currentStateRetryAfter(
   ctx: ControlDispatchContext,
   state: StateVersion,
@@ -450,8 +451,8 @@ export async function currentStateRetryAfter(
         plan.sourceSnapshotId === originalPlan.sourceSnapshotId &&
         plan.compatibilityReportId === originalPlan.compatibilityReportId &&
         plan.runnerProfileId === originalPlan.runnerProfileId &&
-        plan.appliedApplyRunId === undefined && plan.autoApplyRequested !== true &&
-        plan.driftCheck !== true;
+        plan.appliedApplyRunId === undefined &&
+        plan.autoApplyRequested !== true && plan.driftCheck !== true && plan.refreshOnly !== true;
     };
     let key = `install-retry:${failedApplyRunId}`;
     // At most one successor per deterministic key. Replaying an older key is
@@ -465,14 +466,15 @@ export async function currentStateRetryAfter(
         typeof plan.finishedAt === "number" &&
         plan.auditEvents.some((event) => event.type === "plan.cancelled" &&
           event.at === plan.finishedAt && event.id === `${id}:plan.cancelled:${event.at}`);
+      const failedReadOnly = isDefinitiveReadOnlyRunnerRejectedPlan(plan);
       if (id === afterPlanRunId) {
-        if (!cancelled) return changed(ctx);
+        if (!cancelled && !failedReadOnly) return changed(ctx);
         const nextKey = `install-retry:${failedApplyRunId}:after:${id}`;
         const nextId = await keyedAppPlanRunId({ ...scope, idempotencyKey: nextKey });
         const successor = await read(nextId);
         return successor && !matches(successor, nextId) ? changed(ctx) : { capsule };
       }
-      if (!cancelled) return changed(ctx);
+      if (!cancelled && !failedReadOnly) return changed(ctx);
       key = `install-retry:${failedApplyRunId}:after:${id}`;
     }
     return changed(ctx);

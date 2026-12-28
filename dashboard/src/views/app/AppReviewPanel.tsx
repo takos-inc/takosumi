@@ -16,7 +16,7 @@ import { AppExecutionReviewCancelled, withAppExecutionReview } from "../../lib/a
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { findSourceSnapshotsByIds } from "../../lib/control-api-install.ts";
 import { getRun } from "../../lib/control-api-runs.ts";
-import { versionLabel } from "../../lib/app-page.ts";
+import { openableScreens, versionLabel } from "../../lib/app-page.ts";
 import { appUninstallRecoveryMode, readUninstallPreflight } from "../../lib/capsule-uninstall.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { routeModule } from "../../lib/route-module.ts";
@@ -311,6 +311,13 @@ export default function AppReviewPanel(props: {
               <InstallExecution
                 purpose={active().purpose}
                 recoveringSavedState={ctrl.app()?.status === "error" && ctrl.app()?.applied}
+                canStillOpen={(run) => {
+                  const view = ctrl.app();
+                  return ctrl.ownsPage() && view?.capsuleId === run.capsuleId &&
+                    view?.workspaceId === run.workspaceId && view?.status === "active" && view.applied &&
+                    view.problems.some(problem => problem.runId === run.id && problem.dismissible) &&
+                    openableScreens(view.screens).length > 0;
+                }}
                 canCancelRecovery={(plan) => {
                   const view = ctrl.app();
                   return ctrl.ownsPage() && ctrl.isOwner() && ctrl.review() === active() &&

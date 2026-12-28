@@ -17,7 +17,7 @@ export interface InitialRetryScope {
   readonly sourceSnapshotId: string;
   /** Set only for generation one committed by this exact failed initial Apply. */
   readonly partialStateVersionId?: string;
-  /** A cancelled rollback Plan observed in the current app projection. The
+  /** A cancelled or definitely runner-rejected rollback Plan in the app view. The
    * server review endpoint still verifies the complete retry chain. */
   readonly afterPlanRunId?: string;
   readonly computeProvider: "operator" | "customer";
@@ -42,7 +42,8 @@ export function needsRecoveryQuote(run: Run | undefined, capsule: Capsule | unde
 export function initialRetryScope(
   run: Run,
   capsule: Capsule | undefined,
-  latestRun?: { readonly id?: string; readonly type?: string; readonly status?: string },
+  latestRun?: { readonly id?: string; readonly type?: string; readonly status?: string;
+    readonly errorCode?: string; readonly finishedAt?: string },
 ): InitialRetryScope | undefined {
   if (!capsule || !run.sourceSnapshotId?.trim() ||
     (capsule.operatorApprovalRequired === true) === (capsule.customerApprovalRequired === true) ||
@@ -68,8 +69,11 @@ export function initialRetryScope(
   const compatibilityReportId = apply ? run.compatibilityReportId : initialPlanRetryReport(run, capsule);
   const reviewedPlanId = apply ? run.planRunId : run.id;
   if (!compatibilityReportId?.trim() || !reviewedPlanId) return;
+  const settledRetry = latestRun?.status === "cancelled" ||
+    (latestRun?.status === "failed" && latestRun.errorCode === "runner_rejected" &&
+      !!latestRun.finishedAt);
   const afterPlanRunId = partialStateVersionId && latestRun?.type === "plan" &&
-    latestRun.status === "cancelled" && typeof latestRun.id === "string" &&
+    settledRetry && typeof latestRun.id === "string" &&
     /^plan_[0-9a-f]{64}$/u.test(latestRun.id) ? latestRun.id : undefined;
   return {
     runId: run.id, workspaceId: run.workspaceId, reviewedPlanId, capsuleId: capsule.id,
@@ -128,7 +132,7 @@ export async function readInitialRetryOffer(scope: InitialRetryScope, signal: Ab
     : `${BASE}/capsules/${encodeURIComponent(scope.capsuleId)}/retry-initial-plan-review`;
   let key = initialRetryKey(scope.runId, scope.afterPlanRunId);
   const seen = new Set<string>();
-  // The cancelled chain is followed by exact Run reads. Nothing creates a
+  // The settled chain is followed by exact Run reads. Nothing creates a
   // Plan until the user accepts the final review on the action screen.
   for (let depth = 0; depth < 32; depth++) {
     const start = performance.now();
@@ -152,7 +156,9 @@ export async function readInitialRetryOffer(scope: InitialRetryScope, signal: Ab
         plan.baseStateGeneration !== 1 ||
         plan.sourceSnapshotId !== scope.sourceSnapshotId ||
         plan.compatibilityReportId !== scope.compatibilityReportId) throw invalid();
-      if (plan.status !== "cancelled") {
+      const settled = plan.status === "cancelled" ||
+        (plan.status === "failed" && plan.errorCode === "runner_rejected");
+      if (!settled) {
         return { ...offerScope(scope), kind: "existing", existingPlanRunId: id, idempotencyKey: key };
       }
       if (!plan.finishedAt) throw invalid();

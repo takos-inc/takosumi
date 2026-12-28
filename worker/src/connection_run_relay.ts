@@ -4,7 +4,7 @@ import {
   takoformRunnerRequired,
 } from "./takoform_ephemeral_runner.ts";
 import { runnerBillingWorkspaceAllowed } from "./billing_rpc.ts";
-import { restoreConfirmedCreateCopy } from "./confirmed-create-retry.ts";
+import { confirmedCreateGuestRequest, restoreConfirmedCreateCopy } from "./confirmed-create-retry.ts";
 import { recordRunnerRequest } from "./runner-request-observations.ts";
 import type {
   CloudflareWorkerEnv,
@@ -2854,6 +2854,7 @@ export const createOpenTofuRunnerRelayClass = (
       }
     }
     let restoredLock: string | undefined;
+    let guestRequest: ReturnType<typeof confirmedCreateGuestRequest> | undefined;
     let dispatchBody: string | undefined;
     const dispatchRequest = () => {
       if (dispatchBody === undefined) {
@@ -2888,7 +2889,9 @@ export const createOpenTofuRunnerRelayClass = (
           privateFiles.staged = undefined;
           updated = true;
         }
-        dispatchBody = updated ? JSON.stringify(envelope) : bodyText;
+        dispatchBody = guestRequest
+          ? JSON.stringify({ ...envelope, request: guestRequest() })
+          : updated ? JSON.stringify(envelope) : bodyText;
       }
       const headers = runnerRequestHeaders(request);
       if (restoredLock) headers.set(PROVIDER_LOCK_RESTORE_HEADER, restoredLock);
@@ -3091,7 +3094,7 @@ export const createOpenTofuRunnerRelayClass = (
         );
       }
       if (stateScope) {
-        canonicalStateMetadata = await this.#restoreStateFromR2State(
+        const restored = await this.#restoreStateFromR2State(
           runId,
           stateScope,
           url,
@@ -3100,6 +3103,8 @@ export const createOpenTofuRunnerRelayClass = (
           reviewedPlanId,
           envelope.request,
         );
+        canonicalStateMetadata = restored.metadata;
+        guestRequest = restored.guestRequest;
       } else if (stateKeys.length > 0) {
         canonicalStateMetadata = await this.#restoreStateArtifact(
           runId, stateKeys, url,
@@ -3791,7 +3796,10 @@ export const createOpenTofuRunnerRelayClass = (
     adoption: StateAdoption | undefined,
     reviewedPlanId: string,
     request: unknown,
-  ): Promise<OpenTofuStateMetadata> {
+  ): Promise<{
+    metadata: OpenTofuStateMetadata;
+    guestRequest?: ReturnType<typeof confirmedCreateGuestRequest>;
+  }> {
     const bucket = this.#r2State(runId, scope);
     assertStateRefForScope(scope);
     const expectedGeneration = priorStateGeneration(scope, action);
@@ -3829,7 +3837,7 @@ export const createOpenTofuRunnerRelayClass = (
         `canonical priorState is required for generation ${expectedGeneration}`,
       );
     }
-    if (!resolved) return ABSENT_OPENTOFU_STATE_METADATA;
+    if (!resolved) return { metadata: ABSENT_OPENTOFU_STATE_METADATA };
     const { pointer, object } = resolved;
     const ciphertext = await readBoundedR2ObjectBytes(
       object,
@@ -3847,6 +3855,8 @@ export const createOpenTofuRunnerRelayClass = (
       plaintext.byteLength,
     );
     const metadata = parseOpenTofuStateMetadata(plaintext);
+    const guestRequest = plaintext === original ? undefined
+      : confirmedCreateGuestRequest(request, scope, await digestBytes(plaintext));
     await this.#ensureContainerReady(baseUrl);
     const response = await this.#containerFetch(
       new Request(stateArtifactUrl(baseUrl, runId), {
@@ -3860,7 +3870,7 @@ export const createOpenTofuRunnerRelayClass = (
         `container state artifact restore failed: ${response.status}`,
       );
     }
-    return metadata;
+    return { metadata, ...(guestRequest ? { guestRequest } : {}) };
   }
 
   // M2 state persist: pull the new plaintext tfstate from the container, encrypt

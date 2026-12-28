@@ -195,6 +195,8 @@ export default function AppAttentionSection(props: {
       inProgress.runId === problem.runId &&
       inProgress.partialStateVersionId === partialRetryScopeFor(problem)?.partialStateVersionId;
   };
+  const startingSavedReview = () => props.busy && props.reviewRunId === undefined &&
+    props.startingAction === "retry" && !!props.initialRetryInProgress?.partialStateVersionId;
   const cards = createMemo(() =>
     consolidateAttentionProblems(
       app().problems.filter(problem => !hideResumedPartialInstallFailure(problem)),
@@ -288,6 +290,7 @@ export default function AppAttentionSection(props: {
   const visible = () =>
     app().state !== "uninstalled" &&
     (cards().length > 0 ||
+      startingSavedReview() ||
       showUninstallCard() ||
       Boolean(pendingReview()) ||
       preparing() ||
@@ -558,10 +561,7 @@ export default function AppAttentionSection(props: {
         <Match when={problem().code === "run_failed"}>
           <strong>{t(isSavedPartialInstallFailure(problem())
             ? "app.problem.initialInstallPartial" : failedRunTitle(problem()))}</strong>
-          <Show when={isSavedPartialInstallFailure(problem())}>
-            <p class="ap-notice">{t("app.problem.initialInstallPartialHint")}</p>
-          </Show>
-          <Show when={problem().dismissible}>
+          <Show when={problem().dismissible && !isSavedPartialInstallFailure(problem())}>
             <p class="ap-notice" data-testid="healthy-app-reassurance">
               {t("app.problem.healthyStillRunning")}
             </p>
@@ -657,6 +657,9 @@ export default function AppAttentionSection(props: {
         testId="app-problems"
       >
         <div class="ap-problems">
+          <Show when={startingSavedReview()}>
+            <p class="ap-muted" role="status" data-progress="remaining-review">{t("app.review.loading")}</p>
+          </Show>
           <Show when={showUninstallCard()}>
             <article class="ap-problem ap-problem-warn" data-problem="uninstall">
               <strong>{banner()}</strong>

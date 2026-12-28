@@ -121,7 +121,20 @@ async function retryChain(f: Awaited<ReturnType<typeof setup>>) {
     row.finishedAt = at;
     row.auditEvents = [{ id: `${id}:plan.cancelled:${at}`, type: "plan.cancelled", at }];
   };
-  return { saved, save, cancel };
+  const rejectByRunner = (row: Record<string, unknown>) => {
+    const id = row.id as string;
+    const at = Date.parse("2026-12-28T09:01:00.000Z");
+    const message = "runner failure (runner_rejected)";
+    row.status = "failed";
+    delete row.planDigest;
+    delete row.planArtifact;
+    delete row.planResourceChanges;
+    row.finishedAt = at;
+    row.diagnostics = [{ code: "runner_rejected", severity: "error", message }];
+    row.auditEvents = [{ id: `${id}:plan.failed:${at}`, type: "plan.failed", at,
+      data: { message } }];
+  };
+  return { saved, save, cancel, rejectByRunner };
 }
 
 test("current failed first Apply quotes rollback without work and confirms on the existing route", async () => {
@@ -297,6 +310,71 @@ test("a cancelled current-state Plan permits one newly reviewed successor withou
   expect(replay.status).toBe(201);
   expect((await replay.json()).run.id).toBe(next.id);
   expect(f.starts).toBe(1);
+});
+
+test("a definitively runner-rejected rollback Plan follows cancelled predecessors with a fresh review", async () => {
+  const f = await setup();
+  const chain = await retryChain(f);
+  const base = `install-retry:${applyId}`;
+  const originalApproval = (await (await f.call({ key: base })).json()).executionReview.reviewId;
+  const first = await chain.save(base, "cancelled");
+  const secondKey = `${base}:after:${first.id}`;
+  const second = await chain.save(secondKey, "cancelled");
+  const failedKey = `${base}:after:${second.id}`;
+  const failed = await chain.save(failedKey, "running");
+  chain.rejectByRunner(failed.row);
+  const successorKey = `${base}:after:${failed.id}`;
+  expect((await f.call({ key: failedKey })).status).toBe(200);
+  expect(await (await f.call({ key: failedKey })).json()).toEqual({ existingPlanRunId: failed.id });
+  const quote = await f.call({ key: successorKey });
+  expect(quote.status).toBe(200);
+  const approval = (await quote.json()).executionReview.reviewId;
+  expect(approval).not.toBe(originalApproval);
+  const old = await f.call({ key: secondKey });
+  expect(await old.json()).toEqual({ existingPlanRunId: second.id });
+  expect(f.starts).toBe(0);
+  const submitted = await f.call({ key: successorKey, review: false, approval });
+  expect(submitted.status).toBe(409); // fixture stops at new Plan entry
+  expect(f.starts).toBe(1);
+  expect(f.approvals[0]).toMatchObject({ reviewId: approval, action: "rollback", actor: owner });
+  const successor = await chain.save(successorKey, "waiting_approval");
+  expect(await (await f.call({ key: successorKey })).json()).toEqual({ existingPlanRunId: successor.id });
+});
+
+test("only exact terminal runner rejection without an Apply can open the next review", async () => {
+  const f = await setup();
+  const chain = await retryChain(f);
+  const base = `install-retry:${applyId}`;
+  const failed = await chain.save(base, "running");
+  chain.rejectByRunner(failed.row);
+  const key = `${base}:after:${failed.id}`;
+  const exact = { ...failed.row, diagnostics: structuredClone(failed.row.diagnostics),
+    auditEvents: structuredClone(failed.row.auditEvents) };
+  const reject = async (patch: Record<string, unknown>) => {
+    for (const field of Object.keys(failed.row)) delete failed.row[field];
+    Object.assign(failed.row, exact, patch);
+    expect((await f.call({ key })).status).toBe(409);
+  };
+  await reject({ status: "running" });
+  await reject({ status: "succeeded" });
+  await reject({ status: "expired" });
+  await reject({ autoApplyRequested: true });
+  await reject({ pendingAutoApplyRunId: "apply_pending" });
+  await reject({ appliedApplyRunId: "apply_accepted" });
+  await reject({ planDigest: `sha256:${"d".repeat(64)}` });
+  await reject({ planArtifact: { digest: `sha256:${"d".repeat(64)}` } });
+  await reject({ diagnostics: [{ code: "runner_rejected", severity: "error", message: "different" }] });
+  await reject({ diagnostics: [{ code: "runner_failed", severity: "error",
+    message: "runner failure (runner_rejected)" }] });
+  await reject({ auditEvents: [] });
+  await reject({ auditEvents: [{ id: `${failed.id}:plan.failed:1`, type: "plan.failed", at: 1,
+    data: { message: "runner failure (runner_rejected)" } }] });
+  await reject({ ownershipEpoch: 99 });
+  await reject({ baseStateGeneration: 2 });
+  for (const field of Object.keys(failed.row)) delete failed.row[field];
+  Object.assign(failed.row, exact);
+  expect((await f.call({ key })).status).toBe(200);
+  expect(f.starts).toBe(0);
 });
 
 test("only the cancelled tail of the same failed Apply and State may start another review", async () => {

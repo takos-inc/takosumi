@@ -57,6 +57,7 @@ export const enRunReview: Record<keyof typeof jaRunReview, string> = {
   "installStore.replaceTitle": "Items to replace ({count})",
   "installStore.replaceRisk": "Existing resources will be deleted and recreated. You could lose saved data.",
   "installStore.cancelRecovery": "Cancel these changes",
+  "installStore.remainingReviewFailed": "Couldn't check the remaining changes",
   "installStore.recoveryTitle": "Before you continue installing",
   "installStore.resumeHint": "You can pick up where you left off. No new changes have been applied.",
   "installStore.confirmTitle": "Review these changes",

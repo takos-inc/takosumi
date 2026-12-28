@@ -230,7 +230,7 @@ export async function handleStateVersions(
         ? parseCurrentStateRetryKey(idempotencyKey) : null;
       if (requireCurrentState && idempotencyKey?.startsWith("install-retry:") &&
         idempotencyKey.includes(":after:") && !retry) {
-        return errorJson("invalid_argument", "Invalid cancelled Plan retry key.", 400);
+        return errorJson("invalid_argument", "Invalid recovery Plan retry key.", 400);
       }
       if (retry?.afterPlanRunId) {
         if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||

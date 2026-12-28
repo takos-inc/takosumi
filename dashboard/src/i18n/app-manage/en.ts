@@ -103,7 +103,6 @@ export const enAppManage: Record<keyof typeof jaAppManage, string> = {
   "app.manage.sectionUnavailable": "This section is unavailable.",
   "app.problem.applyFailed": "Action didn't finish",
   "app.problem.initialInstallPartial": "The first install stopped partway through",
-  "app.problem.initialInstallPartialHint": "Some resources may already exist. Review how to restore the saved State; nothing changes until you approve the plan.",
   "app.problem.connection": "Check the cloud connection",
   "app.problem.connectionHint": "Check this app's connection. If needed, select or add a compatible one and review the destination before applying any change.",
   "app.problem.connectionMissingTitle": "Saved cloud connection unavailable",

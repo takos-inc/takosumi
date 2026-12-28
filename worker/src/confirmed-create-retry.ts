@@ -5,6 +5,8 @@
  */
 import { sha256Digest, stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { keyedAppPlanRunId } from "../../core/domains/deploy-control/app_execution_approval.ts";
+import { isDefinitiveReadOnlyRunnerRejectedPlan } from "../../core/domains/capsules/app_view.ts";
+import type { PlanRun } from "@takosumi/internal/deploy-control-api";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
 import type { StateArtifactCrypto } from "./state_crypto.ts";
 
@@ -148,6 +150,34 @@ export function confirmedCreateCopy(original: Uint8Array, targets: readonly Targ
   }
 }
 
+/**
+ * Project only the request sent to the guest. Its restore check hashes the
+ * uploaded bytes. The controller, admission, retry and persistence paths keep
+ * the authenticated ledger descriptor. Capture only the replaced fields so
+ * credentials refreshed before dispatch still reach the guest.
+ */
+export function confirmedCreateGuestRequest(
+  request: unknown,
+  scope: Scope,
+  uploadedDigest: string,
+): () => Row {
+  const source = scope.priorState;
+  check(source && digest(source.digest) && digest(uploadedDigest) && uploadedDigest !== source.digest &&
+    row(request) && row(request.stateScope));
+  const raw = request.stateScope;
+  check(raw.workspaceId === scope.workspaceId && raw.environment === scope.environment &&
+    row(raw.subject) && raw.subject.kind === scope.subjectKind && raw.subject.id === scope.subjectId);
+  function project(value: unknown): Row {
+    check(source && row(value) && value.digest === source.digest && value.legacyDigestMissing === undefined &&
+      value.generation === source.generation && value.stateRef === source.stateRef &&
+      value.createdByRunId === source.createdByRunId);
+    return { ...value, digest: uploadedDigest };
+  }
+  const stateScope = { ...raw, priorState: project(raw.priorState) };
+  const prior = request.priorState === undefined ? {} : { priorState: project(request.priorState) };
+  return () => ({ ...request, ...prior, stateScope });
+}
+
 function verifySavedChanges(stamp: Stamp, plan: Row): void {
   check(stamp.apply && plan.planDigest === stamp.apply.digest && row(plan.planArtifact) &&
     plan.planArtifact.digest === stamp.apply.artifact && Array.isArray(plan.planResourceChanges));
@@ -209,7 +239,7 @@ export async function restoreConfirmedCreateCopy(input: {
       stateVersionId: plan.capsuleCurrentStateVersionId, requireCurrentState: true,
       idempotencyKey: "install-retry:" + source.createdByRunId + ":after:" + stamp.previous,
     }) === id);
-    // Require a primary read of the cancellation and current approved Run.
+    // Require primary reads of the terminal predecessor and the new approved Run.
     // A tenant cannot issue an approval by controlling a runner payload.
     const database = env.TAKOSUMI_CONTROL_DB;
     const primary = "withSession" in database && typeof database.withSession === "function"
@@ -219,21 +249,26 @@ export async function restoreConfirmedCreateCopy(input: {
       "AND space_id = ? AND installation_id = ?",
     ).bind(stamp.previous, id, scope.workspaceId, scope.subjectId).all();
     check(result.success !== false && result.results?.length === 2);
-    const persisted = (runId: string, status: string) => {
+    const persisted = (runId: string) => {
       const entry = result.results.find((item: Row) => item.id === runId);
-      check(entry?.status === status && textJson(entry.run_json));
+      check(entry && textJson(entry.run_json));
       const record: unknown = JSON.parse(entry.run_json);
-      check(row(record) && record.id === runId && record.status === status);
+      check(row(record) && record.id === runId && record.status === entry.status);
       return record;
     };
-    const cancelled = persisted(stamp.previous, "cancelled");
-    const current = persisted(id, action === "apply" ? "succeeded" : "running");
-    check(await confirmedCreateAuthority(deployment, scope, cancelled) === stamp.authority &&
+    const previous = persisted(stamp.previous);
+    const current = persisted(id);
+    check(current.status === (action === "apply" ? "succeeded" : "running") &&
+      await confirmedCreateAuthority(deployment, scope, previous) === stamp.authority &&
       await confirmedCreateAuthority(deployment, scope, current) === stamp.authority &&
-      !cancelled.appliedApplyRunId && Number.isSafeInteger(cancelled.finishedAt) &&
-      Array.isArray(cancelled.auditEvents) && cancelled.auditEvents.some((event: unknown) =>
-        row(event) && event.type === "plan.cancelled" && event.at === cancelled.finishedAt &&
-        event.id === stamp.previous + ":plan.cancelled:" + cancelled.finishedAt));
+      !previous.appliedApplyRunId && !previous.pendingAutoApplyRunId && Number.isSafeInteger(previous.finishedAt));
+    if (previous.status === "cancelled") {
+      check(Array.isArray(previous.auditEvents) && previous.auditEvents.some((event: unknown) =>
+        row(event) && event.type === "plan.cancelled" && event.at === previous.finishedAt &&
+        event.id === stamp.previous + ":plan.cancelled:" + previous.finishedAt));
+    } else {
+      check(isDefinitiveReadOnlyRunnerRejectedPlan(previous as unknown as PlanRun));
+    }
     const assignment = current.runnerAssignment;
     const approval = row(assignment) ? assignment.appExecutionApproval : undefined;
     check(row(approval) && approval.action === "rollback" && approval.actor === plan.createdBy &&

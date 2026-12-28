@@ -9,6 +9,7 @@ import {
   CAPSULE_APP_INSTALL_STALL_AFTER_MS,
   CAPSULE_APP_LIFECYCLE_RUN_TYPES,
   deriveCapsuleAppStatus,
+  endedCurrentStateRetryPlanHint,
   isDismissibleReadOnlyPlanFailure,
   liveCapsuleUninstall,
   reviewablePlan,
@@ -761,6 +762,25 @@ test("a cancelled partial-state retry still points to the failed first Apply", (
       currentStateFailedApply: original, ...changed }));
     expect(result.problems).not.toContainEqual(expect.objectContaining({ runId: original.id }));
   }
+});
+
+test("a runner-rejected rollback is only a public hint for the current partial State", () => {
+  const capsule = { ...APPLIED, status: "error" as const, currentStateVersionId: "sv_partial" };
+  const failed = run({ id: "plan_failed", type: "plan", status: "failed",
+    errorCode: "runner_rejected", finishedAt: RECENT,
+    origin: { kind: "rollback", stateVersionId: "sv_partial" }, baseStateGeneration: 1 });
+  expect(endedCurrentStateRetryPlanHint(capsule, failed)).toBe(true);
+  const original = run({ id: "apply_partial", type: "apply", status: "failed",
+    errorCode: "provider_apply_failed" });
+  expect(deriveCapsuleAppStatus(facts({ capsule, latestRun: failed,
+    currentStateFailedApply: original })).problems).toContainEqual(
+      expect.objectContaining({ runId: original.id, runType: "apply" }));
+  for (const changed of [
+    { errorCode: "plan_failed" }, { status: "running" as const },
+    { finishedAt: undefined }, { baseStateGeneration: 2 },
+    { origin: { kind: "rollback" as const, stateVersionId: "sv_other" } },
+  ]) expect(endedCurrentStateRetryPlanHint(capsule, { ...failed, ...changed })).toBe(false);
+  expect(endedCurrentStateRetryPlanHint({ ...capsule, currentStateGeneration: 2 }, failed)).toBe(false);
 });
 
 test("an unapplied review does not hide connection or Capsule errors", () => {

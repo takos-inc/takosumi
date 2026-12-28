@@ -6459,12 +6459,21 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           computeProvider: provider, destinationLabel: paid ? "Takoserver" : "Connected Cloud",
         } } });
       });
+      const pendingReview = Promise.withResolvers<void>();
       await page.route(`**${path}`, async route => {
         const req = route.request();
         expect(req.headers()["idempotency-key"]).toBe(`install-retry:${applyId}`);
         expect(req.postData()).toBeNull();
         approvals.push(req.headers()["x-takosumi-execution-approval"]!);
+        if (entry === "app") await pendingReview.promise;
         return route.fallback();
+      });
+      if (entry === "app") await page.route("**/api/v1/runs/run_retry_fixture_1", async route => {
+        await route.fulfill({ json: { run: {
+          id: "run_retry_fixture_1", workspaceId: "ws_alpha", capsuleId: capId, type: "plan",
+          baseStateGeneration: 1, status: "failed", operation: "update", errorCode: "runner_rejected",
+          origin: { kind: "rollback", stateVersionId: "sv_inline" }, createdBy: "portable-e2e", createdAt: now,
+        } } });
       });
       f.fail(true);
       f.failRetry(true);
@@ -6491,7 +6500,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       if (entry === "app") {
         await expect(partialFailure).toContainText("The first install stopped partway through");
         await expect(partialFailure).toHaveClass(/ap-problem-warn/u);
-        await expect(partialFailure).toContainText("Some resources may already exist");
+        await expect(partialFailure).not.toContainText("Some resources may already exist");
+        await expect(partialFailure).not.toContainText("still running");
       }
       expect(await card.innerText()).not.toMatch(/Takoserver|Connected Cloud|\$0\./u);
       const button = card.getByRole("button", { name: "Resume", exact: true });
@@ -6512,8 +6522,18 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect.poll(() => approvals.length).toBe(1);
         await expect(page.getByRole("dialog")).toHaveCount(0);
         if (entry === "app") {
+          const status = page.locator('[data-progress="remaining-review"]');
+          try {
+            await expect(status).toBeVisible();
+            await expect(partialFailure).toHaveCount(0);
+          } finally {
+            pendingReview.resolve();
+          }
           const review = page.getByTestId("app-review");
           await expect(review).toHaveAttribute("data-review-purpose", "apply");
+          await expect(status).toHaveCount(0);
+          await expect(review).toContainText("Couldn't check the remaining changes");
+          await expect(review).not.toContainText("This app is still running");
           await expect(partialFailure).toHaveCount(0);
           await expect(review.getByRole("link", { name: "Technical details", exact: true }))
             .toHaveAttribute("href", "/runs/run_retry_fixture_1");

@@ -177,6 +177,8 @@ interface Props {
   /** Defaults to the first install. */
   readonly purpose?: ReviewPurpose;
   readonly recoveringSavedState?: boolean;
+  /** The app page can attest to a working screen after this review failed. */
+  readonly canStillOpen?: (run: Run) => boolean;
   /** Only the owner of this app may retire its pending recovery review here. */
   readonly canCancelRecovery?: (plan: Run) => boolean;
   /** Closes a review that can no longer be applied (failed or blocked). */
@@ -969,6 +971,12 @@ export default function InstallExecution(props: Props) {
     return (props.recoveringSavedState || isInstall()) &&
       current?.type === "plan" && current.origin?.kind === "rollback" &&
       current.baseStateGeneration === 1 && current.applyExpected?.currentStateVersionId === current.origin.stateVersionId;
+  };
+  const failedRecoveryReview = () => {
+    const current = runLatest();
+    // A failed preview may not have produced any applyExpected fields.
+    return failed() && (isInstall() || props.recoveringSavedState) && current?.type === "plan" &&
+      current.baseStateGeneration === 1 && current.origin?.kind === "rollback";
   };
   const planReady = () => {
     const latest = runLatest();
@@ -2011,8 +2019,9 @@ export default function InstallExecution(props: Props) {
 
             <Show when={failed()}>
               {placeStatus(<div class="iv-error" role="alert">
-                <strong>{t(copy().failed)}</strong>
-                <Show when={!isInstall() && isReviewRun(current().type) && !applyRequiresRecovery() && current().errorCode !== "capsule_lifecycle_action_failed"}>
+                <strong>{t(failedRecoveryReview() ? "installStore.remainingReviewFailed" : copy().failed)}</strong>
+                <Show when={!isInstall() && isReviewRun(current().type) && !failedRecoveryReview() &&
+                  !applyRequiresRecovery() && props.canStillOpen?.(current())}>
                   <p>{t("app.problem.healthyStillRunning")}</p>
                 </Show>
                 <p>{billingReadOnly() && isBillingOrPaymentFailure(current().errorCode, logLatest()?.logs.diagnostics)

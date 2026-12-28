@@ -24,6 +24,12 @@ new review and approves any work at the existing destination.
    successor for the same owner and State. Review the execution destination and
    price again. An old execution approval cannot be reused.
 
+If the follow-up review terminates with a runner refusal before it saves
+a Plan, check the terminal failure, reconcile the execution and any remaining
+reservation, and verify that no Apply started. Keep the original replacement
+report. Issue a fresh decision for the next review, keyed to the rejected
+predecessor. An incomplete, ambiguous or executing Run cannot be retried here.
+
 ## Operator custody and dispatch
 
 The only input is a sealed operator decision in the reserved
@@ -51,6 +57,12 @@ large numbers and secrets, remain intact. Indexed or deposed instances,
 additional taints and ambiguous encodings fail closed. The ordinary path uses
 the ledger State. Without the decision its older serial cannot satisfy the
 saved Plan generated from the corrected copy.
+
+The guest checks the exact bytes it receives. For a verified working copy
+the relay first matches every prior State descriptor to the original ledger
+record, then changes the digest only in the outgoing guest request. The
+ledger and the admission and retry records keep the original digest. A
+mismatched descriptor or an altered upload stops execution.
 
 ## Applying and reversing
 
