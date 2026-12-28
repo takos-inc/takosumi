@@ -4655,9 +4655,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
 
     const reviewedBuild = process.env.TAKOSUMI_E2E_REVIEWED_RELEASE === "1";
     const candidate = { slug: "yurucommu", title: "Yurucommu", tag: "", withMcp: false,
-      commit: "9c503f175147c39ae1d44eb7d13c506b282b8947" };
+      commit: "86677da7ec6ea96d13fe8905e1834c1735ceb0ff" };
     const storage = { slug: "takos-storage", title: "Takos Storage", tag: "", withMcp: true,
-      commit: "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba" };
+      commit: "543a3ab2db2228888d760afd9d50770b95f4aaed" };
     const beepbox = { slug: "beepbox", title: "BeepBox", tag: "v2.0.0", withMcp: false,
       commit: "05403aceb4c81df39254204cbad820982f3e8e90" };
     const notes = { slug: "takos-notes", title: "Takos Notes", tag: "v0.3.0", withMcp: true,
@@ -4842,7 +4842,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const id = `tako/${slug}`;
         const git = `https://github.com/takos-inc/${slug}`;
         const path = "deploy/takoform-edge-v2";
-        const commit = stable ? "05403aceb4c81df39254204cbad820982f3e8e90" : "9c503f175147c39ae1d44eb7d13c506b282b8947";
+        const commit = stable ? beepbox.commit : candidate.commit;
         const listing = { id, source: { git, path }, suggestedName: slug,
           name: { en: slug }, createdAt: now, updatedAt: now };
         const f = await detailFixture(page, base, false, false, "rated_zero", {
@@ -4960,7 +4960,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const id = "tako/yurucommu";
       const git = "https://github.com/takos-inc/yurucommu";
       const path = "deploy/takoform-edge-v2";
-      const ref = "9c503f175147c39ae1d44eb7d13c506b282b8947";
+      const ref = candidate.commit;
       const listing = { id, source: { git, path }, suggestedName: "yurucommu",
         name: { en: "Yurucommu" }, createdAt: now, updatedAt: now };
       const f = await detailFixture(page, base, false, false, "estimated", {

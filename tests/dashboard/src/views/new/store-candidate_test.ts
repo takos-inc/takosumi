@@ -11,12 +11,12 @@ const listing = { base, listingId: "tako/takos" };
 
 test("only the reviewed staging modules offer their immutable Edge v2 candidates", () => {
   const approved = [
-    ["tako/takos", "https://github.com/takos-inc/takos", "deploy/takoform-edge-v2", "341fb7752d2cc609d82a604c180c334272d6b573"],
-    ["tako/takos-storage", "https://github.com/takos-inc/takos-storage", "deploy/takoform-edge-v2", "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba"],
-    ["tako/takos-office", "https://github.com/takos-inc/takos-office", "deploy/takoform-edge-v2", "def10956a8cfb55ea318e00b717247f39c655799"],
-    ["tako/yurucommu", "https://github.com/takos-inc/yurucommu", "deploy/takoform-edge-v2", "9c503f175147c39ae1d44eb7d13c506b282b8947"],
+    ["tako/takos", "https://github.com/takos-inc/takos", "deploy/takoform-edge-v2", "35b0b86994d92173df57547668845a1696016887"],
+    ["tako/takos-storage", "https://github.com/takos-inc/takos-storage", "deploy/takoform-edge-v2", "543a3ab2db2228888d760afd9d50770b95f4aaed"],
+    ["tako/takos-office", "https://github.com/takos-inc/takos-office", "deploy/takoform-edge-v2", "8bf5d493cbc3eb327b79011c73e18a32ac10181d"],
+    ["tako/yurucommu", "https://github.com/takos-inc/yurucommu", "deploy/takoform-edge-v2", "86677da7ec6ea96d13fe8905e1834c1735ceb0ff"],
     ["tako/yurumeet", "https://github.com/takos-inc/yurumeet", "deploy/takoform-edge-v2", "b43fe5321125abbc062dd59b0c842af258323ef8"],
-    ["tako/takos-git", "https://github.com/takos-inc/takos-git", "deploy/takoform-edge-v2", "be2ce965cdcbccccecfa0cafb3295ae95ecdb755"],
+    ["tako/takos-git", "https://github.com/takos-inc/takos-git", "deploy/takoform-edge-v2", "d7eff6650ed132358fdce83a70e66f496f21a0dc"],
     ["tako/vega-editor", "https://github.com/takos-inc/vega-editor", "deploy/takoform-edge-v2", "f655c06aa33937144f51332b5b4ea9e9806c3260"],
     ["tako/homer", "https://github.com/takos-inc/homer", "deploy/takoform-edge-v2", "005492eaf5670716357d2330549dad9413c1f09c"],
     ["tako/vyline", "https://github.com/takos-inc/vyline", "deploy/takoform-edge-v2", "1b9ef1a3fd94c828a16961dc06f5fb2c3b2b9d35"],

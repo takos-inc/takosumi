@@ -334,6 +334,13 @@ async function installerMcpFor(listing: string) {
   }) };
 }
 
+test("a previous rehearsal revision cannot authorize a new automatic installation", () => {
+  const release = stagingInstallReleases.find(item => item.listing === "tako/yurucommu")!;
+  const previous = { url: release.git, ref: "9c503f175147c39ae1d44eb7d13c506b282b8947",
+    path: ".", modulePath: release.path };
+  expect(reviewedStoreCreation("staging", endpoint, previous)).toBeUndefined();
+});
+
 test("stable modules are unique and bound to their own Host, immutable revision and budget", async () => {
   const releases = [...stableInstallReleases, ...stagingInstallReleases];
   expect(new Set(releases.map(r => r.listing)).size).toBe(releases.length);
@@ -355,6 +362,9 @@ test("stable modules are unique and bound to their own Host, immutable revision 
     const approved = reviewedStoreCreation("staging", endpoint, {
       url: release.git, ref: release.commit, path: ".", modulePath: release.path,
     });
+    expect(approved?.sourceCommit).toBe(release.commit);
+    expect(approved?.maxAdditions).toBe(release.maxAdditions);
+    expect(approved?.allowedResources.map(item => item.type)).toEqual(release.resources);
     expect(approved?.installerMcp).toEqual(await installerMcpFor(release.listing));
     if (release.listing === "tako/takos-git") {
       expect(approved?.declaredResources?.edge_container).toBe(1);
