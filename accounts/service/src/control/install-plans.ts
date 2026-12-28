@@ -551,7 +551,7 @@ export async function handleInstallPlans(
   method: string,
 ): Promise<Response | undefined> {
   if (segments.length === 2 && segments[0] === "install-plans" && segments[1] === "runner-preference") {
-    return saveInstallRunnerPreference(ctx, method);
+    return handleInstallRunnerPreference(ctx, method);
   }
   if (segments[0] === "install-plans" && segments.length === 1) {
     if (method === "GET") {
@@ -813,25 +813,8 @@ export async function listOpenInstallAttempts(
     }
     installPlans.push(await installPlanResponseFor(ctx, plan, false, withProfiles));
   }
-  const { ids: runnerProfileIds, names, images, operatorIds, customerIds } = withProfiles
-    ? await selectableRunners(ctx, workspaceId)
-    : { ids: [], names: undefined, images: undefined, operatorIds: undefined, customerIds: undefined };
-  let preference;
-  let defaultRunnerAvailable;
-  let runnerExecutionReviews: Readonly<Record<string, OperatorInstallExecutionReview>> | undefined;
-  if (withProfiles && canUseRunnerPreference(ctx)) {
-    try {
-      preference = await readRunnerPreference(ctx, workspaceId);
-      defaultRunnerAvailable = ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject);
-      const denied = await recheckRunnerSettingsAccess(ctx, workspaceId);
-      if (denied) return denied;
-      runnerExecutionReviews = await operatorExecutionReviews(ctx, workspaceId, operatorIds ?? []);
-      const stale = await recheckRunnerSettingsAccess(ctx, workspaceId);
-      if (stale) return stale;
-    } catch {
-      return runnerSettingsUnavailable(ctx);
-    }
-  }
+  const settings = withProfiles ? await installRunnerSettings(ctx, workspaceId) : undefined;
+  if (settings instanceof Response) return settings;
   const body: ListOpenGitInstallPlansResponse = {
     ...(includeFailed ? { includeFailed: true as const } : {}),
     ...(includeFailed && candidates.length > GIT_INSTALL_ATTEMPT_LIST_LIMIT
@@ -840,15 +823,8 @@ export async function listOpenInstallAttempts(
           id: pageCandidates[pageCandidates.length - 1]!.id,
         }) }
       : {}),
-    ...(preference ? { runnerPreference: preference } : {}),
-    ...(defaultRunnerAvailable === undefined ? {} : { defaultRunnerAvailable }),
     installPlans,
-    ...(runnerProfileIds.length ? { runnerProfileIds } : {}),
-    ...(names ? { runnerConnectionNames: names } : {}),
-    ...(images ? { runnerImages: images } : {}),
-    ...(operatorIds?.length ? { operatorRunnerProfileIds: operatorIds } : {}),
-    ...(customerIds?.length ? { customerApprovalRequiredProfileIds: customerIds } : {}),
-    ...(runnerExecutionReviews ? { runnerExecutionReviews } : {}),
+    ...settings,
   };
   if (includeFailed && ctx.session.reauthorizeBearer &&
     await ctx.session.reauthorizeBearer() !== "current") {
@@ -886,36 +862,55 @@ async function readRunnerPreference(ctx: ControlDispatchContext, workspaceId?: s
   return store.readRunnerPreference(ctx.session.subject, workspaceId);
 }
 
-export async function saveInstallRunnerPreference(
+// Pricing is scoped to a fresh settings read. A new app must not depend on
+// enumerating, materializing or quoting any previously started installation.
+async function installRunnerSettings(
+  ctx: ControlDispatchContext,
+  workspaceId?: string,
+): Promise<Omit<ListOpenGitInstallPlansResponse, "installPlans"> | Response> {
+  const { ids: runnerProfileIds, names, images, operatorIds, customerIds } = await selectableRunners(ctx, workspaceId);
+  let preference;
+  let defaultRunnerAvailable;
+  let runnerExecutionReviews: Readonly<Record<string, OperatorInstallExecutionReview>> | undefined;
+  if (canUseRunnerPreference(ctx)) {
+    try {
+      preference = await readRunnerPreference(ctx, workspaceId);
+      defaultRunnerAvailable = ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject);
+      const denied = await recheckRunnerSettingsAccess(ctx, workspaceId);
+      if (denied) return denied;
+      runnerExecutionReviews = await operatorExecutionReviews(ctx, workspaceId, operatorIds ?? []);
+      const stale = await recheckRunnerSettingsAccess(ctx, workspaceId);
+      if (stale) return stale;
+    } catch {
+      return runnerSettingsUnavailable(ctx);
+    }
+  }
+  return {
+    ...(preference ? { runnerPreference: preference } : {}),
+    ...(defaultRunnerAvailable === undefined ? {} : { defaultRunnerAvailable }),
+    ...(runnerProfileIds.length ? { runnerProfileIds } : {}),
+    ...(names ? { runnerConnectionNames: names } : {}),
+    ...(images ? { runnerImages: images } : {}),
+    ...(operatorIds?.length ? { operatorRunnerProfileIds: operatorIds } : {}),
+    ...(customerIds?.length ? { customerApprovalRequiredProfileIds: customerIds } : {}),
+    ...(runnerExecutionReviews ? { runnerExecutionReviews } : {}),
+  };
+}
+
+export async function handleInstallRunnerPreference(
   ctx: ControlDispatchContext,
   method: string,
   workspaceId?: string,
 ): Promise<Response> {
   if (method !== "PUT" && method !== "GET") return methodNotAllowed("GET, PUT");
   if (!canUseRunnerPreference(ctx)) {
-    return errorJson("forbidden", "An account session is required to update Runner settings.", 403, ctx.request);
+    return errorJson("forbidden", "An account session is required for Runner settings.", 403, ctx.request);
   }
   if (method === "GET") {
-    try {
-      const preference = await readRunnerPreference(ctx, workspaceId);
-      if (!preference) return runnerSettingsUnavailable(ctx);
-      const catalog = await selectableRunners(ctx, workspaceId);
-      const denied = await recheckRunnerSettingsAccess(ctx, workspaceId);
-      if (denied) return denied;
-      const reviews = await operatorExecutionReviews(ctx, workspaceId, catalog.operatorIds ?? []);
-      const stale = await recheckRunnerSettingsAccess(ctx, workspaceId);
-      if (stale) return stale;
-      return json({ runnerPreference: preference, installPlans: [],
-        ...(catalog.ids.length ? { runnerProfileIds: catalog.ids } : {}),
-        ...(catalog.names ? { runnerConnectionNames: catalog.names } : {}),
-        ...(catalog.images ? { runnerImages: catalog.images } : {}),
-        ...(catalog.operatorIds?.length ? { operatorRunnerProfileIds: catalog.operatorIds } : {}),
-        ...(catalog.customerIds?.length ? { customerApprovalRequiredProfileIds: catalog.customerIds } : {}),
-        ...(reviews ? { runnerExecutionReviews: reviews } : {}),
-      } satisfies ListOpenGitInstallPlansResponse, 200, { "cache-control": "no-store" });
-    } catch {
-      return runnerSettingsUnavailable(ctx);
-    }
+    const settings = await installRunnerSettings(ctx, workspaceId);
+    if (settings instanceof Response) return settings;
+    return json({ installPlans: [], ...settings } satisfies ListOpenGitInstallPlansResponse,
+      200, { "cache-control": "no-store" });
   }
   const body = await readJsonObject(ctx.request);
   const id = body?.runnerProfileId;

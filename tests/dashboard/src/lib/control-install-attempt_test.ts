@@ -294,13 +294,13 @@ test("none of the attempt routes approves or applies", async () => {
   expect(calls.some(({ url }) => /\/(approve|apply)$/u.test(url))).toBe(false);
 });
 
-test("Runner choices use the install collection and never accept URLs, malformed IDs or internal profile objects", async () => {
+test("Runner choices use only the settings route and never accept URLs, malformed IDs or internal profile objects", async () => {
   const calls = record(() => ({ installPlans: [], runnerConnectionNames: { "team-1": "Tokyo", missing: "Other" }, runnerProfileIds: [
     "team-1", "https://example.org", "team-1", "other.local_2", "a".repeat(129), "", null, { id: "not-a-string" },
   ] }));
   expect((await readInstallRunnerSettings("ws_one")).profiles).toEqual([{ id: "team-1", connectionName: "Tokyo" }, { id: "other.local_2" }]);
   expect(calls.map(({ method, url }) => [method, url])).toEqual([
-    ["GET", "/api/v1/apps?projection=home"], ["GET", "/api/v1/install-plans?open=1&runnerProfiles=1"],
+    ["GET", "/api/v1/apps?projection=home"], ["GET", "/api/v1/install-plans/runner-preference"],
   ]);
   record(() => ({ installPlans: [] }));
   expect((await readInstallRunnerSettings(undefined)).profiles).toEqual([]);
@@ -319,7 +319,7 @@ test("legacy Runner discovery reads only the selected Workspace and never create
   expect((await readInstallRunnerSettings("ws_one")).profiles).toEqual([{ id: "workspace-runner" }]);
   expect(calls).toEqual([
     "GET /api/v1/apps?projection=home",
-    "GET /api/v1/workspaces/ws_one/install-plans?open=1&runnerProfiles=1",
+    "GET /api/v1/workspaces/ws_one/install-plans/runner-preference",
   ]);
 });
 

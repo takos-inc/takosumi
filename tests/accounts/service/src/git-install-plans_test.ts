@@ -899,6 +899,70 @@ for (const scopePath of [".", "nested/app"]) {
   });
 }
 
+test("direct execution settings quote only the selected scope and never load unfinished attempts", async () => {
+  const fixture = installFixture();
+  const scopes: Array<string | undefined> = [];
+  let attempts = 0;
+  let namespaces = 0;
+  fixture.operations.gitInstallPlans.listOpenAttempts = async () => { attempts++; return []; };
+  fixture.operations.workspaces.listWorkspacesByOwner = async () => { namespaces++; return [WORKSPACE]; };
+  fixture.operations.defaultInstallRunnerAvailable = () => false;
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: "paid", lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: ["paid"], runnerConnectionNames: { paid: "Compute" },
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  fixture.operations.readOperatorInstallExecutionReview = async ({ workspaceId, installPlanId }) => {
+    if (installPlanId) throw new Error("settings cannot re-quote a pending install");
+    scopes.push(workspaceId);
+    return { status: "ready", priceReviewId: "review-setting-0001" };
+  };
+  const account = "/api/v1/install-plans/runner-preference";
+  const workspace = "/api/v1/workspaces/ws_install/install-plans/runner-preference";
+  for (const path of [account, workspace]) {
+    const response = await fixture.requestAsSession(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({
+      installPlans: [], runnerPreference: { revision: 0, runnerProfileId: null }, defaultRunnerAvailable: false,
+      runnerProfileIds: ["paid"], runnerConnectionNames: { paid: "Compute" }, operatorRunnerProfileIds: ["paid"],
+      runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "review-setting-0001" } },
+    });
+    expect((await fixture.request(path, "GET")).status).toBe(403);
+  }
+  expect(scopes).toEqual([undefined, WORKSPACE.id]);
+  expect([attempts, namespaces]).toEqual([0, 0]);
+  expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
+});
+
+test("settings preserve local-only choices on older stores and deny a session revoked during the quote", async () => {
+  const fixture = installFixture();
+  const path = "/api/v1/install-plans/runner-preference";
+  fixture.operations.gitInstallPlans.supportsRunnerPreferences = async () => false;
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: "own", lifecycle: { state: "active" }, availability: { state: "available" } }],
+  } as unknown as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  const older = await fixture.requestAsSession(path);
+  expect(older.status).toBe(200);
+  const body = await older.json();
+  expect(body.runnerProfileIds).toEqual(["own"]);
+  expect(body.runnerPreference).toBeUndefined();
+  expect((await fixture.requestAsSession(path, "PUT", { runnerProfileId: "own", expectedRevision: 0 })).status).toBe(503);
+  fixture.operations.gitInstallPlans.supportsRunnerPreferences = async () => true;
+  fixture.operations.listRunnerProfiles = async () => ({
+    runnerProfiles: [{ id: "paid", lifecycle: { state: "active" }, availability: { state: "available" } }],
+    operatorRunnerProfileIds: ["paid"],
+  } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  let revoked = false;
+  fixture.operations.readOperatorInstallExecutionReview = async () => {
+    revoked = true;
+    return { status: "ready", priceReviewId: "review-stale-0001" };
+  };
+  const denied = await fixture.requestAsSession(path, "GET", undefined, undefined, async () => revoked ? "denied" : "current");
+  expect(revoked).toBe(true);
+  expect(denied.status).toBe(403);
+  expect(await denied.text()).not.toContain("review-stale");
+});
+
 test("Runner settings sync per account and Workspace and stay pinned across a replay", async () => {
   const fixture = installFixture();
   const account = "/api/v1/install-plans";

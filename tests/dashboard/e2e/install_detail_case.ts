@@ -30,6 +30,20 @@ const applyMutation = `POST /api/v1/runs/${planId}/apply`;
 const attemptPost = "POST /api/v1/install-plans";
 const cancelUninstallPath = `/api/v1/capsules/${capId}/cancel-uninstall-reservation`;
 
+const runnerPreferencePath = (url: URL) => url.pathname === "/api/v1/install-plans/runner-preference" ||
+  /^\/api\/v1\/workspaces\/[^/]+\/install-plans\/runner-preference$/u.test(url.pathname);
+
+/** Settings reads do not enumerate open attempts or handle preference writes. */
+async function routeRunnerPreferenceRead(page: Page, handle: (route: Route) => Promise<void> | void) {
+  await page.route(runnerPreferencePath,
+    route => route.request().method() === "GET" ? handle(route) : route.fallback());
+}
+
+async function routeRunnerPreferenceWrite(page: Page, handle: (route: Route) => Promise<void> | void) {
+  await page.route(runnerPreferencePath,
+    route => route.request().method() === "PUT" ? handle(route) : route.fallback());
+}
+
 /**
  * One app behind the install-plan coordinator: the attempt routes come from
  * the shared fixture coordinator, the Run, Capsule and app-page reads from
@@ -2709,8 +2723,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         runnerComputeProvider: "operator",
       });
       const pending = Promise.withResolvers<void>();
-      await page.route(url => url.pathname === "/api/v1/install-plans" &&
-        url.searchParams.get("runnerProfiles") === "1", async route => {
+      await routeRunnerPreferenceRead(page, async route => {
         await pending.promise;
         return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
           operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 1, runnerProfileId: "paid" },
@@ -2737,8 +2750,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         backgroundInstall: () => ({ stage: "preparing" }),
       });
       let reads = 0;
-      await page.route(url => url.pathname === "/api/v1/install-plans" &&
-        url.searchParams.get("runnerProfiles") === "1", route => {
+      await routeRunnerPreferenceRead(page, route => {
         reads++;
         if (reads === 1) return route.fulfill({ status: 503, json: { error: "temporary_failure" } });
         return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
@@ -3679,7 +3691,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const requests: unknown[] = [];
       let allowed = false;
       let first = true;
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["managed"], operatorRunnerProfileIds: ["managed"],
           runnerPreference: { revision: 1, runnerProfileId: "managed" },
           runnerExecutionReviews: { managed: { status: "ready", priceReviewId: "existing-subscription-review" } } } }));
@@ -4271,7 +4283,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           ? { workspaces: [spaces[0]], returned: 1, limit: 50, truncated: true, nextCursor: "next" }
           : { workspaces: [spaces[1]], returned: 1, limit: 50, truncated: false } });
       });
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"),
+      await routeRunnerPreferenceRead(page,
         route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["takoserver"],
           operatorRunnerProfileIds: ["takoserver"], runnerConnectionNames: { takoserver: "Takoserver" },
           runnerPreference: { revision: 3, runnerProfileId: "takoserver" } } }));
@@ -4318,12 +4330,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const writes: unknown[] = [];
       const standard = { standardProfileId: "base", label: "Standard", digest: "sha256:" + "a".repeat(64) };
       const custom = { standardProfileId: "base", label: "Team tools", digest: "sha256:" + "b".repeat(64) };
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: available ? ["extra", "base", "second"] : ["base", "second"],
           operatorRunnerProfileIds: available ? ["base", "extra"] : ["base"],
           runnerConnectionNames: { base: "Tokyo", extra: "Tokyo", second: "Osaka" },
           runnerImages: { base: standard, ...(available ? { extra: custom } : {}) }, runnerPreference: current } }));
-      await page.route("**/api/v1/install-plans/runner-preference", route => {
+      await routeRunnerPreferenceWrite(page, route => {
         const body = route.request().postDataJSON();
         writes.push(body);
         current = { revision: current.revision + 1, runnerProfileId: body.runnerProfileId };
@@ -4367,10 +4379,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.setViewportSize({ width: 320, height: 700 });
       let profiles: string[] = [];
       let saved = { revision: 0, runnerProfileId: null as string | null };
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: profiles, defaultRunnerAvailable: false,
           runnerConnectionNames: { home: "Home cloud" }, runnerPreference: saved } }));
-      await page.route("**/api/v1/install-plans/runner-preference", route => {
+      await routeRunnerPreferenceWrite(page, route => {
         const next = saved.revision === 0 ? "home" : null;
         expect(route.request().postDataJSON()).toEqual({ expectedRevision: saved.revision, runnerProfileId: next });
         saved = { revision: saved.revision + 1, runnerProfileId: next };
@@ -4411,9 +4423,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const fixture = await detailFixture(page, base);
       let saved: { revision: number; runnerProfileId: string | null } = { revision: 0, runnerProfileId: null };
       const writes: unknown[] = [];
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["home", "other"], runnerPreference: saved } }));
-      await page.route("**/api/v1/install-plans/runner-preference", (route) => {
+      await routeRunnerPreferenceWrite(page, (route) => {
         const body = route.request().postDataJSON();
         writes.push(body);
         if (body.expectedRevision !== saved.revision) {
@@ -4448,7 +4460,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       let priceReviewId = "price-review-1";
       let reads = 0;
       const posted: unknown[] = [];
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route => {
+      await routeRunnerPreferenceRead(page, route => {
         reads++;
         return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
           operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 4, runnerProfileId: "paid" },
@@ -4496,8 +4508,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.addInitScript(() => localStorage.setItem("tg_theme", "light"));
       await page.setViewportSize({ width: 320, height: 640 });
       const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "operator" });
-      await page.route(url => url.pathname === "/api/v1/install-plans" &&
-        url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
           operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "light-mobile-price" } } } }));
@@ -4536,7 +4547,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
 
     test("customer execution starts on explicit Install without a paid review or upsell", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "customer" });
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["mine"],
           runnerConnectionNames: { mine: "My cloud" }, runnerPreference: { revision: 2, runnerProfileId: "mine" } } }));
       await page.goto(sourceUrl);
@@ -4562,7 +4573,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const imageDigest = `sha256:${"b".repeat(64)}`;
       let registrationRevision = 3;
       const posted: unknown[] = [];
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["mine"],
           customerApprovalRequiredProfileIds: ["mine"], runnerConnectionNames: { mine: "My cloud" },
           runnerPreference: { revision: 2, runnerProfileId: "mine" } } }));
@@ -4664,7 +4675,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await page.route(`${store}/tcs/v2/listings?**`, route => route.fulfill({ json: { items: [listing] } }));
         await page.route(`${store}/tcs/v2/listings/${id}`, route => route.fulfill({ json: listing }));
         await page.route(`${store}/tcs/v2/listings/${id}/reviews**`, route => route.fulfill({ json: { items: [] } }));
-        await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1",
+        await routeRunnerPreferenceRead(page,
           route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
             runnerConnectionNames: { paid: "Takoserver" },
             runnerPreference: { revision: 1, runnerProfileId: "paid" },
@@ -4799,7 +4810,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await page.route(`${store}/tcs/v2/listings?**`, route => route.fulfill({ json: { items: [listing] } }));
         await page.route(`${store}/tcs/v2/listings/${id}`, route => route.fulfill({ json: listing }));
         await page.route(`${store}/tcs/v2/listings/${id}/reviews**`, route => route.fulfill({ json: { items: [] } }));
-        await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1",
+        await routeRunnerPreferenceRead(page,
           route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
             runnerConnectionNames: { paid: "Takoserver" }, runnerPreference: { revision: 1, runnerProfileId: "paid" },
             runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "quoted", totalInstallMaximumMicros: 200_000 } } } }));
@@ -4859,7 +4870,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
             id: "pc_paid_included", displayName: "My Cloudflare", status: "verified" }],
         });
-        await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1",
+        await routeRunnerPreferenceRead(page,
           route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
             runnerPreference: { revision: 2, runnerProfileId: "paid" }, runnerExecutionReviews: {
               paid: { status: "ready", priceReviewId: "price-prepare", totalInstallMaximumMicros: 200_000 },
@@ -4913,7 +4924,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.addInitScript((value) => localStorage.setItem("tcs.stores", JSON.stringify([value])), store);
       await page.route(`${store}/tcs/v2/listings/${id}`, route => route.fulfill({ json: listing }));
       await page.route(`${store}/tcs/v2/listings/${id}/reviews**`, route => route.fulfill({ json: { items: [] } }));
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1",
+      await routeRunnerPreferenceRead(page,
         route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
@@ -4970,7 +4981,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
           id: "pc_paid_resume", displayName: "Only Cloudflare", status: "verified" }],
       });
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
@@ -5011,7 +5022,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
           id: "pc_paid_prepared", displayName: "Only Cloudflare", status: "verified" }],
       });
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
@@ -5044,7 +5055,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
           id: "pc_mcp", displayName: "Only Cloudflare", status: "verified" }],
       });
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
@@ -5077,7 +5088,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
           id: "pc_paid_changed", displayName: "Only Cloudflare", status: "verified" }],
       });
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
@@ -5105,7 +5116,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         runnerComputeProvider: "operator", preparedCreateReviewId: () => marker,
         backgroundInstall: () => ({ stage: "preparing" }), connections: () => candidates,
       });
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "price-prepare" } } } }));
@@ -5133,7 +5144,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           id: "pc_paid_replan", displayName: "Only Cloudflare", status: "verified" }],
       });
       let priceReviewId = "price-original";
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
           runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId } } } }));
@@ -5188,7 +5199,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         discovery.endpoints.extensions = { "takosumi.standalone-account.v1": "https://billing.example.test/" };
         await route.fulfill({ response: res, json: discovery });
       });
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
           operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 3, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: status === "ready" ? { status, priceReviewId: "review-return" } : { status } } } }));
@@ -5238,7 +5249,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         });
       });
       const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "operator" });
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
           operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "mobile-price" } } } }));
@@ -5263,7 +5274,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.setViewportSize({ width: 390, height: 844 });
       let preference: { revision: number; runnerProfileId: string | null } = { revision: 1, runnerProfileId: null };
       let reads = 0;
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route => {
+      await routeRunnerPreferenceRead(page, route => {
         reads++;
         return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["home", "paid"],
           operatorRunnerProfileIds: ["paid"], runnerConnectionNames: { home: "My cloud" }, runnerPreference: preference } });
@@ -5311,7 +5322,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         preference = { revision: preference.revision + 1, runnerProfileId: body.runnerProfileId };
         return route.fulfill({ json: { runnerPreference: preference } });
       };
-      await page.route("**/api/v1/install-plans/runner-preference", savePreference);
+      await routeRunnerPreferenceWrite(page, savePreference);
       await page.goto("/account#runner-settings");
       await chooseRunnerSettingsSpace(page);
       const choices = page.getByRole("combobox", { name: "Run installations on" });
@@ -5351,7 +5362,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const notice = page.getByTestId("runner-settings-required");
       await expect(notice).toBeVisible();
       await expect(page.getByRole("combobox", { name: "Run installations on" })).toHaveCount(0);
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"], operatorRunnerProfileIds: ["paid"],
           defaultRunnerAvailable: false, runnerPreference: { revision: 1, runnerProfileId: null } } }));
       await notice.getByRole("button").click();
@@ -5367,7 +5378,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       let posts = 0, reads = 0;
       let selected = "withdrawn";
       let revision = 1;
-      await page.route(url => url.pathname === "/api/v1/install-plans" && url.searchParams.has("runnerProfiles"), route => {
+      await routeRunnerPreferenceRead(page, route => {
         reads++;
         return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["home", "paid"],
           runnerConnectionNames: { home: "My cloud" }, operatorRunnerProfileIds: ["paid"],
@@ -5420,7 +5431,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         preference = { revision: preference.revision + 1, runnerProfileId: body.runnerProfileId };
         return route.fulfill({ json: { runnerPreference: preference } });
       };
-      await page.route("**/api/v1/install-plans/runner-preference", savePreference);
+      await routeRunnerPreferenceWrite(page, savePreference);
       await page.goto("/account#runner-settings");
       await chooseRunnerSettingsSpace(page);
       const choices = page.getByRole("combobox", { name: "Run installations on" });
@@ -5436,7 +5447,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       ids = ["team-b"];
       const settings = await page.context().newPage();
       await f.attach(settings);
-      await settings.route("**/api/v1/install-plans/runner-preference", savePreference);
+      await routeRunnerPreferenceWrite(settings, savePreference);
       await settings.goto("/account#runner-settings");
       await chooseRunnerSettingsSpace(settings);
       const reset = settings.getByRole("combobox", { name: "Run installations on" });
@@ -5730,8 +5741,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         runnerComputeProvider: "operator",
         failAt: { phase: "reviewable", code: "plan_run_failed" },
       });
-      await page.route(url => url.pathname === "/api/v1/install-plans" &&
-        url.searchParams.get("runnerProfiles") === "1", route =>
+      await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
           operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 2, runnerProfileId: "paid" },
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "failed-plan-price" } } } }));

@@ -17,6 +17,7 @@ function exempt(method: string, parts: readonly string[]): boolean {
   )) return true;
   // Signup, Workspace choice, discovery, billing and data recovery remain usable.
   if (method === "GET" && (
+    (root === "install-plans" && parts.length === 2 && id === "runner-preference") ||
     (root === "dashboard" && (["bootstrap", "overview"].includes(id ?? "") ||
       (id === "notifications" && detail === "acknowledge" && parts.length === 3))) ||
     (root === "views" && id === "workspaces.v1") ||

@@ -403,8 +403,9 @@ export function workspacesResponse() {
 //
 // A deterministic stand-in for the install-plan coordinator's attempt routes:
 // POST /install-plans (mode "attempt") and its legacy
-// /workspaces/:id/install-plans alias, GET ?open=1, GET/PATCH/DELETE
-// /install-plans/:id and POST /install-plans/:id/reconcile. It follows
+// /workspaces/:id/install-plans alias, GET ?open=1, the separate GET
+// /install-plans/runner-preference, GET/PATCH/DELETE /install-plans/:id,
+// and POST /install-plans/:id/reconcile. It follows
 // the public contract shapes (contract/install-plans.ts) and keeps no setting
 // value: a confirming answer's values are only checked for presence.
 
@@ -972,6 +973,20 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
   /** Answer one request, or undefined when it is not an attempt route. */
   const handle = (request: InstallAttemptFixtureRequest): InstallAttemptFixtureResponse | undefined => {
     const method = request.method.toUpperCase();
+    const workspacePreference = request.path.match(/^\/api\/v1\/workspaces\/([^/]+)\/install-plans\/runner-preference$/u);
+    const preference = request.path === "/api/v1/install-plans/runner-preference" || workspacePreference;
+    if (preference && method === "GET") {
+      if (workspacePreference && decodeURIComponent(workspacePreference[1] ?? "") !== workspaceId)
+        return attemptError(404, "not_found", "Workspace not found.");
+      return { status: 200, json: {
+        installPlans: [],
+        ...(options.runnerConnectionNames ? { runnerConnectionNames: options.runnerConnectionNames } : {}),
+        ...(options.runnerProfileIds ? { runnerProfileIds: options.runnerProfileIds() } : {}),
+        ...(options.runnerPreference ? { runnerPreference: options.runnerPreference() } : {}),
+      } };
+    }
+    // PUT is handled by the preference fixture, never as an attempt item.
+    if (preference) return undefined;
     const workspaceCollection = request.path.match(/^\/api\/v1\/workspaces\/([^/]+)\/install-plans$/u);
     const collection = request.path === "/api/v1/install-plans" || workspaceCollection
       ? true

@@ -43,7 +43,7 @@ export async function readInstallRunnerSettings(
   if (!personal && !legacyId) return { profiles: [], executionReviews: {} };
   const prefix = legacyId ? `${BASE}/workspaces/${encodeURIComponent(legacyId)}` : BASE;
   const body = await controlFetch<Partial<ListOpenGitInstallPlansResponse>>(
-    `${prefix}/install-plans?open=1&runnerProfiles=1`, { ...scope, cache: "no-store" },
+    `${prefix}/install-plans/runner-preference`, { ...scope, cache: "no-store" },
   );
   const ids = Array.isArray(body.runnerProfileIds) ? body.runnerProfileIds : [];
   const operator = new Set(body.operatorRunnerProfileIds);

@@ -660,6 +660,7 @@ test("unfunded official recovery and discovery stay open while unknown managemen
   };
   for (const [path, method] of [
     ["/api/v1/dashboard/bootstrap", "GET"],
+    ["/api/v1/install-plans/runner-preference", "GET"],
     ["/api/v1/dashboard/notifications/acknowledge", "POST"],
     ["/api/v1/connections/takoform-v1/login/start", "POST"],
     ["/api/v1/connections/takoform-v1/login/poll", "POST"],

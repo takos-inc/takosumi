@@ -415,7 +415,7 @@ not a public API and known retired paths fail closed with 404. OIDC/OAuth,
 well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
-The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 133
+The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 135
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
@@ -923,7 +923,9 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | --- | --- | --- |
 | POST | `/api/v1/workspaces/{workspaceId}/install-plans` | Create or replay an idempotent Git install plan or install attempt |
 | GET | `/api/v1/workspaces/{workspaceId}/install-plans` | List the caller's unfinished installs (`open=1`) |
+| GET | `/api/v1/install-plans/runner-preference` | Read the signed-in account's execution settings and current offers |
 | PUT | `/api/v1/install-plans/runner-preference` | Save the signed-in account's Runner choice |
+| GET | `/api/v1/workspaces/{workspaceId}/install-plans/runner-preference` | Read execution settings and offers for this Workspace |
 | PUT | `/api/v1/workspaces/{workspaceId}/install-plans/runner-preference` | Save the signed-in user's Runner choice in this Workspace |
 | GET | `/api/v1/runner-registrations?workspaceId=…` | List the caller's registrations and host-approved options for verified existing connections |
 | POST | `/api/v1/runner-registrations` | Register one approved execution destination without starting a Run |
@@ -932,6 +934,12 @@ Activity. Failed cleanup keeps the rows for retry. Only pristine unowned Sources
 | PATCH | `/api/v1/install-plans/{installPlanId}` | Answer an install attempt that is waiting for input (generation CAS) |
 | DELETE | `/api/v1/install-plans/{installPlanId}` | Discard an install attempt, or an install plan before it recorded its app |
 | POST | `/api/v1/install-plans/{installPlanId}/reconcile` | Explicitly advance an install plan toward a reviewable Run |
+
+To display the execution destination and cost, use GET on the matching
+`runner-preference` path. This read returns the same settings fields as an
+open listing with profiles and an empty `installPlans` array. It does not
+load installation history, quote past attempts or authorize execution.
+The client checks the current selection and terms again when the user acts.
 
 For an account credential, add `&runnerProfiles=1` to the open install
 plan listing to request `runnerProfileIds`. This settings view includes attempts
