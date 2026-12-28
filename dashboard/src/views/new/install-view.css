@@ -357,7 +357,7 @@
   .iv-meta-strip-item dd { font-size: var(--tg-fs-xs); }
 }
 
-/* A single reading order keeps the total, terms and action together. */
+/* Keep the primary install action separate from optional settings. */
 .iv-app-surface > .iv-start > .iv-execution-consent {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

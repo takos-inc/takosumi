@@ -13421,6 +13421,9 @@ function d1CapsuleForceRemovalEligibility(
           workspace.managementEpoch,
           input.expectedWorkspaceManagementAuthority.managementEpoch,
         ),
+        input.expectedAppAuthority === null
+          ? sql`json_extract(${workspace.recordJson}, '$.ownerUserId') = ${input.expectedWorkspaceOwnerId}`
+          : sql`true`,
       ),
     );
   const applyInFlight = orm
@@ -13433,6 +13436,41 @@ function d1CapsuleForceRemovalEligibility(
         inArray(schema.runs.status, ["queued", "running"]),
       ),
     );
+  const retired = input.undispatchedDestroy;
+  const failed = alias(schema.runs, "aborted_destroy_apply");
+  const pendingDestroyPlan = orm
+    .select({ one: sql`1` })
+    .from(schema.runs)
+    .where(and(
+      eq(schema.runs.capsuleId, input.capsuleId),
+      eq(schema.runs.type, "destroy_plan"),
+      or(
+        inArray(schema.runs.status, ["queued", "running"]),
+        and(
+          inArray(schema.runs.status, ["waiting_approval", "succeeded"]),
+          sql`json_valid(${schema.runs.runJson}) = 1`,
+          retired ? sql`(${and(
+            eq(schema.runs.id, retired.planId),
+            eq(schema.runs.status, "succeeded"),
+            sql`json_extract(${schema.runs.runJson}, '$.updatedAt') = ${retired.planUpdatedAt}`,
+            sql`json_extract(${schema.runs.runJson}, '$.planDigest') = ${retired.planDigest}`,
+            exists(orm.select({ one: sql`1` }).from(failed).where(and(
+              eq(failed.id, retired.attemptId), eq(failed.type, "destroy_apply"), eq(failed.status, "failed"),
+              eq(failed.capsuleId, input.capsuleId), eq(failed.workspaceId, expected.workspaceId),
+              sql`json_extract(${failed.runJson}, '$.planRunId') = ${retired.planId}`,
+              sql`json_extract(${failed.runJson}, '$.updatedAt') = ${retired.attemptUpdatedAt}`,
+            ))),
+          )}) IS NOT TRUE` : undefined,
+          sql`json_extract(${schema.runs.runJson}, '$.operation') = 'destroy'`,
+          sql`json_extract(${schema.runs.runJson}, '$.appliedApplyRunId') IS NULL`,
+          sql`json_extract(${schema.runs.runJson}, '$.baseStateGeneration') = ${capsule.currentStateGeneration}`,
+          sql`json_extract(${schema.runs.runJson}, '$.capsuleCurrentStateVersionId') IS ${capsule.currentStateVersionId}`,
+          sql`(json_extract(${schema.runs.runJson}, '$.capsuleExecutionAuthorityEpoch') IS NULL OR json_extract(${schema.runs.runJson}, '$.capsuleExecutionAuthorityEpoch') = ${capsule.executionAuthorityEpoch})`,
+          sql`(json_extract(${schema.runs.runJson}, '$.ownershipEpoch') IS NULL OR json_extract(${schema.runs.runJson}, '$.ownershipEpoch') = ${capsule.ownershipEpoch})`,
+          sql`(json_extract(${schema.runs.runJson}, '$.appManagementEpoch') IS NULL OR json_extract(${schema.runs.runJson}, '$.appManagementEpoch') = ${capsule.managementEpoch})`,
+        ),
+      ),
+    ));
   const invalidBindingSlot = orm
     .select({ one: sql`1` })
     .from(schema.providerBindingSets)
@@ -13461,6 +13499,33 @@ function d1CapsuleForceRemovalEligibility(
         ),
       ),
     );
+  const appAuthority = input.expectedAppAuthority;
+  const appAuthorityWhere = appAuthority === undefined ? sql`true`
+    : appAuthority === null
+      ? and(
+        isNull(capsule.ownerAccountId),
+        sql`json_type(${capsule.recordJson}, '$.ownerAccountId') IS NULL
+          AND json_type(${capsule.recordJson}, '$.ownershipEpoch') IS NULL
+          AND json_type(${capsule.recordJson}, '$.managementState') IS NULL
+          AND json_type(${capsule.recordJson}, '$.managementEpoch') IS NULL`,
+      )
+      : and(
+        eq(capsule.ownerAccountId, appAuthority.ownerAccountId),
+        eq(capsule.ownershipEpoch, appAuthority.ownershipEpoch),
+        eq(capsule.managementState, "active"),
+        appAuthority.requireCurrentMembership ? exists(orm
+          .select({ one: sql`1` }).from(schema.workspaceMembers).where(and(
+            eq(schema.workspaceMembers.workspaceId, capsule.workspaceId),
+            eq(schema.workspaceMembers.accountId, appAuthority.ownerAccountId),
+            eq(schema.workspaceMembers.status, "active"),
+            sql`json_extract(${schema.workspaceMembers.recordJson}, '$.id') = ${schema.workspaceMembers.id}`,
+            sql`json_extract(${schema.workspaceMembers.recordJson}, '$.workspaceId') = ${schema.workspaceMembers.workspaceId}`,
+            sql`json_extract(${schema.workspaceMembers.recordJson}, '$.accountId') = ${schema.workspaceMembers.accountId}`,
+            sql`json_extract(${schema.workspaceMembers.recordJson}, '$.status') = 'active'`,
+            sql`json_type(${schema.workspaceMembers.recordJson}, '$.roles') = 'array'`,
+            sql`exists (select 1 from json_each(${schema.workspaceMembers.recordJson}, '$.roles') where value in ('owner', 'admin'))`,
+          ))) : sql`true`,
+      );
   return and(
     eq(capsule.id, input.capsuleId),
     eq(capsule.workspaceId, expected.workspaceId),
@@ -13498,8 +13563,16 @@ function d1CapsuleForceRemovalEligibility(
     expected.compatibilityStatus === undefined
       ? sql`json_extract(${capsule.recordJson}, '$.compatibilityStatus') IS NULL`
       : sql`json_extract(${capsule.recordJson}, '$.compatibilityStatus') = ${expected.compatibilityStatus}`,
+    input.expectedReview === undefined ? sql`true` : and(
+      eq(capsule.installConfigId, input.expectedReview.installConfigId),
+      eq(capsule.updatedAt, input.expectedReview.updatedAt),
+      sql`json_extract(${capsule.recordJson}, '$.installConfigId') = ${input.expectedReview.installConfigId}`,
+      sql`json_extract(${capsule.recordJson}, '$.updatedAt') = ${input.expectedReview.updatedAt}`,
+    ),
+    appAuthorityWhere,
     exists(workspaceAuthority),
     notExists(applyInFlight),
+    notExists(pendingDestroyPlan),
     notExists(invalidBindingSlot),
   )!;
 }

@@ -310,6 +310,7 @@ export default function AppReviewPanel(props: {
             <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
               <InstallExecution
                 purpose={active().purpose}
+                recoveringSavedState={ctrl.app()?.status === "error" && ctrl.app()?.applied}
                 planRunId={active().planRunId}
                 {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
                 capsuleId={ctrl.capsuleId()}

@@ -80,21 +80,25 @@ export default function InitialRetryButton(props: {
   return (
     <div class="run-retry-offer" data-testid="initial-retry-offer">
       <Show when={reviewCanBeAccepted()} fallback={<p role="status">{t("run.retryReadOnly")}</p>}>
-        <p id={detailsId} role="status">
-          <Show when={visible()?.kind === "quote" && props.scope.partialStateVersionId}>
-            {t("run.retrySavedState")}{" "}
+        <div class="run-retry-description">
+          <p id={detailsId} role="status">
+            {loading() ? t("run.retryPricing") : !visible()
+              ? t(expired() ? "run.retryPricingExpired" : "run.retryPricingFailed")
+              : visible()?.kind === "existing" ? t("run.retryAlreadyCreated")
+              : props.scope.partialStateVersionId ? t("run.retrySavedState") : null}
+          </p>
+          <Show when={visible()} keyed>
+            {(value) => value.kind === "quote" && (
+              <details class="wb-disclosure">
+                <summary>{t("run.retrySettings")}</summary>
+                <p>{value.computeProvider === "operator"
+                  ? t("run.retryTakoserver", { destination: value.review.destinationLabel === "Takoserver"
+                    ? "Takoserver" : `Takoserver (${value.review.destinationLabel})` })
+                  : t("run.retryCustomer", { destination: value.review.destinationLabel })}</p>
+              </details>
+            )}
           </Show>
-          {(() => {
-            if (loading()) return t("run.retryPricing");
-            const value = visible();
-            if (!value) return t(expired() ? "run.retryPricingExpired" : "run.retryPricingFailed");
-            if (value.kind === "existing") return t("run.retryAlreadyCreated");
-            const destination = value.review.destinationLabel.trim();
-            return value.computeProvider === "operator"
-              ? t("run.retryTakoserver", { destination: destination === "Takoserver" ? destination : `Takoserver (${destination})` })
-              : t("run.retryCustomer", { destination });
-          })()}
-        </p>
+        </div>
         <Button
           ref={(element: HTMLButtonElement) => props.trigger?.(element)}
           variant={visible() ? "primary" : "secondary"}

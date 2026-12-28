@@ -69,6 +69,7 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "apps.state.checkScreen": "Recover screen",
   "apps.state.signInChanged": "Check sign-in",
   "apps.state.checkUpdate": "Update failed · Review",
+  "apps.state.review": "Review changes",
   "apps.state.needsAttention": "Needs attention",
   "apps.state.stopped": "Stopped",
   "apps.state.uninstallScheduled": "Scheduled for removal",

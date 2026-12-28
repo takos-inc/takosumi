@@ -87,6 +87,7 @@ import {
   appInstalledRef,
   appPrimaryActionLabel,
   appPrimaryStep,
+  pendingRecoveryReview,
   appVersionChangeBusy,
   appViewIncomplete,
   isSettled,
@@ -279,7 +280,7 @@ export function hasAttentionContent(input: {
     review &&
     (input.canUninstall !== false || !isAppRemovalRun(review.runType)) &&
     review.runId !== input.reviewRunId &&
-    (app.state === "installed" || awaitingRemovalReview)
+    (app.state === "installed" || awaitingRemovalReview || pendingRecoveryReview(app))
   ) {
     return true;
   }
@@ -1435,7 +1436,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   createEffect(() => {
     const view = app();
     if (!view || review() || starting() || autoOpenHeld()) return;
-    if (view.state !== "installing" && view.state !== "updating") return;
+    if (view.state !== "installing" && view.state !== "updating" &&
+      !(pendingRecoveryReview(view) && appPrimaryAllowed(appRole(), view))) return;
     const target = view.progress.review
       ? { runId: view.progress.review.runId, runType: view.progress.review.runType }
       : view.progress.run
@@ -1765,6 +1767,9 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         title: t("app.version.approvePreparation"),
         message: operator ? t("app.version.operatorCostApproval")
           : [displayed.customerExecutionDestination!.destinationLabel, t("app.version.runnerCostApproval")].join("\n"),
+        ...(operator ? { details: {
+          label: t("app.version.costDetails"), text: t("app.version.operatorCostDetails"),
+        } } : {}),
         confirmText: t("app.version.approvePreparation"),
         cancelText: t("common.cancel"),
       });
@@ -2222,7 +2227,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   // A removed app has nothing left to manage here. Drop every cached list
   // that still names it, including the account's app list, and go Home with a
   // one-shot confirmation toast.
-  const leaveRemovedApp = () => {
+  const leaveRemovedApp = (detached = false) => {
     const name = displayName();
     const sessionIsCurrent = currentSessionCheck();
     resetAppOwnershipCache();
@@ -2231,7 +2236,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     navigate("/", {
       replace: true,
       ...(name
-        ? { state: { takosumiHomeToast: t("app.uninstall.doneToast", { name }) } }
+        ? { state: { takosumiHomeToast: detached
+            ? t("app.uninstall.detached", { name }) : t("app.uninstall.doneToast", { name }) } }
         : {}),
     });
   };
@@ -2288,6 +2294,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     ownsUninstall,
     clearCaches,
     leaveRemovedApp,
+    leaveDetachedApp: () => leaveRemovedApp(true),
     openSection,
     scrollToReview: () => scrollToSection("review"),
     confirm,
@@ -2474,6 +2481,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   };
   /** A visible review, Resources row, or calm attention banner already provides this action. */
   const primaryOpenInPlace = (view: CapsuleAppView) =>
+    (activeSection() === "danger" && view.primaryAction === "fix_connection" &&
+      isOwner() && view.applied && !view.uninstall.scheduled && Boolean(uninstallConnectionNotice())) ||
     (view.primaryAction === "review" && review()?.section === "attention" && !switchableUninstallReview(view)) ||
     (view.primaryAction === "view_resources" && managed()) ||
     (sectionVisible("attention") &&
@@ -2509,6 +2518,13 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     if (id === "app-gone") return true;
     if (id === "attention") {
       const view = app();
+      // The uninstall panel already explains this same missing connection.
+      // Keep other warnings, pending reviews and recovery actions in view.
+      if (selected === "danger" && isOwner() && view?.applied && view.primaryAction === "fix_connection" &&
+        view.state === "needs_attention" && !view.uninstall.scheduled && !view.progress.run &&
+        !view.progress.review && !view.progress.revisionPreparing && !review() && !starting() &&
+        !errorFor("attention") && !noticeFor("attention") && !appRemovalStateIssue(view) &&
+        uninstallConnectionNotice() && view.problems.every(problem => problem.code === "connection_unavailable")) return false;
       const pendingChangeReview = (selected === "version" || selected === "settings" || selected === "connections") && !review() &&
         view?.state === "installed" && view.progress.review?.runType === "plan";
       return !selected || selected === id || review()?.section === "attention" ||
@@ -2778,6 +2794,13 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                       },
                       retryScreen: (problem) => void retryScreen(problem),
                       fixConnection,
+                      ...(isOwner() && view().applied && view().state === "needs_attention" &&
+                        view().primaryAction === "fix_connection" && !view().uninstall.scheduled &&
+                        activeSection() !== "danger" && !review() && !view().progress.run &&
+                        !view().progress.review && !view().progress.revisionPreparing &&
+                        !appRemovalStateIssue(view()) && !uninstallRecovery() &&
+                        !sectionError()?.uninstallPlanUnconfirmed
+                        ? { detach: () => void forceRemove() } : {}),
                       fixInterfaceLink: () => openSection("links"),
                       continueInstall,
                       cancelUninstall: () => void cancelUninstall(),

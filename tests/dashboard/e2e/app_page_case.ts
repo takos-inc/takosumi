@@ -556,7 +556,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await version.getByTestId("app-update").getByRole("button", { name: "Check again" }).click();
       await expect(version.getByTestId("app-new-version")).toContainText("v2.0.0");
       expect(checks).toHaveLength(3);
-      const prepare = version.getByTestId("app-update").getByRole("button", { name: "Prepare update (up to $0.20)" });
+      const prepare = version.getByTestId("app-update").getByRole("button", { name: "Prepare update" });
+      const priceDetails = version.getByTestId("app-operator-revision-review").locator("details");
+      await expect(version.getByTestId("app-operator-revision-review")).not.toContainText("$0.20");
+      await expect(priceDetails).not.toHaveAttribute("open", "");
+      await priceDetails.locator("summary").click();
+      await expect(version.getByTestId("app-operator-revision-review")).toContainText("$0.10");
       await expect(prepare).toBeEnabled();
       latest = "retargeted";
       await prepare.click();
@@ -722,15 +727,16 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await page.evaluate(() => window.dispatchEvent(new Event("focus")));
         }
         const retry = offer.getByRole("button", {
-          name: customer ? "Retry update on this cloud" : "Retry update (up to $0.20)", exact: true,
+          name: "Retry update", exact: true,
         });
         await expect(offer).toContainText("v2.1.0");
         await expect(offer).toContainText(customer ? "My test cloud" : "Takoserver");
         await expect(card.locator('a[href^="https://billing.example.test/"]')).toHaveCount(0);
         if (customer) await expect(offer).not.toContainText("$0.20");
         else {
-          await expect(offer).toContainText("$0.10 to prepare");
-          await expect(offer).toContainText("$0.10 to review and apply");
+          await expect(offer).not.toContainText("$0.20");
+          await offer.locator("details summary").click();
+          await expect(offer).toContainText("$0.10");
         }
         await expect(page.getByTestId("app-status-pill")).toContainText("Needs attention");
         await expect(page.getByTestId("app-state-sentence")).toHaveCount(0);
@@ -804,7 +810,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expect(page.getByTestId("app-overview-uninstall")).toBeDisabled();
         await openAppPane(page, "danger");
         await expect(page.getByTestId("app-uninstall").getByRole("button", { name: "Uninstall", exact: true })).toBeDisabled();
-        if (!applied) await expect(page.getByTestId("app-force-remove-options")).toHaveCount(0);
+        if (!applied) await expect(page.getByTestId("app-detach-from-takosumi")).toHaveCount(0);
       }
       expect(writes).toEqual([]);
       expect(errors).toEqual([]);
@@ -1110,7 +1116,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const versions = review.getByTestId("app-rollback-versions");
         await expect(versions).toContainText(currentRef);
         await expect(versions).toContainText(oldRef);
-        await expect(review.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+        await expect(review.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       };
       await verifyReview();
       await page.reload({ waitUntil: "domcontentloaded" });
@@ -2380,7 +2386,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(writes).toHaveLength(1);
       await submitInputs.click();
       await quote.getByRole("button", { name: "Approve execution costs and prepare update" }).click();
-      await expect(page.getByTestId("app-review").getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+      await expect(page.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
       expect(contextReads).toBe(1);
       expect(writes.map(write => write.path)).toEqual([`${base}/revision-plans`, `${base}/install-config-re-adoptions`, `${base}/revision-plans`]);
       expect(writes[1]!.body).toEqual({ baseInstallConfigId: context.baseInstallConfigId, sourceSnapshotId: context.sourceSnapshotId,
@@ -3285,7 +3291,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       operatorMode = false;
       await page.reload({ waitUntil: "domcontentloaded" });
 
-      // A newer version: reviewed in place, applied only by Allow and update.
+      // A newer version: reviewed in place, applied only by Update.
       stale = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-section", "version");
@@ -3312,11 +3318,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.clock.runFor(3_500);
       expect(seenMutations).toEqual(mutationsBeforeApprovalWindow);
       expect(seenMutations.filter((entry) => entry.endsWith("/apply"))).toEqual([]);
-      await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+      await expect(review.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
       // Completing the update refetches bindings while its unchanged settings draft is hidden.
       const rereadBindings = page.waitForResponse((response) =>
         new URL(response.url()).pathname === bindingsPath && response.ok());
-      await review.getByRole("button", { name: "Allow and update", exact: true }).click();
+      await review.getByRole("button", { name: "Update", exact: true }).click();
       await rereadBindings;
       await expect(versionSection.getByRole("status").filter({ hasText: "Updated." })).toBeVisible({ timeout: 15_000 });
       await expect(versionSection.getByTestId("app-review")).toHaveCount(0);
@@ -3515,7 +3521,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       }]);
       const settingsReview = settings.getByTestId("app-review");
       await expect(settingsReview.getByRole("heading", { name: "What this changes" })).toBeVisible();
-      await expect(settingsReview.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      await expect(settingsReview.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#connections$`, "u"));
       await settings.scrollIntoViewIfNeeded();
       await capture(page, "app-settings-review");
@@ -3677,11 +3683,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const version = page.getByTestId("app-version");
       await version.getByRole("button", { name: "Check for updates", exact: true }).click();
       const review = version.getByTestId("app-review");
-      await review.getByRole("button", { name: "Allow and update", exact: true }).click();
+      await review.getByRole("button", { name: "Update", exact: true }).click();
       if (stale) {
         const alert = review.getByRole("alert").filter({ hasText: "Another change was applied first. Review again before applying." });
         await expect(alert).toBeVisible();
-        await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toHaveCount(0);
+        await expect(review.getByRole("button", { name: "Update", exact: true })).toHaveCount(0);
         const readsBeforeClose = afterRefusalReads;
         await alert.getByRole("button", { name: "Close", exact: true }).click();
         await expect(review).toHaveCount(0);
@@ -3692,7 +3698,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         ]);
         await version.getByRole("button", { name: "Check for updates", exact: true }).click();
         await expect(review.locator(`a[href="/runs/${freshPlan.id}"]`).first()).toBeVisible();
-        await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+        await expect(review.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
         expect(revisionKeys).toHaveLength(2);
         expect(revisionKeys.every(Boolean)).toBe(true);
         expect(revisionKeys[1]).not.toBe(revisionKeys[0]);
@@ -3707,7 +3713,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect.poll(() => attempts).toBe(1);
       await expect.poll(() => historyReads).toBe(1);
       await expect.poll(() => applyReads).toBe(2);
-      await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toHaveCount(0);
+      await expect(review.getByRole("button", { name: "Update", exact: true })).toHaveCount(0);
       await expect(review.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(0);
       await held.release?.();
       await expect(review).toContainText("The update couldn't finish");
@@ -3916,7 +3922,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         expect(requestKeys).toEqual([requestKeys[0], requestKeys[0]]);
         const review = page.getByTestId("app-review");
         await expect(review).toContainText("existing_update");
-        await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeVisible();
+        await expect(review.getByRole("button", { name: "Update", exact: true })).toBeVisible();
         expect(mutations).toEqual([
           `POST ${actionPath}`, `POST ${actionPath}`, `POST /api/v1/revision-plans/${revisionId}/reconcile`,
         ]);
@@ -3949,7 +3955,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await resume.click();
         const review = page.getByTestId("app-review");
         await expect(review).toContainText("existing_update");
-        await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeVisible();
+        await expect(review.getByRole("button", { name: "Update", exact: true })).toBeVisible();
         expect(mutations).toEqual([
           `POST /api/v1/capsules/${CAPSULE_ID}/revision-plans`,
           `POST /api/v1/revision-plans/${revisionId}/reconcile`,
@@ -4021,7 +4027,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await openReview.click();
           const review = page.getByTestId("app-review");
           await expect(review).toContainText(resourceName);
-          await expect(review.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+          await expect(review.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
           if (rollback) {
             await expect(reviewHost).toHaveCount(0);
             await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#version$`, "u"));
@@ -4052,7 +4058,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             expect(requestKeys).toEqual([requestKeys[0], requestKeys[0]]);
             const review = page.getByTestId("app-review");
             await expect(review).toContainText(resourceName);
-            await expect(review.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+            await expect(review.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
             expect(mutations).toEqual([`POST ${actionPath}`, `POST ${actionPath}`]);
           }
         }
@@ -4231,7 +4237,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           expect(requestKeys).toEqual([firstKey, firstKey]);
           const review = page.getByTestId("app-review");
           await expect(review).toContainText("settings_change");
-          await expect(review.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+          await expect(review.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
           expect(mutations).toEqual([`POST ${planPath}`, `POST ${planPath}`]);
           expect(mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
         } else if (saved || preparedOnly) {
@@ -4255,7 +4261,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await waiting.getByRole("button", { name: "Review", exact: true }).click();
           }
           const review = page.getByTestId("app-review");
-          const authorize = review.getByRole("button", { name: "Allow and apply", exact: true });
+          const authorize = review.getByRole("button", { name: "Apply changes", exact: true });
           await expect(authorize).toBeVisible();
           await expect(review).toContainText("settings_change");
           const expectedSubmissions = retryExact ? [`POST ${planPath}`, `POST ${planPath}`] : [`POST ${planPath}`];
@@ -4432,16 +4438,16 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const review = version.getByTestId("app-review");
       await expect(review).toContainText("The update couldn't finish");
       await review.getByRole("button", { name: "Review again", exact: true }).click();
-      await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeVisible();
+      await expect(review.getByRole("button", { name: "Update", exact: true })).toBeVisible();
       await expect(review).toContainText("revision_3");
       expect(revisionKeys).toHaveLength(3);
       expect(new Set(revisionKeys).size).toBe(3);
       expect(seenMutations.some((entry) => entry.endsWith("/plan"))).toBe(false);
 
       // An unconfirmed Apply stays held while the review can still close.
-      await review.getByRole("button", { name: "Allow and update", exact: true }).click();
+      await review.getByRole("button", { name: "Update", exact: true }).click();
       await expect(review.getByRole("alert").filter({ hasText: "We couldn't confirm the result." })).toBeVisible();
-      await expect(review.getByRole("button", { name: "Allow and update", exact: true })).toBeDisabled();
+      await expect(review.getByRole("button", { name: "Update", exact: true })).toBeDisabled();
       await review.getByRole("button", { name: "Close", exact: true }).click();
       await expect(version.getByTestId("app-review")).toHaveCount(0);
       await showAppOverview(page);
@@ -4466,7 +4472,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(settings.getByTestId("app-review")).toHaveCount(0);
       await region.fill("corrected-edit");
       await settings.getByRole("button", { name: "Review", exact: true }).click();
-      await expect(settings.getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      await expect(settings.getByTestId("app-review").getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       expect(configurationBodies.map(body => (body as { variablePatch: { set: { region: string } } }).variablePatch.set.region))
         .toEqual(["first-edit", "corrected-edit"]);
       await settings.getByTestId("app-review").getByRole("button", { name: "Cancel", exact: true }).click();
@@ -4475,7 +4481,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(settings.getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
       await region.fill("first-edit");
       await settings.getByRole("button", { name: "Review", exact: true }).click();
-      await expect(settings.getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      await expect(settings.getByTestId("app-review").getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       expect(configurationKeys).toHaveLength(3);
       expect(new Set(configurationKeys).size).toBe(3);
       expect(configurationBodies.map(body => (body as { variablePatch: { set: { region: string } } }).variablePatch.set.region))
@@ -4660,12 +4666,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.goto("/apps/cap_retry_d", { waitUntil: "domcontentloaded" });
       await expect(retryCard).toContainText("Action didn't finish");
       await retryCard.getByRole("button", { name: "Try again", exact: true }).click();
-      await expect(page.getByTestId("app-problems").getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      await expect(page.getByTestId("app-problems").getByTestId("app-review").getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       expect(revisionBodies).toEqual([{ ref: "v2" }, { ref: "v2" }]);
       runs.set("run_failed_retry_plan", failedPlan({ kind: "rollback", stateVersionId: "sv_retry_prev" }));
       await page.reload({ waitUntil: "domcontentloaded" });
       await retryCard.getByRole("button", { name: "Try again", exact: true }).click();
-      await expect(page.getByTestId("app-problems").getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      await expect(page.getByTestId("app-problems").getByTestId("app-review").getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
       expect(planBodies).toEqual([]);
       expect(seenMutations).toEqual([
         "POST /api/v1/capsules/cap_retry_d/revision-plans",
@@ -6062,7 +6068,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         );
         await expect(permissionHint).toHaveCount(0);
         await review.getByRole("checkbox").check();
-        await review.getByRole("button", { name: "Allow and uninstall" }).click();
+        await review.getByRole("button", { name: "Uninstall" }).click();
         await expect(review.locator(".iv-error")).toBeVisible();
         const choose = review.getByRole("button", { name: "Choose connection for uninstall" });
         expect(failedUninstallBindingReads).toBe(0);
@@ -6191,7 +6197,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await page.reload({ waitUntil: "domcontentloaded" });
             await problems.getByRole("button", { name: "Review", exact: true }).click();
             await expect(review.getByRole("button", {
-              name: approvedElsewhere ? "Allow and uninstall" : "Approve this change", exact: true,
+              name: approvedElsewhere ? "Uninstall" : "Approve this change", exact: true,
             })).toHaveAttribute("aria-disabled", "true");
             await expect(review.getByRole("link", { name: "Technical details", exact: true })).toHaveCount(0);
             await review.getByRole("button", { name: "Technical details", exact: true }).press("Enter");
@@ -6374,7 +6380,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const reviewEntry = installedUninstallReview ? problems : header;
         await reviewEntry.getByRole("button", { name: "Review", exact: true }).click();
         const rejectedReview = page.getByTestId("app-review");
-        const allowUninstall = rejectedReview.getByRole("button", { name: "Allow and uninstall" });
+        const allowUninstall = rejectedReview.getByRole("button", { name: "Uninstall" });
         await expect(rejectedReview.getByRole("button", { name: "Choose connection for uninstall" })).toHaveCount(0);
         const initialMutations: string[] = [];
         if (startsAwaitingApproval) {
@@ -6660,7 +6666,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         { timeout: 7_500 });
       await page.clock.fastForward(30_001);
       expect((await (await revisionRecovered).json()).revisionPlan.planRunId).toBe(revisionPlanRun.id);
-      await expect(problems.getByTestId("app-review").getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+      await expect(problems.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
 
       // A stopped version change waits behind a change under review instead
       // of racing it to a second plan.
@@ -7743,8 +7749,16 @@ function registerPhoneOpenCases() {
         await trigger.click();
         await expect(dialog).toHaveCount(1);
         await expect(dialog).toContainText(immediate ? "Takoserver" : "My Cloud");
-        await expect(dialog).toContainText(immediate ? "$0.10 total" : "7 days");
-        await expect(dialog).toContainText(immediate ? "cannot be undone" : "through that provider");
+        await expect(dialog).toContainText(immediate ? "Takoserver agreement" : "7 days");
+        await expect(dialog).toContainText(immediate ? "cannot be undone" : "follow that provider's agreement");
+        if (immediate) {
+          expect(await dialog.innerText()).not.toContain("$0.10");
+          const details = dialog.locator("details");
+          await expect(details).not.toHaveAttribute("open", "");
+          await expect(details.locator("summary")).toHaveText("Price details");
+          await details.locator("summary").click();
+          expect(await dialog.innerText()).toContain("$0.10");
+        }
         await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
         await expect(dialog).toHaveCount(0);
         expect(writes).toEqual([]);
@@ -7759,12 +7773,100 @@ function registerPhoneOpenCases() {
         await trigger.click();
         await expect(dialog).toHaveCount(1);
         await dialog.getByRole("button", {
-          name: immediate ? "Uninstall (up to $0.10)" : "Schedule removal", exact: true,
+          name: immediate ? "Uninstall" : "Schedule removal", exact: true,
         }).click();
         await expect.poll(() => writes.length).toBe(1);
         await expect(dialog).toHaveCount(0);
         expect(writes).toEqual([{ method: "DELETE", path: base + (immediate ? "?immediate=true" : ""),
           key: preview.at(-1)!.key, approval: "confirm:" + reviewId }]);
+      });
+    }
+
+    for (const [entry, lost] of [["attention", false], ["danger", false], ["attention", true]] as const) {
+      test(`an owner can remove an app from Takosumi without reconnecting via ${entry}${lost ? " after response loss" : ""}`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        const writes: string[] = [];
+        const shown = { ...PORTABLE_CAPSULES.ws_alpha[0], status: "active", currentStateVersionId: "sv_detach" };
+        let removed = false;
+        const errors = pageErrors(page);
+        await page.route("**/api/v1/**", async (route) => {
+          const request = route.request();
+          const pathname = new URL(request.url()).pathname;
+          if (pathname === base && request.method() === "GET") return route.fulfill({ json: {
+            capsule: removed ? { ...shown, status: "destroyed" } : shown,
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+          } });
+          if (pathname === base + "/app" && request.method() === "GET") return route.fulfill({ json: {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, removed ? {
+              status: "destroyed", applied: false, state: "uninstalled", primaryAction: "reinstall",
+            } : {
+              state: "needs_attention", primaryAction: "fix_connection", viewerRole: "owner",
+              problems: [{ code: "connection_unavailable", severity: "error", provider: "cloudflare",
+                connectionId: "conn_missing", connectionStatus: "expired" }],
+              uninstall: { mode: "scheduled", graceDays: 7, requiredConnectionIds: ["conn_missing"],
+                recoveryConnectionIds: ["conn_missing"], impact: { usedBy: [] } },
+            }),
+          } });
+          if (pathname === base + "/force-remove" && request.method() === "POST") {
+            writes.push(`${request.method()} ${pathname}`);
+            expect(request.postDataJSON()).toEqual({
+              expectedStateVersionId: shown.currentStateVersionId,
+              expectedStateGeneration: shown.currentStateGeneration,
+              expectedInstallConfigId: shown.installConfigId,
+              expectedUpdatedAt: shown.updatedAt,
+            });
+            removed = true;
+            if (lost) return route.fulfill({ status: 502, json: { error: "lost_response" } });
+            return route.fulfill({ json: {
+              capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], status: "destroyed" }, forceRemoved: true,
+            } });
+          }
+          if (request.method() !== "GET") writes.push(`${request.method()} ${pathname}`);
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}#${entry}`);
+        const panel = page.getByTestId(entry === "danger" ? "app-uninstall" : "app-problems");
+        const detach = panel.getByRole("button", { name: "Remove from Takosumi", exact: true });
+        await expect(detach).toBeVisible();
+        await expect(panel.getByRole("button", { name: "Uninstall", exact: true })).toHaveCount(0);
+        if (entry === "danger") {
+          await expect(page.getByRole("link", { name: "View cloud connections" })).toHaveCount(0);
+          await expect(panel.getByRole("button", { name: "Choose connection for uninstall" })).toBeVisible();
+          await expect(panel).toContainText("No reconnection needed");
+          await expect(page.getByTestId("app-problems")).toBeHidden();
+          await expect(panel).not.toContainText("This removes the app and the cloud resources");
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.getByRole("button", { name: "User menu", exact: true }).click();
+          await page.getByRole("button", { name: "日本語", exact: true }).click();
+          await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+          const remove = panel.getByRole("button", { name: "Takosumi から外す", exact: true });
+          await expect(remove).toBeEnabled();
+          await expect(page.getByRole("button", { name: "接続を確認する", exact: true })).toHaveCount(0);
+          await remove.scrollIntoViewIfNeeded();
+          await expect(remove).toBeInViewport();
+          await page.screenshot({ path: test.info().outputPath("remove-disconnected-ja-390.png") });
+          await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+          await page.getByRole("button", { name: "English", exact: true }).click();
+          await page.getByRole("button", { name: "User menu", exact: true }).click();
+        }
+        await detach.click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toContainText("Cloud resources remain");
+        await expect(dialog).toContainText("incur charges");
+        await expect(dialog).toContainText("delete resources there if you no longer need them");
+        await expect(dialog).not.toContainText("$0.10");
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toEqual([]);
+        await expect(detach).toBeEnabled();
+        await detach.click();
+        await dialog.getByRole("button", { name: "Remove from Takosumi", exact: true }).click();
+        await expect(page).toHaveURL(/\/$/u);
+        await expect(page.getByTestId("home-uninstall-toast")).toContainText("Removed");
+        await expect(page.getByTestId("home-uninstall-toast")).toContainText("Check cloud data and charges with the provider");
+        expect(writes).toEqual([`POST ${base}/force-remove`]);
+        expect(errors).toEqual([]);
       });
     }
 
@@ -7883,8 +7985,8 @@ function registerPhoneOpenCases() {
         await expect(dialog).toContainText("Mail");
         expect(mutations).toEqual([]);
         expect(quotes).toHaveLength(paid ? 1 : 0);
-        if (paid) await expect(dialog).toContainText("up to $0.10 total");
-        await dialog.getByRole("button", { name: paid ? "Uninstall (up to $0.10)" : "Uninstall", exact: true }).click();
+        if (paid) await expect(dialog).toContainText("Takoserver agreement");
+        await dialog.getByRole("button", { name: "Uninstall", exact: true }).click();
 
         // Seamless pipeline finishes and auto-navigates back to Home with confirmation toast.
         await expect(page).toHaveURL(/\/$/u);
@@ -8202,7 +8304,7 @@ function registerPhoneOpenCases() {
       await showAppOverview(page);
       await openAppPane(page, "version");
       await page.getByTestId("app-update").getByRole("button", { name: "Review changes", exact: true }).click();
-      await expect(page.getByTestId("app-review").getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+      await expect(page.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
       expect(planRunReads).toBe(1);
       await expect(page.getByTestId("app-hidden-review")).toHaveCount(0);
 

@@ -389,7 +389,7 @@ function revealWhen(element: HTMLDetailsElement, needed: () => unknown) {
 /** Presentation only. Unknown and legacy profiles retain the general guidance. */
 function runnerCostHint(attempt: InstallAttempt) {
   switch (attempt.response()?.installPlan.runnerComputeProvider) {
-    case "operator": return t("installStore.runnerOperatorCost");
+    case "operator": return t("installStore.runnerOperatorSummary");
     case "customer": return t("installStore.runnerCustomerCost");
     default: return undefined;
   }
@@ -498,16 +498,14 @@ function PlanPreview(props: {
   const showInlineHint = () => showSubmitInstall() && !connectionOrLink(block()) &&
     (handoff() || !(props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
       view().readyToConfirm));
-  // Connection and Interface hints live above the form. A disabled
-  // Install action still needs their reason, alongside any visible price.
+  // The action announces only required blockers and extra permissions.
+  // Optional execution and price details stay in Install settings.
   const installDescription = () => {
     const hint = handoff() && view().readyToConfirm
       ? "iv-background-note"
       : (connectionOrLink(block()) || showInlineHint()) && block() && !view().progress
       ? APPLY_REASON_ID : undefined;
-    const price = props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
-      (!included() || billingReadOnly()) ? "iv-install-price-summary" : undefined;
-    return [hint, price, preparedInstallerMcp() ? "iv-installer-mcp-plan-consent" : undefined]
+    return [hint, preparedInstallerMcp() ? "iv-installer-mcp-plan-consent" : undefined]
       .filter(Boolean).join(" ") || undefined;
   };
   const planned = () => (
@@ -556,20 +554,23 @@ function PlanPreview(props: {
               </Show>
               <Show when={props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
                 (!included() || billingReadOnly())}>
-                <div class="iv-price-summary" data-testid="install-paid-plan-review">
-                  <div id="iv-install-price-summary">
-                    <p>{t("installStore.planExecutionConsentCap")}</p>
-                    <p class="iv-muted">{t(props.cloudflareHosting
-                      ? "installStore.ownCloudRuntime" : "installStore.planHostingCost")}</p>
-                    <p class="iv-muted">{t("installStore.planSharedBase")}</p>
-                  </div>
-                  <Show when={props.attempt.response()?.planExecutionReview?.status !== "ready"}>
-                    <ExecutionRecovery operator reason={props.attempt.response()?.planExecutionReview?.status ?? "unavailable"}
-                      busy={props.attempt.loading() || Boolean(props.attempt.mutating()) || props.attempt.submitPending()}
-                      recheck={() => void props.attempt.reload()} />
-                  </Show>
-                  <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
-                </div>
+                <Show when={props.detailsMount}>
+                  {(mount) => <Portal mount={mount()}>
+                    <div class="iv-price-summary" data-testid="install-paid-plan-review">
+                      <p>{t("installStore.runnerOperatorSummary")}</p>
+                      <p class="iv-muted">{t(props.cloudflareHosting
+                        ? "installStore.ownCloudRuntime" : "installStore.planHostingCost")}</p>
+                      <p>{t("installStore.planExecutionConsentCap")}</p>
+                      <p>{t("installStore.planSharedBase")}</p>
+                    </div>
+                  </Portal>}
+                </Show>
+                <Show when={props.attempt.response()?.planExecutionReview?.status !== "ready"}>
+                  <ExecutionRecovery operator reason={props.attempt.response()?.planExecutionReview?.status ?? "unavailable"}
+                    busy={props.attempt.loading() || Boolean(props.attempt.mutating()) || props.attempt.submitPending()}
+                    recheck={() => void props.attempt.reload()} />
+                </Show>
+                <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
               </Show>
               <Button
                 type="button"
@@ -1765,11 +1766,8 @@ export function InstallScreen(props: {
     // if they have already moved on while the form was downloading.
     if (document.activeElement === document.body) title.focus({ preventScroll: true });
   });
-  const showPrimaryConnections = () =>
-    prominentConnectionKeys().length > 0 ||
-    (!workingNow() && (summary()?.connections.length ?? 0) > 0);
-  // Keep the selected destination visible even when its controls are
-  // collapsed. Read the current sheet, never the previous review's target.
+  const showPrimaryConnections = () => prominentConnectionKeys().length > 0;
+  // Read the current sheet, never the previous review's target.
   const selectedTargets = createMemo(() => {
     if (workingNow() || summary() || moduleAction() || resubmitting() ||
         view().stage !== "provide_inputs") return [];
@@ -1783,7 +1781,8 @@ export function InstallScreen(props: {
     });
   });
   const showPrimaryInterfaces = () =>
-    !workingNow() && (interfaces().length > 0 || (summary()?.interfaces.length ?? 0) > 0);
+    !workingNow() && (view().applyBlock === "interfaces" || interfaces().some((row) =>
+      row.permissions.length > 0 || (!selectedInterfaceCandidate(row) && row.choice?.kind !== "later")));
   const showPrimarySettings = () =>
     !workingNow() && !summary() && requiredNames().length > 0;
   const hasTuckedRowError = () => {
@@ -1865,60 +1864,17 @@ export function InstallScreen(props: {
                 </Show>
               )}
             </For>
-            <For each={summary()?.connections}>
-              {(connection) => (
-                <article class="iv-connection-row" data-testid="install-required-connection"
-                  data-provider-source={connection.provider} data-module-local-name={connection.moduleLocalName}
-                  data-child-alias={connection.childAlias ?? ""} data-connection-state="selected">
-                  <div class="iv-connection-head">
-                    <strong>{readableProviderSourceLabel(connection.provider)}{connection.childAlias ? ` (${connection.childAlias})` : ""}</strong>
-                    <Show when={connection.autoSelected === true}>
-                      <Badge>{t("installStore.interfaces.automatic")}</Badge>
-                    </Show>
-                  </div>
-                  <p class="iv-connection-name">{installConnectionLabel(connection.provider, connection.connectionId, connection.displayName,
-                    hostOriginFor({ id: connection.connectionId }, connection.provider))}</p>
-                </article>
-              )}
-            </For>
             <Show when={!moduleAction() && !runnerCostHint(props.attempt) && view().applyBlock === "connections"}>
               <p class="iv-muted">{t("installStore.moduleHint")}</p>
             </Show>
           </section>
         </Show>
 
-        <Show when={selectedTargets().length}>
-          <div data-testid="install-selected-target">
-            <dl class="iv-install-target">
-              <dt>{t("installStore.planTarget")}</dt>
-              <dd>{installDestinations(selectedTargets()).join(locale() === "ja" ? "、" : ", ")}</dd>
-            </dl>
-            <Show when={props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
-              installDestination(selectedTargets().map(row => row.provider)) === "cloudflare"}>
-              <DestinationHint attempt={props.attempt} providers={selectedTargets().map(row => row.provider)} />
-            </Show>
-          </div>
-        </Show>
-        <Show when={!locked() && !moduleAction() && props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
-          runnerCostHint(props.attempt)}>
-          {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
-        </Show>
         <Show when={showPrimaryInterfaces()}>
           <section class="iv-sheet-block" aria-labelledby="iv-interfaces-title" data-testid="install-interfaces">
             <h3 id="iv-interfaces-title">{t("installStore.interfaces.title")}</h3>
             <For each={interfaceKeys()}>
               {(key, index) => <Show when={interfaceFor(key)}>{(requirement) => <InterfaceRow requirement={requirement()} index={index()} />}</Show>}
-            </For>
-            <For each={summary()?.interfaces}>
-              {(link) => (
-                <article class="iv-connection-row" data-testid="install-required-interface" data-requirement-key={link.requirementKey}>
-                  <div class="iv-connection-head">
-                    <strong>{interfaceLabel(link.requirementKey)}</strong>
-                    <Show when={link.autoSelected}><Badge>{t("installStore.interfaces.automatic")}</Badge></Show>
-                  </div>
-                  <p class="iv-connection-name">{link.choice.kind === "interface" ? link.displayName || link.choice.interfaceId : t("installStore.interfaces.later")}</p>
-                </article>
-              )}
             </For>
           </section>
         </Show>
@@ -1988,15 +1944,77 @@ export function InstallScreen(props: {
         ref={(element) => revealWhen(element, detailsNeedsReveal)}
       >
         <summary>
-          <span>{t("installStore.showDetails")}</span>
+          <span>{t("installStore.installSettings")}</span>
           <ChevronDown size={16} aria-hidden="true" />
         </summary>
         <div class="iv-unified-details-body">
           <div class="iv-details-portal" ref={setDetailsMount} />
+          <Show when={summary()?.connections.length}>
+            <section class="iv-settings iv-connections" aria-label={t("installStore.cloudConnection")}>
+            <For each={summary()?.connections}>
+              {(connection) => (
+                <article class="iv-connection-row" data-testid="install-required-connection"
+                  data-provider-source={connection.provider} data-module-local-name={connection.moduleLocalName}
+                  data-child-alias={connection.childAlias ?? ""} data-connection-state="selected">
+                  <div class="iv-connection-head">
+                    <strong>{readableProviderSourceLabel(connection.provider)}{connection.childAlias ? ` (${connection.childAlias})` : ""}</strong>
+                    <Show when={connection.autoSelected === true}>
+                      <Badge>{t("installStore.interfaces.automatic")}</Badge>
+                    </Show>
+                  </div>
+                  <p class="iv-connection-name">{installConnectionLabel(connection.provider, connection.connectionId, connection.displayName,
+                    hostOriginFor({ id: connection.connectionId }, connection.provider))}</p>
+                </article>
+              )}
+            </For>
+            </section>
+          </Show>
+        <Show when={selectedTargets().length}>
+          <div data-testid="install-selected-target">
+            <dl class="iv-install-target">
+              <dt>{t("installStore.planTarget")}</dt>
+              <dd>{installDestinations(selectedTargets()).join(locale() === "ja" ? "、" : ", ")}</dd>
+            </dl>
+            <Show when={props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
+              installDestination(selectedTargets().map(row => row.provider)) === "cloudflare"}>
+              <DestinationHint attempt={props.attempt} providers={selectedTargets().map(row => row.provider)} />
+            </Show>
+          </div>
+        </Show>
+        <Show when={!locked() && !moduleAction() && props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
+          runnerCostHint(props.attempt)}>
+          {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
+        </Show>
+          <Show when={summary()?.interfaces.length}>
+            <section class="iv-sheet-block" aria-label={t("installStore.interfaces.title")}>
+            <For each={summary()?.interfaces}>
+              {(link) => (
+                <article class="iv-connection-row" data-testid="install-required-interface" data-requirement-key={link.requirementKey}>
+                  <div class="iv-connection-head">
+                    <strong>{interfaceLabel(link.requirementKey)}</strong>
+                    <Show when={link.autoSelected}><Badge>{t("installStore.interfaces.automatic")}</Badge></Show>
+                  </div>
+                  <p class="iv-connection-name">{link.choice.kind === "interface" ? link.displayName || link.choice.interfaceId : t("installStore.interfaces.later")}</p>
+                </article>
+              )}
+            </For>
+            </section>
+          </Show>
           <Show when={props.provenance}>
             {(content) => <div class="iv-details-provenance">{content()}</div>}
           </Show>
 
+              <Show when={tuckedConnectionKeys().length > 0}>
+                <section class="iv-settings iv-connections" data-testid="install-resolved-connections" aria-label={t("installStore.cloudConnection")}>
+                  <For each={tuckedConnectionKeys()}>
+                    {(key) => (
+                      <Show when={requirementFor(key)}>
+                        {(requirement) => <ConnectionRow requirement={requirement()} />}
+                      </Show>
+                    )}
+                  </For>
+                </section>
+              </Show>
           <details
             class="iv-disclosure iv-sub-disclosure"
             data-testid="install-customization"
@@ -2010,17 +2028,6 @@ export function InstallScreen(props: {
               <ChevronDown size={16} aria-hidden="true" />
             </summary>
             <div class="iv-sub-disclosure-body">
-              <Show when={tuckedConnectionKeys().length > 0}>
-                <section class="iv-settings iv-connections" data-testid="install-resolved-connections" aria-label={t("installStore.cloudConnection")}>
-                  <For each={tuckedConnectionKeys()}>
-                    {(key) => (
-                      <Show when={requirementFor(key)}>
-                        {(requirement) => <ConnectionRow requirement={requirement()} />}
-                      </Show>
-                    )}
-                  </For>
-                </section>
-              </Show>
               <div class="iv-choices" data-testid="install-basics" role="group" aria-label={t("installStore.basicsTitle")}>
                 <details class="iv-choice iv-version-choice" data-testid="install-version-choice">
                   <summary><span>{t("installStore.versionLabel")}</span><strong>{versionSummaryLabel(versionText(), props.fromStore, t)}</strong><ChevronDown size={16} aria-hidden="true" /></summary>

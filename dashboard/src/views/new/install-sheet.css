@@ -7,6 +7,15 @@
 .iv-advanced { margin-top: var(--tg-s-5); border-top: 1px solid var(--tg-line); padding-top: var(--tg-s-4); }
 .iv-advanced summary { min-height: 2.75rem; cursor: pointer; color: var(--tg-fg-muted); font-weight: 650; }
 .iv-fields { display: grid; gap: var(--tg-s-4); }
+.iv-replacement-list {
+  margin: var(--tg-s-3) 0;
+  padding-inline-start: 1.2rem;
+  font-size: var(--tg-fs-sm);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.iv-review-warning > div { min-width: 0; }
+.iv-review-warning > svg { flex-shrink: 0; }
 .iv-review-warning { display: flex; gap: var(--tg-s-3); width: min(100%, 46rem); margin: 0 auto var(--tg-s-4); padding: var(--tg-s-4); border: 1px solid var(--tg-danger-border); border-radius: var(--tg-r-lg); background: var(--tg-danger-soft); color: var(--tg-fg); }
 .iv-execution { display: grid; gap: var(--tg-s-5); }
 .iv-review-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--tg-s-4); }

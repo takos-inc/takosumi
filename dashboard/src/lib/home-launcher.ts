@@ -11,7 +11,7 @@
 import { runFailureMayAffectRuntime, type CapsuleAppView } from "takosumi-contract";
 import { type AppState, appStateRank, removalPending } from "./app-screens.ts";
 
-export type HomeAttention = "removal" | "connection" | "update" | "link" | "screen" | "sign_in";
+export type HomeAttention = "removal" | "connection" | "update" | "link" | "screen" | "sign_in" | "review";
 
 /** The authenticated Home summary already decides these safe attention labels. */
 export function homeSummaryAttention(
@@ -20,6 +20,7 @@ export function homeSummaryAttention(
   if (summary.state !== "needs_attention") return;
   switch (summary.primaryAction) {
     case "none": return summary.signInIssue === "issuer_changed" ? "sign_in" : undefined;
+    case "review": return "review";
     case "fix_connection": return "connection";
     case "fix_interface_link": return "link";
     case "retry_screen": return "screen";
@@ -36,6 +37,7 @@ export function homeAttention(view: Pick<CapsuleAppView,
 >): HomeAttention | undefined {
   if (view.state !== "needs_attention") return;
   if (removalPending(view)) return "removal";
+  if (view.primaryAction === "review") return "review";
   if (view.primaryAction === "fix_connection") return "connection";
   if (view.primaryAction === "fix_interface_link") return "link";
   if (view.primaryAction === "retry_screen") return "screen";

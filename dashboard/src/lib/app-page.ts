@@ -291,6 +291,18 @@ export function appPrimaryStep(app: CapsuleAppView): AppPrimaryStep {
   }
 }
 
+/** This action merely opens the existing Plan. The Run read still enforces
+ * the current State guard and any destructive-change approval. */
+export function pendingRecoveryReview(app: CapsuleAppView): boolean {
+  const review = app.progress.review;
+  const latest = app.latestRun;
+  return app.applied && app.status === "error" && app.state === "needs_attention" &&
+    app.primaryAction === "review" && !app.uninstall.scheduled &&
+    !app.progress.revisionPreparing && !app.progress.run &&
+    review?.runType === "plan" && latest?.id === review.runId && latest.type === "plan" &&
+    (latest.status === "waiting_approval" || latest.status === "succeeded");
+}
+
 /** True when the control plane could not read the named part of the view. */
 export function appViewIncomplete(
   app: CapsuleAppView | undefined,

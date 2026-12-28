@@ -41,7 +41,7 @@ export const jaRuns = {
   "run.connections.statusResolved": "利用できます",
   "run.connections.title": "接続済みアカウント",
   "run.cost.loading": "料金を確認中…",
-  "run.deploy": "許可して適用",
+  "run.deploy": "変更を適用",
   "run.deployBlocked": "適用できません",
   "run.deploying": "適用しています…",
   "run.destructiveConfirm": "破壊的な変更を承知のうえで実行",

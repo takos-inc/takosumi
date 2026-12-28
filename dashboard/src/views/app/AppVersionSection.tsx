@@ -163,6 +163,10 @@ export default function AppVersionSection(props: {
       <Show when={props.operatorApprovalRequired}>
         <div data-testid="app-operator-revision-review">
           <p>{t("app.version.operatorCostApproval")}</p>
+          <details>
+            <summary>{t("app.version.costDetails")}</summary>
+            <p>{t("app.version.operatorCostDetails")}</p>
+          </details>
           <Show when={operatorProblem()}>{(problem) => <>
             <p role="alert">{problem()}</p>
             <RevisionRecoveryLink reason={props.operatorReviewStatus} onReturn={props.onRefreshRunner} />
@@ -283,9 +287,8 @@ export default function AppVersionSection(props: {
             }}
           >
             {props.release?.status === "available"
-              ? props.operatorApprovalRequired ? t("app.version.prepareOperator") : t("app.version.prepareRelease")
-              : props.operatorApprovalRequired ? t("app.version.checkOperator")
-              : props.customerRunnerDestination ? t("app.version.checkCustomer")
+              ? t("app.version.prepareRelease")
+              : props.operatorApprovalRequired || props.customerRunnerDestination ? t("app.version.check")
               : saved() || updateAvailable() ? t("app.version.reviewUpdate")
               : t("app.version.check")}
           </Button>
@@ -488,8 +491,7 @@ export default function AppVersionSection(props: {
               busy={pinBusy()}
               disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}
             >
-              {props.operatorApprovalRequired || props.customerRunnerDestination
-                ? t("app.version.approvePreparation") : t("app.version.pinReview")}
+              {t("app.version.pinReview")}
             </Button>
           </div>
         </form>

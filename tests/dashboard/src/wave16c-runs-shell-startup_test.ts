@@ -483,7 +483,8 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       expect(runView).not.toContain('from "../../lib/capsule-list.ts"');
       expect(runView).not.toContain('from "../../lib/error-copy.ts"');
       // initial-plan-retry.ts stays eager (zero runtime deps) so Retry plan renders immediately and offline.
-      expect(runView).toContain('import { initialPlanRetryReport } from "../../lib/initial-plan-retry.ts";');
+      expect(runView).toContain('import { initialPlanRetryReport, needsInstallRetryContext } from "../../lib/initial-plan-retry.ts";');
+      expect(staticRuntimeSpecifiers(readSrc("lib/initial-plan-retry.ts"))).toEqual([]);
       expect(runView).toContain("initialPlanRetryReport(r, capsuleLatest())");
       // Cache invalidation uses zero-dep reset bridges consolidated in control-api-core
       // so terminal runs never fetch run-decision-actions or install-config-list chunks.

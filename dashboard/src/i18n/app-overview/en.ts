@@ -10,7 +10,7 @@ export const enAppOverview: Record<keyof typeof jaAppOverview, string> = {
   "app.action.review": "Review",
   "app.action.viewResources": "See what it created",
   "app.backToOverview": "Back to overview",
-  "app.gone.body": "The resources it created in your cloud were removed. Its history stays below.",
+  "app.gone.body": "Takosumi no longer manages this app. Check your cloud provider for any remaining resources or charges.",
   "app.gone.title": "This app was uninstalled",
   "app.history.title": "History",
   "app.homeShortcut.add": "Add to device home screen",

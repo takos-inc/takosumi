@@ -26,6 +26,7 @@ import type { InitialRetryOffer, InitialRetryScope } from "../../lib/initial-ret
 import {
   appVersionChangeBusy,
   appViewIncomplete,
+  pendingRecoveryReview,
   primaryProblem,
 } from "../../lib/app-page.ts";
 import { installAttemptHref, uninstallConnectionsHref } from "../../lib/app-url.ts";
@@ -58,6 +59,7 @@ export interface AttentionActions {
   readonly recheckRetry: () => void;
   readonly retryScreen: (problem: CapsuleAppProblem) => void;
   readonly fixConnection: () => void;
+  readonly detach?: () => void;
   readonly fixInterfaceLink: () => void;
   readonly continueInstall: () => void;
   readonly cancelUninstall: () => void;
@@ -226,7 +228,7 @@ export default function AppAttentionSection(props: {
     return review &&
       (props.canUninstall !== false || !isAppRemovalRun(review.runType)) &&
       review.runId !== props.reviewRunId &&
-      (view.state === "installed" || awaitingRemovalReview)
+      (view.state === "installed" || awaitingRemovalReview || pendingRecoveryReview(view))
       ? review
       : undefined;
   };
@@ -364,13 +366,19 @@ export default function AppAttentionSection(props: {
       case "fix_connection":
         if (props.canFixConnection === false) return null;
         return (
-          <Button
-            variant={variant}
-            type="button"
-            onClick={() => props.actions.fixConnection()}
-          >
-            {t(connectionRecoveryCopy(problem.connectionStatus).action)}
-          </Button>
+          <>
+            <Button variant={variant} type="button" onClick={() => props.actions.fixConnection()}>
+              {t(connectionRecoveryCopy(problem.connectionStatus).action)}
+            </Button>
+            <Show when={lead && isPrimary(problem, "fix_connection") && props.actions.detach}>
+              {(detach) => <Button type="button" variant="secondary"
+                busy={props.busyDangerAction === "force_remove"}
+                disabled={(props.busy || props.uninstallBusy) && props.busyDangerAction !== "force_remove"}
+                onClick={() => detach()()}>
+                {t("app.uninstall.forceRemoveCta")}
+              </Button>}
+            </Show>
+          </>
         );
       case "continue_install":
         return (
@@ -439,13 +447,18 @@ export default function AppAttentionSection(props: {
               {(offer) => <div class="ap-retry-offer" data-testid="retry-revision-offer">
                 <p>{t("app.version.retryTarget")} · <bdi>{offer().ref}</bdi></p>
                 <Show when={offer().destination.customerExecutionDestination}
-                  fallback={<p>{t("app.version.retryPrice")}</p>}>
+                  fallback={<>
+                    <p>{t("app.version.retryPrice")}</p>
+                    <details>
+                      <summary>{t("app.version.costDetails")}</summary>
+                      <p>{t("app.version.operatorCostDetails")}</p>
+                    </details>
+                  </>}>
                   {(destination) => <p><bdi>{destination().destinationLabel}</bdi> · {t("app.version.retryOwnPrice")}</p>}
                 </Show>
                 <Button variant={variant} type="button" busy={busy()} disabled={disabled()}
                   onClick={() => props.actions.retry(problem, offer())}>
-                  {t(offer().destination.customerApprovalRequired
-                    ? "app.version.retryCustomer" : "app.version.retryOperator")}
+                  {t("app.version.retryAction")}
                 </Button>
               </div>}
             </Match>
@@ -609,7 +622,8 @@ export default function AppAttentionSection(props: {
     <Show when={visible()}>
       <AppSection
         id="attention"
-        visuallyHiddenTitle={app().state === "needs_attention" && !showUninstallCard() && hasActionableProblem()}
+        visuallyHiddenTitle={app().state === "needs_attention" && !showUninstallCard() &&
+          (hasActionableProblem() || pendingRecoveryReview(app()))}
         title={
           showUninstallCard()
             ? t("app.uninstall.title")

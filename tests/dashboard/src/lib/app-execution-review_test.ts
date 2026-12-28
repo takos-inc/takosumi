@@ -28,15 +28,17 @@ describe("manual app execution review", () => {
     expect(executionReviewFromError(malformed, "retry-initial", "cap_1")).toBeUndefined();
   });
 
-  test("shows the operator cap then sends the same operation only once with its exact header", async () => {
+  test("keeps the operator rates in optional details and sends the approved operation exactly once", async () => {
     const sent: (string | undefined)[] = [];
     let confirmations = 0;
     const result = await withAppExecutionReview({
       action: "retry-initial", capsuleId: "cap_1", isCurrent: () => true,
       confirm: async (options) => {
         confirmations++;
-        expect(options.message).toContain("$0.10");
-        expect(options.message).toContain("$0.01");
+        expect(options.confirmText).not.toContain("$");
+        expect(options.message).not.toContain("$");
+        expect(options.details?.text).toContain("$0.10");
+        expect(options.details?.text).toContain("$0.01");
         expect(options.message?.match(/Takoserver/gu)).toHaveLength(1);
         return true;
       },
@@ -78,9 +80,10 @@ describe("manual app execution review", () => {
     await withAppExecutionReview({
       action: "configuration", capsuleId: "cap_1", isCurrent: () => true,
       confirm: async (options) => {
-        expect(options.message).toContain("$0.20");
-        expect(options.message).toContain("20");
-        expect(options.confirmText).toContain("$0.20");
+        expect(options.message).not.toContain("$");
+        expect(options.confirmText).not.toContain("$");
+        expect(options.details?.text).toContain("$0.20");
+        expect(options.details?.text).toContain("$0.10");
         return true;
       },
       send: async (header) => {

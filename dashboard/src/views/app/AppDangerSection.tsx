@@ -85,6 +85,9 @@ export default function AppDangerSection(props: {
   const forceRemoveBusy = () =>
     ctrl.busyDangerAction?.() === "force_remove" ||
     (ctrl.busyDangerAction === undefined && ctrl.uninstallBusy());
+  const detachBlocked = () =>
+    otherDangerBusy(forceRemoveBusy()) || ctrl.reviewBusy() || ctrl.hasActiveReview() ||
+    ctrl.hasUninstallRecovery() || ctrl.uninstallPlanUnconfirmed() || Boolean(stateIssue());
   const otherDangerBusy = (selfBusy: boolean) => ctrl.uninstallBusy() && !selfBusy;
   const recoveryErrorFallback = (error: unknown, retry: () => void) => (
     <LazySectionError
@@ -97,6 +100,23 @@ export default function AppDangerSection(props: {
     />
   );
 
+  const detach = () => (
+    <Show when={view().applied && ctrl.onForceRemove}>
+      <div class="ap-row-actions" data-testid="app-detach-from-takosumi">
+        <Button
+          variant="secondary"
+          type="button"
+          busy={forceRemoveBusy()}
+          disabled={detachBlocked()}
+          onClick={() => ctrl.onForceRemove?.()}
+        >
+          {t("app.uninstall.forceRemoveCta")}
+        </Button>
+        <p class="ap-muted">{t("app.uninstall.forceRemoveHint")}</p>
+      </div>
+    </Show>
+  );
+
   return (
     <AppSection
       id={props.id ?? "danger"}
@@ -105,12 +125,15 @@ export default function AppDangerSection(props: {
         stateIssue() ? runFailureHint(stateIssue())
           : view().uninstall.mode === "discard"
             ? t("app.uninstall.bodyUnapplied", { name: ctrl.displayName() })
-            : t("app.uninstall.bodyImmediate")
+            : uninstallConnectionNotice() ? undefined : t("app.uninstall.bodyImmediate")
       }
       testId="app-uninstall"
     >
       <Show when={uninstallConnectionNotice()}>
-        {(notice) => <p role="status">{t(notice())}</p>}
+        {(notice) => <>
+          {detach()}
+          <p role="status">{t(notice())}</p>
+        </>}
       </Show>
       <Show when={uninstallImpact()}>
         {(impact) => <p class="ap-muted">{impact()}</p>}
@@ -133,7 +156,8 @@ export default function AppDangerSection(props: {
         )}
       </Show>
       <div class="ap-row-actions">
-        <Show when={uninstallConnectionNotice() === "app.uninstall.connectionUnavailable"}>
+        <Show when={uninstallConnectionNotice() === "app.uninstall.connectionUnavailable" &&
+          appUninstallRecoveryMode(view()) !== "unavailable"}>
           <Button variant="secondary" href={uninstallConnectionsHref(ctrl.capsuleId())}>{t("app.uninstall.viewConnections")}</Button>
         </Show>
         <Show
@@ -186,23 +210,7 @@ export default function AppDangerSection(props: {
           </div>
         </details>
       </Show>
-      <Show when={view().applied && view().uninstall.mode !== "discard" && ctrl.onForceRemove}>
-        <details class="ap-uninstall-schedule-disclosure" data-testid="app-force-remove-options">
-          <summary>{t("app.uninstall.forceRemoveToggle")}</summary>
-          <div class="ap-uninstall-schedule-body">
-            <p class="ap-muted">{t("app.uninstall.forceRemoveHint")}</p>
-            <Button
-              variant="danger"
-              type="button"
-              busy={forceRemoveBusy()}
-              disabled={otherDangerBusy(forceRemoveBusy()) || ctrl.reviewBusy()}
-              onClick={() => ctrl.onForceRemove?.()}
-            >
-              {t("app.uninstall.forceRemoveCta")}
-            </Button>
-          </div>
-        </details>
-      </Show>
+      <Show when={!uninstallConnectionNotice()}>{detach()}</Show>
     </AppSection>
   );
 }

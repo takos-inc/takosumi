@@ -24,7 +24,7 @@ const row = (name: string, state: AppState, withScreen = false): Row => ({
 describe("Home launcher tiles", () => {
   test("a complete Home summary labels known repairs without a detail fetch or launch grant", () => {
     for (const [primaryAction, attention] of [
-      ["fix_connection", "connection"], ["fix_interface_link", "link"],
+      ["review", "review"], ["fix_connection", "connection"], ["fix_interface_link", "link"],
       ["retry_screen", "screen"], ["cancel_uninstall", "removal"],
       ["uninstall_now", "removal"],
     ] as const) {

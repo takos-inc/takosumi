@@ -108,7 +108,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { drizzle, type PgRemoteDatabase } from "drizzle-orm/pg-proxy";
-import { jsonb, pgTable, text, type PgColumn, type PgTable } from "drizzle-orm/pg-core";
+import { alias, jsonb, pgTable, text, type PgColumn, type PgTable } from "drizzle-orm/pg-core";
 import * as pgSchema from "../../adapters/storage/drizzle/schema/postgres.ts";
 import { APP_LIST_SCHEMA_ABSENT_TTL_MS, type AppListViewer } from "../app-ownership/list-visibility.ts";
 import { isMissingOwnershipSchemaError } from "../app-ownership/store.ts";
@@ -8724,13 +8724,19 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         readonly environment: string | null;
         readonly status: string | null;
         readonly epoch: number | string | null;
+        readonly ownerAccountId: string | null;
+        readonly ownershipEpoch: number | string | null;
+        readonly managementState: string | null;
       }>(
         `select id,
                 installation_json as "json",
                 space_id as "workspaceId",
                 environment,
                 status,
-                execution_authority_epoch as "epoch"
+                execution_authority_epoch as "epoch",
+                owner_account_id as "ownerAccountId",
+                ownership_epoch as "ownershipEpoch",
+                management_state as "managementState"
            from takosumi_capsules
           where id = $1
           for update`,
@@ -8978,6 +8984,13 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         transaction,
         persistedWorkspaceId,
       );
+      const workspaceOwnerRows = input.expectedWorkspaceOwnerId === undefined
+        ? undefined
+        : await transaction.query<{ readonly ownerUserId: string | null }>(
+          `select owner_user_id as "ownerUserId"
+             from takosumi_workspaces where id = $1 limit 1`,
+          [persistedWorkspaceId],
+        );
       const bindingRows = await transaction.query<{
         readonly json: unknown;
         readonly id: string;
@@ -9003,13 +9016,19 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         readonly environment: string | null;
         readonly status: string | null;
         readonly epoch: number | string | null;
+        readonly ownerAccountId: string | null;
+        readonly ownershipEpoch: number | string | null;
+        readonly managementState: string | null;
       }>(
         `select id,
                 installation_json as "json",
                 space_id as "workspaceId",
                 environment,
                 status,
-                execution_authority_epoch as "epoch"
+                execution_authority_epoch as "epoch",
+                owner_account_id as "ownerAccountId",
+                ownership_epoch as "ownershipEpoch",
+                management_state as "managementState"
            from takosumi_capsules
           where id = $1
           for update`,
@@ -9077,6 +9096,88 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
             ),
           ),
       );
+      const retired = input.undispatchedDestroy;
+      const failed = alias(pgSchema.runs, "aborted_destroy_apply");
+      const pendingDestroyPlanAbsent = notExists(
+        db.select({ id: pgSchema.runs.id }).from(pgSchema.runs).where(and(
+          eq(pgSchema.runs.capsuleId, input.capsuleId),
+          eq(pgSchema.runs.kind, "destroy_plan"),
+          or(
+            inArray(pgSchema.runs.status, ["queued", "running"]),
+            and(
+              inArray(pgSchema.runs.status, ["waiting_approval", "succeeded"]),
+              retired ? sql`(${and(
+                eq(pgSchema.runs.id, retired.planId),
+                eq(pgSchema.runs.status, "succeeded"),
+                sql`${pgSchema.runs.runJson} ->> 'updatedAt' = ${String(retired.planUpdatedAt)}`,
+                sql`${pgSchema.runs.runJson} ->> 'planDigest' = ${retired.planDigest}`,
+                exists(db.select({ id: failed.id }).from(failed).where(and(
+                  eq(failed.id, retired.attemptId), eq(failed.kind, "destroy_apply"), eq(failed.status, "failed"),
+                  eq(failed.capsuleId, input.capsuleId), eq(failed.workspaceId, expected.workspaceId),
+                  sql`${failed.runJson} ->> 'planRunId' = ${retired.planId}`,
+                  sql`${failed.runJson} ->> 'updatedAt' = ${String(retired.attemptUpdatedAt)}`,
+                ))),
+              )}) IS NOT TRUE` : undefined,
+              sql`${pgSchema.runs.runJson} ->> 'operation' = 'destroy'`,
+              sql`${pgSchema.runs.runJson} ->> 'appliedApplyRunId' IS NULL`,
+              sql`${pgSchema.runs.runJson} ->> 'baseStateGeneration' = COALESCE(${pgSchema.capsules.capsuleJson} ->> 'currentStateGeneration', '0')`,
+              sql`(${pgSchema.runs.runJson} ->> 'capsuleCurrentStateVersionId') IS NOT DISTINCT FROM ${pgSchema.capsules.currentStateVersionId}`,
+              sql`(${pgSchema.runs.runJson} ->> 'capsuleExecutionAuthorityEpoch' IS NULL OR ${pgSchema.runs.runJson} ->> 'capsuleExecutionAuthorityEpoch' = ${pgSchema.capsules.executionAuthorityEpoch}::text)`,
+              sql`(${pgSchema.runs.runJson} ->> 'ownershipEpoch' IS NULL OR ${pgSchema.runs.runJson} ->> 'ownershipEpoch' = ${pgSchema.capsules.ownershipEpoch}::text)`,
+              sql`(${pgSchema.runs.runJson} ->> 'appManagementEpoch' IS NULL OR ${pgSchema.runs.runJson} ->> 'appManagementEpoch' = ${pgSchema.capsules.managementEpoch}::text)`,
+            ),
+          ),
+        )),
+      );
+      const appAuthority = input.expectedAppAuthority;
+      const appAuthorityCurrent = appAuthority === undefined ? true
+        : appAuthority === null
+          ? capsuleRow.ownerAccountId === null &&
+            workspaceOwnerRows?.rows[0]?.ownerUserId === input.expectedWorkspaceOwnerId &&
+            current.ownerAccountId === undefined && current.ownershipEpoch === undefined &&
+            current.managementState === undefined && current.managementEpoch === undefined
+          : capsuleRow.ownerAccountId === appAuthority.ownerAccountId &&
+            Number(capsuleRow.ownershipEpoch) === appAuthority.ownershipEpoch &&
+            capsuleRow.managementState === "active";
+      let appMembershipCurrent = true;
+      if (appAuthority !== null && appAuthority !== undefined &&
+          appAuthority.requireCurrentMembership) {
+        const memberRows = await transaction.query<{ readonly memberJson: unknown }>(
+          `select member_json as "memberJson"
+             from takosumi_workspace_members
+            where workspace_id = $1 and account_id = $2 and status = 'active'
+            for update`,
+          [input.expected.workspaceId, appAuthority.ownerAccountId],
+        );
+        const member = memberRows.rows[0]
+          ? parseRow({ json: memberRows.rows[0].memberJson }) as {
+            readonly workspaceId?: unknown;
+            readonly accountId?: unknown;
+            readonly status?: unknown;
+            readonly roles?: unknown;
+          }
+          : undefined;
+        appMembershipCurrent = member?.workspaceId === input.expected.workspaceId &&
+          member.accountId === appAuthority.ownerAccountId && member.status === "active" &&
+          Array.isArray(member.roles) &&
+          (member.roles.includes("owner") || member.roles.includes("admin"));
+      }
+      const appMembershipFence = input.expectedAppAuthority === undefined ||
+        input.expectedAppAuthority === null ||
+        !input.expectedAppAuthority.requireCurrentMembership
+        ? sql`true`
+        : exists(db.select({ one: sql`1` }).from(pgSchema.workspaceMembers).where(and(
+          eq(pgSchema.workspaceMembers.workspaceId, input.expected.workspaceId),
+          eq(pgSchema.workspaceMembers.accountId, input.expectedAppAuthority.ownerAccountId),
+          eq(pgSchema.workspaceMembers.status, "active"),
+          sql`${pgSchema.workspaceMembers.memberJson} ->> 'accountId' = ${pgSchema.workspaceMembers.accountId}`,
+          sql`${pgSchema.workspaceMembers.memberJson} ->> 'workspaceId' = ${pgSchema.workspaceMembers.workspaceId}`,
+          sql`${pgSchema.workspaceMembers.memberJson} ->> 'status' = 'active'`,
+          or(
+            sql`(${pgSchema.workspaceMembers.memberJson}::jsonb -> 'roles') @> '["owner"]'::jsonb`,
+            sql`(${pgSchema.workspaceMembers.memberJson}::jsonb -> 'roles') @> '["admin"]'::jsonb`,
+          ),
+        )));
       const bindingSlotFence = binding === undefined
         ? notExists(
             db
@@ -9130,6 +9231,10 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         current.currentStateVersionId !== expected.currentStateVersionId ||
         current.currentStateGeneration !== expected.currentStateGeneration ||
         current.status !== expected.status ||
+        (input.expectedReview !== undefined &&
+          (current.installConfigId !== input.expectedReview.installConfigId ||
+           current.updatedAt !== input.expectedReview.updatedAt)) ||
+        !appAuthorityCurrent || !appMembershipCurrent ||
         (binding !== undefined && (!providerBindingSetTargetsCapsule(binding, current) ||
           !bindingRow ||
           bindingRow.id !== binding.id ||
@@ -9177,6 +9282,27 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
             expectedCompatibilityReport,
             expectedCompatibilityStatus,
             applyInFlightAbsent,
+            pendingDestroyPlanAbsent,
+            input.expectedReview === undefined ? sql`true` : and(
+              eq(pgSchema.capsules.installConfigId, input.expectedReview.installConfigId),
+              eq(pgSchema.capsules.updatedAt, input.expectedReview.updatedAt),
+              sql`${pgSchema.capsules.capsuleJson} ->> 'installConfigId' = ${input.expectedReview.installConfigId}`,
+              sql`${pgSchema.capsules.capsuleJson} ->> 'updatedAt' = ${input.expectedReview.updatedAt}`,
+            ),
+            input.expectedAppAuthority === undefined ? sql`true`
+              : input.expectedAppAuthority === null ? and(
+                isNull(pgSchema.capsules.ownerAccountId),
+                sql`${pgSchema.capsules.capsuleJson} ->> 'ownerAccountId' IS NULL`,
+                sql`${pgSchema.capsules.capsuleJson} ->> 'ownershipEpoch' IS NULL`,
+                sql`${pgSchema.capsules.capsuleJson} ->> 'managementState' IS NULL`,
+                sql`${pgSchema.capsules.capsuleJson} ->> 'managementEpoch' IS NULL`,
+              )
+              : and(
+                eq(pgSchema.capsules.ownerAccountId, input.expectedAppAuthority.ownerAccountId),
+                eq(pgSchema.capsules.ownershipEpoch, input.expectedAppAuthority.ownershipEpoch),
+                eq(pgSchema.capsules.managementState, "active"),
+              ),
+            appMembershipFence,
             bindingSlotFence,
           ),
         )

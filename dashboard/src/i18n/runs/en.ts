@@ -43,7 +43,7 @@ export const enRuns: Record<keyof typeof jaRuns, string> = {
   "run.connections.statusResolved": "Ready",
   "run.connections.title": "Connected accounts",
   "run.cost.loading": "Checking costs…",
-  "run.deploy": "Allow and apply",
+  "run.deploy": "Apply changes",
   "run.deployBlocked": "Can't apply",
   "run.deploying": "Applying…",
   "run.destructiveConfirm": "Run destructive changes anyway",

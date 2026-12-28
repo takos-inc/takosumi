@@ -90,6 +90,7 @@ import type {
 } from "takosumi-contract/connections";
 import type {
   CapsulePlanCreationFence,
+  CommitCapsuleForceRemovalInput,
   WorkspaceManagementAuthority,
 } from "../../../core/domains/deploy-control/store.ts";
 import type { CompatibilityCheckManagementContext, EnsureOwnedSourceRequest } from "../../../core/domains/sources/mod.ts";
@@ -463,6 +464,8 @@ export interface ControlPlaneOperations {
       id: string,
       reason: string,
       expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
+      reviewed?: Pick<Capsule, "currentStateVersionId" | "currentStateGeneration" | "installConfigId" | "updatedAt">,
+      owner?: Pick<CommitCapsuleForceRemovalInput, "expectedAppAuthority" | "expectedWorkspaceOwnerId">,
     ): Promise<Capsule>;
     /** Stage one of a two-stage uninstall; absent on hosts without it. */
     scheduleCapsuleUninstall?(

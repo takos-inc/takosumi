@@ -589,9 +589,13 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
           <Match when={attempt.paidReplacementPending()}>
             <section class="iv-workbench" data-testid="install-paid-replacement-review">
               <h2 data-stage-heading tabindex="-1">{t("installStore.executionConsentTitle")}</h2>
-              <p>{t("installStore.runnerOperatorCost")}</p>
-              <p>{t("installStore.executionConsentCap")}</p>
-              <p>{t("installStore.executionConsentHint")}</p>
+              <p>{t("installStore.runnerOperatorSummary")}</p>
+              <details class="iv-disclosure">
+                <summary>{t("installStore.executionCostDetails")}</summary>
+                <p>{t("installStore.runnerOperatorCost")}</p>
+                <p>{t("installStore.executionConsentCap")}</p>
+                <p>{t("installStore.executionConsentHint")}</p>
+              </details>
               <Show when={paidReviewProblem()}>{(reason) =>
                 <p role="alert">{t(executionReviewProblemKey(reason()))}</p>}</Show>
               <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>

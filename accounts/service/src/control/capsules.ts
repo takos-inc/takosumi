@@ -387,6 +387,18 @@ export async function handleCapsules(
           { reason: "capsule_uninstall_requester_unavailable" },
         );
       }
+      // A legacy workspace can acquire an app owner or change hands while
+      // this request is in flight. Bind either decision to the atomic commit.
+      if (auth.authority === "app") {
+        if (auth.access.role !== "owner" || auth.access.ownerAccountId !== actor) {
+          return errorJson("forbidden", "Only the app owner can remove it.", 403, request);
+        }
+      } else {
+        const workspace = await operations.workspaces.getWorkspace(capsule.workspaceId);
+        if (workspace.id !== capsule.workspaceId || workspace.ownerUserId !== actor) {
+          return errorJson("forbidden", "Only the workspace owner can remove this app.", 403, request);
+        }
+      }
       const forceRemove = operations.capsules.forceRemoveCapsule;
       if (typeof forceRemove !== "function") {
         throw new OpenTofuControllerError(
@@ -403,11 +415,30 @@ export async function handleCapsules(
         );
         return json({ capsule: publicCapsule(capsule), alreadyDeleted: true });
       }
+      const body = await readOptionalJsonObject(request);
+      if (!body) return errorJson("invalid_request", "Invalid removal request.", 400, request);
+      // Existing clients send no body. A dashboard click is bound to the
+      // exact version the owner saw, including a change during admission.
+      if (Object.keys(body).length && (
+        Object.keys(body).length !== 4 ||
+        body.expectedStateVersionId !== (capsule.currentStateVersionId ?? null) ||
+        body.expectedStateGeneration !== capsule.currentStateGeneration ||
+        body.expectedInstallConfigId !== capsule.installConfigId ||
+        body.expectedUpdatedAt !== capsule.updatedAt
+      )) return errorJson("failed_precondition", "The app changed before removal.", 409,
+        request, { "cache-control": "no-store" }, { reason: "capsule_lifecycle_busy" });
       const updated = await forceRemove.call(
         operations.capsules,
         capsule.id,
         "owner requested force removal without remote destroy",
         requireCapturedManagement(),
+        capsule,
+        auth.authority === "app"
+          ? { expectedAppAuthority: {
+            ownerAccountId: actor, ownershipEpoch: auth.access.ownershipEpoch,
+            requireCurrentMembership: ctx.session.requireCurrentMembership === true,
+          } }
+          : { expectedAppAuthority: null, expectedWorkspaceOwnerId: actor },
       );
       return json({ capsule: publicCapsule(updated), forceRemoved: true });
     }

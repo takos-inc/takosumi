@@ -107,6 +107,30 @@ describe("Wave 12A.1: AppManagePage + AppManageWorkspace + AppDangerSection Conf
     expect(danger).toContain("otherDangerBusy(forceRemoveBusy())");
     expect(danger).not.toContain("disabled={ctrl.uninstallBusy() ||");
   });
+
+  test("cloud-detached management removal stays available at the danger entry and remains guarded", () => {
+    const actions = read("views/app/app-uninstall-actions.ts");
+    const flow = read("views/app/AppUninstallFlow.tsx");
+    expect(danger).toContain('when={view().applied && ctrl.onForceRemove}');
+    expect(danger).toContain('data-testid="app-detach-from-takosumi"');
+    expect(danger).toContain("disabled={detachBlocked()}");
+    expect(danger).toContain("ctrl.hasActiveReview()");
+    expect(danger).toContain("ctrl.hasUninstallRecovery()");
+    expect(danger).not.toContain('data-testid="app-force-remove-options"');
+    expect(flow).not.toContain('t("app.uninstall.forceRemoveCta")');
+    const detach = actions.slice(
+      actions.indexOf("export async function executeForceRemoveCapsule("),
+      actions.indexOf("export async function executeConfirmAndUninstall("),
+    );
+    expect(detach).toContain("!ctx.isOwner()");
+    expect(detach).toContain("appRemovalStateIssue(shown)");
+    expect(detach).toContain("ctx.uninstallRecovery()");
+    expect(detach).toContain("ctx.confirm({");
+    expect(detach).toContain("await forceRemoveCapsule(inst.id");
+    expect(detach).toContain("ctx.leaveDetachedApp()");
+    expect(detach).not.toContain("ctx.leaveRemovedApp()");
+    expect(detach).not.toContain("readRemovalOffer(");
+  });
 });
 
 describe("Wave 12A.2: AppManageWorkspace dismissPlan guards, reviewDrift isCurrent, and #app-review focus", () => {

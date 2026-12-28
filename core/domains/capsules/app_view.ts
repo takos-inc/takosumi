@@ -89,6 +89,8 @@ export interface CapsuleAppFacts {
   readonly capsule: CapsuleFacts;
   /** The newest lifecycle Run ({@link CAPSULE_APP_LIFECYCLE_RUN_TYPES}). */
   readonly latestRun?: CapsuleAppLatestRun;
+  /** A fresh rollback Plan for this exact current State, verified by the reader. */
+  readonly currentStateReviewRunId?: string;
   /**
    * An install or revision coordinator bound to this Capsule is still
    * preparing its Plan (no Plan Run yet; an install attempt only for a
@@ -514,7 +516,14 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
       problems.push(runProblem(latestFailed));
     }
   }
-  if (capsule.status === "error" && !latestFailed) {
+  // A retained partial State keeps the Capsule in error until a new Apply
+  // succeeds. If a recovery Plan is already available, show that review
+  // instead of inviting another billed attempt. No approval is inferred.
+  const recoveryReview = applied && capsule.status === "error" &&
+    review?.type === "plan" && review.id === facts.currentStateReviewRunId &&
+    review.policyStatus !== "deny" && review.origin?.kind === "rollback" &&
+    review.origin.stateVersionId === capsule.currentStateVersionId;
+  if (capsule.status === "error" && !latestFailed && !recoveryReview && !inFlight && !preparing) {
     problems.push({ code: "capsule_error", severity: "error" });
   }
   if (applied && facts.screenFailure) {
@@ -567,6 +576,7 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
       sorted,
     );
   }
+  if (recoveryReview) return status("needs_attention", "review", sorted);
   if (!applied) {
     const incomplete = sorted.some((problem) => problem.code === "install_incomplete");
     return status("installing", review ? "review" : incomplete ? "continue_install" : "none", sorted);

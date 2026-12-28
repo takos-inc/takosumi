@@ -848,7 +848,8 @@ function HomeAppTile(props: {
     }
     switch (props.app.attention) {
       case "removal": return { label: "apps.state.removalBlocked" as const, kind: "alert" };
-      case "connection": return { label: "apps.state.reconnect" as const, kind: "alert" };
+      case "review": return { label: "apps.state.review" as const, kind: "info" };
+      case "connection": return { label: "apps.state.reconnect" as const, kind: "warn" };
       case "link": return { label: "apps.state.checkLink" as const, kind: "alert" };
       case "screen": return { label: "apps.state.checkScreen" as const, kind: "alert" };
       case "sign_in": return { label: "apps.state.signInChanged" as const, kind: "alert" };

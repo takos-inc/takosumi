@@ -84,6 +84,12 @@ test("execution costs describe the selected cloud without selling a separate Run
       expect(text.match(/\$2/gu)).toHaveLength(1);
     }
     expect(install["installStore.runnerCustomerCost"]).not.toContain("Takoserver");
+    for (const key of ["installStore.installNowButton", "installStore.combinedButton",
+      "installStore.executionConsentButton", "installStore.planExecutionConsentButton"] as const) {
+      expect(install[key]).not.toMatch(/\$|cap|limit|上限|承認/iu);
+    }
+    expect(install["installStore.runnerOperatorSummary"]).toContain("Takoserver");
+    expect(install["installStore.runnerOperatorSummary"]).not.toContain("$");
     expect(install["installStore.combinedCap"]).toContain("Takoserver");
     for (const price of [install["installStore.allInCap"], install["installStore.combinedCap"]]) {
       const terms = price + install["installStore.installPriceParts"] + install["installStore.planSharedBase"];

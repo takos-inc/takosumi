@@ -286,8 +286,7 @@ describe("installed app page", () => {
   });
 
   test("paid version discovery names the work before it starts and retains the current review", () => {
-    expect(version).toContain('props.operatorApprovalRequired ? t("app.version.checkOperator")');
-    expect(version).toContain('props.customerRunnerDestination ? t("app.version.checkCustomer")');
+    expect(version).toContain('props.operatorApprovalRequired || props.customerRunnerDestination ? t("app.version.check")');
     expect(version).toContain('t("app.version.operatorCostApproval")');
     expect(version).toContain('t("app.version.runnerCostApproval")');
     expect(workspace).toContain("resolvePinnedStableRevisionTarget(version.repository.url, version.current.commit)");

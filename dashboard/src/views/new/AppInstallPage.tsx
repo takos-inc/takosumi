@@ -19,6 +19,7 @@ import {
   Switch,
 } from "solid-js";
 import { A, useLocation, useNavigate } from "@solidjs/router";
+import { Portal } from "solid-js/web";
 import {
   ArrowLeft,
   ArrowRight,
@@ -854,11 +855,12 @@ export default function AppInstallPage(props: {
 
   const installIntent = () => JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
     selectedSourceAuth()?.id, choosingStoreConfiguration(), runnerProfile()]);
-  // The price lookup never authorizes work. Render the terms before the
-  // first click and bind that click to the exact visible app, cost and payer.
+  // The price lookup never authorizes work. Bind the click to the exact app,
+  // cost and payer even when optional install settings remain closed.
   // The default action names its deployment Host. Choosing a different
   // connection keeps the execution quote, but does not opt into auto-create.
   const [chooseDeployment, setChooseDeployment] = createSignal(false);
+  const [installSettingsMount, setInstallSettingsMount] = createSignal<HTMLElement>();
   const [outdatedReview, setOutdatedReview] = createSignal<string>();
   const stableReview = () => {
     const stable = storeReview()?.stable;
@@ -1774,44 +1776,58 @@ export default function AppInstallPage(props: {
                     {t("installStore.runnerReadOnly")}
                   </p>
                 </Show>
-                <Show when={!runnerSettingsLoading() && !missingRunner() && !activeExecutionOffer() && !paidReadOnly() && restoredRunner()}>
-                  {(profile) => <p role="status" class="iv-setup-note" data-testid="runner-settings-restored">
-                    {t("installStore.runnerProfile")} · <bdi style={{ "overflow-wrap": "anywhere" }}>{profile().label}</bdi>
-                    <Show when={profile().compute}>
-                      <br />{t(profile().compute === "operator" ? "installStore.runnerOperatorCost" : "installStore.runnerCustomerCost")}
+                <Show when={stage() === "candidate" ? installSettingsMount() : undefined}>
+                  {(mount) => <Portal mount={mount()}>
+                    <Show when={!runnerSettingsLoading() && !missingRunner() && !activeExecutionOffer() && !paidReadOnly() && restoredRunner()}>
+                      {(profile) => <p class="iv-setup-note" data-testid="runner-settings-restored">
+                        {t("installStore.runnerProfile")} · <bdi style={{ "overflow-wrap": "anywhere" }}>{profile().label}</bdi>
+                        <Show when={profile().compute}>
+                          <br />{t(profile().compute === "operator" ? "installStore.runnerOperatorSummary" : "installStore.runnerCustomerCost")}
+                        </Show>
+                      </p>}
                     </Show>
-                  </p>}
+                    <Show when={customerDestination()}>
+                      {(destination) => <p class="iv-setup-note" data-testid="install-customer-execution-consent">
+                        {t("installStore.runnerProfile")} · <bdi>{destination().label}</bdi><br />
+                        {t("installStore.runnerCustomerCost")}
+                      </p>}
+                    </Show>
+                    <Show when={activeExecutionOffer()}>
+                      {(offer) => <div class="iv-install-settings-content" data-testid="install-execution-settings">
+                        <div class="iv-destination-row">
+                          <h3>{t(offer().createWhenReady ? "installStore.combinedTitle"
+                            : chooseDeployment() ? "installStore.chooseAfterPreparation" : "installStore.executionConsentTitle")}</h3>
+                          <Show when={offer().totalInstallMaximumMicros === 200_000 && reviewedStoreInstall()}>
+                            <button type="button" class="iv-destination-switch" disabled={verifyingInstalled()}
+                              onClick={() => setChooseDeployment(!chooseDeployment())}>
+                              {t(chooseDeployment() ? "installStore.useSameHost" : "installStore.chooseOtherHost")}
+                            </button>
+                          </Show>
+                        </div>
+                        <p>{t("installStore.runnerProfile")} · <bdi>{offer().label}</bdi></p>
+                        <p>{t("installStore.runnerOperatorSummary")}</p>
+                        <Show when={offer().createWhenReady}><p>{t("installStore.createIfReady")}</p></Show>
+                        <p id="iv-preparation-price">{t(offer().createWhenReady ? "installStore.allInCap" :
+                          offer().totalInstallMaximumMicros === 200_000
+                          ? "installStore.combinedCap" : "installStore.executionConsentCap")}</p>
+                        <Show when={!offer().createWhenReady}>
+                          <p id="iv-install-price">{t(offer().totalInstallMaximumMicros === 200_000
+                            ? "installStore.combinedHint" : "installStore.executionConsentHint")}</p>
+                        </Show>
+                        <Show when={offer().createWhenReady}><p>{t("installStore.installPriceParts")}</p></Show>
+                        <p>{t("installStore.planSharedBase")}</p>
+                      </div>}
+                    </Show>
+                  </Portal>}
                 </Show>
-                <Show when={customerDestination()}>
-                  {(destination) => <p class="iv-setup-note" data-testid="install-customer-execution-consent">
-                    {t("installStore.runnerProfile")} · <bdi>{destination().label}</bdi><br />
+                <Show when={customerDestination()?.approvalRequired && !billingReadOnly()}>
+                  <p class="iv-setup-note" data-testid="install-customer-approval-required">
+                    {t("installStore.runnerProfile")} · <bdi>{customerDestination()!.label}</bdi><br />
                     {t("installStore.runnerCustomerCost")} {t("installStore.runnerCustomerApproval")}
-                    <Show when={destination().approvalRequired && billingReadOnly()}>
-                      <br />{t("installStore.runnerReadOnly")}
-                    </Show>
-                  </p>}
+                  </p>
                 </Show>
                 <Show when={activeExecutionOffer()}>
-                  {(offer) => <section class="install-status-notice iv-execution-consent" data-testid="install-execution-consent">
-                    <div class="iv-destination-row">
-                      <h3>{t(offer().createWhenReady ? "installStore.combinedTitle"
-                        : chooseDeployment() ? "installStore.chooseAfterPreparation" : "installStore.executionConsentTitle")}</h3>
-                      <Show when={offer().totalInstallMaximumMicros === 200_000 && reviewedStoreInstall()}>
-                        <button type="button" class="iv-destination-switch" disabled={verifyingInstalled()}
-                          onClick={() => setChooseDeployment(!chooseDeployment())}>
-                          {t(chooseDeployment() ? "installStore.useSameHost" : "installStore.chooseOtherHost")}
-                        </button>
-                      </Show>
-                    </div>
-                    <Show when={offer().label !== "Takoserver"}>
-                      <p>{t("installStore.runnerProfile")} · <bdi>{offer().label}</bdi></p>
-                    </Show>
-                    <p id="iv-preparation-price">{t(offer().createWhenReady ? "installStore.allInCap" :
-                      offer().totalInstallMaximumMicros === 200_000
-                      ? "installStore.combinedCap" : "installStore.executionConsentCap")}</p>
-                    <p id="iv-install-price">{t(offer().createWhenReady ? "installStore.createIfReady" :
-                      offer().totalInstallMaximumMicros === 200_000
-                      ? "installStore.combinedHint" : "installStore.executionConsentHint")}</p>
+                  {(offer) => <section class="iv-execution-consent" data-testid="install-execution-consent">
                     <Show when={offer().createWhenReady && offer().installerMcp}>
                       <p id="iv-installer-mcp-consent" data-testid="install-installer-mcp-consent">
                         {t("installStore.installerMcpConsent")}
@@ -1820,16 +1836,10 @@ export default function AppInstallPage(props: {
                     <Show when={existingApps().length > 0 || related().length > 0 || partialInventory()}>
                       <p>{t("installStore.installAnotherHint")}</p>
                     </Show>
-                    <details class="wb-disclosure">
-                      <summary>{t("installStore.executionCostDetails")}</summary>
-                      <Show when={offer().createWhenReady}><p>{t("installStore.installPriceParts")}</p></Show>
-                      <p>{t("installStore.planSharedBase")}</p>
-                    </details>
                     <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
                       <Button type="button" variant="primary" busy={verifyingInstalled()} disabled={!canStartInstall() || verifyingInstalled()}
                         aria-describedby={offer().createWhenReady && offer().installerMcp
-                          ? "iv-preparation-price iv-install-price iv-installer-mcp-consent"
-                          : "iv-preparation-price iv-install-price"}
+                          ? "iv-installer-mcp-consent" : undefined}
                         onClick={() => install(offer().separateFrom, undefined, offer())}>
                         {t(offer().createWhenReady ? "installStore.installNowButton" :
                           offer().totalInstallMaximumMicros === 200_000
@@ -1867,8 +1877,7 @@ export default function AppInstallPage(props: {
                             >
                               {partialInventory() && !needsFreshInstalledBeforeStart()
                                 ? t("installStore.installSeparate")
-                                : candidateCommit() && ref().trim() === candidateCommit()
-                                  ? t("installStore.reviewCandidateSettings") : t("installStore.prepare")}
+                                : t("installStore.prepare")}
                             </Button>
                           </div>
                           <Show when={partialInventory() && !needsFreshInstalledBeforeStart()}>
@@ -1963,11 +1972,12 @@ export default function AppInstallPage(props: {
             }}
           >
             <summary>
-              <span>{t("installStore.detailsDisclosure")}</span>
-              <strong>{versionSummary()}</strong>
+              <span>{t("installStore.installSettings")}</span>
               <ChevronDown size={16} aria-hidden="true" />
             </summary>
             <div class="iv-choice-content">
+              <div ref={setInstallSettingsMount} />
+              <p class="iv-muted">{t("installStore.versionLabel")} · {versionSummary()}</p>
               <Show when={fromStore()}>
                 <div class="iv-version-modes" role="group" aria-label={t("installStore.versionLabel")}>
                   <Button type="button" size="sm" variant="ghost" aria-pressed={!ref().trim()}

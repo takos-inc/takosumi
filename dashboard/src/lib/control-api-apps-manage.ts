@@ -408,11 +408,19 @@ export async function abandonUnappliedCapsule(
 
 export async function forceRemoveCapsule(
   capsuleId: string,
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent"> & { readonly expected?: Capsule } = {},
 ): Promise<DeleteCapsuleResult> {
+  const { expected, isCurrent } = options;
+  if (expected && expected.id !== capsuleId)
+    throw new ControlApiError(409, "capsule_lifecycle_busy", "The app changed before removal.");
   return await controlFetch<DeleteCapsuleResult>(
     `${BASE}/capsules/${encodeURIComponent(capsuleId)}/force-remove`,
-    { method: "POST", ...options },
+    { method: "POST", isCurrent, ...(expected ? { body: {
+      expectedStateVersionId: expected.currentStateVersionId ?? null,
+      expectedStateGeneration: expected.currentStateGeneration,
+      expectedInstallConfigId: expected.installConfigId,
+      expectedUpdatedAt: expected.updatedAt,
+    } } : {}) },
   );
 }
 

@@ -62,6 +62,10 @@ export async function withAppExecutionReview<T>(request: AppExecutionReviewReque
         ? t(review.action === "configuration" ? "executionReview.operatorConfiguration" : "executionReview.operator",
           { action: actionName, destination })
         : t("executionReview.customer", { action: actionName, destination }),
+      ...(review.computeProvider === "operator" ? { details: {
+        label: t("executionReview.details"),
+        text: t(review.action === "configuration" ? "executionReview.configurationRate" : "executionReview.standardRate"),
+      } } : {}),
       confirmText: t(review.computeProvider === "operator"
         ? review.action === "configuration"
           ? "executionReview.confirmOperatorConfiguration" : "executionReview.confirmOperator"

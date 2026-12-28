@@ -10,6 +10,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  For,
   on,
   onCleanup,
   Show,
@@ -63,6 +64,7 @@ import { AppExecutionReviewCancelled } from "../../lib/app-execution-review.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
 import { appPageHref } from "../../lib/app-url.ts";
 import { runStatusLabel } from "../../lib/labels.ts";
+import { planResourceDisplayLabel, planResourceName } from "../../lib/run-plan-resources.ts";
 import {
   stateVersionReadinessAfterApply,
   type StateVersionReadiness,
@@ -173,6 +175,7 @@ interface Props {
   readonly onDiscard?: () => Promise<void>;
   /** Defaults to the first install. */
   readonly purpose?: ReviewPurpose;
+  readonly recoveringSavedState?: boolean;
   /** Closes a review that can no longer be applied (failed or blocked). */
   readonly onClose?: () => void;
   /**
@@ -936,11 +939,18 @@ export default function InstallExecution(props: Props) {
   const summary = createMemo(() => reviewSummary(runLatest()));
   // A removal always needs the explicit confirmation, whatever its counts say.
   const destructive = createMemo(() => reviewNeedsConfirmation(runLatest(), props.purpose));
-  const hasReplace = () =>
-    (runLatest()?.planResources ?? []).some((resource) =>
+  const replacementCount = createMemo(() =>
+    (runLatest()?.planResources ?? []).filter((resource) =>
       resource.actions?.includes("replace") ||
       (resource.actions?.includes("delete") && resource.actions?.includes("create")),
-    );
+    ).length);
+  const hasReplace = () => replacementCount() > 0;
+  const recoveringInstall = () => {
+    const current = runLatest();
+    return (props.recoveringSavedState || isInstall()) &&
+      current?.type === "plan" && current.origin?.kind === "rollback" &&
+      current.baseStateGeneration === 1 && current.applyExpected?.currentStateVersionId === current.origin.stateVersionId;
+  };
   const planReady = () => {
     const latest = runLatest();
     return (
@@ -1372,7 +1382,11 @@ export default function InstallExecution(props: Props) {
     lastInstallProgressOwned?.(false);
   });
   const executionTitle = (current: Run) => {
-    if (!isApplyRun(current.type)) return t(copy().title);
+    if (!isApplyRun(current.type)) {
+      if (recoveringInstall() && planReady()) return t("installStore.recoveryTitle");
+      if (current.status === "running" || current.status === "queued") return t(copy().loading);
+      return t(copy().title);
+    }
     if (failed()) return t(copy().failed);
     if (readinessFailure()) return t("installStore.readinessFailedTitle");
     if (readinessPaused()) return t("installStore.readinessPausedTitle");
@@ -1466,9 +1480,9 @@ export default function InstallExecution(props: Props) {
 
   const resourceDetails = (current: () => NonNullable<ReturnType<typeof runLatest>>) => (
     <details class="iv-disclosure iv-resource-disclosure" data-testid="install-resource-details"
-      open={!isInstall() || destructive() || (summary()?.change ?? 0) > 0}>
+      open={!recoveringInstall() && (!isInstall() || destructive() || (summary()?.change ?? 0) > 0)}>
       <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>
-      <Show when={isReviewRun(current().type)}>{changeCounts()}</Show>
+      <Show when={!recoveringInstall() && isReviewRun(current().type)}>{changeCounts()}</Show>
       <Show when={reviewedPlanRunId()}>
         <section data-testid="install-plan-resources">
           <PlanResourceList resources={current().planResources ?? []} sortByAction />
@@ -1479,8 +1493,9 @@ export default function InstallExecution(props: Props) {
 
   const showInstallCostBlock = () => {
     if (!reviewedPlanRunId()) return false;
-    if (!isInstall()) return true;
+    if (!isInstall() && !recoveringInstall()) return true;
     const state = costState();
+    if (recoveringInstall() && state?.kind === "not_applicable" && !costIsBlocked()) return false;
     if (!state) return !autoApplyingTransition();
     return Boolean(runCostDisplayHasContent(state) || costLine(state));
   };
@@ -1574,12 +1589,14 @@ export default function InstallExecution(props: Props) {
               <p>
                 {isApplyRun(current().type)
                   ? t(copy().applyingHint)
-                  : t(copy().hint)}
+                  : current().status === "running" || current().status === "queued"
+                    ? t(copy().loadingHint)
+                    : recoveringInstall() && planReady() ? t("installStore.resumeHint") : t(copy().hint)}
               </p>
             )}
           </Show>
         </div>
-        <Show when={showVisibleReviewHead() ? runLatest() : undefined}>
+        <Show when={showVisibleReviewHead() && !recoveringInstall() ? runLatest() : undefined}>
           {(current) => (
             <Badge
               tone={installRunStatusTone(
@@ -1697,8 +1714,11 @@ export default function InstallExecution(props: Props) {
                 "iv-decision-ordinary": isInstall() && planReady() && !destructive() && !costIsBlocked(),
                 "iv-execution-contents": true,
               }}>
-                <Show when={isInstall() && isReviewRun(current().type)}>
-                  {props.installTarget}
+                <Show when={isInstall() && isReviewRun(current().type) && props.installTarget}>
+                  {placeDetails(<details class="iv-disclosure" data-testid="install-destination-settings">
+                    <summary>{t("run.retrySettings")}<ChevronDown size={16} aria-hidden="true" /></summary>
+                    {props.installTarget}
+                  </details>)}
                 </Show>
                 <Show when={runnerReview()}>
                   {(review) => <aside class="iv-setup-note" data-testid="update-runner-review">
@@ -1710,7 +1730,7 @@ export default function InstallExecution(props: Props) {
                     </Show>
                   </aside>}
                 </Show>
-                <Show when={props.reviewContext && isReviewRun(current().type) &&
+                <Show when={!recoveringInstall() && props.reviewContext && isReviewRun(current().type) &&
                   (reviewedPlanRunId() || current().status === "waiting_approval")}>
                   {props.reviewContext?.(current())}
                 </Show>
@@ -1750,7 +1770,11 @@ export default function InstallExecution(props: Props) {
                   </section>
                 </Show>
 
-                <Show when={isReviewRun(current().type) && (summary() || reviewedPlanRunId()) && (!isInstall() || destructive() || (summary()?.change ?? 0) > 0)}>{resourceDetails(current)}</Show>
+                <Show when={!recoveringInstall() && isReviewRun(current().type) && (summary() || reviewedPlanRunId()) && (!isInstall() || destructive() || (summary()?.change ?? 0) > 0)}>{resourceDetails(current)}</Show>
+                <Show when={recoveringInstall() && isReviewRun(current().type) && (summary() || reviewedPlanRunId())}>
+                  {changeCounts()}
+                  {resourceDetails(current)}
+                </Show>
                 <Show when={current().status === "waiting_approval" && !props.blockedReasonId ? props.blockedReason : undefined}>
                   {(reason) => (
                     <p class="iv-apply-reason" id="iv-approve-outdated" role="status">{reason()}</p>
@@ -1785,9 +1809,22 @@ export default function InstallExecution(props: Props) {
                     <div class="iv-review-warning">
                       <ShieldAlert size={20} aria-hidden="true" />
                       <div>
-                        <strong>{t("installStore.confirmTitle")}</strong>
-                        <p>{t(isInstall() && !summary()
+                        <strong>{hasReplace()
+                          ? t("installStore.replaceTitle", { count: String(replacementCount()) })
+                          : t("installStore.confirmTitle")}</strong>
+                        <p>{t(hasReplace() ? "installStore.replaceRisk" : isInstall() && !summary()
                           ? "installStore.confirmUnknown" : "installStore.confirmHint")}</p>
+                        <Show when={hasReplace()}>
+                          <ul class="iv-replacement-list" data-testid="replacement-targets">
+                            <For each={(current().planResources ?? []).filter((resource) =>
+                              resource.actions.includes("replace") ||
+                              (resource.actions.includes("delete") && resource.actions.includes("create")))}>
+                              {(resource) => <li><bdi>{planResourceDisplayLabel(resource)}</bdi>
+                                <Show when={planResourceName(resource)}>{(name) => <> · <bdi>{name()}</bdi></>}</Show>
+                              </li>}
+                            </For>
+                          </ul>
+                        </Show>
                         <Checkbox
                           checked={confirmed()}
                           onChange={(event) => setConfirmed(event.currentTarget.checked)}
@@ -1804,7 +1841,7 @@ export default function InstallExecution(props: Props) {
                   <div class="iv-action-row">
                     <Button
                       type="button"
-                      variant="primary"
+                      variant={destructive() ? "danger" : "primary"}
                       size="lg"
                       busy={applying()}
                       disabled={applyUnconfirmed() || discarding() || !canApplyWithCost() || (destructive() && !confirmed())}
@@ -1829,7 +1866,7 @@ export default function InstallExecution(props: Props) {
 
               </div>
             </Show>
-            <Show when={isReviewRun(current().type) && (summary() || reviewedPlanRunId()) && isInstall() && !destructive() && (summary()?.change ?? 0) === 0}>
+            <Show when={!recoveringInstall() && isReviewRun(current().type) && (summary() || reviewedPlanRunId()) && isInstall() && !destructive() && (summary()?.change ?? 0) === 0}>
               {placeDetails(resourceDetails(current))}
             </Show>
 

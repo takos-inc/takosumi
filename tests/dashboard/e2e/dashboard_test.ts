@@ -788,7 +788,8 @@ test.describe("Takosumi dashboard browser surface", () => {
     const offer = page.getByTestId("initial-retry-offer");
     await expect(offer).toContainText("Takoserver");
     expect(capture).toEqual(["read"]);
-    await offer.getByRole("button", { name: "Review again for up to $0.10" }).click();
+    expect(await offer.innerText()).not.toMatch(/Takoserver|\$0\./u);
+    await offer.getByRole("button", { name: "Resume", exact: true }).click();
     await expect.poll(() => capture).toEqual(["read", "confirm:" + reviewId]);
     await expect(offer).toHaveCount(0);
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -1685,8 +1686,8 @@ test.describe("Takosumi dashboard browser surface", () => {
       });
       await gotoDashboardDocument(page, `/runs/${oldRunId}`);
       const retry = page.getByRole("button", {
-        name: change === "existing" ? /受け付けた内容を開く|Open existing review/u
-          : inline ? /上限 \$0\.10 で再確認|Review again for up to \$0\.10/u
+        name: change === "existing" ? /続きから開く|Open existing review/u
+          : inline ? /^(?:続きから再開|Resume)$/u
           : /もう一度変更を確認|Review changes again/u,
       });
       await expect(retry).toBeVisible();
@@ -1695,8 +1696,11 @@ test.describe("Takosumi dashboard browser surface", () => {
         expect(previews).toBe(1);
         await expect(page.getByRole("dialog")).toHaveCount(0);
         if (change !== "existing") {
-          await expect(page.getByTestId("initial-retry-offer")).toContainText("Takoserver");
-          await expect(page.getByTestId("initial-retry-offer")).toContainText("$0.01");
+          const offer = page.getByTestId("initial-retry-offer");
+          expect(await offer.innerText()).not.toMatch(/Takoserver|\$0\./u);
+          await offer.locator("summary").click();
+          expect(await offer.innerText()).toContain("Takoserver");
+          expect(await offer.innerText()).toContain("$0.01");
         }
       }
       await expect(page.getByRole("button", {
@@ -1721,7 +1725,9 @@ test.describe("Takosumi dashboard browser surface", () => {
       await retry.click();
       if (change === "approval" || change === "declined") {
         const dialog = page.getByRole("dialog");
-        await expect(dialog).toContainText("$0.10");
+        expect(await dialog.innerText()).not.toContain("$0.10");
+        await dialog.locator("summary").click();
+        expect(await dialog.innerText()).toContain("$0.10");
         await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
         expect(mutations).toEqual([{ path: `/api/v1/capsules/${capsuleId}/retry-initial-plan`,
           body: { compatibilityReportId } }]);
@@ -1731,7 +1737,7 @@ test.describe("Takosumi dashboard browser surface", () => {
           await expect(page).toHaveURL(new RegExp(`/runs/${oldRunId}$`, "u"));
           expect(mutations).toHaveLength(1);
         } else {
-          await dialog.getByRole("button", { name: /Approve up to \$0\.10|上限 \$0\.10/u }).click();
+          await dialog.getByRole("button", { name: /^(Continue|続ける)$/u }).click();
         }
       }
       if (change === "wrongPlan") {

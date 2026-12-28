@@ -8,7 +8,7 @@ export const jaAppOverview = {
   "app.action.review": "内容を確認",
   "app.action.viewResources": "作られたものを見る",
   "app.backToOverview": "概要に戻る",
-  "app.gone.body": "あなたのクラウドに作られたリソースは取り除かれました。履歴は下に残っています。",
+  "app.gone.body": "Takosumi での管理は終了しました。残っているデータや料金はクラウド側で確認できます。",
   "app.gone.title": "このアプリはアンインストールされました",
   "app.history.title": "履歴",
   "app.homeShortcut.add": "端末のホーム画面に追加",

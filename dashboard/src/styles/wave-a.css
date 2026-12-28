@@ -177,8 +177,19 @@
   gap: var(--tg-s-2) var(--tg-s-4);
   min-width: 0;
 }
-.run-retry-offer p {
+.run-retry-offer > p,
+.run-retry-description {
   flex: 1 1 21rem;
+  min-width: 0;
+}
+.run-retry-description > p:empty { display: none; }
+.run-retry-description summary {
+  margin-block: .25rem;
+  color: var(--tg-fg-muted, currentColor);
+  font-size: var(--tg-fs-sm);
+  cursor: pointer;
+}
+.run-retry-offer p {
   margin: 0;
   font-size: var(--tg-fs-sm);
   line-height: 1.6;

@@ -99,6 +99,14 @@ export function ConfirmDialogRenderer() {
           <p class="tg-confirm-message" id="tg-confirm-message">
             {state().message}
           </p>
+          <Show when={state().details} keyed>
+            {(details) => (
+              <details class="tg-confirm-details">
+                <summary>{details.label}</summary>
+                <p>{details.text}</p>
+              </details>
+            )}
+          </Show>
           <div class="tg-confirm-actions">
             {/* The app's highest-stakes surface used the legacy `.btn`
                 taxonomy — square corners, display font, different height —

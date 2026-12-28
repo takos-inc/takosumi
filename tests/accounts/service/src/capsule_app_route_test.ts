@@ -2272,6 +2272,39 @@ test("an install attempt that stopped moving offers continue_install through tha
   });
 });
 
+test("the app reopens a pending recovery review without charging for another Plan", async () => {
+  const h = await fixture({ currentStateVersionId: "sv_partial" });
+  const partial = { ...(await h.ledger.getCapsule(CAPSULE))!, status: "error" as const };
+  await h.ledger.putCapsule(partial);
+  const id = "plan_partial";
+  const saved = planRun(id, Date.now(), {
+    origin: { kind: "rollback", stateVersionId: "sv_partial" },
+    baseStateGeneration: 1, capsuleCurrentStateVersionId: "sv_partial",
+    planDigest: "sha256:plan", planArtifact: { ref: "fixture-plan", digest: "sha256:artifact" },
+    requiresApproval: true, summary: { add: 10, change: 0, destroy: 5 },
+  });
+  await h.ledger.putPlanRun(saved);
+  const expected = {
+    state: "needs_attention", status: "error", applied: true, primaryAction: "review",
+    progress: { review: { runId: id, runType: "plan" } },
+  };
+  expect(await h.app()).toMatchObject(expected);
+  const reopened = await h.app();
+  expect(reopened).toMatchObject(expected);
+  expect(reopened.problems.map(p => p.code)).not.toContain("capsule_error");
+  // A stale state or an unrelated rollback cannot inherit this action.
+  await h.ledger.putCapsule({ ...partial, currentStateVersionId: "sv_other", currentStateGeneration: 2 });
+  expect((await h.app()).primaryAction).not.toBe("review");
+  await h.ledger.putCapsule(partial);
+  for (const change of [
+    { origin: { kind: "rollback" as const, stateVersionId: "sv_history" } },
+    { baseStateGeneration: 0 }, { planArtifact: undefined },
+  ]) {
+    await h.ledger.putPlanRun({ ...saved, ...change });
+    expect((await h.app()).primaryAction).not.toBe("review");
+  }
+});
+
 test("an outdated Plan stays in the app's history without holding the current app review", async () => {
   const h = await fixture({ currentStateVersionId: "sv_reviewed" });
   const id = "plan_superseded_state";

@@ -1604,6 +1604,27 @@ export interface CommitCapsuleForceRemovalInput {
   readonly expected: CapsuleAbandonmentExpected;
   readonly expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority;
   readonly updatedAt: string;
+  /** Optional caller authority fence; null means legacy Workspace-owner fallback. */
+  readonly expectedAppAuthority?: {
+    readonly ownerAccountId: string;
+    readonly ownershipEpoch: number;
+    readonly requireCurrentMembership: boolean;
+  } | null;
+  /** Required with null app authority to fence the Workspace owner identity. */
+  readonly expectedWorkspaceOwnerId?: string;
+  /** Server-derived terminal failure, never sourced from the removal request. */
+  readonly undispatchedDestroy?: {
+    readonly planId: string;
+    readonly planUpdatedAt: number;
+    readonly planDigest: string;
+    readonly attemptId: string;
+    readonly attemptUpdatedAt: number;
+  };
+  /** Optional CAS over the exact install settings reviewed by the caller. */
+  readonly expectedReview?: {
+    readonly installConfigId: string;
+    readonly updatedAt: string;
+  };
 }
 
 export type CommitCapsuleForceRemovalResult = CommitCapsuleAbandonmentResult;
@@ -1839,6 +1860,36 @@ export function assertCapsuleForceRemovalInput(
   input: CommitCapsuleForceRemovalInput,
 ): void {
   assertCapsuleAbandonmentInput(input);
+  if (input.expectedAppAuthority !== undefined && input.expectedAppAuthority !== null) {
+    if (
+      typeof input.expectedAppAuthority.ownerAccountId !== "string" ||
+      input.expectedAppAuthority.ownerAccountId.trim().length === 0 ||
+      !Number.isSafeInteger(input.expectedAppAuthority.ownershipEpoch) ||
+      input.expectedAppAuthority.ownershipEpoch < 0 ||
+      typeof input.expectedAppAuthority.requireCurrentMembership !== "boolean"
+    ) throw new TypeError("expectedAppAuthority is invalid");
+    if (input.expectedWorkspaceOwnerId !== undefined) {
+      throw new TypeError("expectedWorkspaceOwnerId is only valid for Workspace-owner fallback");
+    }
+  }
+  if (input.expectedAppAuthority === null &&
+      (typeof input.expectedWorkspaceOwnerId !== "string" ||
+       input.expectedWorkspaceOwnerId.trim().length === 0)) {
+    throw new TypeError("expectedWorkspaceOwnerId is required for Workspace-owner fallback");
+  }
+  if (input.expectedReview !== undefined &&
+      (typeof input.expectedReview.installConfigId !== "string" ||
+       input.expectedReview.installConfigId.trim().length === 0 ||
+       typeof input.expectedReview.updatedAt !== "string" ||
+       input.expectedReview.updatedAt.trim().length === 0)) {
+    throw new TypeError("expectedReview is invalid");
+  }
+  const retired = input.undispatchedDestroy;
+  if (retired && (!input.expectedReview || input.expectedAppAuthority === undefined ||
+      input.expected.status !== "error" || !retired.planId || !retired.planDigest || !retired.attemptId ||
+      !Number.isSafeInteger(retired.planUpdatedAt) || !Number.isSafeInteger(retired.attemptUpdatedAt))) {
+    throw new TypeError("Incomplete failed destroy evidence");
+  }
 }
 
 export function capsuleLifecycleMutationPatch(
@@ -7278,6 +7329,37 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     ) {
       return Promise.resolve({ kind: "conflict", current });
     }
+    if (input.expectedReview !== undefined &&
+        (current.installConfigId !== input.expectedReview.installConfigId ||
+         current.updatedAt !== input.expectedReview.updatedAt)) {
+      return Promise.resolve({ kind: "conflict", current });
+    }
+    if (input.expectedAppAuthority !== undefined) {
+      if (input.expectedAppAuthority === null) {
+        const workspace = this.#workspaces.get(current.workspaceId);
+        if (workspace?.ownerUserId !== input.expectedWorkspaceOwnerId ||
+            this.#capsuleOwnership.has(current.id)) {
+          return Promise.resolve({ kind: "conflict", current });
+        }
+      } else {
+        const authority = input.expectedAppAuthority;
+        const ownership = this.#capsuleOwnership.get(current.id);
+        if (ownership?.ownerAccountId !== authority.ownerAccountId ||
+            ownership.ownershipEpoch !== authority.ownershipEpoch ||
+            ownership.managementState !== "active") {
+          return Promise.resolve({ kind: "conflict", current });
+        }
+        if (authority.requireCurrentMembership) {
+          const member = this.#workspaceMembers.get(
+            workspaceMemberKey(current.workspaceId, authority.ownerAccountId),
+          );
+          if (!member || member.status !== "active" ||
+              (!member.roles.includes("owner") && !member.roles.includes("admin"))) {
+            return Promise.resolve({ kind: "conflict", current });
+          }
+        }
+      }
+    }
     const applyInFlight = Array.from(this.#runs.values()).some(
       (row) =>
         isApplyRunRecord(row) &&
@@ -7287,6 +7369,28 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     if (applyInFlight) {
       return Promise.resolve({ kind: "conflict", current });
     }
+    const retired = input.undispatchedDestroy;
+    const attempt = retired && this.#runs.get(retired.attemptId);
+    const destroyPlanPending = Array.from(this.#runs.values()).some((row) => {
+      if (!isPlanRunRecord(row) || row.operation !== "destroy" ||
+          row.capsuleId !== current.id || row.appliedApplyRunId !== undefined) return false;
+      const generating = row.status === "queued" || row.status === "running";
+      if (!generating && row.status !== "waiting_approval" && row.status !== "succeeded") return false;
+      if (generating) return true;
+      if (retired && row.status === "succeeded" && row.id === retired.planId &&
+        row.updatedAt === retired.planUpdatedAt && row.planDigest === retired.planDigest &&
+        attempt && isApplyRunRecord(attempt) && attempt.operation === "destroy" &&
+        attempt.capsuleId === current.id && attempt.workspaceId === current.workspaceId &&
+        attempt.status === "failed" && attempt.planRunId === row.id &&
+        attempt.updatedAt === retired.attemptUpdatedAt) return false;
+      return (row.capsuleCurrentStateVersionId ?? null) === (current.currentStateVersionId ?? null) &&
+        row.baseStateGeneration === current.currentStateGeneration &&
+        (row.capsuleExecutionAuthorityEpoch === undefined ||
+         row.capsuleExecutionAuthorityEpoch === epoch) &&
+        (row.ownershipEpoch === undefined || row.ownershipEpoch === current.ownershipEpoch) &&
+        (row.appManagementEpoch === undefined || row.appManagementEpoch === current.managementEpoch);
+    });
+    if (destroyPlanPending) return Promise.resolve({ kind: "conflict", current });
     const updated = capsuleForceRemovalTerminalCapsule(current, input.updatedAt);
     if (bindingCandidates.length > 0) {
       for (const [key, candidate] of this.#providerBindingSets) {

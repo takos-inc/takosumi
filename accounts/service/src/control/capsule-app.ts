@@ -629,8 +629,15 @@ async function readAppOverview(
       const pending = await readPendingRepositoryReAdoptionReceipt(operations, capsule, configForReview);
       return pending !== undefined && pending.sourceSnapshotId !== planRun.sourceSnapshotId;
     })).value === true);
+  const currentStateReview = !supersededReview && review?.type === "plan" &&
+    latestRun?.origin?.kind === "rollback" && capsule.currentStateVersionId &&
+    latestRun.origin.stateVersionId === capsule.currentStateVersionId &&
+    latestRun.baseStateGeneration === capsule.currentStateGeneration &&
+    guard?.planId === review.id && guard.capsuleId === capsule.id &&
+    guard.currentStateVersionId === capsule.currentStateVersionId;
   const derived = deriveCapsuleAppStatus({
     capsule,
+    ...(currentStateReview ? { currentStateReviewRunId: review.id } : {}),
     ...(unappliedRuntime ? { unappliedRuntime } : {}),
     ...(latestRun && !supersededReview ? { latestRun } : {}),
     revisionPreparing,
@@ -995,7 +1002,7 @@ async function readDriftDetected(
 async function readLatestLifecycleRun(
   operations: ControlPlaneOperations,
   capsule: Capsule,
-): Promise<(CapsuleAppLatestRun & Pick<Run, "origin" | "applyExpected">) | undefined> {
+): Promise<(CapsuleAppLatestRun & Pick<Run, "origin" | "applyExpected" | "baseStateGeneration">) | undefined> {
   if (typeof operations.listCapsuleRunsPage !== "function") {
     throw new Error("the Capsule Run listing is not wired on this host");
   }
@@ -1013,6 +1020,7 @@ async function readLatestLifecycleRun(
     ...(run.policyStatus ? { policyStatus: run.policyStatus } : {}),
     ...(run.summary ? { summary: run.summary } : {}),
     ...(run.applyExpected ? { applyExpected: run.applyExpected } : {}),
+    ...(run.baseStateGeneration !== undefined ? { baseStateGeneration: run.baseStateGeneration } : {}),
   };
 }
 

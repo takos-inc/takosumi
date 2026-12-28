@@ -180,12 +180,10 @@ describe("attempt-driven install page", () => {
     expect(preview).toContain("aria-describedby={installDescription()}");
     expect(preview).toContain("handoff() && view().readyToConfirm");
     expect(preview).toContain("connectionOrLink(block()) || showInlineHint()");
-    expect(preview).toContain('[hint, price, preparedInstallerMcp() ? "iv-installer-mcp-plan-consent" : undefined]');
+    expect(preview).toContain('[hint, preparedInstallerMcp() ? "iv-installer-mcp-plan-consent" : undefined]');
     expect(preview).toContain('.filter(Boolean).join(" ") || undefined');
     expect(preview).toContain('id="iv-installer-mcp-plan-consent"');
-    expect(preview).toContain('id="iv-install-price-summary"');
     expect(preview).toContain('? "iv-background-note"');
-    expect(preview).toContain('? "iv-install-price-summary"');
     expect(sheet).toContain("autoApplyArmed={!props.attempt.response()?.backgroundInstall && props.attempt.autoApplyArmed()}");
     expect(preview).not.toContain('data-testid="install-apply-reason"');
     expect(preview).toContain("props.attempt.submitInstall()");
@@ -284,7 +282,6 @@ describe("attempt-driven install page", () => {
     expect(controller).toContain("preparedCreateReview(current, drafts()) === preparedCreateReviewId");
     expect(controller).toContain("...(preparedHandoff ? { preparedCreateReviewId } : {}),");
     expect(sheet).toContain("aria-describedby={installDescription()}");
-    expect(sheet).toContain("iv-install-price-summary");
     expect(sheet).toContain("iv-background-note");
     const eligibility = read("dashboard/src/views/new/install-attempt.ts");
     expect(eligibility).toContain("!response?.canInstallInBackground || response.invalidated");
@@ -378,16 +375,19 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("navigate(target);");
   });
 
-  test("the candidate offers one clear Install CTA and one collapsed Details disclosure without localStorage resume detours", () => {
+  test("the candidate offers one clear Install CTA and one collapsed Install settings disclosure", () => {
     const candidate = between(view, '<Match when={stage() === "candidate"}>', "</Match>");
     expect(candidate).toContain('t("installStore.prepare")');
-    expect(candidate).toContain('t("installStore.reviewCandidateSettings")');
+    expect(candidate).not.toContain('t("installStore.reviewCandidateSettings")');
     expect(candidate).toContain('t("installStore.prepareAnother")');
     expect(candidate).not.toContain("resumableAttempts");
     expect(candidate).not.toContain('t("installStore.resumeAttempt")');
     expect(candidate).not.toContain('t("installStore.install")');
     expect(view).toContain('label={t("installStore.sourceRef")}');
     expect(view).toContain('data-testid="install-source-fields"');
+    expect(view).toContain('ref={setInstallSettingsMount}');
+    expect(view).toContain('data-testid="install-execution-settings"');
+    expect(view).toContain('t("installStore.installSettings")');
     expect(view).toContain('data-testid="install-provenance"');
     const readiness = between(view, "const canStartInstall =", "const install =");
     expect(readiness).toContain('installedApps.state === "ready"');

@@ -6,6 +6,7 @@ export interface ConfirmDialogOptions {
   confirmText?: string;
   cancelText?: string;
   danger?: boolean;
+  details?: { readonly label: string; readonly text: string };
   signal?: AbortSignal;
 }
 
@@ -16,6 +17,7 @@ interface ConfirmDialogState {
   confirmText?: string;
   cancelText?: string;
   danger?: boolean;
+  details?: ConfirmDialogOptions["details"];
   resolve: ((value: boolean) => void) | null;
 }
 

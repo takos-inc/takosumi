@@ -68,6 +68,7 @@ export const jaHome = {
   "apps.state.checkScreen": "画面を復旧",
   "apps.state.signInChanged": "ログイン設定を確認",
   "apps.state.checkUpdate": "更新失敗・詳細を確認",
+  "apps.state.review": "変更を確認",
   "apps.state.needsAttention": "要対応",
   "apps.state.stopped": "停止中",
   "apps.state.uninstallScheduled": "削除予定",

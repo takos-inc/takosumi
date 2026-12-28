@@ -490,11 +490,11 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         title: "a Run retry does not submit a Plan while primary Home navigation is pending",
       },
       {
-        operation: "apply", status: "succeeded", button: "Allow and apply", pendingButton: "Applying…",
+        operation: "apply", status: "succeeded", button: "Apply changes", pendingButton: "Applying…",
         title: "a Run apply does not send a write while primary Home navigation is pending",
       },
       {
-        operation: "apply", status: "succeeded", button: "Allow and apply", pendingButton: "Applying…", sent: true,
+        operation: "apply", status: "succeeded", button: "Apply changes", pendingButton: "Applying…", sent: true,
         title: "an accepted Apply does not override pending Home navigation",
       },
       {
@@ -1473,7 +1473,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         await page.clock.fastForward(30_000);
         await expect(page.locator("html")).toHaveAttribute("data-approval-readback", "true");
         await expect(approve).toHaveCount(0);
-        await expect(page.getByRole("button", { name: "Allow and apply", exact: true })).toBeEnabled();
+        await expect(page.getByRole("button", { name: "Apply changes", exact: true })).toBeEnabled();
         expect(writes).toEqual([`${path}/approve`]);
       } finally {
         release();
@@ -1752,7 +1752,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           return route.continue();
         });
         await page.goto(`/runs/${planId}`, { waitUntil: "domcontentloaded" });
-        const allow = page.getByRole("button", { name: "Allow and apply", exact: true });
+        const allow = page.getByRole("button", { name: "Apply changes", exact: true });
         await expect(allow).toBeEnabled();
         if (recoveryCase === "transport") await allow.press("Enter");
         else await allow.click();
@@ -2004,7 +2004,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       await page.goto(`/runs/${planId}`, { waitUntil: "domcontentloaded" });
       if (!recovered) {
         await expect(page.locator(".av-run-summary")).toContainText("We couldn't check whether this change can still be applied.");
-        await expect(page.getByRole("button", { name: "Allow and apply", exact: true })).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Apply changes", exact: true })).toHaveCount(0);
         recovered = true;
         await page.getByRole("button", { name: "Retry", exact: true }).click();
       }
@@ -2016,7 +2016,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         expect(params.getAll("type")).toEqual([applyType]);
       }
       expect(legacyReads).toEqual([]);
-      await expect(page.getByRole("button", { name: "Allow and apply", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Apply changes", exact: true })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Run destructive changes anyway", exact: true })).toHaveCount(0);
       expect(mutations).toEqual([]);
       const viewExecution = page.getByRole("link", { name: "View execution", exact: true });
@@ -2039,7 +2039,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       if (planType === "plan" && initial === "consumed") {
         const beforeFresh = history.length;
         await page.goto(`/runs/${freshPlanId}`, { waitUntil: "domcontentloaded" });
-        await expect(page.getByRole("button", { name: "Allow and apply", exact: true })).toBeEnabled();
+        await expect(page.getByRole("button", { name: "Apply changes", exact: true })).toBeEnabled();
         await expect(viewExecution).toHaveCount(0);
         expect(history.length).toBeGreaterThan(beforeFresh);
         for (const query of history.slice(beforeFresh)) {
@@ -2283,7 +2283,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           : undefined;
         await page.goto(`/runs/${runId}`, { waitUntil: "domcontentloaded" });
         if (reviewReadFailed) {
-          const action = page.getByRole("button", { name: waiting ? "Approve this change" : "Allow and apply", exact: true });
+          const action = page.getByRole("button", { name: waiting ? "Approve this change" : "Apply changes", exact: true });
           const notice = page.getByText("We couldn't check whether this change can still be applied. Try again.", { exact: true });
           const retry = page.getByRole("button", { name: "Retry", exact: true });
           const capsulePath = `/api/v1/capsules/${capsuleId}`;
@@ -2330,7 +2330,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
             await expect.poll(() => costReads).toBe(1);
             await expect(backToApp).toHaveAttribute("href", `/apps/${capsuleId}`, { timeout: 2_500 });
             if (planCostRecovery) {
-              const apply = page.getByRole("button", { name: "Allow and apply", exact: true });
+              const apply = page.getByRole("button", { name: "Apply changes", exact: true });
               await expect(page.getByText("Checking costs…", { exact: true })).toBeVisible();
               await expect(apply).toBeDisabled();
               await page.clock.fastForward(30_100);
@@ -2356,7 +2356,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           return;
         }
         if (runType === "plan") {
-          await expect(page.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+          await expect(page.getByRole("button", { name: "Apply changes", exact: true })).toBeVisible();
           await expect.poll(() => costReads).toBe(1);
           await expect(page.getByText("Listed Service", { exact: true })).toBeVisible();
           await expect(page.getByText(rawName, { exact: true })).toHaveCount(0);
