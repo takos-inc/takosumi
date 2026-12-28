@@ -89,6 +89,50 @@ test("native Runner CI hands off one attested image without publication authorit
 });
 
 
+test("a staging proof cannot fall through to a release build or move a release alias", () => {
+  const workflow = Bun.YAML.parse(readFileSync(
+    join(import.meta.dir, "../../.github/workflows/publish-runner-image.yml"), "utf8",
+  )) as {
+    on: { workflow_dispatch: { inputs: Record<string, { required: boolean; default?: string }> } };
+    permissions: Record<string, string>;
+    jobs: Record<string, {
+      if?: string;
+      needs?: string;
+      permissions: Record<string, string>;
+      steps: Step[];
+    }>;
+  };
+  const { inputs } = workflow.on.workflow_dispatch;
+  expect(inputs.destination?.default).toBe("staging");
+  expect(inputs.tag?.required).toBe(true);
+  expect(inputs.tag?.default).toBeUndefined();
+  expect(workflow.permissions).toEqual({ contents: "read" });
+  expect(workflow.jobs.publish?.if).toBe(
+    "inputs.destination == 'release' && !startsWith(inputs.tag, 'staging-native-')",
+  );
+  const verify = workflow.jobs["verify-staging"]!;
+  expect(verify.permissions).toEqual({ contents: "read", actions: "read", attestations: "read" });
+  expect(verify.steps.find(step => step.id === "verify")?.run).toContain('test "$DESTINATION" = staging');
+  const publish = workflow.jobs["publish-staging"]!;
+  expect(publish.needs).toBe("verify-staging");
+  expect(publish.steps.some(step => step.uses?.includes("checkout"))).toBe(false);
+  const commands = publish.steps.map(step => step.run ?? "").join("\n");
+  expect(commands).not.toMatch(/\bedge-v2\b|:sha-|docker\s+build\b|wrangler|\bbun run deploy\b/u);
+  for (const gate of [
+    "gh attestation verify candidate.json", "--deny-self-hosted-runners", "--signer-digest",
+    "--source-digest", "sha256sum --check --strict", ".image.descriptorDigest",
+  ]) {
+    expect(commands.indexOf(gate)).toBeGreaterThanOrEqual(0);
+    expect(commands.indexOf(gate)).toBeLessThan(commands.indexOf("docker image load"));
+  }
+  expect(commands).toContain('test "$code" = 404');
+  expect(commands.indexOf("MANIFEST_UNKNOWN")).toBeGreaterThan(0);
+  expect(commands.indexOf("MANIFEST_UNKNOWN")).toBeLessThan(commands.indexOf("docker push"));
+  expect(commands.match(/docker push\s+"\$target"/gu)).toHaveLength(1);
+  expect(commands).toContain('test "$digest" = "$(jq -er \'.image.descriptorDigest\'');
+  expect(commands.indexOf("RUNNER_IMAGE_REF=")).toBeGreaterThan(commands.indexOf('cmp - "$RUNNER_TEMP/manifest.json"'));
+});
+
 test("owning native candidate workflow explicitly selects a closed profile and preserves standard scheduling", () => {
   const workflow = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../.github/workflows/runner-image-proof.yml"), "utf8")) as {
     on: { workflow_dispatch: { inputs: { profile: { default: string; type: string; options: string[] } } } };

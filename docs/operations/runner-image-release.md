@@ -9,7 +9,9 @@ credentials, and release records never belong in this public repository.
 
 Publication, local recovery, and platform deployment have separate authorities:
 
-- `takosumi-runner-image build` is the only runner image publication mutation.
+- `takosumi-runner-image build` owns image publication for the Cloudflare
+  reference composition. The external GHCR handoff below has no access to
+  its registry, publication journal or Worker deployment.
 - `takosumi-runner-image recover-journal` is the only operation that can bind a
   replacement local publication-journal inode. It writes private local metadata
   only and never calls a registry or provider.
@@ -33,6 +35,33 @@ All commands are exposed through Takosumi's single `bun run deploy` entrypoint.
 requires a bounded named `--review` identity. `recover-journal` always requires
 both `--execute` and a named reviewer. `reconcile` is image-readback-only and
 never accepts `--execute`.
+
+## Staging a verified image for an external execution host
+
+The Cloudflare reference composition above publishes to its own registry.
+An external execution host may instead consume a public GHCR digest. The
+existing Publish Runner Image workflow has a separate staging path for the
+standard Runner. It never changes a running host or publishes a Git release.
+
+1. Review a successful standard Runner proof on the same branch. Record its
+   full source commit and numeric workflow run ID. The signed artifact must
+   still be available. Check that the source is an ancestor and that the
+   Runner and proof workflow have not changed.
+2. Select `staging` in Publish Runner Image. Enter
+   `staging-native-<40 lowercase hex characters>-<proof run ID>` as the tag.
+   The staging repository is public, so only use the public standard image.
+   The separate `release` option rebuilds a release image and requires an
+   explicit release tag. It refuses the staging prefix.
+3. Read-only verification binds both signed files to the same GitHub-hosted
+   workflow, repository and commit. The publishing job checks the signed
+   archive digest again, loads the existing image and verifies the Linux
+   amd64 identity and manifest descriptor. It writes only the new staging
+   tag after an explicit missing-manifest response.
+4. Compare the registry manifest by digest with the signed descriptor. Use
+   only this digest in the external host's own mirror and deployment review.
+   A failed or interrupted push requires inspection of that exact reference.
+   If the tag exists, never overwrite it. A missing result or digest mismatch
+   must keep the previous image active until reconciled.
 
 ## Source and configuration gates
 

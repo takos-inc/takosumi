@@ -3,18 +3,28 @@ name: Publish Runner Image
 on:
   workflow_dispatch:
     inputs:
+      destination:
+        description: Select release only to rebuild and publish a release tag and sha tag
+        type: choice
+        required: true
+        default: staging
+        options:
+          - staging
+          - release
       tag:
-        description: Optional mutable tag to publish alongside sha-<commit>
-        required: false
-        default: edge-v2
+        description: staging-native-<full commit>-<proof run ID> for staging, or an explicit release tag
+        required: true
         type: string
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   publish:
+    if: inputs.destination == 'release' && !startsWith(inputs.tag, 'staging-native-')
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -23,9 +33,9 @@ jobs:
       - name: Validate tag input
         id: meta
         env:
-          RAW_TAG: ${{ github.event.inputs.tag || 'edge-v2' }}
+          RAW_TAG: ${{ inputs.tag }}
         run: |
-          if ! printf '%s' "$RAW_TAG" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$'; then
+          if [[ ! "$RAW_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]]; then
             echo "Invalid tag input" >&2
             exit 1
           fi
@@ -60,3 +70,132 @@ jobs:
         run: |
           echo "RUNNER_IMAGE_REF=ghcr.io/takos-inc/takosumi-runner@${{ steps.build.outputs.digest }}"
           echo "RUNNER_IMAGE_REF=ghcr.io/takos-inc/takosumi-runner@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+
+  # A staging handoff promotes the exact tested standard image. Keep the
+  # verification job read-only and the publisher free of repository code.
+  verify-staging:
+    if: inputs.destination != 'release' || startsWith(inputs.tag, 'staging-native-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    outputs:
+      archive: ${{ steps.verify.outputs.archive }}
+      image: ${{ steps.verify.outputs.image }}
+      artifact: ${{ steps.verify.outputs.artifact }}
+      run: ${{ steps.verify.outputs.run }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Verify the standard Runner and its signed proof
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_TAG: ${{ inputs.tag }}
+          DESTINATION: ${{ inputs.destination }}
+        run: |
+          test "$DESTINATION" = staging
+          bash scripts/verify-staging-runner.sh
+
+  publish-staging:
+    needs: verify-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: promote-${{ inputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+      packages: write
+    steps:
+      - name: Use the proof workflow's descriptor-preserving image store
+        uses: docker/setup-docker-action@77e84dbf09b47d1e29270283c22f16145aa85ca1
+        with:
+          version: v29.1.3
+          set-host: true
+          daemon-config: |
+            {"features":{"containerd-snapshotter":true}}
+
+      - name: Load only the verified archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_TAG: ${{ inputs.tag }}
+          PROOF_RUN: ${{ needs.verify-staging.outputs.run }}
+          ARTIFACT: ${{ needs.verify-staging.outputs.artifact }}
+          ARCHIVE_SHA: ${{ needs.verify-staging.outputs.archive }}
+          IMAGE_ID: ${{ needs.verify-staging.outputs.image }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = takos-inc/takosumi
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$ARCHIVE_SHA" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$STAGING_TAG" =~ ^staging-native-([a-f0-9]{40})-([1-9][0-9]{0,18})$ ]]
+          commit=${BASH_REMATCH[1]}
+          test "$PROOF_RUN" = "${BASH_REMATCH[2]}"
+          [[ "$ARTIFACT" =~ ^runner-native-candidate-${commit}-${PROOF_RUN}-[1-9][0-9]*$ ]]
+          gh run download "$PROOF_RUN" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir "$RUNNER_TEMP/proof"
+          cd "$RUNNER_TEMP/proof"
+          printf '%s  runner-image.tar\n' "$ARCHIVE_SHA" | sha256sum --check --strict
+          # Check the trust root and the signed archive digest again without
+          # executing repository code or loading any image before verification.
+          gh attestation verify candidate.json --repo "$GITHUB_REPOSITORY" --bundle attestation.jsonl \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/runner-image-proof.yml" \
+            --signer-digest "$commit" --source-digest "$commit" --deny-self-hosted-runners
+          jq -e --arg sha "$commit" --arg id "$IMAGE_ID" --arg archive "sha256:$ARCHIVE_SHA" '
+            .kind == "takosumi.runner-image-native-candidate@v1" and
+            .source.repository == "https://github.com/takos-inc/takosumi.git" and .source.commit == $sha and
+            .archive.sha256 == $archive and .image.localImageId == $id and
+            .image.tag == ("takosumi-runner-native-candidate:" + $sha) and
+            .image.descriptorDigest == .nativeProof.descriptorDigest and
+            (.image.descriptorDigest | test("^sha256:[a-f0-9]{64}$")) and
+            .nativeProof.hardenedRuntimeInputPlan == "passed" and .nativeProof.fullHttpPlanApply == "passed"
+          ' candidate.json >/dev/null
+          docker image load --input runner-image.tar
+          docker image inspect "takosumi-runner-native-candidate:$commit" | jq -e --slurpfile proof candidate.json '
+            .[0] | .Os == "linux" and .Architecture == "amd64" and
+            .Id == $proof[0].image.localImageId and .Descriptor.digest == $proof[0].image.descriptorDigest and
+            .Descriptor.mediaType == $proof[0].image.descriptorMediaType
+          ' >/dev/null
+
+      - name: Publish one new staging reference and verify its image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_ID: ${{ needs.verify-staging.outputs.image }}
+          STAGING_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$STAGING_TAG" =~ ^staging-native-[a-f0-9]{40}-[1-9][0-9]{0,18}$ ]]
+          name=ghcr.io/takos-inc/takosumi-runner
+          target="$name:$STAGING_TAG"
+          # Anonymous reads are part of this public package's staging contract.
+          # Only an explicit missing manifest permits the first publication.
+          token=$(curl --fail --silent --show-error 'https://ghcr.io/token?service=ghcr.io&scope=repository:takos-inc/takosumi-runner:pull' | jq -er '.token | select(type == "string" and length > 0)')
+          echo "::add-mask::$token"
+          code=$(printf 'Authorization: Bearer %s\n' "$token" | curl --silent --show-error --header @- \
+            -o "$RUNNER_TEMP/tag.json" -w '%{http_code}' "https://ghcr.io/v2/takos-inc/takosumi-runner/manifests/$STAGING_TAG")
+          test "$code" = 404
+          jq -e '(.errors | length) == 1 and .errors[0].code == "MANIFEST_UNKNOWN"' "$RUNNER_TEMP/tag.json" >/dev/null
+          export DOCKER_CONFIG="$RUNNER_TEMP/registry"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          source_tag=$(jq -er '.image.tag' "$RUNNER_TEMP/proof/candidate.json")
+          [[ "$source_tag" =~ ^takosumi-runner-native-candidate:[0-9a-f]{40}$ ]]
+          test "$(docker image inspect --format '{{.Id}}' "$source_tag")" = "$IMAGE_ID"
+          docker tag "$source_tag" "$target"
+          docker buildx version
+          docker push "$target"
+          docker buildx imagetools inspect --raw "$target" > "$RUNNER_TEMP/manifest.json"
+          digest="sha256:$(sha256sum "$RUNNER_TEMP/manifest.json" | cut -d ' ' -f1)"
+          test "$digest" = "$(jq -er '.image.descriptorDigest' "$RUNNER_TEMP/proof/candidate.json")"
+          jq -e --slurpfile proof "$RUNNER_TEMP/proof/candidate.json" \
+            '.mediaType == $proof[0].image.descriptorMediaType' "$RUNNER_TEMP/manifest.json" >/dev/null
+          docker buildx imagetools inspect --raw "$name@$digest" | cmp - "$RUNNER_TEMP/manifest.json"
+          echo "RUNNER_IMAGE_REF=$name@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
