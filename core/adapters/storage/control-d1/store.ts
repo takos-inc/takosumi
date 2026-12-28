@@ -11,7 +11,10 @@ import {
 } from "../../../domains/connections/store.ts";
 import type { StoredSecretBlob } from "../../../shared/sealed-material.ts";
 import {
+  assertRunQuotaCountsWithinLimit,
+  hasRunCountQuota,
   PLATFORM_FAULT_RUN_ERROR_CODES,
+  runQuotaCountWindow,
   type FreeTierResourceCounts,
   type RunQuotaCountWindow,
   type RunQuotaUsageCounts,
@@ -263,6 +266,7 @@ import type {
   CommitBackupRunInput,
   CommitBackupRunResult,
   BeginRestoreRunResult,
+  BeginSourceSyncRunOptions,
   BeginSourceSyncRunResult,
   BeginWorkspaceDrainingResult,
   CommitCapsuleAbandonmentInput,
@@ -4112,7 +4116,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
   async beginSourceSyncRun(
     run: SourceSyncRun,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
-    options?: { readonly scheduled?: boolean },
+    options?: BeginSourceSyncRunOptions,
   ): Promise<BeginSourceSyncRunResult> {
     ({ run, expectedWorkspaceManagementAuthority } = structuredClone({
       run,
@@ -4190,27 +4194,154 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
             expectedWorkspaceManagementAuthority,
             options?.scheduled,
           );
-    const insert = this.#orm
-      .insert(schema.runs)
-      .values({
-        id: run.id,
-        runGroupId: null,
-        workspaceId: run.workspaceId,
-        sourceId: run.sourceId,
-        capsuleId: null,
-        environment: null,
-        type: RUN_KIND_SOURCE_SYNC,
-        status: run.status,
-        leaseToken: null,
-        heartbeatAt: run.heartbeatAt ?? null,
-        runJson: persistedRun as unknown,
-        createdAt: String(run.createdAt),
-      })
-      .onConflictDoNothing({ target: schema.runs.id });
+    const dedupeActiveLane = options?.dedupeActiveLane === true;
+    const enforceQuota =
+      options?.runQuota !== undefined &&
+      hasRunCountQuota(options.runQuota.config) &&
+      !(
+        options.runQuota.concurrentOnly &&
+        options.runQuota.config.maxConcurrent === undefined
+      );
+    let atomicActiveLaneRow:
+      | {
+          readonly type: string;
+          readonly workspaceId: string;
+          readonly sourceId: string | null;
+          readonly runJson: unknown;
+        }
+      | undefined;
+    let atomicQuotaCounts: RunQuotaUsageCounts | undefined;
     try {
-      const results = await this.#orm.batch([sourceGuard, guard, insert]);
-      if (changes(results[2] as D1Result) > 0) {
-        return { status: "created", run: publicStoredRun(run) };
+      if (!dedupeActiveLane && !enforceQuota) {
+        const insert = this.#orm
+          .insert(schema.runs)
+          .values({
+            id: run.id,
+            runGroupId: null,
+            workspaceId: run.workspaceId,
+            sourceId: run.sourceId,
+            capsuleId: null,
+            environment: null,
+            type: RUN_KIND_SOURCE_SYNC,
+            status: run.status,
+            leaseToken: null,
+            heartbeatAt: run.heartbeatAt ?? null,
+            runJson: persistedRun as unknown,
+            createdAt: String(run.createdAt),
+          })
+          .onConflictDoNothing({ target: schema.runs.id });
+        const results = await this.#orm.batch([sourceGuard, guard, insert]);
+        if (changes(results[2] as D1Result) > 0) {
+          return { status: "created", run: publicStoredRun(run) };
+        }
+      } else {
+        const runIntent = run.intent ?? "observe";
+        const activeLaneWhere = and(
+          eq(schema.runs.type, RUN_KIND_SOURCE_SYNC),
+          eq(schema.runs.workspaceId, run.workspaceId),
+          eq(schema.runs.sourceId, run.sourceId),
+          sql`${schema.runs.status} in ('queued', 'running')`,
+          sql`coalesce(json_extract(${schema.runs.runJson}, '$.intent'), 'observe') = ${runIntent}`,
+          sql`lower(coalesce(json_extract(${schema.runs.runJson}, '$.ref'), '')) = lower(${run.ref})`,
+          sql`coalesce(json_extract(${schema.runs.runJson}, '$.path'), '') = ${run.path}`,
+        )!;
+        const quotaConfig = options?.runQuota?.config;
+        const windows = enforceQuota
+          ? runQuotaCountWindow(options!.runQuota!.nowMs, quotaConfig)
+          : undefined;
+        const createdAtMs = d1QuotaRunCreatedAtMillis();
+        const countable = d1RunCountedInRollingQuotaSql();
+        const quotaScopeWhere = sql`(${schema.runs.workspaceId} = ${run.workspaceId} or ${schema.runs.workspaceId} in (select id from ${schema.workspaces} where ${schema.workspaces.ownerUserId} is not null and ${schema.workspaces.ownerUserId} = (select ${schema.workspaces.ownerUserId} from ${schema.workspaces} where ${schema.workspaces.id} = ${run.workspaceId})))`;
+        const insertConditions: SQL[] = [];
+        if (dedupeActiveLane) {
+          insertConditions.push(
+            notExists(
+              this.#orm
+                .select({ one: sql`1` })
+                .from(schema.runs)
+                .where(activeLaneWhere),
+            ),
+          );
+        }
+        if (enforceQuota && quotaConfig && windows) {
+          if (quotaConfig.maxConcurrent !== undefined) {
+            insertConditions.push(
+              sql`(select count(*) from ${schema.runs} where (${quotaScopeWhere}) and ${schema.runs.status} in ('queued', 'running')) < ${quotaConfig.maxConcurrent}`,
+            );
+          }
+          if (!options!.runQuota!.concurrentOnly) {
+            if (quotaConfig.maxPerDay !== undefined) {
+              insertConditions.push(
+                sql`(select count(*) from ${schema.runs} where (${quotaScopeWhere}) and ${createdAtMs} >= ${windows.daySinceMs} and ${countable}) < ${quotaConfig.maxPerDay}`,
+              );
+            }
+            if (quotaConfig.maxPerMonth !== undefined) {
+              insertConditions.push(
+                sql`(select count(*) from ${schema.runs} where (${quotaScopeWhere}) and ${createdAtMs} >= ${windows.monthSinceMs} and ${countable}) < ${quotaConfig.maxPerMonth}`,
+              );
+            }
+          }
+        }
+        const conditionalInsert = this.#orm
+          .insert(schema.runs)
+          .select(
+            this.#orm
+              .select({
+                id: sql<string>`${run.id}`.as("id"),
+                runGroupId: sql<string | null>`null`.as("runGroupId"),
+                workspaceId: sql<string>`${run.workspaceId}`.as("workspaceId"),
+                sourceId: sql<string | null>`${run.sourceId}`.as("sourceId"),
+                capsuleId: sql<string | null>`null`.as("capsuleId"),
+                environment: sql<string | null>`null`.as("environment"),
+                type: sql<string>`${RUN_KIND_SOURCE_SYNC}`.as("type"),
+                status: sql<string>`${run.status}`.as("status"),
+                leaseToken: sql<string | null>`null`.as("leaseToken"),
+                heartbeatAt: sql<number | null>`${run.heartbeatAt ?? null}`.as("heartbeatAt"),
+                runJson: sql<unknown>`${JSON.stringify(persistedRun)}`.as("runJson"),
+                createdAt: sql<string>`${String(run.createdAt)}`.as("createdAt"),
+              })
+              .from(sql`(select 1) as source_sync_conditional_insert_source`)
+              .where(and(...insertConditions)),
+          )
+          .onConflictDoNothing();
+        const activeLaneRead = this.#orm
+          .select({
+            type: schema.runs.type,
+            workspaceId: schema.runs.workspaceId,
+            sourceId: schema.runs.sourceId,
+            runJson: schema.runs.runJson,
+          })
+          .from(schema.runs)
+          .where(dedupeActiveLane ? activeLaneWhere : sql`0`)
+          .orderBy(desc(schema.runs.createdAt), desc(schema.runs.id))
+          .limit(1);
+        const quotaRead = this.#orm
+          .select({
+            active: sql<number>`coalesce(sum(case when ${schema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)`,
+            lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows?.daySinceMs ?? 0} and ${countable} then 1 else 0 end), 0)`,
+            lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows?.monthSinceMs ?? 0} and ${countable} then 1 else 0 end), 0)`,
+          })
+          .from(schema.runs)
+          .where(enforceQuota ? quotaScopeWhere : sql`0`);
+        const results = await this.#orm.batch([
+          sourceGuard,
+          guard,
+          conditionalInsert,
+          activeLaneRead,
+          quotaRead,
+        ]);
+        if (changes(results[2] as D1Result) > 0) {
+          return { status: "created", run: publicStoredRun(run) };
+        }
+        atomicActiveLaneRow = results[3][0];
+        const quotaRow = results[4][0];
+        if (enforceQuota && quotaRow) {
+          atomicQuotaCounts = {
+            active: Number(quotaRow.active ?? 0),
+            lastDay: Number(quotaRow.lastDay ?? 0),
+            lastMonth: Number(quotaRow.lastMonth ?? 0),
+          };
+        }
       }
     } catch (error) {
       if (isD1WorkspaceManagementGuardError(error)) {
@@ -4234,14 +4365,38 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       .from(schema.runs)
       .where(eq(schema.runs.id, run.id))
       .get();
-    const rawCurrent = d1StoredRunFromD1Value(currentRow?.runJson, true);
-    return currentRow && currentRow.type === RUN_KIND_SOURCE_SYNC &&
-        currentRow.workspaceId === run.workspaceId &&
-        currentRow.sourceId === run.sourceId &&
-        rawCurrent && isSourceSyncRunRecord(rawCurrent) &&
-        sourceSyncRunImmutableIdentityMatches(rawCurrent, run)
-      ? { status: "existing", run: publicStoredRun(rawCurrent) }
-      : { status: "conflict" };
+    if (currentRow) {
+      const rawCurrent = d1StoredRunFromD1Value(currentRow.runJson, true);
+      return currentRow.type === RUN_KIND_SOURCE_SYNC &&
+          currentRow.workspaceId === run.workspaceId &&
+          currentRow.sourceId === run.sourceId &&
+          rawCurrent && isSourceSyncRunRecord(rawCurrent) &&
+          sourceSyncRunImmutableIdentityMatches(rawCurrent, run)
+        ? { status: "existing", run: publicStoredRun(rawCurrent) }
+        : { status: "conflict" };
+    }
+    if (dedupeActiveLane && atomicActiveLaneRow) {
+      const rawActive = d1StoredRunFromD1Value(atomicActiveLaneRow.runJson, true);
+      if (
+        atomicActiveLaneRow.type === RUN_KIND_SOURCE_SYNC &&
+        atomicActiveLaneRow.workspaceId === run.workspaceId &&
+        atomicActiveLaneRow.sourceId === run.sourceId &&
+        rawActive &&
+        isSourceSyncRunRecord(rawActive)
+      ) {
+        return { status: "existing", run: publicStoredRun(rawActive) };
+      }
+    }
+    if (enforceQuota && options?.runQuota && atomicQuotaCounts) {
+      assertRunQuotaCountsWithinLimit(
+        atomicQuotaCounts,
+        options.runQuota.config,
+        {
+          ...(options.runQuota.concurrentOnly ? { concurrentOnly: true } : {}),
+        },
+      );
+    }
+    return { status: "conflict" };
   }
 
   async putSourceSyncRun(run: SourceSyncRun): Promise<SourceSyncRun> {

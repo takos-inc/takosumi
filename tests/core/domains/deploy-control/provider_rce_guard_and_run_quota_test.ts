@@ -1242,7 +1242,7 @@ describe("P0 Free-tier container run quotas, resource caps & D1 SQLite parity", 
     expect(seenDeadlines).toHaveLength(1);
     expect(seenDeadlines[0]!).toBeLessThanOrEqual(beforeResolve + 60_000 + 2_000);
 
-    // Saturate concurrency quota (1 active run) -> GET /api/v1/source-ref-resolutions returns 429
+    // Saturate concurrency quota (1 active run) -> POST /api/v1/source-ref-resolutions returns 429
     await store.putSourceSyncRun({
       id: "run_busy_tag",
       workspaceId: ws.id,
@@ -1255,11 +1255,15 @@ describe("P0 Free-tier container run quotas, resource caps & D1 SQLite parity", 
     const accountsStore = new InMemoryAccountsStore();
     const tagQuotaRes = await handleAuthenticatedControlRoute({
       request: new Request(
-        "https://app.takosumi.test/api/v1/source-ref-resolutions?url=https%3A%2F%2Fgithub.com%2Fexample%2Fapp.git",
-        { method: "GET" },
+        "https://app.takosumi.test/api/v1/source-ref-resolutions",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ url: "https://github.com/example/app.git" }),
+        },
       ),
       url: new URL(
-        "https://app.takosumi.test/api/v1/source-ref-resolutions?url=https%3A%2F%2Fgithub.com%2Fexample%2Fapp.git",
+        "https://app.takosumi.test/api/v1/source-ref-resolutions",
       ),
       requestId: "req_tag_quota",
       store: accountsStore,

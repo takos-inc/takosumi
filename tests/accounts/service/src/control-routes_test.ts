@@ -244,7 +244,7 @@ test("app-scoped PATs cannot use legacy Workspace authorization even with a Work
     session: pat, workspaceId: workspace.id, capsuleId: "cap1" })).toBe(false);
 });
 
-test("source-ref GET needs write scope before starting a runner resolution", async () => {
+test("source-ref POST needs write scope before starting a runner resolution and rejects GET", async () => {
   const store = new InMemoryAccountsStore();
   for (const [token, scopes] of [["read-source-ref", ["read"]], ["write-source-ref", ["write"]]] as const) {
     store.savePersonalAccessToken(token, {
@@ -254,14 +254,19 @@ test("source-ref GET needs write scope before starting a runner resolution", asy
   }
   let started = 0;
   const operations = { resolveStableSourceTag: async () => { started++; return { tag: "v1.2.3" }; } } as unknown as ControlPlaneOperations;
-  const path = "/api/v1/source-ref-resolutions?url=https%3A%2F%2Fexample.test%2Frepo.git";
-  const denied = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path });
+  const path = "/api/v1/source-ref-resolutions";
+  const body = JSON.stringify({ url: "https://example.test/repo.git" });
+  const headers = { "content-type": "application/json" };
+  const getDenied = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path: `${path}?url=https%3A%2F%2Fexample.test%2Frepo.git`, method: "GET" });
+  expect(getDenied.status).toBe(405);
+  expect(started).toBe(0);
+  const denied = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path, method: "POST", headers, body });
   expect(denied.status).toBe(403);
   expect(started).toBe(0);
-  const trailing = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path: "/api/v1/source-ref-resolutions/?url=https%3A%2F%2Fexample.test%2Frepo.git" });
+  const trailing = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path: "/api/v1/source-ref-resolutions/", method: "POST", headers, body });
   expect(trailing.status).toBe(403);
   expect(started).toBe(0);
-  const allowed = await authenticatedControlRequest({ store, operations, token: "write-source-ref", path });
+  const allowed = await authenticatedControlRequest({ store, operations, token: "write-source-ref", path, method: "POST", headers, body });
   expect(allowed.status).toBe(200);
   expect(started).toBe(1);
 });

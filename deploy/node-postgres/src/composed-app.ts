@@ -48,6 +48,7 @@ import { createPrivateRunFileGrantCodec } from "../../../core/domains/private-ru
 import { PostgresPrivateRunFileRepository } from "../../../core/domains/private-run-files/repository_sql.ts";
 import { createLocalPrivateRunFileBlobStore } from "./local-private-run-file-blob-store.ts";
 import { FileBackupArtifactStore } from "./file-backup-artifact-store.ts";
+import { createSsrfSafeVaultFetch } from "./ssrf-safe-fetch.ts";
 import { StateArtifactCrypto } from "../../../worker/src/state_crypto.ts";
 import { appSourceArchiveRootsFromEnv, ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
 import {
@@ -202,6 +203,7 @@ export interface ComposedAppInput {
   readonly credentialRecipeDrivers?: CreateTakosumiServiceArg["credentialRecipeDrivers"];
   /** Complete host-installed Source credential driver registry. */
   readonly sourceCredentialDrivers?: CreateTakosumiServiceArg["sourceCredentialDrivers"];
+  readonly vaultFetch?: CreateTakosumiServiceArg["vaultFetch"];
   /** Host-installed guided connection setup dispatcher. */
   readonly buildConnectionSetupRequest?: CreateTakosumiServiceArg["buildConnectionSetupRequest"];
   /** Complete host-installed OAuth helper registry. */
@@ -345,6 +347,7 @@ export async function buildComposedApp(
     sourceCredentialDrivers:
       input.sourceCredentialDrivers ??
       REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.sourceCredentialDrivers,
+    vaultFetch: input.vaultFetch ?? createSsrfSafeVaultFetch(),
     buildConnectionSetupRequest:
       input.buildConnectionSetupRequest ??
       REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.buildConnectionSetupRequest,

@@ -109,6 +109,7 @@ class MutableWorkspaceManagementStore extends InMemoryOpenTofuControlStore {
   override async beginSourceSyncRun(
     run: Parameters<InMemoryOpenTofuControlStore["beginSourceSyncRun"]>[0],
     expected?: Parameters<InMemoryOpenTofuControlStore["beginSourceSyncRun"]>[1],
+    options?: Parameters<InMemoryOpenTofuControlStore["beginSourceSyncRun"]>[2],
   ) {
     // The base in-memory store starts at epoch 1. When a test models a resumed
     // epoch, adapt only the delegate's private fixture state so a new-row
@@ -119,10 +120,14 @@ class MutableWorkspaceManagementStore extends InMemoryOpenTofuControlStore {
       expected.managementEpoch === this.#management.managementEpoch &&
       this.#management.managementState === "active"
     ) {
-      return await super.beginSourceSyncRun(run, {
-        ...expected,
-        managementEpoch: 1,
-      });
+      return await super.beginSourceSyncRun(
+        run,
+        {
+          ...expected,
+          managementEpoch: 1,
+        },
+        options,
+      );
     }
     if (
       expected !== undefined &&
@@ -132,7 +137,7 @@ class MutableWorkspaceManagementStore extends InMemoryOpenTofuControlStore {
     ) {
       throw new WorkspaceManagementAdmissionConflictError(run.workspaceId);
     }
-    return await super.beginSourceSyncRun(run, expected);
+    return await super.beginSourceSyncRun(run, expected, options);
   }
 
   override async transitionRun(
@@ -240,13 +245,14 @@ class BeginExistingSourceSyncStore extends MutableWorkspaceManagementStore {
   override async beginSourceSyncRun(
     run: Parameters<InMemoryOpenTofuControlStore["beginSourceSyncRun"]>[0],
     expected?: Parameters<InMemoryOpenTofuControlStore["beginSourceSyncRun"]>[1],
+    options?: Parameters<InMemoryOpenTofuControlStore["beginSourceSyncRun"]>[2],
   ) {
     const existing = this.forcedExisting;
     if (existing !== undefined) {
       this.forcedExisting = undefined;
       return { status: "existing" as const, run: existing };
     }
-    return await super.beginSourceSyncRun(run, expected);
+    return await super.beginSourceSyncRun(run, expected, options);
   }
 }
 

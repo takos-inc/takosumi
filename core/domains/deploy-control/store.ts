@@ -24,9 +24,13 @@ export {
 import type { StoredSecretBlob } from "../../shared/sealed-material.ts";
 export type { StoredSecretBlob, StoredSecretBlobKind } from "../../shared/sealed-material.ts";
 import {
+  assertRunQuotaCountsWithinLimit,
+  hasRunCountQuota,
   isPlatformFaultRunErrorCode,
   parseRunCreatedAtMs,
+  runQuotaCountWindow,
   type FreeTierResourceCounts,
+  type OperatorRunQuotaConfig,
   type RunQuotaCountWindow,
   type RunQuotaUsageCounts,
 } from "./run_quota.ts";
@@ -3580,6 +3584,26 @@ export type BeginSourceSyncRunResult =
   | { readonly status: "existing"; readonly run: SourceSyncRun }
   | { readonly status: "conflict" };
 
+/** Atomic admission options for {@link OpenTofuControlStore.beginSourceSyncRun}. */
+export interface BeginSourceSyncRunOptions {
+  readonly scheduled?: boolean;
+  /**
+   * When true, atomically adopt any existing active (`queued` / `running`)
+   * SourceSyncRun for the same `(workspaceId, sourceId, intent, ref, path)`
+   * lane instead of inserting a duplicate concurrent run.
+   */
+  readonly dedupeActiveLane?: boolean;
+  /**
+   * When set, atomically enforce workspace/account run count quotas inside the
+   * same admission boundary before inserting a new run.
+   */
+  readonly runQuota?: {
+    readonly config: OperatorRunQuotaConfig;
+    readonly nowMs: number;
+    readonly concurrentOnly?: boolean;
+  };
+}
+
 export interface RecoverableOpenTofuRunListOptions {
   readonly staleQueuedBeforeMs: number;
   readonly staleRunningBeforeMs: number;
@@ -3717,7 +3741,7 @@ export interface OpenTofuControlStore
   beginSourceSyncRun(
     run: SourceSyncRun,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
-    options?: { readonly scheduled?: boolean },
+    options?: BeginSourceSyncRunOptions,
   ): Promise<BeginSourceSyncRunResult>;
   putSourceSyncRun(run: SourceSyncRun): Promise<SourceSyncRun>;
   getSourceSyncRun(id: string): Promise<SourceSyncRun | undefined>;
@@ -5233,7 +5257,7 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
   async beginSourceSyncRun(
     run: SourceSyncRun,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
-    options?: { readonly scheduled?: boolean },
+    options?: BeginSourceSyncRunOptions,
   ): Promise<BeginSourceSyncRunResult> {
     if (expectedWorkspaceManagementAuthority !== undefined) {
       assertWorkspaceManagementAuthorityInput(
@@ -5280,6 +5304,51 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
             (ownership.ownerAccountId !== actor && member?.status !== "active"))))) {
         return { status: "conflict" };
       }
+    }
+    if (options?.dedupeActiveLane) {
+      const targetIntent = run.intent ?? "observe";
+      const targetRef = run.ref.toLowerCase();
+      let activeMatch: SourceSyncRun | undefined;
+      for (const candidate of this.#runs.values()) {
+        if (
+          isSourceSyncRunRecord(candidate) &&
+          candidate.workspaceId === run.workspaceId &&
+          candidate.sourceId === run.sourceId &&
+          (candidate.status === "queued" || candidate.status === "running") &&
+          (candidate.intent ?? "observe") === targetIntent &&
+          candidate.ref.toLowerCase() === targetRef &&
+          candidate.path === run.path
+        ) {
+          if (
+            !activeMatch ||
+            candidate.createdAt > activeMatch.createdAt ||
+            (candidate.createdAt === activeMatch.createdAt &&
+              candidate.id > activeMatch.id)
+          ) {
+            activeMatch = candidate;
+          }
+        }
+      }
+      if (activeMatch) {
+        return { status: "existing", run: publicStoredRun(activeMatch) };
+      }
+    }
+    if (
+      options?.runQuota &&
+      hasRunCountQuota(options.runQuota.config) &&
+      !(
+        options.runQuota.concurrentOnly &&
+        options.runQuota.config.maxConcurrent === undefined
+      )
+    ) {
+      const { workspaceIds } = this.#ownedWorkspaceIds(run.workspaceId, undefined);
+      const counts = this.#countRunsForWorkspaceSet(
+        workspaceIds,
+        runQuotaCountWindow(options.runQuota.nowMs, options.runQuota.config),
+      );
+      assertRunQuotaCountsWithinLimit(counts, options.runQuota.config, {
+        ...(options.runQuota.concurrentOnly ? { concurrentOnly: true } : {}),
+      });
     }
     this.#runs.set(
       run.id,

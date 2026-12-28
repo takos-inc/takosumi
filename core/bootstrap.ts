@@ -247,6 +247,7 @@ import type {
   InterfaceProjectionSink,
 } from "takosumi-contract";
 import type {
+  CredentialDriverFetch,
   CredentialRecipeDriverRegistry,
   CredentialRecipeRunCredentialIssuer,
   SourceCredentialDriverRegistry,
@@ -462,6 +463,8 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
    * implicit transport-specific credential implementation.
    */
   readonly sourceCredentialDrivers?: SourceCredentialDriverRegistry;
+  /** Optional host-hardened outbound fetch injected into StaticSecretConnectionVault. */
+  readonly vaultFetch?: CredentialDriverFetch;
   /** Optional SQL client used by the durable OpenTofu and Resource APIs. */
   readonly sqlClient?: SqlClient;
   /**
@@ -1343,6 +1346,7 @@ export async function createTakosumiService(
           ...(options.runCredentialIssuer
             ? { runCredentialIssuer: options.runCredentialIssuer }
             : {}),
+          ...(options.vaultFetch ? { fetch: options.vaultFetch } : {}),
           sourceCredentialDrivers: options.sourceCredentialDrivers ?? {},
         })
       : undefined);

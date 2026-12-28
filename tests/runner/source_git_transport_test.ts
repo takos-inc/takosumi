@@ -11,6 +11,7 @@ const commit = "1".repeat(40);
 interface GitObservation {
   readonly args: string[];
   readonly config: Record<string, string>;
+  readonly sshCommand: string | null;
   readonly tokenPresent: boolean;
 }
 
@@ -22,6 +23,7 @@ async function scenario(input: {
   exactCommit?: boolean;
   curlRuntime?: unknown;
   credentialFiles?: boolean;
+  sshCredentials?: boolean;
 }): Promise<{ error: string | null; dnsCalls: number; observations: GitObservation[]; credentialFiles: string[] }> {
   const root = await mkdtemp(join(tmpdir(), "source-git-transport-"));
   try {
@@ -35,13 +37,21 @@ async function scenario(input: {
       for(let i=0;i<Math.min(Number(process.env.GIT_CONFIG_COUNT??"0"),20);i++){
         config[process.env["GIT_CONFIG_KEY_"+i]]=process.env["GIT_CONFIG_VALUE_"+i];
       }
-      appendFileSync(${JSON.stringify(observations)},JSON.stringify({args,config,tokenPresent:process.env.GIT_HTTPS_TOKEN==="DUMMY_SOURCE_TOKEN"})+"\\n");
+      appendFileSync(${JSON.stringify(observations)},JSON.stringify({args,config,sshCommand:process.env.GIT_SSH_COMMAND??null,tokenPresent:process.env.GIT_HTTPS_TOKEN==="DUMMY_SOURCE_TOKEN"})+"\\n");
       if(args[0]==="--version")console.log(${JSON.stringify(`git version ${input.version ?? "2.43.0"}`)});
       else if(args[0]==="ls-remote")console.log(${JSON.stringify(`${commit}\t${input.action === "stable_semver_tag" ? "refs/tags/v1.0.0" : "refs/heads/main"}`)});
       else if(args[0]==="fetch")process.exit(9);
     `);
     await writeFile(join(bin, "git"), `#!/bin/sh\nexec '${process.execPath}' '${probe}' "$@"\n`);
     await chmod(join(bin, "git"), 0o700);
+    const files = input.sshCredentials
+      ? [
+          { path: "known_hosts", content: "git.example.test ssh-ed25519 SYNTHETIC_HOST", mode: 0o600 },
+          { path: "id_source", content: "SYNTHETIC_NOT_A_KEY", mode: 0o600 },
+        ]
+      : input.credentialFiles
+        ? [{ path: "fixture.key", content: "SYNTHETIC_NOT_A_KEY", mode: 0o600 }]
+        : [];
     const program = `
       import {mock} from "bun:test";
       import {readFile,readdir} from "node:fs/promises";
@@ -58,7 +68,7 @@ async function scenario(input: {
       try {
         const url=${JSON.stringify(input.url ?? "https://git.example.test:8443/repo.git")};
         if(${JSON.stringify(input.action)}==="stable_semver_tag")await runStableSemverTagResolution("pin_tags",{url});
-        else await runSourceSync("pin_source",{action:"source_sync",archiveRef:"apps/fixture/source.tar.zst",source:{url,ref:${JSON.stringify(input.exactCommit ? commit : "main")},path:"."},credentials:{env:{GIT_HTTPS_TOKEN:"DUMMY_SOURCE_TOKEN"},files:${JSON.stringify(input.credentialFiles ? [{ path: "fixture.key", content: "SYNTHETIC_NOT_A_KEY", mode: 0o600 }] : [])}}});
+        else await runSourceSync("pin_source",{action:"source_sync",archiveRef:"apps/fixture/source.tar.zst",source:{url,ref:${JSON.stringify(input.exactCommit ? commit : "main")},path:"."},credentials:{env:${JSON.stringify(input.sshCredentials ? {} : { GIT_HTTPS_TOKEN: "DUMMY_SOURCE_TOKEN" })},files:${JSON.stringify(files)}}});
       } catch(cause){error=cause instanceof Error?cause.message:String(cause);}
       const lines=await readFile(${JSON.stringify(observations)},"utf8").catch(()=>"");
       const credentialFiles=await readdir(${JSON.stringify(join(root,"runs","pin_source","source-credentials"))}).catch(()=>[]);
@@ -178,3 +188,35 @@ for (const action of ["source_sync", "stable_semver_tag"] as const) {
     });
   }
 }
+
+test("SSH source_sync pins validated resolved IP in GIT_SSH_COMMAND for every remote Git operation", async () => {
+  const result = await scenario({
+    action: "source_sync",
+    url: "ssh://git@git.example.test:2222/repo.git",
+    addresses: ["93.184.216.34", "2606:4700:4700::1111"],
+    sshCredentials: true,
+  });
+  expect(result.dnsCalls).toBe(1);
+  const remote = result.observations.filter(
+    (entry) => entry.args[0] === "ls-remote" || entry.args[0] === "fetch",
+  );
+  expect(remote).toHaveLength(3);
+  for (const call of remote) {
+    expect(call.sshCommand).toContain("-o CanonicalizeHostname=no");
+    expect(call.sshCommand).toContain("-o 'HostName=93.184.216.34'");
+    expect(call.sshCommand).toContain("-o 'HostKeyAlias=git.example.test'");
+  }
+});
+
+test("SSH source_sync refuses blocked DNS resolution before running Git or writing credentials", async () => {
+  const result = await scenario({
+    action: "source_sync",
+    url: "ssh://git@git.example.test:2222/repo.git",
+    addresses: ["93.184.216.34", "169.254.169.254"],
+    sshCredentials: true,
+  });
+  expect(result.dnsCalls).toBe(1);
+  expect(result.error).toContain("blocked address");
+  expect(result.observations).toEqual([]);
+  expect(result.credentialFiles).toEqual([]);
+});

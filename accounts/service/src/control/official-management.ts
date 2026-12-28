@@ -135,8 +135,8 @@ export async function officialManagementFailure(input: {
       workspaceId = typeof selected === "string" && selected.length > 0 ? selected
         : root === "connections" && selected === undefined
           ? (await personalResourceNamespace(operations, store, session))?.id : undefined;
-    } else if (!id && root === "source-ref-resolutions" && method === "GET") {
-      // This GET starts a Runner job, so it is paid management, not discovery.
+    } else if (!id && root === "source-ref-resolutions" && method === "POST") {
+      // This POST starts a Runner job, so it is paid management, not discovery.
       workspaceId = (await personalResourceNamespace(operations, store, session))?.id;
     } else if (id && root === "connections" && id !== "oauth" && id !== "takoform-v1") {
       const connection = await operations.getConnection(id);

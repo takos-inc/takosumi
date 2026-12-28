@@ -4,6 +4,7 @@ import {
   InMemoryAccountsStore,
   createAccountsHandler,
 } from "../../../../accounts/service/src/mod.ts";
+import { serializeAccountSessionCookie } from "../../../../accounts/service/src/account-session.ts";
 import { verifiedSocialOAuthProvider } from "../../../../accounts/service/src/upstream-verification.ts";
 import { controllerErrorResponse } from "../../../../accounts/service/src/control/error-responses.ts";
 import { __resetSessionHashSaltConfigForTesting } from "../../../../accounts/service/src/session-hash-salt.ts";
@@ -543,5 +544,146 @@ describe("[P0-12 / P1-2..4] Pre-launch Accounts & Worker hardening", () => {
     expect(meRes.status).toBe(200);
     const meBody = (await meRes.json()) as { subject?: string };
     expect(meBody.subject).toMatch(/^tsub_/);
+  });
+
+  test("source-ref-resolutions rejects cross-site GET/POST cookie CSRF and enforces POST write rate limiting", async () => {
+    const store = new InMemoryAccountsStore();
+    const sessionId = "sess_csrf_regression_token_123456";
+    const now = Date.now();
+    store.saveAccount({
+      subject: "tsub_csrf_owner",
+      email: "csrf-owner@example.test",
+      emailVerified: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await store.saveAccountSession({
+      sessionId,
+      subject: "tsub_csrf_owner",
+      createdAt: now,
+      expiresAt: now + 3_600_000,
+    });
+    const resolvedUrls: string[] = [];
+    const handler = createAccountsHandler({
+      issuer: ORIGIN,
+      store,
+      rateLimiters: { controlWritesMaxPerMinute: 2 },
+      controlPlaneOperations: {
+        resolveStableSourceTag: async (url: string) => {
+          resolvedUrls.push(url);
+          return { tag: "v1.2.3", commit: "a".repeat(40) };
+        },
+      } as never,
+    });
+    const cookie = serializeAccountSessionCookie(sessionId, {
+      secure: true,
+      maxAgeSeconds: 3600,
+    }).split(";")[0]!;
+    const targetUrl = "https://github.com/example/app.git";
+
+    // Cross-site top-level GET navigation with ambient SameSite=Lax cookie must fail with 405
+    const getRes = await handler(
+      new Request(
+        `${ORIGIN}/api/v1/source-ref-resolutions?url=${encodeURIComponent(targetUrl)}`,
+        { method: "GET", headers: { cookie, "cf-connecting-ip": "198.51.100.42" } },
+      ),
+    );
+    expect(getRes.status).toBe(405);
+    expect(getRes.headers.get("allow")).toBe("POST");
+    expect(resolvedUrls).toEqual([]);
+
+    // Cross-site POST without Origin header must fail with 403 csrf_failed
+    const noOriginPost = await handler(
+      new Request(`${ORIGIN}/api/v1/source-ref-resolutions`, {
+        method: "POST",
+        headers: {
+          cookie,
+          "content-type": "application/json",
+          "cf-connecting-ip": "198.51.100.42",
+        },
+        body: JSON.stringify({ url: targetUrl }),
+      }),
+    );
+    expect(noOriginPost.status).toBe(403);
+    expect(resolvedUrls).toEqual([]);
+
+    // Cross-site POST with foreign Origin must fail with 403 csrf_failed
+    const foreignOriginPost = await handler(
+      new Request(`${ORIGIN}/api/v1/source-ref-resolutions`, {
+        method: "POST",
+        headers: {
+          cookie,
+          origin: "https://attacker.example",
+          "content-type": "application/json",
+          "cf-connecting-ip": "198.51.100.42",
+        },
+        body: JSON.stringify({ url: targetUrl }),
+      }),
+    );
+    expect(foreignOriginPost.status).toBe(403);
+    expect(resolvedUrls).toEqual([]);
+
+    // Cross-site POST with non-JSON form Content-Type must fail with 415
+    const formPost = await handler(
+      new Request(`${ORIGIN}/api/v1/source-ref-resolutions`, {
+        method: "POST",
+        headers: {
+          cookie,
+          origin: ORIGIN,
+          "content-type": "application/x-www-form-urlencoded",
+          "cf-connecting-ip": "198.51.100.42",
+        },
+        body: `url=${encodeURIComponent(targetUrl)}`,
+      }),
+    );
+    expect(formPost.status).toBe(415);
+    expect(resolvedUrls).toEqual([]);
+
+    // Positive control: same-origin POST with application/json succeeds and consumes write budget
+    const ok1 = await handler(
+      new Request(`${ORIGIN}/api/v1/source-ref-resolutions`, {
+        method: "POST",
+        headers: {
+          cookie,
+          origin: ORIGIN,
+          "content-type": "application/json",
+          "cf-connecting-ip": "198.51.100.42",
+        },
+        body: JSON.stringify({ url: targetUrl }),
+      }),
+    );
+    expect(ok1.status).toBe(200);
+    expect(await ok1.json()).toEqual({ tag: "v1.2.3", commit: "a".repeat(40) });
+    expect(resolvedUrls).toEqual([targetUrl]);
+
+    const ok2 = await handler(
+      new Request(`${ORIGIN}/api/v1/source-ref-resolutions`, {
+        method: "POST",
+        headers: {
+          cookie,
+          origin: ORIGIN,
+          "content-type": "application/json",
+          "cf-connecting-ip": "198.51.100.42",
+        },
+        body: JSON.stringify({ url: targetUrl }),
+      }),
+    );
+    expect(ok2.status).toBe(200);
+
+    // 3rd POST within the minute hits controlWriteLimiter (429)
+    const rateLimited = await handler(
+      new Request(`${ORIGIN}/api/v1/source-ref-resolutions`, {
+        method: "POST",
+        headers: {
+          cookie,
+          origin: ORIGIN,
+          "content-type": "application/json",
+          "cf-connecting-ip": "198.51.100.42",
+        },
+        body: JSON.stringify({ url: targetUrl }),
+      }),
+    );
+    expect(rateLimited.status).toBe(429);
+    expect(resolvedUrls).toHaveLength(2);
   });
 });

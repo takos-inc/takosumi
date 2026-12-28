@@ -41,7 +41,11 @@ const COMMAND_INTERRUPT_GRACE_MAX_MS = 30_000;
 
 export async function runRequiredCommand(
   command: readonly string[],
-  options: { readonly cwd: string; readonly context: CommandContext },
+  options: {
+    readonly cwd: string;
+    readonly context: CommandContext;
+    readonly outputLimitBytes?: number;
+  },
 ): Promise<void> {
   const result = await runCommand(command, options);
   if (result.exitCode !== 0) {
