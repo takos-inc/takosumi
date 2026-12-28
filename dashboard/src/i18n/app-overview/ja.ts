@@ -56,6 +56,7 @@ export const jaAppOverview = {
   "app.state.sentence.updatePreparing": "変更の内容を準備しています。",
   "app.state.sentence.updating": "変更を適用しています。",
   "app.status.ready": "利用可能",
+  "app.status.managementOnly": "管理のみ",
   "app.status.updating": "更新中",
   "app.uninstall.cancel": "アンインストールを取り消す",
   "app.uninstall.cta": "アンインストール",

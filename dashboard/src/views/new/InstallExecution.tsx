@@ -31,6 +31,7 @@ import {
 } from "../../lib/control-api-apps.ts";
 import {
   approveRun,
+  cancelRun,
   createApplyRun,
   getRun,
   getRunCostInfo,
@@ -176,6 +177,8 @@ interface Props {
   /** Defaults to the first install. */
   readonly purpose?: ReviewPurpose;
   readonly recoveringSavedState?: boolean;
+  /** Only the owner of this app may retire its pending recovery review here. */
+  readonly canCancelRecovery?: (plan: Run) => boolean;
   /** Closes a review that can no longer be applied (failed or blocked). */
   readonly onClose?: () => void;
   /**
@@ -939,12 +942,28 @@ export default function InstallExecution(props: Props) {
   const summary = createMemo(() => reviewSummary(runLatest()));
   // A removal always needs the explicit confirmation, whatever its counts say.
   const destructive = createMemo(() => reviewNeedsConfirmation(runLatest(), props.purpose));
-  const replacementCount = createMemo(() =>
-    (runLatest()?.planResources ?? []).filter((resource) =>
-      resource.actions?.includes("replace") ||
-      (resource.actions?.includes("delete") && resource.actions?.includes("create")),
-    ).length);
-  const hasReplace = () => replacementCount() > 0;
+  const replacements = createMemo(() => (runLatest()?.planResources ?? []).filter((resource) =>
+    resource.actions?.includes("replace") ||
+    (resource.actions?.includes("delete") && resource.actions?.includes("create")),
+  ));
+  const hasReplace = () => replacements().length > 0;
+  const recoveryReview = () => recoveringInstall() && (planReady() || runLatest()?.status === "waiting_approval");
+  // A single, specific warning names the affected items. Keep the underlying
+  // action codes in Details. A separate policy restriction stays visible.
+  const explainedByReplacements = () => {
+    const reasons = runLatest()?.policyReasons;
+    return recoveryReview() && props.showPolicyReasons && hasReplace() &&
+      !!reasons?.length && reasons.every(reason => reason.layer === "action" &&
+        reason.code === "approval_required_change" && reason.resourceType &&
+        replacements().some(resource => resource.type === reason.resourceType));
+  };
+  const replacementLabel = (resource: NonNullable<Run["planResources"]>[number]) => {
+    if (/(?:^|_)(?:sqlite|d1)_database$/u.test(resource.type)) return t("installStore.kind.database");
+    if (/(?:^|_)kv_namespace$/u.test(resource.type)) return t("installStore.kind.keyValue");
+    if (/(?:^|_)object_bucket$/u.test(resource.type)) return t("installStore.kind.bucket");
+    if (/(?:^|_)queue$/u.test(resource.type)) return t("installStore.kind.queue");
+    return planResourceDisplayLabel(resource);
+  };
   const recoveringInstall = () => {
     const current = runLatest();
     return (props.recoveringSavedState || isInstall()) &&
@@ -959,6 +978,11 @@ export default function InstallExecution(props: Props) {
       latest.policyStatus === "pass"
     );
   };
+
+  const showRisk = (current: Run) =>
+    (planReady() && !refusedConnectionPlan() && !stalePlan() && destructive()) ||
+    (current.status === "waiting_approval" && current.type === "plan" &&
+      (hasReplace() || (summary()?.destroy ?? 0) > 0));
 
   const { confirm } = useConfirmDialog();
   const approve = async () => {
@@ -997,6 +1021,33 @@ export default function InstallExecution(props: Props) {
       if (isCurrent()) setError(friendlyError(cause, t).message);
     } finally {
       if (sameOwner(attempt)) setApproving(false);
+    }
+  };
+
+  // Cancel just the pending Plan. Never discard the partially installed app
+  // or submit another Plan, even if the cancellation response was lost.
+  const cancellableRecovery = (plan: Run) =>
+    plan.status === "waiting_approval" && recoveringInstall() && props.onClose &&
+    !hasSeenApply() && !applyUnconfirmed() && props.canCancelRecovery?.(plan);
+  const cancelRecovery = async () => {
+    const plan = runLatest();
+    if (!plan || !cancellableRecovery(plan) || discarding() || approving() || applying() || restarting()) return;
+    const attempt = applyAttempt(plan);
+    const scope = readScope();
+    const isCurrent = () => ownsRead(scope) && ownsApply(attempt) && !!cancellableRecovery(plan) &&
+      runLatest()?.status === "waiting_approval";
+    if (!isCurrent()) return;
+    setDiscarding(true);
+    setError(null);
+    try {
+      const cancelled = await cancelRun(plan, { isCurrent });
+      if (!isCurrent()) return;
+      mutate(cancelled);
+      props.onClose?.();
+    } catch (cause) {
+      if (isCurrent()) setError(friendlyError(cause, t).message);
+    } finally {
+      if (sameOwner(attempt)) setDiscarding(false);
     }
   };
 
@@ -1383,7 +1434,7 @@ export default function InstallExecution(props: Props) {
   });
   const executionTitle = (current: Run) => {
     if (!isApplyRun(current.type)) {
-      if (recoveringInstall() && planReady()) return t("installStore.recoveryTitle");
+      if (recoveryReview()) return t("installStore.recoveryTitle");
       if (current.status === "running" || current.status === "queued") return t(copy().loading);
       return t(copy().title);
     }
@@ -1483,7 +1534,10 @@ export default function InstallExecution(props: Props) {
       open={!recoveringInstall() && (!isInstall() || destructive() || (summary()?.change ?? 0) > 0)}>
       <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>
       <Show when={!recoveringInstall() && isReviewRun(current().type)}>{changeCounts()}</Show>
-      <Show when={reviewedPlanRunId()}>
+      <Show when={explainedByReplacements()}>
+        <PolicyReasonList reasons={current().policyReasons ?? []} />
+      </Show>
+      <Show when={reviewedPlanRunId() || current().status === "waiting_approval"}>
         <section data-testid="install-plan-resources">
           <PlanResourceList resources={current().planResources ?? []} sortByAction />
         </section>
@@ -1591,7 +1645,7 @@ export default function InstallExecution(props: Props) {
                   ? t(copy().applyingHint)
                   : current().status === "running" || current().status === "queued"
                     ? t(copy().loadingHint)
-                    : recoveringInstall() && planReady() ? t("installStore.resumeHint") : t(copy().hint)}
+                    : recoveryReview() ? t("installStore.resumeHint") : t(copy().hint)}
               </p>
             )}
           </Show>
@@ -1672,7 +1726,7 @@ export default function InstallExecution(props: Props) {
       <Show when={runLatest()}>
         {(current) => (
           <>
-            <Show when={props.showPolicyReasons && isReviewRun(current().type) ? current().policyReasons : undefined}>
+            <Show when={props.showPolicyReasons && !explainedByReplacements() && isReviewRun(current().type) ? current().policyReasons : undefined}>
               {(reasons) => <>
                 <PolicyReasonList reasons={reasons()} />
                 <Show when={!planBillingDenied() && reasons().some(reason => reason.layer === "runner_profile" &&
@@ -1770,11 +1824,40 @@ export default function InstallExecution(props: Props) {
                   </section>
                 </Show>
 
-                <Show when={!recoveringInstall() && isReviewRun(current().type) && (summary() || reviewedPlanRunId()) && (!isInstall() || destructive() || (summary()?.change ?? 0) > 0)}>{resourceDetails(current)}</Show>
-                <Show when={recoveringInstall() && isReviewRun(current().type) && (summary() || reviewedPlanRunId())}>
+                <Show when={recoveringInstall() && isReviewRun(current().type) && summary()}>
                   {changeCounts()}
-                  {resourceDetails(current)}
                 </Show>
+                <Show when={showRisk(current())}>
+                  <div class="iv-review-warning">
+                    <ShieldAlert size={20} aria-hidden="true" />
+                    <div>
+                      <strong>{hasReplace()
+                        ? t("installStore.replaceTitle", { count: String(replacements().length) })
+                        : t("installStore.confirmTitle")}</strong>
+                      <p>{t(hasReplace() ? "installStore.replaceRisk" : (summary()?.destroy ?? 0) > 0
+                        ? "installStore.deleteRisk" : isInstall() && !summary()
+                        ? "installStore.confirmUnknown" : "installStore.confirmHint")}</p>
+                      <Show when={hasReplace()}>
+                        <ul class="iv-replacement-list" data-testid="replacement-targets">
+                          <For each={replacements()}>
+                            {(resource) => <li><bdi>{replacementLabel(resource)}</bdi>
+                              <Show when={planResourceName(resource)}>{(name) => <> · <bdi>{name()}</bdi></>}</Show>
+                            </li>}
+                          </For>
+                        </ul>
+                      </Show>
+                      <Show when={planReady()}>
+                        <Checkbox
+                          checked={confirmed()}
+                          onChange={(event) => setConfirmed(event.currentTarget.checked)}
+                          label={t("installStore.confirm")}
+                        />
+                      </Show>
+                    </div>
+                  </div>
+                </Show>
+                <Show when={isReviewRun(current().type) && (summary() || reviewedPlanRunId() || current().status === "waiting_approval") &&
+                  (recoveringInstall() || !isInstall() || destructive() || (summary()?.change ?? 0) > 0)}>{resourceDetails(current)}</Show>
                 <Show when={current().status === "waiting_approval" && !props.blockedReasonId ? props.blockedReason : undefined}>
                   {(reason) => (
                     <p class="iv-apply-reason" id="iv-approve-outdated" role="status">{reason()}</p>
@@ -1793,6 +1876,12 @@ export default function InstallExecution(props: Props) {
                     >
                       {t("installStore.approve")}
                     </Button>
+                    <Show when={cancellableRecovery(current())}>
+                      <Button type="button" variant="secondary" busy={discarding()}
+                        disabled={approving() || applying() || restarting()} onClick={() => void cancelRecovery()}>
+                        {t("installStore.cancelRecovery")}
+                      </Button>
+                    </Show>
                     {runDetailsButton(current().id)}
                     <Show when={isRemoval() && props.blockedReason}>{closeButton()}</Show>
                   </div>
@@ -1805,34 +1894,6 @@ export default function InstallExecution(props: Props) {
                 </Show>
 
                 <Show when={planReady() && !refusedConnectionPlan() && !stalePlan()}>
-                  <Show when={destructive()}>
-                    <div class="iv-review-warning">
-                      <ShieldAlert size={20} aria-hidden="true" />
-                      <div>
-                        <strong>{hasReplace()
-                          ? t("installStore.replaceTitle", { count: String(replacementCount()) })
-                          : t("installStore.confirmTitle")}</strong>
-                        <p>{t(hasReplace() ? "installStore.replaceRisk" : isInstall() && !summary()
-                          ? "installStore.confirmUnknown" : "installStore.confirmHint")}</p>
-                        <Show when={hasReplace()}>
-                          <ul class="iv-replacement-list" data-testid="replacement-targets">
-                            <For each={(current().planResources ?? []).filter((resource) =>
-                              resource.actions.includes("replace") ||
-                              (resource.actions.includes("delete") && resource.actions.includes("create")))}>
-                              {(resource) => <li><bdi>{planResourceDisplayLabel(resource)}</bdi>
-                                <Show when={planResourceName(resource)}>{(name) => <> · <bdi>{name()}</bdi></>}</Show>
-                              </li>}
-                            </For>
-                          </ul>
-                        </Show>
-                        <Checkbox
-                          checked={confirmed()}
-                          onChange={(event) => setConfirmed(event.currentTarget.checked)}
-                          label={t("installStore.confirm")}
-                        />
-                      </div>
-                    </div>
-                  </Show>
                   <Show when={!props.blockedReasonId ? props.blockedReason : undefined}>
                     {(reason) => (
                       <p class="iv-apply-reason" id="iv-plan-outdated" data-testid="install-plan-outdated" role="status">{reason()}</p>

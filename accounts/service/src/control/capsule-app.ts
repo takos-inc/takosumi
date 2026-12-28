@@ -48,6 +48,8 @@ import {
   CAPSULE_RUN_LIST_DEFAULT_LIMIT,
   CAPSULE_RUN_LIST_MAX_LIMIT,
   RUN_TYPES,
+  assertRunExecutionEvidence,
+  runApplyRequiresRecovery,
   runRequiresStateCheck,
   type ListRunsResponse,
   type Run,
@@ -586,6 +588,12 @@ async function readAppOverview(
     ? { value: undefined, failed: false }
     : await optional(() => readFailedRevisionPlanHint(ctx, capsule, latestRun));
   if (revisionHint.failed) incomplete.add("version");
+  const currentStateFailedApply = !options?.homeProjection && latestRun?.type === "plan" &&
+    latestRun.status === "cancelled" && capsule.status === "error" &&
+    capsule.currentStateGeneration === 1 && capsule.currentStateVersionId
+    ? await optional(() => readCurrentStateFailedApply(operations, capsule, latestRun))
+    : { value: undefined, failed: false };
+  if (currentStateFailedApply.failed) incomplete.add("version");
   if (installConfig.failed) incomplete.add("display");
   if (screens.failed) incomplete.add("screens");
   if (screenFailure.failed || screenFailure.value?.complete === false) {
@@ -640,6 +648,7 @@ async function readAppOverview(
     ...(currentStateReview ? { currentStateReviewRunId: review.id } : {}),
     ...(unappliedRuntime ? { unappliedRuntime } : {}),
     ...(latestRun && !supersededReview ? { latestRun } : {}),
+    ...(currentStateFailedApply.value ? { currentStateFailedApply: currentStateFailedApply.value } : {}),
     revisionPreparing,
     connectionIssues,
     ...(signIn.value ? { oidcIssuerMismatch: true } : {}),
@@ -1022,6 +1031,64 @@ async function readLatestLifecycleRun(
     ...(run.applyExpected ? { applyExpected: run.applyExpected } : {}),
     ...(run.baseStateGeneration !== undefined ? { baseStateGeneration: run.baseStateGeneration } : {}),
   };
+}
+
+/** A cancelled recovery Plan cannot erase the failed Apply that wrote the current partial State. */
+async function readCurrentStateFailedApply(
+  operations: ControlPlaneOperations,
+  capsule: Capsule,
+  latest: CapsuleAppLatestRun,
+): Promise<CapsuleAppLatestRun | undefined> {
+  const stateId = capsule.currentStateVersionId;
+  if (!stateId || capsule.status !== "error" || capsule.currentStateGeneration !== 1 ||
+    latest.type !== "plan" || latest.status !== "cancelled" || !latest.finishedAt ||
+    latest.origin?.kind !== "rollback" || latest.origin.stateVersionId !== stateId ||
+    latest.baseStateGeneration !== 1) return;
+  const [{ stateVersion: state }, { planRun: retry }] = await Promise.all([
+    operations.getStateVersion(stateId), operations.getPlanRun(latest.id),
+  ]);
+  if (state.id !== stateId || state.capsuleId !== capsule.id ||
+    state.workspaceId !== capsule.workspaceId || state.environment !== capsule.environment ||
+    state.generation !== 1 || !state.createdByRunId ||
+    retry.id !== latest.id || retry.workspaceId !== capsule.workspaceId ||
+    retry.capsuleId !== capsule.id || retry.status !== "cancelled" ||
+    retry.operation !== "update" || retry.origin?.kind !== "rollback" ||
+    retry.origin.stateVersionId !== stateId || retry.baseStateGeneration !== 1 ||
+    retry.capsuleCurrentStateVersionId !== stateId || retry.appliedApplyRunId !== undefined ||
+    retry.autoApplyRequested === true || typeof retry.finishedAt !== "number" ||
+    new Date(retry.finishedAt).toISOString() !== latest.finishedAt ||
+    !retry.auditEvents.some((event) => event.type === "plan.cancelled" &&
+      event.at === retry.finishedAt && event.id === `${retry.id}:plan.cancelled:${event.at}`)) return;
+  const original = await operations.getRun(state.createdByRunId);
+  if (original.id !== state.createdByRunId || original.type !== "apply" ||
+    original.status !== "failed" || original.workspaceId !== state.workspaceId ||
+    original.capsuleId !== capsule.id || !original.planRunId ||
+    !original.sourceSnapshotId || !original.compatibilityReportId ||
+    original.compatibilityReportId !== capsule.compatibilityReportId ||
+    runApplyRequiresRecovery(original)) return;
+  let evidence: ReturnType<typeof assertRunExecutionEvidence>;
+  try {
+    evidence = assertRunExecutionEvidence(original.executionEvidence);
+  } catch {
+    return;
+  }
+  if (evidence.runId !== original.id || evidence.planRunId !== original.planRunId ||
+    evidence.action !== "apply" || evidence.outcome !== "provider_failed_state_persisted" ||
+    evidence.commit.stateVersionId !== stateId || evidence.receipt.operationId !== original.id) return;
+  const { planRun: first } = await operations.getPlanRun(original.planRunId);
+  if (first.id !== original.planRunId || first.operation !== "create" ||
+    first.status !== "succeeded" || first.baseStateGeneration !== 0 ||
+    first.capsuleCurrentStateVersionId != null || first.appliedApplyRunId !== original.id ||
+    first.workspaceId !== state.workspaceId || first.capsuleId !== capsule.id ||
+    first.sourceSnapshotId !== original.sourceSnapshotId ||
+    first.compatibilityReportId !== original.compatibilityReportId ||
+    first.planDigest !== evidence.plan.digest ||
+    first.planArtifact?.digest !== evidence.plan.artifactDigest ||
+    evidence.authority.runnerProfileId !== first.runnerProfileId ||
+    retry.sourceSnapshotId !== first.sourceSnapshotId ||
+    retry.compatibilityReportId !== first.compatibilityReportId ||
+    retry.runnerProfileId !== first.runnerProfileId) return;
+  return runSummary(original);
 }
 
 /** An optional locator is evidence about this exact failed Plan, never authority. */

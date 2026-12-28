@@ -81,6 +81,7 @@ export interface HomeApp {
   readonly role?: AccessibleApp["role"];
   readonly ownerDisplayName?: string;
   readonly state: AppState;
+  readonly primaryAction?: AccessibleApp["primaryAction"];
   readonly attention?: HomeAttention;
   /** True when teardown is scheduled for later rather than actively running. */
   readonly uninstallScheduled?: boolean;
@@ -89,6 +90,9 @@ export interface HomeApp {
   /** Missing launcher metadata, distinct from optional attention enrichment. */
   readonly needsLaunchRead?: boolean;
   readonly screensFailed?: boolean;
+  /** Raw authorized registration count, before client-side URL filtering. */
+  readonly registeredScreenCount?: number;
+  readonly screenReadComplete?: boolean;
 }
 
 // Null records a known legacy draft. An absent id alone may be on a later page.
@@ -117,7 +121,7 @@ interface HomePage extends HomeRows {
 }
 
 interface ScreenRead {
-  readonly detail?: Pick<HomeApp, "surfaces" | "attention" | "state" | "uninstallScheduled" | "iconUrl" | "category">;
+  readonly detail?: Pick<HomeApp, "surfaces" | "attention" | "state" | "primaryAction" | "uninstallScheduled" | "iconUrl" | "category" | "registeredScreenCount" | "screenReadComplete">;
   readonly failed: boolean;
 }
 
@@ -139,10 +143,12 @@ function fromSummary(entry: AccessibleApp): HomeApp {
     (state === "ready" || state === "update_available");
   return {
     id: entry.capsuleId, name: entry.name ?? entry.capsuleId, displayName: entry.displayName, iconUrl: entry.iconUrl,
-    role: entry.role, ownerDisplayName: entry.ownerDisplayName, state,
+    role: entry.role, ownerDisplayName: entry.ownerDisplayName, state, primaryAction: entry.primaryAction,
     ...(attention ? { attention } : {}),
     ...(entry.state === "uninstall_scheduled" ? { uninstallScheduled: true } : {}),
     surfaces: openableScreens(entry.screens ?? []), category: entry.screens?.[0]?.category,
+    ...(entry.screens !== undefined ? { registeredScreenCount: entry.screens.length } : {}),
+    screenReadComplete: entry.screens !== undefined && !entry.incomplete?.includes("screens"),
     screensFailed: entry.incomplete?.includes("screens"),
     needsLaunchRead,
     needsScreenRead: (state === "needs_attention" && !attention) || needsLaunchRead,
@@ -237,9 +243,12 @@ async function readScreen(app: HomeApp, signal: AbortSignal): Promise<ScreenRead
   return {
     detail: {
       state,
+      primaryAction: view.primaryAction,
       attention: homeAttention(view),
       uninstallScheduled: view.state === "uninstall_scheduled",
       surfaces,
+      registeredScreenCount: view.screens.length,
+      screenReadComplete: !view.incomplete?.includes("screens"),
       iconUrl: app.iconUrl ?? view.iconUrl,
       category: view.screens[0]?.category,
     },

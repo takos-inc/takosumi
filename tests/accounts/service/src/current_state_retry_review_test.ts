@@ -92,6 +92,38 @@ async function setup() {
   return { ...f, call, state, apply, plan, get starts() { return starts; } };
 }
 
+async function retryChain(f: Awaited<ReturnType<typeof setup>>) {
+  const saved = new Map<string, Record<string, unknown>>();
+  const originalGetPlan = f.operations.getPlanRun.bind(f.operations);
+  const originalGetRun = f.operations.getRun.bind(f.operations);
+  f.operations.getPlanRun = async (id) => saved.has(id)
+    ? { planRun: saved.get(id) as never } : originalGetPlan(id);
+  f.operations.getRun = async (id) => saved.has(id)
+    ? { ...saved.get(id), type: "plan" } as never : originalGetRun(id);
+  const save = async (key: string, status: string) => {
+    const id = await keyedAppPlanRunId({ actor: owner, workspaceId: f.state.workspaceId,
+      capsuleId, idempotencyKey: key, action: "rollback", stateVersionId: stateId,
+      requireCurrentState: true });
+    const cancelledAt = Date.parse("2026-12-28T09:00:00.000Z");
+    const row = { ...f.plan, id, status, operation: "update", createdBy: owner,
+      ownershipEpoch: 0, appManagementEpoch: 0, appliedApplyRunId: undefined,
+      ...(status === "cancelled" ? { finishedAt: cancelledAt,
+        auditEvents: [{ id: `${id}:plan.cancelled:${cancelledAt}`, type: "plan.cancelled", at: cancelledAt }] } : {}),
+      baseStateGeneration: 1, capsuleCurrentStateVersionId: stateId,
+      origin: { kind: "rollback", stateVersionId: stateId } };
+    saved.set(id, row);
+    return { id, row };
+  };
+  const cancel = (row: Record<string, unknown>) => {
+    const id = row.id as string;
+    const at = Date.parse("2026-12-28T09:00:00.000Z");
+    row.status = "cancelled";
+    row.finishedAt = at;
+    row.auditEvents = [{ id: `${id}:plan.cancelled:${at}`, type: "plan.cancelled", at }];
+  };
+  return { saved, save, cancel };
+}
+
 test("current failed first Apply quotes rollback without work and confirms on the existing route", async () => {
   const f = await setup();
   const key = `install-retry:${applyId}`;
@@ -234,5 +266,90 @@ test("free current-state quote needs no execution offer or paid price", async ()
   expect(result.status).toBe(200);
   expect(result.headers.get("cache-control")).toContain("no-store");
   expect(await result.json()).toEqual({ executionReview: null });
+  expect(f.starts).toBe(0);
+});
+
+test("a cancelled current-state Plan permits one newly reviewed successor without changing legacy replay", async () => {
+  const f = await setup();
+  const chain = await retryChain(f);
+  const firstKey = `install-retry:${applyId}`;
+  const oldQuote = await f.call({ key: firstKey });
+  const oldApproval = (await oldQuote.json()).executionReview.reviewId;
+  const first = await chain.save(firstKey, "cancelled");
+  expect(await (await f.call({ key: firstKey })).json()).toEqual({ existingPlanRunId: first.id });
+  const nextKey = `${firstKey}:after:${first.id}`;
+  const quote = await f.call({ key: nextKey });
+  expect(quote.status).toBe(200);
+  expect(quote.headers.get("cache-control")).toContain("no-store");
+  const approval = (await quote.json()).executionReview.reviewId;
+  expect(approval).not.toBe(oldApproval);
+  expect(f.starts).toBe(0);
+  expect((await f.call({ key: nextKey, review: false, approval: oldApproval })).status).toBe(409);
+  expect(f.starts).toBe(0);
+  const confirmed = await f.call({ key: nextKey, review: false, approval });
+  expect(confirmed.status).toBe(409); // fixture stops at the Plan entry
+  expect(f.starts).toBe(1);
+  expect(f.approvals[0]).toMatchObject({ reviewId: approval, actor: owner,
+    action: "rollback", operation: "update" });
+  const next = await chain.save(nextKey, "waiting_approval");
+  expect(await (await f.call({ key: nextKey })).json()).toEqual({ existingPlanRunId: next.id });
+  const replay = await f.call({ key: nextKey, review: false, approval });
+  expect(replay.status).toBe(201);
+  expect((await replay.json()).run.id).toBe(next.id);
+  expect(f.starts).toBe(1);
+});
+
+test("only the cancelled tail of the same failed Apply and State may start another review", async () => {
+  const f = await setup();
+  const chain = await retryChain(f);
+  const base = `install-retry:${applyId}`;
+  const first = await chain.save(base, "waiting_approval");
+  const afterFirst = `${base}:after:${first.id}`;
+  expect((await f.call({ key: afterFirst })).status).toBe(409);
+  expect((await f.call({ key: afterFirst, review: false })).status).toBe(409);
+  first.row.status = "cancelled";
+  expect((await f.call({ key: afterFirst })).status).toBe(409);
+  chain.cancel(first.row);
+  expect((await f.call({ key: `${base}:after:plan_${"f".repeat(64)}` })).status).toBe(409);
+  expect((await f.call({ key: `${base}:after:invalid` })).status).toBe(400);
+  const generic = await f.call({ key: "ordinary:after:unrelated", review: false });
+  expect(generic.status).toBe(409);
+  expect((await generic.json()).error.code).toBe("app_execution_review_required");
+  const second = await chain.save(afterFirst, "waiting_approval");
+  const afterSecond = `${base}:after:${second.id}`;
+  second.row.sourceSnapshotId = "foreign-snapshot";
+  expect((await f.call({ key: afterFirst })).status).toBe(409);
+  second.row.sourceSnapshotId = first.row.sourceSnapshotId;
+  expect(await (await f.call({ key: afterFirst })).json()).toEqual({ existingPlanRunId: second.id });
+  expect((await f.call({ key: afterSecond })).status).toBe(409);
+  chain.cancel(second.row);
+  expect((await f.call({ key: afterSecond })).status).toBe(200);
+  expect(f.starts).toBe(0);
+  second.row.sourceSnapshotId = "other-snapshot";
+  expect((await f.call({ key: afterSecond })).status).toBe(409);
+});
+
+test("cancelled retry keeps owner, state, price and session approval fenced", async () => {
+  const f = await setup();
+  const chain = await retryChain(f);
+  const base = `install-retry:${applyId}`;
+  const first = await chain.save(base, "cancelled");
+  const key = `${base}:after:${first.id}`;
+  first.row.ownershipEpoch = 1;
+  expect((await f.call({ key })).status).toBe(409);
+  first.row.ownershipEpoch = 0;
+  const quote = await f.call({ key });
+  expect(quote.status).toBe(200);
+  const reviewId = (await quote.json()).executionReview.reviewId;
+  const before = f.selection.price;
+  f.selection.price = "prep_" + "c".repeat(64);
+  expect((await f.call({ key, review: false, approval: reviewId })).status).toBe(409);
+  f.selection.price = before;
+  expect((await f.call({ key, review: false, approval: reviewId,
+    token: "session-review-B" })).status).toBe(409);
+  const capsule = (await f.db.getCapsule(capsuleId))!;
+  await f.db.putCapsule({ ...capsule, currentStateGeneration: 2,
+    currentStateVersionId: "state_new" });
+  expect((await f.call({ key, review: false, approval: reviewId })).status).toBe(409);
   expect(f.starts).toBe(0);
 });

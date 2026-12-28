@@ -1043,6 +1043,9 @@ function AppManageContent({ page: props, reads, homeLink }: {
       case "installed":
         return updateAvailable(view)
           ? { label: "apps.state.updateAvailable", tone: "info" }
+          : managed() && appRole() === "owner" &&
+          !appViewIncomplete(view, "screens") && view.primaryAction === "view_resources" && view.screens.length === 0
+          ? { label: "app.status.managementOnly", tone: "muted" }
           : { label: "app.status.ready", tone: "ok" };
       case "needs_attention":
         return { label: "apps.state.needsAttention", tone: "danger" };

@@ -463,7 +463,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(update).not.toContainText("$0.20");
       await update.getByRole("button", { name: "もう一度確認" }).click();
       await expect(update.getByTestId("app-new-version")).toContainText("v2.0.0");
-      await expect(update.getByRole("button", { name: "更新を準備（上限 $0.20）" })).toBeVisible();
+      await expect(update.getByRole("button", { name: "更新を準備", exact: true })).toBeVisible();
       await expectNoHorizontalOverflow(page, "Japanese tagged update at mobile width");
       const help = page.getByTestId("app-release-sign-in").getByRole("link", { name: "ログインできないときの対処方法" });
       await expect(help).toHaveAttribute("href", `/apps/${CAPSULE_ID}#attention`);
@@ -627,7 +627,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const version = page.getByTestId("app-version");
         const disclosure = version.getByTestId(customer ? "app-customer-runner-consent" : "app-operator-revision-review");
         await header.click();
-        await expect(disclosure).toContainText(customer ? "My test cloud" : "$0.20 total");
+        await expect(disclosure).toContainText(customer
+          ? "My test cloud Cloud usage charges follow the displayed connection's agreement."
+          : "Takoserver usage charges apply.", { useInnerText: true });
+        if (!customer) {
+          const priceDetails = disclosure.locator("details");
+          await expect(priceDetails).not.toHaveAttribute("open", "");
+          await priceDetails.locator("summary").click();
+          await expect(priceDetails).toContainText("$0.01 per started minute");
+          await expect(priceDetails).toContainText("up to $0.10");
+          await expect(priceDetails).toContainText("monthly base fee is charged once");
+        }
         await expectNoHorizontalOverflow(page, "execution cost on the update shortcut");
         await version.locator("details.ap-version-disclosure").first().locator("summary").click();
         await expect(version.getByRole("checkbox", { name: "Update automatically when a newer version is found" })).toBeDisabled();
@@ -639,12 +649,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         // Only accepting the quote triggers a fresh comparison. A changed
         // offer cannot be silently accepted by that same click.
         revision++;
-        await version.getByTestId("app-update").getByRole("button", { name: /Check for updates and prepare changes/u }).click();
+        await version.getByTestId("app-update").getByRole("button", { name: "Check for updates", exact: true }).click();
         await expect(version.getByRole("alert")).toContainText("execution destination or connection changed");
         expect(reads).toBe(2);
         await version.getByRole("button", { name: "Recheck destination and costs" }).click();
         await expect.poll(() => reads).toBe(3);
-        await expect(version.getByTestId("app-update").getByRole("button", { name: /Check for updates and prepare changes/u })).toBeEnabled();
+        await expect(version.getByTestId("app-update").getByRole("button", { name: "Check for updates", exact: true })).toBeEnabled();
         await expect(version.getByRole("alert")).toHaveCount(0);
         expect(writes).toEqual([]);
         expect(errors).toEqual([]);
@@ -2378,14 +2388,22 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const submitInputs = form.getByRole("button", { name: "Adopt settings and review changes", exact: true });
       await submitInputs.click();
       const quote = page.getByRole("dialog");
-      await expect(quote).toContainText("$0.20 total");
+      await expect(quote).toContainText("Takoserver usage charges apply.");
+      const priceDetails = quote.locator("details.tg-confirm-details");
+      await expect(priceDetails).not.toHaveAttribute("open", "");
+      await priceDetails.locator("summary").click();
+      await expect(priceDetails).toContainText("$0.01 per started minute");
+      await expect(priceDetails).toContainText("up to $0.10");
+      await expect(priceDetails).toContainText("monthly base fee is charged once");
       await quote.getByRole("button", { name: "Cancel" }).click();
       await expect(form.getByRole("textbox", { name: "Release note", exact: true })).toBeEditable();
       await expect(form.getByRole("textbox", { name: "Release note", exact: true }))
         .toHaveValue(core.adoptionRequest.reviewedUserVariables.release_note);
       expect(writes).toHaveLength(1);
       await submitInputs.click();
-      await quote.getByRole("button", { name: "Approve execution costs and prepare update" }).click();
+      await expect(quote).toHaveAccessibleName("Prepare update");
+      await expect(quote).toContainText("Takoserver usage charges apply.");
+      await quote.getByRole("button", { name: "Prepare update", exact: true }).click();
       await expect(page.getByTestId("app-review").getByRole("button", { name: "Update", exact: true })).toBeEnabled();
       expect(contextReads).toBe(1);
       expect(writes.map(write => write.path)).toEqual([`${base}/revision-plans`, `${base}/install-config-re-adoptions`, `${base}/revision-plans`]);
@@ -3279,10 +3297,15 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       operatorMode = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       const operatorVersion = app.getByTestId("app-version");
-      await expect(operatorVersion.getByTestId("app-operator-revision-review")).toContainText("$0.20 total");
-      await expect(operatorVersion.getByRole("button", {
-        name: "Check for updates and prepare changes at the rates shown",
-      })).toBeVisible();
+      const operatorReview = operatorVersion.getByTestId("app-operator-revision-review");
+      await expect(operatorReview).toContainText("Takoserver usage charges apply.");
+      const priceDetails = operatorReview.locator("details");
+      await expect(priceDetails).not.toHaveAttribute("open", "");
+      await priceDetails.locator("summary").click();
+      await expect(priceDetails).toContainText("$0.01 per started minute");
+      await expect(priceDetails).toContainText("up to $0.10");
+      await expect(priceDetails).toContainText("monthly base fee is charged once");
+      await expect(operatorVersion.getByRole("button", { name: "Check for updates", exact: true })).toBeVisible();
       await operatorVersion.locator("details.ap-version-disclosure").first().locator("summary").click();
       // A previously enabled setting can still be turned off; it is never
       // authority to start a billable update without a fresh review.
@@ -6068,7 +6091,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         );
         await expect(permissionHint).toHaveCount(0);
         await review.getByRole("checkbox").check();
-        await review.getByRole("button", { name: "Uninstall" }).click();
+        await review.getByRole("button", { name: "Uninstall", exact: true }).click();
         await expect(review.locator(".iv-error")).toBeVisible();
         const choose = review.getByRole("button", { name: "Choose connection for uninstall" });
         expect(failedUninstallBindingReads).toBe(0);
@@ -6380,7 +6403,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const reviewEntry = installedUninstallReview ? problems : header;
         await reviewEntry.getByRole("button", { name: "Review", exact: true }).click();
         const rejectedReview = page.getByTestId("app-review");
-        const allowUninstall = rejectedReview.getByRole("button", { name: "Uninstall" });
+        const allowUninstall = rejectedReview.getByRole("button", { name: "Uninstall", exact: true });
         await expect(rejectedReview.getByRole("button", { name: "Choose connection for uninstall" })).toHaveCount(0);
         const initialMutations: string[] = [];
         if (startsAwaitingApproval) {
@@ -6731,6 +6754,46 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(page.getByRole("heading", { name: "Couldn't load this app" })).toBeVisible();
       await expect(page.getByRole("heading", { name: "App not found" })).toHaveCount(0);
+    });
+
+    test("Home distinguishes a management-only app from an unavailable or unverified launch", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const managed = {
+        capsuleId: CAPSULE_ID, role: "owner", state: "installed", applied: true,
+        name: "Sample project", primaryAction: "view_resources", screens: [],
+      };
+      const writes: string[] = [];
+      await page.route("**/api/v1/**", async (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && path.startsWith(base)) writes.push(path);
+        if (path === "/api/v1/apps") return route.fulfill({ json: {
+          projection: "home", apps: [
+            managed,
+            { ...managed, capsuleId: "cap_failed_read", name: "Incomplete", incomplete: ["screens"] },
+            { ...managed, capsuleId: "cap_awaiting", name: "Expired", state: "needs_attention", primaryAction: "fix_connection" },
+            { ...managed, capsuleId: "cap_shared", role: "member", name: "Shared project" },
+          ],
+        } });
+        if (path === base + "/app") return route.fulfill({ json: {
+          app: appView(CAPSULE_ID, managed.name, { primaryAction: "view_resources", viewerRole: "owner" }),
+        } });
+        return route.fallback();
+      });
+      await page.goto("/");
+      const tiles = page.getByTestId("home-app");
+      await expect(tiles).toHaveCount(4);
+      const card = tiles.filter({ hasText: managed.name });
+      await expect(card).toContainText("Management only");
+      await expect(tiles.filter({ hasText: "Management only" })).toHaveCount(1);
+      await expect(card).toHaveAttribute("data-app-opens", "false");
+      await card.getByRole("link", { name: managed.name, exact: true }).click();
+      await expect(page.getByTestId("app-header")).toContainText("Management only");
+      await expect(page.getByTestId("app-header").getByRole("link", { name: "Open" })).toHaveCount(0);
+      expect(writes).toEqual([]);
+      expect(errors).toEqual([]);
     });
 
     test("Home preserves app icons and opens only authorized screens", async ({ page }) => {

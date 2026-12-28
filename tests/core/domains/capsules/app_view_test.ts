@@ -740,6 +740,29 @@ test("a failed run takes priority over link repair, while an unapplied plan keep
   expect(transient.problems[0]?.severity).toBe("warning");
 });
 
+test("a cancelled partial-state retry still points to the failed first Apply", () => {
+  const cancelled = run({ id: "plan_cancelled", type: "plan", status: "cancelled",
+    finishedAt: RECENT, origin: { kind: "rollback", stateVersionId: "sv_partial" },
+    baseStateGeneration: 1 });
+  const original = run({ id: "apply_partial", type: "apply", status: "failed",
+    errorCode: "provider_apply_failed" });
+  const capsule = { ...APPLIED, status: "error" as const, currentStateVersionId: "sv_partial" };
+  const repaired = deriveCapsuleAppStatus(facts({ capsule, latestRun: cancelled,
+    currentStateFailedApply: original }));
+  expect(repaired).toMatchObject({ state: "needs_attention", primaryAction: "retry",
+    problems: [{ code: "run_failed", runId: original.id, runType: "apply" }] });
+  for (const changed of [
+    { currentStateFailedApply: undefined },
+    { latestRun: { ...cancelled, finishedAt: undefined } },
+    { latestRun: { ...cancelled, origin: { kind: "rollback" as const, stateVersionId: "sv_else" } } },
+    { capsule: { ...capsule, currentStateGeneration: 2 } },
+  ]) {
+    const result = deriveCapsuleAppStatus(facts({ capsule, latestRun: cancelled,
+      currentStateFailedApply: original, ...changed }));
+    expect(result.problems).not.toContainEqual(expect.objectContaining({ runId: original.id }));
+  }
+});
+
 test("an unapplied review does not hide connection or Capsule errors", () => {
   const review = run({ type: "plan", status: "succeeded" });
   const connection = deriveCapsuleAppStatus(facts({

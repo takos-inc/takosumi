@@ -50,6 +50,7 @@ export const CAPSULE_APP_LIFECYCLE_RUN_TYPES: readonly RunType[] = [
 export interface CapsuleAppLatestRun extends CapsuleAppRunSummary {
   readonly origin?: RunPlanOrigin;
   readonly planRunId?: string;
+  readonly baseStateGeneration?: number;
   readonly policyStatus?: RunPolicyStatus;
   readonly summary?: RunChangeSummary;
 }
@@ -89,6 +90,8 @@ export interface CapsuleAppFacts {
   readonly capsule: CapsuleFacts;
   /** The newest lifecycle Run ({@link CAPSULE_APP_LIFECYCLE_RUN_TYPES}). */
   readonly latestRun?: CapsuleAppLatestRun;
+  /** Proven failed first Apply that created the current partial State, retained after a retry Plan is cancelled. */
+  readonly currentStateFailedApply?: CapsuleAppLatestRun;
   /** A fresh rollback Plan for this exact current State, verified by the reader. */
   readonly currentStateReviewRunId?: string;
   /**
@@ -465,6 +468,16 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
   }
   const review = reviewablePlan(latestRun, applied);
   const latestFailed = latestRun?.status === "failed" ? latestRun : undefined;
+  const cancelledInitialFailure = applied && capsule.status === "error" &&
+    capsule.currentStateGeneration === 1 && latestRun?.type === "plan" &&
+    latestRun.status === "cancelled" && latestRun.finishedAt &&
+    latestRun.origin?.kind === "rollback" &&
+    latestRun.origin.stateVersionId === capsule.currentStateVersionId &&
+    latestRun.baseStateGeneration === 1 &&
+    facts.currentStateFailedApply?.type === "apply" &&
+    facts.currentStateFailedApply.status === "failed"
+    ? facts.currentStateFailedApply : undefined;
+  const retryFailure = latestFailed ?? cancelledInitialFailure;
 
   // A teardown that reached the provider failed (`error` + `destroying`) and
   // its newest lifecycle Run is still a removal: a retry is running, waits
@@ -503,17 +516,17 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
     ...interfaceLinkProblems(facts.interfaceLinks),
     ...interfaceLinkRequestProblems(facts.interfaceLinkRequests),
   ];
-  if (latestFailed) {
-    if (isDismissibleReadOnlyPlanFailure(capsule, latestFailed)) {
-      if (facts.dismissedPlanRunId !== latestFailed.id) {
+  if (retryFailure) {
+    if (isDismissibleReadOnlyPlanFailure(capsule, retryFailure)) {
+      if (facts.dismissedPlanRunId !== retryFailure.id) {
         problems.push({
-          ...runProblem(latestFailed),
+          ...runProblem(retryFailure),
           severity: "warning",
           dismissible: true,
         });
       }
     } else {
-      problems.push(runProblem(latestFailed));
+      problems.push(runProblem(retryFailure));
     }
   }
   // A retained partial State keeps the Capsule in error until a new Apply
@@ -523,7 +536,7 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
     review?.type === "plan" && review.id === facts.currentStateReviewRunId &&
     review.policyStatus !== "deny" && review.origin?.kind === "rollback" &&
     review.origin.stateVersionId === capsule.currentStateVersionId;
-  if (capsule.status === "error" && !latestFailed && !recoveryReview && !inFlight && !preparing) {
+  if (capsule.status === "error" && !retryFailure && !recoveryReview && !inFlight && !preparing) {
     problems.push({ code: "capsule_error", severity: "error" });
   }
   if (applied && facts.screenFailure) {

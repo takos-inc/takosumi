@@ -1151,9 +1151,11 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   };
   const closeReview = (active: ActiveReview) => {
     const shouldRestore = reviewHasOrLostFocus();
+    // Clearing the signal wakes the auto-open effect synchronously, while
+    // the last app read may still carry this exact pending review.
+    dismissedRuns.add(active.initialRunId ?? active.planRunId);
     setReview(undefined);
     setReservedReviewCheck(undefined);
-    dismissedRuns.add(active.initialRunId ?? active.planRunId);
     if (active.section === "settings") setSettingsSeed((value) => value + 1);
     restoreFocusAfterReview(active.section, shouldRestore);
   };
@@ -1370,8 +1372,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   };
   const finishReview = (active: ActiveReview) => {
     const shouldRestore = reviewHasOrLostFocus();
-    setReview(undefined);
     dismissedRuns.add(active.initialRunId ?? active.planRunId);
+    setReview(undefined);
     if (active.purpose === "uninstall") {
       leaveRemovedApp();
       return;

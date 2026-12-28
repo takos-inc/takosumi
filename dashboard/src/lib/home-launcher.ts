@@ -61,6 +61,19 @@ export interface HomeLauncherApp {
   readonly surfaces: readonly unknown[];
 }
 
+/** Only a complete, authoritative screen read can establish management-only. */
+export function homeAppManagementOnly(input: {
+  readonly state: AppState;
+  readonly primaryAction?: string;
+  readonly role?: "owner" | "member";
+  readonly registeredScreenCount?: number;
+  readonly screenReadComplete: boolean;
+}): boolean {
+  return input.state === "ready" && input.primaryAction === "view_resources" &&
+    input.role === "owner" && input.screenReadComplete &&
+    input.registeredScreenCount === 0;
+}
+
 /** The tile opens the app's first authorized screen in a new tab. */
 export function homeAppOpens(app: HomeLauncherApp): boolean {
   return (

@@ -425,8 +425,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       listingUnavailable = true;
       await page.goForward();
       await expect(page).toHaveURL(listingUrl);
-      await expect(versions.locator("summary")).toContainText("Development preview");
+      await expect(versions.locator("summary")).toContainText("Install settings");
       await expandDetails(page, "install-source-fields");
+      await expect(versions.getByRole("button", { name: "Development preview", exact: true }))
+        .toHaveAttribute("aria-pressed", "true");
       await expect(ref).toHaveValue("HEAD");
       const retryListing = page.getByRole("button", { name: "Retry Store details", exact: true });
       await expect(retryListing).toBeVisible();
@@ -2731,7 +2733,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       try {
         await page.goto(sourceUrl, { waitUntil: "domcontentloaded" });
-        await expect(page.getByText("Checking the destination and execution price…")).toBeVisible();
+        await expect(page.locator('p.iv-setup-note[role="status"]')).toHaveText("Checking…");
+        await expect(page.locator('p.iv-setup-note[role="status"]')).toBeVisible();
         await expect(page.getByTestId("runner-settings-required")).toHaveCount(0);
         await expect(page.getByTestId("install-execution-blocked")).toHaveCount(0);
         await expect(page.locator("#install-start-form button[type=submit]")).toHaveCount(0);
@@ -4620,7 +4623,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(planConsent).toContainText("provider agreement");
       await expect(page.getByText("Review and installation will start when you approve the charges and spending cap.",
         { exact: true })).toHaveCount(0);
-      const finish = planConsent.locator("..").getByRole("button", { name: "Install", exact: true });
+      const finish = page.getByRole("button", { name: "Install", exact: true });
       await expect(finish).toBeEnabled();
       await finish.click();
       await expect.poll(() => f.attempts.log.answers.some((answer) =>
@@ -4694,7 +4697,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await page.goto(`/new?${new URLSearchParams({ tcsBase: store, tcsListing: id })}`);
         const price = page.getByTestId("install-execution-consent");
         const settings = page.getByTestId("install-source-fields");
-        await expect(price).toBeVisible();
+        // The only child on phones can be a fixed button, which gives its
+        // section no layout box. Check the actual action users can tap.
+        const primary = price.getByRole("button", {
+          name: reviewedBuild ? "Install" : "Prepare to install", exact: true,
+        });
+        await expect(primary).toBeVisible();
+        await expect(primary).toBeInViewport();
         await expect(page.getByTestId("install-app-header")).toContainText(title);
         await expect(settings).not.toHaveAttribute("open", "");
         expect(f.attempts.log.creates).toHaveLength(0);
@@ -5219,7 +5228,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByTestId("install-execution-consent").getByRole("button", { name: "Prepare to install" }).click();
       const paidPlan = page.getByTestId("install-paid-plan-review");
       await expect(paidPlan).toContainText("$0.10");
-      const install = paidPlan.locator("..").getByRole("button", { name: "Install" });
+      const install = page.getByRole("button", { name: "Install", exact: true });
       await expect(install).toBeEnabled();
       await expect(page.getByTestId("install-apply-reason")).toHaveCount(0);
       await expect(paidPlan).toContainText("$2 monthly fee is charged once per organization");
@@ -5833,12 +5842,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(sourceUrl);
       const preparation = page.getByTestId("install-execution-consent");
-      await expect(preparation).toContainText("$0.10");
+      const preparationTerms = page.getByTestId("install-source-fields").locator("#iv-preparation-price");
+      await expect(preparationTerms).toContainText("$0.10");
+      await expect(preparationTerms).toBeHidden();
+      await expect(preparation.getByRole("button", { name: "Prepare to install" })).toBeEnabled();
       expect(f.attempts.log.creates).toHaveLength(0);
       await preparation.getByRole("button", { name: "Prepare to install" }).click();
       const planReview = page.getByTestId("install-paid-plan-review");
       await expect(planReview).toContainText("$0.10");
-      await planReview.locator("..").getByRole("button", { name: "Install" }).click();
+      await page.getByRole("button", { name: "Install", exact: true }).click();
       const help = page.getByTestId("install-plan-failure-help");
       await expect(help).toContainText("Takoserver execution charges and your spending limit");
       await expect(help.getByRole("link", { name: "View Run failure reason" }))
@@ -6303,53 +6315,104 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(issue).toHaveCount(0);
       expect(f.mutations).toEqual(mutations);
     });
-    test("the app opens its saved recovery plan with a replacement warning and no extra paid action", async ({ page }) => {
-      const f = await detailFixture(page, base);
-      f.fail(true);
-      const recoveryId = "plan_restore_existing";
-      const actions: string[] = [];
-      const plan = {
-        id: recoveryId, type: "plan", capsuleId: capId, workspaceId: "ws_alpha", baseStateGeneration: 1,
-        status: "succeeded", policyStatus: "pass", requiresApproval: true, sourceSnapshotId: "snap_inline",
-        origin: { kind: "rollback", stateVersionId: "sv_inline" }, summary: { add: 2, change: 0, destroy: 1 },
-        planResources: [
-          { type: "storage_data", address: "storage_data.saved", actions: ["delete", "create"] },
-          { type: "site", address: "site.app", actions: ["create"] },
-        ],
-        applyExpected: { planId: recoveryId, capsuleId: capId, currentStateVersionId: "sv_inline",
-          runnerId: "default", sourceDigest: "source", variablesDigest: "vars", policyDecisionDigest: "policy",
-          planDigest: "plan", planArtifactDigest: "artifact" },
-        createdAt: now, createdBy: "portable-e2e",
-      };
-      await page.route("**/api/v1/**", async route => {
-        const req = route.request(), path = new URL(req.url()).pathname;
-        if (req.method() !== "GET") actions.push(path);
-        if (path === `/api/v1/capsules/${capId}/app`) return route.fulfill({ json: { app: {
-          ...f.appView(), applied: true, viewerRole: "owner", state: "needs_attention", primaryAction: "review",
-          latestRun: { id: recoveryId, type: "plan", status: "succeeded", requiresApproval: true, createdAt: now },
-          problems: [], progress: { revisionPreparing: false, review: { runId: recoveryId, runType: "plan" } },
-        } } });
-        if (path === "/api/v1/runs/" + recoveryId) return route.fulfill({ json: { run: plan } });
-        if (path === `/api/v1/capsules/${capId}/runs`) return route.fulfill({ json: { runs: [plan] } });
-        return route.fallback();
+    for (const status of ["waiting_approval", "succeeded"] as const) {
+      test(`the app opens its saved recovery plan with a replacement warning and no extra paid action (${status})`, async ({ page }) => {
+        const f = await detailFixture(page, base);
+        f.fail(true);
+        const recoveryId = "plan_restore_existing";
+        const actions: string[] = [];
+        let cancelled = false;
+        const waiting = status === "waiting_approval";
+        const types = ["edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_queue", "edge_sqlite_database"];
+        const pending = types.map((type, index) => ({ type, address: `${type}.saved_${index}`, actions: ["delete", "create"] }));
+        const plan = {
+          id: recoveryId, type: "plan", capsuleId: capId, workspaceId: "ws_alpha", baseStateGeneration: 1,
+          status, policyStatus: "pass", requiresApproval: true, sourceSnapshotId: "snap_inline",
+          origin: { kind: "rollback", stateVersionId: "sv_inline" }, summary: { add: waiting ? 6 : 2, change: 0, destroy: waiting ? 5 : 1 },
+          policyReasons: waiting ? [...new Set(types)].map((resourceType) => ({
+            code: "approval_required_change", layer: "action", resourceType,
+          })) : undefined,
+          planResources: waiting ? [...pending, { type: "site", address: "site.app", actions: ["create"] }] : [
+            { type: "storage_data", address: "storage_data.saved", actions: ["delete", "create"] },
+            { type: "site", address: "site.app", actions: ["create"] },
+          ],
+          applyExpected: { planId: recoveryId, capsuleId: capId, currentStateVersionId: "sv_inline",
+            runnerId: "default", sourceDigest: "source", variablesDigest: "vars", policyDecisionDigest: "policy",
+            planDigest: "plan", planArtifactDigest: "artifact" },
+          createdAt: now, createdBy: "portable-e2e",
+        };
+        await page.route("**/api/v1/**", async route => {
+          const req = route.request(), path = new URL(req.url()).pathname;
+          if (req.method() !== "GET") actions.push(path);
+          if (req.method() === "POST" && path === `/api/v1/runs/${recoveryId}/cancel`) {
+            cancelled = true;
+            return route.abort("failed"); // Success on the server, reply lost.
+          }
+          if (cancelled && path === "/api/v1/runs/" + recoveryId) {
+            return route.fulfill({ json: { run: { ...plan, status: "cancelled", finishedAt: now } } });
+          }
+          if (cancelled && path === `/api/v1/capsules/${capId}/app`) {
+            return route.fulfill({ json: { app: { ...f.appView(), applied: true, viewerRole: "owner",
+              state: "needs_attention", latestRun: { id: recoveryId, type: "plan", status: "cancelled", createdAt: now },
+              progress: { revisionPreparing: false } } } });
+          }
+          if (path === `/api/v1/capsules/${capId}/app`) return route.fulfill({ json: { app: {
+            ...f.appView(), applied: true, viewerRole: "owner", state: "needs_attention", primaryAction: "review",
+            latestRun: { id: recoveryId, type: "plan", status, requiresApproval: true, createdAt: now },
+            problems: [], progress: { revisionPreparing: false, review: { runId: recoveryId, runType: "plan" } },
+          } } });
+          if (path === "/api/v1/runs/" + recoveryId) return route.fulfill({ json: { run: plan } });
+          if (path === `/api/v1/capsules/${capId}/runs`) return route.fulfill({ json: { runs: [plan] } });
+          return route.fallback();
+        });
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.goto(`/apps/${capId}#attention`);
+        const review = page.getByTestId("app-review");
+        await expect(review).toContainText(`Items to replace (${waiting ? 5 : 1})`, { timeout: 15_000 });
+        await expect(review.getByTestId("replacement-targets")).toContainText(waiting ? "Database" : "Storage Data");
+        await expect(review.getByTestId("replacement-targets")).not.toContainText("Site");
+        await expect(review.getByTestId("install-resource-details")).not.toHaveAttribute("open", "");
+        await expect(review).not.toContainText("Version to restore");
+        await expect(review).toContainText("lose saved data");
+        if (waiting) {
+          await expect(review.getByRole("button", { name: "Approve this change", exact: true })).toBeVisible();
+          await expect(review.getByTestId("replacement-targets").getByRole("listitem")).toHaveCount(5);
+          await expect(review.getByRole("checkbox")).toHaveCount(0);
+          await expect(review.getByTestId("policy-reasons")).toBeHidden();
+          await expect(review.getByTestId("install-resource-details").getByTestId("policy-reasons")).toHaveCount(1);
+          expect(await review.innerText()).not.toContain("edge_kv_namespace");
+          await expandDetails(page, "install-resource-details");
+          await expect(review.getByTestId("install-plan-resources")).toBeVisible();
+          await expect(review.getByTestId("policy-reasons")).toBeVisible();
+          await review.getByTestId("install-resource-details").locator(":scope > summary").click();
+        } else {
+          await expect(review.getByRole("button", { name: "Apply changes", exact: true })).toBeDisabled();
+        }
+        await expect(page.getByRole("button", { name: /^(Try again|Resume|Retry installation)$/u })).toHaveCount(0);
+        await expectNoHorizontalOverflow(page, "saved install with replacements");
+        await page.screenshot({ path: test.info().outputPath("saved-recovery-375.png"), fullPage: true });
+        await page.reload();
+        await expect(review).toContainText(`Items to replace (${waiting ? 5 : 1})`, { timeout: 15_000 });
+        if (waiting) {
+          await page.getByRole("button", { name: "User menu", exact: true }).click();
+          await page.getByRole("button", { name: "日本語", exact: true }).click();
+          await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+          await expect(review).toContainText("保存したデータが失われる可能性があります");
+          await review.getByTestId("replacement-targets").scrollIntoViewIfNeeded();
+          await expectNoHorizontalOverflow(page, "unapproved recovery in Japanese");
+          const cancel = review.getByRole("button", { name: "この変更を取り消す", exact: true });
+          await cancel.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: test.info().outputPath("unapproved-recovery-ja.png") });
+          expect(actions).toEqual([]);
+          await cancel.click();
+          await expect(review).toHaveCount(0);
+          expect(actions).toEqual([`/api/v1/runs/${recoveryId}/cancel`]);
+        } else {
+          await expect(review.getByRole("button", { name: "Cancel these changes" })).toHaveCount(0);
+          expect(actions).toEqual([]);
+        }
       });
-      await page.setViewportSize({ width: 375, height: 812 });
-      await page.goto(`/apps/${capId}#attention`);
-      const review = page.getByTestId("app-review");
-      await expect(review).toContainText("Items to replace (1)", { timeout: 15_000 });
-      await expect(review.getByTestId("replacement-targets")).toContainText("Storage Data");
-      await expect(review.getByTestId("replacement-targets")).not.toContainText("Site");
-      await expect(review.getByTestId("install-resource-details")).not.toHaveAttribute("open", "");
-      await expect(review).not.toContainText("Version to restore");
-      await expect(review).toContainText("lose saved data");
-      await expect(review.getByRole("button", { name: "Apply changes", exact: true })).toBeDisabled();
-      await expect(page.getByRole("button", { name: /^(Try again|Resume|Retry installation)$/u })).toHaveCount(0);
-      await expectNoHorizontalOverflow(page, "saved install with replacements");
-      await page.screenshot({ path: test.info().outputPath("saved-recovery-375.png"), fullPage: true });
-      await page.reload();
-      await expect(review).toContainText("Items to replace (1)", { timeout: 15_000 });
-      expect(actions).toEqual([]);
-    });
+    }
     for (const [provider, entry, missingSource] of [
       ["operator", "install", false], ["customer", "install", false],
       ["operator", "app", false], ["operator", "history", false],

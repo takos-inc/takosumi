@@ -316,12 +316,12 @@ export async function quoteInitialRetryPlanReview(
   }
 }
 
-/** Quote a failed first Apply's exact current partial state without creating or resuming work. */
-export async function quoteCurrentStateRetryPlanReview(
+/** Verify the failed Apply and its immutable source before any retry quote or Plan. */
+async function currentStateRetrySource(
   ctx: ControlDispatchContext,
   state: StateVersion,
   failedApplyRunId: string,
-): Promise<Response> {
+) {
   const ops = ctx.operations;
   try {
     const capsule = await ops.capsules.getCapsule(state.capsuleId);
@@ -387,13 +387,115 @@ export async function quoteCurrentStateRetryPlanReview(
       (report.capsuleId !== undefined && report.capsuleId !== capsule.id) ||
       !report.modulePath || normalizeCompatibilityReportModulePath(report.modulePath) !==
         normalizeCompatibilityReportModulePath(config.modulePath)) return changed(ctx);
-    const result = await reviewAppExecution(ctx, capsule, "rollback",
-      { stateVersionId: state.id, requireCurrentState: true },
-      undefined, undefined, { stateVersionId: state.id });
-    return result instanceof Response ? result : changed(ctx);
+    return { capsule, originalPlan: plan };
   } catch (error) {
     return error instanceof OpenTofuControllerError &&
       (error.code === "not_found" || error.code === "failed_precondition")
       ? changed(ctx) : unavailable(ctx);
   }
+}
+
+/** The legacy key remains exact; a later attempt names the cancelled Plan it follows. */
+export function parseCurrentStateRetryKey(key: string): {
+  failedApplyRunId: string;
+  afterPlanRunId?: string;
+} | null {
+  if (!key.startsWith("install-retry:")) return null;
+  const value = key.slice("install-retry:".length);
+  const marker = value.lastIndexOf(":after:");
+  if (marker < 0) return value ? { failedApplyRunId: value } : null;
+  const failedApplyRunId = value.slice(0, marker);
+  const afterPlanRunId = value.slice(marker + ":after:".length);
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(failedApplyRunId) &&
+    /^plan_[0-9a-f]{64}$/u.test(afterPlanRunId)
+    ? { failedApplyRunId, afterPlanRunId } : null;
+}
+
+/** Fail closed unless the predecessor is a cancelled member of this exact retry chain. */
+export async function currentStateRetryAfter(
+  ctx: ControlDispatchContext,
+  state: StateVersion,
+  failedApplyRunId: string,
+  afterPlanRunId: string,
+): Promise<Response | { capsule: Capsule }> {
+  const verified = await currentStateRetrySource(ctx, state, failedApplyRunId);
+  if (verified instanceof Response) return verified;
+  const { capsule, originalPlan } = verified;
+  try {
+    const ownership = await ctx.operations.appOwnership?.getOwnership(capsule.id);
+    if (!ownership || ownership.ownerAccountId !== ctx.session.subject ||
+      ownership.managementState !== "active") return changed(ctx);
+    const scope = {
+      action: "rollback" as const,
+      actor: ctx.session.subject,
+      workspaceId: state.workspaceId,
+      capsuleId: capsule.id,
+      stateVersionId: state.id,
+      requireCurrentState: true,
+    };
+    const read = async (id: string) => ctx.operations.getPlanRun(id).catch((error: unknown) => {
+      if (error instanceof OpenTofuControllerError && error.code === "not_found") return null;
+      throw error;
+    });
+    const matches = (row: Awaited<ReturnType<typeof read>>, id: string): boolean => {
+      const plan = row?.planRun;
+      return !!plan && plan.id === id && plan.workspaceId === state.workspaceId &&
+        plan.capsuleId === capsule.id && plan.createdBy === ctx.session.subject &&
+        plan.ownershipEpoch === ownership.ownershipEpoch &&
+        plan.appManagementEpoch === ownership.managementEpoch &&
+        plan.operation === "update" && plan.origin?.kind === "rollback" &&
+        plan.origin.stateVersionId === state.id &&
+        plan.baseStateGeneration === state.generation &&
+        plan.capsuleCurrentStateVersionId === state.id &&
+        plan.sourceSnapshotId === originalPlan.sourceSnapshotId &&
+        plan.compatibilityReportId === originalPlan.compatibilityReportId &&
+        plan.runnerProfileId === originalPlan.runnerProfileId &&
+        plan.appliedApplyRunId === undefined && plan.autoApplyRequested !== true &&
+        plan.driftCheck !== true;
+    };
+    let key = `install-retry:${failedApplyRunId}`;
+    // At most one successor per deterministic key. Replaying an older key is
+    // allowed by the ordinary keyed response; creating a fork is not.
+    for (let depth = 0; depth < 64; depth++) {
+      const id = await keyedAppPlanRunId({ ...scope, idempotencyKey: key });
+      const row = await read(id);
+      const plan = row?.planRun;
+      if (!plan || !matches(row, id)) return changed(ctx);
+      const cancelled = plan.status === "cancelled" &&
+        typeof plan.finishedAt === "number" &&
+        plan.auditEvents.some((event) => event.type === "plan.cancelled" &&
+          event.at === plan.finishedAt && event.id === `${id}:plan.cancelled:${event.at}`);
+      if (id === afterPlanRunId) {
+        if (!cancelled) return changed(ctx);
+        const nextKey = `install-retry:${failedApplyRunId}:after:${id}`;
+        const nextId = await keyedAppPlanRunId({ ...scope, idempotencyKey: nextKey });
+        const successor = await read(nextId);
+        return successor && !matches(successor, nextId) ? changed(ctx) : { capsule };
+      }
+      if (!cancelled) return changed(ctx);
+      key = `install-retry:${failedApplyRunId}:after:${id}`;
+    }
+    return changed(ctx);
+  } catch (error) {
+    return error instanceof OpenTofuControllerError &&
+      (error.code === "not_found" || error.code === "failed_precondition")
+      ? changed(ctx) : unavailable(ctx);
+  }
+}
+
+/** Quote a failed first Apply's exact current partial state without creating or resuming work. */
+export async function quoteCurrentStateRetryPlanReview(
+  ctx: ControlDispatchContext,
+  state: StateVersion,
+  failedApplyRunId: string,
+  afterPlanRunId?: string,
+): Promise<Response> {
+  const verified = afterPlanRunId
+    ? await currentStateRetryAfter(ctx, state, failedApplyRunId, afterPlanRunId)
+    : await currentStateRetrySource(ctx, state, failedApplyRunId);
+  if (verified instanceof Response) return verified;
+  const result = await reviewAppExecution(ctx, verified.capsule, "rollback",
+    { stateVersionId: state.id, requireCurrentState: true },
+    undefined, undefined, { stateVersionId: state.id });
+  return result instanceof Response ? result : changed(ctx);
 }

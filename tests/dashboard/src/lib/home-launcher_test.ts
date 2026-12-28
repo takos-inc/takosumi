@@ -3,6 +3,7 @@ import type { AppState } from "../../../../dashboard/src/lib/app-page.ts";
 import {
   homeAttention,
   homeSummaryAttention,
+  homeAppManagementOnly,
   homeAppOpens,
   homeAppWaiting,
   sortHomeApps,
@@ -22,6 +23,17 @@ const row = (name: string, state: AppState, withScreen = false): Row => ({
 });
 
 describe("Home launcher tiles", () => {
+  test("management-only is shown only for a complete empty registration on a ready app", () => {
+    expect(homeAppManagementOnly({ state: "ready", primaryAction: "view_resources", role: "owner", registeredScreenCount: 0, screenReadComplete: true })).toBe(true);
+    expect(homeAppManagementOnly({ state: "ready", primaryAction: "view_resources", role: "member", registeredScreenCount: 0, screenReadComplete: true })).toBe(false);
+    expect(homeAppManagementOnly({ state: "ready", primaryAction: "view_resources", role: "owner", registeredScreenCount: 1, screenReadComplete: true })).toBe(false);
+    expect(homeAppManagementOnly({ state: "ready", primaryAction: "view_resources", role: "owner", registeredScreenCount: 0, screenReadComplete: false })).toBe(false);
+    expect(homeAppManagementOnly({ state: "ready", primaryAction: "open", role: "owner", registeredScreenCount: 0, screenReadComplete: true })).toBe(false);
+    expect(homeAppManagementOnly({ state: "ready", role: "owner", registeredScreenCount: 0, screenReadComplete: true })).toBe(false);
+    expect(homeAppManagementOnly({ state: "update_available", primaryAction: "view_resources", role: "owner", registeredScreenCount: 0, screenReadComplete: true })).toBe(false);
+    expect(homeAppManagementOnly({ state: "needs_attention", primaryAction: "view_resources", role: "owner", registeredScreenCount: 0, screenReadComplete: true })).toBe(false);
+  });
+
   test("a complete Home summary labels known repairs without a detail fetch or launch grant", () => {
     for (const [primaryAction, attention] of [
       ["review", "review"], ["fix_connection", "connection"], ["fix_interface_link", "link"],

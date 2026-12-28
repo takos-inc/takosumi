@@ -30,7 +30,7 @@ import IncomingOwnershipTransfers from "./IncomingOwnershipTransfers.tsx";
 import AppFace from "../../components/AppFace.tsx";
 import { resolveAppIcon } from "../../lib/app-face.ts";
 import { type AppState } from "../../lib/app-screens.ts";
-import { homeAppOpens, homeAppWaiting } from "../../lib/home-launcher.ts";
+import { homeAppManagementOnly, homeAppOpens, homeAppWaiting } from "../../lib/home-launcher.ts";
 import { type MessageKey, t } from "../../i18n/index.ts";
 import { Button, Input, Spinner, Toast } from "../../components/ui/index.ts";
 import { appPageHref, PROVIDER_CONNECTIONS_PATH } from "../../lib/app-url.ts";
@@ -838,6 +838,15 @@ function HomeAppTile(props: {
   readonly onNavigate: (event: MouseEvent) => void;
 }) {
   const name = () => props.name;
+  const managementOnly = () => {
+    return homeAppManagementOnly({
+      state: props.app.state,
+      primaryAction: props.app.primaryAction,
+      role: props.app.role,
+      registeredScreenCount: props.app.registeredScreenCount,
+      screenReadComplete: !props.app.screensFailed && props.app.screenReadComplete === true,
+    });
+  };
   const icon = createMemo(() => {
     const surface = props.app.surfaces[0];
     return surface ? resolveAppIcon(surface.icon, surface.url) : {};
@@ -855,7 +864,9 @@ function HomeAppTile(props: {
       case "sign_in": return { label: "apps.state.signInChanged" as const, kind: "alert" };
       case "update": return route() && !manageMode() ? undefined : STATE_MARK.needs_attention;
     }
-    return STATE_MARK[props.app.state];
+    return STATE_MARK[props.app.state] ?? (managementOnly()
+      ? { label: "apps.state.managementOnly", kind: "quiet" }
+      : undefined);
   };
   const shared = () => props.app.role === "member";
   const owner = () => props.app.ownerDisplayName?.trim();

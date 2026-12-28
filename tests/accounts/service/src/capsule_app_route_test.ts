@@ -4,6 +4,7 @@ import type { CapsuleAppView } from "takosumi-contract/capsules";
 import type { CapsuleRequiredInterface, Interface, InterfaceLink } from "takosumi-contract/interfaces";
 import { TAKOSUMI_API_VERSION } from "takosumi-contract/capabilities";
 import type { ListRunsResponse } from "takosumi-contract/runs";
+import { RUN_EXECUTION_EVIDENCE_CONTRACT } from "takosumi-contract/runs";
 import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
 import { handleAuthenticatedControlRoute, handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
@@ -16,6 +17,7 @@ import { SCHEDULED_DESTROY_BLOCKED_REASONS } from "../../../../core/domains/caps
 import { createInMemoryInterfaceStores, type InterfaceService } from "../../../../core/domains/interfaces/mod.ts";
 import {
   FIXTURE_CLOUDFLARE_PROVIDER,
+  FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
   seedCapsuleModel,
   transitionProviderBindingSetForFixture,
 } from "../../../helpers/deploy-control/model_fixture.ts";
@@ -768,6 +770,68 @@ test("a failed newest lifecycle Run needs attention and names the Run to retry",
   ]);
   expect(app.latestRun).toMatchObject({ id: "apply_failed", type: "apply", status: "failed" });
   expect(JSON.stringify(app)).not.toContain("boom");
+});
+
+test("cancelled recovery Plan leaves the current State's failed first Apply available to retry", async () => {
+  const stateId = "state_partial_initial";
+  const firstApplyId = "apply_partial_initial";
+  const firstPlanId = "plan_partial_initial";
+  const retryPlanId = "plan_cancelled_retry";
+  const h = await fixture({ currentStateVersionId: stateId });
+  const now = Date.now();
+  const capsule = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...capsule, status: "error", compatibilityReportId: "caprep_partial" });
+  const planDigest = `sha256:${"a".repeat(64)}`;
+  const artifactDigest = `sha256:${"b".repeat(64)}`;
+  await h.ledger.putPlanRun(planRun(firstPlanId, now - 3_000, {
+    status: "succeeded", operation: "create", baseStateGeneration: 0,
+    capsuleCurrentStateVersionId: null, appliedApplyRunId: firstApplyId,
+    sourceSnapshotId: "snap_app_route", compatibilityReportId: "caprep_partial",
+    planDigest, planArtifact: { ref: "fixture-plan", digest: artifactDigest },
+    createdBy: OWNER,
+  }));
+  const cancelledAt = now - 500;
+  await h.ledger.putPlanRun(planRun(retryPlanId, now - 1_000, {
+    status: "cancelled", operation: "update", baseStateGeneration: 1,
+    capsuleCurrentStateVersionId: stateId, sourceSnapshotId: "snap_app_route",
+    compatibilityReportId: "caprep_partial", createdBy: OWNER,
+    origin: { kind: "rollback", stateVersionId: stateId }, finishedAt: cancelledAt,
+    auditEvents: [{ id: `${retryPlanId}:plan.cancelled:${cancelledAt}`,
+      type: "plan.cancelled", at: cancelledAt }],
+  }));
+  await h.ledger.putStateVersion({
+    id: stateId, workspaceId: WORKSPACE, capsuleId: CAPSULE,
+    environment: capsule.environment, generation: 1, stateRef: "fixture-state",
+    digest: `sha256:${"c".repeat(64)}`, createdByRunId: firstApplyId,
+    createdAt: new Date(now - 2_000).toISOString(),
+  });
+  const originalGetRun = h.operations.getRun.bind(h.operations);
+  h.operations.getRun = async (id) => id === firstApplyId ? {
+    id, type: "apply", status: "failed", workspaceId: WORKSPACE, capsuleId: CAPSULE,
+    planRunId: firstPlanId, createdBy: OWNER, createdAt: new Date(now - 2_000).toISOString(),
+    sourceSnapshotId: "snap_app_route", compatibilityReportId: "caprep_partial",
+    errorCode: "provider_apply_failed",
+    executionEvidence: {
+      format: RUN_EXECUTION_EVIDENCE_CONTRACT, runId: firstApplyId, planRunId: firstPlanId,
+      action: "apply", outcome: "provider_failed_state_persisted",
+      authority: { ...FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
+        runnerProfileId: "opentofu-default", executorId: "fixture-executor", providerArtifacts: [] },
+      plan: { digest: planDigest, artifactDigest },
+      commit: { stateVersionId: stateId },
+      receipt: { operationId: firstApplyId, version: 1, fence: 1 },
+      committedAt: new Date(now - 2_000).toISOString(),
+    },
+  } as never : originalGetRun(id);
+  const app = await h.app();
+  expect(app).toMatchObject({
+    state: "needs_attention", primaryAction: "retry", applied: true,
+    latestRun: { id: retryPlanId, type: "plan", status: "cancelled" },
+    problems: [{ code: "run_failed", runId: firstApplyId, runType: "apply" }],
+  });
+  await h.ledger.putPlanRun({ ...(await h.ledger.getPlanRun(retryPlanId))!,
+    auditEvents: [] });
+  const unsafe = await h.app();
+  expect(unsafe.problems.some((problem) => problem.runId === firstApplyId)).toBe(false);
 });
 
 test("a policy-denied plan warns on a healthy running app, asks for review on an unapplied install, and the Run list projects structured reasons", async () => {

@@ -234,7 +234,7 @@ export async function retryPlanForRun(
     // Send only the offer the person saw. A stale response cannot open another
     // dialog, launch a fallback destination or approve different terms.
     const approvalHeader = `confirm:${inlineOffer.review.reviewId}`;
-    const key = initialRetryKey(run.id);
+    const key = inlineOffer.idempotencyKey ?? initialRetryKey(run.id);
     if (change.kind === "installed") return extractRunId(await api.planRollback(
       change.stateVersionId, isCurrent, capsule.currentStateVersionId, true, approvalHeader, key,
     ));

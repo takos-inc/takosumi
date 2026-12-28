@@ -311,6 +311,14 @@ export default function AppReviewPanel(props: {
               <InstallExecution
                 purpose={active().purpose}
                 recoveringSavedState={ctrl.app()?.status === "error" && ctrl.app()?.applied}
+                canCancelRecovery={(plan) => {
+                  const view = ctrl.app();
+                  return ctrl.ownsPage() && ctrl.isOwner() && ctrl.review() === active() &&
+                    plan.id === active().planRunId && plan.workspaceId === ctrl.workspaceId() &&
+                    plan.capsuleId === ctrl.capsuleId() && view?.latestRun?.id === plan.id &&
+                    view.latestRun.status === "waiting_approval" &&
+                    view.progress.review?.runId === plan.id && !view.progress.run && !view.progress.revisionPreparing;
+                }}
                 planRunId={active().planRunId}
                 {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
                 capsuleId={ctrl.capsuleId()}

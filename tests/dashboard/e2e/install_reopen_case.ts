@@ -155,9 +155,13 @@ export function registerInstallReopenCases(
       const reopened = page.getByTestId("install-review");
       await expect(reopened.getByRole("button", { name: "Install", exact: true })).toBeVisible();
       await expect(page.getByTestId("install-app-name")).not.toBeVisible();
-      await expect(page.getByTestId("install-connections")).toContainText("Takosumi account · account-42");
+      const reopenedConnections = details.getByTestId("install-required-connection");
+      await expect(reopenedConnections).toHaveAttribute("data-connection-state", "selected");
+      await expect(reopenedConnections).not.toBeVisible();
       await expect(page.getByRole("dialog")).toHaveCount(0);
       await details.locator(":scope > summary").click();
+      await expect(reopenedConnections).toBeVisible();
+      await expect(reopenedConnections).toContainText("Takosumi account · account-42");
       await optional.click();
       await expect(sheet.getByTestId("install-app-name")).toHaveValue(fixtureAttemptName(1));
       await expect(settings.locator('[data-variable-name="domain"]')).toHaveText(publicSetting);

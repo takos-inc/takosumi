@@ -3,7 +3,12 @@
  * rollback-plan control routes. Extracted from `control-routes.ts` (P3
  * god-file split).
  */
-import { quoteCurrentStateRetryPlanReview, reviewAppExecution } from "./app-execution-review.ts";
+import {
+  currentStateRetryAfter,
+  parseCurrentStateRetryKey,
+  quoteCurrentStateRetryPlanReview,
+  reviewAppExecution,
+} from "./app-execution-review.ts";
 import type {
   ApplyExpectedGuard,
   ApplyRunResponse,
@@ -174,9 +179,9 @@ export async function handleStateVersions(
         return errorJson("not_found", "not found", 404, request, { "cache-control": "no-store" });
       }
       const key = request.headers.get("idempotency-key");
+      const retry = key === null ? null : parseCurrentStateRetryKey(key);
       if (!key || key.trim() !== key || /[\u0000-\u001f\u007f]/u.test(key) ||
-        new TextEncoder().encode(key).byteLength > 256 || !key.startsWith("install-retry:") ||
-        !key.slice("install-retry:".length)) {
+        new TextEncoder().encode(key).byteLength > 256 || !retry) {
         return errorJson("invalid_argument", "Idempotency-Key must identify the failed Apply.",
           400, request, { "cache-control": "no-store" });
       }
@@ -199,7 +204,8 @@ export async function handleStateVersions(
         return errorJson("forbidden", "Only the current app owner can review this work.",
           403, request, { "cache-control": "no-store" });
       }
-      return quoteCurrentStateRetryPlanReview(ctx, stateVersion, key.slice("install-retry:".length));
+      return quoteCurrentStateRetryPlanReview(ctx, stateVersion,
+        retry.failedApplyRunId, retry.afterPlanRunId);
     }
     const requireCurrentState = segments[2] === "rollback-plan-if-current";
     if ((segments[2] === "rollback-plan" || requireCurrentState) && segments.length === 3) {
@@ -219,6 +225,24 @@ export async function handleStateVersions(
       if (idempotencyKey !== null && (!idempotencyKey || idempotencyKey.trim() !== idempotencyKey ||
         /[\u0000-\u001f\u007f]/u.test(idempotencyKey) || new TextEncoder().encode(idempotencyKey).byteLength > 256)) {
         return errorJson("invalid_argument", "Idempotency-Key must be 1-256 bytes without control characters.", 400);
+      }
+      const retry = requireCurrentState && idempotencyKey?.startsWith("install-retry:")
+        ? parseCurrentStateRetryKey(idempotencyKey) : null;
+      if (requireCurrentState && idempotencyKey?.startsWith("install-retry:") &&
+        idempotencyKey.includes(":after:") && !retry) {
+        return errorJson("invalid_argument", "Invalid cancelled Plan retry key.", 400);
+      }
+      if (retry?.afterPlanRunId) {
+        if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||
+          ctx.session.appIds !== undefined || auth.authority !== "app" ||
+          auth.access.role !== "owner" || auth.access.ownerAccountId !== ctx.session.subject ||
+          await ctx.session.reauthorizeBearer?.() !== "current") {
+          return errorJson("forbidden", "Only the current app owner can retry this work.", 403,
+            request, { "cache-control": "no-store" });
+        }
+        const verified = await currentStateRetryAfter(ctx, stateVersion,
+          retry.failedApplyRunId, retry.afterPlanRunId);
+        if (verified instanceof Response) return verified;
       }
       const createPlan = requireCurrentState
         ? operations.createCurrentStateVersionRollbackPlan

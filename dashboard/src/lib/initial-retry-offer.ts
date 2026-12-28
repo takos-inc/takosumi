@@ -2,6 +2,7 @@
 import { runApplyRequiresRecovery } from "takosumi-contract";
 import { BASE, ControlApiError, type Capsule, type Run } from "./control-api-core.ts";
 import { controlFetch, withControlDeadline } from "./control-transport.ts";
+import { getRun } from "./control-api-runs-read.ts";
 import { parseExecutionReview, type ExecutionReview } from "./execution-review-data.ts";
 import { initialPlanRetryReport } from "./initial-plan-retry.ts";
 import { billingReadOnly } from "../views/account/lib/billing-display.ts";
@@ -20,8 +21,10 @@ export interface InitialRetryScope {
 }
 
 export type InitialRetryOffer = InitialRetryScope & (
-  | { readonly kind: "quote"; readonly review: ExecutionReview; readonly validUntil: number }
-  | { readonly kind: "existing"; readonly existingPlanRunId: string }
+  | { readonly kind: "quote"; readonly review: ExecutionReview; readonly validUntil: number;
+      readonly idempotencyKey?: string }
+  | { readonly kind: "existing"; readonly existingPlanRunId: string;
+      readonly idempotencyKey?: string }
 );
 
 /** A partially applied first install with an execution payer must never ask for
@@ -73,8 +76,8 @@ export function sameRetryScope(a: InitialRetryScope | undefined, b: InitialRetry
     a.partialStateVersionId === b.partialStateVersionId && a.computeProvider === b.computeProvider);
 }
 
-export function initialRetryKey(runId: string): string {
-  return `install-retry:${runId}`;
+export function initialRetryKey(runId: string, afterPlanRunId?: string): string {
+  return `install-retry:${runId}${afterPlanRunId ? `:after:${afterPlanRunId}` : ""}`;
 }
 
 export function reviewCanBeAccepted(): boolean {
@@ -83,7 +86,12 @@ export function reviewCanBeAccepted(): boolean {
 
 export function offerMatches(offer: InitialRetryOffer, run: Run, capsule: Capsule): boolean {
   const scope = initialRetryScope(run, capsule);
-  return !!scope && sameRetryScope(offer, scope) && (offer.kind === "existing" || (
+  const base = initialRetryKey(run.id);
+  const key = offer.idempotencyKey;
+  const validKey = key === undefined || key === base ||
+    (!!scope?.partialStateVersionId && key.startsWith(`${base}:after:`) &&
+      /^plan_[0-9a-f]{64}$/u.test(key.slice(`${base}:after:`.length)));
+  return !!scope && sameRetryScope(offer, scope) && validKey && (offer.kind === "existing" || (
       reviewCanBeAccepted() && performance.now() < offer.validUntil &&
       offer.review.capsuleId === capsule.id &&
       offer.review.action === (scope.partialStateVersionId ? "rollback" : "retry-initial") &&
@@ -92,29 +100,53 @@ export function offerMatches(offer: InitialRetryOffer, run: Run, capsule: Capsul
 }
 
 export async function readInitialRetryOffer(scope: InitialRetryScope, signal: AbortSignal): Promise<InitialRetryOffer> {
-  const start = performance.now();
   const invalid = () => new ControlApiError(409, "app_execution_review_changed", "Execution review unavailable");
   if (!reviewCanBeAccepted()) throw invalid();
   const state = scope.partialStateVersionId;
   const path = state
     ? `${BASE}/state-versions/${encodeURIComponent(state)}/rollback-plan-if-current-review`
     : `${BASE}/capsules/${encodeURIComponent(scope.capsuleId)}/retry-initial-plan-review`;
-  const response = await withControlDeadline("Initial install review", { signal },
-    (opts) => controlFetch<{ executionReview?: unknown; existingPlanRunId?: unknown }>(
-      path, {
-        ...opts, method: "POST", cache: "no-store",
-        headers: { "idempotency-key": initialRetryKey(scope.runId) },
-        ...(state ? {} : { body: { compatibilityReportId: scope.compatibilityReportId } }),
-      }));
-  if (!response || typeof response !== "object" || Array.isArray(response)) throw invalid();
-  if (response.existingPlanRunId !== undefined) {
-    if (response.executionReview !== undefined || typeof response.existingPlanRunId !== "string" ||
-      !/^plan_[0-9a-f]{64}$/u.test(response.existingPlanRunId)) throw invalid();
-    return { ...scope, kind: "existing", existingPlanRunId: response.existingPlanRunId };
+  let key = initialRetryKey(scope.runId);
+  const seen = new Set<string>();
+  // The cancelled chain is followed by exact Run reads. Nothing creates a
+  // Plan until the user accepts the final review on the action screen.
+  for (let depth = 0; depth < 32; depth++) {
+    const start = performance.now();
+    const response = await withControlDeadline("Initial install review", { signal },
+      (opts) => controlFetch<{ executionReview?: unknown; existingPlanRunId?: unknown }>(
+        path, {
+          ...opts, method: "POST", cache: "no-store",
+          headers: { "idempotency-key": key },
+          ...(state ? {} : { body: { compatibilityReportId: scope.compatibilityReportId } }),
+        }));
+    if (!response || typeof response !== "object" || Array.isArray(response)) throw invalid();
+    if (response.existingPlanRunId !== undefined) {
+      const id = response.existingPlanRunId;
+      if (response.executionReview !== undefined || typeof id !== "string" ||
+        !/^plan_[0-9a-f]{64}$/u.test(id) || seen.has(id)) throw invalid();
+      if (!state) return { ...scope, kind: "existing", existingPlanRunId: id, idempotencyKey: key };
+      const plan = await getRun(id, { signal, cache: "no-store" });
+      if (plan.id !== id || plan.type !== "plan" ||
+        plan.workspaceId !== scope.workspaceId || plan.capsuleId !== scope.capsuleId ||
+        plan.origin?.kind !== "rollback" || plan.origin.stateVersionId !== state ||
+        plan.baseStateGeneration !== 1 ||
+        plan.sourceSnapshotId !== scope.sourceSnapshotId ||
+        plan.compatibilityReportId !== scope.compatibilityReportId) throw invalid();
+      if (plan.status !== "cancelled") {
+        return { ...scope, kind: "existing", existingPlanRunId: id, idempotencyKey: key };
+      }
+      if (!plan.finishedAt) throw invalid();
+      seen.add(id);
+      key = initialRetryKey(scope.runId, id);
+      if (new TextEncoder().encode(key).byteLength > 256) throw invalid();
+      continue;
+    }
+    const review = parseExecutionReview(response.executionReview,
+      state ? "rollback" : "retry-initial", scope.capsuleId);
+    if (!review || review.computeProvider !== scope.computeProvider) throw invalid();
+    // Use elapsed time instead of assuming the browser and server clocks agree.
+    return { ...scope, kind: "quote", review, validUntil: start + 280_000,
+      idempotencyKey: key };
   }
-  const review = parseExecutionReview(response.executionReview, state ? "rollback" : "retry-initial", scope.capsuleId);
-  if (!review || review.computeProvider !== scope.computeProvider) throw invalid();
-  // Use elapsed time instead of assuming the browser and server clocks agree.
-  // The issuer also checks the five-minute expiry against its own clock.
-  return { ...scope, kind: "quote", review, validUntil: start + 280_000 };
+  throw invalid();
 }
