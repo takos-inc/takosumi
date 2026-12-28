@@ -109,7 +109,7 @@ function controller(uninstallMode: "scheduled" | "none" = "scheduled") {
     retire: () => { uninstallEpoch++; },
     dispose: () => { disposed = true; },
   };`;
-  const actual = new Function("capsuleId", "capsule", "props", "reviewBusy", "appRole", "isOwner", "starting", "setStarting", "setSectionError", "setNotice", "setReview", "setReAdoptionRevisionId", "reAdoptionRevisionFromError", "isRevisionAlreadyCurrent", "isChunkLoadError", "chunkLoadErrorMessage", "friendlyError", "t", "queueMicrotask", "ControlApiError", "refetchApp", "app", "review", "appUninstallRecoveryMode", "appUninstallRecoveryConnections", "createCapsuleDestroyRecoveryPlan", "extractRunId", "uninstallScope", "setReservedReviewCheck", "setPendingRevision", "uninstallReviewAppScope", "trackSubmittedUninstallReview", "readUninstallPreflight", "reviewExecution", "AppExecutionReviewCancelled", transpile(script))(
+  const actual = new Function("capsuleId", "capsule", "props", "reviewBusy", "appRole", "isOwner", "starting", "setStarting", "setSectionError", "setNotice", "setReview", "setReAdoptionRevisionId", "reAdoptionRevisionFromError", "isRevisionAlreadyCurrent", "isChunkLoadError", "chunkLoadErrorMessage", "friendlyError", "t", "queueMicrotask", "ControlApiError", "refetchApp", "app", "review", "appUninstallRecoveryMode", "appUninstallRecoveryConnections", "createCapsuleDestroyRecoveryPlan", "extractRunId", "uninstallScope", "setReservedReviewCheck", "setPendingRevision", "setRevisionReadback", "uninstallReviewAppScope", "trackSubmittedUninstallReview", "readUninstallPreflight", "reviewExecution", "AppExecutionReviewCancelled", transpile(script))(
     () => state.capsuleId, () => ({ sourceId: "source" }), state, () => Boolean(state.starting), () => state.owner ? "owner" : undefined, () => state.owner,
     () => state.starting, (value: unknown) => { state.starting = value; }, (value: unknown) => { if (value) state.errors.push(value); }, () => {},
     (value: { planRunId: string }) => { state.review = value; }, () => {}, () => undefined, isRevisionAlreadyCurrent, isChunkLoadError, chunkLoadErrorMessage, () => ({ message: "fixture error" }), (key: string) => key, () => {}, ControlApiError,
@@ -123,6 +123,7 @@ function controller(uninstallMode: "scheduled" | "none" = "scheduled") {
     () => JSON.stringify([state.capsuleId, state.workspaceId, state.accountId, state.principalId]),
     () => {},
     () => {},
+    (value: unknown) => expect(value).toBeUndefined(),
     () => [state.principalId, state.accountId, state.workspaceId, state.capsuleId], trackSubmittedUninstallReview, readUninstallPreflight,
     async (_action: string, _id: string, _isCurrent: () => boolean, send: (header?: string) => Promise<unknown>) => send(),
     AppExecutionReviewCancelled,
