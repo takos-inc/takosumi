@@ -27,6 +27,45 @@ Production recovery uses database and object-store backups owned by the
 selected persistence adapter plus a separately verified operator restore
 procedure.
 
+## Local isolated control and State drill
+
+The reference PostgreSQL composition's backup and separate Compose-project
+restore commands are in [Backup and recovery](../self-host/backup-restore.md).
+Use the operator's actual database and artifact-store backup mechanisms for a
+deployment. Stop writers or obtain an adapter-supported consistent snapshot;
+record one cut point for the database and every referenced object. Restore the
+database into an empty, separate project and copy the matching encrypted State
+objects to its own empty artifact root. Supply the original secret partition
+keys through the operator vault. Keep the restored issuer and callbacks
+isolated, and leave its runners and external mutations paused while checking
+the ledger. Do not start an old database snapshot against newer object bytes
+without verifying every referenced digest and generation.
+
+Run the portable synthetic drill from the repository root. Set
+`TAKOSUMI_TEST_RUNNER_TMPDIR` to a private temporary directory on local storage.
+
+```bash
+bun test --isolate tests/deploy/node-postgres/src/isolated-backup-restore-drill_test.ts
+```
+
+It creates a PostgreSQL-dialect PGlite database and an encrypted file State
+object, writes a recovered StateVersion and a suspended Workspace member,
+copies the database snapshot and ciphertext through backup files into a fresh
+target, and reads them through new store instances. It checks Workspace,
+Project, Source, Capsule, Run, StateVersion, State digest/serial, execution
+epoch, stale-State rejection, idempotent recovery replay, and continued denial
+of the suspended member. Missing ciphertext and a different key fail closed.
+The test uses no tenant data, provider, external service, or live PostgreSQL.
+
+For an operated environment, additionally verify the complete table/row
+inventory, Accounts session and revocation rows, source archives, plan and
+output objects, secret partition availability, audit chain, billing authority
+owned by its service, and a restore-specific authenticated read. Verify
+zero skipped critical references, no outbound runner dispatch, and a read-only
+application smoke before opening traffic. Record the actual RTO/RPO and
+reversal point in the private drill record below. A PGlite pass alone is not
+production recovery evidence.
+
 ## Target readiness scope
 
 Operator-owned backup/restore layers:
