@@ -587,7 +587,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await prepare.click();
       await expect.poll(() => posts.length).toBe(1);
       expect(checks).toHaveLength(5);
-      expect(posts[0]).toEqual({ ref: retargetedCommit, operatorRevisionReview: {
+      expect(posts[0]).toEqual({ ref: retargetedCommit, prepareInBackground: true, operatorRevisionReview: {
         capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "same-price",
         payer: "operator", acknowledged: true,
       } });
@@ -785,7 +785,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             ? { ref: "v2.1.0", customerExecutionConsent: {
                 ...registration(), runnerProfileId: "owned", acceptedCustomerComputeCost: true,
               } }
-            : { ref: "v2.1.0", operatorRevisionReview: {
+            : { ref: "v2.1.0", prepareInBackground: true, operatorRevisionReview: {
                 capsuleId: CAPSULE_ID, runnerProfileId: "takoserver", priceReviewId: "price_2", payer: "operator", acknowledged: true,
               } },
         }]);
@@ -2428,9 +2428,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         reviewedUserVariables: core.adoptionRequest.reviewedUserVariables });
       const review = { runnerProfileId: "takoserver", capsuleId: id, payer: "operator", acknowledged: true };
       expect(writes[0]!.body).toEqual({ ref: context.targetRef,
-        operatorRevisionReview: { ...review, priceReviewId: "initial-version" } });
+        prepareInBackground: true, operatorRevisionReview: { ...review, priceReviewId: "initial-version" } });
       expect(writes[2]!.body).toEqual({ ref: context.targetRef,
-        operatorRevisionReview: { ...review, priceReviewId: "adoption-current" } });
+        prepareInBackground: true, operatorRevisionReview: { ...review, priceReviewId: "adoption-current" } });
       expect(writes[1]!.key).toBeTruthy();
       expect(writes[2]!.key).not.toBe(writes[1]!.key);
       expect(writes.some(write => /\/(apply|approve)$/u.test(write.path))).toBe(false);

@@ -76,7 +76,7 @@ test("re-adoption checks current execution consent before changing configuration
     return { operatorRevisionReview };
   });
   expect(await operation.submit()).toBe("plan_two");
-  expect(bodies).toEqual([selection().request, { ref: "release/v2", operatorRevisionReview }]);
+  expect(bodies).toEqual([selection().request, { ref: "release/v2", operatorRevisionReview, prepareInBackground: true }]);
   approved = false;
   bodies.length = 0;
   await expect(createReAdoptionPlanSubmission(selection(), () => true, async () => {
