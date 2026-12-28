@@ -465,6 +465,13 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(update.getByTestId("app-new-version")).toContainText("v2.0.0");
       await expect(update.getByRole("button", { name: "更新を準備（上限 $0.20）" })).toBeVisible();
       await expectNoHorizontalOverflow(page, "Japanese tagged update at mobile width");
+      const help = page.getByTestId("app-release-sign-in").getByRole("link", { name: "ログインできないときの対処方法" });
+      await expect(help).toHaveAttribute("href", `/apps/${CAPSULE_ID}#attention`);
+      await help.click();
+      const signIn = page.locator('[data-problem="oidc_issuer_mismatch"]');
+      await expect(signIn).toBeVisible();
+      await expect(signIn).toContainText("アプリを削除せず");
+      await expect(signIn.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
       expect(checks).toBe(2);
       expect(writes).toEqual([]);
     });

@@ -559,8 +559,9 @@ function PlanPreview(props: {
                 <div class="iv-price-summary" data-testid="install-paid-plan-review">
                   <div id="iv-install-price-summary">
                     <p>{t("installStore.planExecutionConsentCap")}</p>
-                    <p class="iv-muted">{t("installStore.planSharedBase")} {t(props.cloudflareHosting
+                    <p class="iv-muted">{t(props.cloudflareHosting
                       ? "installStore.ownCloudRuntime" : "installStore.planHostingCost")}</p>
+                    <p class="iv-muted">{t("installStore.planSharedBase")}</p>
                   </div>
                   <Show when={props.attempt.response()?.planExecutionReview?.status !== "ready"}>
                     <ExecutionRecovery operator reason={props.attempt.response()?.planExecutionReview?.status ?? "unavailable"}

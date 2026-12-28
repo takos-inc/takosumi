@@ -51,7 +51,7 @@ export default function AppVersionSection(props: {
   readonly revisionReady: boolean;
   readonly release?: StableReleaseCheck;
   readonly releaseChanged?: boolean;
-  readonly signInNeedsMigration?: boolean;
+  readonly signInHelpHref?: string;
   readonly onRecheckRelease: () => void;
   readonly customerRunnerDestination?: string;
   readonly customerApprovalRequired?: boolean;
@@ -239,8 +239,13 @@ export default function AppVersionSection(props: {
         </Show>
       </dl>
 
-      <Show when={props.signInNeedsMigration}>
-        <p class="ap-muted" data-testid="app-release-sign-in">{t("app.version.signInMigration")}</p>
+      <Show when={props.signInHelpHref}>
+        {(href) => (
+          <p class="ap-muted" data-testid="app-release-sign-in">
+            {t("app.version.signInMigration")}{" "}
+            <a href={href()}>{t("app.version.signInHelp")}</a>
+          </p>
+        )}
       </Show>
       <div class="ap-callout" classList={{ "ap-callout-info": updateAvailable() }} data-testid="app-update">
         <Show when={saved() || updateAvailable()}>

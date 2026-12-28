@@ -2893,7 +2893,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                   versionLabels={versionLabels()}
                   revisionReady={revisionReady()}
                   release={seenRelease()}
-                  signInNeedsMigration={view().problems.some((problem) => problem.code === "oidc_issuer_mismatch")}
+                  signInHelpHref={view().problems.some((problem) => problem.code === "oidc_issuer_mismatch")
+                    ? appPaneHref("attention") : undefined}
                   releaseChanged={Boolean(changedRelease() && changedRelease() === releaseLookup()?.key)}
                   onRecheckRelease={recheckRelease}
                   customerRunnerDestination={revisionRunnerApproval()?.customerApprovalRequired

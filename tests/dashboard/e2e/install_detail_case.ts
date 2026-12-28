@@ -4934,6 +4934,36 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByRole("button", { name: "Prepare (up to $0.10)" }).click();
       const install = page.getByRole("button", { name: "Install (up to $0.10)", exact: true });
       await expect(install).toBeEnabled();
+      const price = page.getByTestId("install-paid-plan-review");
+      await expect(price.locator("#iv-install-price-summary p")).toHaveText([
+        /\$0\.01 per started minute, up to \$0\.10 total/,
+        /hosting separately|Cloudflare bills your account for app hosting/,
+        /\$2 monthly fee is charged once per organization/,
+      ]);
+      const originalSize = page.viewportSize()!;
+      for (const width of [854, 320, 375, 768, 1280]) {
+        await page.setViewportSize({ width, height: 720 });
+        await expect(price).toBeVisible();
+        await expectNoHorizontalOverflow(page, `prepared install price at ${width}px`);
+        const card = await documentPosition(price);
+        expect(card.x).toBeGreaterThanOrEqual(-1);
+        expect(card.x + card.width).toBeLessThanOrEqual(width + 1);
+        const maxWidth = await page.evaluate(() => 46 * parseFloat(getComputedStyle(document.documentElement).fontSize));
+        expect(card.width, "the Store list must not override the install column").toBeLessThanOrEqual(maxWidth + 1);
+      }
+      await page.setViewportSize({ width: 854, height: 720 });
+      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      await page.getByRole("button", { name: "日本語", exact: true }).click();
+      await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+      const japanese = page.getByRole("button", { name: "インストール（上限 $0.10）", exact: true });
+      await expect(japanese).toHaveAccessibleDescription(/最大 \$0\.10.*\$0\.01.*稼働料.*月 \$2/);
+      await expectNoHorizontalOverflow(page, "prepared install price in Japanese");
+      await page.screenshot({ path: test.info().outputPath("prepared-install-ja-854.png") });
+      await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+      await page.getByRole("button", { name: "English", exact: true }).click();
+      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      await expect(install).toBeEnabled();
+      await page.setViewportSize(originalSize);
       const plan = new URL(page.url()).searchParams.get("installPlan");
       expect(plan).toMatch(/^gip_[a-f0-9]{16}$/);
       const mutations = [...f.mutations];
