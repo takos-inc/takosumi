@@ -6,6 +6,7 @@ import {
   type VerifyFetch,
 } from "../../../../core/adapters/vault/verify_drivers.ts";
 import {
+  gitHttpsSourceCredentialDriver,
   REFERENCE_SOURCE_CREDENTIAL_DRIVERS,
   verifyGitHttps,
   verifyGitSsh,
@@ -120,6 +121,109 @@ test("git_https: token present + no repoUrl ⇒ pending, no probe", async () => 
   });
   expect(result.ok).toBe(false);
   expect(result.detail).toContain("repositoryUrl");
+});
+
+test("git_https: registration and verify reject SSRF, plaintext HTTP, and URL smuggling payloads", async () => {
+  const maliciousUrls = [
+    "http://git.example.com/o/r.git",
+    "http://169.254.169.254/latest/meta-data/#",
+    "https://169.254.169.254/latest/meta-data/",
+    "https://127.0.0.1:8443/o/r.git",
+    "https://10.0.0.1/o/r.git",
+    "https://[::1]/o/r.git",
+    "https://localhost/o/r.git",
+    "https://git.localhost/o/r.git",
+    "https://git.internal/o/r.git",
+    "https://git.local/o/r.git",
+    "https://git.home.arpa/o/r.git",
+    "https://metadata/o/r.git",
+    "https://user:pass@git.example.com/o/r.git",
+    "https://git.example.com/o/r.git?service=admin",
+    "https://git.example.com/o/r.git?",
+    "https://git.example.com/o/r.git#truncate",
+    "https://git.example.com/o/r.git#",
+    "https://git.example.com\\@127.0.0.1/o/r.git",
+  ];
+  for (const repositoryUrl of maliciousUrls) {
+    const registration = gitHttpsSourceCredentialDriver.validateRegistration({
+      kind: "source_git_https_token",
+      scopeHints: { providerSettings: { repositoryUrl } },
+      values: { GIT_HTTPS_TOKEN: "ghp_token" },
+    });
+    expect(registration.ok, repositoryUrl).toBe(false);
+
+    const verified = await verifyGitHttps({
+      connection: connection({
+        kind: "source_git_https_token",
+        scopeHints: { providerSettings: { repositoryUrl } },
+      }),
+      values: { GIT_HTTPS_TOKEN: "ghp_token" },
+      fetch: noFetch,
+    });
+    expect(verified.ok, repositoryUrl).toBe(false);
+  }
+});
+
+test("git_https: verify disables redirects, bounds timeout, cancels response body, and avoids error/status oracles", async () => {
+  let capturedInit: RequestInit | undefined;
+  let bodyCanceled = false;
+  const redirectFetch: VerifyFetch = (_url, init) => {
+    capturedInit = init;
+    const stream = new ReadableStream({
+      cancel() {
+        bodyCanceled = true;
+      },
+    });
+    return Promise.resolve(
+      new Response(stream, {
+        status: 302,
+        headers: { location: "http://169.254.169.254/latest/meta-data/" },
+      }),
+    );
+  };
+  const redirectResult = await verifyGitHttps({
+    connection: connection({
+      kind: "source_git_https_token",
+      scopeHints: {
+        providerSettings: { repositoryUrl: "https://git.example.com/o/r.git/" },
+      },
+    }),
+    values: { GIT_HTTPS_TOKEN: "ghp_token" },
+    fetch: redirectFetch,
+  });
+  expect(redirectResult.ok).toBe(false);
+  expect(redirectResult.detail).toContain("redirect");
+  expect(capturedInit?.redirect).toBe("manual");
+  expect(capturedInit?.signal).toBeInstanceOf(AbortSignal);
+  expect(bodyCanceled).toBe(true);
+
+  const errorResult = await verifyGitHttps({
+    connection: connection({
+      kind: "source_git_https_token",
+      scopeHints: {
+        providerSettings: { repositoryUrl: "https://git.example.com/o/r.git" },
+      },
+    }),
+    values: { GIT_HTTPS_TOKEN: "ghp_token" },
+    fetch: () => Promise.reject(new Error("connect ECONNREFUSED 10.0.0.5:443")),
+  });
+  expect(errorResult.ok).toBe(false);
+  expect(errorResult.detail).toBe("git smart-http probe failed");
+  expect(errorResult.detail).not.toContain("ECONNREFUSED");
+  expect(errorResult.detail).not.toContain("10.0.0.5");
+
+  const statusResult = await verifyGitHttps({
+    connection: connection({
+      kind: "source_git_https_token",
+      scopeHints: {
+        providerSettings: { repositoryUrl: "https://git.example.com/o/r.git" },
+      },
+    }),
+    values: { GIT_HTTPS_TOKEN: "ghp_token" },
+    fetch: statusFetch(418).fetch,
+  });
+  expect(statusResult.ok).toBe(false);
+  expect(statusResult.detail).not.toContain("418");
 });
 
 // --- git_ssh (reserved/structural) ----------------------------------------

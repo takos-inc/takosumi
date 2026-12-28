@@ -32,7 +32,8 @@ test("app transfer and personal source resolution query contracts reach composed
   for (const path of ["/api/v1/capsules/{capsuleId}/ownership-transfers", "/api/v1/ownership-transfers"]) {
     expect(document.paths[path]?.get?.parameters).toContainEqual({ name: "state", in: "query", schema: { type: "string", enum: ["pending"], default: "pending" } });
   }
-  expect(document.paths["/api/v1/source-ref-resolutions"]?.get?.parameters).toContainEqual({ name: "url", in: "query", required: true, schema: { type: "string", format: "uri" } });
+  expect(document.paths["/api/v1/source-ref-resolutions"]?.get).toBeUndefined();
+  expect(document.paths["/api/v1/source-ref-resolutions"]?.post).toBeDefined();
   expect(document.paths["/api/v1/connections"]?.get?.parameters?.some(parameter => parameter.name === "projection")).toBe(true);
 });
 

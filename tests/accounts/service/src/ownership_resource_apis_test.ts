@@ -323,13 +323,21 @@ test("personal OAuth start and callback bind the signed owner without Workspace 
   expect((minted as Record<string, unknown>).authority).toBeUndefined();
 });
 
-test("workspace-less source ref GET requires account scope and delegates resolution", async () => {
+test("workspace-less source ref POST requires account scope, JSON body, and rejects GET", async () => {
   let resolved: string | undefined;
   const operations = { resolveStableSourceTag: async (url: string) => { resolved = url; return { tag: "v1.2.3" }; } } as unknown as ControlPlaneOperations;
-  const ctx = context("source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git", operations);
-  expect(await (await handleSourceRefResolutions(ctx, ["source-ref-resolutions"], "GET"))?.json()).toEqual({ tag: "v1.2.3" });
+  const getCtx = context("source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git", operations, "member", "GET");
+  const getResponse = await handleSourceRefResolutions(getCtx, ["source-ref-resolutions"], "GET");
+  expect(getResponse?.status).toBe(405);
+  expect(getResponse?.headers.get("allow")).toBe("POST");
+  expect(resolved).toBeUndefined();
+  const ctx = context("source-ref-resolutions", operations, "member", "POST", { url: "https://git.example/a.git" });
+  expect(await (await handleSourceRefResolutions(ctx, ["source-ref-resolutions"], "POST"))?.json()).toEqual({ tag: "v1.2.3" });
   expect(resolved).toBe("https://git.example/a.git");
-  expect((await handleSourceRefResolutions({ ...ctx, session: { subject: "member", appIds: ["cap_1"] } }, ["source-ref-resolutions"], "GET"))?.status).toBe(403);
+  const extraKeyCtx = context("source-ref-resolutions", operations, "member", "POST", { url: "https://git.example/a.git", extra: true });
+  expect((await handleSourceRefResolutions(extraKeyCtx, ["source-ref-resolutions"], "POST"))?.status).toBe(400);
+  const appCtx = context("source-ref-resolutions", operations, "member", "POST", { url: "https://git.example/a.git" });
+  expect((await handleSourceRefResolutions({ ...appCtx, session: { subject: "member", appIds: ["cap_1"] } }, ["source-ref-resolutions"], "POST"))?.status).toBe(403);
 });
 
 test("workspace-less install uses only canonical personal bootstrap during the freeze", async () => {

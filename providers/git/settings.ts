@@ -1,4 +1,10 @@
 import type { ConnectionScopeHints } from "takosumi-contract/connections";
+import {
+  assertHostNotBlocked,
+  BlockedHostError,
+} from "takosumi-contract/reference/host-blocklist";
+
+const MAX_REPOSITORY_URL_LENGTH = 2048;
 
 /** Provider-owned, non-secret settings for Git source credential drivers. */
 export interface GitProviderSettings {
@@ -25,25 +31,68 @@ export function gitProviderSettings(
 }
 
 /**
- * Normalized `host[:port]` a Git source credential is bound to, parsed from an
- * http(s) URL. The HTTPS askpass script answers ANY host's credential prompt,
- * so a connection may only ever be minted for the host it declares: without
- * that binding a Source pointed at an attacker-controlled host would make the
- * runner hand the stored PAT to that host.
+ * Validates and parses a public HTTPS Git repository URL against the canonical
+ * SSRF policy: `https:` only, no whitespace/control characters/backslashes, no
+ * embedded userinfo/query/fragment, FQDN public host only, and blocked-host
+ * rejection via {@link assertHostNotBlocked}.
  */
-export function gitHostScope(url: string | undefined): string | undefined {
+export function parsePublicHttpsGitRepositoryUrl(
+  url: string | undefined,
+): URL | undefined {
   const trimmed = typeof url === "string" ? url.trim() : "";
-  if (trimmed.length === 0) return undefined;
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_REPOSITORY_URL_LENGTH ||
+    /[\u0000-\u001f\u007f\s\\?#]/u.test(trimmed)
+  ) {
+    return undefined;
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
     return undefined;
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0
+  ) {
     return undefined;
   }
-  return parsed.host.toLowerCase();
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host.length === 0 ||
+    host.endsWith(".") ||
+    !host.includes(".") ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".home.arpa")
+  ) {
+    return undefined;
+  }
+  try {
+    assertHostNotBlocked(host, "Git repository URL host");
+  } catch (error) {
+    if (error instanceof BlockedHostError) return undefined;
+    throw error;
+  }
+  return parsed;
+}
+
+/**
+ * Normalized `host[:port]` a Git source credential is bound to, parsed from a
+ * validated public HTTPS URL. The HTTPS askpass script answers ANY host's
+ * credential prompt, so a connection may only ever be minted for the host it
+ * declares: without that binding a Source pointed at an attacker-controlled
+ * host would make the runner hand the stored PAT to that host.
+ */
+export function gitHostScope(url: string | undefined): string | undefined {
+  return parsePublicHttpsGitRepositoryUrl(url)?.host.toLowerCase();
 }
 
 function stringSetting(value: unknown): string | undefined {
