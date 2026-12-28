@@ -65,7 +65,7 @@ async function setup() {
     f.approvals.push(options?.appExecutionApproval!);
     throw new OpenTofuControllerError("failed_precondition", "Plan entry reached");
   };
-  async function call(opts: { key?: string; body?: unknown; approval?: string; token?: string;
+  async function call(opts: { key?: string; body?: unknown; wireBytes?: string; approval?: string; token?: string;
     stateVersionId?: string; review?: boolean; unfundedManagement?: boolean } = {}) {
     const url = new URL(`https://app.example.test/api/v1/state-versions/${opts.stateVersionId ?? stateId}/rollback-plan-if-current${opts.review === false ? "" : "-review"}`);
     const response = await handleControlRoute({ request: new Request(url, {
@@ -74,8 +74,15 @@ async function setup() {
         ...(opts.key === undefined ? {} : { "idempotency-key": opts.key }),
         ...(opts.approval ? { "x-takosumi-execution-approval": `confirm:${opts.approval}` } : {}),
         ...(opts.body === undefined ? {} : { "content-type": "application/json" }),
+        ...(opts.wireBytes === undefined ? {} : { "content-length": "0" }),
       },
       ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
+      ...(opts.wireBytes === undefined ? {} : { body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (opts.wireBytes) controller.enqueue(new TextEncoder().encode(opts.wireBytes));
+          controller.close();
+        },
+      }) }),
     }), url, store: f.accounts, operations: f.operations,
       ...(opts.unfundedManagement ? { officialManagementAuthorization: async () => false } : {}),
     });
@@ -102,6 +109,20 @@ test("current failed first Apply quotes rollback without work and confirms on th
   expect(f.starts).toBe(1);
   expect(f.approvals[0]).toMatchObject({ reviewId: review.reviewId, action: "rollback",
     operation: "update", priceReviewId: f.selection.price, actor: owner });
+});
+
+test("a zero-byte POST may carry an empty stream but a false zero length never admits data", async () => {
+  const f = await setup();
+  const key = `install-retry:${applyId}`;
+  const empty = await f.call({ key, wireBytes: "" });
+  expect(empty.status).toBe(200);
+  expect((await empty.json()).executionReview.action).toBe("rollback");
+  for (const wireBytes of [" ", "{}", "\u0000"]) {
+    const invalid = await f.call({ key, wireBytes });
+    expect(invalid.status).toBe(400);
+    expect(invalid.headers.get("cache-control")).toContain("no-store");
+  }
+  expect(f.starts).toBe(0);
 });
 
 test("current-state quote refuses stale, foreign and mismatched failed Apply evidence", async () => {

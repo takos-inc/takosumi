@@ -86,6 +86,7 @@ import {
   errorJson,
   json,
   methodNotAllowed,
+  readBoundedRequestText,
   readJsonObject,
   stringValue,
 } from "../http-helpers.ts";
@@ -179,7 +180,11 @@ export async function handleStateVersions(
         return errorJson("invalid_argument", "Idempotency-Key must identify the failed Apply.",
           400, request, { "cache-control": "no-store" });
       }
-      if (request.body !== null) {
+      // workerd can expose a stream for Content-Length: 0. Validate the
+      // bytes themselves so an empty stream and an absent one are equivalent.
+      try {
+        await readBoundedRequestText(request, 0);
+      } catch {
         return errorJson("invalid_request", "This review accepts no body.",
           400, request, { "cache-control": "no-store" });
       }
