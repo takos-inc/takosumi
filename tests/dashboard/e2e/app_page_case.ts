@@ -2319,6 +2319,91 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(configurationBodies).toHaveLength(1);
     });
 
+    test("an installed app can recover a missing connection without guessing a replacement", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const capsuleId = "cap_connection_recovery";
+      const configId = `cfg_${capsuleId}`;
+      const missingConnectionId = "pc_cloudflare_removed";
+      let replacementAvailable = false;
+      const inventoryReads: string[] = [];
+      const writes: string[] = [];
+      await page.route("**/api/v1/**", async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname;
+        if (request.method() !== "GET") writes.push(`${request.method()} ${path}`);
+        if (path === "/api/v1/apps") return route.fulfill({ json: { apps: [{
+          capsuleId, name: "Connection recovery", role: "owner", state: "installed", primaryAction: "open",
+        }] } });
+        if (path === `/api/v1/capsules/${capsuleId}`) return route.fulfill({ json: { capsule: {
+          id: capsuleId, workspaceId: "ws_alpha", name: "Connection recovery", slug: "connection-recovery",
+          sourceId: `src_${capsuleId}`, installConfigId: configId, environment: "production",
+          currentStateVersionId: "sv_connection_recovery", currentStateGeneration: 1, status: "active",
+          freshness: "fresh", createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+        }, installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD } } });
+        if (path === `/api/v1/capsules/${capsuleId}/app`) return route.fulfill({ json: {
+          app: appView(capsuleId, "Connection recovery"),
+        } });
+        if (path === `/api/v1/capsules/${capsuleId}/provider-bindings`) return route.fulfill({ json: { providerBindingSet: {
+          id: "pbs_connection_recovery", workspaceId: "ws_alpha", capsuleId, environment: "production",
+          bindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare", connectionId: missingConnectionId }],
+          createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+        } } });
+        if (path === `/api/v1/capsule-configs/${configId}`) return route.fulfill({ json: { installConfig: {
+          id: configId, workspaceId: "ws_alpha", name: "Connection recovery",
+          sourceSelector: { kind: "git", url: "https://github.com/example/connection-recovery.git", ref: "main", path: "." },
+          policy: {}, variableMapping: {}, outputAllowlist: {}, interfaceBlueprints: [],
+          createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+        } } });
+        if (path === `/api/v1/capsules/${capsuleId}/state-versions`) return route.fulfill({ json: { stateVersions: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/runs`) return route.fulfill({ json: { runs: [] } });
+        if (path === `/api/v1/capsules/${capsuleId}/current-resource-inventory`) return route.fulfill({ json: { inventory: null } });
+        if (path === `/api/v1/capsules/${capsuleId}/usage-summary`) return route.fulfill({ json: {
+          summary: { capsuleId, usdMicros: 0, eventCount: 0, ratedEventCount: 0, unratedEventCount: 0 },
+        } });
+        if (path === "/api/v1/connections" || path === "/api/v1/provider-connections") {
+          inventoryReads.push(url.search);
+          const direct = PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1];
+          const choices = replacementAvailable ? [
+            { ...direct, id: "pc_cloudflare_replacement", displayName: "Replacement Cloudflare" },
+            { ...direct, id: "pc_unrelated_aws", displayName: "AWS account", provider: "aws",
+              providerSource: "registry.opentofu.org/hashicorp/aws" },
+          ] : [];
+          return route.fulfill({ json: path === "/api/v1/connections"
+            ? { connections: choices } : { providerConnections: choices } });
+        }
+        return route.fallback();
+      });
+
+      await page.goto(`/apps/${capsuleId}`, { waitUntil: "domcontentloaded" });
+      await openAppPane(page, "connections");
+      const settings = page.getByTestId("app-settings");
+      await expect(settings.getByTestId("app-connection-empty")).toBeVisible();
+      await expect(settings.locator("select")).toHaveCount(0);
+      const addConnection = settings.getByRole("button", { name: "Add a connection", exact: true });
+      await expect(addConnection).toHaveAttribute("aria-controls", "app-connect-0");
+      await addConnection.click();
+      await expect(settings.locator("#app-connect-0")).toBeVisible();
+      await expect(settings.getByTestId("app-connection-empty")).toHaveCount(0);
+      expect(writes).toEqual([]);
+
+      // A later inventory read returns one compatible Cloudflare connection
+      // and one unrelated provider. It must remain an explicit blank choice.
+      replacementAvailable = true;
+      await settings.getByRole("button", { name: "Refresh connections", exact: true }).click();
+      const connection = settings.getByTestId("app-connection-row").locator("select");
+      await expect(connection).toBeVisible();
+      await expect(connection).toHaveValue("");
+      await expect(connection.locator('option[value=""]')).toHaveText("Choose a connection");
+      await expect(connection.locator('option[value="pc_cloudflare_replacement"]')).toHaveCount(1);
+      await expect(connection.locator('option[value="pc_unrelated_aws"]')).toHaveCount(0);
+      await expect(connection.locator(`option[value="${missingConnectionId}"]`)).toHaveCount(0);
+      await expect(settings.getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
+      expect(inventoryReads.length).toBeGreaterThanOrEqual(2);
+      expect(inventoryReads.every((query) => query === "" || query === "?workspaceId=ws_alpha")).toBe(true);
+      expect(writes).toEqual([]);
+    });
+
     test("target user inputs recover a failed update and stop at explicit Plan review", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const errors = pageErrors(page);
@@ -6795,6 +6880,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         if (path === "/api/v1/apps") return route.fulfill({ json: {
           projection: "home", apps: [
             managed,
+            { ...managed, capsuleId: "cap_usable", name: "Usable project", primaryAction: "open", screens: [{ interfaceId: "if_usable", name: "app.launcher", title: "Usable project", url: "https://apps.example.test/usable" }] },
             { ...managed, capsuleId: "cap_failed_read", name: "Incomplete", incomplete: ["screens"] },
             { ...managed, capsuleId: "cap_awaiting", name: "Expired", state: "needs_attention", primaryAction: "fix_connection" },
             { ...managed, capsuleId: "cap_shared", role: "member", name: "Shared project" },
@@ -6807,11 +6893,19 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       });
       await page.goto("/");
       const tiles = page.getByTestId("home-app");
-      await expect(tiles).toHaveCount(4);
+      await expect(tiles).toHaveCount(5);
       const card = tiles.filter({ hasText: managed.name });
       await expect(card).toContainText("Management only");
       await expect(tiles.filter({ hasText: "Management only" })).toHaveCount(1);
       await expect(card).toHaveAttribute("data-app-opens", "false");
+      const tileOrder = () => tiles.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-capsule-id")));
+      const initialOrder = await tileOrder();
+      expect(initialOrder.indexOf("cap_usable")).toBeLessThan(initialOrder.indexOf(CAPSULE_ID));
+      await page.getByTestId("home-manage-toggle").click();
+      await expect(page.getByTestId("home-manage-toggle")).toHaveAttribute("aria-pressed", "true");
+      expect(await tileOrder()).toEqual(initialOrder);
+      await page.getByTestId("home-manage-toggle").click();
+      await expect(page.getByTestId("home-manage-toggle")).toHaveAttribute("aria-pressed", "false");
       await card.getByRole("link", { name: managed.name, exact: true }).click();
       await expect(page.getByTestId("app-header")).toContainText("Management only");
       await expect(page.getByTestId("app-header").getByRole("link", { name: "Open" })).toHaveCount(0);

@@ -82,7 +82,7 @@ describe("Home launcher tiles", () => {
     expect(homeAppWaiting(row("Mail", "needs_attention", true))).toBe(true);
   });
 
-  test("usable apps come first in name order, then waiting apps by what needs the person", () => {
+  test("launchable apps come before management pages, then waiting apps by urgency", () => {
     const apps = [
       row("Old Wiki", "uninstalling", true),
       row("chat", "installing", true),
@@ -97,9 +97,9 @@ describe("Home launcher tiles", () => {
     const sorted = sortHomeApps(apps, (app) => app.name, "en");
     expect(sorted.map((app) => app.name)).toEqual([
       "alpha",
+      "Zeta",
       "Files",
       "Team Blog",
-      "Zeta",
       "Broken Draft",
       "Mail Relay",
       "chat",

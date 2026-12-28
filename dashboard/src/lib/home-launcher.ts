@@ -99,8 +99,8 @@ export function homeAppWaiting(app: HomeLauncherApp): boolean {
 }
 
 /**
- * Usable apps first in name order, like a phone home screen; then the waiting
- * ones, what needs the person first (appStateRank), then name.
+ * Lead with launchable apps, followed by installed apps that open their
+ * management page. Waiting apps keep their urgency order and remain visible.
  */
 export function sortHomeApps<T extends HomeLauncherApp>(
   apps: readonly T[],
@@ -109,6 +109,8 @@ export function sortHomeApps<T extends HomeLauncherApp>(
 ): T[] {
   const collator = new Intl.Collator(locale, { sensitivity: "base" });
   return [...apps].sort((a, b) => {
+    const launch = Number(homeAppOpens(b)) - Number(homeAppOpens(a));
+    if (launch !== 0) return launch;
     const aWaits = homeAppWaiting(a);
     const waiting = Number(aWaits) - Number(homeAppWaiting(b));
     if (waiting !== 0) return waiting;

@@ -21,7 +21,10 @@ The existing app icons and Takosumi brand remain unchanged.
   name below its artwork. Tapping opens its available screen or its app page.
   One Manage control switches the same grid to app management. A tile in
   Manage opens the app overview, where settings, version and history are
-  available according to the user’s role. Keep the search and order in place.
+  available according to the user’s role. On each page, put apps with an
+  authorized launch screen first, followed by management-only apps and
+  apps waiting for action. Keep the search and order in place when changing
+  modes. Show the reason for a blocked launch on its tile.
 - Store is for choosing. Pair each listing’s identity with its description;
   details retain the real publisher, source, reviews and media. Artwork
   supplies its own shape and frame on both Home and Store.
