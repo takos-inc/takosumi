@@ -304,6 +304,7 @@ export default function StorePage(props: StorePageProps) {
       <section class="iv-catalogue iv-catalogue-browse" aria-label={t("installStore.browseTitle")}>
         <StoreBrowser
           locale={locale()}
+          placementScope={JSON.stringify([props.principalId, props.accountId, currentWorkspaceId() || null])}
           catalogCache={props.catalogCache}
           installedApps={visibleInstalled()?.installedApps}
           installActivities={storeInstallActivities()}

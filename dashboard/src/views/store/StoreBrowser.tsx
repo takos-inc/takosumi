@@ -65,7 +65,7 @@ import {
 } from "takosumi-contract";
 import { appPageHref } from "../../lib/app-url.ts";
 import { tcsCategoryLabel } from "./store-labels.ts";
-import { rankStoreListings, selectAlgorithmicSpotlight } from "./store-ranking.ts";
+import { rankStoreListings, retainSpotlightSelection, selectAlgorithmicSpotlight } from "./store-ranking.ts";
 import { pendingInstallChoices } from "../../lib/install-activity-link.ts";
 import { installActivityLabel, installActivityMatchesSource, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
@@ -347,6 +347,8 @@ export function markStoreEntry(cache: StoreCatalogCache) {
 
 interface StoreBrowserCommonProps {
   readonly locale: TcsLocale;
+  /** Actor and Workspace identity; a visible placement never crosses it. */
+  readonly placementScope?: string;
   readonly installedApps?: readonly InstalledAppSummary[];
   readonly installActivities?: readonly VerifiedInstallActivity[];
   readonly checkingInstalls?: (listing: TcsListing) => boolean;
@@ -1070,21 +1072,35 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   const spotlightInstalledBySource = createMemo(() => indexInstalledAppsBySource(spotlightInstalled()));
 
-  const spotlight = createMemo<readonly AggregatedTcsListing[]>(() => {
-    if (!isBrowsingRecommendedDiscovery()) return [];
-    const bySource = spotlightInstalledBySource();
-    return selectAlgorithmicSpotlight(displayed(), {
-      locale: props.locale,
-      nowMs: rankingNow(),
-      useServerOrder: true,
-      isInstalled: (listing) => {
-        const key = listingCoordinateKey(listing);
-        return Boolean(key && bySource.has(key));
-      },
-      minReadyCount: 6,
-      limit: 2,
-    });
+  const spotlightPlacement = createMemo<{
+    readonly scope: string;
+    readonly keys?: readonly string[];
+    readonly items: readonly AggregatedTcsListing[];
+  }>((previous) => {
+    const scope = JSON.stringify([props.placementScope, searchInput().trim(), activeStore(), sort()]);
+    if (!isBrowsingRecommendedDiscovery()) return { scope, items: [] };
+    const visible = displayed();
+    const keys = previous?.scope === scope ? previous.keys : undefined;
+    // Take the first *visible* selection, including an empty one. A delayed
+    // installed inventory may update card status, never the clicked position.
+    if (initialCatalogPending() || visible.length === 0) return { scope, keys, items: [] };
+    const selected = retainSpotlightSelection(visible, keys, listingKey, () => {
+      const bySource = spotlightInstalledBySource();
+      return selectAlgorithmicSpotlight(visible, {
+        locale: props.locale,
+        nowMs: rankingNow(),
+        useServerOrder: true,
+        isInstalled: (listing) => {
+          const key = listingCoordinateKey(listing);
+          return Boolean(key && bySource.has(key));
+        },
+        minReadyCount: 6,
+        limit: 2,
+      });
+    }, (listing) => listing.badges?.includes("in_development") !== true);
+    return { scope, ...selected };
   });
+  const spotlight = () => spotlightPlacement().items;
 
   const shelves = createMemo<readonly StoreShelf[]>(() => {
     const visible = displayed();

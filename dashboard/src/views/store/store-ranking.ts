@@ -204,3 +204,27 @@ export function selectAlgorithmicSpotlight<T extends RankableStoreListing>(
 
   return picked;
 }
+
+/**
+ * Keep the first visible Spotlight positions during asynchronous inventory
+ * reads. Resolve saved identities against the current catalog every time, so
+ * an expired, removed, or source-changed listing is never kept as a card.
+ * Passing no saved identities starts a new browse/filter selection.
+ */
+export function retainSpotlightSelection<T>(
+  listings: readonly T[],
+  savedKeys: readonly string[] | undefined,
+  identity: (listing: T) => string,
+  select: () => readonly T[],
+  eligible: (listing: T) => boolean = () => true,
+): { readonly keys: readonly string[]; readonly items: readonly T[] } {
+  if (savedKeys !== undefined) {
+    const current = new Map(listings.map((listing) => [identity(listing), listing] as const));
+    return { keys: savedKeys, items: savedKeys.flatMap((key) => {
+      const listing = current.get(key);
+      return listing && eligible(listing) ? [listing] : [];
+    }) };
+  }
+  const items = select();
+  return { keys: items.map(identity), items };
+}

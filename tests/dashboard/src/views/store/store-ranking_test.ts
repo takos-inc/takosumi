@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   rankStoreListings,
+  retainSpotlightSelection,
   scoreStoreListing,
   selectAlgorithmicSpotlight,
   type RankableStoreListing,
@@ -32,6 +33,41 @@ function makeListing(
 }
 
 describe("store algorithmic ranking and spotlight", () => {
+  test("the first visible spotlight keeps card positions when installed status arrives", () => {
+    const catalog = Array.from({ length: 6 }, (_, index) => makeListing(`app/${index}`, {
+      category: `category-${index}`,
+      serverRank: index,
+      serverRecommended: true,
+    }));
+    let installed = new Set<string>();
+    const choose = () => selectAlgorithmicSpotlight(catalog, {
+      locale: "ja", nowMs: NOW, useServerOrder: true,
+      isInstalled: (listing) => installed.has(listing.id),
+    });
+    const identity = (listing: RankableStoreListing) => `${listing.id}:${listing.source.url}`;
+    const first = retainSpotlightSelection(catalog, undefined, identity, choose);
+    expect(first.items.map((item) => item.id)).toEqual(["app/0", "app/1"]);
+    installed = new Set(["app/0"]);
+    expect(choose().map((item) => item.id)).toEqual(["app/1", "app/2"]);
+    const settled = retainSpotlightSelection(catalog, first.keys, identity, choose);
+    expect(settled.items.map((item) => item.id)).toEqual(["app/0", "app/1"]);
+    // The card uses current metadata and installed status may change separately.
+    const updated = catalog.map((item) => item.id === "app/0"
+      ? { ...item, name: { ja: "更新された名前", en: "Updated name" } } : item);
+    expect(retainSpotlightSelection(updated, first.keys, identity, choose).items[0]?.name.ja).toBe("更新された名前");
+    // An expired/mismatched source or a now-in-development listing is never kept.
+    const changed = catalog.map((item) => item.id === "app/0"
+      ? { ...item, source: { url: "https://github.com/example/replaced" } }
+      : item.id === "app/1" ? { ...item, badges: ["in_development"] } : item);
+    expect(retainSpotlightSelection(changed, first.keys, identity, choose,
+      (item) => item.badges?.includes("in_development") !== true).items).toEqual([]);
+    // Search/filter/sort starts a new placement using the latest inventory.
+    expect(retainSpotlightSelection(catalog, undefined, identity, choose).items.map((item) => item.id))
+      .toEqual(["app/1", "app/2"]);
+    // Even no Spotlight at first paint is a stable placement until the user changes the view.
+    expect(retainSpotlightSelection(catalog, [], identity, choose).items).toEqual([]);
+  });
+
   test("blends server recommended rank with real badges, recency, and completeness", () => {
     const serverTop = makeListing("app/server-top", {
       serverRank: 0,

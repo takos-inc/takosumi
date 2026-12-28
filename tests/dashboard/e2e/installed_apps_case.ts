@@ -1121,6 +1121,53 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.errors).toEqual([]);
     });
 
+    test("Store keeps first visible Spotlight cards while installed inventory resolves", async ({ page }) => {
+      const h = await fixture(page, [app("cap_repository_office", "office-personal")]);
+      const catalog = [
+        { ...listing, badges: ["featured"], category: "productivity" },
+        ...["social", "developer", "tools", "starter", "education"].map((category, index) => ({
+          ...listing,
+          id: `example/choice-${index}`,
+          source: { git: `https://github.com/example/choice-${index}`, path: modulePath },
+          suggestedName: `choice-${index}`,
+          name: { ja: `選択肢${index}`, en: `Choice ${index}` },
+          category,
+          ...(index === 0 ? { badges: ["featured"] } : {}),
+        })),
+      ];
+      await page.route((url) => url.origin === "https://store.example.test" &&
+        url.pathname === "/tcs/v2/listings", route => route.fulfill({ json: { items: catalog } }));
+      let releaseInventory!: () => void;
+      const inventoryGate = new Promise<void>((resolve) => { releaseInventory = resolve; });
+      await page.route(isInstalledProjection, async route => {
+        await inventoryGate;
+        return route.fallback();
+      });
+      await page.goto("/new");
+      const spotlight = page.getByTestId("tcs-spotlight");
+      const ids = () => spotlight.locator("[data-tcs-listing-id]").evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute("data-tcs-listing-id")));
+      await expect(spotlight).toBeVisible();
+      const first = await ids();
+      expect(first).toEqual(["example/installed-app", "example/choice-0"]);
+      releaseInventory();
+      await expect(page.getByTestId("store-installed-inventory-status")).toHaveCount(0);
+      await expect(spotlight.locator('[data-tcs-listing-id="example/installed-app"]'))
+        .toContainText("共有オフィス");
+      await expect.poll(ids).toEqual(first);
+      await expect(spotlight.locator('[data-tcs-listing-id="example/installed-app"] .tcs-card-actions'))
+        .toContainText(/開く|管理/u);
+      // An explicit sort change starts a new placement with the now-known inventory.
+      await page.locator(".tcs-display-options").click();
+      await page.getByLabel("並び順").selectOption("updated");
+      await expect(spotlight).toHaveCount(0);
+      await page.getByLabel("並び順").selectOption("recommended");
+      await expect(spotlight).toBeVisible();
+      await expect(spotlight.locator('[data-tcs-listing-id="example/installed-app"]')).toHaveCount(0);
+      expect(h.mutations).toEqual([]);
+      expect(h.errors).toEqual([]);
+    });
+
     test("Store renders deduplicated algorithmic spotlight and flat category shelves with singleton consolidation, opens installed apps directly, and shows real app detail metadata", async ({ page }) => {
       const h = await fixture(page, [app("cap_repository_office", "office-personal")]);
       const officeListing = {
