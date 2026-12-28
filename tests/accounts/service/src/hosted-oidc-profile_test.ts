@@ -17,6 +17,7 @@ import { resolve } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { PostgresAccountsStore } from "../../../../accounts/service/src/postgres-store.ts";
 import type { FirstPartyIdentityConsentPin } from "../../../../accounts/service/src/auth-options.ts";
+import type { LoginEmailAllowlist } from "../../../../accounts/service/src/login-email-allowlist.ts";
 
 const issuer = "https://issuer.example.test";
 const subject = "tsub_shared_customer" as const;
@@ -28,14 +29,14 @@ const registrations = (): OidcClientRegistration[] => ["hosted", "takoserver"].m
   ...(clientId === "hosted" ? {accessDeniedRedirectUris: ["https://hosted.example.test/auth/callback"]} : {}),
 }));
 
-async function fixture(store: AccountsStore = new InMemoryAccountsStore(), hostedAppAuthorizationClientId?: string, firstPartyIdentityConsent?: FirstPartyIdentityConsentPin) {
+async function fixture(store: AccountsStore = new InMemoryAccountsStore(), hostedAppAuthorizationClientId?: string, firstPartyIdentityConsent?: FirstPartyIdentityConsentPin, loginEmailAllowlist?: LoginEmailAllowlist) {
   const now = Date.now();
   await store.saveAccount({subject,email:"User@example.test",emailVerified:true,displayName:"Customer",picture:"https://images.example.test/user.png",createdAt:now,updatedAt:now});
   await store.saveAccountEmailProof?.({subject,address:"User@example.test",normalizedAddress:"User@example.test",providerId:"google",upstreamIssuer:"https://accounts.google.com",upstreamSubject:"immutable-upstream",verification:"provider",authoritative:true,observedAt:now,validUntil:now+300_000});
   const session = await rotateAccountSession({store,subject,now,ttlMs:999_999,hostedPolicy:true,freshlyAuthenticatedAt:Math.floor(now/1000)});
   const cookie = `${HOSTED_ACCOUNT_SESSION_COOKIE_NAME}=${session.sessionId}`;
   const clients = registrations();
-  const handler = await createEphemeralAccountsHandler({issuer,store,clients,hostedSessionPolicy:true,hostedAppAuthorizationClientId,firstPartyIdentityConsent,allowEphemeralKeyOnHttpsIssuer:true});
+  const handler = await createEphemeralAccountsHandler({issuer,store,clients,hostedSessionPolicy:true,hostedAppAuthorizationClientId,firstPartyIdentityConsent,loginEmailAllowlist,allowEphemeralKeyOnHttpsIssuer:true});
   const challenge = base64UrlEncodeBytes(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
   function authorizeUrl(clientId = "hosted", scope="openid email profile offline_access") {
     const url = new URL(`${issuer}/oauth/authorize`);
@@ -96,7 +97,7 @@ test("app authorization introspection returns only the configured RP's original 
   const store = new InMemoryAccountsStore();
   let generation = 7;
   store.getAccountAuthenticationGeneration = () => generation;
-  const f = await fixture(store, "hosted");
+  const f = await fixture(store, "hosted", undefined, { emails: ["User@example.test"] });
   const hosted = await f.grant();
   const server = await f.grant("takoserver", "openid");
   const record = (await store.findAccessToken(hosted.access_token))!;
@@ -118,6 +119,25 @@ test("app authorization introspection returns only the configured RP's original 
     ...await f.introspect(hosted.access_token),
     takosumi_app_authorization: { issuer, session_id: record.sid, identity_generation: 7 },
   });
+  const excludedHandler = await createEphemeralAccountsHandler({
+    issuer,
+    store,
+    clients: f.clients,
+    hostedSessionPolicy: true,
+    hostedAppAuthorizationClientId: "hosted",
+    loginEmailAllowlist: { emails: ["other@example.test"] },
+    allowEphemeralKeyOnHttpsIssuer: true,
+  });
+  const excludedProof = await excludedHandler(new Request(`${issuer}/oauth/introspect`, {
+    method: "POST",
+    headers: { authorization: `Basic ${btoa("hosted:secret-hosted")}` },
+    body: new URLSearchParams({
+      token: hosted.access_token,
+      token_type_hint: "access_token",
+      takosumi_proof: "app_authorize",
+    }),
+  }));
+  expect(await excludedProof.json()).toEqual({ active: false });
   expect((await proofRequest(hosted.access_token, "hosted", "wrong").send()).status).toBe(401);
   const ambiguous = proofRequest(hosted.access_token);
   ambiguous.form.append("takosumi_proof", "app_authorize");

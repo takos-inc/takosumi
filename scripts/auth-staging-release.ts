@@ -320,7 +320,7 @@ export const AUTH_STAGING_NAMED_HANDLERS: Readonly<Record<string, readonly strin
   [OWNER_OPERATION_ENTRYPOINT]: ["readOwnerOperation"],
   CapsuleOwnerSubject: ["ownerSubject"],
   AccountsFederatedAssertion: ["isHostedGrantCurrent", "issueForHostedSession", "revokeHostedGrantForSession"],
-  AccountsFederatedGrantStatus: ["isHostedGrantCurrent"],
+  AccountsFederatedGrantStatus: ["isHostedGrantCurrent", "isStagingAccountAllowed"],
 };
 
 function sameNames(value: unknown, expected: readonly string[]): boolean {

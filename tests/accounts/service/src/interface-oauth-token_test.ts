@@ -355,6 +355,7 @@ test("Interface OAuth introspection requires confidential client auth and the ex
     request: introspectionRequest(issued.accessToken, { resource: audience }),
     store,
     clients: confidentialClients,
+    loginEmailAllowlist: { emails: ["allowed@example.test"] },
     interfaceOAuthActivityValidator: currentInterfaceOAuthEvidence,
   });
   expect(valid.status).toBe(200);

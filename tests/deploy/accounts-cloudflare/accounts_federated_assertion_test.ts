@@ -3,7 +3,7 @@ import { D1AccountsStore } from "../../../accounts/service/src/d1-store.ts";
 import { applyD1AccountsMigrationBatch, loadD1AccountsMigrationCatalog } from "../../../accounts/service/src/d1-migrations.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 import { AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER, AUTH_STAGING_WORKER } from "../../../deploy/accounts-cloudflare/src/auth-target.ts";
-import { isHostedGrantCurrent, issueHostedFederatedAssertion, revokeHostedGrantForSession } from "../../../deploy/accounts-cloudflare/src/accounts-federated-assertion.ts";
+import { isHostedGrantCurrent, isStagingAccountAllowed, issueHostedFederatedAssertion, revokeHostedGrantForSession } from "../../../deploy/accounts-cloudflare/src/accounts-federated-assertion.ts";
 
 test("private issuer signs only a current Hosted RP grant for the fixed staging Host audience", async () => {
   const db = new SqliteFakeD1();
@@ -59,6 +59,38 @@ test("private issuer signs only a current Hosted RP grant for the fixed staging 
   for (const patch of [
     { audience: "https://api.takoserver.com" }, { subject: "tsub_other" }, { sid: `hsid_${"c".repeat(43)}` },
   ]) expect(await issueHostedFederatedAssertion(env, { ...input, ...patch })).toBeUndefined();
+  const closed = {
+    ...env, TAKOSUMI_ACCOUNTS_PLATFORM_ACCESS: "closed",
+    TAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST: "fixture@example.test,second@example.test",
+    TAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST_REQUIRE_VERIFIED: "true",
+  };
+  // Before the operator closes access this grant is valid. An email string
+  // alone, including an invited address, is insufficient in the closed pool.
+  expect(await isHostedGrantCurrent(closed, { subject, sid })).toBe(false);
+  expect(await issueHostedFederatedAssertion(closed, input)).toBeUndefined();
+  expect(await isStagingAccountAllowed(closed, { subject })).toBe(false);
+  const original = (await store.findAccount(subject))!;
+  await store.saveAccount({ ...original, emailVerified: true, updatedAt: now + 1 });
+  expect(await isHostedGrantCurrent(closed, { subject, sid })).toBe(true);
+  expect(await isStagingAccountAllowed(closed, { subject })).toBe(true);
+  expect(await isStagingAccountAllowed(env, { subject })).toBe(false);
+  expect(await isStagingAccountAllowed({ ...closed, TAKOSUMI_ENVIRONMENT: "production" }, { subject })).toBe(false);
+  expect(await isStagingAccountAllowed({ ...closed, TAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST_REQUIRE_VERIFIED: "false" }, { subject })).toBe(false);
+  expect(await isStagingAccountAllowed(closed, { subject: "tsub_missing" })).toBe(false);
+  expect(await isStagingAccountAllowed(closed, input)).toBe(false);
+  expect(typeof await issueHostedFederatedAssertion(closed, input)).toBe("string");
+  const noInvite = { ...closed, TAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST: "second@example.test" };
+  for (const allowed of ["", "*", "second@example.test"]) {
+    const restricted = { ...closed, TAKOSUMI_ACCOUNTS_LOGIN_EMAIL_ALLOWLIST: allowed };
+    expect(await isHostedGrantCurrent(restricted, { subject, sid })).toBe(false);
+    expect(await isStagingAccountAllowed(restricted, { subject })).toBe(false);
+    expect(await issueHostedFederatedAssertion(restricted, input)).toBeUndefined();
+  }
+  expect((await store.findHostedOidcGrant(sid))?.revokedAt).toBeUndefined();
+  expect(await revokeHostedGrantForSession(noInvite, { subject: "tsub_other", sid })).toBe(false);
+  expect(await revokeHostedGrantForSession(noInvite, { subject, sid })).toBe(true);
+  expect((await store.findHostedOidcGrant(sid))?.revokedAt).toBeDefined();
+  expect(await isHostedGrantCurrent(closed, { subject, sid: otherSid })).toBe(true);
   expect(await revokeHostedGrantForSession(env, { subject: "tsub_other", sid })).toBe(false);
   expect(await revokeHostedGrantForSession(env, { subject, sid })).toBe(true);
   expect(await revokeHostedGrantForSession(env, { subject, sid })).toBe(true);

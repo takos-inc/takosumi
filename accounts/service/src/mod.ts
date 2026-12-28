@@ -912,6 +912,7 @@ export function createAccountsHandler(
         request,
         store,
         clients,
+        ...(loginEmailAllowlist ? { loginEmailAllowlist } : {}),
         hostedAppAuthorizationClientId: options.hostedSessionPolicy
           ? options.hostedAppAuthorizationClientId : undefined,
         ...(options.controlPlaneOperations
@@ -1059,6 +1060,7 @@ export function createAccountsHandler(
       return await handleCurrentPersonalAccessTokenAuthority({
         request,
         store,
+        ...(loginEmailAllowlist ? { loginEmailAllowlist } : {}),
         ...(options.patWorkspaceMembershipReader
           ? { membershipReader: options.patWorkspaceMembershipReader }
           : {}),

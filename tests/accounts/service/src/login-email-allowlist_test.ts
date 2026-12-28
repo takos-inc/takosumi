@@ -3,6 +3,7 @@ import type { LoginEmailAllowlist } from "../../../../accounts/service/src/login
 import { rejectDisallowedPresentedSession } from "../../../../accounts/service/src/login-email-allowlist.ts";
 import { createEphemeralAccountsHandler } from "../../../../accounts/service/src/mod.ts";
 import { handleToken } from "../../../../accounts/service/src/oidc-routes.ts";
+import { base64UrlEncodeBytes } from "../../../../accounts/service/src/encoding.ts";
 import {
   InMemoryAccountsStore,
   type AccountsStore,
@@ -406,13 +407,13 @@ test("refresh-token rotation stops for an account that left the allowlist", asyn
     expiresAt: now + 60_000,
   });
 
-  const refreshRequest = () =>
+  const refreshRequest = (refreshToken = "takrt_refresh_removed") =>
     new Request(`${issuer}/oauth/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "refresh_token",
-        refresh_token: "takrt_refresh_removed",
+        refresh_token: refreshToken,
         client_id: clientId,
       }),
     });
@@ -448,10 +449,176 @@ test("refresh-token rotation stops for an account that left the allowlist", asyn
   // restores the client without a new authorization-code flow.
   expect(store.findRefreshToken("takrt_refresh_removed")).toBeDefined();
 
+  store.saveRefreshToken("takrt_refresh_unlinked", {
+    clientId,
+    scope: "openid profile offline_access",
+    subject: "pairwise-without-account-reference",
+    expiresAt: now + 60_000,
+  });
+  const unlinked = await handleToken({
+    ...tokenInput,
+    request: refreshRequest("takrt_refresh_unlinked"),
+    loginEmailAllowlist: allowlist,
+  });
+  expect(unlinked.status).toBe(400);
+  expect(await unlinked.json()).toEqual({ error: "invalid_grant" });
+
   // The same grant still rotates on a deployment with no allowlist.
   const rotated = await handleToken({
     ...tokenInput,
     request: refreshRequest(),
   });
   expect(rotated.status).toBe(200);
+});
+
+test("authorization-code redemption refuses a subject removed from the login allowlist", async () => {
+  const subject = "tsub_code_removed" as const;
+  const store = fixture({ subject, email: "removed@example.test" });
+  const clientId = "toc_code_allowlist";
+  const redirectUri = "https://client.example.test/callback";
+  const verifier = "allowlist-code-verifier";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  const code = "authorization-code-after-removal";
+  await store.saveAuthorizationCode(code, {
+    clientId,
+    redirectUri,
+    scope: "openid",
+    subject,
+    takosumiSubject: subject,
+    codeChallenge: base64UrlEncodeBytes(new Uint8Array(digest)),
+    codeChallengeMethod: "S256",
+    expiresAt: Date.now() + 60_000,
+  });
+  let issued = 0;
+  const response = await handleToken({
+    issuer,
+    request: new Request(`${issuer}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+      }),
+    }),
+    store,
+    loginEmailAllowlist: allowlist,
+    flow: {
+      subject: "unused",
+      pairwiseSubjectSecret: "allowlist-code-test",
+      issueIdToken: async () => { issued += 1; return "must-not-issue"; },
+    },
+    clients: new Map([[clientId, {
+      clientId,
+      redirectUris: [redirectUri],
+      tokenEndpointAuthMethod: "none" as const,
+    }]]),
+  });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({ error: "invalid_grant" });
+  expect(issued).toBe(0);
+});
+
+test("OAuth and personal-token introspection refuses accounts removed from the login allowlist", async () => {
+  const subject = "tsub_introspection_removed" as const;
+  const store = fixture({ subject, email: "removed@example.test" });
+  const clientId = "toc_introspection_allowlist";
+  const clientSecret = "fixture-introspection-secret";
+  const handler = await createEphemeralAccountsHandler({
+    issuer,
+    subject: "tsub_allowlist_introspection",
+    store,
+    clients: [{
+      clientId,
+      redirectUris: ["https://client.example.test/callback"],
+      clientSecret,
+      allowedScopes: ["openid", "offline_access"],
+      tokenEndpointAuthMethod: "client_secret_post",
+    }],
+    loginEmailAllowlist: allowlist,
+  });
+  const inspect = (token: string) => handler(new Request(`${issuer}/oauth/introspect`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token, client_id: clientId, client_secret: clientSecret }),
+    }));
+
+  store.saveAccessToken("takat_removed_introspection", {
+    clientId,
+    scope: "openid",
+    subject,
+    takosumiSubject: subject,
+    expiresAt: Date.now() + 60_000,
+  });
+  store.saveRefreshToken("takrt_removed_introspection", {
+    clientId,
+    scope: "openid offline_access",
+    subject,
+    takosumiSubject: subject,
+    expiresAt: Date.now() + 60_000,
+  });
+  const now = Date.now();
+  store.savePersonalAccessToken("takpat_removed_introspection", {
+    tokenId: "pat_removed_introspection",
+    tokenPrefix: "takpat_rem",
+    subject,
+    name: "fixture",
+    scopes: ["read"],
+    createdAt: now,
+  });
+
+  for (const token of [
+    "takat_removed_introspection",
+    "takrt_removed_introspection",
+    "takpat_removed_introspection",
+  ]) {
+    const response = await inspect(token);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ active: false });
+  }
+
+  const keptSubject = "tsub_introspection_kept" as const;
+  store.saveAccount({
+    subject: keptSubject,
+    email: "kept@example.test",
+    emailVerified: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+  store.saveAccessToken("takat_kept_introspection", {
+    clientId,
+    scope: "openid",
+    subject: keptSubject,
+    takosumiSubject: keptSubject,
+    expiresAt: Date.now() + 60_000,
+  });
+  expect(await (await inspect("takat_kept_introspection")).json()).toMatchObject({ active: true });
+});
+
+test("PAT current-authority lookup refuses a disallowed account without revoking its token", async () => {
+  const subject = "tsub_pat_authority_removed" as const;
+  const store = fixture({ subject, email: "removed@example.test" });
+  const token = "takpat_authority_removed";
+  store.savePersonalAccessToken(token, {
+    tokenId: "pat_authority_removed",
+    tokenPrefix: "takpat_aut",
+    subject,
+    name: "fixture",
+    scopes: ["read"],
+    createdAt: Date.now(),
+  });
+  const handler = await createEphemeralAccountsHandler({
+    issuer,
+    subject: "tsub_allowlist_test",
+    store,
+    loginEmailAllowlist: allowlist,
+  });
+  const response = await handler(new Request(`${issuer}/api/v1/account/tokens/current`, {
+      headers: { authorization: `Bearer ${token}` },
+    }));
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: { code: "login_not_allowed" } });
+  expect(store.findPersonalAccessToken(token)?.revokedAt).toBeUndefined();
 });

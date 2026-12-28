@@ -175,6 +175,7 @@ type OidcTokenDenialStage =
   | "authorization_code_reused"
   | "authorization_code_unknown_or_expired"
   | "authentication_generation_changed"
+  | "login_allowlist"
   | "client_id_mismatch"
   | "client_registration_missing"
   | "client_authentication_failed"
@@ -1183,6 +1184,16 @@ async function handleTokenUncached(input: {
         return oidcTokenDenial("authentication_generation_changed", "invalid_grant");
       }
 
+      if (input.loginEmailAllowlist?.emails.length) {
+        const accountSubject = record.takosumiSubject ?? takosumiSubjectValue(record.subject);
+        const account = accountSubject
+          ? await input.store.findAccount(accountSubject)
+          : undefined;
+        if (!account || !accountMatchesLoginAllowlist(account, input.loginEmailAllowlist)) {
+          return oidcTokenDenial("login_allowlist", "invalid_grant");
+        }
+      }
+
       if (credentials.clientId !== record.clientId) {
         return oidcTokenDenial("client_id_mismatch", "invalid_grant");
       }
@@ -1412,15 +1423,14 @@ async function handleRefreshToken(input: {
   // renew OAuth access indefinitely through refresh-token rotation. The token
   // row is left in place so restoring the address restores the grant; only the
   // renewal is refused. Deployments without an allowlist do no lookup here.
-  const refreshSubject = record.takosumiSubject;
-  if (input.loginEmailAllowlist && refreshSubject) {
-    const account = await observeSlowOidcRefreshStage("login_allowlist", () =>
-      input.store.findAccount(refreshSubject),
-    );
-    if (
-      !account ||
-      !accountMatchesLoginAllowlist(account, input.loginEmailAllowlist)
-    ) {
+  if (input.loginEmailAllowlist?.emails.length) {
+    const refreshSubject = record.takosumiSubject ?? takosumiSubjectValue(record.subject);
+    const account = refreshSubject
+      ? await observeSlowOidcRefreshStage("login_allowlist", () =>
+          input.store.findAccount(refreshSubject),
+        )
+      : undefined;
+    if (!account || !accountMatchesLoginAllowlist(account, input.loginEmailAllowlist)) {
       return json({ error: "invalid_grant" }, 400);
     }
   }
@@ -1898,6 +1908,7 @@ interface IntrospectionInput {
   interfaceOAuthActivityValidator?: InterfaceOAuthActivityValidator;
   operations?: ControlPlaneOperations;
   resolveOperations?: ResolveControlPlaneOperations;
+  loginEmailAllowlist?: LoginEmailAllowlist;
 }
 
 export async function handleIntrospect(input: IntrospectionInput): Promise<Response> {
@@ -1956,6 +1967,13 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
       !(await hostedGrantIsActive({ store: input.store, record, client: auth.client, issuer: input.issuer })) ||
       record.expiresAt <= Date.now()
     ) return json({ active: false });
+    if (input.loginEmailAllowlist?.emails.length) {
+      if (!record.takosumiSubject) return json({ active: false });
+      const account = await input.store.findAccount(record.takosumiSubject);
+      if (!account || !accountMatchesLoginAllowlist(account, input.loginEmailAllowlist)) {
+        return json({ active: false });
+      }
+    }
 
     return json({
       ...introspectionBody(record, "oauth_access"),
@@ -1997,6 +2015,15 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
     } else if (accessRecord.clientId !== authenticatedClientId) {
       return json({ active: false });
     }
+    if (!interfaceOAuth && accessRecord.role !== "runtime" && input.loginEmailAllowlist?.emails.length) {
+      const accountSubject = accessRecord.takosumiSubject ?? takosumiSubjectValue(accessRecord.subject);
+      const account = accountSubject
+        ? await input.store.findAccount(accountSubject)
+        : undefined;
+      if (!account || !accountMatchesLoginAllowlist(account, input.loginEmailAllowlist)) {
+        return json({ active: false });
+      }
+    }
     let liveClaims: { workspaceId?: string; role?: ControlWorkspaceRole; appRole?: AppRole } | undefined;
     if (!interfaceOAuth) {
       const operations = await operationsForLiveGrant({
@@ -2028,6 +2055,15 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
   if (refreshRecord) {
     if (refreshRecord.clientId !== authenticatedClientId) {
       return json({ active: false });
+    }
+    if (input.loginEmailAllowlist?.emails.length) {
+      const accountSubject = refreshRecord.takosumiSubject ?? takosumiSubjectValue(refreshRecord.subject);
+      const account = accountSubject
+        ? await input.store.findAccount(accountSubject)
+        : undefined;
+      if (!account || !accountMatchesLoginAllowlist(account, input.loginEmailAllowlist)) {
+        return json({ active: false });
+      }
     }
     if (!(await hostedGrantIsActive({store:input.store,record:refreshRecord,client:auth.client,issuer:input.issuer})) || refreshRecord.expiresAt <= Date.now() || (refreshRecord.oidcProfile === "shared-account" && (await input.store.getRefreshChainChild(token) !== undefined || await input.store.isRefreshRootRevoked(token)))) return json({active:false});
     if (refreshRecord.oidcProfile !== "shared-account" && !await accountAuthenticationGenerationMatches(input.store, refreshRecord.takosumiSubject, refreshRecord.identityGeneration)) return json({ active: false });
@@ -2063,6 +2099,10 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
       return json({ active: false });
     }
     const patAccount = await input.store.findAccount(patRecord.subject);
+    if (input.loginEmailAllowlist?.emails.length &&
+        (!patAccount || !accountMatchesLoginAllowlist(patAccount, input.loginEmailAllowlist))) {
+      return json({ active: false });
+    }
     if (patAccount?.disabledAt !== undefined) {
       return json({ active: false });
     }

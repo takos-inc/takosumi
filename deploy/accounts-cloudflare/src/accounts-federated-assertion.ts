@@ -1,7 +1,8 @@
 import { D1AccountsStore } from "../../../accounts/service/src/d1-store.ts";
 import type { HostedOidcGrantRecord } from "../../../accounts/service/src/identity-state.ts";
 import { ensureAccountsD1WorkerSchema } from "./d1-schema-gate.ts";
-import { federatedAssertionIssuerFromEnv, type CloudflareWorkerEnv } from "./handler.ts";
+import { accountMatchesLoginAllowlist, type LoginEmailAllowlist } from "../../../accounts/service/src/login-email-allowlist.ts";
+import { federatedAssertionIssuerFromEnv, parseLoginEmailAllowlist, type CloudflareWorkerEnv } from "./handler.ts";
 import { AUTH_PRODUCTION_ISSUER, AUTH_STAGING_ISSUER, assertAuthTargetVariables, resolveAuthTarget } from "./auth-target.ts";
 
 export const ACCOUNTS_FEDERATED_ASSERTION_ENTRYPOINT = "AccountsFederatedAssertion";
@@ -17,8 +18,9 @@ export interface HostedFederatedAssertionInput extends HostedFederatedGrantRef {
 }
 export interface HostedFederatedGrantStatusPort {
   isHostedGrantCurrent(input: HostedFederatedGrantRef): Promise<boolean>;
+  isStagingAccountAllowed(input: { readonly subject: string }): Promise<boolean>;
 }
-export interface HostedFederatedAssertionPort extends HostedFederatedGrantStatusPort {
+export interface HostedFederatedAssertionPort extends Pick<HostedFederatedGrantStatusPort, "isHostedGrantCurrent"> {
   issueForHostedSession(input: HostedFederatedAssertionInput): Promise<string | undefined>;
   revokeHostedGrantForSession(input: HostedFederatedGrantRef): Promise<boolean>;
 }
@@ -55,6 +57,38 @@ async function loadGrant(env: CloudflareWorkerEnv, input: HostedFederatedGrantRe
   return { store, grant, issuer: target.issuer, clientId: target.hostedClient.clientId };
 }
 
+async function currentInvitation(store: D1AccountsStore, subject: `tsub_${string}`, allowlist: LoginEmailAllowlist): Promise<boolean> {
+  const account = await store.findCanonicalAccount(subject);
+  return !!account && account.subject === subject && account.disabledAt === undefined &&
+    accountMatchesLoginAllowlist(account, allowlist);
+}
+
+/** Private staging services already verified the direct OIDC subject.
+ * This check cannot resolve an email, issue a grant, or follow an alias. */
+export async function isStagingAccountAllowed(env: CloudflareWorkerEnv, input: { subject: string }): Promise<boolean> {
+  try {
+    if (env.TAKOSUMI_ENVIRONMENT !== "staging" || env.TAKOSUMI_ACCOUNTS_PLATFORM_ACCESS !== "closed" ||
+      !input || typeof input !== "object" || Array.isArray(input) ||
+      Object.keys(input).join(",") !== "subject" || typeof input.subject !== "string" ||
+      !/^tsub_[A-Za-z0-9_-]{1,123}$/u.test(input.subject)) return false;
+    assertAuthTargetVariables(env);
+    const target = resolveAuthTarget(env);
+    if (target.issuer !== AUTH_STAGING_ISSUER || !env.TAKOSUMI_ACCOUNTS_DB ||
+        typeof env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT !== "string" || !env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT) return false;
+    const allowlist = parseLoginEmailAllowlist(env, target.issuer);
+    if (!allowlist || !allowlist.requireVerifiedEmail) return false;
+    const schema = await ensureAccountsD1WorkerSchema(env.TAKOSUMI_ACCOUNTS_DB);
+    if (Number(schema.headVersion) !== 5) return false;
+    const store = new D1AccountsStore(env.TAKOSUMI_ACCOUNTS_DB, {
+      schemaMode: "predeployed", sessionHashSalt: env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT,
+    });
+    const subject = input.subject as `tsub_${string}`;
+    return await currentInvitation(store, subject, allowlist) && !await store.isAccountAuthenticationFenced(subject);
+  } catch {
+    return false;
+  }
+}
+
 /** Read-only and fail closed on missing authority or transient errors. */
 export async function isHostedGrantCurrent(env: CloudflareWorkerEnv, input: HostedFederatedGrantRef): Promise<boolean> {
   if (!validRef(input)) return false;
@@ -63,6 +97,10 @@ export async function isHostedGrantCurrent(env: CloudflareWorkerEnv, input: Host
     const grant = context?.grant;
     if (!grant || grant.revokedAt !== undefined || grant.absoluteExpiresAt <= Date.now() ||
         !grant.scope.split(/\s+/u).includes("openid")) return false;
+    // The grant can predate an invitation change. Check the current account
+    // on both sides of assertion signing and on every linked-session check.
+    const allowlist = parseLoginEmailAllowlist(env, context.issuer);
+    if (allowlist && !await currentInvitation(context.store, grant.subject, allowlist)) return false;
     const snapshot = await context.store.findHostedGrantAuthority({ sid: input.sid, subject: input.subject as `tsub_${string}`,
       issuerSessionId: grant.issuerSessionId, clientId: context.clientId });
     return snapshot?.grant.sid === grant.sid && snapshot.grant.subject === input.subject &&
@@ -85,7 +123,9 @@ export async function revokeHostedGrantForSession(env: CloudflareWorkerEnv, inpu
     if (!context) return false;
     if (!context.grant || context.grant.revokedAt !== undefined) return true;
     await context.store.revokeHostedOidcGrant(input.sid, Date.now());
-    return !await isHostedGrantCurrent(env, input);
+    // An invitation failure does not prove the requested logout was saved.
+    const current = await loadGrant(env, input);
+    return current !== undefined && (!current.grant || current.grant.revokedAt !== undefined);
   } catch {
     return false;
   }
