@@ -577,7 +577,9 @@ export default function AppInstallPage(props: {
   const verifyRunner = async (workspace: string, isCurrent: () => boolean) => {
     const { readInstallRunnerSettings } = await import("../../lib/control-api-install-profiles.ts");
     if (!isCurrent()) return undefined;
-    return readInstallRunnerSettings(workspace || undefined, { isCurrent });
+    // Explicit browser-only choices still need the full legacy catalog.
+    return readInstallRunnerSettings(workspace || undefined, { isCurrent },
+      preference.current() === "" ? "current" : "all");
   };
   createEffect(on([stage, currentWorkspaceId, preference.key, preference.revision], () => {
     if (stage() !== "candidate" || !sameSession()) return;

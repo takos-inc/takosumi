@@ -984,7 +984,7 @@ export interface ControlPlaneOperations {
   }): Promise<OperatorInstallExecutionReview>;
   readOperatorInitialInstallBudgetReview?(input: OperatorInitialInstallBudgetReviewInput): Promise<OperatorInitialInstallBudgetReview>;
   readOperatorPreparedInstallReview?(input: OperatorPreparedInstallReviewInput): Promise<OperatorPreparedInstallReview>;
-  listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
+  listRunnerProfiles(accountId?: string, workspaceId?: string, selectedProfileId?: string): Promise<ListRunnerProfilesResponse>;
   /** Registration selects a customer-owned destination; each Run still needs its own approval. */
   readonly runnerRegistrations?: RunnerRegistrationPort;
   /** Trusted host classification of connection-backed profiles, never display metadata. */

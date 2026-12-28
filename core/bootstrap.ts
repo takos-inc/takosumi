@@ -886,7 +886,7 @@ export interface TakosumiOperations {
   defaultInstallRunnerAvailable?(accountId: string): boolean;
   installSourceSyncRunnerAvailable?(profileId: string): Promise<boolean>;
   defaultInstallComputeProvider?(accountId: string, workspaceId: string): "operator" | "customer" | undefined;
-  listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse>;
+  listRunnerProfiles(accountId?: string, workspaceId?: string, selectedProfileId?: string): Promise<ListRunnerProfilesResponse>;
   createPlanRun(request: CreatePlanRunRequest): Promise<PlanRunResponse>;
   /**
    * Canonical Capsule-driven plan: resolves the Capsule's
@@ -2183,7 +2183,8 @@ export async function createTakosumiService(
     installSourceSyncRunnerAvailable: (profileId) => opentofuController.installSourceSyncRunnerAvailable(profileId),
     defaultInstallComputeProvider: (accountId, workspaceId) =>
       opentofuController.defaultInstallComputeProvider(accountId, workspaceId),
-    listRunnerProfiles: (accountId, workspaceId) => opentofuController.listRunnerProfiles(accountId, workspaceId),
+    listRunnerProfiles: (accountId, workspaceId, selectedProfileId) =>
+      opentofuController.listRunnerProfiles(accountId, workspaceId, selectedProfileId),
     createPlanRun: (request) => opentofuController.createPlanRun(request),
     createCapsulePlan: (capsuleId, options) =>
       opentofuController.createCapsulePlan(

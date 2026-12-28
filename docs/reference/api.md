@@ -941,6 +941,13 @@ open listing with profiles and an empty `installPlans` array. It does not
 load installation history, quote past attempts or authorize execution.
 The client checks the current selection and terms again when the user acts.
 
+On the installation page, append `?selection=current` to read only the
+saved destination in that scope and its current terms. A custom image also
+requires the associated standard image to pass the same checks. An absent
+or unavailable choice never selects a substitute. The server accepts no
+profile ID in this selector. Settings use the full list without the query.
+Both reads recheck access after pricing and return `Cache-Control: no-store`.
+
 For an account credential, add `&runnerProfiles=1` to the open install
 plan listing to request `runnerProfileIds`. This settings view includes attempts
 from the caller's personal namespaces. Use the Workspace route for its own

@@ -306,6 +306,19 @@ test("Runner choices use only the settings route and never accept URLs, malforme
   expect((await readInstallRunnerSettings(undefined)).profiles).toEqual([]);
 });
 
+test("the install page asks for the current choice without sending a profile or caching a quote", async () => {
+  const calls = record(() => ({ runnerPreference: { revision: 1, runnerProfileId: "choice" },
+    runnerProfileIds: ["choice"], runnerConnectionNames: { choice: "Cloud" } }));
+  for (const _ of [1, 2]) {
+    const settings = await readInstallRunnerSettings(undefined, {}, "current");
+    expect(settings.profiles.map(profile => profile.id)).toEqual(["choice"]);
+  }
+  expect(calls.map(call => call.url)).toEqual([
+    "/api/v1/install-plans/runner-preference?selection=current",
+    "/api/v1/install-plans/runner-preference?selection=current",
+  ]);
+});
+
 test("legacy Runner discovery reads only the selected Workspace and never creates one", async () => {
   resetAppOwnershipCache();
   const calls: string[] = [];

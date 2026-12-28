@@ -1087,6 +1087,28 @@ test("an interrupted Plan cannot use a plain customer executor under a connectio
   expect(other.planJobs).toHaveLength(0);
 });
 
+test("a selected install destination never verifies an unrelated cloud", async () => {
+  let checks = 0;
+  const f = await connectedFixture({
+    standardExecutorId: "standard.host", standardImageDigest: PLAN_DIGEST, label: "Custom",
+    verify: async (target) => {
+      checks++;
+      return { imageDigest: target.imageDigest, compatible: true, trusted: true };
+    },
+  });
+  const { ownerAccountId, workspaceId } = f.target;
+  checks = 0;
+  const other = await f.controller.listRunnerProfiles(ownerAccountId, workspaceId, "unrelated");
+  expect(other.runnerProfiles).toEqual([]);
+  expect(checks).toBe(0);
+  const mine = await f.controller.listRunnerProfiles(ownerAccountId, workspaceId, f.profile.id);
+  expect(mine.runnerProfiles.map(item => item.id)).toEqual([f.profile.id]);
+  expect(checks).toBe(1);
+  f.access.allowed = false;
+  expect((await f.controller.listRunnerProfiles(ownerAccountId, workspaceId, f.profile.id)).runnerProfiles).toEqual([]);
+  expect(f.events).toEqual([]);
+});
+
 test("billing admission for a connection Runner uses the live target and cannot switch to official funding", async () => {
   const f = await connectedFixture();
   const { planRun } = await f.create();

@@ -934,6 +934,68 @@ test("direct execution settings quote only the selected scope and never load unf
   expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
 });
 
+test("the install read checks only the saved destination and never quotes an unrelated Host", async () => {
+  for (const path of [
+    "/api/v1/install-plans/runner-preference",
+    "/api/v1/workspaces/ws_install/install-plans/runner-preference",
+  ]) {
+    const fixture = installFixture();
+    const lookups: (string | undefined)[] = [];
+    const prices: string[] = [];
+    let active = true;
+    let revoked = false;
+    fixture.operations.listRunnerProfiles = async (_account, _workspace, selected) => {
+      lookups.push(selected);
+      // An older composition can still return its entire catalog.
+      return {
+        runnerProfiles: (active ? ["own", "paid"] : ["paid"]).map(id => ({
+          id, lifecycle: { state: "active" }, availability: { state: "available" },
+        })),
+        runnerConnectionNames: { own: "My cloud", paid: "Metered" },
+        operatorRunnerProfileIds: ["paid"],
+      } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>;
+    };
+    fixture.operations.readOperatorInstallExecutionReview = async ({ runnerProfileId }) => {
+      prices.push(runnerProfileId);
+      return { status: "ready", priceReviewId: "review-current-only-01" };
+    };
+    const current = path + "?selection=current";
+    expect((await fixture.requestAsSession(path + "?selection=paid")).status).toBe(400);
+    expect((await fixture.requestAsSession(current + "&selection=current")).status).toBe(400);
+    const empty = await fixture.requestAsSession(current);
+    expect(empty.status).toBe(200);
+    expect((await empty.json()).runnerProfileIds).toBeUndefined();
+    expect(lookups).toEqual([]);
+    expect((await fixture.requestAsSession(path, "PUT", { runnerProfileId: "own", expectedRevision: 0 })).status).toBe(200);
+    lookups.length = 0;
+    const mine = await fixture.requestAsSession(current);
+    expect(mine.status).toBe(200);
+    expect(mine.headers.get("Cache-Control")).toBe("no-store");
+    expect(await mine.json()).toMatchObject({
+      runnerProfileIds: ["own"], runnerConnectionNames: { own: "My cloud" },
+      runnerPreference: { runnerProfileId: "own", revision: 1 },
+    });
+    expect(lookups).toEqual(["own"]);
+    active = false;
+    const stale = await (await fixture.requestAsSession(current)).json();
+    expect(stale.runnerProfileIds).toBeUndefined();
+    expect(stale.runnerPreference.runnerProfileId).toBe("own");
+    expect(prices).toEqual([]);
+    expect((await fixture.requestAsSession(path, "PUT", { runnerProfileId: "paid", expectedRevision: 1 })).status).toBe(200);
+    const metered = await fixture.requestAsSession(current);
+    expect((await metered.json()).runnerExecutionReviews?.paid?.status).toBe("ready");
+    expect(prices).toEqual(["paid"]);
+    fixture.operations.readOperatorInstallExecutionReview = async () => {
+      revoked = true;
+      return { status: "ready", priceReviewId: "review-do-not-disclose" };
+    };
+    const denied = await fixture.requestAsSession(current, "GET", undefined, undefined, async () => revoked ? "denied" : "current");
+    expect(denied.status).toBe(403);
+    expect(await denied.text()).not.toContain("review-do-not-disclose");
+    expect(fixture.counts).toEqual({ source: 0, sync: 0, capsule: 0, plan: 0 });
+  }
+});
+
 test("settings preserve local-only choices on older stores and deny a session revoked during the quote", async () => {
   const fixture = installFixture();
   const path = "/api/v1/install-plans/runner-preference";

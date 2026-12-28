@@ -300,7 +300,7 @@ export async function handleWorkspaceInstallPlans(
         return runnerSettingsUnavailable(ctx);
       }
     }
-    const catalog = selected && !delegateCapsuleId ? await selectableRunners(ctx, workspaceId) : undefined;
+    const catalog = selected && !delegateCapsuleId ? await selectableRunners(ctx, workspaceId, selected) : undefined;
     if (selected
       ? !catalog?.ids.includes(selected)
       : ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject) === false) {
@@ -394,7 +394,7 @@ export async function handleWorkspaceInstallPlans(
   // paid Source sync or compatibility through the implicit default/profile.
   const legacySelected = request.initialConfiguration?.runnerProfileId;
   if (!request.preflight && legacySelected) {
-    const catalog = await selectableRunners(ctx, workspaceId);
+    const catalog = await selectableRunners(ctx, workspaceId, legacySelected);
     if (!catalog.ids.includes(legacySelected)) {
       return errorJson("runner_profile_unavailable", "Choose an available Runner profile in settings.", 400, ctx.request);
     }
@@ -867,33 +867,38 @@ async function readRunnerPreference(ctx: ControlDispatchContext, workspaceId?: s
 async function installRunnerSettings(
   ctx: ControlDispatchContext,
   workspaceId?: string,
+  selectedOnly = false,
 ): Promise<Omit<ListOpenGitInstallPlansResponse, "installPlans"> | Response> {
-  const catalogRead = selectableRunners(ctx, workspaceId);
-  let catalog: Awaited<typeof catalogRead>;
+  const catalogRead = selectedOnly ? undefined : selectableRunners(ctx, workspaceId);
+  let catalog: Awaited<ReturnType<typeof selectableRunners>>;
   let preference;
   let defaultRunnerAvailable;
   let runnerExecutionReviews: Readonly<Record<string, OperatorInstallExecutionReview>> | undefined;
   if (canUseRunnerPreference(ctx)) {
     try {
-      // Catalog, preference and admission are independent reads. The current
-      // access check must finish before any price review, and the final check
-      // below still fences a session or membership revoked during that review.
+      // The full catalog can load alongside preference and admission. A
+      // scoped read first needs the saved ID. Access precedes pricing, and
+      // the final check catches revocation during the review.
       const [selected, saved, denied] = await Promise.all([
         catalogRead,
         readRunnerPreference(ctx, workspaceId),
         recheckRunnerSettingsAccess(ctx, workspaceId),
       ]);
       if (denied) return denied;
-      catalog = selected;
       preference = saved;
+      // Select only from this actor's persisted choice. Never accept a
+      // client-provided destination for a quote or pick another on failure.
+      const id = saved?.runnerProfileId;
+      catalog = selected ?? (id ? await selectableRunners(ctx, workspaceId, id) : { ids: [] });
       defaultRunnerAvailable = ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject);
-      runnerExecutionReviews = await operatorExecutionReviews(ctx, workspaceId, catalog.operatorIds ?? []);
+      const quoteIds = (catalog.operatorIds ?? []).filter((item) => !selectedOnly || item === id);
+      runnerExecutionReviews = await operatorExecutionReviews(ctx, workspaceId, quoteIds);
       const stale = await recheckRunnerSettingsAccess(ctx, workspaceId);
       if (stale) return stale;
     } catch {
       return runnerSettingsUnavailable(ctx);
     }
-  } else catalog = await catalogRead;
+  } else catalog = await catalogRead ?? { ids: [] };
   const { ids: runnerProfileIds, names, images, operatorIds, customerIds } = catalog;
   return {
     ...(preference ? { runnerPreference: preference } : {}),
@@ -917,7 +922,11 @@ export async function handleInstallRunnerPreference(
     return errorJson("forbidden", "An account session is required for Runner settings.", 403, ctx.request);
   }
   if (method === "GET") {
-    const settings = await installRunnerSettings(ctx, workspaceId);
+    const selection = ctx.url.searchParams.getAll("selection");
+    if (selection.length > 1 || (selection.length === 1 && selection[0] !== "current")) {
+      return errorJson("invalid_request", "Invalid execution settings scope.", 400, ctx.request);
+    }
+    const settings = await installRunnerSettings(ctx, workspaceId, selection.length === 1);
     if (settings instanceof Response) return settings;
     return json({ installPlans: [], ...settings } satisfies ListOpenGitInstallPlansResponse,
       200, { "cache-control": "no-store" });
@@ -930,7 +939,7 @@ export async function handleInstallRunnerPreference(
     expectedRevision < 0 || (id !== null && (typeof id !== "string" || !RUNNER_CHOICE.test(id)))) {
     return errorJson("invalid_request", "Supply the current revision and one Runner ID or null.", 400, ctx.request);
   }
-  if (id && !(await selectableRunners(ctx, workspaceId)).ids.includes(id)) {
+  if (id && !(await selectableRunners(ctx, workspaceId, id)).ids.includes(id)) {
     return errorJson("runner_profile_unavailable", "Choose an available Runner profile in settings.", 400, ctx.request);
   }
   const store = ctx.operations.gitInstallPlans;
@@ -1149,7 +1158,7 @@ async function confirmPlanApplyReview(
       return ctx.operations.defaultInstallComputeProvider?.(plan.actorSubject, plan.workspaceId) === "operator"
         ? paidPreparationRequired(ctx) : undefined;
     }
-    const catalog = await selectableRunners(ctx, plan.workspaceId);
+    const catalog = await selectableRunners(ctx, plan.workspaceId, selected);
     return catalog.operatorIds?.includes(selected) ? paidPreparationRequired(ctx) : undefined;
   }
   const capsuleId = deterministicInitialCapsuleId(plan.id);
@@ -1572,7 +1581,7 @@ async function assertPreinstallExecutionReview(
     await assertCustomerPreparationCurrent(ctx, plan, DEFAULT_OPENTOFU_RUNNER_PROFILE_ID);
     return;
   }
-  const catalog = await selectableRunners(ctx, plan.workspaceId);
+  const catalog = await selectableRunners(ctx, plan.workspaceId, selected);
   if (!catalog.ids.includes(selected)) throw new Error("The selected execution profile is unavailable.");
   const operator = catalog.operatorIds?.includes(selected) === true;
   const accepted = plan.operatorExecutionReview;
@@ -1652,11 +1661,11 @@ export async function revisionComputeProvider(
   ctx: ControlDispatchContext, workspaceId: string, runnerId: string | undefined,
 ) {
   if (ctx.session.appIds !== undefined || ctx.session.workspaceId !== undefined) return undefined;
-  const catalog = runnerId ? await selectableRunners(ctx, workspaceId) : undefined;
+  const catalog = runnerId ? await selectableRunners(ctx, workspaceId, runnerId) : undefined;
   return installComputeProvider(ctx, workspaceId, runnerId, catalog);
 }
 
-async function selectableRunners(ctx: ControlDispatchContext, workspaceId?: string): Promise<{
+async function selectableRunners(ctx: ControlDispatchContext, workspaceId?: string, selectedProfileId?: string): Promise<{
   ids: string[]; operatorIds?: string[]; customerIds?: string[];
   names?: Record<string, string>; images?: ListOpenGitInstallPlansResponse["runnerImages"];
 }> {
@@ -1664,9 +1673,12 @@ async function selectableRunners(ctx: ControlDispatchContext, workspaceId?: stri
     typeof ctx.operations.listRunnerProfiles !== "function") return { ids: [] };
   try {
     const { runnerProfiles, runnerConnectionNames, runnerImages, operatorRunnerProfileIds } =
-      await ctx.operations.listRunnerProfiles(ctx.session.subject, workspaceId);
+      await ctx.operations.listRunnerProfiles(ctx.session.subject, workspaceId, selectedProfileId);
     const operator = new Set(operatorRunnerProfileIds);
+    const standardId = selectedProfileId && runnerImages && Object.hasOwn(runnerImages, selectedProfileId)
+      ? runnerImages[selectedProfileId]?.standardProfileId : undefined;
     const activeCandidates = [...new Set(runnerProfiles.filter((p) =>
+      (selectedProfileId === undefined || p.id === selectedProfileId || p.id === standardId) &&
       p.lifecycle.state === "active" && p.availability.state === "available" &&
       typeof p.id === "string" && RUNNER_CHOICE.test(p.id)
     ).map((p) => p.id))].sort();

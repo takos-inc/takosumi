@@ -1060,13 +1060,20 @@ export class OpenTofuController {
     return runner.computeProvider;
   }
 
-  async listRunnerProfiles(accountId?: string, workspaceId?: string): Promise<ListRunnerProfilesResponse> {
+  async listRunnerProfiles(
+    accountId?: string, workspaceId?: string, selectedProfileId?: string,
+  ): Promise<ListRunnerProfilesResponse> {
     await this.#seededProfiles;
     const runnerProfiles: RunnerProfile[] = [];
     const names: [string, string][] = [];
     const operatorConnections: string[] = [];
     const images: [string, NonNullable<OpenTofuRunner["connectionImage"]>][] = [];
-    for (const profile of await this.#store.listRunnerProfiles()) {
+    // A normal install needs only its saved target. Other connections can
+    // involve independent remote trust checks, even when never selected.
+    const stored = await this.#store.listRunnerProfiles();
+    const candidates = selectedProfileId === undefined
+      ? [...stored] : stored.filter((profile) => profile.id === selectedProfileId);
+    for (const profile of candidates) {
       if (!this.#configuredRunnerProfileIds.has(profile.id)) continue;
       const runner = this.#runnerExecutors.get(profile.executorId);
       if (accountId !== undefined && !runner) continue;
@@ -1076,7 +1083,16 @@ export class OpenTofuController {
         try {
           names.push([profile.id, await runner.connectionTarget(profile, workspaceId)]);
           if (runner.computeProvider === "operator") operatorConnections.push(profile.id);
-          if (runner.connectionImage) images.push([profile.id, runner.connectionImage]);
+          if (runner.connectionImage) {
+            const image = runner.connectionImage;
+            images.push([profile.id, image]);
+            // A custom image is available only with its verified standard
+            // image on the same connection. Resolve it after the target check.
+            if (selectedProfileId === profile.id && image.standardProfileId !== profile.id) {
+              const standard = stored.find((entry) => entry.id === image.standardProfileId);
+              if (standard) candidates.push(standard);
+            }
+          }
         } catch {
           continue;
         }
