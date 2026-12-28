@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ProviderConnection } from "takosumi-contract";
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { validateCloudflareContainerConnection } from "../../providers/cloudflare/container-launch.ts";
-import { assertCustomerAccountVersion, assertCustomerCodeOnlyVersion, customerRestoreScope, customerStagingAccountPair, customerStagingPin, customerStagingWorkers, hasNoCustomerWorkerRoutes, runCustomerStaging, verifiedAccountPair } from "../../scripts/customer-container-staging.ts";
+import { assertCustomerAccountVersion, assertCustomerCodeOnlyVersion, assertCustomerStagingImage, customerRestoreScope, customerStagingAccountPair, customerStagingPin, customerStagingWorkers, hasNoCustomerWorkerRoutes, runCustomerStaging, verifiedAccountPair } from "../../scripts/customer-container-staging.ts";
 
 const accountId = "b".repeat(32);
 const connection: ProviderConnection = {
@@ -78,6 +78,41 @@ test("private staging deploy has no production mode or anonymous create", async 
     ["plan", "--pin", "/unread", "--production"], ["host", "--pin", "/unread", "--confirmation", "x", "--reviewer", "yes"]]) {
     await expect(runCustomerStaging(args)).rejects.toThrow("arguments");
   }
+});
+
+test("an attached customer image survives a Compute upgrade only on code refresh", async () => {
+  const p = await customerStagingPin(await profile(), accountId, connection);
+  const pair = await customerStagingAccountPair(p, connection);
+  const runner = "registry.cloudflare.com/" + accountId + "/takoserver-staging-runner@";
+  const digest = "sha256:" + "7".repeat(64);
+  const compute = (value: string, selected = value) => ({
+    bindings: [
+      { name: "COMPUTE_IMAGE_DIGEST", type: "plain_text", text: value },
+      { name: "COMPUTE_IMAGE_NAME", type: "plain_text", text: "runner" },
+    ],
+    runtime: { containers: [{ images: { runner: runner + selected } }] },
+  });
+  const bound = (pins: unknown) => [
+    { name: "TAKOSUMI_CUSTOMER_RUNNERS", type: "plain_text", text: JSON.stringify(pins) },
+    { name: "CUSTOMER_RUNNER_CLOUD_HOST", type: "service", environment: "production",
+      service: "takosumi-customer-container-staging" },
+  ];
+  const attached = { web: bound(pair), owner: JSON.stringify(pair) };
+  assertCustomerStagingImage(compute(p.imageDigest), accountId, p);
+  assertCustomerStagingImage(compute(digest), accountId, p, attached);
+  assertCustomerStagingImage(compute(digest), accountId, p, { web: bound([p]), owner: JSON.stringify(p) });
+  expect(() => assertCustomerStagingImage(compute(digest), accountId, p)).toThrow("image");
+  expect(() => assertCustomerStagingImage(compute(digest, p.imageDigest), accountId, p, attached)).toThrow("image");
+  expect(() => assertCustomerStagingImage(compute(digest), "d".repeat(32), p, attached)).toThrow("compute_pin");
+  expect(() => assertCustomerStagingImage(compute("latest"), accountId, p, attached)).toThrow("compute_pin");
+  for (const altered of [
+    { ...attached, web: bound([p]) },
+    { ...attached, web: bound([{ ...p, imageDigest: digest }, pair[1]]) },
+    { ...attached, web: [attached.web[0]!, { ...attached.web[1], service: "takoserver-compute-staging" }] },
+    { ...attached, web: [attached.web[0]!, { ...attached.web[1], entrypoint: "another" }] },
+    { ...attached, web: [...attached.web, attached.web[0]!] },
+    { ...attached, owner: JSON.stringify([p]) },
+  ]) expect(() => assertCustomerStagingImage(compute(digest), accountId, p, altered)).toThrow("customer_staging_");
 });
 
 test("code update requires an existing reviewed role and preserves every runtime setting", async () => {

@@ -211,9 +211,35 @@ async function verifyPrivate(get: Read, scripts: Row[], name: string, live: Acti
     check(item.type === "plain_text" && item.text === text, "pin_mismatch");
   }
 }
-function currentImage(live: Active, expected: string) {
+function currentImage(live: Pick<Active, "runtime">, expected: string) {
   const maps = rows(live.runtime.containers);
-  check(maps.length === 1 && row(maps[0]?.images).runner === expected, "image");
+  check(maps.length === 1 && isDeepStrictEqual(row(maps[0]?.images), { runner: expected }), "image");
+}
+
+// On first enrollment the verified Compute deployment supplies the image.
+// A code-only refresh of an attached pair must preserve the image already
+// bound by Web, the private authority and the private host. A newer Compute
+// deployment is independent, but still has to match its own staging pin.
+export function assertCustomerStagingImage(
+  running: Pick<Active, "bindings" | "runtime">,
+  accountId: string,
+  pin: CustomerCloudflareRunnerEnvPin,
+  attached?: { web: Row[]; owner: string },
+) {
+  const name = one(running.bindings, "name", "COMPUTE_IMAGE_NAME");
+  const digest = one(running.bindings, "name", "COMPUTE_IMAGE_DIGEST");
+  check(pin.accountId === accountId && /^[a-f0-9]{32}$/u.test(accountId) &&
+    name.type === "plain_text" && name.text === "runner" && digest.type === "plain_text" &&
+    typeof digest.text === "string" && image.test(digest.text), "compute_pin");
+  currentImage(running, "registry.cloudflare.com/" + accountId + "/takoserver-staging-runner@" + digest.text);
+  if (digest.text === pin.imageDigest) return;
+  check(attached, "image");
+  const binding = one(attached.web, "name", "CUSTOMER_RUNNER_CLOUD_HOST");
+  const profiles = one(attached.web, "name", "TAKOSUMI_CUSTOMER_RUNNERS");
+  const expected = attached.owner.startsWith("[") ? attached.owner : "[" + attached.owner + "]";
+  check(binding.type === "service" && binding.service === host && binding.environment === "production" &&
+    !binding.entrypoint && profiles.type === "plain_text" && profiles.text === expected &&
+    isDeepStrictEqual(rows(JSON.parse(expected))[0], pin), "attached_image");
 }
 
 // Use only the identity already verified by the staging control plane.
@@ -263,7 +289,7 @@ export async function verifiedAccountPair(get: Read, db: string, workspacePin: C
   return customerStagingAccountPair(workspacePin, connection);
 }
 
-async function inventory(get: Read, accountId: string, rawPin: Row) {
+async function inventory(get: Read, accountId: string, rawPin: Row, operation?: "code-only") {
   const [web, runningCompute, scripts, applications] = await Promise.all([
     active(get, platform), active(get, compute), get("/workers/scripts").then(rows),
     get("/containers/applications").then(rows),
@@ -277,7 +303,6 @@ async function inventory(get: Read, accountId: string, rawPin: Row) {
   const { pin, connection } = await verifiedPin(get, accountId, rawPin, db);
   let config = customerStagingWorkers(pin, db);
   const mirror = config.host.containers[0]!.images.runner.image;
-  currentImage(runningCompute, mirror);
   const current = { authority: "", host: "" };
   if (scripts.some(item => item.id === authority)) {
     const version = await active(get, authority);
@@ -308,6 +333,10 @@ async function inventory(get: Read, accountId: string, rawPin: Row) {
   } else {
     check(!applications.some(item => item.name === host), "orphan_application");
   }
+  assertCustomerStagingImage(runningCompute, accountId, pin,
+    operation === "code-only" && current.host && current.authority
+      ? { web: web.bindings, owner: config.authority.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER }
+      : undefined);
   return { config, current, platformVersion: web.id, computeVersion: runningCompute.id };
 }
 
@@ -476,7 +505,7 @@ export async function runCustomerStagingCode(args: string[]) {
       token && /^[!-~]{1,4096}$/u.test(token), "credentials");
     const commit = committedSource();
     const get = reader(account, token);
-    const [bytes, before] = await Promise.all([bundle(role), inventory(get, account, pin)]);
+    const [bytes, before] = await Promise.all([bundle(role), inventory(get, account, pin, "code-only")]);
     check(before.current.authority && before.current.host, "code_requires_existing_pair");
     const config = before.config[role];
     const prior = await active(get, config.name);
@@ -502,11 +531,11 @@ export async function runCustomerStagingCode(args: string[]) {
     try {
       const preflight = async () => {
         check(committedSource() === commit &&
-          isDeepStrictEqual(await inventory(get, account, pin), before) &&
+          isDeepStrictEqual(await inventory(get, account, pin, "code-only"), before) &&
           isDeepStrictEqual(await active(get, config.name), prior), "code_drift");
       };
       await upload(config, bytes, account, token, preflight, { get, role, prior });
-      const after = await inventory(get, account, pin);
+      const after = await inventory(get, account, pin, "code-only");
       const other: PrivateRole = role === "host" ? "authority" : "host";
       check(after.current[role] && after.current[role] !== prior.id &&
         after.current[other] === before.current[other] &&
