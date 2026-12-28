@@ -267,6 +267,26 @@ test("wrong-scope offers and replies never redirect a lease or leak the ephemera
   expect(requests.some(req => req.url.includes(other) || req.url.endsWith("/healthz"))).toBe(false);
 });
 
+async function installerMcpFor(listing: string) {
+  const titles: Record<string, string> = {
+    "tako/takos-analytics": "Takos Analytics", "tako/takos-drop": "Takos Drop",
+    "tako/takos-forms": "Takos Forms", "tako/takos-links": "Takos Links",
+    "tako/takos-notes": "Takos Notes", "tako/takos-rss": "Takos RSS",
+    "tako/takos-tasks": "Takos Tasks", "tako/takos-git": "Takos Git", "tako/takos-storage": "Takos Storage",
+  };
+  const title = titles[listing];
+  if (!title) return;
+  return { definitionDigest: await stableJsonDigest({
+    key: "mcp", name: listing.slice("tako/".length) + ".mcp",
+    spec: {
+      type: "mcp.server", version: "2025-11-25",
+      document: { transport: "streamable-http", display: { title } },
+      inputs: { endpoint: { source: "capsule_output", outputName: "mcp_url" } },
+      access: { visibility: "workspace", resourceUriInput: "endpoint" },
+    },
+  }) };
+}
+
 test("stable modules are unique and bound to their own Host, immutable revision and budget", async () => {
   const releases = [...stableInstallReleases, ...stagingInstallReleases];
   expect(new Set(releases.map(r => r.listing)).size).toBe(releases.length);
@@ -276,6 +296,8 @@ test("stable modules are unique and bound to their own Host, immutable revision 
     const review = reviewedStoreCreation("production", production, source);
     expect(review?.sourceCommit).toBe(release.commit);
     expect(review?.maxAdditions).toBe(release.maxAdditions);
+    expect(review?.installerMcp).toEqual(await installerMcpFor(release.listing));
+    expect(reviewedStoreCreation("production", production, { ...source, ref: "0".repeat(40) })).toBeUndefined();
     expect(review?.allowedResources.map(item => item.type)).toEqual(release.resources);
     expect(reviewedStoreCreation("staging", endpoint, source)).toEqual(review);
     expect(reviewedStoreCreation("staging", production, source)).toBeUndefined();
@@ -286,17 +308,7 @@ test("stable modules are unique and bound to their own Host, immutable revision 
     const approved = reviewedStoreCreation("staging", endpoint, {
       url: release.git, ref: release.commit, path: ".", modulePath: release.path,
     });
-    const expected = release.listing === "tako/takos-storage" ? { name: "takos-storage.mcp", title: "Takos Storage" }
-      : release.listing === "tako/takos-git" ? { name: "takos-git.mcp", title: "Takos Git" } : undefined;
-    expect(approved?.installerMcp).toEqual(expected ? { definitionDigest: await stableJsonDigest({
-      key: "mcp", name: expected.name,
-      spec: {
-        type: "mcp.server", version: "2025-11-25",
-        document: { transport: "streamable-http", display: { title: expected.title } },
-        inputs: { endpoint: { source: "capsule_output", outputName: "mcp_url" } },
-        access: { visibility: "workspace", resourceUriInput: "endpoint" },
-      },
-    }) } : undefined);
+    expect(approved?.installerMcp).toEqual(await installerMcpFor(release.listing));
     if (release.listing === "tako/takos-git") {
       expect(approved?.declaredResources?.edge_container).toBe(1);
       expect(approved?.declaredResources?.edge_custom_domain).toBe(1);

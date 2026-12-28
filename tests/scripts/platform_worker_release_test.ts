@@ -3537,7 +3537,7 @@ test("official platform builds pin the matching Takosumi Store by environment", 
   ).toBe("https://store.takosumi.com");
 });
 
-test("staging discloses only the two reviewed installer MCP capabilities", () => {
+test("hosted builds disclose installer MCP only on the exact reviewed stable and rehearsal apps", () => {
   const staging = platformDashboardBuildEnvironment("staging");
   const production = platformDashboardBuildEnvironment("production");
   const candidates = JSON.parse(staging.VITE_TAKOSUMI_STORE_CANDIDATES!).candidates;
@@ -3545,7 +3545,15 @@ test("staging discloses only the two reviewed installer MCP capabilities", () =>
     .map((row: { listing: string }) => row.listing).sort()).toEqual(["tako/takos-git", "tako/takos-storage"]);
   expect(JSON.stringify(candidates)).not.toContain("mcp_url");
   expect(production.VITE_TAKOSUMI_STORE_CANDIDATES).toBeUndefined();
-  expect(production.VITE_TAKOSUMI_STORE_RELEASES).not.toContain("installerMcp");
+  for (const env of [staging, production]) {
+    const releases = JSON.parse(env.VITE_TAKOSUMI_STORE_RELEASES!).candidates;
+    expect(releases.filter((row: { installerMcp?: boolean }) => row.installerMcp === true)
+      .map((row: { listing: string }) => row.listing).sort()).toEqual([
+        "tako/takos-analytics", "tako/takos-drop", "tako/takos-forms", "tako/takos-links",
+        "tako/takos-notes", "tako/takos-rss", "tako/takos-tasks",
+      ]);
+    expect(JSON.stringify(releases)).not.toMatch(/definitionDigest|mcp_url|allowedResources/);
+  }
 });
 
 test("production config must bind the isolated production Hosted service", () => {

@@ -1810,8 +1810,9 @@ export function platformDashboardBuildEnvironment(
     VITE_TAKOSUMI_TCS_STORE_URL: DASHBOARD_STORE_ORIGINS[environment],
     VITE_TAKOSUMI_STORE_RELEASES: JSON.stringify({
       origin: TARGETS[environment].origin, store: DASHBOARD_STORE_ORIGINS[environment],
-      candidates: stableInstallReleases.map(({ listing, git, path, tag, commit }) =>
-        ({ listing, git, path, tag, commit })),
+      candidates: stableInstallReleases.map(({ listing, git, path, tag, commit, installerMcp }) => ({
+        listing, git, path, tag, commit, ...(installerMcp ? { installerMcp: true } : {}),
+      })),
     }),
     // Rehearsal only. The catalogue itself never selects an executable version.
     ...(environment === "staging" ? {

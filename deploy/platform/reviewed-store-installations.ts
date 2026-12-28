@@ -83,20 +83,29 @@ const stableReviews = [
   ["super-productivity", "super-productivity", "v2.0.0", "c1f10dd0480348c1ff866d7b907f5bf63fbe7793", "static"],
   ["svgomg", "svgomg", "v2.0.0", "6aae36156ec0e454e3ce6d7eeabe9e1220edbfef", "static"],
   ["swagger-editor", "swagger-editor", "v2.0.0", "6739e5705e9ecc1cefafbc49a78a4e661e483e22", "static"],
-  ["takos-analytics", "takos-analytics", "v0.2.0", "ad3edba32c73d20ea1e29b0143657e61c3ac9f13", "data"],
-  ["takos-drop", "takos-drop", "v0.3.0", "87537c66bcf4335b3f79f6d06a3507294e2e87be", "files"],
-  ["takos-forms", "takos-forms", "v0.2.0", "28ac5f610cdca58631f8091ca2d833f63c3fbdaa", "data"],
-  ["takos-links", "takos-links", "v0.3.0", "1d62aee552fd92bce5a3568e57f2de6abd54ebbb", "data"],
-  ["takos-notes", "takos-notes", "v0.3.0", "0e4f8b33aeed6faf07511533ba1f98ccd6d05f4a", "data"],
-  ["takos-rss", "takos-rss", "v0.2.0", "6d323fd12f649649ce8486b01678142c8e8fb117", "schedule"],
-  ["takos-tasks", "takos-tasks", "v0.2.0", "c83ed2e957dce9ea89ef868ed98293cb8c325d84", "data"],
+  ["takos-analytics", "takos-analytics", "v0.2.0", "ad3edba32c73d20ea1e29b0143657e61c3ac9f13", "data",
+    "sha256:cf6268aabf1cf5472a25aa71dd6852c53c03ee120d5cc7aff935bc6f64e23572"],
+  ["takos-drop", "takos-drop", "v0.3.0", "87537c66bcf4335b3f79f6d06a3507294e2e87be", "files",
+    "sha256:b9fe8e8ae7547a9de3c5119d19ee24028da1c64d4c4093296a6cdd0696a0c01d"],
+  ["takos-forms", "takos-forms", "v0.2.0", "28ac5f610cdca58631f8091ca2d833f63c3fbdaa", "data",
+    "sha256:5985d2e69ff1379f9234166113617761457c270858ef00de28f3b5aa9efc4fdb"],
+  ["takos-links", "takos-links", "v0.3.0", "1d62aee552fd92bce5a3568e57f2de6abd54ebbb", "data",
+    "sha256:26250f49193d9bfceda29818fd9c4a817b9788c8a2808753fad2bd6beb1bcaa1"],
+  ["takos-notes", "takos-notes", "v0.3.0", "0e4f8b33aeed6faf07511533ba1f98ccd6d05f4a", "data",
+    "sha256:e291b706e37d41cade336cbf66a8f36fabd874e6e0a88f629e93637be9396998"],
+  ["takos-rss", "takos-rss", "v0.2.0", "6d323fd12f649649ce8486b01678142c8e8fb117", "schedule",
+    "sha256:9e61ace83414b1cca008cf059aa8108dc61e7655b44b4c38a33d90f72632fb4f"],
+  ["takos-tasks", "takos-tasks", "v0.2.0", "c83ed2e957dce9ea89ef868ed98293cb8c325d84", "data",
+    "sha256:d479592f4e492d87824d4d075491030f869a0e6b1003c2c410a57be3f2a1a381"],
   ["tiddlywiki", "tiddlywiki", "v2.0.0", "d0d50fe04c85ce9d17ad2d62d385e3079578e6a5", "static"],
 ] as const satisfies readonly (readonly [listing: string, repository: string, tag: string,
-  commit: string, profile: keyof typeof profiles])[];
+  commit: string, profile: keyof typeof profiles, installerMcpDigest?: `sha256:${string}`])[];
 
-export const stableInstallReleases = stableReviews.map(([slug, repo, tag, commit, profile]) => ({
+export const stableInstallReleases = stableReviews.map(([slug, repo, tag, commit, profile, definitionDigest]) => ({
   listing: `tako/${slug}`, git: `https://github.com/takos-inc/${repo}`,
   path: "deploy/takoform-edge-v2", tag, commit, ...profiles[profile],
+  // The resource profile alone never authorizes an account binding.
+  ...(definitionDigest ? { installerMcp: { definitionDigest } } : {}),
 }));
 
 /** The Host used for preparation must also serve the selected deployment.

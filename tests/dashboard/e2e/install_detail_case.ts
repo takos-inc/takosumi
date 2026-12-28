@@ -4626,20 +4626,32 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
     });
 
     const reviewedBuild = process.env.TAKOSUMI_E2E_REVIEWED_RELEASE === "1";
-    const reviewCases = reviewedBuild ? ["candidate", "installer MCP", "stable", "different tag", "retagged"] : ["candidate", "stable"];
-    for (const scenario of reviewCases) {
+    const candidate = { slug: "yurucommu", title: "Yurucommu", tag: "", withMcp: false,
+      commit: "9c503f175147c39ae1d44eb7d13c506b282b8947" };
+    const storage = { slug: "takos-storage", title: "Takos Storage", tag: "", withMcp: true,
+      commit: "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba" };
+    const beepbox = { slug: "beepbox", title: "BeepBox", tag: "v2.0.0", withMcp: false,
+      commit: "05403aceb4c81df39254204cbad820982f3e8e90" };
+    const notes = { slug: "takos-notes", title: "Takos Notes", tag: "v0.3.0", withMcp: true,
+      commit: "0e4f8b33aeed6faf07511533ba1f98ccd6d05f4a" };
+    const reviewCases = [
+      { scenario: "candidate", ...candidate }, { scenario: "stable", ...beepbox },
+      ...(reviewedBuild ? [
+        { scenario: "installer MCP", ...storage }, { scenario: "stable MCP", ...notes },
+        { scenario: "different tag", ...beepbox }, { scenario: "retagged", ...beepbox },
+        { scenario: "retagged MCP", ...notes },
+      ] : []),
+    ];
+    for (const { scenario, slug, title, tag, commit, withMcp } of reviewCases) {
       test(`a Store install hands the reviewed release off once and never starts it from a URL (${scenario})`, async ({ page }) => {
         const store = "https://store.example.test";
-        const withMcp = scenario === "installer MCP";
-        const stable = !withMcp && scenario !== "candidate";
-        const slug = stable ? "beepbox" : withMcp ? "takos-storage" : "yurucommu";
+        const stable = !!tag;
+        const retagged = scenario === "retagged" || scenario === "retagged MCP";
         const id = `tako/${slug}`;
         const git = `https://github.com/takos-inc/${slug}`;
         const path = "deploy/takoform-edge-v2";
-        const commit = stable ? "05403aceb4c81df39254204cbad820982f3e8e90"
-          : withMcp ? "534a1a8ff986e06c0a63c61993884d0b9d9ec8ba" : "9c503f175147c39ae1d44eb7d13c506b282b8947";
         const listing = { id, source: { git, path }, suggestedName: slug,
-          name: { en: stable ? "BeepBox" : withMcp ? "Takos Storage" : "Yurucommu" }, createdAt: now, updatedAt: now };
+          name: { en: title }, createdAt: now, updatedAt: now };
         let ready = false;
         const f = await detailFixture(page, base, false, false, "rated_zero", {
           runnerComputeProvider: "operator", combinedInstall: () => "create",
@@ -4693,7 +4705,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await price.getByRole("button", { name: "Use Takoserver" }).click();
         await expect(install).toBeEnabled();
         await expect(install).toHaveAccessibleDescription(/per started minute.*up to \$0\.20.*monthly limit/i);
-        if (stable) await expect(page.getByTestId("install-source-fields").locator("summary")).toContainText("v2.0.0");
+        if (stable) await expect(page.getByTestId("install-source-fields").locator("summary")).toContainText(tag);
         const policies = page.locator(".app-shell-footer-links");
         await policies.evaluate(node => node.scrollIntoView({ block: "start", behavior: "instant" }));
         await expect.poll(async () => {
@@ -4705,11 +4717,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await page.route(url => url.pathname === "/api/v1/source-ref-resolutions" ||
           url.pathname.endsWith("/source-ref-resolutions/stable-semver"), route => {
           lookups++;
-          return route.fulfill({ json: { tag: scenario === "different tag" ? "v2.1.0" : "v2.0.0",
-            commit: scenario === "retagged" ? "c".repeat(40) : commit } });
+          return route.fulfill({ json: { tag: scenario === "different tag" ? "v2.1.0" : tag,
+            commit: retagged ? "c".repeat(40) : commit } });
         });
         await install.click();
-        if (scenario === "different tag" || scenario === "retagged") {
+        if (scenario === "different tag" || retagged) {
           await expect(page.getByText(/The published version changed/)).toBeVisible();
           await expect(install).toHaveCount(0);
           await expect(price.getByRole("button", { name: "Start installation (up to $0.20)" })).toBeEnabled();
