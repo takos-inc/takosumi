@@ -6788,6 +6788,34 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
     });
 
+    test("a completed Apply notice has a neutral heading after the active review closes", async ({ page }) => {
+      const f = await detailFixture(page, base); f.finish();
+      let applying = true;
+      const run = () => ({ id: applyId, planRunId: planId, workspaceId: "ws_alpha", capsuleId: capId,
+        type: "apply", status: applying ? "running" : "succeeded",
+        ...(!applying ? { stateVersionId: "sv_inline" } : {}),
+        createdAt: now, createdBy: "portable-e2e" });
+      await page.route(`**/api/v1/runs/${applyId}`, route => route.fulfill({ json: { run: run() } }));
+      await page.route(`**/api/v1/capsules/${capId}/app`, route => route.fulfill({ json: { app: applying
+        ? { ...f.appView(), viewerRole: "owner", state: "updating", primaryAction: "none",
+          latestRun: run(), progress: { revisionPreparing: false,
+            run: { id: applyId, type: "apply", status: "running", createdAt: now } } }
+        : { ...f.appView(), viewerRole: "owner" },
+      } }));
+      await page.goto(`/apps/${capId}#attention`);
+      await expect(page.getByTestId("app-review").getByTestId("install-apply-progress")).toBeVisible();
+      applying = false;
+      await advanceInstallRunPoll(page, `/api/v1/runs/${applyId}`);
+      const attention = page.getByTestId("app-problems");
+      await expect(attention).toContainText("Change applied.", { timeout: 20_000 });
+      await expect(attention).toHaveAccessibleName("Notices");
+      await expect(attention).not.toHaveAccessibleName("In progress");
+      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      await page.getByRole("button", { name: "日本語", exact: true }).click();
+      await expect(attention).toHaveAccessibleName("お知らせ");
+      await expect(attention).toContainText("変更を適用しました。");
+    });
+
     async function openUninstall(page: Page): Promise<Locator> {
       const management = page.getByTestId("app-management");
       const row = management.locator('[data-app-section-link="danger"]');

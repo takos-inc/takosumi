@@ -313,6 +313,13 @@ export default function AppAttentionSection(props: {
     !awaitingInput() &&
     !stalledRevision() &&
     props.reviewRunId === undefined;
+  const completedNoticeOnly = () =>
+    Boolean(props.notice) && !props.error && !props.busy &&
+    app().status === "active" && app().state === "installed" &&
+    cards().length === 0 && !showUninstallCard() && !screenProblemsUnknown() &&
+    !app().progress.run && !app().progress.revisionPreparing &&
+    !pendingReview() && !preparing() && !awaitingInput() &&
+    !stalledRevision() && props.reviewRunId === undefined;
   const visible = () =>
     app().state !== "uninstalled" &&
     (cards().length > 0 ||
@@ -703,7 +710,7 @@ export default function AppAttentionSection(props: {
             ? t("app.uninstall.title")
             : hasActionableProblem()
               ? t("app.problem.title")
-              : onlyNotices()
+              : onlyNotices() || completedNoticeOnly()
                 ? t("app.problem.noticeTitle")
                 : t("app.progress.title")
         }

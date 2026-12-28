@@ -1055,6 +1055,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
 
   // --- in-page reviews ---------------------------------------------------------
   const [review, setReview] = createSignal<ActiveReview>();
+  const [revisionReadback, setRevisionReadback] = createSignal<{ readonly id: string; readonly capsuleId: string }>();
   const [initialRetryInProgress, setInitialRetryInProgress] = createSignal<InitialRetryScope>();
   const [checkingUninstallReview, setCheckingUninstallReview] = createSignal<{ readonly review: ActiveReview }>();
   const [reservedReviewCheck, setReservedReviewCheck] = createSignal<ReservedReviewCheckState>();
@@ -1088,7 +1089,9 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     }
   >();
   const [notice, setNotice] = createSignal<
-    { readonly section: ReviewSection; readonly message: string }
+    { readonly section: ReviewSection } &
+      ({ readonly key: MessageKey; readonly message?: never } |
+        { readonly message: string; readonly key?: never })
   >();
   // An automatically opened review of a first install never blocks other
   // actions, such as uninstalling an app that was never applied. A change the
@@ -1175,6 +1178,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         setReservedReviewCheck(undefined);
         setReAdoptionRevisionId(undefined);
         setPendingRevision(undefined);
+        setRevisionReadback(undefined);
         setStarting(undefined);
         setSectionError(undefined);
         setNotice(undefined);
@@ -1196,8 +1200,12 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   );
   const errorFor = (section: ReviewSection) =>
     sectionError()?.section === section ? sectionError()!.message : undefined;
-  const noticeFor = (section: ReviewSection) =>
-    notice()?.section === section ? notice()!.message : undefined;
+  const noticeFor = (section: ReviewSection) => {
+    const current = notice();
+    return current?.section === section
+      ? current.key ? t(current.key) : current.message
+      : undefined;
+  };
   const startingIn = (section: ReviewSection) => starting()?.section === section;
 
   const startReview = async (
@@ -1234,6 +1242,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     };
     setReservedReviewCheck(undefined);
     setPendingRevision(undefined);
+    setRevisionReadback(undefined);
     setStarting(heldStarting);
     const isCurrent = () => ownsPage() && reviewScopeEpoch === forEpoch && capsuleId() === forCapsule &&
       props.accountId === forAccount && props.principalId === forPrincipal &&
@@ -1269,6 +1278,18 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     } catch (cause) {
       if (cause instanceof AppExecutionReviewCancelled) return;
       if (isCurrent()) {
+        const preparing = cause instanceof ControlApiError && cause.name === "RevisionPlanPreparingError" &&
+          cause.code === "revision_plan_preparing"
+          ? cause.details as { readonly revisionPlanId?: unknown; readonly capsuleId?: unknown } | undefined
+          : undefined;
+        if (purpose === "update" && preparing?.capsuleId === forCapsule &&
+          typeof preparing.revisionPlanId === "string" && preparing.revisionPlanId.length > 0) {
+          // The exact coordinator is still unfinished. The next read is GET
+          // only; a second reconcile command needs an explicit user action.
+          setRevisionReadback({ id: preparing.revisionPlanId, capsuleId: forCapsule });
+          void Promise.resolve(refetchApp({ isCurrent, cache: "no-store" })).catch(() => {});
+          return;
+        }
         const chunkFailure = isChunkLoadError(cause);
         const uninstallConnectionRefused = purpose === "uninstall" && cause instanceof ControlApiError &&
           cause.status === 409 && cause.code === "failed_precondition" && cause.reason === "provider_connection_not_ready";
@@ -1295,7 +1316,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
             : cause instanceof TypeError));
         // Finding no newer version is an answer, not a failure.
         if (isRevisionAlreadyCurrent(cause)) {
-          setNotice({ section, message: t("controlError.revisionAlreadyCurrent") });
+          setNotice({ section, key: "controlError.revisionAlreadyCurrent" });
         } else {
           const message = uninstallConnectionRefused ? t("app.uninstall.connectionUnavailable")
             : reviewTimedOut ? t("app.review.notStarted")
@@ -1382,7 +1403,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       leaveRemovedApp();
       return;
     }
-    setNotice({ section: active.section, message: t(DONE_MESSAGE[active.purpose]) });
+    setNotice({ section: active.section, key: DONE_MESSAGE[active.purpose] });
     refreshAfterReview();
     restoreFocusAfterReview(active.section, shouldRestore);
   };
@@ -1672,6 +1693,15 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     }
   };
   const [pendingRevision, setPendingRevision] = createSignal<GitRevisionPlan>();
+  createEffect(() => {
+    const pending = revisionReadback();
+    const current = app();
+    if (!pending || !current || current.capsuleId !== pending.capsuleId) return;
+    if (current.progress.review || current.progress.run ||
+      (current.progress.revisionPlanId === pending.id && !current.progress.revisionPreparing)) {
+      setRevisionReadback(undefined);
+    }
+  });
   const observeRevision = (isCurrent?: () => boolean): ((plan: GitRevisionPlan | undefined) => void) => {
     const action = starting();
     return (plan) => {
@@ -3005,9 +3035,25 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                     (revisionRunnerApproval.state === "errored" ||
                       (capsule()?.customerApprovalRequired === true &&
                         revisionRunnerApproval.state === "ready" && !revisionRunnerApproval())))}
-                  reviewBusy={reviewBusy() || versionChangeBusy(view())}
+                  reviewBusy={reviewBusy() || versionChangeBusy(view()) || revisionReadback()?.capsuleId === capsuleId()}
                   starting={startingIn("version")}
                   startingTarget={startingIn("version") ? starting()?.target : undefined}
+                  revisionStatus={(() => {
+                    const progress = view().progress;
+                    const pending = revisionReadback();
+                    if (pending && pending.capsuleId === capsuleId() &&
+                      progress.revisionPlanId !== pending.id) return "checking";
+                    if (progress.revisionPreparing) return "preparing";
+                    if (progress.revisionPlanId && !progress.review && !progress.run) return "stalled";
+                    return undefined;
+                  })()}
+                  refreshingProgress={appView.loading}
+                  onRefreshProgress={() => {
+                    if (ownsPage() && activeSection() === "version" && !appView.loading) {
+                      void refetchApp({ cache: "no-store" });
+                    }
+                  }}
+                  attentionHref={appPaneHref("attention")}
                   error={errorFor("version")}
                   notice={noticeFor("version")}
                   onUpdate={(ref) => startUpdate(ref)}

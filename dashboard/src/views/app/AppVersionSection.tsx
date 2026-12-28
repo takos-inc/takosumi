@@ -63,6 +63,10 @@ export default function AppVersionSection(props: {
   readonly reviewBusy: boolean;
   readonly starting: boolean;
   readonly startingTarget?: string;
+  readonly revisionStatus?: "preparing" | "checking" | "stalled";
+  readonly refreshingProgress: boolean;
+  readonly onRefreshProgress: () => void;
+  readonly attentionHref: string;
   readonly error?: string;
   readonly notice?: string;
   readonly onUpdate: (ref?: string) => void;
@@ -294,6 +298,23 @@ export default function AppVersionSection(props: {
           </Button>
         </Show>
       </div>
+
+      <Show when={props.revisionStatus}>
+        {(status) => (
+          <div class="ap-row-actions" data-testid="app-version-revision-status">
+            <p class="ap-notice" role="status">
+              {status() === "preparing" ? t("app.progress.preparing") :
+                status() === "stalled" ? t("app.progress.revisionStalled") :
+                  t("app.version.revisionStatusUnconfirmed")}
+            </p>
+            <Button type="button" variant="secondary" busy={props.refreshingProgress}
+              onClick={props.onRefreshProgress}>{t("common.refresh")}</Button>
+            <Show when={status() === "stalled"}>
+              <Button variant="secondary" href={props.attentionHref}>{t("app.progress.continueRevision")}</Button>
+            </Show>
+          </div>
+        )}
+      </Show>
 
       <Show when={props.error}>
         {(message) => <p class="wa-error" role="alert">{message()}</p>}

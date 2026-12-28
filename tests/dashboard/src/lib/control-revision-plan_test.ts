@@ -11,7 +11,7 @@ import {
   releaseObservedRevisionPlanAttempt,
 } from "../../../../dashboard/src/lib/revision-plan-attempt.ts";
 
-import { queuedRevisionQuery } from "../../../../dashboard/src/lib/git-revision-plan.ts";
+import { queuedRevisionQuery, RevisionPlanPreparingError } from "../../../../dashboard/src/lib/git-revision-plan.ts";
 import { readRevisionRunnerDestination } from "../../../../dashboard/src/lib/control-api-revision-runner.ts";
 import { defaultRetryPlanApi, retryPlanForRun } from "../../../../dashboard/src/lib/run-retry.ts";
 import type { Capsule, Run } from "../../../../dashboard/src/lib/control-api.ts";
@@ -75,6 +75,7 @@ function revisionResponse(
       id: "revision_plan_1",
       capsuleId: "capsule_1",
       operation: "revision",
+      revision: { targetRef: "release/v2" },
       phase: nextAction === "review_run" ? "reviewable" : "syncing_source",
       ...(nextAction === "review_run" ? { planRunId: "plan_run_1" } : {}),
     },
@@ -296,7 +297,8 @@ test.each(["unfinished", "wrong revision", "wrong app", "continuing wrong app", 
     const request = continuing
       ? advanceGitRevisionPlan("revision_plan_1", { isCurrent, expectedCapsuleId: "capsule_1" })
       : createReviewableGitRevisionPlan("capsule_1", { ref: "release/v2" }, { isCurrent });
-    await expect(request).rejects.toMatchObject(result === "retired" ? { name: "AbortError" } : { status: 502 });
+    await expect(request).rejects.toMatchObject(result === "retired" ? { name: "AbortError" } :
+      result === "unfinished" ? { code: "revision_plan_preparing", revisionPlanId: "revision_plan_1" } : { status: 502 });
     expect(calls).toEqual([
       ...(continuing ? [] : ["POST /api/v1/capsules/capsule_1/revision-plans"]),
       "POST /api/v1/revision-plans/revision_plan_1/reconcile",
@@ -304,6 +306,51 @@ test.each(["unfinished", "wrong revision", "wrong app", "continuing wrong app", 
     ]);
   },
 );
+
+test.each(["start", "continue"] as const)(
+  "%s keeps an exact unfinished update readable without another reconcile POST",
+  async (mode) => {
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      const method = init?.method ?? "GET";
+      calls.push(`${method} ${path}`);
+      if (path === "/api/v1/capsules/capsule_1/revision-plans") return json({
+        nextAction: "reconcile",
+        revisionPlan: { id: "revision_plan_1", capsuleId: "capsule_1", operation: "revision",
+          phase: "analyzing_compatibility", revision: { targetRef: "release/v2" } },
+      }, 201);
+      if (method === "POST") return json({ error: { code: "bad_gateway" } }, 502);
+      return json({ nextAction: "reconcile", revisionPlan: {
+        id: "revision_plan_1", capsuleId: "capsule_1", operation: "revision",
+        phase: "analyzing_compatibility", revision: { targetRef: "release/v2" },
+      } });
+    }) as typeof fetch;
+    const result = mode === "start"
+      ? createReviewableGitRevisionPlan("capsule_1", { ref: "release/v2" })
+      : advanceGitRevisionPlan("revision_plan_1", { expectedCapsuleId: "capsule_1" });
+    await expect(result).rejects.toBeInstanceOf(RevisionPlanPreparingError);
+    await expect(result).rejects.toMatchObject({ revisionPlanId: "revision_plan_1", capsuleId: "capsule_1" });
+    expect(calls).toEqual([
+      ...(mode === "start" ? ["POST /api/v1/capsules/capsule_1/revision-plans"] : []),
+      "POST /api/v1/revision-plans/revision_plan_1/reconcile",
+      "GET /api/v1/revision-plans/revision_plan_1",
+    ]);
+  },
+);
+
+test("a pending read for another ref cannot suppress the failed update response", async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path.endsWith("/reconcile")) return json({ error: { code: "bad_gateway" } }, 502);
+    return json({ nextAction: "reconcile", revisionPlan: {
+      id: "revision_plan_1", capsuleId: "capsule_1", operation: "revision",
+      phase: "analyzing_compatibility", revision: { targetRef: "release/other" },
+    } }, init?.method === "POST" ? 201 : 200);
+  }) as typeof fetch;
+  await expect(createReviewableGitRevisionPlan("capsule_1", { ref: "release/v2" }))
+    .rejects.toMatchObject({ status: 502 });
+});
 
 test.each(["start", "continue"] as const)("%s revision reads the stored review through temporary read failures", async (mode) => {
   const calls: string[] = [];

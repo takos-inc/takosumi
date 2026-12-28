@@ -20,6 +20,16 @@ import { randomUuid } from "./random-uuid.ts";
 type Revision = GitRevisionPlanResponse["revisionPlan"];
 export type RevisionProgress = (pending: Revision | undefined) => void;
 
+/** A read of this exact coordinator confirmed that preparation is unfinished. */
+export class RevisionPlanPreparingError extends ControlApiError {
+  constructor(readonly revisionPlanId: string, readonly capsuleId: string) {
+    super(409, "revision_plan_preparing", "The update is still being prepared. Read its current status before continuing it.", {
+      error: { details: { revisionPlanId, capsuleId } },
+    });
+    this.name = "RevisionPlanPreparingError";
+  }
+}
+
 /** A coordinator can remain in planning while its Run is already executing. */
 export function queuedRevisionQuery(
   plan: Pick<Revision, "planRunId" | "workspaceId" | "capsuleId"> & { revision: Pick<Revision["revision"], "targetRef"> },
@@ -72,6 +82,20 @@ export function createGitRevisionPlanClient({
   submitBoundedControlWrite,
   retryTransientControlRead,
 }: GitRevisionPlanTransport) {
+  async function readStoredRevisionPlan(
+    revisionPlanId: string,
+    options: Pick<RequestOpts, "signal" | "isCurrent">,
+    cadence: ResolvedGitPlanPollCadence,
+  ): Promise<GitRevisionPlanResponse> {
+    const path = `${basePath}/revision-plans/${encodeURIComponent(revisionPlanId)}`;
+    return await withControlDeadline("Update attempt read", { ...options, cache: "no-store" }, (scope) =>
+      retryTransientControlRead(scope, async () => {
+        const stored = await controlFetch<GitRevisionPlanResponse>(path, scope);
+        if (stored?.revisionPlan) return stored;
+        throw new ControlApiError(502, "invalid_revision_read_response", "The stored update attempt could not be read.");
+      }, cadence));
+  }
+
   /** Starts the durable Capsule-local Git revision coordinator. */
   async function createGitRevisionPlan(
     capsuleId: string,
@@ -110,6 +134,7 @@ export function createGitRevisionPlanClient({
     options: Pick<RequestOpts, "signal" | "isCurrent">,
     cadence: ResolvedGitPlanPollCadence,
     capsuleId?: string,
+    targetRef?: string,
   ): Promise<GitRevisionPlanResponse> {
     try {
       const response = await reconcileGitRevisionPlan(revisionPlanId, options);
@@ -127,21 +152,21 @@ export function createGitRevisionPlanClient({
 
       // A GET is enough if this exact coordinator already settled. Pending
       // preparation still requires explicit continuation after the failure.
-      const path = `${basePath}/revision-plans/${encodeURIComponent(revisionPlanId)}`;
-      const response = await withControlDeadline("Update attempt read", { ...options, cache: "no-store" }, (scope) =>
-        retryTransientControlRead(scope, async () => {
-          const stored = await controlFetch<GitRevisionPlanResponse>(path, scope);
-          if (stored?.revisionPlan) return stored;
-          throw new ControlApiError(502, "invalid_revision_read_response", "The stored update attempt could not be read.");
-        }, cadence));
+      const response = await readStoredRevisionPlan(revisionPlanId, options, cadence);
       throwIfAborted(options.signal);
       throwIfReadRetired(options);
       const plan = response?.revisionPlan;
       if (plan?.id !== revisionPlanId || plan.operation !== "revision" ||
-        (capsuleId !== undefined && plan.capsuleId !== capsuleId)) throw failure;
+        (capsuleId !== undefined && plan.capsuleId !== capsuleId) ||
+        (targetRef !== undefined && plan.revision?.targetRef !== targetRef)) throw failure;
       if (response.nextAction === "review_run" && plan.phase === "reviewable" &&
         typeof plan.planRunId === "string" && plan.planRunId.length > 0) return response;
       if (response.nextAction === "none" && plan.phase === "failed") return response;
+      if (capsuleId && response.nextAction === "reconcile" &&
+        plan.phase !== "reviewable" && plan.phase !== "failed" && plan.phase !== "discarded" &&
+        typeof plan.revision?.targetRef === "string" && plan.revision.targetRef.length > 0) {
+        throw new RevisionPlanPreparingError(revisionPlanId, capsuleId);
+      }
       throw failure;
     }
   }
@@ -171,32 +196,59 @@ export function createGitRevisionPlanClient({
     } = {},
   ): Promise<GitRevisionPlanResponse> {
     const cadence = resolveGitPlanPollCadence(options.pollCadence);
-    return await withGitPlanDeadline("revision", options.timeoutMs, async (signal) => {
-      const requestScope = { signal, isCurrent: options.isCurrent };
-      const first = await createGitRevisionPlan(
-        capsuleId,
-        request,
-        options.idempotencyKey,
-        requestScope,
-      );
-      throwIfAborted(signal);
-      throwIfReadRetired(requestScope);
-      options.onCreated?.(first);
-      const observe = observeRevision(first.revisionPlan.id, capsuleId, request.ref, requestScope, options.onProgress);
-      observe(first);
-      const response = await driveGitPlanReconcile<GitRevisionPlanResponse>({
-        kind: "revision",
-        maxReconciles: options.maxReconciles ?? 120,
-        checkAbort: () => throwIfAborted(signal),
-        cadence,
-        initial: first,
-        reconcile: () =>
-          reconcileGitRevisionPlanForReview(first.revisionPlan.id, requestScope, cadence, capsuleId).then(observe),
+    let acceptedId: string | undefined;
+    try {
+      return await withGitPlanDeadline("revision", options.timeoutMs, async (signal) => {
+        const requestScope = { signal, isCurrent: options.isCurrent };
+        const first = await createGitRevisionPlan(
+          capsuleId,
+          request,
+          options.idempotencyKey,
+          requestScope,
+        );
+        throwIfAborted(signal);
+        throwIfReadRetired(requestScope);
+        if (first.revisionPlan.operation === "revision" && first.revisionPlan.capsuleId === capsuleId &&
+          first.revisionPlan.revision?.targetRef === request.ref) acceptedId = first.revisionPlan.id;
+        options.onCreated?.(first);
+        const observe = observeRevision(first.revisionPlan.id, capsuleId, request.ref, requestScope, options.onProgress);
+        observe(first);
+        const response = await driveGitPlanReconcile<GitRevisionPlanResponse>({
+          kind: "revision",
+          maxReconciles: options.maxReconciles ?? 120,
+          checkAbort: () => throwIfAborted(signal),
+          cadence,
+          initial: first,
+          reconcile: () =>
+            reconcileGitRevisionPlanForReview(first.revisionPlan.id, requestScope, cadence, capsuleId, request.ref).then(observe),
+        });
+        throwIfReadRetired(requestScope);
+        options.onSettled?.(response);
+        return requireReviewableRevisionPlan(response);
       });
-      throwIfReadRetired(requestScope);
-      options.onSettled?.(response);
-      return requireReviewableRevisionPlan(response);
-    });
+    } catch (failure) {
+      if (!(failure instanceof ControlApiError) || failure.code !== "revision_plan_reconcile_timeout" || !acceptedId) {
+        throw failure;
+      }
+      // The browser stopped waiting; only a fresh GET may classify the
+      // accepted coordinator. Never resubmit a command after this deadline.
+      const stored = await readStoredRevisionPlan(acceptedId, { isCurrent: options.isCurrent }, cadence);
+      throwIfReadRetired({ isCurrent: options.isCurrent });
+      const plan = stored.revisionPlan;
+      if (plan.id !== acceptedId || plan.capsuleId !== capsuleId || plan.operation !== "revision" ||
+        plan.revision?.targetRef !== request.ref) throw failure;
+      if (stored.nextAction === "review_run" && plan.phase === "reviewable" && plan.planRunId) {
+        options.onSettled?.(stored);
+        return requireReviewableRevisionPlan(stored);
+      }
+      if (stored.nextAction === "none" && plan.phase === "failed") {
+        options.onSettled?.(stored);
+        return requireReviewableRevisionPlan(stored);
+      }
+      if (stored.nextAction === "reconcile" && plan.phase !== "reviewable" && plan.phase !== "failed" &&
+        plan.phase !== "discarded") throw new RevisionPlanPreparingError(acceptedId, capsuleId);
+      throw failure;
+    }
   }
 
   /**
