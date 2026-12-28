@@ -174,8 +174,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         reads++;
         await route.fulfill({ json: { app: appView(CAPSULE_ID, referenceName, {
           viewerRole: role, screens, displayName: { ja: referenceName, en: referenceName },
-          ...(unavailable ? { incomplete: ["identity"] } :
-            { state: "needs_attention", primaryAction: "none", problems: [problem] }),
+          ...(unavailable ? { incomplete: ["identity"],
+            signInRecovery: { status: "unverified" } } :
+            { state: "needs_attention", primaryAction: "none", problems: [problem],
+              signInRecovery: { status: "mismatch", currentLoginOrigin: "https://auth.example.test" } }),
         }) } });
       });
       await page.goto("/");
@@ -187,7 +189,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(link).not.toHaveAttribute("target", "_blank");
       await link.click();
       const notice = page.locator('[data-problem="oidc_issuer_mismatch"]');
-      await expect(notice).toContainText("アプリを削除せず");
+      await expect(notice).toContainText("削除・再適用せず");
+      await expect(notice.getByTestId("current-sign-in-origin")).toContainText("https://auth.example.test");
+      await expect(notice.locator('a[href^="https://auth.example.test"]')).toHaveCount(0);
       await expect(notice.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
       const reference = notice.getByTestId("sign-in-support-reference");
       await reference.locator("summary").click();
@@ -206,13 +210,16 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expectNoHorizontalOverflow(page, "Sign-in migration at mobile width");
       role = "member";
       await page.reload();
-      await expect(notice).toContainText("アプリの所有者にお知らせください");
+      await expect(notice).toContainText("アプリの所有者に連絡してください");
+      await expect(notice.getByTestId("current-sign-in-origin")).toHaveCount(0);
       await expect(notice.getByRole("link")).toHaveCount(0);
       await expect(notice.getByTestId("sign-in-support-reference")).toHaveCount(0);
+      role = "owner";
       unavailable = true;
       await page.goto(`/apps/${CAPSULE_ID}`);
       await expect(page.locator('[data-incomplete="identity"]')).toContainText("ログイン設定を確認できませんでした");
       await expect(notice).toHaveCount(0);
+      await expect(page.getByTestId("sign-in-recovery-status")).toHaveCount(0);
       await expect(page.getByTestId("app-primary").getByRole("link").first()).toBeVisible();
       expect(requests).toEqual([]);
     });
@@ -488,7 +495,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await help.click();
       const signIn = page.locator('[data-problem="oidc_issuer_mismatch"]');
       await expect(signIn).toBeVisible();
-      await expect(signIn).toContainText("アプリを削除せず");
+      await expect(signIn).toContainText("削除・再適用せず");
       await expect(signIn.getByRole("link", { name: "問い合わせ先を見る" })).toHaveAttribute("href", "/support");
       expect(checks).toBe(2);
       expect(writes).toEqual([]);

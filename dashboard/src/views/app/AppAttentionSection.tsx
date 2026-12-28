@@ -152,6 +152,9 @@ export default function AppAttentionSection(props: {
   readonly actions: AttentionActions;
 }): JSX.Element {
   const app = () => props.app;
+  const signInRecovery = () => app().viewerRole === "owner" ? app().signInRecovery : undefined;
+  const signInRecoveryWithoutProblem = () => cards().some((problem) => problem.code === "oidc_issuer_mismatch")
+    ? undefined : signInRecovery();
   const [supportReferenceStatus, setSupportReferenceStatus] = createSignal<"copied" | "select" | undefined>();
   let supportReferenceField: HTMLTextAreaElement | undefined;
   // Keep each value on one line, including pasted names with line separators
@@ -569,6 +572,9 @@ export default function AppAttentionSection(props: {
         <Match when={problem().code === "oidc_issuer_mismatch"}>
           <strong>{t("app.problem.signInChanged")}</strong>
           <p>{t(app().viewerRole === "owner" ? "app.problem.signInOwner" : "app.problem.signInMember")}</p>
+          <Show when={signInRecovery()?.currentLoginOrigin}>
+            {(origin) => <p data-testid="current-sign-in-origin">{t("app.problem.currentSignInOrigin")}: <bdi>{origin()}</bdi></p>}
+          </Show>
         </Match>
         <Match when={problem().code === "connection_unavailable"}>
           <strong>{t(connectionRecoveryCopy(problem().connectionStatus).title)}</strong>
@@ -841,6 +847,15 @@ export default function AppAttentionSection(props: {
                 </For>
               </div>
             </details>
+          </Show>
+
+          <Show when={signInRecoveryWithoutProblem()}>
+            {(recovery) => <p class="ap-muted" role="status" data-testid="sign-in-recovery-status">
+              {t(recovery().status === "mismatch" ? "app.problem.signInRecoveryPending" : "app.problem.signInUnverified")}
+              <Show when={recovery().currentLoginOrigin}>
+                {(origin) => <> {t("app.problem.currentSignInOrigin")}: <bdi>{origin()}</bdi></>}
+              </Show>
+            </p>}
           </Show>
 
           <Show when={screenProblemsUnknown()}>

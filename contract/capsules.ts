@@ -1074,6 +1074,11 @@ export interface CapsuleAppView {
   readonly primaryAction: CapsuleAppAction;
   /** Ordered by {@link CAPSULE_APP_PROBLEM_CODES} priority. */
   readonly problems: readonly CapsuleAppProblem[];
+  /** Owner-only guidance. This public origin is not an app login link. */
+  readonly signInRecovery?: {
+    readonly status: "mismatch" | "unverified";
+    readonly currentLoginOrigin?: string;
+  };
   /** Every launchable screen, in display order. */
   readonly screens: readonly CapsuleAppScreen[];
   readonly links: CapsuleAppLinks;

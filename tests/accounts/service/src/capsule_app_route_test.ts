@@ -228,8 +228,8 @@ test("a mismatched managed OIDC issuer is reported value-free on app and Home re
   expect(appResponse.status).toBe(200);
   const appBody = await appResponse.text();
   expect(appBody).toContain('"code":"oidc_issuer_mismatch"');
+  expect(appBody).toContain('"signInRecovery":{"status":"mismatch","currentLoginOrigin":"https://auth.example.test"}');
   expect(appBody).not.toContain(oldIssuer);
-  expect(appBody).not.toContain(expectedIssuer);
   expect(appBody).not.toContain("tko_app_route_oidc");
 
   const url = new URL(`${ORIGIN}/api/v1/apps?projection=home`);
@@ -271,6 +271,46 @@ test("the trusted dedicated app-login issuer avoids request-origin false positiv
   const app = await missing.app();
   expect(app.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
   expect(app.incomplete ?? []).not.toContain("identity");
+  expect(app.signInRecovery).toBeUndefined();
+});
+
+test("sign-in recovery shows only the trusted public origin to an app owner and keeps uncertain reads separate", async () => {
+  const issuer = "https://auth.example.test/tenant/private-path";
+  const h = await fixture({ appSignInIssuer: issuer });
+  await configureManagedOidc(h, "https://retired.example.test/old-path");
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const owner = await h.app();
+  expect(owner.signInRecovery).toEqual({ status: "mismatch", currentLoginOrigin: "https://auth.example.test" });
+  expect(JSON.stringify(owner)).not.toContain("private-path");
+  expect(JSON.stringify(owner)).not.toContain("retired.example.test");
+  expect(JSON.stringify(owner)).not.toContain("tko_app_route_oidc");
+  expect((await h.request("/app", h.stranger)).status).toBe(403);
+  const now = new Date().toISOString();
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", createdAt: now, updatedAt: now,
+  });
+  expect((await h.app(h.stranger)).signInRecovery).toBeUndefined();
+  const capsule = await h.ledger.getCapsule(CAPSULE);
+  await h.ledger.putCapsule({ ...capsule!, status: "error" });
+  const erroredWithOldIssuer = await h.app();
+  expect(erroredWithOldIssuer.state).toBe("needs_attention");
+  expect(erroredWithOldIssuer.signInRecovery?.status).toBe("mismatch");
+  expect(erroredWithOldIssuer.problems.some((problem) => problem.code === "capsule_error")).toBe(true);
+  expect(erroredWithOldIssuer.problems.some((problem) => problem.code === "oidc_issuer_mismatch")).toBe(false);
+  await h.ledger.putCapsule(capsule!);
+
+  h.accounts.revokeOidcClient("tko_app_route_oidc");
+  const uncertain = await h.app();
+  expect(uncertain.signInRecovery).toEqual({ status: "unverified" });
+  expect(uncertain.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
+  await h.ledger.putCapsule({ ...capsule!, status: "error" });
+  const errored = await h.app();
+  expect(errored.state).toBe("needs_attention");
+  expect(errored.signInRecovery?.status).toBe("unverified");
+  expect(errored.problems.some((problem) => problem.code === "capsule_error")).toBe(true);
 });
 
 test("OIDC registration read failure is incomplete only for a declared live managed OIDC app", async () => {

@@ -170,7 +170,7 @@ export async function handleCapsuleApp(
   if (typeof ctx.operations.listCapsuleRunsPage !== "function") {
     return controlPlaneUnavailable();
   }
-  const app = { ...(await readCapsuleAppView(ctx, capsule, Date.now(), owner)), viewerRole };
+  const app = { ...(await readCapsuleAppView(ctx, capsule, Date.now(), owner, viewerRole)), viewerRole };
   return json({ app } satisfies CapsuleAppResponse, 200, {
     "cache-control": "no-store",
   });
@@ -417,6 +417,7 @@ export async function readCapsuleAppView(
   capsule: Capsule,
   now: number,
   owner?: AppAccess,
+  viewerRole?: AppRole | null,
 ): Promise<CapsuleAppView> {
   const { operations } = ctx;
   const config = optional(() => operations.capsules.getInstallConfig(capsule.installConfigId));
@@ -466,12 +467,18 @@ export async function readCapsuleAppView(
   ]);
   if (source.failed || adopted.failed) incomplete.add("version");
   if (displays.failed) incomplete.add("links");
+  // Only the authorized owner detail read receives a login destination.
+  const signInRecovery = viewerRole === "owner" && ctx.appSignInIssuer && capsule.status !== "destroyed"
+    ? await readAppSignInRecovery(ctx, capsule, installConfig.value,
+      capsule.status === "active" || capsule.status === "stale" ? overview.signIn : undefined)
+    : undefined;
   const enrich = (link: CapsuleAppLink): CapsuleAppLink => ({
     ...link,
     ...(link.otherApp ? { otherApp: displays.value?.get(link.otherApp.capsuleId) ?? link.otherApp } : {}),
   });
   return {
     ...overview.view,
+    ...(signInRecovery ? { signInRecovery } : {}),
     links: { uses: overview.view.links.uses.map(enrich), usedBy: overview.view.links.usedBy.map(enrich) },
     version,
     ...(destroyIds
@@ -481,28 +488,49 @@ export async function readCapsuleAppView(
   };
 }
 
+async function readAppSignInRecovery(
+  ctx: ControlDispatchContext,
+  capsule: Capsule,
+  config: InstallConfig | undefined,
+  inspected?: ManagedSignInCheck,
+): Promise<CapsuleAppView["signInRecovery"]> {
+  const issuer = ctx.appSignInIssuer;
+  if (!issuer || !config) return undefined;
+  const result = inspected ?? await appSignInMismatch(ctx, capsule, config, true);
+  if (!result.declared || result.value === false) return undefined;
+  // Missing or unreadable registration is unverified, never evidence of drift.
+  if (result.value !== true) return { status: "unverified" };
+  const currentLoginOrigin = validIssuerSetting(issuer) ? new URL(issuer).origin : undefined;
+  return { status: "mismatch", ...(currentLoginOrigin ? { currentLoginOrigin } : {}) };
+}
+
+type ManagedSignInCheck = Optional<boolean> & { readonly declared?: true };
+
 /** Compare managed sign-in only after access was authorized. The registration
  * stays inside Accounts. An unreadable registration is never a migration cue. */
 async function appSignInMismatch(
   ctx: ControlDispatchContext,
   capsule: Capsule,
   config: InstallConfig | undefined,
-): Promise<Optional<boolean>> {
+  includeNotReady = false,
+): Promise<ManagedSignInCheck> {
   const issuer = ctx.appSignInIssuer;
   const declarations = config?.installExperience?.projections;
-  if (!issuer || !config || (capsule.status !== "active" && capsule.status !== "stale") ||
+  if (!issuer || !config || capsule.status === "destroyed" ||
+    (!includeNotReady && capsule.status !== "active" && capsule.status !== "stale") ||
     (!config.runtimeBindingMaterialization?.oidcClient &&
       !declarations?.some((declaration) => declaration.kind === "oidc_client"))) {
     return { failed: false };
   }
-  if (!validIssuerSetting(issuer)) return { failed: true };
-  return optional(async () => {
+  if (!validIssuerSetting(issuer)) return { failed: true, declared: true };
+  const result = await optional(async () => {
     const registration = await ctx.store.findOidcClientForCapsule(capsule.id);
-    if (!registration) return false;
+    if (!registration) return undefined;
     if (registration.capsuleId !== capsule.id || registration.namespacePath !== "identity.oidc" ||
       !validIssuerSetting(registration.issuerUrl)) throw new Error("Invalid app sign-in registration");
     return registration.issuerUrl !== issuer;
   });
+  return { ...result, declared: true };
 }
 
 /** Required state facts are shared by Home and the app page; optional failures stay explicit. */
@@ -515,6 +543,7 @@ async function readAppOverview(
   options?: { readonly owner?: AppAccess; readonly includeDrift?: boolean; readonly projection?: "home" | "installed" },
 ): Promise<{
   view: Omit<CapsuleAppView, "version">;
+  signIn: ManagedSignInCheck;
   linkedApps: ReadonlyMap<string, Capsule>;
   destroyIds?: Optional<
     Awaited<
@@ -733,6 +762,7 @@ async function readAppOverview(
   };
   return {
     view,
+    signIn,
     linkedApps: links.value?.apps ?? new Map(),
     ...(destroyIds ? { destroyIds } : {}),
   };
