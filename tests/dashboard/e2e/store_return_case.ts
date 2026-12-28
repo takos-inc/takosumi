@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
+import { PORTABLE_SESSION_COOKIE, PORTABLE_SOURCE_COMMIT } from "./fixture-data.ts";
 
 const PAGE_SIZE = 24;
 const listPath = (server: "alpha" | "beta") => `/tcs-fixture/${server}/tcs/v2/listings`;
@@ -178,6 +179,7 @@ export function registerStoreReturnCases(mode: string): void {
       });
       const writes: string[] = [];
       const posts: unknown[] = [];
+      const resolutions: Array<{ method: string; url: string; body: unknown; cookie: string | null; contentType: string | null; client: string | null }> = [];
       const reads: string[] = [];
       let failKnown = false;
       const ids = variant === "pair" ? [id, unknownId] : [id];
@@ -219,6 +221,13 @@ export function registerStoreReturnCases(mode: string): void {
         posts.push(route.request().postDataJSON());
         return route.fulfill({ status: 422, json: { error: { code: "fixture_stop", message: "No install was accepted." } } });
       });
+      await page.route(url => url.pathname === "/api/v1/source-ref-resolutions", async route => {
+        const request = route.request();
+        resolutions.push({ method: request.method(), url: request.url(), body: request.postDataJSON(),
+          cookie: await request.headerValue("cookie"), contentType: await request.headerValue("content-type"),
+          client: await request.headerValue("takosumi-client") });
+        return route.fallback();
+      });
       // The Store checks only remembered, owner-scoped attempts. Home no
       // longer mounts receipt tiles or reads local install pointers.
       await page.goto("/new", { waitUntil: "domcontentloaded" });
@@ -237,11 +246,31 @@ export function registerStoreReturnCases(mode: string): void {
       await expect(page).toHaveURL(/\/new$/u);
       if (variant === "reload") await page.reload({ waitUntil: "domcontentloaded" });
       else expect(await page.locator("html").getAttribute("data-same-install-document")).toBe("yes");
-      return { id, unknownId, reads, writes, posts };
+      expect(writes).toEqual([]);
+      expect(posts).toEqual([]);
+      expect(resolutions).toEqual([]);
+      return { id, unknownId, reads, writes, posts, resolutions, origin };
+    }
+
+    function expectDifferentRepositoryInstall(result: Awaited<ReturnType<typeof verifiedAttemptThenStore>>) {
+      const { writes, posts, resolutions, origin } = result;
+      expect(resolutions).toHaveLength(1);
+      expect(resolutions[0]).toMatchObject({
+        method: "POST", url: `${origin}/api/v1/source-ref-resolutions`,
+        body: { url: "https://github.com/store-return-alpha/app-02" },
+        contentType: "application/json", client: "takosumi-dashboard",
+      });
+      expect(resolutions[0]?.cookie).toContain(PORTABLE_SESSION_COOKIE);
+      expect(posts).toHaveLength(1);
+      expect(posts[0]).toMatchObject({
+        mode: "attempt", source: { url: "https://github.com/store-return-alpha/app-02", ref: PORTABLE_SOURCE_COMMIT },
+      });
+      expect(writes).toEqual(["POST /api/v1/source-ref-resolutions", "POST /api/v1/install-plans"]);
     }
 
     test("a known attempt outage holds its own Store app but leaves another repository installable", async ({ page, baseURL }) => {
-      const { writes, posts } = await verifiedAttemptThenStore(page, baseURL, "different");
+      const result = await verifiedAttemptThenStore(page, baseURL, "different");
+      const { writes, posts } = result;
       const saved = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
       const other = page.locator('[data-tcs-listing-id="fixture/app-02"]').first();
       await expect(saved.getByTestId("store-check-install-status")).toBeVisible();
@@ -250,21 +279,21 @@ export function registerStoreReturnCases(mode: string): void {
       await saved.getByTestId("store-check-install-status").click();
       await expect(page.getByTestId("install-activity-unavailable")).toBeVisible();
       expect(posts).toEqual([]);
+      expect(writes).toEqual([]);
       await page.getByRole("link", { name: "Back to Store" }).click();
       await other.locator(".tcs-card-open").click();
       expect(posts).toEqual([]);
+      expect(writes).toEqual([]);
       await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
       await expect.poll(() => posts.length).toBe(1);
-      expect(posts[0]).toMatchObject({
-        mode: "attempt", source: { url: "https://github.com/store-return-alpha/app-02" },
-      });
-      expect(writes).toEqual(["POST /api/v1/install-plans"]);
+      expectDifferentRepositoryInstall(result);
     });
 
     test("a slow known status does not delay a different Store repository", async ({ page, baseURL }) => {
       const hold = Promise.withResolvers<void>();
       try {
-        const { id, reads, writes, posts } = await verifiedAttemptThenStore(page, baseURL, "different", hold.promise);
+        const result = await verifiedAttemptThenStore(page, baseURL, "different", hold.promise);
+        const { id, reads, writes, posts } = result;
         await expect.poll(() => reads).toEqual([id, id]);
         const first = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
         await expect(first.getByTestId("store-check-install-status")).toBeVisible();
@@ -274,10 +303,10 @@ export function registerStoreReturnCases(mode: string): void {
         await expect(next.locator(".tcs-card-actions button")).toHaveCount(0);
         await detail.click();
         expect(posts).toEqual([]);
+        expect(writes).toEqual([]);
         await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
         await expect.poll(() => posts.length).toBe(1);
-        expect(posts[0]).toMatchObject({ source: { url: "https://github.com/store-return-alpha/app-02" } });
-        expect(writes).toEqual(["POST /api/v1/install-plans"]);
+        expectDifferentRepositoryInstall(result);
       } finally {
         hold.resolve();
       }
