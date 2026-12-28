@@ -57,8 +57,8 @@ import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.t
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, previewRetryChange, retryPlanForRun } from "../../lib/run-retry.ts";
 import { needsInstallRetryContext } from "../../lib/initial-plan-retry.ts";
-import { initialRetryScope, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
-import InitialRetryButton from "../../components/run/InitialRetryButton.tsx";
+import { initialRetryScope, needsRecoveryQuote, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
+import InitialRetryButton, { RetryTermsUnavailable } from "../../components/run/InitialRetryButton.tsx";
 import { AppExecutionReviewCancelled } from "../../lib/app-execution-review.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
 import { appPageHref } from "../../lib/app-url.ts";
@@ -1390,9 +1390,9 @@ export default function InstallExecution(props: Props) {
   // Reopening a failed sheet may quote work. Only a click can start it.
   const [retryContext, { refetch: reloadRetryContext }] = createResource(() => {
     const current = runLatest();
-    return isInstall() && current?.status === "failed" && !!current.sourceSnapshotId &&
-      !!current.compatibilityReportId && !applyRequiresRecovery() && !planBillingDenied() &&
-      (current.type === "plan" && current.baseStateGeneration === 0 ||
+    return isInstall() && current?.status === "failed" && !applyRequiresRecovery() && !planBillingDenied() &&
+      (current.type === "plan" && current.baseStateGeneration === 0 &&
+        !!current.sourceSnapshotId && !!current.compatibilityReportId ||
         needsInstallRetryContext(current))
       ? readScope() : false;
   }, async (scope) => {
@@ -1409,7 +1409,11 @@ export default function InstallExecution(props: Props) {
       <Show when={!retryContext.error} fallback={
         <Button type="button" variant="secondary" onClick={() => void reloadRetryContext()}>{t("common.retry")}</Button>
       }>
-        <Show when={pricedRetry()} keyed fallback={fallback()}>
+        <Show when={pricedRetry()} keyed fallback={
+          <Show when={needsRecoveryQuote(runLatest(), readyOrUndefined(retryContext)?.app)} fallback={fallback()}>
+            <RetryTermsUnavailable refresh={() => reloadRetryContext()} />
+          </Show>
+        }>
           {(scope) => <InitialRetryButton scope={scope} busy={restarting()} blocked={discarding() || !ownsRead(readScope())}
             failed={() => Boolean(error())} submit={retryFailedInstall} />}
         </Show>

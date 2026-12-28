@@ -1982,7 +1982,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
   // What "Review again" would plan for the server's primary problem, so a
   // re-plan of the installed version is labelled as such, not as a retry of
   // a change the failed plan never recorded.
-  const [retryPreview] = createResource(
+  const [retryPreview, { refetch: refetchRetryPreview }] = createResource(
     () => {
       const view = app();
       const problem = view && primaryProblem(view);
@@ -2008,11 +2008,11 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       const [runId] = JSON.parse(key) as [string];
       const inst = capsule();
       if (!inst) return undefined;
-      const [{ previewRetryChange, initialRetryScope }, run] = await Promise.all([
+      const [{ previewRetryChange, initialRetryScope, needsRecoveryQuote }, run] = await Promise.all([
         loadSecondaryActions(), getRun(runId, { cache: "no-store" }),
       ]);
       const change = await previewRetryChange(run, inst);
-      return { ...change, initial: initialRetryScope(run, inst) };
+      return { ...change, initial: initialRetryScope(run, inst), quoteRequired: needsRecoveryQuote(run, inst) };
     },
   );
   const initialRetry = () => {
@@ -2021,6 +2021,16 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     if (initial && isOwner() && view?.primaryAction === "retry" && appPrimaryAllowed(appRole(), view) &&
       primaryProblem(view)?.runId === initial.runId && view.capsuleId === initial.capsuleId &&
       view.workspaceId === initial.workspaceId) return initial;
+  };
+  const retryTermsUnavailable = () => {
+    const view = app();
+    const inst = capsule();
+    if (view?.primaryAction !== "retry" || !inst || !isOwner() || initialRetry()) return false;
+    const problem = primaryProblem(view);
+    if (!problem?.runId) return false;
+    if (retryPreview.state === "ready") return retryPreview()?.quoteRequired === true;
+    return retryPreview.state === "errored" && problem.runType === "apply" &&
+      inst.currentStateGeneration === 1 && Boolean(inst.operatorApprovalRequired || inst.customerApprovalRequired);
   };
   const retryCandidate = () => {
     const view = app();
@@ -2436,7 +2446,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         }
         return;
       case "retry":
-        if (revisionRetry() || initialRetry() || retryPreview.loading) openSection("attention");
+        if (revisionRetry() || initialRetry() || retryPreview.loading || retryTermsUnavailable()) openSection("attention");
         else void retry(step.problem);
         return;
       case "retry_screen":
@@ -2755,10 +2765,16 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                     revisionRetry={revisionRetry()}
                     initialRetry={initialRetry()}
                     checkingRetry={retryPreview.loading}
+                    retryTermsUnavailable={retryTermsUnavailable()}
                     actions={{
                       retry,
                       recheckRetry: () => {
-                        if (ownsPage() && !reviewBusy()) recheck();
+                        if (!ownsPage() || reviewBusy()) return;
+                        if (retryTermsUnavailable()) {
+                          void Promise.allSettled([refetchContext(), refetchApp()]).then(() => {
+                            if (ownsPage() && !reviewBusy() && retryTermsUnavailable()) void refetchRetryPreview();
+                          });
+                        } else recheck();
                       },
                       retryScreen: (problem) => void retryScreen(problem),
                       fixConnection,

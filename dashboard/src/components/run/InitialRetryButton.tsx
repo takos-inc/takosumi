@@ -8,6 +8,20 @@ import {
   type InitialRetryOffer, type InitialRetryScope,
 } from "../../lib/initial-retry-offer.ts";
 
+/** If the saved receipt cannot be matched, only a refresh is safe. */
+export function RetryTermsUnavailable(props: { readonly refresh: () => unknown }) {
+  return (
+    <div class="run-retry-offer" role="status" data-testid="retry-terms-unavailable">
+      <Show when={reviewCanBeAccepted()} fallback={<p>{t("run.retryReadOnly")}</p>}>
+        <p>{t("run.retryPricingFailed")}</p>
+        <Button type="button" variant="secondary" onClick={() => void props.refresh()}>
+          {t("run.retryPricingRefresh")}
+        </Button>
+      </Show>
+    </div>
+  );
+}
+
 export default function InitialRetryButton(props: {
   readonly scope: InitialRetryScope;
   readonly busy: boolean;

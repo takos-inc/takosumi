@@ -21,7 +21,7 @@ import type {
   RunType,
 } from "../../lib/control-api-core.ts";
 import type { RevisionRetry, RetryRevisionOffer } from "./revision-offers.ts";
-import InitialRetryButton from "../../components/run/InitialRetryButton.tsx";
+import InitialRetryButton, { RetryTermsUnavailable } from "../../components/run/InitialRetryButton.tsx";
 import type { InitialRetryOffer, InitialRetryScope } from "../../lib/initial-retry-offer.ts";
 import {
   appVersionChangeBusy,
@@ -144,6 +144,7 @@ export default function AppAttentionSection(props: {
   readonly revisionRetry?: RevisionRetry;
   readonly initialRetry?: InitialRetryScope;
   readonly checkingRetry?: boolean;
+  readonly retryTermsUnavailable?: boolean;
   readonly actions: AttentionActions;
 }): JSX.Element {
   const app = () => props.app;
@@ -420,6 +421,9 @@ export default function AppAttentionSection(props: {
             </Match>
             <Match when={retry()?.status === "checking" || (isPrimary(problem, "retry") && props.checkingRetry)}>
               <p role="status">{t("app.version.checkingCost")}</p>
+            </Match>
+            <Match when={isPrimary(problem, "retry") && props.retryTermsUnavailable}>
+              <RetryTermsUnavailable refresh={props.actions.recheckRetry} />
             </Match>
             <Match when={refusal()}>
               {(failed) => <>

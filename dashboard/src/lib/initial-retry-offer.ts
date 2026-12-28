@@ -24,6 +24,15 @@ export type InitialRetryOffer = InitialRetryScope & (
   | { readonly kind: "existing"; readonly existingPlanRunId: string }
 );
 
+/** A partially applied first install with an execution payer must never ask for
+ * a second price after the user clicks a generic retry. Missing terms block it. */
+export function needsRecoveryQuote(run: Run | undefined, capsule: Capsule | undefined): boolean {
+  return run?.type === "apply" && run.status === "failed" &&
+    run.executionEvidence?.outcome === "provider_failed_state_persisted" &&
+    !!capsule && capsule.currentStateGeneration <= 1 &&
+    Boolean(capsule.operatorApprovalRequired || capsule.customerApprovalRequired);
+}
+
 export function initialRetryScope(run: Run, capsule: Capsule | undefined): InitialRetryScope | undefined {
   if (!capsule || !run.sourceSnapshotId?.trim() ||
     (capsule.operatorApprovalRequired === true) === (capsule.customerApprovalRequired === true) ||

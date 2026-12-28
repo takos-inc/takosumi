@@ -20,8 +20,8 @@ import {
   Suspense,
 } from "solid-js";
 import type { Capsule, Run } from "../../lib/control-api-core.ts";
-import { initialRetryScope, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
-import InitialRetryButton from "../../components/run/InitialRetryButton.tsx";
+import { initialRetryScope, needsRecoveryQuote, sameRetryScope, type InitialRetryOffer } from "../../lib/initial-retry-offer.ts";
+import InitialRetryButton, { RetryTermsUnavailable } from "../../components/run/InitialRetryButton.tsx";
 import type { RunCostDisplayState } from "../../lib/run-cost.ts";
 import type { CostSummaryProps } from "../../components/run/CostSummary.tsx";
 import type { ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
@@ -415,21 +415,25 @@ export default function RunApprovalPanel(props: RunApprovalPanelProps) {
           }
         >
           <Show when={retryScope()} keyed fallback={
-            <Button
-              ref={(el: HTMLButtonElement) => {
-                props.actionRefs.retryPlan = el;
-              }}
-              variant="secondary"
-              type="button"
-              disabled={props.restartFailedInitialPlan.busy()}
-              busy={props.retryPlan.busy()}
-              onPointerEnter={props.preloadRetryActions}
-              onFocus={props.preloadRetryActions}
-              onTouchStart={props.preloadRetryActions}
-              onClick={() => void props.retryPlan.run()}
-            >
-              {t("run.retryPlan")}
-            </Button>
+            <Show when={needsRecoveryQuote(r(), props.retryCapsule())} fallback={
+              <Button
+                ref={(el: HTMLButtonElement) => {
+                  props.actionRefs.retryPlan = el;
+                }}
+                variant="secondary"
+                type="button"
+                disabled={props.restartFailedInitialPlan.busy()}
+                busy={props.retryPlan.busy()}
+                onPointerEnter={props.preloadRetryActions}
+                onFocus={props.preloadRetryActions}
+                onTouchStart={props.preloadRetryActions}
+                onClick={() => void props.retryPlan.run()}
+              >
+                {t("run.retryPlan")}
+              </Button>
+            }>
+              <RetryTermsUnavailable refresh={props.refetchCapsule} />
+            </Show>
           }>
             {(scope) => (
               <InitialRetryButton

@@ -30,7 +30,7 @@ import {
   type Run,
 } from "./control-api.ts";
 import { initialPlanRetryReport } from "./initial-plan-retry.ts";
-import { initialRetryKey, offerMatches, type InitialRetryOffer } from "./initial-retry-offer.ts";
+import { initialRetryKey, needsRecoveryQuote, offerMatches, type InitialRetryOffer } from "./initial-retry-offer.ts";
 import { randomUuid } from "./random-uuid.ts";
 import {
   getOrCreateRevisionPlanAttempt,
@@ -209,6 +209,9 @@ export async function retryPlanForRun(
   executionReview?: Pick<AppExecutionReviewRequest<unknown>, "confirm">,
   inlineOffer?: InitialRetryOffer | { readonly kind: "revision"; readonly ref: string },
 ): Promise<string | undefined> {
+  if (needsRecoveryQuote(run, capsule) && (!inlineOffer || inlineOffer.kind === "revision")) {
+    throw new ControlApiError(409, "app_execution_review_changed", "Review the execution destination and cost again.");
+  }
   const change = await previewRetryChange(run, capsule, api, isCurrent,
     inlineOffer?.kind === "revision" ? undefined : inlineOffer);
   if (isCurrent && !isCurrent()) return undefined;

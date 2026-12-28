@@ -6257,10 +6257,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(issue).toHaveCount(0);
       expect(f.mutations).toEqual(mutations);
     });
-    for (const [provider, entry] of [
-      ["operator", "install"], ["customer", "install"], ["operator", "app"], ["operator", "history"],
+    for (const [provider, entry, missingSource] of [
+      ["operator", "install", false], ["customer", "install", false],
+      ["operator", "app", false], ["operator", "history", false],
+      ["operator", "app", true], ["operator", "install", true], ["operator", "history", true],
     ] as const) {
-    test(`partial install shows ${provider} terms inline on ${entry} and requests only the remaining review`, async ({ page }) => {
+    test(missingSource
+      ? `partial install blocks a generic paid retry without a snapshot on ${entry}`
+      : `partial install shows ${provider} terms inline on ${entry} and requests only the remaining review`, async ({ page }) => {
       const f = await detailFixture(page, base);
       const path = "/api/v1/state-versions/sv_inline/rollback-plan-if-current";
       const id = `aer_1766800000000_${"a".repeat(32)}_${"b".repeat(64)}`;
@@ -6276,7 +6280,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       } }));
       await page.route(`**/api/v1/runs/${applyId}`, (route) => route.fulfill({ json: { run: {
         id: applyId, planRunId: planId, capsuleId: capId, workspaceId: "ws_alpha", type: "apply",
-        status: "failed", sourceSnapshotId: "snap_inline", compatibilityReportId,
+        status: "failed", sourceSnapshotId: missingSource ? undefined : "snap_inline", compatibilityReportId,
         createdAt: now, createdBy: "portable-e2e", errorCode: "runner_apply_failed",
         executionEvidence: {
           format: "takosumi.run-execution-evidence/v1", action: "apply", outcome: "provider_failed_state_persisted",
@@ -6306,6 +6310,18 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       f.failRetry(true);
       if (entry === "app") await page.goto(`/apps/${capId}#attention`);
       if (entry === "history") await page.goto(`/runs/${applyId}`);
+      if (missingSource) {
+        const notice = page.getByTestId("retry-terms-unavailable");
+        await expect(notice).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByRole("button", { name: /^(Retry installation|Review changes again|Try again)$/u })).toHaveCount(0);
+        const before = [...f.mutations];
+        await notice.getByRole("button").click();
+        await expect(notice).toBeVisible();
+        expect(approvals).toEqual([]);
+        expect(quotes).toEqual([]);
+        expect(f.mutations).toEqual(before);
+        return;
+      }
       const card = page.getByTestId("initial-retry-offer");
       await expect(card).toContainText("Nothing will be applied yet", { timeout: 15_000 });
       await expect(card).toContainText(paid ? "Takoserver" : "Connected Cloud");

@@ -498,6 +498,10 @@ describe("retryPlanForRun", () => {
   test("a partial install quote needs the current receipt and cannot follow a new owner, version or source", async () => {
     const scope = initialRetryScope(partialApply, partialApp)!;
     expect(scope.partialStateVersionId).toBe(firstApplyState.id);
+    const noTerms = recorder({ [firstInstallPlan.id]: firstInstallPlan }, firstApplyState);
+    await expect(retryPlanForRun({ ...partialApply, sourceSnapshotId: undefined }, partialApp, noTerms.api))
+      .rejects.toMatchObject({ code: "app_execution_review_changed" });
+    expect(noTerms.calls).toEqual([]);
     const evidence = partialApply.executionEvidence!;
     for (const change of [
       { executionEvidence: undefined }, { errorCode: "runner_mutation_indeterminate" },
