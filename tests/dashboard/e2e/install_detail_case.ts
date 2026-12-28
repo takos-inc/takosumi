@@ -4472,7 +4472,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(consent).toContainText("up to another $0.10");
       await expect(consent.getByRole("button")).toHaveCount(1);
       await expect(consent.getByRole("button")).toHaveAccessibleDescription(/compatibility checks.*Installing the app costs/u);
-      await expect(consent).toContainText("$2 monthly fee per organization");
+      await expect(consent).toContainText("$2 monthly fee is charged once per organization");
       expect(f.attempts.log.creates).toHaveLength(0);
       expect(posted).toHaveLength(0);
       priceReviewId = "price-review-2";
@@ -4671,6 +4671,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         }
         await expect(install).toBeEnabled();
         await expect(price).toContainText("Only new resources are created automatically");
+        const rates = price.locator("summary");
+        await rates.click();
+        await expect(price).toContainText("Preparation and installation each cost up to $0.10");
+        await expect(price).toContainText("$2 monthly fee is charged once per organization");
+        expect((await price.innerText()).match(/\$0\.01/gu)).toHaveLength(1);
+        await rates.click();
         const disclosure = price.getByTestId("install-installer-mcp-consent");
         if (withMcp) {
           await expect(disclosure).toContainText("this app through MCP");
@@ -4680,6 +4686,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(install).toHaveCount(0);
         await expect(disclosure).toHaveCount(0);
         await expect(price).toContainText("Choose where to install after setup");
+        await expect(price.getByRole("button", { name: "Start installation (up to $0.20)" }))
+          .toHaveAccessibleDescription(/On Takoserver.*hosting is billed separately by the provider you select/i);
         await expect(price.getByRole("button", { name: "Start installation (up to $0.20)" })).toBeEnabled();
         expect(f.attempts.log.creates).toHaveLength(0);
         await price.getByRole("button", { name: "Use Takoserver" }).click();

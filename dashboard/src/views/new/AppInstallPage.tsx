@@ -1822,8 +1822,8 @@ export default function AppInstallPage(props: {
                     </Show>
                     <details class="wb-disclosure">
                       <summary>{t("installStore.executionCostDetails")}</summary>
-                      <Show when={offer().createWhenReady}><p>{t("installStore.combinedCap")}</p></Show>
-                      <p>{t("installStore.runnerOperatorCost")}</p>
+                      <Show when={offer().createWhenReady}><p>{t("installStore.installPriceParts")}</p></Show>
+                      <p>{t("installStore.planSharedBase")}</p>
                     </details>
                     <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
                       <Button type="button" variant="primary" busy={verifyingInstalled()} disabled={!canStartInstall() || verifyingInstalled()}
