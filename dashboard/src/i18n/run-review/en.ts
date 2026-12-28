@@ -64,6 +64,8 @@ export const enRunReview: Record<keyof typeof jaRunReview, string> = {
   "installStore.planBlocked": "This can't be installed",
   "installStore.planBlockedHint": "Check the policy or the change details.",
   "installStore.planMissing": "We couldn't confirm that the review started.",
+  "installStore.progress.existingChanges": "This installation changes existing resources ({count}).",
+  "installStore.progress.installWithChanges": "Install with changes",
   "installStore.progress.externalChanges": "This creates {count} resources. Your provider may charge for them.",
   "installStore.progress.finalizingHuman": "Almost ready to open…",
   "installStore.progress.installReviewed": "Confirm and install",

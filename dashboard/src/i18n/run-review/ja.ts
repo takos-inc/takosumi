@@ -62,6 +62,8 @@ export const jaRunReview = {
   "installStore.planBlocked": "この内容はインストールできません",
   "installStore.planBlockedHint": "ポリシーまたは変更内容の詳細を確認してください。",
   "installStore.planMissing": "変更の確認を開始できたか確認できませんでした。",
+  "installStore.progress.existingChanges": "インストールすると、接続先にある既存のリソースを{count}件変更します。",
+  "installStore.progress.installWithChanges": "変更してインストール",
   "installStore.progress.externalChanges": "接続先でリソースを{count}件作成します。利用料がかかる場合があります。",
   "installStore.progress.finalizingHuman": "もうすぐ開けます…",
   "installStore.progress.installReviewed": "この内容でインストール",

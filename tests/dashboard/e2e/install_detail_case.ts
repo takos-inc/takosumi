@@ -2939,6 +2939,23 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(writes).not.toContain(applyMutation);
     });
 
+    test("an install that would modify existing resources stops before applying even at zero cost", async ({ page }) => {
+      const fixture = await detailFixture(page, base, false, false, "rated_zero");
+      await page.route("**/api/v1/runs/" + planId, route => route.fulfill({ json: { run: {
+        id: planId, workspaceId: "ws_alpha", capsuleId: capId, type: "plan", status: "succeeded",
+        baseStateGeneration: 0, summary: { add: 0, change: 1, destroy: 0 },
+        planResources: [{ address: "terraform_data.note", type: "terraform_data", actions: ["update"] }],
+        policyStatus: "pass", createdBy: "sub_portable_e2e", createdAt: now,
+      } } }));
+      await page.goto(sourceUrl);
+      await page.getByRole("button", { name: "Install", exact: true }).click();
+      const review = planReview(page);
+      await expect(review.getByText("Terraform Data", { exact: true })).toBeVisible();
+      await expect(review.getByTestId("install-existing-changes")).toContainText("changes existing resources (1)");
+      await expect(review.getByRole("button", { name: "Install with changes", exact: true })).toBeEnabled();
+      expect(fixture.mutations).not.toContain(applyMutation);
+    });
+
     test("1-tap install auto-applies a free clean plan and completes on the same screen", async ({ page, context }) => {
       await page.clock.install();
       const f = await detailFixture(page, base);

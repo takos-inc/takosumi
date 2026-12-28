@@ -431,6 +431,26 @@ export function reviewSummary(
   return recorded;
 }
 
+// A foreground install on the owner's execution destination may still
+// reach the browser on older hosts. A change count alone cannot prove that
+// the click applies only to new resources. Leave other Plans in review.
+export function isInitialCreation(
+  run: Pick<Run, "type" | "baseStateGeneration" | "origin" | "summary" | "planResources"> | undefined,
+): boolean {
+  if (!run || run.type !== "plan" || run.baseStateGeneration !== 0 || run.origin !== undefined) return false;
+  const totals = reviewSummary(run);
+  if (!totals || totals.change !== 0 || totals.destroy !== 0 || !Array.isArray(run.planResources)) return false;
+  const addresses = new Set<string>();
+  for (const resource of run.planResources) {
+    if (typeof resource.address !== "string" || !resource.address.trim() || addresses.has(resource.address) ||
+      typeof resource.type !== "string" || !resource.type.trim() || resource.importing !== undefined ||
+      resource.moved !== undefined || resource.unverified !== undefined || resource.actions.length !== 1 ||
+      (resource.actions[0] !== "create" && resource.actions[0] !== "no-op")) return false;
+    addresses.add(resource.address);
+  }
+  return true;
+}
+
 /**
  * Whether applying needs the explicit "I reviewed these changes" check: any
  * removal (a destroy Plan or a review opened to uninstall), unknown counts,
@@ -1215,6 +1235,7 @@ export default function InstallExecution(props: Props) {
     return read ? runCostDisplayState(read) : undefined;
   };
   const isInstall = () => (props.purpose ?? "install") === "install";
+  const modifiesExisting = () => isInstall() && planReady() && !destructive() && (summary()?.change ?? 0) > 0;
   const pendingPlan = createMemo(() => {
     const plan = runLatest();
     if (plan?.type !== "plan" || plan.status !== "queued" || !plan.workspaceId ||
@@ -1255,7 +1276,7 @@ export default function InstallExecution(props: Props) {
         runId() === props.planRunId &&
         isInstall() &&
         planReady() &&
-        runLatest()?.type === "plan" &&
+        isInitialCreation(runLatest()) &&
         !destructive() &&
         !hasReplace() &&
         !props.blockedReason &&
@@ -1689,6 +1710,11 @@ export default function InstallExecution(props: Props) {
                   (reviewedPlanRunId() || current().status === "waiting_approval")}>
                   {props.reviewContext?.(current())}
                 </Show>
+                <Show when={modifiesExisting()}>
+                  <p class="iv-setup-note" role="status" data-testid="install-existing-changes">
+                    {t("installStore.progress.existingChanges", { count: String(summary()!.change) })}
+                  </p>
+                </Show>
                 <Show when={props.backgroundReview && isInstall() && planReady() && (summary()?.add ?? 0) > 0}>
                   <p class="iv-muted" data-testid="install-provider-review">
                     {t("installStore.progress.externalChanges", { count: String(summary()!.add) })}
@@ -1787,6 +1813,7 @@ export default function InstallExecution(props: Props) {
                     >
                       {!isRemoval() && costIsBlocked()
                         ? t("run.deployBlocked")
+                        : modifiesExisting() ? t("installStore.progress.installWithChanges")
                         : t(props.backgroundReview && isInstall() ? "installStore.progress.installReviewed" : copy().allow)}
                     </Button>
                     {discardButton()}

@@ -530,6 +530,28 @@ test("a review refuses contradictory change totals and preserves verified no-op 
   expect(reviewNeedsConfirmation(view(["create"], 1), "install")).toBe(false);
 });
 
+test("a foreground install only continues for a fully known first creation", async () => {
+  const { isInitialCreation } = await import(resolve(root, "dashboard/src/views/new/InstallExecution.tsx"));
+  const resource = { address: "terraform_data.note", type: "terraform_data", actions: ["create"] };
+  const noop = { ...resource, address: "terraform_data.same", actions: ["no-op"] };
+  const plan = { type: "plan", baseStateGeneration: 0,
+    summary: { add: 1, change: 0, destroy: 0 }, planResources: [resource] };
+  expect(isInitialCreation(plan)).toBe(true);
+  expect(isInitialCreation({ ...plan, planResources: [resource, noop] })).toBe(true);
+  expect(isInitialCreation({ ...plan, summary: { ...plan.summary, add: 0 }, planResources: [] })).toBe(true);
+  for (const override of [
+    { type: "destroy_plan" }, { baseStateGeneration: 1 }, { baseStateGeneration: undefined },
+    { origin: { kind: "rollback" } }, { planResources: undefined }, { planResources: [] },
+    { planResources: [resource, resource], summary: { ...plan.summary, add: 2 } },
+    { planResources: [{ ...resource, actions: ["update"] }], summary: { add: 0, change: 1, destroy: 0 } },
+    ...[{ importing: true }, { moved: true }, { unverified: true }, { type: "" }, { address: " " },
+      { actions: ["create", "forget"] }, { actions: ["create", "delete"] }]
+      .map((change) => ({ planResources: [{ ...resource, ...change }] })),
+  ]) {
+    expect(isInitialCreation({ ...plan, ...override })).toBe(false);
+  }
+});
+
 test("a removal always needs the explicit confirmation, and zero deletions on it are unknown", async () => {
   const { reviewNeedsConfirmation, reviewSummary } = await import(
     resolve(root, "dashboard/src/views/new/InstallExecution.tsx")
