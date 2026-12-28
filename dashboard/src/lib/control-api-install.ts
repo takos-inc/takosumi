@@ -509,7 +509,8 @@ export async function resolveStableSourceTag(
   }
   try {
     return await controlFetch<StableSourceTagResolutionResponse>(
-      `${BASE}/source-ref-resolutions${query({ url: safeUrl })}`,
+      `${BASE}/source-ref-resolutions`,
+      options,
     );
   } catch (error) {
     if (!isMissingControlRoute(error)) throw error;

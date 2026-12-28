@@ -1,6 +1,11 @@
 import type { ConnectionScopeHints } from "takosumi-contract/connections";
-import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
 import { isIpv4Literal, parseIpv6 } from "takosumi-contract/reference/ip-classification";
+import {
+  assertHostNotBlocked,
+  BlockedHostError,
+} from "takosumi-contract/reference/host-blocklist";
+
+const MAX_REPOSITORY_URL_LENGTH = 2048;
 
 /** Provider-owned, non-secret settings for Git source credential drivers. */
 export interface GitProviderSettings {
@@ -27,35 +32,74 @@ export function gitProviderSettings(
 }
 
 /**
- * Normalized `host[:port]` a Git source credential is bound to, parsed from an
- * public HTTPS URL. The HTTPS askpass script answers ANY host's credential prompt,
- * so a connection may only ever be minted for the host it declares: without
- * that binding a Source pointed at an attacker-controlled host would make the
- * runner hand the stored PAT to that host.
+ * Validates and parses a public HTTPS Git repository URL against the canonical
+ * SSRF policy: `https:` only, no whitespace/control characters/backslashes, no
+ * embedded userinfo/query/fragment, FQDN public host only, and blocked-host
+ * rejection via {@link assertHostNotBlocked}.
  */
-export function gitHostScope(url: string | undefined): string | undefined {
-  return publicGitHttpsRepositoryUrl(url)?.host.toLowerCase();
-}
-
-/** Exact public repository URL accepted before a credential-bearing probe. */
-export function publicGitHttpsRepositoryUrl(url: string | undefined): URL | undefined {
+export function parsePublicHttpsGitRepositoryUrl(
+  url: string | undefined,
+): URL | undefined {
   const trimmed = typeof url === "string" ? url.trim() : "";
-  if (!trimmed || trimmed.length > 2048 || /[\s\0-\x1f\x7f\\]/u.test(trimmed)) return undefined;
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_REPOSITORY_URL_LENGTH ||
+    /[\u0000-\u001f\u007f\s\\?#]/u.test(trimmed)
+  ) {
+    return undefined;
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
     return undefined;
   }
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password ||
-    parsed.search || parsed.hash || parsed.pathname === "/" ||
-    !parsed.hostname.includes(".") || parsed.hostname.endsWith(".") ||
-    isIpv4Literal(parsed.hostname) || parseIpv6(parsed.hostname.replace(/^\[|\]$/gu, "")) !== null ||
-    /(?:^|\.)(?:localhost|local|localdomain|internal|intranet|lan|corp|home|svc|cluster\.local|home\.arpa)$/u.test(parsed.hostname)) return undefined;
-  try { assertHostNotBlocked(parsed.hostname, "Git repository host"); }
-  catch { return undefined; }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0 ||
+    parsed.pathname === "/"
+  ) {
+    return undefined;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host.length === 0 ||
+    host.endsWith(".") ||
+    !host.includes(".") ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".home.arpa") ||
+    isIpv4Literal(host) || parseIpv6(host.replace(/^\[|\]$/gu, "")) !== null ||
+    /(?:^|\.)(?:localdomain|intranet|lan|corp|home|svc)$/u.test(host)
+  ) {
+    return undefined;
+  }
+  try {
+    assertHostNotBlocked(host, "Git repository URL host");
+  } catch (error) {
+    if (error instanceof BlockedHostError) return undefined;
+    throw error;
+  }
   return parsed;
 }
+
+/**
+ * Normalized `host[:port]` a Git source credential is bound to, parsed from a
+ * validated public HTTPS URL. The HTTPS askpass script answers ANY host's
+ * credential prompt, so a connection may only ever be minted for the host it
+ * declares: without that binding a Source pointed at an attacker-controlled
+ * host would make the runner hand the stored PAT to that host.
+ */
+export function gitHostScope(url: string | undefined): string | undefined {
+  return parsePublicHttpsGitRepositoryUrl(url)?.host.toLowerCase();
+}
+
+export const publicGitHttpsRepositoryUrl = parsePublicHttpsGitRepositoryUrl;
 
 function stringSetting(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0

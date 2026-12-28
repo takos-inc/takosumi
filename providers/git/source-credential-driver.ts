@@ -45,10 +45,13 @@ export const verifyGitHttps: SourceCredentialVerifyDriver = async ({
   }
   // URL construction keeps the credential on the already-approved origin.
   const probeUrl = new URL(repoUrl.href);
-  probeUrl.pathname = `${repoUrl.pathname.replace(/\/$/, "")}/info/refs`;
+  probeUrl.pathname = `${repoUrl.pathname.replace(/\/+$/u, "")}/info/refs`;
   probeUrl.search = "?service=git-upload-pack";
+  if (probeUrl.origin !== repoUrl.origin || probeUrl.protocol !== "https:") {
+    return { ok: false, detail: "invalid Git HTTPS probe origin" };
+  }
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), 8_000);
+  const timer = setTimeout(() => abort.abort(), 10_000);
   let status: number;
   try {
     status = await Promise.race([
@@ -78,7 +81,7 @@ export const verifyGitHttps: SourceCredentialVerifyDriver = async ({
   }
   return {
     ok: false,
-    detail: `git smart-http probe returned http ${status}`,
+    detail: "git smart-http probe failed (unexpected response)",
   };
 };
 

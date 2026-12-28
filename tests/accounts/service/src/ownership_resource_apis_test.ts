@@ -323,49 +323,48 @@ test("personal OAuth start and callback bind the signed owner without Workspace 
   expect((minted as Record<string, unknown>).authority).toBeUndefined();
 });
 
-test("workspace-less source ref GET requires account scope and delegates resolution", async () => {
+test("workspace-less source ref POST requires account scope, JSON body, and rejects GET", async () => {
   let resolved: string | undefined;
   const operations = { resolveStableSourceTag: async (url: string) => { resolved = url; return { tag: "v1.2.3" }; } } as unknown as ControlPlaneOperations;
-  const ctx = context("source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git", operations);
-  expect(await (await handleSourceRefResolutions(ctx, ["source-ref-resolutions"], "GET"))?.json()).toEqual({ tag: "v1.2.3" });
+  const getCtx = context("source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git", operations, "member", "GET");
+  const getResponse = await handleSourceRefResolutions(getCtx, ["source-ref-resolutions"], "GET");
+  expect(getResponse?.status).toBe(405);
+  expect(getResponse?.headers.get("allow")).toBe("POST");
+  expect(resolved).toBeUndefined();
+  const ctx = context("source-ref-resolutions", operations, "member", "POST", { url: "https://git.example/a.git" });
+  expect(await (await handleSourceRefResolutions(ctx, ["source-ref-resolutions"], "POST"))?.json()).toEqual({ tag: "v1.2.3" });
   expect(resolved).toBe("https://git.example/a.git");
-  expect((await handleSourceRefResolutions({ ...ctx, session: { subject: "member", appIds: ["cap_1"] } }, ["source-ref-resolutions"], "GET"))?.status).toBe(403);
+  const extraKeyCtx = context("source-ref-resolutions", operations, "member", "POST", { url: "https://git.example/a.git", extra: true });
+  expect((await handleSourceRefResolutions(extraKeyCtx, ["source-ref-resolutions"], "POST"))?.status).toBe(400);
+  const appCtx = context("source-ref-resolutions", operations, "member", "POST", { url: "https://git.example/a.git" });
+  expect((await handleSourceRefResolutions({ ...appCtx, session: { subject: "member", appIds: ["cap_1"] } }, ["source-ref-resolutions"], "POST"))?.status).toBe(403);
+});
+
+test("source ref metadata comparison requires a run-free resolver and an immutable commit", async () => {
   const commit = "a".repeat(40);
   let compared: unknown;
-  const compareOperations = { canReadStableSourceTagWithoutRun: () => true,
+  const operations = {
+    canReadStableSourceTagWithoutRun: () => true,
     resolveStableSourceTag: async (_url: string, scope: unknown) => {
-    compared = scope;
-    return { tag: "v2.0.0", commit: "b".repeat(40), currentTag: "v1.0.0", newerThanCurrent: true };
-  } } as unknown as ControlPlaneOperations;
-  const compareCtx = context(`source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=${commit}`, compareOperations);
-  expect(await (await handleSourceRefResolutions(compareCtx, ["source-ref-resolutions"], "GET"))?.json())
-    .toMatchObject({ currentTag: "v1.0.0", newerThanCurrent: true });
-  expect(compared).toEqual({ accountId: "member", currentCommit: commit });
-  const metadataCtx = context(`source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=${commit}&metadataOnly=1`, compareOperations);
-  expect((await handleSourceRefResolutions(metadataCtx, ["source-ref-resolutions"], "GET"))?.status).toBe(200);
+      compared = scope;
+      return { tag: "v2.0.0", currentTag: "v1.0.0", newerThanCurrent: true };
+    },
+  } as unknown as ControlPlaneOperations;
+  const request = (body: Record<string, unknown>, ops = operations) =>
+    handleSourceRefResolutions(context("source-ref-resolutions", ops, "member", "POST", body), ["source-ref-resolutions"], "POST");
+  expect(await (await request({ url: "https://git.example/a.git", currentCommit: commit, metadataOnly: true }))?.json())
+    .toMatchObject({ newerThanCurrent: true });
   expect(compared).toEqual({ accountId: "member", currentCommit: commit, metadataOnly: true });
-  for (const query of [
-    "metadataOnly=1", "currentCommit=main&metadataOnly=1", `currentCommit=${commit}&metadataOnly=0`,
-    `currentCommit=${commit}&metadataOnly=1&metadataOnly=1`,
-    `currentCommit=${commit}&currentCommit=${commit}&metadataOnly=1`,
-    `currentCommit=${commit}&metadataOnly=1&url=https%3A%2F%2Fgit.example%2Fb.git`,
-    `currentCommit=${commit}&metadataOnly=1&other=1`,
+  for (const body of [
+    { url: "https://git.example/a.git", metadataOnly: true },
+    { url: "https://git.example/a.git", currentCommit: "main", metadataOnly: true },
+    { url: "https://git.example/a.git", currentCommit: commit, metadataOnly: true, extra: 1 },
   ]) {
-    const invalid = context(`source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&${query}`, compareOperations);
-    expect((await handleSourceRefResolutions(invalid, ["source-ref-resolutions"], "GET"))?.status).toBe(400);
+    expect((await request(body))?.status).toBe(400);
   }
+  expect((await request({ url: "https://git.example/a.git", currentCommit: commit, metadataOnly: true },
+    { ...operations, canReadStableSourceTagWithoutRun: () => false }))?.status).toBe(409);
   expect(compared).toEqual({ accountId: "member", currentCommit: commit, metadataOnly: true });
-  const unsupported = context(`source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=${commit}&metadataOnly=1`,
-    { ...compareOperations, canReadStableSourceTagWithoutRun: () => false });
-  const refused = await handleSourceRefResolutions(unsupported, ["source-ref-resolutions"], "GET");
-  expect(refused?.status).toBe(409);
-  expect((await refused?.json()).error.code).toBe("metadata_only_unavailable");
-  expect(compared).toEqual({ accountId: "member", currentCommit: commit, metadataOnly: true });
-  const olderHost = context(`source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=${commit}&metadataOnly=1`,
-    { resolveStableSourceTag: compareOperations.resolveStableSourceTag } as ControlPlaneOperations);
-  expect((await handleSourceRefResolutions(olderHost, ["source-ref-resolutions"], "GET"))?.status).toBe(409);
-  const invalidCtx = context("source-ref-resolutions?url=https%3A%2F%2Fgit.example%2Fa.git&currentCommit=main", compareOperations);
-  expect((await handleSourceRefResolutions(invalidCtx, ["source-ref-resolutions"], "GET"))?.status).toBe(400);
 });
 
 test("workspace-less install uses only canonical personal bootstrap during the freeze", async () => {

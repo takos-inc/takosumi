@@ -6,6 +6,7 @@ import {
   type VerifyFetch,
 } from "../../../../core/adapters/vault/verify_drivers.ts";
 import {
+  gitHttpsSourceCredentialDriver,
   REFERENCE_SOURCE_CREDENTIAL_DRIVERS,
   verifyGitHttps,
   verifyGitSsh,
@@ -128,14 +129,26 @@ test("git_https: token present + no repoUrl ⇒ pending, no probe", async () => 
 
 test.each([
   "http://git.example.com/o/r.git",
+  "http://169.254.169.254/latest/meta-data/#",
+  "https://169.254.169.254/latest/meta-data/",
   "https://127.0.0.1/o/r.git",
+  "https://10.0.0.1/o/r.git",
+  "https://[::1]/o/r.git",
+  "https://git.localhost/o/r.git",
   "https://git.internal/o/r.git",
   "https://git.corp/o/r.git",
+  "https://git.home.arpa/o/r.git",
   "https://user:pass@git.example.com/o/r.git",
   "https://git.example.com/o/r.git?next=https://other.example/",
+  "https://git.example.com/o/r.git?",
   "https://git.example.com/o/r.git#fragment",
+  "https://git.example.com/o/r.git#",
+  "https://git.example.com\\@127.0.0.1/o/r.git",
   "https://git.example.com/",
 ])("git_https: unsafe repository URL is refused before token probe: %s", async (repositoryUrl) => {
+  expect(gitHttpsSourceCredentialDriver.validateRegistration({
+    kind: "source_git_https_token", scopeHints: { providerSettings: { repositoryUrl } }, values: { GIT_HTTPS_TOKEN: "DUMMY_TOKEN" },
+  }).ok).toBe(false);
   const result = await verifyGitHttps({
     connection: connection({kind: "source_git_https_token", scopeHints: {providerSettings: {repositoryUrl}}}),
     values: {GIT_HTTPS_TOKEN: "DUMMY_TOKEN"},
@@ -155,6 +168,9 @@ test("git_https: no trusted probe or a redirect error never verifies and hides r
   const result = await verifyGitHttps({...input, gitHttpsProbe: () => {throw new Error("SYNTHETIC_SECRET_IN_ERROR");}});
   expect(result.ok).toBe(false);
   expect(result.detail).not.toContain("SYNTHETIC_SECRET_IN_ERROR");
+  const status = await verifyGitHttps({...input, gitHttpsProbe: () => Promise.resolve(418)});
+  expect(status.ok).toBe(false);
+  expect(status.detail).not.toContain("418");
 });
 
 // --- git_ssh (reserved/structural) ----------------------------------------

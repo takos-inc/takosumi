@@ -11,7 +11,10 @@ import {
 } from "../connections/store.ts";
 import type { StoredSecretBlob } from "../../shared/sealed-material.ts";
 import {
+  assertRunQuotaCountsWithinLimit,
+  hasRunCountQuota,
   PLATFORM_FAULT_RUN_ERROR_CODES,
+  runQuotaCountWindow,
   type FreeTierResourceCounts,
   type RunQuotaCountWindow,
   type RunQuotaUsageCounts,
@@ -233,6 +236,7 @@ import type {
   CommitBackupRunInput,
   CommitBackupRunResult,
   BeginRestoreRunResult,
+  BeginSourceSyncRunOptions,
   BeginSourceSyncRunResult,
   CapsuleExecutionAuthority,
   CapsuleExecutionAuthorityInput,
@@ -3600,7 +3604,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
   async beginSourceSyncRun(
     run: SourceSyncRun,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
-    options?: { readonly scheduled?: boolean },
+    options?: BeginSourceSyncRunOptions,
   ): Promise<BeginSourceSyncRunResult> {
     ({ run, expectedWorkspaceManagementAuthority } = structuredClone({
       run,
@@ -3612,8 +3616,39 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         run.workspaceId,
       );
     }
+    const enforceQuota =
+      options?.runQuota !== undefined &&
+      hasRunCountQuota(options.runQuota.config) &&
+      !(
+        options.runQuota.concurrentOnly &&
+        options.runQuota.config.maxConcurrent === undefined
+      );
     return await this.#client.transaction(async (transaction) => {
       const db = this.#drizzleForClient(transaction);
+      let quotaOwnerId: string | undefined;
+      if (enforceQuota) {
+        const ownerResult = await transaction.query<{
+          readonly ownerUserId: string | null;
+        }>(
+          `select owner_user_id as "ownerUserId"
+             from takosumi_workspaces
+            where id = $1`,
+          [run.workspaceId],
+        );
+        quotaOwnerId = ownerResult.rows[0]?.ownerUserId ?? undefined;
+        if (quotaOwnerId) {
+          // Lock all workspaces owned by the same account in deterministic id
+          // order before single-workspace/source locks so concurrent webhooks
+          // across sibling workspaces cannot bypass account-wide run quotas.
+          await transaction.query(
+            `select id from takosumi_workspaces
+              where owner_user_id = $1
+              order by id
+              for update`,
+            [quotaOwnerId],
+          );
+        }
+      }
 
       // Workspace is the outer lock for a new SourceSyncRun admission. An
       // existing exact immutable row is an idempotent read and may be adopted
@@ -3685,6 +3720,54 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
             isInstallPlanSourceReservation(source)],
         );
         if (authority.rows.length !== 1) return { status: "conflict" as const };
+      }
+      // Serialize active-lane dedupe and run-quota checks under the Workspace
+      // and Source row locks so concurrent webhooks/syncs cannot create
+      // duplicate active source_sync runs or exceed run quotas.
+      if (options?.dedupeActiveLane) {
+        const runIntent = run.intent ?? "observe";
+        const activeLaneRows = await transaction.query<{
+          readonly json: unknown;
+        }>(
+          `select run_json as "json"
+             from takosumi_runs
+            where kind = $1
+              and space_id = $2
+              and source_id = $3
+              and status in ('queued', 'running')
+              and coalesce(run_json ->> 'intent', 'observe') = $4
+              and lower(coalesce(run_json ->> 'ref', '')) = lower($5)
+              and coalesce(run_json ->> 'path', '') = $6
+            order by created_at desc, id desc
+            limit 1`,
+          [
+            RUN_KIND_SOURCE_SYNC,
+            run.workspaceId,
+            run.sourceId,
+            runIntent,
+            run.ref,
+            run.path,
+          ],
+        );
+        const activeLane = parseRow(activeLaneRows.rows[0]) as
+          | StoredRunRecord
+          | undefined;
+        if (activeLane && isSourceSyncRunRecord(activeLane)) {
+          return { status: "existing" as const, run: publicStoredRun(activeLane) };
+        }
+      }
+      if (enforceQuota && options?.runQuota) {
+        const windows = runQuotaCountWindow(
+          options.runQuota.nowMs,
+          options.runQuota.config,
+        );
+        const scopeWhere = quotaOwnerId
+          ? sql`(${pgSchema.runs.workspaceId} = ${run.workspaceId} or ${pgSchema.runs.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${quotaOwnerId}))`
+          : eq(pgSchema.runs.workspaceId, run.workspaceId);
+        const counts = await this.#countRunQuotaWithDb(db, scopeWhere, windows);
+        assertRunQuotaCountsWithinLimit(counts, options.runQuota.config, {
+          ...(options.runQuota.concurrentOnly ? { concurrentOnly: true } : {}),
+        });
       }
       const stored = storeSourceSyncRun(
         run,
@@ -10958,6 +11041,20 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     windows: RunQuotaCountWindow,
     estimateFor?: string,
   ): Promise<RunQuotaUsageCounts> {
+    return await this.#countRunQuotaWithDb(
+      this.#db,
+      scopeWhere,
+      windows,
+      estimateFor,
+    );
+  }
+
+  async #countRunQuotaWithDb(
+    db: PgRemoteDatabase<typeof pgSchema>,
+    scopeWhere: SQL,
+    windows: RunQuotaCountWindow,
+    estimateFor?: string,
+  ): Promise<RunQuotaUsageCounts> {
     const createdAtMs = pgRunCreatedAtMillisOrder();
     const countable = pgRunCountedInRollingQuotaSql();
     const counted = (since: number) => sql`${createdAtMs} >= ${since} and ${countable}`;
@@ -10968,7 +11065,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     // The pg-proxy adapter maps named columns back to positional rows.
     // Keep nested expressions out of the outer projection and give each
     // aggregate its own name, even when the SQL functions are identical.
-    const totals = this.#db
+    const totals = db
       .select({
         active: sql<number>`count(*) filter (where ${pgSchema.runs.status} in ('queued', 'running'))::int`.as("active"),
         lastDay: sql<number>`count(*) filter (where ${counted(windows.daySinceMs)})::int`.as("last_day"),
@@ -10981,7 +11078,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
       .from(pgSchema.runs)
       .where(scopeWhere)
       .as("run_totals");
-    const [row] = await this.#db.select().from(totals);
+    const [row] = await db.select().from(totals);
     return {
       active: Number(row?.active ?? 0),
       lastDay: Number(row?.lastDay ?? 0),

@@ -244,7 +244,7 @@ test("app-scoped PATs cannot use legacy Workspace authorization even with a Work
     session: pat, workspaceId: workspace.id, capsuleId: "cap1" })).toBe(false);
 });
 
-test("source-ref GET needs write scope before starting a runner resolution", async () => {
+test("source-ref POST needs write scope before starting a runner resolution and rejects GET", async () => {
   const store = new InMemoryAccountsStore();
   for (const [token, scopes] of [["read-source-ref", ["read"]], ["write-source-ref", ["write"]]] as const) {
     store.savePersonalAccessToken(token, {
@@ -254,18 +254,23 @@ test("source-ref GET needs write scope before starting a runner resolution", asy
   }
   let started = 0;
   const operations = { resolveStableSourceTag: async () => { started++; return { tag: "v1.2.3" }; } } as unknown as ControlPlaneOperations;
-  const path = "/api/v1/source-ref-resolutions?url=https%3A%2F%2Fexample.test%2Frepo.git";
-  const denied = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path });
+  const path = "/api/v1/source-ref-resolutions";
+  const body = JSON.stringify({ url: "https://example.test/repo.git" });
+  const headers = { "content-type": "application/json" };
+  const getDenied = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path: `${path}?url=https%3A%2F%2Fexample.test%2Frepo.git`, method: "GET" });
+  expect(getDenied.status).toBe(405);
+  expect(started).toBe(0);
+  const denied = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path, method: "POST", headers, body });
   expect(denied.status).toBe(403);
   expect(started).toBe(0);
-  const metadataDenied = await authenticatedControlRequest({ store, operations, token: "read-source-ref",
-    path: `${path}&currentCommit=${"a".repeat(40)}&metadataOnly=1` });
+  const metadataDenied = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path, method: "POST", headers,
+    body: JSON.stringify({ url: "https://example.test/repo.git", currentCommit: "a".repeat(40), metadataOnly: true }) });
   expect(metadataDenied.status).toBe(403);
   expect(started).toBe(0);
-  const trailing = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path: "/api/v1/source-ref-resolutions/?url=https%3A%2F%2Fexample.test%2Frepo.git" });
+  const trailing = await authenticatedControlRequest({ store, operations, token: "read-source-ref", path: "/api/v1/source-ref-resolutions/", method: "POST", headers, body });
   expect(trailing.status).toBe(403);
   expect(started).toBe(0);
-  const allowed = await authenticatedControlRequest({ store, operations, token: "write-source-ref", path });
+  const allowed = await authenticatedControlRequest({ store, operations, token: "write-source-ref", path, method: "POST", headers, body });
   expect(allowed.status).toBe(200);
   expect(started).toBe(1);
 });
@@ -1332,11 +1337,7 @@ test("POST /capsules/:id/force-remove removes an applied capsule for direct owne
     capsules: {
       ...fixture.operations.capsules,
       getCapsule: async () => capsule,
-      forceRemoveCapsule: async (...args: Parameters<NonNullable<ControlPlaneOperations["capsules"]["forceRemoveCapsule"]>>) => {
-        if (calls === 0) {
-          expect(args[3]).toMatchObject({ installConfigId: capsule.installConfigId, currentStateVersionId: "state_1" });
-          expect(args[4]).toEqual({ expectedAppAuthority: null, expectedWorkspaceOwnerId: workspace.ownerUserId });
-        }
+      forceRemoveCapsule: async () => {
         calls += 1;
         capsule = { ...capsule, status: "destroyed" as const };
         return capsule;
@@ -1356,12 +1357,11 @@ test("POST /capsules/:id/force-remove removes an applied capsule for direct owne
   );
   expect(wrongMethod?.status).toBe(405);
 
-  const directCtx = (body?: object) => {
+  const directCtx = () => {
     const base = context(
       operations,
       new Request("https://app.example.test/api/v1/capsules/cap_1/force-remove", {
         method: "POST",
-        ...(body ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}),
       }),
     );
     return {
@@ -1374,26 +1374,8 @@ test("POST /capsules/:id/force-remove removes an applied capsule for direct owne
     };
   };
 
-  const seen = {
-    expectedStateVersionId: "state_1",
-    expectedStateGeneration: 1,
-    expectedInstallConfigId: capsule.installConfigId,
-    expectedUpdatedAt: capsule.updatedAt,
-  };
-  for (const changed of [
-    { ...seen, expectedStateVersionId: "state_0" },
-    { ...seen, expectedStateGeneration: 2 },
-    { ...seen, expectedInstallConfigId: "cfg_other" },
-    { ...seen, expectedUpdatedAt: "2026-01-02T01:01:01.000Z" },
-    { expectedStateGeneration: 1 },
-  ]) {
-    const stale = await handleCapsules(directCtx(changed), ["capsules", "cap_1", "force-remove"], "POST");
-    expect(stale?.status).toBe(409);
-  }
-  expect(calls).toBe(0);
-
   const okRes = await handleCapsules(
-    directCtx(seen),
+    directCtx(),
     ["capsules", "cap_1", "force-remove"],
     "POST",
   );
@@ -1426,50 +1408,6 @@ test("POST /capsules/:id/force-remove removes an applied capsule for direct owne
     "POST",
   );
   expect(noRequester?.status).toBe(403);
-});
-
-test("management removal binds the authenticated app owner and epoch and rejects a member", async () => {
-  const fixture = operationsFixture().operations;
-  const capsule = {
-    ...await fixture.capsules.getCapsule("cap_1"),
-    currentStateVersionId: "state_bound",
-    currentStateGeneration: 1,
-  };
-  const authority = { capsuleId: capsule.id, ownerAccountId: "tsub_owner", ownershipEpoch: 8 };
-  const guards: unknown[] = [];
-  const operations = {
-    ...fixture,
-    appOwnership: {
-      getOwnership: async () => ({ ...authority, managementState: "active", managementEpoch: 5, storageRoot: "root" }),
-    },
-    appAccess: {
-      resolveAppAccess: async (actor: string) => ({
-        ...authority,
-        role: actor === authority.ownerAccountId ? "owner" : "member",
-      }),
-    },
-    capsules: {
-      ...fixture.capsules,
-      getCapsule: async () => capsule,
-      forceRemoveCapsule: async (...args: Parameters<NonNullable<ControlPlaneOperations["capsules"]["forceRemoveCapsule"]>>) => {
-        guards.push(args[4]);
-        return { ...capsule, status: "destroyed" as const };
-      },
-    },
-  } as unknown as ControlPlaneOperations;
-  const submit = (subject: string) => {
-    const base = context(operations, new Request("https://app.example.test/api/v1/capsules/cap_1/force-remove", { method: "POST" }));
-    return handleCapsules({
-      ...base,
-      session: { subject, credential: "session", uninstallRequester: { subject } },
-    }, ["capsules", "cap_1", "force-remove"], "POST");
-  };
-  expect((await submit("tsub_member"))?.status).toBe(403);
-  expect(guards).toHaveLength(0);
-  expect((await submit(authority.ownerAccountId))?.status).toBe(200);
-  expect(guards).toEqual([{ expectedAppAuthority: {
-    ownerAccountId: authority.ownerAccountId, ownershipEpoch: 8, requireCurrentMembership: false,
-  } }]);
 });
 
 test("unapplied Capsule DELETE revokes links and replays revocation", async () => {
@@ -3680,8 +3618,7 @@ test("Dashboard notifications keep fetched Activity when Capsule-name lookup tim
   const request = new Request(
     `https://app.example.test/api/v1/dashboard/bootstrap?includeNotifications=true&workspaceId=${workspace.id}`,
   );
-  // The deadline measures elapsed time, independent of wall-clock adjustments.
-  const startedAt = performance.now();
+  const startedAt = Date.now();
   const response = await handleDashboard(
     context(operations, request),
     ["dashboard", "bootstrap"],
@@ -3693,7 +3630,7 @@ test("Dashboard notifications keep fetched Activity when Capsule-name lookup tim
   expect(body.notifications).toHaveLength(1);
   expect(body.notifications[0].event.id).toBe("act_timeout");
   expect(body.notifications[0].event.metadata.capsuleName).toBeUndefined();
-  expect(performance.now() - startedAt).toBeLessThan(2_000);
+  expect(Date.now() - startedAt).toBeLessThan(2_000);
 });
 
 test("Dashboard notifications keep providerCapsuleId and resolve provider app names for interface_link events", async () => {

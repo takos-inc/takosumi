@@ -89,6 +89,7 @@ import {
   assertAutoSyncAllowed,
   enforceFreeTierResourceQuota,
   enforceWorkspaceRunQuota,
+  hasRunCountQuota,
   type OperatorRunQuotaConfig,
 } from "../deploy-control/run_quota.ts";
 import {
@@ -1385,12 +1386,30 @@ export class SourcesService {
       updatedAt: nowIso,
       snapshotId,
     };
+    const scheduledObserve = scheduled && intent === "observe";
+    const dedupeActiveLane = Boolean(options.dedupe && !coordinator);
+    const runQuotaOption =
+      this.#runQuota && hasRunCountQuota(this.#runQuota)
+        ? {
+            config: this.#runQuota,
+            nowMs: this.#now().getTime(),
+            ...(scheduledObserve ? { concurrentOnly: true } : {}),
+          }
+        : undefined;
+    const beginOptions =
+      scheduledObserve || dedupeActiveLane || runQuotaOption !== undefined
+        ? {
+            ...(scheduledObserve ? { scheduled: true } : {}),
+            ...(dedupeActiveLane ? { dedupeActiveLane: true } : {}),
+            ...(runQuotaOption !== undefined ? { runQuota: runQuotaOption } : {}),
+          }
+        : undefined;
     let begun;
     try {
       begun = await this.#store.beginSourceSyncRun(
         run,
         workspaceManagementAuthority,
-        scheduled && intent === "observe" ? { scheduled: true } : undefined,
+        beginOptions,
       );
     } catch (error) {
       if (error instanceof WorkspaceManagementAdmissionConflictError) {

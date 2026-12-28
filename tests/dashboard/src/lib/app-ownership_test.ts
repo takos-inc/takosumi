@@ -230,16 +230,16 @@ test("install capability selects the personal or legacy path and preserves the r
   await createGitInstallAttempt("old", body, "key"); expect(calls.map((call) => [call.path, call.key, call.body])).toEqual([["/api/v1/apps?projection=home", null, undefined], ["/api/v1/workspaces/old/install-plans", "key", body]]);
   stub(() => Response.json({}, { status: 403 })); await expect(createGitInstallAttempt("old", body, "key")).rejects.toMatchObject({ status: 403 }); expect(calls).toHaveLength(1);
 });
-test("stable ref resolver uses B public GET and falls back only to the legacy POST route", async () => {
+test("stable ref resolver uses B public POST and falls back only to the legacy POST route", async () => {
   const url = "https://example.test/app.git";
   const resolved = { tag: "v1.0.0", commit: "a".repeat(40) };
   stub((path) => Response.json(path.startsWith("/api/v1/apps") ? { apps: [] } : resolved));
   expect(await resolveStableSourceTag("old", url)).toEqual(resolved);
   expect(calls.map(({ path, method, body }) => ({ path, method, body }))).toEqual([
     { path: "/api/v1/apps?projection=home", method: "GET", body: undefined },
-    { path: "/api/v1/source-ref-resolutions?url=https%3A%2F%2Fexample.test%2Fapp.git", method: "GET", body: undefined },
+    { path: "/api/v1/source-ref-resolutions", method: "POST", body: { url } },
   ]);
-  stub((path) => path.startsWith("/api/v1/apps") ? Response.json({ apps: [] }) : path.startsWith("/api/v1/source-ref-resolutions?") ?
+  stub((path) => path.startsWith("/api/v1/apps") ? Response.json({ apps: [] }) : path === "/api/v1/source-ref-resolutions" ?
     Response.json({ error: { code: "route_not_found" } }, { status: 404 }) : Response.json(resolved));
   expect(await resolveStableSourceTag("old", url)).toEqual(resolved);
   expect(calls.at(-1)).toMatchObject({ path: "/api/v1/workspaces/old/source-ref-resolutions/stable-semver", method: "POST", body: { url } });

@@ -873,10 +873,6 @@ export async function handleControlRoute(
 function controlRouteRequiredScope(
   request: Request,
 ): Exclude<AccountsBearerRequiredScope, "admin"> {
-  // Source-ref resolution starts a runner job even though its HTTP method is GET.
-  const segments = normalizeControlRouteSegments(new URL(request.url).pathname.slice(API_V1_PREFIX.length));
-  if (request.method.toUpperCase() === "GET" &&
-    segments.length === 1 && segments[0] === "source-ref-resolutions") return "write";
   switch (request.method.toUpperCase()) {
     case "GET":
     case "HEAD":

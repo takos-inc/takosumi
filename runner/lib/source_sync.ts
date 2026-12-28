@@ -102,6 +102,9 @@ export { resolveHighestStableSemverTag } from "../../core/shared/git_semver_tags
 
 const REPOSITORY_INSTALL_METADATA_PATH = ".well-known/tcs.json";
 const STABLE_TAG_DISCOVERY_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+const SOURCE_REF_LS_REMOTE_MAX_OUTPUT_BYTES = 1 * 1024 * 1024;
+const SOURCE_GIT_COMMAND_MAX_OUTPUT_BYTES = 1 * 1024 * 1024;
+const STABLE_TAG_DISCOVERY_MAX_CANDIDATES = 10_000;
 const REPOSITORY_MODULE_SCAN_MAX_DEPTH = 64;
 const SOURCE_SNAPSHOT_UNSUPPORTED_TRACKED_SYMLINK =
   "source snapshot contains unsupported tracked symlink";
@@ -206,9 +209,16 @@ async function runStableSemverTagResolutionInPhase(
   };
   const result = await runGitCommandWithTransientRetry(
     ["git", "ls-remote", "--tags", "--", url],
-    { cwd: RUN_ROOT, context },
+    {
+      cwd: RUN_ROOT,
+      context,
+      outputLimitBytes: STABLE_TAG_DISCOVERY_MAX_OUTPUT_BYTES,
+    },
   );
   if (result.exitCode !== 0) {
+    if (result.stderr.startsWith("command output exceeds ")) {
+      throw new Error("public Git tag discovery output exceeds the safe limit");
+    }
     throw new Error("public Git tag discovery failed");
   }
   if (
@@ -852,7 +862,11 @@ async function trackedOpenTofuSourceFiles(input: {
         );
   const tracked = await runCommand(
     ["git", "ls-files", "-z", "--", ...pathspecs],
-    { cwd: input.repositoryRoot, context: input.git.context },
+    {
+      cwd: input.repositoryRoot,
+      context: input.git.context,
+      outputLimitBytes: SOURCE_ARCHIVE_METADATA_MAX_BYTES,
+    },
   );
   if (tracked.exitCode !== 0) {
     throw new RepositoryModuleScanError("scan_failed");
@@ -960,6 +974,58 @@ function sshCredentialFileOption(
   return shellQuote(`${name}="${value}"`);
 }
 
+async function sshPinnedTargetOptions(
+  sourceUrl: string,
+  resolvedAddresses?: readonly string[],
+): Promise<readonly string[]> {
+  const sourceHost = sourceUrlHost(sourceUrl);
+  const hostLiteral =
+    sourceHost.startsWith("[") && sourceHost.endsWith("]")
+      ? sourceHost.slice(1, -1)
+      : sourceHost;
+  let pinnedIp: string;
+  if (isIP(hostLiteral)) {
+    await assertResolvedHostNotBlocked(sourceHost, "source URL host");
+    if (resolvedAddresses !== undefined) {
+      await assertResolvedHostNotBlocked(
+        sourceHost,
+        "source URL host",
+        async () => resolvedAddresses,
+      );
+    }
+    pinnedIp = hostLiteral;
+  } else {
+    if (!resolvedAddresses || resolvedAddresses.length === 0) {
+      throw new Error(
+        "ssh source requires validated resolved addresses for address pinning",
+      );
+    }
+    const validated = await assertResolvedHostNotBlocked(
+      sourceHost,
+      "source URL host",
+      async () => resolvedAddresses,
+    );
+    pinnedIp =
+      validated.find((address) => isIP(address) === 4) ?? validated[0]!;
+  }
+  if (!isIP(pinnedIp) || !/^[0-9a-fA-F:.]+$/u.test(pinnedIp)) {
+    throw new Error("ssh source resolved address is not a literal IP");
+  }
+  const options = [
+    "-o",
+    "CanonicalizeHostname=no",
+    "-o",
+    shellQuote(`HostName=${pinnedIp}`),
+  ];
+  if (!isIP(hostLiteral)) {
+    if (hostLiteral.length === 0 || /[\0\r\n\s%\\"]|\$\{/u.test(hostLiteral)) {
+      throw new Error("ssh source host contains unsupported syntax");
+    }
+    options.push("-o", shellQuote(`HostKeyAlias=${hostLiteral}`));
+  }
+  return options;
+}
+
 // Writes minted source files without putting secret values in URLs or args.
 // SSH uses only the minted key and known_hosts, with strict host verification.
 export async function prepareSourceGitContext(
@@ -974,17 +1040,16 @@ export async function prepareSourceGitContext(
   const transportEnv = scheme === "https" && resolvedAddresses
     ? await httpsSourceTransportEnv(source.url, resolvedAddresses, signal, phaseEnv)
     : {};
-  let sshPin: { readonly host: string; readonly address: string } | undefined;
+  let sshTargetOptions: readonly string[] = [];
   if (scheme === "ssh") {
     assertSourceUrlPolicy(source.url);
-    if (!resolvedAddresses?.length) throw new Error("SSH source requires validated public addresses");
-    const host = sourceUrlHost(source.url);
-    const addresses = await assertResolvedHostNotBlocked(host, "source URL host", async () => resolvedAddresses);
-    sshPin = { host, address: addresses[0]! };
     literalSshCredentialPath(credentialDir);
     for (const file of credentials.files) {
       literalSshCredentialPath(join(credentialDir, file.path));
     }
+    // Pin OpenSSH to the already-validated public IP before writing any
+    // credential material so ssh never performs a second unvalidated DNS lookup.
+    sshTargetOptions = await sshPinnedTargetOptions(source.url, resolvedAddresses);
   }
   const env: Record<string, string> = {
     // Keep the wire credential allowlist at this internal boundary too, so
@@ -1020,7 +1085,6 @@ export async function prepareSourceGitContext(
   }
 
   if (scheme === "ssh") {
-    if (!sshPin) throw new Error("SSH source has no validated address pin");
     // SECURITY INVARIANT: an ssh source ALWAYS requires a minted known_hosts
     // entry so host verification runs with StrictHostKeyChecking=yes. Without
     // it the job cannot verify the host and we fail closed rather than fall back
@@ -1052,12 +1116,7 @@ export async function prepareSourceGitContext(
       "IdentitiesOnly=yes",
       "-o",
       "BatchMode=yes",
-      "-o",
-      shellQuote(`HostName=${sshPin.address}`),
-      "-o",
-      shellQuote(`HostKeyAlias=${sshPin.host}`),
-      "-o",
-      "CanonicalizeHostname=no",
+      ...sshTargetOptions,
       "-o",
       "CheckHostIP=no",
     ];
@@ -1216,7 +1275,7 @@ const GIT_TRANSIENT_RETRY_BASE_MS = 400;
  */
 export function isTransientGitTransportError(output: string): boolean {
   if (
-    /\b(?:401|403|404)\b|authentication failed|repository not found|permission denied|host key verification failed|invalid username or password|couldn't find remote ref|could not read username|terminal prompts disabled/iu.test(
+    /\b(?:401|403|404)\b|authentication failed|repository not found|permission denied|host key verification failed|invalid username or password|couldn't find remote ref|could not read username|terminal prompts disabled|command output exceeds/iu.test(
       output,
     )
   ) {
@@ -1298,7 +1357,11 @@ export async function resolveSourceRef(
       ...(source.ref === "HEAD" ? ["--symref"] : []),
       "--", source.url, source.ref, `${source.ref}^{}`,
     ],
-    { cwd: RUN_ROOT, context: git.context },
+    {
+      cwd: RUN_ROOT,
+      context: git.context,
+      outputLimitBytes: SOURCE_REF_LS_REMOTE_MAX_OUTPUT_BYTES,
+    },
     retryOptions,
   );
   if (result.exitCode !== 0) {
@@ -1391,29 +1454,43 @@ export async function shallowCloneAtCommit(
   await runRequiredCommand(["git", "init", "-q"], {
     cwd: sourceRoot,
     context: git.context,
+    outputLimitBytes: SOURCE_GIT_COMMAND_MAX_OUTPUT_BYTES,
   });
   await runRequiredCommand(
     ["git", "remote", "add", "origin", "--", source.url],
-    { cwd: sourceRoot, context: git.context },
+    {
+      cwd: sourceRoot,
+      context: git.context,
+      outputLimitBytes: SOURCE_GIT_COMMAND_MAX_OUTPUT_BYTES,
+    },
   );
   // Fetch exactly the resolved commit at depth 1. Server must allow fetching by
   // sha (uploadpack.allowReachableSHA1InWant / allowAnySHA1InWant); most hosts
   // (GitHub/GitLab) do. Fall back to a shallow fetch of the ref then checkout.
   const fetchSha = await runGitCommandWithTransientRetry(
     ["git", "fetch", "--depth", "1", "--no-tags", "origin", commit],
-    { cwd: sourceRoot, context: git.context },
+    {
+      cwd: sourceRoot,
+      context: git.context,
+      outputLimitBytes: SOURCE_GIT_COMMAND_MAX_OUTPUT_BYTES,
+    },
     retryOptions,
   );
   if (fetchSha.exitCode === 0) {
     await runRequiredCommand(["git", "checkout", "-q", "--detach", commit], {
       cwd: sourceRoot,
       context: git.context,
+      outputLimitBytes: SOURCE_GIT_COMMAND_MAX_OUTPUT_BYTES,
     });
     return;
   }
   const fetchRef = await runGitCommandWithTransientRetry(
     ["git", "fetch", "--depth", "1", "--no-tags", "origin", "--", source.ref],
-    { cwd: sourceRoot, context: git.context },
+    {
+      cwd: sourceRoot,
+      context: git.context,
+      outputLimitBytes: SOURCE_GIT_COMMAND_MAX_OUTPUT_BYTES,
+    },
     retryOptions,
   );
   if (fetchRef.exitCode !== 0) {
@@ -1427,6 +1504,7 @@ export async function shallowCloneAtCommit(
   await runRequiredCommand(["git", "checkout", "-q", "--detach", commit], {
     cwd: sourceRoot,
     context: git.context,
+    outputLimitBytes: SOURCE_GIT_COMMAND_MAX_OUTPUT_BYTES,
   });
 }
 
@@ -1594,7 +1672,11 @@ export async function createDeterministicArchive(
         `${archivePath}.tar`,
         ".",
       ],
-      { cwd: RUN_ROOT, context: git.context },
+      {
+        cwd: RUN_ROOT,
+        context: git.context,
+        outputLimitBytes: SOURCE_ARCHIVE_METADATA_MAX_BYTES,
+      },
     );
     await runRequiredCommand(
       [
@@ -1606,7 +1688,11 @@ export async function createDeterministicArchive(
         archivePath,
         `${archivePath}.tar`,
       ],
-      { cwd: RUN_ROOT, context: git.context },
+      {
+        cwd: RUN_ROOT,
+        context: git.context,
+        outputLimitBytes: SOURCE_ARCHIVE_METADATA_MAX_BYTES,
+      },
     );
     await assertSourceArchiveSize(archivePath, compressedLimit);
     try {
@@ -1735,7 +1821,11 @@ export async function handleSourceArchiveRestoreRequest(
           "-C",
           workspace.sourceRoot,
         ],
-        { cwd: RUN_ROOT, context },
+        {
+          cwd: RUN_ROOT,
+          context,
+          outputLimitBytes: SOURCE_ARCHIVE_METADATA_MAX_BYTES,
+        },
       );
       // Record the source root as the state moduleDir default; a template/raw
       // dispatch overwrites module-info.json before plan, but this keeps the state
@@ -1774,6 +1864,7 @@ export async function gitRevParseHead(
     const result = await runCommand(["git", "rev-parse", "HEAD"], {
       cwd,
       context: { ...context, env: { ...context.env, ...phase.home.env } },
+      outputLimitBytes: 4096,
     });
     return result.exitCode === 0 ? result.stdout.trim() || undefined : undefined;
   } finally {

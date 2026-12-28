@@ -171,7 +171,7 @@ async function apiResponse(request: Request, url: URL): Promise<Response> {
   if (path === "/api/v1/usage" && request.method === "GET") {
     return json(portableUsageResponse());
   }
-  if (path === "/api/v1/source-ref-resolutions" && request.method === "GET") {
+  if (path === "/api/v1/source-ref-resolutions" && request.method === "POST") {
     return json({ tag: "v1.0.0", commit: PORTABLE_SOURCE_COMMIT });
   }
   const memberMatch = path.match(/^\/api\/v1\/capsules\/([^/]+)\/members$/u);

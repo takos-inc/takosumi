@@ -445,7 +445,7 @@ Home shows launch and lifecycle state. Update availability is checked on the app
 | GET | `/api/v1/connections?workspaceId=…`, `/api/v1/provider-connections?workspaceId=…` | Legacy lists: only the caller's own connections that record that Workspace (plus bindable operator connections for provider-connections); Workspace members never see other people's connections |
 | POST, GET | `/api/v1/connections/{connectionId}/test`, `/revoke`, `/usage` | The connection's owner only. A Workspace-scoped connection is its owner's; being the Workspace's owner or admin grants nothing (a legacy row without a recorded owner belongs to the owner of the Workspace it records). Everyone else gets a non-disclosing `404 connection_not_found` |
 | POST | `authConnectionId` on `/api/v1/sources` and `PATCH /api/v1/sources/{sourceId}` | A Source no app owns takes only the caller's own connection; an app's Source only its owner's (enforced by the Source service). Workspace membership never lends someone else's credential |
-| GET | `/api/v1/source-ref-resolutions?url=…` | Account credential with write scope. Resolves the stable SemVer tag of a public HTTPS Git source. Include `currentCommit` to compare an installed commit. With `metadataOnly=1` an immutable `currentCommit` is required and only a resolver that never starts a Runner can be used. Unsupported servers reject the request. |
+| POST | `/api/v1/source-ref-resolutions` | Account credential with write scope. Accepts `{ url, currentCommit?, metadataOnly? }` for a public HTTPS Git source. Ordinary resolution may start a Runner. `metadataOnly: true` requires an immutable `currentCommit` and a resolver that never starts a Runner; unsupported servers reject it. |
 | POST | `/api/v1/install-plans` | Account credential, or a designated delegate app's token acting for its user; an install attempt (`mode: "attempt"`) or the plain install-plan body of the Workspace route (no `mode`, stops at review), never a workspace field; caller (the user, for a delegate) owns app. A malformed plain body is refused before any internal namespace is created |
 | GET | `/api/v1/usage` | Account credential; caller's payer usage only. An independent meter event is attributed only when its usage span (event time ±2 hours, never before the app's creation or after it was recorded) lies inside one ownership interval delimited by accepted transfers; otherwise, or with incomplete transfer history, it stays unattributed |
 
@@ -569,7 +569,7 @@ Their responses carry `Deprecation: @1793145600` (RFC 9745) and `Link: <…>; re
 | `GET /api/v1/workspaces/{workspaceId}/members` | `GET /api/v1/capsules/{capsuleId}/members` |
 | `GET /api/v1/workspaces/{workspaceId}/runs` | `GET /api/v1/capsules/{capsuleId}/runs` |
 | `GET /api/v1/workspaces/{workspaceId}/usage`, `GET /api/v1/workspaces/{workspaceId}/billing` | `GET /api/v1/usage` |
-| `POST /api/v1/workspaces/{workspaceId}/source-ref-resolutions/stable-semver` | `GET /api/v1/source-ref-resolutions` |
+| `POST /api/v1/workspaces/{workspaceId}/source-ref-resolutions/stable-semver` | `POST /api/v1/source-ref-resolutions` |
 | `POST /api/v1/workspaces/{workspaceId}/backups` | `POST /api/v1/capsules/{capsuleId}/backups` |
 | `POST /api/v1/workspaces/{workspaceId}/plan-update` / `drift-check` (retired, `410` `run_group_retired`) | `POST /api/v1/capsules/{capsuleId}/plan` / `drift-check` |
 | `/api/v1/connections` selected by `workspaceId` | `/api/v1/connections` without `workspaceId` (personal connections) |
