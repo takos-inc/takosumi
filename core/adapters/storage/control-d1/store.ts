@@ -6023,6 +6023,30 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     );
   }
 
+  async getWorkspaceForAccount(
+    workspaceId: string,
+    accountId: string,
+  ): Promise<Workspace | undefined> {
+    if (this.#schemaMode !== "predeployed") {
+      const workspace = await this.getWorkspace(workspaceId);
+      if (!workspace) return undefined;
+      if (workspace.id !== workspaceId) throw new Error("Workspace record identity is invalid");
+      if (workspace.ownerUserId === accountId) return workspace;
+      const member = await this.getWorkspaceMember(workspaceId, accountId);
+      return member?.status === "active" ? workspace : undefined;
+    }
+    // The existing read includes the maintenance fence, Workspace and exact
+    // member evidence in one D1 statement, even on a cold binding.
+    const row = await this.#readPredeployedWorkspace(workspaceId, accountId);
+    if (row.workspace_record === null) return undefined;
+    const workspace = parseD1WorkspaceRecord(row.workspace_record);
+    if (workspace.id !== workspaceId) throw new Error("Workspace record identity is invalid");
+    if (workspace.ownerUserId === accountId) return workspace;
+    if (row.member_record === null) return undefined;
+    const member = this.#predeployedWorkspaceMember(row.member_record, workspaceId, accountId);
+    return member.status === "active" ? workspace : undefined;
+  }
+
   async readWorkspaceMembership(
     workspaceId: string,
     accountId: string,
@@ -6036,8 +6060,17 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const row = await this.#readPredeployedWorkspace(workspaceId, accountId);
     if (row.workspace_record === null || row.member_record === null) return undefined;
     const workspace = parseD1WorkspaceRecord(row.workspace_record);
-    const evidence = parseD1JsonObject(row.member_record, "member record");
-    const member = workspaceMemberFromRow({
+    const member = this.#predeployedWorkspaceMember(row.member_record, workspaceId, accountId);
+    return { workspace, member };
+  }
+
+  #predeployedWorkspaceMember(
+    value: unknown,
+    workspaceId: string,
+    accountId: string,
+  ): WorkspaceMember {
+    const evidence = parseD1JsonObject(value, "member record");
+    return workspaceMemberFromRow({
       id: evidence.id,
       workspaceId: evidence.workspaceId,
       accountId: evidence.accountId,
@@ -6046,7 +6079,6 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       createdAt: evidence.createdAt,
       updatedAt: evidence.updatedAt,
     }, { workspaceId, accountId });
-    return { workspace, member };
   }
 
   async #readPredeployedWorkspace(id: string, accountId?: string): Promise<D1PredeployedWorkspaceRow> {

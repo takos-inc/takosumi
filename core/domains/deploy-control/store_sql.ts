@@ -5727,6 +5727,49 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     return parseRow(rows[0]) as Workspace | undefined;
   }
 
+  async getWorkspaceForAccount(
+    workspaceId: string,
+    accountId: string,
+  ): Promise<Workspace | undefined> {
+    const rows = await this.#db
+      .select({
+        workspace: pgSchema.workspaces.spaceJson,
+        memberId: pgSchema.workspaceMembers.id,
+        memberWorkspaceId: pgSchema.workspaceMembers.workspaceId,
+        memberAccountId: pgSchema.workspaceMembers.accountId,
+        memberStatus: pgSchema.workspaceMembers.status,
+        memberJson: pgSchema.workspaceMembers.memberJson,
+        memberCreatedAt: pgSchema.workspaceMembers.createdAt,
+        memberUpdatedAt: pgSchema.workspaceMembers.updatedAt,
+      })
+      .from(pgSchema.workspaces)
+      .leftJoin(
+        pgSchema.workspaceMembers,
+        and(
+          eq(pgSchema.workspaceMembers.workspaceId, pgSchema.workspaces.id),
+          eq(pgSchema.workspaceMembers.accountId, accountId),
+        ),
+      )
+      .where(eq(pgSchema.workspaces.id, workspaceId))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return undefined;
+    const workspace = parseJson(row.workspace) as Workspace;
+    if (workspace.id !== workspaceId) throw new Error("Workspace record identity is invalid");
+    if (workspace.ownerUserId === accountId) return workspace;
+    if (row.memberId === null) return undefined;
+    const member = workspaceMemberFromRow({
+      id: row.memberId,
+      workspaceId: row.memberWorkspaceId,
+      accountId: row.memberAccountId,
+      status: row.memberStatus,
+      recordJson: row.memberJson,
+      createdAt: row.memberCreatedAt,
+      updatedAt: row.memberUpdatedAt,
+    }, { workspaceId, accountId });
+    return member.status === "active" ? workspace : undefined;
+  }
+
   async listWorkspacesByIds(
     ids: readonly string[],
   ): Promise<readonly Workspace[]> {

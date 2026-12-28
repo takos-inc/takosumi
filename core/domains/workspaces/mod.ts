@@ -78,7 +78,14 @@ type WorkspaceStore =
   & WorkspacePersistenceStore
   & WorkspaceDeletionReader
   & WorkspaceBillingBindingPersistence
-  & WorkspaceFinancialSourceStore;
+  & WorkspaceFinancialSourceStore
+  & {
+    /** Optional single-read lookup; the owner may have no member row. */
+    getWorkspaceForAccount?(
+      workspaceId: string,
+      accountId: string,
+    ): Promise<Workspace | undefined>;
+  };
 
 export interface WorkspacesServiceDependencies {
   readonly store: WorkspaceStore;
@@ -540,6 +547,9 @@ export class WorkspacesService {
   ): Promise<Workspace | undefined> {
     requireNonEmptyString(accountId, "accountId");
     requireNonEmptyString(workspaceId, "workspaceId");
+    if (this.#store.getWorkspaceForAccount) {
+      return await this.#store.getWorkspaceForAccount(workspaceId, accountId);
+    }
     const workspace = await this.#store.getWorkspace(workspaceId);
     if (!workspace || workspace.ownerUserId === accountId) return workspace;
     const member = await this.#store.getWorkspaceMember(workspaceId, accountId);
