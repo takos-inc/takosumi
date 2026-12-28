@@ -152,8 +152,32 @@ Apply approval remain separate; this consent never authorizes automatic Apply
 or any update, restore or destroy operation. Host reservations and settlement
 remain separate for the two work sessions.
 
-This requires an unblocked zero estimate, passed policy, no required approval
-and three explicit zero counts for adds, changes and deletions. Every change
+A separately reviewed Store release may also offer a first install that
+creates resources. The user sees the execution cap, hosting cost and any
+installer-only MCP permission together. The Host fixes the Git commit,
+module, deployment connection, allowed providers, resource types and
+maximum additions. The actual Plan must match that scope and have no
+modifications, replacements or deletions. Any separate required approval
+still blocks automatic Apply. A listing alone cannot grant permission.
+
+For a preparation-only purchase that has finished source sync and compatibility
+checks, the remaining Plan and Apply use a fresh single-session offer capped
+at $0.10. The Host verifies the current execution destination, funding,
+image and price. The coordinator binds the creator, authority, generation,
+previous preparation receipt, sync and compatibility records, snapshot,
+configuration, selected connection and exact create scope into the private
+review. It recomputes that review for the explicit install click. The old
+receipt is historical evidence only. It cannot pay for another job or prove
+the identity of a previous billing organization. A changed or missing
+current offer, changed connection, missing evidence or mismatched review
+cannot authorize a background install. The manual review path remains
+available where permitted. A Host without this second-stage operation
+cannot use its combined offer as a substitute. Reading the offer never
+starts a Run or extends the lifetime of the attempt.
+
+The ordinary automatic no-op path requires an unblocked zero estimate,
+passed policy, no required approval and three explicit zero counts for
+adds, changes and deletions. Every change
 entry must be a no-op without imports, or the change list must be empty. The
 digest-verified inputs must lack builds, lifecycle commands, runtime grants,
 private files, prior state, state adoption and Interface binding grants.

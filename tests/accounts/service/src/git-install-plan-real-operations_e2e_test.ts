@@ -84,6 +84,9 @@ async function composeInstall(options?: {
         preparationPriceReviewId: "prep_" + "1".repeat(64),
         planApplyPriceReviewId: "prep_" + "2".repeat(64),
         totalInstallMaximumMicros: 200_000 as const, createScope }),
+      readOperatorPreparedInstallReview: async () => ({ status: "ready" as const,
+        maximumMicros: 100_000 as const, connectionUpdatedAt: "2020-01-01T00:00:00.000Z",
+        planApplyPriceReviewId: "prep_" + "2".repeat(64), createScope }),
       ...(options.commercialBilling ? {
         billingEnforcementRequired: true,
         billingExtensionFactory: { create: () => ({

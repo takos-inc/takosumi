@@ -2,7 +2,7 @@ import type { Hono as HonoApp } from "hono";
 import { createApiApp } from "./api/mod.ts";
 import type { PublicSessionOpenApiEndpoint } from "./api/openapi.ts";
 import type { RegisterInterfaceRoutesOptions } from "./api/interface_routes.ts";
-import type { OperatorInstallExecutionReview, OperatorInitialInstallBudgetReview, OperatorInitialInstallBudgetReviewInput, RunnerRegistrationPort } from "takosumi-contract";
+import type { OperatorInstallExecutionReview, OperatorInitialInstallBudgetReview, OperatorInitialInstallBudgetReviewInput, OperatorPreparedInstallReview, OperatorPreparedInstallReviewInput, RunnerRegistrationPort } from "takosumi-contract";
 import type { ActivityEvent } from "takosumi-contract/activity";
 import {
   PRIVATE_RUN_FILE_HTTP_PATH,
@@ -639,6 +639,8 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   }) => Promise<OperatorInstallExecutionReview>;
   /** Host-verified two-session approval; absent hosts cannot offer one-click consent. */
   readonly readOperatorInitialInstallBudgetReview?: (input: OperatorInitialInstallBudgetReviewInput) => Promise<OperatorInitialInstallBudgetReview>;
+  /** Private, read-only offer for a fixed source that is already prepared. */
+  readonly readOperatorPreparedInstallReview?: (input: OperatorPreparedInstallReviewInput) => Promise<OperatorPreparedInstallReview>;
   /** Paid host composition may require an explicit saved choice for installation. */
   readonly requireExplicitInstallRunnerSelection?: boolean;
   /** Host-pinned immutable identities required for new terminal mutations. */
@@ -877,6 +879,7 @@ export interface TakosumiOperations {
   readonly customerRunnerApprovalRequired?: (profileId: string) => boolean | Promise<boolean>;
   readonly readOperatorInstallExecutionReview?: CreateTakosumiServiceOptions["readOperatorInstallExecutionReview"];
   readonly readOperatorInitialInstallBudgetReview?: CreateTakosumiServiceOptions["readOperatorInitialInstallBudgetReview"];
+  readonly readOperatorPreparedInstallReview?: CreateTakosumiServiceOptions["readOperatorPreparedInstallReview"];
   defaultInstallRunnerAvailable?(accountId: string): boolean;
   installSourceSyncRunnerAvailable?(profileId: string): Promise<boolean>;
   defaultInstallComputeProvider?(accountId: string, workspaceId: string): "operator" | "customer" | undefined;
@@ -2166,6 +2169,9 @@ export async function createTakosumiService(
       : {}),
     ...(options.readOperatorInitialInstallBudgetReview
       ? { readOperatorInitialInstallBudgetReview: options.readOperatorInitialInstallBudgetReview }
+      : {}),
+    ...(options.readOperatorPreparedInstallReview
+      ? { readOperatorPreparedInstallReview: options.readOperatorPreparedInstallReview }
       : {}),
     defaultInstallRunnerAvailable: (accountId) =>
       options.requireExplicitInstallRunnerSelection === true ? false : opentofuController.defaultInstallRunnerAvailable(accountId),

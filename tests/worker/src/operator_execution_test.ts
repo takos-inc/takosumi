@@ -46,6 +46,53 @@ test("combined install review pins both distinct work prices to one current Host
   expect(requests.every((request) => request.method === "GET")).toBe(true);
 });
 
+test("a prepared install quotes only its remaining work after the original Host offer rotates", async () => {
+  const { manager, requests, state, conn } = await fixture(false, "staging");
+  const installPlanId = "gip_0123456789abcdef";
+  const release = stagingInstallReleases.find(item => item.listing === "tako/yurucommu")!;
+  const installSource = { url: release.git, ref: release.commit, path: ".", modulePath: release.path };
+  const input = { ...settings, runnerPreferenceRevision: 1, installPlanId, installSource,
+    capsuleId: deterministicInitialCapsuleId(installPlanId), planRunId: deterministicPlanRunId(installPlanId) };
+  const first = await manager.reviewInitialInstallBudget(input);
+  if (first.status !== "ready" || !first.createScope) throw new Error("Missing initial offer");
+
+  state.review = () => Response.json({ ...offer, priceReviewId: "cpr_" + "d".repeat(64) });
+  const current = await manager.review({ ...input, stage: "plan_apply" });
+  if (current.status !== "ready") throw new Error("Missing remaining price");
+  expect(current.priceReviewId).not.toBe(first.planApplyPriceReviewId);
+  const count = requests.length;
+  expect(await manager.reviewPreparedInstall(input)).toEqual({
+    status: "ready", planApplyPriceReviewId: current.priceReviewId, maximumMicros: 100_000,
+    createScope: first.createScope, connectionUpdatedAt: conn.updatedAt,
+  });
+  expect(requests).toHaveLength(count + 1);
+  expect(requests.at(-1)?.headers.get("x-execution-work")).toBe(input.planRunId);
+  for (const change of [{ planRunId: "other" }, { capsuleId: "other" },
+    { runnerPreferenceRevision: 0 }, { installSource: { ...installSource, ref: "main" } },
+    { installSource: { ...installSource, modulePath: "." } }]) {
+    expect(await manager.reviewPreparedInstall({ ...input, ...change })).toEqual({ status: "unavailable" });
+  }
+  expect(requests).toHaveLength(count + 1);
+  state.review = () => Response.json({ ...offer, maximumMicros: 200_000 });
+  expect(await manager.reviewPreparedInstall(input)).toEqual({ status: "unavailable" });
+  state.review = () => Response.json({ status: "spending_limit_reached" }, { status: 402 });
+  expect(await manager.reviewPreparedInstall(input)).toEqual({ status: "spending_limit_reached" });
+  // Even an approval recorded just before another image/offer change
+  // cannot launch jobs at that changed offer.
+  state.approved = async () => ({ ...input, stage: "plan_apply", phase: "plan",
+    workId: input.planRunId, appId: input.capsuleId, priceReviewId: current.priceReviewId });
+  const runInput = { action: "plan", runId: input.planRunId, workspaceId: "ws_1", capsuleId: input.capsuleId };
+  state.review = () => Response.json({ ...offer, imageDigest: "sha256:" + "a".repeat(64),
+    priceReviewId: "cpr_" + "d".repeat(64) });
+  const previous = requests.length;
+  await expect(manager.provision(runInput, accountId)).rejects.toThrow();
+  state.review = () => Response.json(offer);
+  await expect(manager.provision(runInput, accountId)).rejects.toThrow();
+  expect(requests).toHaveLength(previous + 2);
+  expect(requests.slice(previous).every((request) => request.url.endsWith("/review"))).toBe(true);
+  expect(requests.every((request) => request.method === "GET")).toBe(true);
+});
+
 test("a reviewed first install can create only its pinned resources with the current Host connection", async () => {
   const { manager, requests } = await fixture(false, "staging");
   const installPlanId = "gip_0123456789abcdef";

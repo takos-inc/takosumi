@@ -1,5 +1,5 @@
 import { reviewedStoreCreation } from "../../deploy/platform/reviewed-store-installations.ts";
-import type { OperatorInstallExecutionReview, OperatorInitialInstallBudgetReview, OperatorInitialInstallBudgetReviewInput } from "takosumi-contract";
+import type { OperatorInstallExecutionReview, OperatorInitialInstallBudgetReview, OperatorInitialInstallBudgetReviewInput, OperatorPreparedInstallReview, OperatorPreparedInstallReviewInput } from "takosumi-contract";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import type { StaticSecretConnectionVault } from "../../core/adapters/vault/mod.ts";
 import { OpenTofuControllerError } from "../../core/domains/deploy-control/errors.ts";
@@ -120,6 +120,13 @@ async function reply(response: Response): Promise<Record<string, unknown>> {
   return body;
 }
 
+function validateInitialWork(input: OperatorInitialInstallBudgetReviewInput) {
+  if (!Number.isSafeInteger(input.runnerPreferenceRevision) || input.runnerPreferenceRevision < 1 ||
+    !/^gip_[A-Za-z0-9]{16}$/u.test(input.installPlanId) ||
+    input.capsuleId !== deterministicInitialCapsuleId(input.installPlanId) ||
+    input.planRunId !== deterministicPlanRunId(input.installPlanId)) throw closed();
+}
+
 /** The web offer and the private Host's approved terms must describe the same work. */
 export function operatorExecution(options: Options) {
   const digest = validatePinnedOciImageRef(options.image).digest;
@@ -197,12 +204,24 @@ export function operatorExecution(options: Options) {
         return { status: reason(error) };
       }
     },
+    async reviewPreparedInstall(input: OperatorPreparedInstallReviewInput): Promise<OperatorPreparedInstallReview> {
+      try {
+        validateInitialWork(input);
+        const release = reviewedStoreCreation(options.environment, options.endpoint, input.installSource);
+        if (!release) throw closed();
+        // The preparation job is complete. Only quote the exact remaining
+        // work. withOffer binds the current Host, payer, connection and image.
+        const planApply = await withOffer({ ...input, stage: "plan_apply" }, async (offer) => offer);
+        return { status: "ready", planApplyPriceReviewId: planApply.priceReviewId, maximumMicros: 100_000,
+          connectionUpdatedAt: planApply.connectionUpdatedAt,
+          createScope: { ...release, runnerProfileId: input.runnerProfileId, connectionId: planApply.connectionId } };
+      } catch (error) {
+        return { status: reason(error) };
+      }
+    },
     async reviewInitialInstallBudget(input: OperatorInitialInstallBudgetReviewInput): Promise<OperatorInitialInstallBudgetReview> {
       try {
-        if (!Number.isSafeInteger(input.runnerPreferenceRevision) || input.runnerPreferenceRevision < 1 ||
-          !/^gip_[A-Za-z0-9]{16}$/u.test(input.installPlanId) ||
-          input.capsuleId !== deterministicInitialCapsuleId(input.installPlanId) ||
-          input.planRunId !== deterministicPlanRunId(input.installPlanId)) throw closed();
+        validateInitialWork(input);
         const preparation = await withOffer({ accountId: input.accountId,
           ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
           runnerProfileId: input.runnerProfileId, stage: "source_preparation" }, async (offer) => offer);

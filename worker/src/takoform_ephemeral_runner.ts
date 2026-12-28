@@ -70,6 +70,7 @@ export interface TakoformEphemeralRunnerProvisionInput {
 export interface TakoformEphemeralRunnerManager {
   readonly review?: ReturnType<typeof operatorExecution>["review"];
   readonly reviewInitialInstallBudget?: ReturnType<typeof operatorExecution>["reviewInitialInstallBudget"];
+  readonly reviewPreparedInstall?: ReturnType<typeof operatorExecution>["reviewPreparedInstall"];
   provisionForWorkspace(
     input: TakoformEphemeralRunnerProvisionInput,
   ): Promise<TakoformEphemeralRunnerLease>;
@@ -657,7 +658,11 @@ export function createTakoformEphemeralRunnerManager(
   }
 
   return {
-    ...(reviewed ? { review: reviewed.review, reviewInitialInstallBudget: reviewed.reviewInitialInstallBudget } : {}),
+    ...(reviewed ? {
+      review: reviewed.review,
+      reviewInitialInstallBudget: reviewed.reviewInitialInstallBudget,
+      reviewPreparedInstall: reviewed.reviewPreparedInstall,
+    } : {}),
     async provisionForWorkspace(
       input: TakoformEphemeralRunnerProvisionInput,
     ): Promise<TakoformEphemeralRunnerLease> {

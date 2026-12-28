@@ -240,6 +240,18 @@ export interface OperatorInitialInstallBudgetReviewInput {
     readonly path: string; readonly modulePath: string };
 }
 
+/** Read-only Host offer for one Plan/Apply session. The caller must
+ * verify the completed preparation and the existing source snapshot. */
+export type OperatorPreparedInstallReview =
+  | { readonly status: "ready"; readonly planApplyPriceReviewId: string;
+      readonly maximumMicros: 100_000; readonly connectionUpdatedAt: string;
+      readonly createScope: ReviewedInitialInstallScope }
+  | Exclude<OperatorInstallExecutionReview, { readonly status: "ready" }>;
+
+export interface OperatorPreparedInstallReviewInput extends OperatorInitialInstallBudgetReviewInput {
+  readonly installSource: NonNullable<OperatorInitialInstallBudgetReviewInput["installSource"]>;
+}
+
 /** Only a configured ID. Never accepts a URL or executor configuration. */
 export interface GitInstallAttemptOptions extends GitInstallPlanOptions {
   readonly runnerProfileId?: string;

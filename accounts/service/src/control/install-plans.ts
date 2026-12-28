@@ -4246,7 +4246,7 @@ async function backgroundPreparationStatus(
 /**
  * Only a fresh session click may join the current Plan/Apply price with a
  * reviewed create-only scope. Nothing here starts work or changes the old
- * preparation consent. Keep its price, connection and snapshot pinned.
+ * preparation consent. Preserve its receipt and the fixed SourceSnapshot.
  */
 async function reviewPreparedCreation(
   ctx: ControlDispatchContext, plan: StoredGitInstallPlan, priceReviewId: string,
@@ -4255,31 +4255,46 @@ async function reviewPreparedCreation(
   const ref = plan.source.ref;
   if (!preparation || preparation.installBudget || plan.operatorPlanApplyApproval ||
     plan.backgroundPreparationCutoff || plan.customerPreparationConsent || plan.diagnostic ||
-    !ctx.operations.readOperatorInitialInstallBudgetReview || !ctx.session.reauthorizeBearer ||
+    !ctx.operations.readOperatorPreparedInstallReview || !ctx.session.reauthorizeBearer ||
+    !plan.sourceSyncRunId || !plan.compatibilityCheckRunId || !plan.compatibilityReportId ||
+    !plan.installConfigId || !plan.options.providerBindings?.length || !PRICE_REVIEW_ID.test(priceReviewId) ||
+    !PRICE_REVIEW_ID.test(preparation.priceReviewId) || priceReviewId === preparation.priceReviewId ||
     !plan.workspaceManagementAuthority || !plan.sourceSnapshotId || !plan.installModulePath ||
     plan.source.authConnectionId || plan.source.path !== "." || !ref ||
     !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(ref) ||
     !canRequestBackgroundInstall(ctx, plan, true)) return undefined;
   const installSource = { url: plan.source.url, ref, path: plan.source.path, modulePath: plan.installModulePath };
   try {
-    const review = await ctx.operations.readOperatorInitialInstallBudgetReview({
+    const input = {
       accountId: plan.actorSubject,
       ...(preparation.scope === "account" ? {} : { workspaceId: plan.workspaceId }),
       runnerProfileId: preparation.runnerProfileId,
       runnerPreferenceRevision: preparation.runnerPreferenceRevision,
       installPlanId: plan.id, capsuleId: deterministicInitialCapsuleId(plan.id),
       planRunId: deterministicPlanRunId(plan.id), installSource,
-    });
-    if (review.status !== "ready" || review.totalInstallMaximumMicros !== 200_000 ||
-      review.preparationPriceReviewId !== preparation.priceReviewId ||
-      review.planApplyPriceReviewId !== priceReviewId || priceReviewId === preparation.priceReviewId ||
-      !matchesInitialCreateOffer(review.createScope, preparation.runnerProfileId, ref)) return undefined;
-    const proposed = { scope: review.createScope, installSource };
+    };
+    // Only the old preparation evidence is retained. The current session
+    // grants the remaining work on the selected destination at today's price.
+    const remaining = await ctx.operations.readOperatorPreparedInstallReview(input);
+    if (remaining.status !== "ready" || remaining.maximumMicros !== 100_000 ||
+      remaining.planApplyPriceReviewId !== priceReviewId ||
+      !matchesInitialCreateOffer(remaining.createScope, preparation.runnerProfileId, ref) ||
+      plan.options.providerBindings.some((binding) => binding.connectionId !== remaining.createScope.connectionId)) {
+      return undefined;
+    }
+    const { connectionUpdatedAt } = remaining;
+    // A new credential or a reconnected destination needs manual review.
+    const revision = Date.parse(connectionUpdatedAt);
+    if (!Number.isFinite(revision) || new Date(revision).toISOString() !== connectionUpdatedAt ||
+      !(revision <= Date.parse(plan.createdAt))) return undefined;
+    const proposed = { scope: remaining.createScope, installSource };
     const exact = await initialCreateScopeForPlan(ctx, plan, false, proposed);
     if (!exact || await ctx.session.reauthorizeBearer() !== "current") return undefined;
-    const digest = await stableJsonDigest(["prepared-install/v1", plan.id, plan.generation,
-      plan.actorSubject, plan.workspaceId, plan.workspaceManagementAuthority, preparation.runnerPreferenceRevision,
-      priceReviewId, installSource, exact]);
+    const digest = await stableJsonDigest(["prepared-install/v2", plan.id, plan.generation,
+      plan.actorSubject, plan.workspaceId, plan.workspaceManagementAuthority, preparation,
+      plan.sourceSyncRunId, plan.sourceSnapshotId, plan.compatibilityCheckRunId,
+      plan.compatibilityReportId, plan.installConfigId, requestedProviderBindings(plan),
+      input.capsuleId, input.planRunId, connectionUpdatedAt, priceReviewId, installSource, exact]);
     return { ...proposed, reviewId: "pcr_" + digest.slice("sha256:".length) };
   } catch {
     // Missing review capability must not break the ordinary manual Plan.

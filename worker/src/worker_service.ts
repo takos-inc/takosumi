@@ -826,6 +826,8 @@ export async function createWorkerServiceApp(
         await getTakoformRunner()?.review?.(input) ?? { status: "unavailable" as const },
       readOperatorInitialInstallBudgetReview: async (input) =>
         await getTakoformRunner()?.reviewInitialInstallBudget?.(input) ?? { status: "unavailable" as const },
+      readOperatorPreparedInstallReview: async (input) =>
+        await getTakoformRunner()?.reviewPreparedInstall?.(input) ?? { status: "unavailable" as const },
     } : {}),
     ...(takoformRunnerRequired(env)
       ? { requireExplicitInstallRunnerSelection: true }

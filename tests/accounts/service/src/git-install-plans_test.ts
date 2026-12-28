@@ -1696,9 +1696,21 @@ test.each([false, true])("a prepared first-create needs a fresh explicit Plan an
   });
   const reviewed = { ...createScope, declaredResources: declarations };
   let preparedScope: typeof createScope & { declaredResources?: Readonly<Record<string, number>> } = reviewed;
-  fixture.operations.readOperatorInitialInstallBudgetReview = async () => ({ status: "ready",
-    preparationPriceReviewId: "review-source-01", planApplyPriceReviewId: "review-plan-01",
-    totalInstallMaximumMicros: 200_000, createScope: preparedScope });
+  // A Host update changed the preparation quote after the source and
+  // compatibility checks finished. A new approval can only cover Plan/Apply.
+  let combinedReads = 0;
+  fixture.operations.readOperatorInitialInstallBudgetReview = async () => {
+    combinedReads++;
+    return { status: "ready", preparationPriceReviewId: "review-source-rotated",
+      planApplyPriceReviewId: "review-plan-01", totalInstallMaximumMicros: 200_000, createScope: preparedScope };
+  };
+  let currentPlanPrice = "review-plan-01";
+  let connectionUpdatedAt = "2020-01-01T00:00:00.000Z";
+  let reviewAvailable = true;
+  fixture.operations.readOperatorPreparedInstallReview = async () => reviewAvailable
+    ? { status: "ready", planApplyPriceReviewId: currentPlanPrice, maximumMicros: 100_000, connectionUpdatedAt,
+        createScope: preparedScope }
+    : { status: "unavailable" };
   const endpoint = "/api/v1/workspaces/ws_install/install-plans";
   expect((await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
     expectedRevision: 0, runnerProfileId: profile,
@@ -1785,6 +1797,41 @@ test.each([false, true])("a prepared first-create needs a fresh explicit Plan an
     priceReviewId: planReview.priceReviewId, acknowledged: true,
     capsuleId: planReview.capsuleId, planRunId: planReview.planRunId,
   };
+  const originalApproval = { expectedGeneration: generation, continue: true, installWhenReady: true,
+    preparedCreateReviewId, planExecutionReview: explicitPlanApproval, ...(withMcp ? { allowInstallerMcp: true } : {}) };
+  const preparedReview = fixture.operations.readOperatorPreparedInstallReview;
+  delete fixture.operations.readOperatorPreparedInstallReview;
+  const manual = await readOffer();
+  expect(manual.preparedCreateReviewId).toBeUndefined();
+  expect(manual.planExecutionReview).toEqual(planReview);
+  expect((await sessionPlanRequest("PATCH", originalApproval)).status).toBe(409);
+  fixture.operations.readOperatorPreparedInstallReview = preparedReview;
+  const initialConnectionTime = connectionUpdatedAt;
+  for (const time of ["bad", "2099-01-01T00:00:00.000Z"]) {
+    connectionUpdatedAt = time;
+    expect((await readOffer()).preparedCreateReviewId).toBeUndefined();
+    expect((await sessionPlanRequest("PATCH", originalApproval)).status).toBe(409);
+  }
+  connectionUpdatedAt = initialConnectionTime;
+  reviewAvailable = false;
+  expect((await readOffer()).preparedCreateReviewId).toBeUndefined();
+  expect((await sessionPlanRequest("PATCH", originalApproval)).status).toBe(409);
+  reviewAvailable = true;
+  currentPlanPrice = "review-plan-rotated";
+  expect((await readOffer()).preparedCreateReviewId).toBeUndefined();
+  expect((await sessionPlanRequest("PATCH", originalApproval)).status).toBe(409);
+  currentPlanPrice = "review-plan-01";
+  // A stale proposal must fail even when its worker returns the same price.
+  connectionUpdatedAt = "2021-01-01T00:00:00.000Z";
+  const rebound = await readOffer();
+  expect(rebound.preparedCreateReviewId).toMatch(/^pcr_[0-9a-f]{64}$/u);
+  expect(rebound.preparedCreateReviewId).not.toBe(preparedCreateReviewId);
+  expect((await sessionPlanRequest("PATCH", originalApproval)).status).toBe(409);
+  connectionUpdatedAt = initialConnectionTime;
+  expect((await readOffer()).preparedCreateReviewId).toBe(preparedCreateReviewId);
+  expect(combinedReads).toBe(0);
+  expect(fixture.counts).toEqual(countsAfterRead);
+  expect((await fixture.planStore.get(id))?.operatorExecutionReview?.priceReviewId).toBe("review-source-01");
   const wrongMcp = await sessionPlanRequest("PATCH", {
     expectedGeneration: generation, continue: true, installWhenReady: true, preparedCreateReviewId,
     planExecutionReview: explicitPlanApproval, ...(withMcp ? {} : { allowInstallerMcp: true }),
