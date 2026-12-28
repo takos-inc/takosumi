@@ -6459,10 +6459,19 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           computeProvider: provider, destinationLabel: paid ? "Takoserver" : "Connected Cloud",
         } } });
       });
+      const rejectedId = "plan_" + "8".repeat(64);
+      const tail = entry === "app" && !missingSource;
+      if (tail) await page.route(`**/api/v1/capsules/${capId}/app`, route => route.fulfill({ json: {
+        app: { ...f.appView(), viewerRole: "owner", latestRun: {
+          id: rejectedId, type: "plan", status: "failed", errorCode: "runner_rejected",
+          createdAt: now, finishedAt: now,
+        } },
+      } }));
+      const expectedKey = `install-retry:${applyId}` + (tail ? ":after:" + rejectedId : "");
       const pendingReview = Promise.withResolvers<void>();
       await page.route(`**${path}`, async route => {
         const req = route.request();
-        expect(req.headers()["idempotency-key"]).toBe(`install-retry:${applyId}`);
+        expect(req.headers()["idempotency-key"]).toBe(expectedKey);
         expect(req.postData()).toBeNull();
         approvals.push(req.headers()["x-takosumi-execution-approval"]!);
         if (entry === "app") await pendingReview.promise;
@@ -6511,7 +6520,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       if (paid) expect(await card.innerText()).toContain("$0.10");
       await card.locator("summary").click();
       expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-      expect(quotes).toEqual([`install-retry:${applyId}`]);
+      expect(quotes).toEqual([expectedKey]);
       expect(approvals).toEqual([]);
       const before = [...f.mutations];
       await button.click();
@@ -6534,6 +6543,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           await expect(status).toHaveCount(0);
           await expect(review).toContainText("Couldn't check the remaining changes");
           await expect(review).not.toContainText("This app is still running");
+          await expect(page.getByRole("button", { name: "Try again with current settings" })).toHaveCount(0);
           await expect(partialFailure).toHaveCount(0);
           await expect(review.getByRole("link", { name: "Technical details", exact: true }))
             .toHaveAttribute("href", "/runs/run_retry_fixture_1");

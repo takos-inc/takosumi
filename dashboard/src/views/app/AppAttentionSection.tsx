@@ -195,6 +195,11 @@ export default function AppAttentionSection(props: {
       inProgress.runId === problem.runId &&
       inProgress.partialStateVersionId === partialRetryScopeFor(problem)?.partialStateVersionId;
   };
+  // A first Apply can be only partially complete. Resolve its receipt before
+  // choosing between a saved install and the generic failure instructions.
+  const checkingApply = (problem: CapsuleAppProblem) =>
+    props.checkingRetry && problem.code === "run_failed" && problem.runType === "apply" &&
+    isPrimary(problem, "retry") && !isSavedPartialInstallFailure(problem);
   const startingSavedReview = () => props.busy && props.reviewRunId === undefined &&
     props.startingAction === "retry" && !!props.initialRetryInProgress?.partialStateVersionId;
   const cards = createMemo(() =>
@@ -493,7 +498,9 @@ export default function AppAttentionSection(props: {
           ? "ap-problem ap-problem-info"
           : problem().severity === "warning"
             ? "ap-problem ap-problem-warn"
-            : isSavedPartialInstallFailure(problem())
+            : checkingApply(problem())
+              ? "ap-problem ap-problem-info"
+              : isSavedPartialInstallFailure(problem())
               ? "ap-problem ap-problem-warn"
             : "ap-problem"
       }
@@ -559,14 +566,16 @@ export default function AppAttentionSection(props: {
           </Show>
         </Match>
         <Match when={problem().code === "run_failed"}>
-          <strong>{t(isSavedPartialInstallFailure(problem())
-            ? "app.problem.initialInstallPartial" : failedRunTitle(problem()))}</strong>
-          <Show when={problem().dismissible && !isSavedPartialInstallFailure(problem())}>
+          <Show when={!checkingApply(problem())}>
+            <strong>{t(isSavedPartialInstallFailure(problem())
+              ? "app.problem.initialInstallPartial" : failedRunTitle(problem()))}</strong>
+          </Show>
+          <Show when={!checkingApply(problem()) && problem().dismissible && !isSavedPartialInstallFailure(problem())}>
             <p class="ap-notice" data-testid="healthy-app-reassurance">
               {t("app.problem.healthyStillRunning")}
             </p>
           </Show>
-          <Show when={!isSavedPartialInstallFailure(problem())}>
+          <Show when={!checkingApply(problem()) && !isSavedPartialInstallFailure(problem())}>
             <p>{runFailureHint(problem().errorCode)}</p>
           </Show>
         </Match>

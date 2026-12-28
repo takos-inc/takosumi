@@ -2010,7 +2010,10 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
       const initial = inst?.currentStateGeneration === 0 &&
         (inst.customerApprovalRequired === true || inst.operatorApprovalRequired === true);
       const latestRetryHint = view?.viewerRole === "owner" && view.latestRun
-        ? { id: view.latestRun.id, type: view.latestRun.type, status: view.latestRun.status }
+        ? {
+            id: view.latestRun.id, type: view.latestRun.type, status: view.latestRun.status,
+            errorCode: view.latestRun.errorCode, finishedAt: view.latestRun.finishedAt,
+          }
         : undefined;
       return view?.primaryAction === "retry" && (view.applied || initial) && problem?.runId && inst
         ? JSON.stringify({
@@ -2034,7 +2037,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     async (key) => {
       const { runId, latestRetryHint } = JSON.parse(key) as {
         readonly runId: string;
-        readonly latestRetryHint: { readonly id?: string; readonly type?: string; readonly status?: string } | null;
+        readonly latestRetryHint: Pick<NonNullable<CapsuleAppView["latestRun"]>,
+          "id" | "type" | "status" | "errorCode" | "finishedAt"> | null;
       };
       const inst = capsule();
       if (!inst) return undefined;
@@ -2509,6 +2513,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     (activeSection() === "danger" && view.primaryAction === "fix_connection" &&
       isOwner() && view.applied && !view.uninstall.scheduled && Boolean(uninstallConnectionNotice())) ||
     (view.primaryAction === "review" && review()?.section === "attention" && !switchableUninstallReview(view)) ||
+    (view.primaryAction === "retry" && review()?.section === "attention" &&
+      !!initialRetryInProgress()?.partialStateVersionId) ||
     (view.primaryAction === "view_resources" && managed()) ||
     (sectionVisible("attention") &&
       !review() &&

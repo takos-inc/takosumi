@@ -341,6 +341,69 @@ test("a definitively runner-rejected rollback Plan follows cancelled predecessor
   expect(await (await f.call({ key: successorKey })).json()).toEqual({ existingPlanRunId: successor.id });
 });
 
+test("a read-only retry quote overlaps bounded Plan ancestry reads with the current price review", async () => {
+  const f = await setup();
+  const chain = await retryChain(f);
+  const base = `install-retry:${applyId}`;
+  const first = await chain.save(base, "cancelled");
+  const second = await chain.save(`${base}:after:${first.id}`, "cancelled");
+  const third = await chain.save(`${base}:after:${second.id}`, "cancelled");
+  const old = new Set([first.id, second.id, third.id]);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let allReadsStarted!: () => void;
+  const readsStarted = new Promise<void>((resolve) => { allReadsStarted = resolve; });
+  let priceStarted!: () => void;
+  const priceReadStarted = new Promise<void>((resolve) => { priceStarted = resolve; });
+  const seen = new Set<string>();
+  const originalGet = f.operations.getPlanRun.bind(f.operations);
+  f.operations.getPlanRun = async (id) => {
+    if (old.has(id)) {
+      seen.add(id);
+      if (seen.size === old.size) allReadsStarted();
+      await gate;
+    }
+    return originalGet(id);
+  };
+  const originalPrice = f.operations.readOperatorInstallExecutionReview!.bind(f.operations);
+  f.operations.readOperatorInstallExecutionReview = async (input) => {
+    priceStarted();
+    await gate;
+    return originalPrice(input);
+  };
+  const pending = f.call({ key: `${base}:after:${third.id}` });
+  const overlapped = await Promise.race([
+    Promise.all([readsStarted, priceReadStarted]).then(() => true),
+    new Promise<false>((resolve) => setTimeout(() => resolve(false), 1_000)),
+  ]);
+  release();
+  expect(overlapped).toBe(true);
+  expect(seen.size).toBe(3);
+  expect((await pending).status).toBe(200);
+  expect(f.starts).toBe(0);
+});
+
+test("a forged deep retry key cannot fan out an unbounded D1 ancestry read", async () => {
+  const f = await setup();
+  const originalGet = f.operations.getPlanRun.bind(f.operations);
+  let ancestorReads = 0;
+  f.operations.getPlanRun = async (id) => {
+    if (id !== planId) ancestorReads++;
+    return originalGet(id);
+  };
+  const scope = { actor: owner, workspaceId: f.state.workspaceId, capsuleId,
+    action: "rollback" as const, stateVersionId: stateId, requireCurrentState: true };
+  let key = `install-retry:${applyId}`;
+  let target = "";
+  for (let depth = 0; depth < 20; depth++) {
+    target = await keyedAppPlanRunId({ ...scope, idempotencyKey: key });
+    key = `install-retry:${applyId}:after:${target}`;
+  }
+  expect((await f.call({ key: `install-retry:${applyId}:after:${target}` })).status).toBe(409);
+  expect(ancestorReads).toBeLessThanOrEqual(5); // Four predecessors and one preview replay lookup.
+  expect(f.starts).toBe(0);
+});
+
 test("only exact terminal runner rejection without an Apply can open the next review", async () => {
   const f = await setup();
   const chain = await retryChain(f);

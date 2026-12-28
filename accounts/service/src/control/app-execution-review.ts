@@ -161,10 +161,12 @@ export async function reviewAppExecution(
     const actor = session.subject;
     const saved = config.runnerId ?? DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
     const runnerProfileId = selectedProfile ?? saved;
-    const profile = await operatorAppProfile(ops, actor, capsule.workspaceId, runnerProfileId);
+    const [profile, customer] = await Promise.all([
+      operatorAppProfile(ops, actor, capsule.workspaceId, runnerProfileId),
+      currentAppCustomerAdmission(ops, actor, capsule, runnerProfileId),
+    ]);
     const paid = profile.operator || (runnerProfileId === DEFAULT_OPENTOFU_RUNNER_PROFILE_ID &&
       ops.defaultInstallComputeProvider?.(actor, capsule.workspaceId) === "operator");
-    const customer = await currentAppCustomerAdmission(ops, actor, capsule, runnerProfileId);
     const free = !paid && customer.kind === "unmetered";
     if (free && !preview) return unmetered();
     if (!profile.available || paid !== profile.operator ||
@@ -421,6 +423,17 @@ export async function currentStateRetryAfter(
 ): Promise<Response | { capsule: Capsule }> {
   const verified = await currentStateRetrySource(ctx, state, failedApplyRunId);
   if (verified instanceof Response) return verified;
+  return currentStateRetryAfterVerified(ctx, state, failedApplyRunId, afterPlanRunId, verified);
+}
+
+async function currentStateRetryAfterVerified(
+  ctx: ControlDispatchContext,
+  state: StateVersion,
+  failedApplyRunId: string,
+  afterPlanRunId: string,
+  verified: { capsule: Capsule; originalPlan: { sourceSnapshotId?: string; compatibilityReportId?: string;
+    runnerProfileId: string } },
+): Promise<Response | { capsule: Capsule }> {
   const { capsule, originalPlan } = verified;
   try {
     const ownership = await ctx.operations.appOwnership?.getOwnership(capsule.id);
@@ -455,29 +468,43 @@ export async function currentStateRetryAfter(
         plan.autoApplyRequested !== true && plan.driftCheck !== true && plan.refreshOnly !== true;
     };
     let key = `install-retry:${failedApplyRunId}`;
-    // At most one successor per deterministic key. Replaying an older key is
-    // allowed by the ordinary keyed response; creating a fork is not.
+    const lineage: string[] = [];
+    // Run IDs are deterministic. Derive the exact bounded ancestry locally,
+    // then fetch its immutable rows in parallel instead of one D1 round trip
+    // per cancelled/failed Plan. A foreign ID causes no Plan-row reads.
     for (let depth = 0; depth < 64; depth++) {
       const id = await keyedAppPlanRunId({ ...scope, idempotencyKey: key });
-      const row = await read(id);
-      const plan = row?.planRun;
-      if (!plan || !matches(row, id)) return changed(ctx);
-      const cancelled = plan.status === "cancelled" &&
-        typeof plan.finishedAt === "number" &&
-        plan.auditEvents.some((event) => event.type === "plan.cancelled" &&
-          event.at === plan.finishedAt && event.id === `${id}:plan.cancelled:${event.at}`);
-      const failedReadOnly = isDefinitiveReadOnlyRunnerRejectedPlan(plan);
-      if (id === afterPlanRunId) {
-        if (!cancelled && !failedReadOnly) return changed(ctx);
-        const nextKey = `install-retry:${failedApplyRunId}:after:${id}`;
-        const nextId = await keyedAppPlanRunId({ ...scope, idempotencyKey: nextKey });
-        const successor = await read(nextId);
-        return successor && !matches(successor, nextId) ? changed(ctx) : { capsule };
-      }
-      if (!cancelled && !failedReadOnly) return changed(ctx);
+      lineage.push(id);
+      if (id === afterPlanRunId) break;
       key = `install-retry:${failedApplyRunId}:after:${id}`;
     }
-    return changed(ctx);
+    if (lineage.at(-1) !== afterPlanRunId) return changed(ctx);
+    const nextKey = `install-retry:${failedApplyRunId}:after:${afterPlanRunId}`;
+    const nextId = await keyedAppPlanRunId({ ...scope, idempotencyKey: nextKey });
+    const ids = [...lineage, nextId];
+    let successor: Awaited<ReturnType<typeof read>> = null;
+    // Four is enough for the observed chain, without an unbounded burst when
+    // someone supplies a deep but invalid deterministic successor ID.
+    for (let start = 0; start < ids.length; start += 4) {
+      const batch = await Promise.all(ids.slice(start, start + 4).map(read));
+      for (let offset = 0; offset < batch.length; offset++) {
+        const index = start + offset;
+        const id = ids[index]!;
+        const row = batch[offset];
+        if (index === lineage.length) {
+          successor = row;
+          continue;
+        }
+        const plan = row?.planRun;
+        if (!plan || !matches(row, id)) return changed(ctx);
+        const cancelled = plan.status === "cancelled" &&
+          typeof plan.finishedAt === "number" &&
+          plan.auditEvents.some((event) => event.type === "plan.cancelled" &&
+            event.at === plan.finishedAt && event.id === `${id}:plan.cancelled:${event.at}`);
+        if (!cancelled && !isDefinitiveReadOnlyRunnerRejectedPlan(plan)) return changed(ctx);
+      }
+    }
+    return successor && !matches(successor, nextId) ? changed(ctx) : { capsule };
   } catch (error) {
     return error instanceof OpenTofuControllerError &&
       (error.code === "not_found" || error.code === "failed_precondition")
@@ -492,12 +519,19 @@ export async function quoteCurrentStateRetryPlanReview(
   failedApplyRunId: string,
   afterPlanRunId?: string,
 ): Promise<Response> {
-  const verified = afterPlanRunId
-    ? await currentStateRetryAfter(ctx, state, failedApplyRunId, afterPlanRunId)
-    : await currentStateRetrySource(ctx, state, failedApplyRunId);
+  const verified = await currentStateRetrySource(ctx, state, failedApplyRunId);
   if (verified instanceof Response) return verified;
-  const result = await reviewAppExecution(ctx, verified.capsule, "rollback",
+  const review = reviewAppExecution(ctx, verified.capsule, "rollback",
     { stateVersionId: state.id, requireCurrentState: true },
     undefined, undefined, { stateVersionId: state.id });
+  // The quote has no writes. A private Plan chain check and current execution
+  // price/owner review can run together; expose neither result until both end.
+  const [tail, result] = await Promise.all([
+    afterPlanRunId
+      ? currentStateRetryAfterVerified(ctx, state, failedApplyRunId, afterPlanRunId, verified)
+      : Promise.resolve({ capsule: verified.capsule }),
+    review,
+  ]);
+  if (tail instanceof Response) return tail;
   return result instanceof Response ? result : changed(ctx);
 }
