@@ -2695,11 +2695,19 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           if (path === "update") await capture(page, "customer-plan-review");
           expect(writes).toEqual([{ path: `${base}/plan-review`, body: {}, approval: undefined }]);
           const action = offer.getByRole("button", { name: path === "drift" ? "更新を確認" : "変更を再確認", exact: true });
-          if (path === "drift") await action.click();
-          else await action.evaluate(button => {
-            (button as HTMLButtonElement).click();
-            (button as HTMLButtonElement).click();
+          let release!: () => void;
+          const held = new Promise<void>(resolve => { release = resolve; });
+          await page.route(`**${base}/plan`, async route => {
+            await held;
+            await route.fallback();
           });
+          await action.focus();
+          try {
+            await action.press("Enter");
+            await expect(action).toHaveAttribute("aria-busy", "true");
+            await expect(action).toBeFocused();
+            await action.press("Enter");
+          } finally { release(); }
           await expect(page.getByRole("heading", { name: "適用する変更" })).toBeVisible();
           await expect.poll(() => writes.length).toBe(2);
           expect(writes).toEqual([

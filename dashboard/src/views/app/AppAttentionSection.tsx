@@ -712,16 +712,16 @@ export default function AppAttentionSection(props: {
           <Button variant="secondary" href="/support">{t("app.problem.signInSupport")}</Button>
         </Show>
         <Show when={problem().code === "drift_detected" && props.actions.reviewDrift}>
-          <Show when={props.customerPlanPreview} keyed fallback={
-            <Button variant="secondary" type="button"
-              busy={props.startingAction === "review_drift"}
-              disabled={props.busy && props.startingAction !== "review_drift"}
-              onClick={() => props.actions.reviewDrift?.()}>
-              {t("app.problem.driftCheckReview")}
-            </Button>
-          }>
+          <Show when={props.customerPlanPreview} keyed fallback={<Button
+            variant="secondary" type="button"
+            busy={props.startingAction === "review_drift"}
+            disabled={props.busy && props.startingAction !== "review_drift"}
+            onClick={() => props.actions.reviewDrift?.()}>
+            {t("app.problem.driftCheckReview")}
+          </Button>}>
             {(preview) => <CustomerPlanAction preview={preview}
-              busy={props.startingAction === "review_drift"} blocked={props.busy}
+              busy={props.startingAction === "review_drift"}
+              blocked={props.busy && props.startingAction !== "review_drift"}
               submit={props.actions.reviewCustomerPlan} />}
           </Show>
         </Show>

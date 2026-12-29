@@ -2333,6 +2333,50 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         { expectedGeneration: expect.any(Number), continue: true },
       ]);
     });
+    test("hosting on a second Cloudflare account does not register it as an execution destination", async ({ page }) => {
+      const workspace = { id: "ws_alpha", handle: "alpha", displayName: "My Space", type: "personal",
+        ownerUserId: "sub_portable_e2e", createdAt: now, updatedAt: now };
+      const connections = [
+        { id: "pc_account_a", providerSource: cloudflare, displayName: "Cloudflare account A", status: "verified", scope: "workspace", workspaceId: workspace.id },
+        { id: "pc_account_b", providerSource: cloudflare, displayName: "Cloudflare account B", status: "verified", scope: "workspace", workspaceId: workspace.id },
+      ];
+      const f = await detailFixture(page, base, true, false, "not_applicable", {
+        connections: () => connections,
+        runnerConnectionNames: { "portable-customer": "Cloudflare account A" },
+      });
+      const registrationWrites: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/workspaces", route => route.fulfill({ json: {
+        workspaces: [workspace], returned: 1, limit: 50, truncated: false,
+      } }));
+      await page.route(url => url.pathname === "/api/v1/runner-registrations", route => {
+        if (route.request().method() !== "GET") registrationWrites.push(route.request().method());
+        return route.fulfill({ json: { options: [], registrations: [] } });
+      });
+
+      await page.goto("/account#runner-settings");
+      const panel = page.locator("#runner-settings");
+      await expect(panel.getByRole("combobox", { name: "Run installations on" }))
+        .toHaveValue("portable-customer");
+      await openRunnerRegistrationDetails(page);
+      const personal = panel.getByRole("region", { name: "Execution destinations for personal installs" });
+      await expect(personal).toContainText("A cloud connection can host an app, but does not by itself provide an execution destination");
+      await expect(personal.getByRole("link", { name: "View hosting connections" }))
+        .toHaveAttribute("href", "/connections");
+      await expect(personal.getByRole("button", { name: "Register this connection for execution" })).toHaveCount(0);
+
+      await page.goto(sourceUrl);
+      const sheet = await openInstallSheet(page);
+      const choice = connectionRows(page).getByRole("combobox", { name: /Host \/ account/u });
+      await expect(choice.locator("option")).toContainText(["Cloudflare account A", "Cloudflare account B"]);
+      await choice.selectOption("pc_account_b");
+      await waitForPlan(page);
+      expect(f.attempts.log.creates[0]).toMatchObject({ options: { runnerProfileId: "portable-customer" } });
+      expect(f.attempts.log.answers[0]).toMatchObject({ providerBindings: [
+        { provider: cloudflare, moduleLocalName: "cloudflare", connectionId: "pc_account_b" },
+      ] });
+      await expect(sheet).toHaveAttribute("data-install-state", "review");
+      expect(registrationWrites).toEqual([]);
+    });
     test("OAuth keeps settings mounted and uses the verified returned connection", async ({ page, context }) => {
       const f = await detailFixture(page, base, true, true);
       await context.route("https://dash.cloudflare.test/**", (route) => route.fulfill({ contentType: "text/html", body: "<h1>Authorize Cloudflare</h1>" }));
@@ -4292,7 +4336,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(mainBox!.width).toBeGreaterThan(200);
       expect(workspaceBox!.width).toBeGreaterThan(200);
       const personalRegion = panel.getByRole("region", { name: "Execution destinations for personal installs" });
-      await expect(personalRegion).toContainText("No execution destination can be registered for personal installs yet");
+      await expect(personalRegion).toContainText("A cloud connection can host an app, but does not by itself provide an execution destination");
+      await expect(personalRegion.getByRole("link", { name: "View hosting connections" })).toHaveAttribute("href", "/connections");
       await expect(personalRegion.getByRole("group", { name: "Cloudflare Containers", exact: true })).toHaveCount(0);
       await workspaceChoice.selectOption("ws_alpha");
       const workspaceRegion = panel.getByRole("region", { name: "Workspace-only execution destinations" });

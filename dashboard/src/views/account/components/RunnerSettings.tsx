@@ -424,7 +424,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
           </div>
         </Show>
         <Show when={noDestinations()}>
-          <a class="runner-inline-action" href="/connections">{t("account.runner.checkConnections")}</a>
+          <a class="runner-inline-action" href="/connections">{t("account.runner.deploymentConnections")}</a>
         </Show>
         <Show when={runners.error || (!runners.loading && (missing() || noDestinations()))}>
           <p class="tg-settings-note" role="alert">{t(runners.error ? "account.runner.loadFailed" : noDestinations() ? "account.runner.none"
@@ -517,7 +517,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
                   <Show when={!availableOptions().length && !registrations().length}>
                     <p class="tg-settings-note" role="status">{t(personal()
                       ? "account.runner.personalUnavailable" : "account.runner.noApprovedOptions")}</p>
-                    <a class="runner-inline-action" href="/connections">{t("account.runner.checkConnections")}</a>
+                    <a class="runner-inline-action" href="/connections">{t("account.runner.deploymentConnections")}</a>
                   </Show>
                   <For each={registrations()}>{(registration) => (
                     <div class="runner-registration">

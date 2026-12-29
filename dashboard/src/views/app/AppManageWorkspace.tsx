@@ -2896,17 +2896,15 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                     uninstallScope={uninstallScope()}
                     displayName={displayName()}
                     busy={reviewBusy() || uninstallActionBusy()}
-                    {...(starting()?.section === "attention" && (starting()?.target === "review_drift" || starting()?.action)
-                      ? { startingAction: starting()!.target === "review_drift" ? "review_drift" : starting()!.action! }
-                      : {})}
+                    startingAction={starting()?.section === "attention"
+                      ? starting()?.target === "review_drift" ? "review_drift" : starting()?.action
+                      : undefined}
                     uninstallBusy={uninstallActionBusy()}
                     busyDangerAction={busyDangerAction()}
                     screenRetryBusy={screenRetryBusy()}
-                    {...(attentionError() ? { error: attentionError()! } : {})}
-                    {...(attentionNotice() ? { notice: attentionNotice()! } : {})}
-                    {...(attentionReviewRunId() !== undefined
-                      ? { reviewRunId: attentionReviewRunId()! }
-                      : {})}
+                    error={attentionError()}
+                    notice={attentionNotice()}
+                    reviewRunId={attentionReviewRunId()}
                     switchableReviewId={switchableUninstallReview(view())?.runId}
                     review={reviewPanel("attention")}
                     revisionRetry={revisionRetry()}

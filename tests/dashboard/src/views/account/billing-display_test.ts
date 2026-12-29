@@ -81,6 +81,11 @@ test("settings distinguish execution destinations without inventing separate Run
     expect(account["account.runner.freeManagement"]).not.toContain("$2");
     expect(account["account.runner.otherCosts"]).not.toContain("$2");
     expect(account["account.runner.personalUnavailable"]).not.toContain("$2");
+    for (const key of ["account.runner.personalUnavailable", "account.runner.noApprovedOptions"] as const) {
+      expect(account[key]).toMatch(account === jaAccount ? /接続だけでは実行先になりません/u : /does not by itself provide an execution destination/u);
+      expect(account[key]).toMatch(account === jaAccount ? /配備先/u : /host an app/u);
+    }
+    expect(account["account.runner.deploymentConnections"]).toMatch(account === jaAccount ? /配備先/u : /hosting/u);
     expect(account["account.runner.workspaceOnlyHint"]).toBeTruthy();
     expect(usage["billing.management.price"]).toContain("Takoserver");
     expect([...Object.values(account), ...Object.values(usage)].join(" ")).not.toMatch(
