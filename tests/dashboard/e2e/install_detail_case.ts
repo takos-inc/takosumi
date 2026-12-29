@@ -4884,6 +4884,66 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(registrationReads).toBe(0);
     });
 
+    test("failed customer preparation retries once on the same destination with fresh consent", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "customer", customerApprovalRequired: true,
+        failAt: { phase: "analyzing_compatibility", code: "source_sync_failed" },
+        resources: [],
+        connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+          id: "pc_customer_consent", displayName: "Cloudflare app destination", status: "verified" }],
+      });
+      await useWebBilling(page);
+      const connectionRevision = `sha256:${"a".repeat(64)}`;
+      let registrationRevision = 3;
+      let settingsReads = 0;
+      await routeRunnerPreferenceRead(page, route => {
+        settingsReads++;
+        return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["mine"],
+          customerApprovalRequiredProfileIds: ["mine"], runnerConnectionNames: { mine: "My cloud" },
+          runnerPreference: { revision: 2, runnerProfileId: "mine" },
+          customerExecutionRegistration: { runnerProfileId: "mine", runnerPreferenceRevision: 2,
+            registrationId: "reg", registrationRevision, connectionId: "conn", connectionRevision } } });
+      });
+      await page.goto(sourceUrl);
+      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      const problem = page.getByTestId("install-attempt-problem");
+      await expect(problem).toHaveAttribute("data-install-stage", "failed");
+      await expect(problem).toContainText("The app could not be fetched.");
+      expect(f.attempts.latest()?.planRunId).toBeUndefined();
+      const retry = problem.getByTestId("install-customer-retry");
+      await expect(retry).toBeVisible();
+      await expect(retry).toContainText("My cloud");
+      await expect(retry).not.toContainText("Cloudflare app destination");
+      await expect(problem.getByRole("button", { name: "Start over", exact: true })).toHaveCount(0);
+      await expect(retry).toContainText("provider agreement");
+      await expect(retry.getByRole("button", { name: "Retry on this destination", exact: true })).toBeEnabled();
+      await page.waitForTimeout(250);
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.discards).toHaveLength(0);
+
+      registrationRevision = 4;
+      await retry.getByRole("button", { name: "Retry on this destination", exact: true }).click();
+      await expect(retry).toContainText("changed");
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.discards).toHaveLength(0);
+
+      await retry.getByRole("button", { name: "Retry on this destination", exact: true }).click();
+      await expect.poll(() => f.attempts.log.creates.length).toBe(2);
+      expect(f.attempts.log.creates[0]).toMatchObject({
+        source: { url: "https://github.com/example/cloudflare-service.git", ref: sourceCommit },
+        options: { runnerProfileId: "mine" },
+      });
+      expect(f.attempts.log.creates[1]).toMatchObject({
+        source: { url: "https://github.com/example/cloudflare-service.git", ref: sourceCommit },
+        options: { runnerProfileId: "mine" },
+        customerExecutionConsent: { runnerProfileId: "mine", runnerPreferenceRevision: 2,
+          registrationId: "reg", registrationRevision: 4, connectionId: "conn", connectionRevision,
+          acceptedCustomerComputeCost: true },
+      });
+      expect(f.attempts.log.discards).toHaveLength(1);
+      expect(settingsReads).toBeGreaterThanOrEqual(3);
+    });
+
     test("legacy customer settings still use the same-scope registration catalog", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "customer", customerApprovalRequired: true,
