@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { portableBillingPlan as plan } from "./fixture-data.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.ts";
@@ -20,18 +21,6 @@ async function phone(page: Page, userAgent: string) {
       userAgentData: { configurable: true, value: android ? { platform: "Android", mobile: true } : undefined },
     });
   }, userAgent);
-}
-
-function plan(overrides: Record<string, unknown> = {}) {
-  return {
-    checkoutOrigin: "https://checkout.stripe.com", sandbox: true, state: "unstarted", baseMicros: 2_000_000,
-    thresholdMicros: 10_000_000, cardMinimumMicros: 2_000_000,
-    maximumMicros: null, basePaidMicros: 0, usage: "0", reserved: "0",
-    projected: "0", periodEnd: "2027-01-01T00:00:00.000Z",
-    active: { management: false, runtime: false },
-    available: ["management", "runtime"], hasPaymentMethod: true,
-    canRegisterPayment: false, cancelReviews: {}, ...overrides,
-  };
 }
 
 async function discovery(page: Page) {

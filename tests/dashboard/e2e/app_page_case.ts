@@ -21,6 +21,7 @@ import {
   PORTABLE_SHARED_APP_MEMBERS,
   PORTABLE_SOURCE_COMMIT,
   portableAppConnectionLabels,
+  portableBillingPlan,
 } from "./fixture-data.ts";
 import { monitorDashboardTraffic } from "./traffic-monitor.ts";
 import { resolvePortableOrigin } from "./portable-origin.ts";
@@ -91,11 +92,14 @@ async function expectNoHorizontalOverflow(page: Page, label: string): Promise<vo
 
 /** Model a regular Web browser on a server with personal billing. Native
  * app and unrecognized mobile clients keep their separate read-only tests. */
-async function withBrowserBilling(page: Page, account = "https://accounts.example.test") {
-  await page.route(url => url.pathname === "/.well-known/takosumi", route => route.fulfill({
+async function withBrowserBilling(page: Page, account = "https://accounts.example.test", standaloneOnly = false) {
+  // A recovery tab makes a separate discovery request in this same context.
+  await page.context().route(url => url.origin === resolvePortableOrigin() &&
+    url.pathname === "/.well-known/takosumi", route => route.fulfill({
     json: createTakosumiWellKnownDocument({
       origin: new URL(route.request().url()).origin,
-      extensions: ["takosumi.standalone-account.v1", "takosumi.web-billing.v1"],
+      extensions: standaloneOnly ? ["takosumi.standalone-account.v1"]
+        : ["takosumi.standalone-account.v1", "takosumi.web-billing.v1"],
       endpoints: { "takosumi.standalone-account.v1": account },
     }, true),
   }));
@@ -771,7 +775,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       });
     }
 
-    for (const kind of ["operator", "customer"] as const) {
+    for (const kind of ["operator", "standalone", "customer"] as const) {
       test(`a paid version retry on ${kind} shows terms once and stops on a changed quote`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         await page.setViewportSize({ width: 375, height: 812 });
@@ -784,7 +788,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         });
         let quote = 1;
         let blocked = !customer;
-        await withBrowserBilling(page, "https://billing.example.test");
+        const standalone = kind === "standalone";
+        const billingReads: string[] = [];
+        await withBrowserBilling(page, "https://billing.example.test", standalone);
+        await page.context().route(url => url.origin === resolvePortableOrigin() &&
+          url.pathname === "/__takosumi/platform/web-billing", route => {
+          billingReads.push(route.request().method());
+          return route.fulfill({ json: { kind: "state", plan: portableBillingPlan({
+            state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
+            active: { management: true, runtime: false }, available: ["runtime"],
+          }) } });
+        });
         const registration = () => ({
           registrationId: "reg_sample", registrationRevision: quote, connectionId: "conn_example",
           connectionRevision: `sha256:${"a".repeat(64)}`,
@@ -823,19 +837,31 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         if (blocked) {
           await expect(card).toContainText("monthly spending limit");
           const account = card.getByRole("link", { name: "Review subscription and spending limit" });
-          await expect(account).toHaveAttribute("href", "https://billing.example.test/account");
+          const destination = standalone ? "https://billing.example.test/account" : "/account/usage?intent=management";
+          await expect(account).toHaveAttribute("href", destination);
+          await expect(account).toHaveAttribute("target", "_blank");
+          expect(billingReads).toEqual([]);
           await expect(account).toHaveAttribute("rel", "noopener noreferrer");
           await expect(offer).toHaveCount(0);
           expect(writes).toEqual([]);
           await expect(card.getByRole("button", { name: "Recheck destination and costs" })).toBeEnabled();
           // Returning from the trusted account route refreshes a read-only
           // quote, without resuming the failed update.
-          await page.context().route("https://billing.example.test/**", route =>
-            route.fulfill({ status: 200, contentType: "text/html", body: "<title>Test account</title>" }));
+          const external: string[] = [];
+          await page.context().route("https://billing.example.test/**", route => {
+            external.push(route.request().url());
+            return route.fulfill({ status: 200, contentType: "text/html", body: "<title>Test account</title>" });
+          });
           const opened = page.context().waitForEvent("page");
           await account.click();
           const billing = await opened;
-          await expect(billing).toHaveURL("https://billing.example.test/account");
+          await expect(billing).toHaveURL(new URL(destination, page.url()).href);
+          if (!standalone) {
+            await expect(billing.getByTestId("web-billing")).toContainText("$12");
+          }
+          expect(external).toEqual(standalone ? [destination] : []);
+          expect(billingReads).toEqual(standalone ? [] : ["GET"]);
+          expect(writes).toEqual([]);
           blocked = false;
           await billing.close();
           await page.bringToFront();
@@ -7452,7 +7478,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
     test("Home keeps two-line localized names and captions inside their tiles", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
       const apps = Array.from({ length: 60 }, (_, i) => ({
-        capsuleId: `cap_long_${i}`, name: i === 0 ? "Yurucommu" : `共有されたアプリのとても長い名前を持つテスト ${i}`, role: "member", ownerDisplayName: "とても長い名前の共有元チームの担当者",
+        // Still wraps with narrow replacement glyphs on hosts without CJK fonts.
+        capsuleId: `cap_long_${i}`, name: i === 0 ? "Yurucommu" : `共有されたアプリのとても長い名前と共有元が小さな画面でも重ならないことを確認するテスト ${i}`, role: "member", ownerDisplayName: "とても長い名前の共有元チームの担当者",
         state: "needs_attention", primaryAction: "retry", screens: [{ interfaceId: `if_long_${i}`, name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }],
       }));
       await page.route((url) => url.pathname === "/api/v1/apps", (route) => route.fulfill({ json: { apps } }));

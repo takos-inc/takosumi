@@ -20,6 +20,18 @@ const CREATED_AT = "2026-08-01T00:00:00.000Z";
 
 export const PORTABLE_SESSION_COOKIE = "takosumi_session=portable-e2e";
 
+export function portableBillingPlan(overrides: Record<string, unknown> = {}) {
+  return {
+    checkoutOrigin: "https://checkout.stripe.com", sandbox: true, state: "unstarted", baseMicros: 2_000_000,
+    thresholdMicros: 10_000_000, cardMinimumMicros: 2_000_000,
+    maximumMicros: null, basePaidMicros: 0, usage: "0", reserved: "0",
+    projected: "0", periodEnd: "2027-01-01T00:00:00.000Z",
+    active: { management: false, runtime: false },
+    available: ["management", "runtime"], hasPaymentMethod: true,
+    canRegisterPayment: false, cancelReviews: {}, ...overrides,
+  };
+}
+
 export const PORTABLE_EXPECTATIONS = {
   workspaceName: "Alpha Workspace",
   switchWorkspaceName: "Beta Workspace",
