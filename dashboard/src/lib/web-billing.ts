@@ -61,19 +61,7 @@ export function webBillingMoney(value: string): string | undefined {
   const [whole, fraction = ""] = value.split(".");
   return `$${BigInt(whole).toLocaleString("en-US")}.${fraction.padEnd(2, "0")}`;
 }
-/** Match the independently pinned origin in the current Account view. */
-export function webBillingPaymentUrl(value: string, accountOrigin: string, checkoutOrigin?: string): string | undefined {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password) return undefined;
-    if (url.search || url.href !== value || value.length > 2048 || url.port) return undefined;
-    if (url.origin === accountOrigin && url.pathname === "/account/payment-method" && !url.hash) return url.href;
-    if (checkoutOrigin && url.origin === checkoutOrigin && checkoutOrigin !== accountOrigin &&
-      (!url.hash || /^#[A-Za-z0-9._~!$&'()*+,;=:@%/?-]+$/u.test(url.hash)) &&
-      /^\/c\/pay\/cs_(?:test|live)_[A-Za-z0-9_]{1,256}$/u.test(url.pathname)) return url.href;
-  } catch { /* malformed destination */ }
-  return undefined;
-}
+export { reviewedPaymentSetupUrl as webBillingPaymentUrl } from "takosumi-contract";
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }

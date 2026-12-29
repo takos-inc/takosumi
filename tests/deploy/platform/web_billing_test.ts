@@ -139,6 +139,12 @@ test("bounded Stripe fragment and a full offer quote survive the safe projection
   const other = { ...payment, TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN: "https://pay.example.test" };
   expect((await handlePlatformWebBillingRequest(f.post({ kind: "payment", requestId: id }), other, f.authenticate))?.status).toBe(503);
   expect(await paymentResponse?.json()).toEqual({ kind: "payment", url });
+  const hostedUrl = "https://pay.example.test/setup/trial-123#ticket";
+  const setup = { ...other, TAKOSUMI_WEB_BILLING: { webBilling: async () =>
+    Response.json({ kind: "payment", url: hostedUrl }, { headers: { "cache-control": "no-store" } }) } };
+  const accepted = await handlePlatformWebBillingRequest(f.post({ kind: "payment", requestId: id }), setup, f.authenticate);
+  expect(accepted?.status).toBe(200);
+  expect(await accepted?.json()).toEqual({ kind: "payment", url: hostedUrl });
   const quote = { kind: "quote", quote: { orderId: id, review: "review", expiresAt: "2026-12-29T04:00:00Z",
     services: ["management", "runtime"], maximumMicros: 12_000_000, baseMicros: 2_000_000,
     thresholdMicros: 10_000_000, cardMinimumMicros: 0, basePaid: false, priceVersion: "v1",

@@ -20,6 +20,8 @@ test("money preserves decimal precision and never renders invalid sums as zero",
 
 test("payment destinations are exact Account or Stripe Checkout URLs", () => {
   const account = "https://accounts.example.test";
+  const independent = "https://pay.example.test/setup/owner-1234#ticket";
+  expect(webBillingPaymentUrl(independent, account, "https://pay.example.test")).toBe(independent);
   expect(webBillingPaymentUrl(account + "/account/payment-method", account)).toBe(account + "/account/payment-method");
   expect(webBillingPaymentUrl("https://checkout.stripe.com/c/pay/cs_test_abc", account)).toBeUndefined();
   expect(webBillingPaymentUrl("https://pay.example.test/c/pay/cs_test_abc", account, "https://checkout.stripe.com")).toBeUndefined();
@@ -29,7 +31,13 @@ test("payment destinations are exact Account or Stripe Checkout URLs", () => {
     "https://checkout.stripe.com.evil.test/c/pay/cs_test_abc",
     "https://checkout.stripe.com:444/c/pay/cs_test_abc",
     "http://checkout.stripe.com/c/pay/cs_test_abc",
-    "https://checkout.stripe.com/pay/cs_test_abc",
+    "https://checkout.stripe.com//external.example/pay",
+    "https://checkout.stripe.com/../outside",
+    "https://checkout.stripe.com/path/%2f%2fevil",
+    "https://checkout.stripe.com/start?",
+    "https://user@checkout.stripe.com/c/pay/session",
+    "https://checkout.stripe.com/",
+    "https://checkout.stripe.com/" + "a".repeat(257),
     "https://checkout.stripe.com/c/pay/cs_test_abc?next=https://evil.test",
     account + "/account/payment-method?next=https://evil.test",
   ]) expect(webBillingPaymentUrl(url, account, "https://checkout.stripe.com")).toBeUndefined();

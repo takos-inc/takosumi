@@ -1,3 +1,4 @@
+import { reviewedPaymentSetupUrl } from "takosumi-contract/billing";
 import { AUTH_PRODUCTION_PUBLIC_CLIENTS, AUTH_STAGING_PUBLIC_CLIENTS } from "../accounts-cloudflare/src/auth-target.ts";
 import { authenticateSharedAuthRequest, type SharedAuthIdentity } from "../../worker/src/shared_auth_rpc.ts";
 import { externalOidcConfigured, resolveExternalOidcConfig } from "../../worker/src/external_oidc_rp.ts";
@@ -100,17 +101,8 @@ function safeReply(value: unknown, requested: WebBillingCommand["kind"], account
   if (value.kind === "state") return requested === "state" && keys(value, ["kind", "plan"]) && safePlan(value.plan);
   if (value.kind === "quote") return requested === "quote" && keys(value, ["kind", "quote"]) && safeQuote(value.quote);
   if (value.kind === "accepted") return ["approve", "cancel", "resume", "payment-confirm"].includes(requested) && keys(value, ["kind", "action"]) && value.action === requested;
-  if (value.kind === "payment") {
-    if (requested !== "payment" || !keys(value, ["kind", "url"]) || typeof value.url !== "string" || value.url.length > 2048) return false;
-    try {
-      const url = new URL(value.url);
-      return url.protocol === "https:" && !url.username && !url.password && !url.search &&
-        url.href === value.url && ((url.origin === checkoutOrigin &&
-          /^\/c\/pay\/cs_(?:test|live)_[A-Za-z0-9_]{1,256}$/u.test(url.pathname) &&
-          (url.hash === "" || (url.hash.length <= 2048 && /^#[A-Za-z0-9._~!$&'()*+,;=:@%/?-]+$/u.test(url.hash)))) ||
-          (url.origin === accountOrigin && url.pathname === "/account/payment-method" && !url.hash));
-    } catch { return false; }
-  }
+  if (value.kind === "payment") return requested === "payment" && keys(value, ["kind", "url"]) &&
+    reviewedPaymentSetupUrl(value.url, accountOrigin, checkoutOrigin) !== undefined;
   if (value.kind === "resume-options") return requested === "resume-options" && keys(value, ["kind", "handoff", "items"]) &&
     Array.isArray(value.items) && value.items.length <= 32 &&
     (value.items.length === 0 ? value.handoff === null : opaque(value.handoff)) &&

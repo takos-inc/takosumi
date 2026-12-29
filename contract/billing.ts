@@ -9,6 +9,35 @@
 import type { JsonValue } from "./types.ts";
 import type { PlanResourceChange } from "./internal-deploy-control-api.ts";
 
+/** An external payment attempt is a host concern. Both the browser and
+ * its same-origin transport match the destination against an independent
+ * operator pin. The provider validates its own session format and outcome. */
+export function reviewedPaymentSetupUrl(
+  value: unknown, accountOrigin: string, checkoutOrigin?: string,
+): string | undefined {
+  if (typeof value !== "string" || value.length > 2048 || !value.startsWith("https://")) return;
+  if (value === accountOrigin + "/account/payment-method") {
+    try {
+      const url = new URL(value);
+      if (url.origin === accountOrigin && url.href === value && !url.port) return value;
+    } catch { /* An invalid account cannot open a destination. */ }
+    return;
+  }
+  if (!checkoutOrigin || checkoutOrigin === accountOrigin ||
+    !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(checkoutOrigin) ||
+    /\.(?:local|localhost|internal)$/u.test(checkoutOrigin)) return;
+  try {
+    const url = new URL(value);
+    if (url.origin !== checkoutOrigin || url.href !== value || url.port ||
+      url.username || url.password || url.search || value.split("#", 1)[0]!.includes("?")) return;
+    // Use canonical path segments only. Reject empty segments, escaped
+    // delimiters, dot navigation and a second URL in the path.
+    if (!/^\/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,255}\/){0,7}[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,255}$/u.test(url.pathname)) return;
+    if (value.includes("#") && !/^#[A-Za-z0-9._~!$&'()*+,;=:@%/?-]+$/u.test(url.hash)) return;
+    return value;
+  } catch { return; }
+}
+
 export const USD_MICROS_PER_DOLLAR = 1_000_000;
 export const USD_MICROS_PER_CENT = 10_000;
 
