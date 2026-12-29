@@ -6,6 +6,7 @@ import {
 } from "../../lib/control-api-apps.ts";
 import { getRun } from "../../lib/control-api-runs.ts";
 import { appRemovalStateIssue, isAppRemovalRun } from "../../lib/app-access.ts";
+import { confirmsCapsuleRemoval } from "./app-uninstall-flow-state.ts";
 import {
   appUninstallConnectionNotice,
   appUninstallImpactMessage,
@@ -101,6 +102,7 @@ export interface UninstallActionContext {
 export async function executeRereadUninstall(
   ctx: UninstallActionContext,
   operation: UninstallAttempt,
+  mode: "observe" | "refresh-reservation" = "observe",
 ) {
   if (!ctx.ownsUninstall(operation) || ctx.refs.readFlight) return "unverified" as const;
   ctx.clearCaches();
@@ -110,7 +112,7 @@ export async function executeRereadUninstall(
   // Refreshing the reactive view of a removed app unmounts this workspace
   // before both reads return. Observe a lost detach reply without publishing
   // half of the result or turning it into a cloud removal receipt.
-  const observingDetach = operation.managementOnly && ctx.uninstallRecovery();
+  const observingDetach = mode === "observe" && operation.managementOnly && ctx.uninstallRecovery();
   const fresh = { ...scope, cache: "no-store" as const };
   const reads = Promise.allSettled([
     Promise.resolve().then(async () => {
@@ -161,8 +163,15 @@ export async function executeRecoverUninstall(
 ): Promise<void> {
   if (!ctx.ownsUninstall(operation)) return;
   ctx.setUninstallRecovery(operation);
-  const observed = await executeRereadUninstall(ctx, operation);
+  let observed = await executeRereadUninstall(ctx, operation);
   if (!ctx.ownsUninstall(operation)) return;
+  if (operation.managementOnly && observed === "reservation") {
+    // Observing a lost detach reply deliberately left both views untouched.
+    // A concurrent cloud removal must be reflected in the page before we
+    // clear recovery and let the owner act again. Never repeat the POST.
+    observed = await executeRereadUninstall(ctx, operation, "refresh-reservation");
+    if (!ctx.ownsUninstall(operation)) return;
+  }
   if (observed === "removed") {
     ctx.setUninstallRecovery(undefined);
     if (operation.managementOnly) ctx.leaveDetachedApp();
@@ -351,7 +360,7 @@ export async function executeScheduleUninstall(ctx: UninstallActionContext): Pro
     const result = await deleteCapsule(inst.id, { isCurrent, approvalHeader: termsQuote.approvalHeader });
     if (!ctx.ownsUninstall(operation)) return;
     if (!result) return;
-    if (result.capsule?.status === "destroyed" || result.abandoned) {
+    if (confirmsCapsuleRemoval(result, inst)) {
       ctx.leaveRemovedApp();
       return;
     }

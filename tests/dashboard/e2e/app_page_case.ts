@@ -7988,26 +7988,41 @@ function registerPhoneOpenCases() {
       });
     }
 
-    for (const [entry, lost, failed] of [
+    for (const [entry, lost, failed, concurrentSchedule] of [
       ["attention", false], ["danger", false], ["attention", true],
       ["attention", false, "destroy_plan"], ["attention", true, "destroy_apply"],
+      ["attention", true, undefined, true],
     ] as const) {
-      test(`an owner can remove an app from Takosumi without reconnecting via ${entry}${failed ? " after failed " + failed : ""}${lost ? " after response loss" : ""}`, async ({ page }) => {
+      test(`an owner can remove an app from Takosumi without reconnecting via ${entry}${failed ? " after failed " + failed : ""}${lost ? " after response loss" : ""}${concurrentSchedule ? " with a concurrent reservation" : ""}`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         const base = `/api/v1/capsules/${CAPSULE_ID}`;
         const writes: string[] = [];
         const shown = { ...PORTABLE_CAPSULES.ws_alpha[0], status: "active", currentStateVersionId: "sv_detach" };
+        const requestedAt = new Date().toISOString();
+        const deleteAfter = new Date(Date.now() + 7 * 86400_000).toISOString();
+        const scheduled = { id: "uninstall_after_detach", phase: "scheduled" as const, requestedAt };
         let removed = false;
         const errors = pageErrors(page);
         await page.route("**/api/v1/**", async (route) => {
           const request = route.request();
           const pathname = new URL(request.url()).pathname;
           if (pathname === base && request.method() === "GET") return route.fulfill({ json: {
-            capsule: removed ? { ...shown, status: "destroyed" } : shown,
+            capsule: removed && concurrentSchedule ? {
+              ...shown, status: "uninstalled", uninstall: {
+                ...scheduled, revision: 1, scheduledDestroyAt: deleteAfter, previousStatus: "active",
+              },
+            } : removed ? { ...shown, status: "destroyed" } : shown,
             installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
           } });
           if (pathname === base + "/app" && request.method() === "GET") return route.fulfill({ json: {
-            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, removed ? {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, removed && concurrentSchedule ? {
+              status: "uninstalled", state: "uninstall_scheduled", primaryAction: "cancel_uninstall",
+              viewerRole: "owner", applied: true,
+              problems: [{ code: "uninstall_scheduled", severity: "warning" }],
+              uninstall: { mode: "scheduled", graceDays: 7, scheduled: {
+                ...scheduled, deleteAfter, cancellable: true, blocked: false,
+              } },
+            } : removed ? {
               status: "destroyed", applied: false, state: "uninstalled", primaryAction: "reinstall",
             } : {
               state: "needs_attention", primaryAction: failed === "destroy_apply" ? "retry" : "fix_connection", viewerRole: "owner",
@@ -8102,6 +8117,15 @@ function registerPhoneOpenCases() {
         await expect(detach).toBeEnabled();
         await detach.click();
         await dialog.getByRole("button", { name: "Remove from Takosumi", exact: true }).click();
+        if (concurrentSchedule) {
+          await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-state", "uninstall_scheduled");
+          await expect(page.getByTestId("app-state-sentence")).toHaveText("Uninstall is scheduled.");
+          await expect(detach).toHaveCount(0);
+          await expect(page.getByTestId("home-uninstall-toast")).toHaveCount(0);
+          expect(writes).toEqual([`POST ${base}/force-remove`]);
+          expect(errors).toEqual([]);
+          return;
+        }
         await expect(page).toHaveURL(/\/$/u);
         await expect(page.getByTestId("home-uninstall-toast")).toContainText("Removed");
         await expect(page.getByTestId("home-uninstall-toast")).toContainText("Check cloud data and charges with the provider");
