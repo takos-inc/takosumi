@@ -28,10 +28,16 @@ export type WebBillingQuote = {
   cardMinimumMicros: number; basePaid: boolean; priceVersion: string;
   rates: WebBillingRate[];
 };
+export type WebPaymentReview = {
+  kind: "payment-review";
+  review: string;
+  charge: { kind: "activation" | "threshold" | "renewal" | "final"; amount: string } | null;
+};
 export type WebBillingReply =
+  | WebPaymentReview
   | { kind: "state"; plan: WebBillingPlan }
   | { kind: "quote"; quote: WebBillingQuote }
-  | { kind: "accepted"; action: "approve" | "cancel" | "resume" | "payment-confirm" }
+  | { kind: "accepted"; action: "approve" | "cancel" | "resume" | "payment-confirm" | "payment-apply" }
   | { kind: "payment"; url: string }
   | { kind: "resume-options"; handoff: string | null; items: { name: string; hostname: string; resources: number; review: string }[] };
 export type WebBillingCommand =
@@ -40,6 +46,8 @@ export type WebBillingCommand =
   | { kind: "cancel"; requestId: string; service: WebBillingService; review: string }
   | { kind: "payment"; requestId: string }
   | { kind: "payment-confirm"; requestId: string }
+  | { kind: "payment-review"; setupRequestId: string | null }
+  | { kind: "payment-apply"; setupRequestId: string | null; review: string }
   | { kind: "resume-options" }
   | { kind: "resume"; review: string; handoff: string };
 export class WebBillingError extends Error {
@@ -63,14 +71,29 @@ export function webBillingMoney(value: string): string | undefined {
   const [whole, fraction = ""] = value.split(".");
   return `$${BigInt(whole).toLocaleString("en-US")}.${fraction.padEnd(2, "0")}`;
 }
+type RecordedCharges = Pick<WebBillingPlan, "basePaidMicros" | "usage">;
+
+function recordedAtoms(plan: RecordedCharges) {
+  if (!micros(plan.basePaidMicros) || !decimal(plan.usage)) return undefined;
+  const [dollars, fraction = ""] = plan.usage.split(".");
+  return BigInt(plan.basePaidMicros) * 100n +
+    BigInt(dollars) * 100_000_000n + BigInt(fraction.padEnd(8, "0"));
+}
+
+/** Visual proportion of the cap already used. Holds affect admission only. */
+export function recordedBillingShare(plan: RecordedCharges & Pick<WebBillingPlan, "maximumMicros">) {
+  const atoms = recordedAtoms(plan);
+  if (atoms === undefined || !micros(plan.maximumMicros) || !plan.maximumMicros) return undefined;
+  const limit = BigInt(plan.maximumMicros) * 100n;
+  return atoms >= limit ? 1 : Number(atoms * 10_000n / limit) / 10_000;
+}
+
 /** Usage is measured in hundred-millionths of USD. An admission hold is
  * neither usage nor a card payment. Keep the exact value in the statement
  * and truncate only the combined headline, once, at whole cents. */
-export function recordedBillingTotal(plan: Pick<WebBillingPlan, "basePaidMicros" | "usage">) {
-  if (!micros(plan.basePaidMicros) || !decimal(plan.usage)) return undefined;
-  const [dollars, fraction = ""] = plan.usage.split(".");
-  const atoms = BigInt(plan.basePaidMicros) * 100n +
-    BigInt(dollars) * 100_000_000n + BigInt(fraction.padEnd(8, "0"));
+export function recordedBillingTotal(plan: RecordedCharges) {
+  const atoms = recordedAtoms(plan);
+  if (atoms === undefined) return undefined;
   const prefix = `$${(atoms / 100_000_000n).toLocaleString("en-US")}.`;
   const digits = (atoms % 100_000_000n).toString().padStart(8, "0");
   return {
@@ -147,7 +170,14 @@ function validReply(value: unknown): value is WebBillingReply {
   if (!object(value)) return false;
   if (value.kind === "state") return validPlan(value.plan);
   if (value.kind === "quote") return validQuote(value.quote);
-  if (value.kind === "accepted") return ["approve", "cancel", "resume", "payment-confirm"].includes(String(value.action));
+  if (value.kind === "accepted") return ["approve", "cancel", "resume", "payment-confirm", "payment-apply"].includes(String(value.action));
+  if (value.kind === "payment-review") {
+    const charge = value.charge;
+    return token(value.review) && Object.keys(value).length === 3 &&
+      (charge === null || (object(charge) && Object.keys(charge).length === 2 &&
+        typeof charge.kind === "string" && ["activation", "renewal", "threshold", "final"].includes(charge.kind) &&
+        typeof charge.amount === "string" && /^(?:0|[1-9]\d{0,12})(?:\.\d{1,2})?$/u.test(charge.amount) && /[1-9]/u.test(charge.amount)));
+  }
   if (value.kind === "payment") return typeof value.url === "string";
   if (value.kind === "resume-options") return (value.handoff === null || token(value.handoff)) &&
     Array.isArray(value.items) && value.items.length <= 32 &&
@@ -173,6 +203,10 @@ export async function webBillingRequest(command?: WebBillingCommand, fetchImpl: 
     throw new WebBillingError(response.status, code);
   }
   const value: unknown = await response.json();
-  if (!validReply(value)) throw new WebBillingError(503, "invalid_response");
+  if (!validReply(value) ||
+    (value.kind === "payment-review" && (command?.kind !== value.kind ||
+      (value.charge === null && command.setupRequestId === null))) ||
+    (value.kind === "accepted" && value.action !== command?.kind))
+    throw new WebBillingError(503, "invalid_response");
   return value;
 }

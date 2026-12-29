@@ -14,6 +14,8 @@ export type WebBillingCommand =
   | { kind: "cancel"; requestId: string; service: Service; review: string }
   | { kind: "payment"; requestId: string }
   | { kind: "payment-confirm"; requestId: string }
+  | { kind: "payment-review"; setupRequestId: string | null }
+  | { kind: "payment-apply"; setupRequestId: string | null; review: string }
   | { kind: "resume-options" }
   | { kind: "resume"; review: string; handoff: string };
 
@@ -32,6 +34,7 @@ const safeId = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/u.test(value);
 const requestId = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
+const setupRequestId = (value: unknown): value is string | null => value === null || requestId(value);
 const service = (value: unknown): value is Service => value === "management" || value === "runtime";
 const micros = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const money = (value: unknown): value is string => typeof value === "string" && /^(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,8})?$/u.test(value);
@@ -52,6 +55,10 @@ function command(value: unknown): WebBillingCommand | undefined {
       ? { kind: "payment", requestId: value.requestId } : undefined;
     case "payment-confirm": return keys(value, ["kind", "requestId"]) && requestId(value.requestId)
       ? { kind: "payment-confirm", requestId: value.requestId } : undefined;
+    case "payment-review": return keys(value, ["kind", "setupRequestId"]) && setupRequestId(value.setupRequestId)
+      ? { kind: "payment-review", setupRequestId: value.setupRequestId } : undefined;
+    case "payment-apply": return keys(value, ["kind", "setupRequestId", "review"]) && setupRequestId(value.setupRequestId) && opaque(value.review)
+      ? { kind: "payment-apply", setupRequestId: value.setupRequestId, review: value.review } : undefined;
     case "resume-options": return keys(value, ["kind"]) ? { kind: "resume-options" } : undefined;
     case "resume": return keys(value, ["kind", "review", "handoff"]) && opaque(value.review) && opaque(value.handoff)
       ? { kind: "resume", review: value.review, handoff: value.handoff } : undefined;
@@ -96,14 +103,24 @@ function safeQuote(value: unknown): boolean {
     typeof value.basePaid === "boolean" && string(value.priceVersion, 128) && safeRates(value.rates);
 }
 
-function safeReply(value: unknown, requested: WebBillingCommand["kind"], accountOrigin: string, checkoutOrigin: string): boolean {
+function safeChargeAmount(value: unknown): value is string {
+  if (typeof value !== "string" || !/^(?:0\.(?:[0-9]?[1-9]|[1-9][0-9])|[1-9][0-9]{0,12}(?:\.[0-9]{1,2})?)$/u.test(value)) return false;
+  return Number(value) > 0;
+}
+
+function safeReply(value: unknown, requested: WebBillingCommand, accountOrigin: string, checkoutOrigin: string): boolean {
   if (!object(value)) return false;
-  if (value.kind === "state") return requested === "state" && keys(value, ["kind", "plan"]) && safePlan(value.plan);
-  if (value.kind === "quote") return requested === "quote" && keys(value, ["kind", "quote"]) && safeQuote(value.quote);
-  if (value.kind === "accepted") return ["approve", "cancel", "resume", "payment-confirm"].includes(requested) && keys(value, ["kind", "action"]) && value.action === requested;
-  if (value.kind === "payment") return requested === "payment" && keys(value, ["kind", "url"]) &&
+  if (value.kind === "state") return requested.kind === "state" && keys(value, ["kind", "plan"]) && safePlan(value.plan);
+  if (value.kind === "quote") return requested.kind === "quote" && keys(value, ["kind", "quote"]) && safeQuote(value.quote);
+  if (value.kind === "accepted") return ["approve", "cancel", "resume", "payment-confirm", "payment-apply"].includes(requested.kind) && keys(value, ["kind", "action"]) && value.action === requested.kind;
+  if (value.kind === "payment-review") return requested.kind === "payment-review" && keys(value, ["kind", "review", "charge"]) && opaque(value.review) &&
+    (value.charge === null
+      ? requested.setupRequestId !== null
+      : object(value.charge) && keys(value.charge, ["kind", "amount"]) &&
+        typeof value.charge.kind === "string" && ["activation", "threshold", "renewal", "final"].includes(value.charge.kind) && safeChargeAmount(value.charge.amount));
+  if (value.kind === "payment") return requested.kind === "payment" && keys(value, ["kind", "url"]) &&
     reviewedPaymentSetupUrl(value.url, accountOrigin, checkoutOrigin) !== undefined;
-  if (value.kind === "resume-options") return requested === "resume-options" && keys(value, ["kind", "handoff", "items"]) &&
+  if (value.kind === "resume-options") return requested.kind === "resume-options" && keys(value, ["kind", "handoff", "items"]) &&
     Array.isArray(value.items) && value.items.length <= 32 &&
     (value.items.length === 0 ? value.handoff === null : opaque(value.handoff)) &&
     value.items.every((item: unknown) => object(item) &&
@@ -186,7 +203,7 @@ export async function handlePlatformWebBillingRequest(
     if (response.status !== 200) return fail(503, "billing_unavailable");
     const maxReplyBytes = parsed.kind === "quote" || parsed.kind === "state" ? 131_072 : parsed.kind === "resume-options" ? 65_536 : 16_384;
     const reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBody(response, request.signal, maxReplyBytes)));
-    if (!safeReply(reply, parsed.kind, expectedAccount, checkoutOrigin)) return fail(503, "billing_unavailable");
+    if (!safeReply(reply, parsed, expectedAccount, checkoutOrigin)) return fail(503, "billing_unavailable");
     // The payment reply cannot choose its own redirect policy. Send only the
     // public origin from the matched operator configuration on the state read.
     return Response.json(reply.kind === "state"

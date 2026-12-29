@@ -1,10 +1,11 @@
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
+import { ChevronDown, RefreshCw } from "lucide-solid";
 import { formatDate, formatDateTime, t, type MessageKey } from "../../../i18n/index.ts";
 import { formatUsdMicros } from "../../../lib/billing-format.ts";
 import {
-  WebBillingError, recordedBillingTotal, webBillingCapInput, webBillingCapMicros, webBillingMoney,
+  WebBillingError, recordedBillingShare, recordedBillingTotal, webBillingCapInput, webBillingCapMicros, webBillingMoney,
   webBillingPaymentUrl, webBillingRequest, webBillingRequestId,
-  type WebBillingPlan, type WebBillingQuote, type WebBillingRate, type WebBillingService,
+  type WebBillingPlan, type WebBillingQuote, type WebBillingRate, type WebBillingService, type WebPaymentReview,
 } from "../../../lib/web-billing.ts";
 import { currentSessionCheck, readSession } from "../../account/lib/session.ts";
 import "./WebBillingPanel.css";
@@ -41,7 +42,7 @@ function WebBillingRates(props: { readonly rows: WebBillingRate[]; readonly expa
   const title = () => t("billing.web.rates", { count: String(props.rows.length) });
   return (
     <details class="web-billing-rates" open={props.expanded}>
-      <summary>{title()}</summary>
+      <summary>{title()}<ChevronDown size={17} aria-hidden="true" /></summary>
       <dl role="region" tabindex="0" aria-label={title()}>
         <For each={props.rows}>{rate => (
           <div>
@@ -56,7 +57,7 @@ function WebBillingRates(props: { readonly rows: WebBillingRate[]; readonly expa
 
 function paymentReturn(): {
   outcome: string | null; requestId?: string; quoteRequestId?: string; intent?: Intent;
-  selected?: WebBillingService[]; maximum?: string;
+  selected?: WebBillingService[]; maximum?: string; change?: boolean;
 } {
   const url = new URL(window.location.href);
   const outcome = url.searchParams.get("payment");
@@ -69,6 +70,7 @@ function paymentReturn(): {
   let intent: Intent | undefined;
   let selected: WebBillingService[] | undefined;
   let maximum: string | undefined;
+  let change = false;
   try {
     const raw = sessionStorage.getItem(PAYMENT_KEY);
     if (!raw) return { outcome };
@@ -82,7 +84,8 @@ function paymentReturn(): {
       } else {
         const id = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
         if (typeof record.requestId === "string" && id.test(record.requestId)) requestId = record.requestId;
-        if (typeof record.quoteRequestId === "string" && id.test(record.quoteRequestId)) quoteRequestId = record.quoteRequestId;
+        change = record.change === true;
+        if (!change && typeof record.quoteRequestId === "string" && id.test(record.quoteRequestId)) quoteRequestId = record.quoteRequestId;
       }
       if (record.intent === "management" || record.intent === "runtime" || record.intent === "both") {
         intent = record.intent;
@@ -97,7 +100,7 @@ function paymentReturn(): {
       }
     }
   } catch { /* no usable local return state */ }
-  return { outcome, requestId, quoteRequestId, intent, selected, maximum };
+  return { outcome, requestId, quoteRequestId, intent, selected, maximum, change };
 }
 
 function errorKey(error: unknown): string {
@@ -130,6 +133,9 @@ export default function WebBillingPanel(props: {
   }>();
   const [resumeChoice, setResumeChoice] = createSignal<number>();
   const [paymentPendingId, setPaymentPendingId] = createSignal<string>();
+  const [changingCard, setChangingCard] = createSignal(false);
+  const [paymentReview, setPaymentReview] = createSignal<WebPaymentReview & { setupRequestId: string | null }>();
+  const [cardUpdated, setCardUpdated] = createSignal(false);
   const stillCurrent = currentSessionCheck();
   let alive = true;
   let resumeReadId = 0;
@@ -158,7 +164,10 @@ export default function WebBillingPanel(props: {
     restoredSelection = returned.selected;
     restoredMaximum = returned.maximum;
     void (async () => {
-      if (returned.requestId) setPaymentPendingId(returned.requestId);
+      if (returned.requestId) {
+        setPaymentPendingId(returned.requestId);
+        setChangingCard(returned.change === true);
+      }
       if (returned.outcome !== "complete" || !returned.requestId) {
         await readState(true);
         return;
@@ -166,6 +175,10 @@ export default function WebBillingPanel(props: {
       // Confirm first and restore the draft against one fresh Account read.
       // A return URL never authorizes a purchase.
       const confirmed = await confirmPayment(returned.requestId, true);
+      if (confirmed && returned.change) {
+        await reviewPayment(returned.requestId);
+        return;
+      }
       if (!confirmed || !alive || !stillCurrent() || !returned.quoteRequestId ||
         !plan()?.hasPaymentMethod || !validDraft() || !returned.selected?.length ||
         returned.selected.length !== selected().length ||
@@ -211,11 +224,12 @@ export default function WebBillingPanel(props: {
       if (!alive || !stillCurrent()) return false;
       if (reply.kind !== "state") throw new WebBillingError(503, "invalid_response");
       setPlan(reply.plan);
+      setPaymentReview(undefined);
       setQuote(undefined);
       setCancelChoice(undefined);
       if (reply.plan.state !== "pending") settlementReads = 0;
       checkSettlement();
-      if (reply.plan.hasPaymentMethod) {
+      if (reply.plan.hasPaymentMethod && !changingCard()) {
         try { sessionStorage.removeItem(PAYMENT_KEY); } catch { /* optional tab state */ }
         setPaymentPendingId(undefined);
       }
@@ -247,6 +261,12 @@ export default function WebBillingPanel(props: {
     } finally {
       if (alive) setLoading(false);
     }
+  }
+
+  function refresh() {
+    setError(undefined);
+    settlementReads = 0;
+    void readState(!plan());
   }
 
   function toggle(service: WebBillingService) {
@@ -282,21 +302,51 @@ export default function WebBillingPanel(props: {
     } finally { if (alive) setBusy(false); }
   }
 
+  async function reviewPayment(setupRequestId: string | null) {
+    if (busy() || !alive || !stillCurrent()) return;
+    setError(undefined);
+    setCardUpdated(false);
+    setQuote(undefined);
+    setCancelChoice(undefined);
+    setBusy(true);
+    try {
+      const reply = await webBillingRequest({ kind: "payment-review", setupRequestId });
+      if (!alive || !stillCurrent()) return;
+      if (reply.kind !== "payment-review" || (reply.charge === null && !setupRequestId)) {
+        throw new WebBillingError(503, "invalid_response");
+      }
+      setPaymentReview({ ...reply, setupRequestId });
+    } catch (reason) {
+      if (alive) setError(errorKey(reason));
+    } finally {
+      if (alive) setBusy(false);
+    }
+  }
+
+  async function finishCardChange(requestId: string) {
+    if (await confirmPayment(requestId)) await reviewPayment(requestId);
+  }
+
   async function mutate(command:
+    | { kind: "payment-apply"; setupRequestId: string | null; review: string }
     | { kind: "approve"; orderId: string; review: string }
     | { kind: "cancel"; requestId: string; service: WebBillingService; review: string }
     | { kind: "resume"; review: string; handoff: string },
   ) {
-    if (busy()) return;
+    if (busy() || !alive || !stillCurrent()) return;
+    const changingOnly = command.kind === "payment-apply" && paymentReview()?.charge === null;
     setBusy(true);
     setError(undefined);
     setQuote(undefined);
+    setPaymentReview(undefined);
+    setCardUpdated(false);
     setCancelChoice(undefined);
     setResumeOptions(undefined);
     resumeReadId++;
     try {
       const reply = await webBillingRequest(command);
       if (reply.kind !== "accepted" || reply.action !== command.kind) throw new WebBillingError(503, "invalid_response");
+      if (changingOnly && alive && stillCurrent()) setCardUpdated(true);
     } catch (reason) {
       if (alive) setError(errorKey(reason));
     } finally {
@@ -309,7 +359,8 @@ export default function WebBillingPanel(props: {
   }
 
   async function setupPayment(requiresDraft = true) {
-    if (busy()) return;
+    if (busy() || !alive || !stillCurrent()) return;
+    setCardUpdated(false);
     if (requiresDraft && !validDraft()) { setError("billing.web.error.selection"); return; }
     const subject = readSession()?.subject;
     if (!subject) { setError("billing.web.error.session"); return; }
@@ -325,6 +376,7 @@ export default function WebBillingPanel(props: {
       sessionStorage.setItem(PAYMENT_KEY, JSON.stringify({
         requestId: new URL(destination).origin === plan()?.checkoutOrigin ? requestId : null,
         quoteRequestId: requiresDraft ? webBillingRequestId() : null,
+        change: !requiresDraft,
         subject, expiresAt: Date.now() + PAYMENT_TTL,
         intent: props.intent ?? null, selected: selected(), maximum: maximum(),
       }));
@@ -381,6 +433,13 @@ export default function WebBillingPanel(props: {
               <Show when={current().sandbox}> · {t("billing.web.sandbox")}</Show>
             </span>
           )}</Show>
+          <Show when={plan() && !isNew(plan()!) && !quote() && !cancelChoice() && !paymentReview()}>
+            <button type="button" class="web-billing-refresh" disabled={busy() || loading()}
+              title={t("billing.web.refresh")} aria-label={t("billing.web.refresh")}
+              onClick={refresh}>
+              <RefreshCw size={16} aria-hidden="true" />
+            </button>
+          </Show>
         </header>
         <Show when={loading() && !plan()}><p class="web-billing-muted">{t("billing.web.loading")}</p></Show>
         <Show when={error()}>{key => (
@@ -398,12 +457,17 @@ export default function WebBillingPanel(props: {
                   <span>{t("billing.web.cap")}</span>
                   <strong>{current().maximumMicros === null ? t("billing.web.notSet") : formatUsdMicros(current().maximumMicros!)}</strong>
                 </div>
+                <Show when={recordedBillingShare(current()) !== undefined}>
+                  <div class="web-billing-meter" aria-hidden="true">
+                    <span style={{ width: `${(recordedBillingShare(current()) ?? 0) * 100}%` }} />
+                  </div>
+                </Show>
                 <Show when={current().periodEnd}>{end => (
                   <p class="web-billing-period">{t("billing.web.period", { date: formatDate(end()) })}</p>
                 )}</Show>
                 <Show when={current().breakdown || current().basePaidMicros > 0 || current().usage !== "0"}>
                   <details class="web-billing-breakdown">
-                    <summary>{t("billing.web.breakdown")}</summary>
+                    <summary>{t("billing.web.breakdown")}<ChevronDown size={17} aria-hidden="true" /></summary>
                     <dl>
                       <Show when={current().basePaidMicros > 0}>
                         <div><dt>{t("billing.web.basePaid")}</dt><dd>{formatUsdMicros(current().basePaidMicros)}</dd></div>
@@ -424,6 +488,9 @@ export default function WebBillingPanel(props: {
                         amount: money(current().reserved),
                       })}</p>
                     </Show>
+                    <Show when={!current().available.length}>
+                      <p class="web-billing-muted web-billing-hold">{t("billing.web.settlement", { amount: formatUsdMicros(current().thresholdMicros) })}</p>
+                    </Show>
                     <Show when={current().breakdown?.payments.length}>
                       <h3 class="web-billing-history">{t("billing.web.payments")}</h3>
                       <dl>
@@ -441,38 +508,89 @@ export default function WebBillingPanel(props: {
                 </Show>
               </div>
             }>
-              <p class="web-billing-intro">{t("billing.web.intro", { amount: formatUsdMicros(current().baseMicros) })}</p>
+              <Show when={!quote()}>
+                <div class="web-billing-intro">
+                  <p><strong>{formatUsdMicros(current().baseMicros)}</strong> {t("billing.web.priceUnit")}</p>
+                  <p class="web-billing-muted">{t("billing.web.intro")}</p>
+                </div>
+              </Show>
               <Show when={!current().available.length}>
                 <p class="web-billing-muted">{t("billing.web.unavailable")}</p>
               </Show>
             </Show>
-            <p class="web-billing-muted">{t("billing.web.settlement", { amount: formatUsdMicros(current().thresholdMicros) })}</p>
+            <Show when={current().available.length > 0}>
+              <p class="web-billing-muted">{t("billing.web.settlement", { amount: formatUsdMicros(current().thresholdMicros) })}</p>
+            </Show>
             <Show when={current().state === "pending"}>
               <p class="web-billing-muted" role="status">{t("billing.web.pending")}</p>
             </Show>
-            <Show when={current().state === "failed" || current().state === "action-required"}>
+            <Show when={cardUpdated()}>
+              <p class="web-billing-muted" role="status">{t("billing.web.changedCard")}</p>
+            </Show>
+            <Show when={paymentReview()}>{decision => (
+              <div class="web-billing-decision" role="group"
+                aria-label={t(decision().charge ? "billing.web.retryTitle" : "billing.web.replaceTitle")}>
+                <Show when={decision().charge} fallback={<>
+                  <h3>{t("billing.web.replaceTitle")}</h3>
+                  <p>{t("billing.web.replaceNote")}</p>
+                </>}>{charge => (<>
+                  <h3>{t("billing.web.retryTitle")}</h3>
+                  <div class="web-billing-service">
+                    <span>{t(paymentKind[charge().kind])}</span>
+                    <strong>{money(charge().amount)}</strong>
+                  </div>
+                  <p>{t(charge().kind === "final" ? "billing.web.retryFinal" :
+                    decision().setupRequestId ? "billing.web.retryNew" : "billing.web.retryNote")}</p>
+                </>)}</Show>
+                <div class="web-billing-actions">
+                  <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}
+                    onClick={() => setPaymentReview(undefined)}>{t("billing.web.keep")}</button>
+                  <button type="button" class="tg-btn tg-btn-primary" disabled={busy()}
+                    onClick={() => void mutate({ kind: "payment-apply", setupRequestId: decision().setupRequestId, review: decision().review })}>
+                    {decision().charge ? t("billing.web.pay", { amount: money(decision().charge!.amount) }) : t("billing.web.useCard")}
+                  </button>
+                </div>
+              </div>
+            )}</Show>
+            <Show when={!paymentReview() && changingCard() && paymentPendingId()}>{requestId => (
+              <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}
+                onClick={() => void finishCardChange(requestId())}>{t("billing.web.paymentConfirm")}</button>
+            )}</Show>
+            <Show when={current().state === "action-required"}>
+              <div class="web-billing-payment">
+                <strong>{t("billing.web.paymentAttention")}</strong>
+                <p>{t("billing.web.paymentChallenge")}</p>
+                <a class="web-billing-text-button" href={props.accountOrigin + "/account/payment-method"}
+                  rel="noopener noreferrer">{t("billing.web.paymentFallback")}</a>
+              </div>
+            </Show>
+            <Show when={current().state === "failed" && !paymentReview()}>
               <div class="web-billing-payment">
                 <strong>{t("billing.web.paymentAttention")}</strong>
                 <p>{t("billing.web.paymentAttentionNote")}</p>
                 <div class="web-billing-actions">
-                  <Show when={paymentPendingId()}>{requestId => (
+                  <Show when={current().hasPaymentMethod}>
                     <button type="button" class="tg-btn tg-btn-primary" disabled={busy()}
-                      onClick={() => void confirmPayment(requestId())}>{t("billing.web.paymentConfirm")}</button>
-                  )}</Show>
-                  <Show when={current().canRegisterPayment} fallback={
+                      onClick={() => void reviewPayment(null)}>{t("billing.web.reviewRetry")}</button>
+                  </Show>
+                  <Show when={current().canRegisterPayment && current().checkoutOrigin} fallback={
                     <a class="web-billing-text-button" href={props.accountOrigin + "/account/payment-method"}
                       rel="noopener noreferrer">{t("billing.web.paymentFallback")}</a>
                   }>
                     <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}
-                      onClick={() => void setupPayment(false)}>{t("billing.web.paymentAction")}</button>
+                      onClick={() => void setupPayment(false)}>{t("billing.web.changeCard")}</button>
                   </Show>
                 </div>
               </div>
             </Show>
-            <Show when={current().active.management || current().active.runtime}>
+            <Show when={!paymentReview() && (current().active.management || current().active.runtime)}>
               <details class="web-billing-details">
-                <summary>{t("billing.web.activeServices")}</summary>
+                <summary>{t("billing.web.activeServices")}<ChevronDown size={17} aria-hidden="true" /></summary>
                 <div class="web-billing-services">
+                  <Show when={current().state === "current" && current().canRegisterPayment && current().checkoutOrigin && !cancelChoice() && !quote()}>
+                    <button type="button" class="tg-btn tg-btn-secondary web-billing-change" disabled={busy() || loading()}
+                      onClick={() => void setupPayment(false)}>{t("billing.web.changeCard")}</button>
+                  </Show>
                   <For each={SERVICES.filter(service => current().active[service])}>{service => (
                     <div class="web-billing-service">
                       <strong>{serviceName(service)}</strong>
@@ -501,7 +619,7 @@ export default function WebBillingPanel(props: {
               </div>
             )}</Show>
             <Show when={quote()} fallback={
-              <Show when={current().available.length > 0}>
+              <Show when={current().available.length > 0 && !paymentReview() && !cancelChoice()}>
                 <div class="web-billing-order">
                   <h3>{t("billing.web.startTitle")}</h3>
                   <div class="web-billing-choices">
@@ -537,7 +655,7 @@ export default function WebBillingPanel(props: {
                     }>
                       <p class="web-billing-muted">{t("billing.web.paymentNote")}</p>
                       <div class="web-billing-actions">
-                        <Show when={paymentPendingId()}>{requestId => (
+                        <Show when={!changingCard() && paymentPendingId()}>{requestId => (
                           <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}
                             onClick={() => void confirmPayment(requestId())}>{t("billing.web.paymentConfirm")}</button>
                         )}</Show>
@@ -580,7 +698,7 @@ export default function WebBillingPanel(props: {
                 </div>
               </div>
             )}</Show>
-            <Show when={resumeOptions()}>{options => (
+            <Show when={!paymentReview() && resumeOptions()}>{options => (
               <div class="web-billing-resume">
                 <h3>{t("billing.web.resumeTitle")}</h3>
                   <div class="web-billing-resume-options">
@@ -601,9 +719,10 @@ export default function WebBillingPanel(props: {
           </>
         )}</Show>
         <div class="web-billing-footer">
-          <Show when={!plan() || !isNew(plan()!) || error() || !plan()?.available.length}>
-            <button type="button" class="web-billing-text-button" disabled={busy() || loading()}
-              onClick={() => { setError(undefined); settlementReads = 0; void readState(false); }}>{t("billing.web.refresh")}</button>
+          <Show when={!loading() && (!plan() || (isNew(plan()!) && (error() || !plan()?.available.length)))}>
+            <button type="button" class="web-billing-text-button" disabled={busy()} onClick={refresh}>
+              {t("billing.web.refresh")}
+            </button>
           </Show>
           {props.returnToApp}
         </div>

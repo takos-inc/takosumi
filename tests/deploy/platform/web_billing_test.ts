@@ -92,6 +92,72 @@ test("only exact browser command shape reaches the private billing method", asyn
   expect(f.calls).toEqual([{ v: 1, subject: "tsub_current", sid: "grant_current", command: { kind: "payment-confirm", requestId: id } }]);
 });
 
+test("payment review and apply project only scoped commands for the current account", async () => {
+  const f = fixture();
+  const calls: unknown[] = [];
+  const envFor = (reply: unknown) => ({ ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async (input: unknown) => {
+    calls.push(input);
+    return Response.json(reply, { headers: { "cache-control": "no-store" } });
+  } } });
+  const reviewed = { kind: "payment-review", review: "opaque-review", charge: { kind: "activation", amount: "2" } };
+  const reviewEnv = envFor(reviewed);
+  const reviewResponse = await handlePlatformWebBillingRequest(f.post({ kind: "payment-review", setupRequestId: null }), reviewEnv, f.authenticate);
+  expect(reviewResponse.status).toBe(200);
+  expect(await reviewResponse.json()).toEqual(reviewed);
+
+  const setupReview = { kind: "payment-review", review: "setup-review", charge: null };
+  const setupEnv = envFor(setupReview);
+  const setupResponse = await handlePlatformWebBillingRequest(f.post({ kind: "payment-review", setupRequestId: id }), setupEnv, f.authenticate);
+  expect(setupResponse.status).toBe(200);
+  expect(await setupResponse.json()).toEqual(setupReview);
+
+  const apply = { kind: "accepted", action: "payment-apply" };
+  const applyEnv = envFor(apply);
+  const applied = await handlePlatformWebBillingRequest(f.post({ kind: "payment-apply", setupRequestId: id, review: "opaque-review" }), applyEnv, f.authenticate);
+  expect(applied.status).toBe(200);
+  expect(await applied.json()).toEqual(apply);
+  expect(calls).toEqual([
+    { v: 1, subject: "tsub_current", sid: "grant_current", command: { kind: "payment-review", setupRequestId: null } },
+    { v: 1, subject: "tsub_current", sid: "grant_current", command: { kind: "payment-review", setupRequestId: id } },
+    { v: 1, subject: "tsub_current", sid: "grant_current", command: { kind: "payment-apply", setupRequestId: id, review: "opaque-review" } },
+  ]);
+});
+
+test("payment review and apply reject identity substitution and mismatched private replies", async () => {
+  const f = fixture();
+  const request = (body: unknown) => handlePlatformWebBillingRequest(f.post(body), f.env, f.authenticate);
+  for (const body of [
+    { kind: "payment-review", setupRequestId: "550e8400-e29b-11d4-a716-446655440000" },
+    { kind: "payment-review", setupRequestId: id, accountId: "tsub_other" },
+    { kind: "payment-review", setupRequestId: id, amount: "2" },
+    { kind: "payment-apply", setupRequestId: "not-a-v4-uuid", review: "opaque-review" },
+    { kind: "payment-apply", setupRequestId: null, review: "opaque-review", subject: "tsub_other" },
+    { kind: "payment-apply", setupRequestId: id, review: "opaque-review", charge: { kind: "activation", amount: "2" } },
+  ]) expect((await request(body)).status).toBe(400);
+  expect(f.calls).toHaveLength(0);
+
+  const reply = (body: unknown) => handlePlatformWebBillingRequest(f.post({ kind: "payment-review", setupRequestId: null }), {
+    ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () => Response.json(body, { headers: { "cache-control": "no-store" } }) },
+  }, f.authenticate);
+  const valid = { kind: "payment-review", review: "opaque-review", charge: { kind: "threshold", amount: "0.50" } };
+  expect((await reply(valid)).status).toBe(200);
+  for (const bad of [
+    { kind: "accepted", action: "payment-review" },
+    { ...valid, setupRequestId: id },
+    { ...valid, accountId: "tsub_other" },
+    { ...valid, review: "" },
+    { ...valid, charge: null },
+    { ...valid, charge: { kind: "activation", amount: "0" } },
+    { ...valid, charge: { kind: "activation", amount: "0.00" } },
+    { ...valid, charge: { kind: ["activation"], amount: "2.00" } },
+    { ...valid, charge: { kind: "activation", amount: "00.50" } },
+    { ...valid, charge: { kind: "activation", amount: "1e2" } },
+    { ...valid, charge: { kind: "activation", amount: "1.001" } },
+    { ...valid, charge: { kind: "activation", amount: "10000000000000" } },
+    { ...valid, charge: { kind: "activation", amount: "2", customer: "cus_private" } },
+  ]) expect((await reply(bad)).status).toBe(503);
+});
+
 test("missing grant, binding, rate limiter, or account profile fails closed", async () => {
   const f = fixture();
   const wrongRoute = await handlePlatformWebBillingRequest(new Request(path + "/", f.get()), f.env, f.authenticate);

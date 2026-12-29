@@ -18,21 +18,34 @@
   justify-content: space-between;
   gap: var(--tg-s-3);
 }
+.web-billing-head { gap: .55rem; flex-wrap: wrap; }
+.web-billing-head h2 { margin-inline-end: auto; }
 .web-billing-status {
-  flex: none;
-  border: 1px solid var(--tg-line);
-  border-radius: 999px;
-  padding: .3rem .65rem;
+  color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
-  line-height: 1.25;
+  line-height: 1.4;
 }
+.web-billing-refresh {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin-block: -.45rem;
+  margin-inline-end: -.65rem;
+  border: none;
+  background: transparent;
+  color: var(--tg-fg-muted);
+  cursor: pointer;
+  border-radius: var(--tg-r-sm);
+}
+.web-billing-refresh:hover { color: var(--tg-fg); background: var(--tg-bg-subtle); }
+.web-billing-refresh:disabled { opacity: .5; cursor: default; }
 .web-billing-status[data-status="current"] {
   display: inline-flex;
   align-items: center;
   gap: .4rem;
   color: var(--tg-fg);
-  border-color: transparent;
-  padding-inline: 0;
 }
 .web-billing-status[data-status="current"]::before {
   content: "";
@@ -43,7 +56,9 @@
 }
 .web-billing-status[data-status="failed"],
 .web-billing-status[data-status="action-required"] { color: var(--tg-warn); }
-.web-billing-intro { max-width: 42rem; font-size: 1.05rem; line-height: 1.55; font-weight: 550; }
+.web-billing-intro { display: grid; gap: .4rem; }
+.web-billing-intro p:first-child { font-size: 1rem; font-weight: 550; }
+.web-billing-intro strong { font-size: 1.9rem; letter-spacing: -.035em; line-height: 1.25; }
 .web-billing-muted, .web-billing-payment p, .web-billing-decision p {
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
@@ -63,6 +78,15 @@
 }
 .web-billing-primary strong { font-size: clamp(1.9rem, 3vw, 2.5rem); letter-spacing: -.04em; line-height: 1.15; }
 .web-billing-cap-current strong { font-size: 1.1rem; line-height: 1.25; }
+.web-billing-meter {
+  grid-column: 1 / -1;
+  height: .4rem;
+  margin-block: .25rem;
+  border-radius: 1rem;
+  background: var(--tg-line);
+  overflow: hidden;
+}
+.web-billing-meter span { display: block; height: 100%; border-radius: inherit; background: var(--tg-fg); }
 .web-billing-period {
   grid-column: 1 / -1;
   color: var(--tg-fg-muted);
@@ -73,9 +97,29 @@
 .web-billing .web-billing-history { margin: 1.2rem 0 .4rem; font-size: var(--tg-fs-sm); }
 .web-billing .web-billing-total { font-weight: 650; }
 .web-billing-breakdown { grid-column: 1 / -1; }
-.web-billing details summary { cursor: pointer; color: var(--tg-accent-text); font-size: var(--tg-fs-sm); }
+.web-billing details, .web-billing-management { border-top: 1px solid var(--tg-line); }
+.web-billing details > summary, .web-billing-management > summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .75rem;
+  min-height: 48px;
+  color: var(--tg-fg);
+  font-size: .95rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.web-billing summary::-webkit-details-marker, .web-billing-management summary::-webkit-details-marker { display: none; }
+.web-billing summary svg, .web-billing-management summary svg { flex: none; color: var(--tg-fg-muted); }
+.web-billing details[open] > summary svg, .web-billing-management[open] > summary svg { transform: rotate(180deg); }
+.web-billing summary:hover, .web-billing-management summary:hover { color: var(--tg-accent-text); }
+.web-billing details:not([open]) { margin-bottom: -.4rem; }
+.web-billing-details:not([open]):last-child { margin-bottom: -.75rem; }
+.web-billing .web-billing-rates > summary { font-size: var(--tg-fs-sm); }
+.web-billing :is(summary, button, input), .web-billing-footer a { scroll-margin-block: 5rem 7rem; }
 .web-billing-breakdown dl, .web-billing-rates dl, .web-billing-quote > dl {
-  margin: var(--tg-s-2) 0 0;
+  margin: 0;
   border-top: 1px solid var(--tg-line);
 }
 .web-billing-rates dl {
@@ -157,8 +201,8 @@
   white-space: nowrap;
   border: 0;
 }
-.web-billing-details { padding-block: .3rem; }
-.web-billing-services { margin-top: .4rem; }
+.web-billing-services { display: grid; gap: .3rem; }
+.web-billing-change { justify-self: start; margin-block: .25rem .5rem; }
 .web-billing-service { min-height: 3rem; border-bottom: 1px solid var(--tg-line); }
 .web-billing-text-button {
   min-height: 44px;
@@ -178,13 +222,19 @@
 .web-billing-resume-options { display: grid; gap: var(--tg-s-2); }
 .web-billing-error { color: var(--tg-danger, var(--tg-warn)); font-size: var(--tg-fs-sm); }
 .web-billing-footer:empty { display: none; }
+.web-billing-footer a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  font-weight: 600;
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-accent-text);
+}
 .web-billing .web-billing-cap input:focus-visible { outline: none; }
 .web-billing :is(button, input[type="checkbox"], input[type="radio"], summary):focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
-.web-billing-management {
-  padding-block: var(--tg-s-3);
-  border-block: 1px solid var(--tg-line);
-}
-.web-billing-management summary { cursor: pointer; font-weight: 650; }
+.web-billing-management { border-bottom: 1px solid var(--tg-line); }
+.web-billing-management[open] { padding-bottom: var(--tg-s-3); }
+.web-billing-management summary:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
 .web-billing-cloud-jump { border-top: 1px solid var(--tg-line); }
 .web-billing-cloud-button {
   display: flex;
@@ -209,7 +259,13 @@
 .web-billing-management nav { display: flex; flex-wrap: wrap; gap: var(--tg-s-3); margin-top: var(--tg-s-3); }
 .web-billing-management a { color: var(--tg-accent-text); font-size: var(--tg-fs-sm); }
 @media (max-width: 600px) {
-  .web-billing-choices { grid-template-columns: 1fr; }
-  .web-billing-summary { grid-template-columns: 1fr auto; }
+  .web-billing-choices { grid-template-columns: 1fr; gap: .2rem; }
+  .web-billing-choices label { padding-block: .15rem; }
+  .web-billing-order { gap: .4rem; }
+  .web-billing-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .web-billing dl dd { max-width: 52%; text-align: end; }
+  .web-billing-cap { width: 100%; }
+  .web-billing-cap input { font-size: 1rem; }
+  .web-billing-order > .tg-btn, .web-billing-resume > .tg-btn { justify-self: stretch; }
   .web-billing-actions > .tg-btn { flex: 1 1 9rem; }
 }

@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import { A } from "@solidjs/router";
+import { ChevronDown } from "lucide-solid";
 import { t } from "../../../i18n/index.ts";
 import { formatBillingNumber } from "../../../lib/billing-format.ts";
 import type { RunQuotaUsageSummary } from "../../../lib/control-api-core.ts";
@@ -65,7 +66,7 @@ export default function ManagementUsage(props: {
       </Show>
       </>}>
         <details class="web-billing-management">
-          <summary>{t("billing.management.freeHeadline")}</summary>
+          <summary>{t("billing.management.freeHeadline")}<ChevronDown size={17} aria-hidden="true" /></summary>
           <p>{t("billing.management.free")}</p>
           <Show when={inventory().length}>
             <dl class="usage-capacities">

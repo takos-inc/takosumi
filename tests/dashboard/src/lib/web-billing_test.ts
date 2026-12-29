@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  recordedBillingTotal, webBillingCapMicros, webBillingMoney, webBillingPaymentUrl,
+  recordedBillingShare, recordedBillingTotal, webBillingCapMicros, webBillingMoney, webBillingPaymentUrl,
   webBillingRequest, WebBillingError,
 } from "../../../../dashboard/src/lib/web-billing.ts";
 
@@ -30,6 +30,31 @@ test("the current total includes the base once and excludes every unspent reserv
   expect(recordedBillingTotal({ basePaidMicros: 500, usage: "0.0095" })?.headline).toBe("$0.01");
   expect(recordedBillingTotal({ basePaidMicros: 2_000_000, usage: "NaN" })).toBeUndefined();
   expect(recordedBillingTotal({ basePaidMicros: -1, usage: "0.01" })).toBeUndefined();
+});
+
+test("usage indicator tracks posted charges only and never invents a cap", () => {
+  const plan = { basePaidMicros: 2_000_000, usage: "0.13198716", maximumMicros: 12_000_000,
+    reserved: "9.86801284", projected: "12" };
+  expect(recordedBillingShare(plan)).toBe(0.1776);
+  expect(recordedBillingShare({ ...plan, usage: "9.99999999" })).toBe(0.9999);
+  expect(recordedBillingShare({ ...plan, usage: "10.01" })).toBe(1);
+  expect(recordedBillingShare({ ...plan, usage: "0", basePaidMicros: 0 })).toBe(0);
+  for (const maximumMicros of [null, 0, -1, 0.5, Number.NaN]) {
+    expect(recordedBillingShare({ ...plan, maximumMicros })).toBeUndefined();
+  }
+  expect(recordedBillingShare({ ...plan, usage: "-" })).toBeUndefined();
+});
+
+test("a payment review never treats an identity, zero amount or precision below card units as a payable charge", async () => {
+  const request = { kind: "payment-review" as const, setupRequestId: null };
+  const issue = (charge: unknown) => webBillingRequest(request,
+    (async () => Response.json({ kind: "payment-review", review: "opaque", charge })) as typeof fetch);
+  expect((await issue({ kind: "final", amount: "0.50" })).kind).toBe("payment-review");
+  for (const amount of ["0", "0.00", "0.001", " 5", "-1", "1e4", "NaN", "3\n"]) {
+    await expect(issue({ kind: "final", amount })).rejects.toMatchObject({ code: "invalid_response" });
+  }
+  await expect(issue(null)).rejects.toMatchObject({ code: "invalid_response" });
+  await expect(issue({ kind: "activation", amount: "2", card: "private" })).rejects.toMatchObject({ code: "invalid_response" });
 });
 
 test("payment destinations are exact Account or Stripe Checkout URLs", () => {
