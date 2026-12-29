@@ -115,7 +115,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.name": "App name",
   "installStore.nameHint": "Use lowercase letters, numbers, and hyphens.",
   "installStore.nameAutomatic": "Set automatically",
-  "installStore.nameAutomaticHint": "Select to view or change the assigned name.",
+  "installStore.nameAutomaticHint": "Leave blank to keep the assigned name.",
   "installStore.nameTaken": "This app name is already in use.",
   "installStore.no": "No",
   "installStore.open": "Open",

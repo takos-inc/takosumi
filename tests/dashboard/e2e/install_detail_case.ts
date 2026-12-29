@@ -4847,14 +4847,24 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       for (let i = 0; i < 2; ++i) {
         expect(f.attempts.handle({ method: "POST", path: `${path}/${id}/reconcile` })?.status).toBe(200);
       }
-      let restored = false;
-      await routeRunnerPreferenceRead(page, route => route.fulfill({ json: {
-        runnerProfileIds: ["mine", "another"], customerApprovalRequiredProfileIds: ["mine"],
+      let restored = false, removed = false;
+      let release!: () => void;
+      let readStarted!: () => void;
+      let gate: Promise<void> | undefined;
+      const settingsRead = new Promise<void>(resolve => { readStarted = resolve; });
+      await routeRunnerPreferenceRead(page, async route => {
+        if (gate) {
+          readStarted();
+          await gate;
+        }
+        return route.fulfill({ json: {
+        runnerProfileIds: removed ? ["another"] : ["mine", "another"], customerApprovalRequiredProfileIds: ["mine"],
         runnerConnectionNames: { mine: "My cloud", another: "Other cloud" },
         runnerPreference: { revision: restored ? 4 : 3, runnerProfileId: restored ? "mine" : "another" },
         customerExecutionRegistration: restored ? { runnerProfileId: "mine", runnerPreferenceRevision: 4,
           registrationId: "reg", registrationRevision: 3, connectionId: "conn", connectionRevision: `sha256:${"a".repeat(64)}` } : null,
-      } }));
+        } });
+      });
       await page.goto(`/new?installPlan=${id}`);
       const notice = page.getByTestId("install-customer-plan-consent");
       await expect(notice).toContainText("The destination changed.");
@@ -4862,10 +4872,32 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(notice.getByRole("link", { name: "Open execution settings" })).toHaveAttribute("href", "/account#runner-settings");
       const install = page.getByRole("button", { name: "Install", exact: true });
       await expect(install).toBeDisabled();
+      const returnFromSettings = () => page.evaluate(() => {
+        window.dispatchEvent(new Event("blur"));
+        window.dispatchEvent(new Event("focus"));
+      });
       restored = true;
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      gate = new Promise<void>(resolve => { release = resolve; });
+      try {
+        await returnFromSettings();
+        await settingsRead;
+        await expect(notice.getByRole("link", { name: "Open execution settings" })).toBeVisible();
+        await expect(install).toBeDisabled();
+      } finally {
+        release();
+        gate = undefined;
+      }
       await expect(notice).toContainText("provider agreement");
       await expect(install).toBeEnabled();
+      restored = false;
+      await returnFromSettings();
+      await expect(notice).toContainText("The destination changed.");
+      await expect(install).toBeDisabled();
+      removed = true;
+      await returnFromSettings();
+      await expect(notice).toContainText("This execution destination is unavailable.");
+      await expect(notice).not.toContainText("My cloud");
+      await expect(install).toBeDisabled();
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.attempts.log.answers).toHaveLength(0);
       expect(f.mutations).not.toContain(applyMutation);

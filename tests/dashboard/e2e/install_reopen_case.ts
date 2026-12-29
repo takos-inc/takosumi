@@ -118,9 +118,12 @@ export function registerInstallReopenCases(
       await expect(nameField).toHaveValue("");
       await expect(nameField).toHaveAttribute("placeholder", "Set automatically");
       await nameField.focus();
-      await expect(nameField).toHaveValue(fixtureAttemptName(1));
+      await nameField.pressSequentially("sample");
+      await expect(nameField).toHaveValue("sample");
+      await nameField.fill("");
       await nameField.blur();
       await expect(nameField).toHaveValue("");
+      await expect(nameField).toHaveAttribute("placeholder", "Set automatically");
       const publicField = sheet.getByRole("textbox", { name: "Domain", exact: true });
       await publicField.fill(publicSetting);
       await secretField.fill(secret);
@@ -170,7 +173,7 @@ export function registerInstallReopenCases(
       await optional.click();
       await expect(sheet.getByTestId("install-app-name")).toHaveAttribute("placeholder", "Set automatically");
       await sheet.getByTestId("install-app-name").focus();
-      await expect(sheet.getByTestId("install-app-name")).toHaveValue(fixtureAttemptName(1));
+      await expect(sheet.getByTestId("install-app-name")).toHaveValue("");
       await expect(settings.locator('[data-variable-name="domain"]')).toHaveText(publicSetting);
       await expect(settings.locator('[data-variable-name="api_token"]')).toHaveText("Set");
       await expect(secretField).toHaveCount(0);

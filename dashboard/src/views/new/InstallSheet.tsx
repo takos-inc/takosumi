@@ -484,36 +484,51 @@ function PlanPreview(props: {
       const isCurrent = () => session() && customerApprovalScope() === scope;
       const settings = await readInstallRunnerSettings(scope.workspaceId, { isCurrent });
       if (!isCurrent()) return undefined;
-      if (settings.preference && settings.preference.runnerProfileId !== scope.profileId) {
-        const label = settings.profiles.find((profile) => profile.id === scope.profileId)?.connectionName;
-        return { changed: true as const, label };
+      const profile = settings.profiles.find((profile) => profile.id === scope.profileId);
+      if (!profile?.connectionName || profile.operatorCompute ||
+        !settings.customerApprovalRequiredProfileIds?.includes(scope.profileId)) return { scope, state: "unavailable" } as const;
+      if (settings.preference?.runnerProfileId !== scope.profileId) {
+        return { scope, state: "changed", label: profile.connectionName } as const;
       }
       const decision = installExecutionDecision(scope.profileId, settings);
-      if (decision.kind !== "customer" || !decision.approvalRequired) return undefined;
+      if (decision.kind !== "customer" || !decision.approvalRequired) return { scope, state: "unavailable" } as const;
       const consent = await currentCustomerRunnerConsent(scope.profileId, settings, { isCurrent });
-      if (!consent || !isCurrent()) return undefined;
-      return { changed: false as const, label: decision.label, consent };
+      if (!consent || !isCurrent()) return { scope, state: "unavailable" } as const;
+      return { scope, state: "ready", label: decision.label, consent } as const;
     } catch {
-      return undefined;
+      return { scope, state: "unavailable" } as const;
     }
   });
   const showSubmitInstall = () =>
     view().stage === "provide_inputs" && !isWorking();
+  // Keep the same settings link mounted during a return read, even if a
+  // pointer-down focused the window. A different plan never gets this label.
+  const visibleDestination = () => {
+    const result = destination.latest;
+    return result?.scope === customerApprovalScope() ? result : undefined;
+  };
   const customerApproval = () => {
-    const result = !destination.loading && destination();
-    return result && !result.changed ? result : undefined;
+    const result = visibleDestination();
+    return result?.state === "ready" ? result : undefined;
   };
   createEffect(() => props.onCustomerConsentVisible(Boolean(showSubmitInstall() && customerApprovalScope())));
   // A settings visit may repair this exact destination. Only read on return.
   // Never switch the prepared plan or start work on a focus event.
   createEffect(() => {
-    if (!showSubmitInstall() || !customerApprovalScope() || destination.loading || customerApproval()) return;
+    if (!showSubmitInstall() || !customerApprovalScope()) return;
+    let away = document.hidden || !document.hasFocus();
+    const left = () => { away = true; };
     const returned = () => {
-      if (session() && !document.hidden && !destination.loading) void refetchCustomerApproval();
+      if (document.hidden) return left();
+      if (!away || !session()) return;
+      away = false;
+      void refetchCustomerApproval();
     };
+    window.addEventListener("blur", left);
     window.addEventListener("focus", returned);
     document.addEventListener("visibilitychange", returned);
     onCleanup(() => {
+      window.removeEventListener("blur", left);
       window.removeEventListener("focus", returned);
       document.removeEventListener("visibilitychange", returned);
     });
@@ -569,10 +584,10 @@ function PlanPreview(props: {
               <Show when={customerApprovalScope()}>
                 <div class="iv-customer-consent" id="iv-customer-plan-consent" data-testid="install-customer-plan-consent">
                   <Show when={customerApproval()} fallback={
-                    <Show when={!destination.loading} fallback={<p role="status">{t("installStore.executionChecking")}</p>}>
+                    <Show when={visibleDestination() || !destination.loading} fallback={<p role="status">{t("installStore.executionChecking")}</p>}>
                       <p role="status">
-                        <Show when={destination()?.label}>{(label) => <strong><bdi>{label()}</bdi>{" "}</strong>}</Show>
-                        {t(destination()?.changed ? "installStore.restorePreparedDestination" : "installStore.executionUnavailable")}
+                        <Show when={visibleDestination()?.label}>{(label) => <strong><bdi>{label()}</bdi>{" "}</strong>}</Show>
+                        {t(visibleDestination()?.state === "changed" ? "installStore.restorePreparedDestination" : "installStore.executionUnavailable")}
                       </p>
                       <Show when={!billingReadOnly()}>
                         <Button variant="ghost" size="sm" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
@@ -618,7 +633,7 @@ function PlanPreview(props: {
                 disabled={
                   props.composing ||
                   !view().readyToConfirm ||
-                  (Boolean(customerApprovalScope()) && (!customerApproval() || billingReadOnly())) ||
+                  (Boolean(customerApprovalScope()) && (destination.loading || !customerApproval() || billingReadOnly())) ||
                   (props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
                     (props.attempt.response()?.planExecutionReview?.status !== "ready" || billingReadOnly())) ||
                   (props.attempt.mutating() !== undefined &&
@@ -1692,10 +1707,9 @@ export function InstallScreen(props: {
 
   // --- name and version ---------------------------------------------------------
   const currentName = () => sheet()?.name.current ?? plan()?.capsule.name ?? "";
-  const [nameFocused, setNameFocused] = createSignal(false);
-  const [explicitName, setExplicitName] = createSignal<string>();
+  const [explicitName, setExplicitName] = createSignal<{ id?: string; value: string }>();
   const generatedNameHidden = () => Boolean(currentName() && !readableAppTitle(currentName(), "") &&
-    !sheet()?.name.conflict && attempt().nameDraft() === undefined && explicitName() !== currentName() && !nameFocused());
+    !sheet()?.name.conflict && !(explicitName()?.id === plan()?.id && explicitName()?.value === currentName()));
   const nameText = () => attempt().nameDraft() ?? (generatedNameHidden() ? "" : currentName());
   const nameError = () => {
     const typed = attempt().nameDraft()?.trim();
@@ -1714,7 +1728,7 @@ export function InstallScreen(props: {
     if (applyingProposedName() || busy()) return;
     setApplyingProposedName(true);
     try {
-      setExplicitName(name);
+      setExplicitName({ id: plan()?.id, value: name });
       attempt().setNameDraft(name);
       const saved = await attempt().saveName();
       if (saved && !disposed && button) {
@@ -1744,9 +1758,10 @@ export function InstallScreen(props: {
   };
   const versionText = () => attempt().versionDraft() ?? versionShown();
   const versionEvents = fieldEvents((value) => attempt().setVersionDraft(value), () => attempt().commitVersion());
-  const nameEvents = fieldEvents((value) => {
-    setExplicitName(value);
-    attempt().setNameDraft(value);
+  const nameEvents = fieldEvents((value, composing) => {
+    const automatic = generatedNameHidden();
+    setExplicitName({ id: plan()?.id, value: value.trim() });
+    attempt().setNameDraft(automatic && !composing && value === "" ? undefined : value);
   }, () => void attempt().saveName());
   const modulePath = () => sheet()?.modulePath ?? summary()?.modulePath ?? plan()?.installModulePath;
   const explicitlySelected = () => Boolean(plan()?.options.modulePath) && props.storeModulePath !== modulePath();
@@ -2115,8 +2130,6 @@ export function InstallScreen(props: {
                     disabled={!sheet() || resubmitting() || locked()}
                     data-testid="install-app-name"
                     {...nameEvents}
-                    onFocus={() => setNameFocused(true)}
-                    onBlur={() => { nameEvents.onBlur(); setNameFocused(false); }}
                   />
                 </FormField>
                 <Show when={proposedName()}>

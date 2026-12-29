@@ -113,7 +113,7 @@ export const jaInstall = {
   "installStore.name": "アプリ名",
   "installStore.nameHint": "半角小文字・数字・ハイフンで入力します。",
   "installStore.nameAutomatic": "自動で設定",
-  "installStore.nameAutomaticHint": "選択すると確認・変更できます。",
+  "installStore.nameAutomaticHint": "空欄のままでもインストールできます。",
   "installStore.nameTaken": "同じアプリ名がすでに使われています。",
   "installStore.no": "いいえ",
   "installStore.open": "開く",
