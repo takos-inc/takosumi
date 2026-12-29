@@ -124,9 +124,9 @@ export function registerWebBillingCase(mode: string): void {
         await page.setViewportSize({ width: 1440, height: 1000 });
       }
       expect(commands[1]).toMatchObject({ kind: "approve", orderId: "opaque_order", review });
-      await panel.getByText("契約中のサービスと解約").click();
-      await panel.getByRole("button", { name: "このサービスを解約" }).click();
-      await expect(panel.getByText("このサービスでの新しい実行は停止します。", { exact: false })).toBeVisible();
+      await panel.getByText("契約内容と解約").click();
+      await panel.getByRole("button", { name: "実行を解約" }).click();
+      await expect(panel.getByText("新しいインストールや更新には、別の実行先が必要です。", { exact: false })).toBeVisible();
       expect(commands).toHaveLength(2);
       await panel.getByRole("button", { name: "解約を確定" }).click();
       await expect(panel.locator(".web-billing-status")).toHaveAttribute("data-status", "stopped");

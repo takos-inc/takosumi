@@ -1,5 +1,5 @@
 import { createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
-import { formatDate, formatDateTime, t } from "../../../i18n/index.ts";
+import { formatDate, formatDateTime, t, type MessageKey } from "../../../i18n/index.ts";
 import { formatUsdMicros } from "../../../lib/billing-format.ts";
 import {
   WebBillingError, webBillingCapInput, webBillingCapMicros, webBillingMoney,
@@ -10,6 +10,29 @@ import { currentSessionCheck, readSession } from "../../account/lib/session.ts";
 import "./WebBillingPanel.css";
 
 type Intent = "management" | "runtime" | "both";
+type Payment = NonNullable<WebBillingPlan["breakdown"]>["payments"][number];
+const contractStatus = {
+  unstarted: "billing.web.status.unstarted",
+  current: "billing.web.status.current",
+  due: "billing.web.status.due",
+  pending: "billing.web.status.pending",
+  failed: "billing.web.status.failed",
+  "action-required": "billing.web.status.action-required",
+  stopped: "billing.web.status.stopped",
+} as const satisfies Record<WebBillingPlan["state"], MessageKey>;
+const paymentKind = {
+  activation: "billing.web.paymentKind.activation",
+  renewal: "billing.web.paymentKind.renewal",
+  threshold: "billing.web.paymentKind.threshold",
+  final: "billing.web.paymentKind.final",
+} as const satisfies Record<Payment["kind"], MessageKey>;
+const paymentStatus = {
+  paid: "billing.web.paymentStatus.paid",
+  pending: "billing.web.paymentStatus.pending",
+  failed: "billing.web.paymentStatus.failed",
+  "action-required": "billing.web.paymentStatus.action-required",
+  voided: "billing.web.paymentStatus.voided",
+} as const satisfies Record<Payment["status"], MessageKey>;
 const PAYMENT_KEY = "takosumi.web-billing.payment.v1";
 const PAYMENT_TTL = 15 * 60_000;
 const SERVICES: WebBillingService[] = ["management", "runtime"];
@@ -332,7 +355,7 @@ export default function WebBillingPanel(props: {
           <h2 id="web-billing-title">Takoserver</h2>
           <Show when={plan()}>{current => (
             <span class="web-billing-status" data-status={current().state}>
-              {t(`billing.web.status.${current().state}` as Parameters<typeof t>[0])}
+              {t(contractStatus[current().state])}
               <Show when={current().sandbox}> · {t("billing.web.sandbox")}</Show>
             </span>
           )}</Show>
@@ -369,8 +392,8 @@ export default function WebBillingPanel(props: {
                       <Show when={current().reserved !== "0"}><div><dt>{t("billing.web.reserved")}</dt><dd>{money(current().reserved)}</dd></div></Show>
                       <Show when={current().basePaidMicros > 0}><div><dt>{t("billing.web.basePaid")}</dt><dd>{formatUsdMicros(current().basePaidMicros)}</dd></div></Show>
                       <For each={current().breakdown?.payments ?? []}>{payment => (
-                        <div><dt>{t(`billing.web.paymentKind.${payment.kind}` as Parameters<typeof t>[0])}
-                          <small>{formatDate(payment.date)} · {t(`billing.web.paymentStatus.${payment.status}` as Parameters<typeof t>[0])}</small>
+                        <div><dt>{t(paymentKind[payment.kind])}
+                          <small>{formatDate(payment.date)} · {t(paymentStatus[payment.status])}</small>
                         </dt><dd>{money(payment.amount)}</dd></div>
                       )}</For>
                     </dl>
@@ -415,7 +438,7 @@ export default function WebBillingPanel(props: {
                       <strong>{serviceName(service)}</strong>
                       <Show when={current().cancelReviews[service]}>
                         <button type="button" class="web-billing-text-button" disabled={busy()}
-                          onClick={() => setCancelChoice(service)}>{t("billing.web.cancel")}</button>
+                          onClick={() => setCancelChoice(service)}>{t("billing.web.cancel", { name: serviceName(service) })}</button>
                       </Show>
                     </div>
                   )}</For>
@@ -423,8 +446,8 @@ export default function WebBillingPanel(props: {
               </details>
             </Show>
             <Show when={cancelChoice()}>{service => (
-              <div class="web-billing-decision" role="group" aria-label={t("billing.web.cancelTitle", { service: serviceName(service()) })}>
-                <strong>{t("billing.web.cancelTitle", { service: serviceName(service()) })}</strong>
+              <div class="web-billing-decision" role="group" aria-label={t("billing.web.cancelTitle", { name: serviceName(service()) })}>
+                <strong>{t("billing.web.cancelTitle", { name: serviceName(service()) })}</strong>
                 <p>{t(service() === "runtime" ? "billing.web.cancelRuntime" : "billing.web.cancelManagement")}</p>
                 <div class="web-billing-actions">
                   <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}
@@ -491,7 +514,7 @@ export default function WebBillingPanel(props: {
             }>{offer => (
               <div class="web-billing-quote" aria-label={t("billing.web.quoteTitle")}>
                 <h3>{t("billing.web.quoteTitle")}</h3>
-                <p>{t("billing.web.quoteFor", { services: offer().services.map(serviceName).join("・") })}</p>
+                <p>{t("billing.web.quoteFor", { choices: offer().services.map(serviceName).join("・") })}</p>
                 <dl>
                   <div><dt>{t("billing.web.monthlyBase")}
                     <Show when={offer().basePaid}><small>{t("billing.web.alreadyPaid")}</small></Show>

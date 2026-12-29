@@ -1,3 +1,5 @@
+import { randomUuid } from "./random-uuid.ts";
+
 /** First-party Web display contract. All prices and authority come from Account. */
 export type WebBillingService = "management" | "runtime";
 export type WebBillingStatus = "unstarted" | "current" | "due" | "pending" | "failed" | "action-required" | "stopped";
@@ -43,7 +45,7 @@ export type WebBillingCommand =
 export class WebBillingError extends Error {
   constructor(readonly status: number, readonly code: string) { super(`Web billing ${status}: ${code}`); }
 }
-export function webBillingRequestId(): string { return crypto.randomUUID().toLowerCase(); }
+export function webBillingRequestId(): string { return randomUuid(); }
 /** Whole cents only. A blank, exponent or fractional-cent input is invalid. */
 export function webBillingCapMicros(value: string): number | undefined {
   const normalized = value.trim();
