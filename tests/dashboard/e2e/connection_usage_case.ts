@@ -50,11 +50,13 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       const row = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
       const inline = row.getByTestId("conn-usage-inline");
-      await expect(inline).toContainText("$9.95 of $10.00 remaining");
+      await expect(inline).toContainText("Allowance · $9.95 of $10.00 remaining");
       await expect(inline).not.toContainText("reserved");
       await expect(inline).not.toContainText("Estimated spend");
       await row.locator("summary").click();
       const usage = row.getByTestId("connection-usage-summary");
+      await expect(usage).toContainText("Connection allowance (USD)");
+      await expect(usage).toContainText("Your account total and monthly limit may differ.");
       await expect(usage).toContainText("$9.95448015");
       await expect(usage).toContainText("Estimated spend this month $0.00194053");
       await expect(usage).toContainText(
@@ -547,6 +549,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
               json: {
                 usage: {
                   status: "unavailable",
+                  reason: "unauthorized",
                   provider: "cloudflare",
                   manageUrl: "https://dash.cloudflare.com/billing",
                 },
@@ -561,6 +564,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
               json: {
                 usage: {
                   status: "unavailable",
+                  reason: "provider_unreachable",
                   provider: "cloudflare",
                   manageUrl: "https://dash.cloudflare.com/billing",
                 },
@@ -586,7 +590,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         const manageLink = usageSummary.getByRole("link", { name: "Manage on provider" });
         const usageReadState = connection.locator(".conn-detail-body > .conn-usage-state[aria-busy]");
         const retry = usageReadState.getByRole("button", { name: "Retry usage", exact: true });
-        await expect(usageSummary).toContainText("Usage unavailable");
+        await expect(usageSummary).toContainText("Usage unavailable. Check the connection and its permission to read usage.");
         await expect(manageLink).toHaveAttribute("href", "https://dash.cloudflare.com/billing");
         await expect(retry).toBeVisible();
 
@@ -606,6 +610,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         await expect(retry).toHaveAttribute("aria-disabled", "false");
         await expect(manageLink).toBeVisible();
 
+        await expect(usageSummary).toContainText("The provider could not return usage.");
         // Second retry resolves available: focus moves cleanly to <summary> and usage renders.
         await retry.click();
         await secondRetryStarted.promise;

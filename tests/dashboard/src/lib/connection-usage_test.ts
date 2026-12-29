@@ -5,17 +5,25 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+  CONNECTION_USAGE_APP_LIMIT,
   CONNECTION_USAGE_CONCURRENCY,
   loadConnectionUsage,
 } from "../../../../dashboard/src/lib/connection-usage.ts";
+import { locale, setLocale } from "../../../../dashboard/src/i18n/index.ts";
 import type {
   AccessibleApp,
   Capsule,
   ProviderBindingSet,
 } from "../../../../dashboard/src/lib/control-api.ts";
 
-function capsule(id: string, name: string, status = "active"): Capsule {
-  return { id, name, slug: id, status } as unknown as Capsule;
+function capsule(
+  id: string,
+  name: string,
+  status = "active",
+  displayName?: Capsule["displayName"],
+  slug = id,
+): Capsule {
+  return { id, name, displayName, slug, status } as unknown as Capsule;
 }
 
 function bindings(capsuleId: string, connectionIds: readonly string[]): ProviderBindingSet {
@@ -37,10 +45,12 @@ function accessibleApp(
   capsuleId: string,
   name: string,
   role: AccessibleApp["role"],
+  displayName?: AccessibleApp["displayName"],
 ): AccessibleApp {
   return {
     capsuleId,
     name,
+    displayName,
     role,
     ownerDisplayName: "Owner",
     state: "installed",
@@ -49,6 +59,99 @@ function accessibleApp(
 }
 
 describe("loadConnectionUsage", () => {
+  test("uses a localized display name instead of a generated app handle", async () => {
+    const previousLocale = locale();
+    await setLocale("ja");
+    try {
+      const usage = await loadConnectionUsage("ws_1", {
+        listAccessibleApps: async () => [
+          accessibleApp("cap_12345678-1234-4234-8234-123456789abc", "app-12345678-1234-4234-8234-123456789abc", "owner", {
+            ja: "日本語のアプリ名",
+            en: "Localized app name",
+          }),
+        ],
+        listCapsules: async () => [],
+        getBindingSet: async (capsuleId) => bindings(capsuleId, ["pc_named"]),
+      });
+      expect(usage.appsByConnection.get("pc_named")).toEqual([
+        { capsuleId: "cap_12345678-1234-4234-8234-123456789abc", name: "日本語のアプリ名" },
+      ]);
+    } finally {
+      await setLocale(previousLocale);
+    }
+  });
+
+  test("uses a localized legacy app title and makes repeated names distinguishable", async () => {
+    const usage = await loadConnectionUsage("ws_legacy", {
+      listAccessibleApps: async () => undefined,
+      listCapsules: async () => [
+        capsule("cap_2", "app-12345678-1234-4234-8234-123456789abc", "active", { en: "Reports", ja: "レポート" }),
+        capsule("cap_1", "app-12345678-1234-4234-8234-123456789abd", "active", { en: "Reports", ja: "レポート" }),
+      ],
+      getBindingSet: async (capsuleId) => bindings(capsuleId, ["pc_legacy"]),
+    });
+    expect(usage.appsByConnection.get("pc_legacy")).toEqual([
+      { capsuleId: "cap_1", name: "Reports (1)" },
+      { capsuleId: "cap_2", name: "Reports (2)" },
+    ]);
+  });
+
+  test("keeps a meaningful legacy slug when the app name is generated", async () => {
+    const usage = await loadConnectionUsage("ws_legacy", {
+      listAccessibleApps: async () => undefined,
+      listCapsules: async () => [
+        capsule("cap_1", "app-12345678-1234-4234-8234-123456789abc", "active", undefined, "reports"),
+      ],
+      getBindingSet: async (capsuleId) => bindings(capsuleId, ["pc_legacy"]),
+    });
+    expect(usage.appsByConnection.get("pc_legacy")).toEqual([
+      { capsuleId: "cap_1", name: "reports" },
+    ]);
+  });
+
+  test("uses a localized unnamed fallback instead of exposing opaque IDs", async () => {
+    const previousLocale = locale();
+    await setLocale("ja");
+    try {
+      const usage = await loadConnectionUsage("ws_1", {
+        listAccessibleApps: async () => [
+          accessibleApp("cap_1", "app-12345678-1234-4234-8234-123456789abc", "owner"),
+          accessibleApp("cap_2", "app-12345678-1234-4234-8234-123456789abd", "owner"),
+        ],
+        listCapsules: async () => [],
+        getBindingSet: async (capsuleId) => bindings(capsuleId, ["pc_unnamed"]),
+      });
+      expect(usage.appsByConnection.get("pc_unnamed")).toEqual([
+        { capsuleId: "cap_1", name: "名前のないアプリ (1)" },
+        { capsuleId: "cap_2", name: "名前のないアプリ (2)" },
+      ]);
+    } finally {
+      await setLocale(previousLocale);
+    }
+  });
+
+  test("keeps source order when duplicate labels sit at the bounded app limit", async () => {
+    const apps = Array.from({ length: CONNECTION_USAGE_APP_LIMIT - 1 }, (_, index) =>
+      accessibleApp(`cap_${String(index).padStart(3, "0")}`, `App ${index}`, "owner"));
+    apps.push(
+      accessibleApp("cap_z", "app-12345678-1234-4234-8234-123456789abc", "owner", { en: "Shared" }),
+      accessibleApp("cap_a", "app-12345678-1234-4234-8234-123456789abd", "owner", { en: "Shared" }),
+    );
+    const reads: string[] = [];
+    const usage = await loadConnectionUsage("ws_1", {
+      listAccessibleApps: async () => apps,
+      listCapsules: async () => [],
+      getBindingSet: async (capsuleId) => {
+        reads.push(capsuleId);
+        return bindings(capsuleId, ["pc_bounded"]);
+      },
+    });
+    expect(usage.incomplete).toBe(true);
+    expect(reads).toHaveLength(CONNECTION_USAGE_APP_LIMIT);
+    expect(reads).toContain("cap_z");
+    expect(reads).not.toContain("cap_a");
+  });
+
   test("personal connections inspect only apps owned by the caller", async () => {
     const bindingReads: string[] = [];
     const usage = await loadConnectionUsage(undefined, {

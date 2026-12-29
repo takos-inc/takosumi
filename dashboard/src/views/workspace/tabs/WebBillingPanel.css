@@ -226,6 +226,17 @@
   gap: .3rem;
 }
 .web-billing-review-head h3 { scroll-margin-block: 6rem 8rem; }
+/* The review heading receives programmatic focus, never keyboard tab stops.
+ * Keep the focus indicator distinct from the outlines on actionable controls. */
+.web-billing-review-head h3[tabindex="-1"]:focus-visible {
+  outline: none;
+  text-decoration: underline;
+  text-underline-offset: .28em;
+  text-decoration-color: var(--tg-fg-muted);
+}
+@media (forced-colors: active) {
+  .web-billing-review-head h3[tabindex="-1"]:focus-visible { outline: 2px solid Highlight; }
+}
 .web-billing-review-head span, .web-billing-terms dt {
   font-size: var(--tg-fs-sm);
   color: var(--tg-fg-muted);

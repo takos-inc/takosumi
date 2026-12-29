@@ -1,6 +1,11 @@
 import type { jaConnectionUsage } from "./ja.ts";
 
 export const enConnectionUsage: Record<keyof typeof jaConnectionUsage, string> = {
+  "conn.usage.allowance": "Connection allowance ({asset})",
+  "conn.usage.allowanceInline": "Allowance · {balance}",
+  "conn.usage.allowanceScope": "These figures cover this connection. Your account total and monthly limit may differ.",
+  "conn.usage.accessRequired": "Usage unavailable. Check the connection and its permission to read usage.",
+  "conn.usage.providerUnreachable": "The provider could not return usage. Try again in a moment.",
   "conn.usage.allowances": "Active allowances: {count}",
   "conn.usage.asOf": "As of {time}",
   "conn.usage.limit": "Limit {amount}",

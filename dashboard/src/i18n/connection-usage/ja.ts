@@ -1,4 +1,9 @@
 export const jaConnectionUsage = {
+  "conn.usage.allowance": "接続先の利用枠（{asset}）",
+  "conn.usage.allowanceInline": "利用枠　{balance}",
+  "conn.usage.allowanceScope": "この接続先が集計した分です。契約全体の利用額や月間上限とは異なる場合があります。",
+  "conn.usage.accessRequired": "利用状況を読み取れません。接続の認証と閲覧権限を確認してください。",
+  "conn.usage.providerUnreachable": "接続先から利用状況が届きませんでした。少し待って再取得してください。",
   "conn.usage.allowances": "利用枠 {count} 件",
   "conn.usage.asOf": "{time} 時点",
   "conn.usage.limit": "上限 {amount}",

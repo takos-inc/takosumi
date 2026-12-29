@@ -31,6 +31,7 @@ export const enConnections: Record<keyof typeof jaConnections, string> = {
   "conn.add.provider": "Provider to connect",
   "conn.add.title": "Add a connection",
   "conn.apps.label": "Used by",
+  "conn.apps.unnamed": "Unnamed app",
   "conn.apps.loading": "Checking…",
   "conn.apps.none": "No app uses it yet",
   "conn.apps.unknown": "Couldn't check which apps use it",

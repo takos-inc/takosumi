@@ -29,6 +29,7 @@ export const jaConnections = {
   "conn.add.provider": "Provider（接続先）",
   "conn.add.title": "接続を追加",
   "conn.apps.label": "使っているアプリ",
+  "conn.apps.unnamed": "名前のないアプリ",
   "conn.apps.loading": "確認中…",
   "conn.apps.none": "まだどのアプリも使っていません",
   "conn.apps.unknown": "使っているアプリを確認できませんでした",

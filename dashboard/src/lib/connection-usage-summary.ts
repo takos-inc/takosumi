@@ -67,6 +67,11 @@ function collapsedBudgetHeadline(budget: ConnectionUsageBudget): string {
   return budgetHeadline(budget);
 }
 
+/** Allowances reported by a connection can cover only a subset of an account's charges. */
+export function isConnectionAllowance(budget: ConnectionUsageBudget): boolean {
+  return budget.activeAllowances !== undefined || budget.held !== undefined;
+}
+
 /** Concise one-line headline suitable for a collapsed connection summary row. */
 export function connectionUsageInlineSummary(
   usage: ConnectionUsageSummary | undefined,
@@ -74,7 +79,10 @@ export function connectionUsageInlineSummary(
   if (!usage || usage.status !== "available") return undefined;
   const budget = usage.budgets?.[0];
   if (budget && (budget.remaining !== undefined || budget.spent !== undefined)) {
-    return collapsedBudgetHeadline(budget);
+    const balance = collapsedBudgetHeadline(budget);
+    return isConnectionAllowance(budget)
+      ? t("conn.usage.allowanceInline", { balance })
+      : balance;
   }
   const quota = usage.quotas?.[0];
   if (quota) {

@@ -18,6 +18,7 @@ import {
 import {
   budgetHeadline,
   connectionUsageInlineSummary,
+  isConnectionAllowance,
 } from "../../../lib/connection-usage-summary.ts";
 import { formatDate, formatDateTime, t } from "../../../i18n/index.ts";
 
@@ -66,6 +67,17 @@ export default function ConnectionUsageBlock(props: {
   readonly timestampInHeading?: boolean;
 }) {
   const manageHref = () => safeHttpsHref(props.usage.manageUrl);
+  const unavailableText = () => {
+    switch (props.usage.reason) {
+      case "unauthorized":
+      case "missing_credentials":
+        return t("conn.usage.accessRequired");
+      case "provider_unreachable":
+        return t("conn.usage.providerUnreachable");
+      default:
+        return t("conn.usage.unavailable");
+    }
+  };
   const resumeHref = () => safeTakoformResumeUrl(props.usage.resumeUrl);
   const resumeHost = () => {
     const href = resumeHref();
@@ -82,7 +94,7 @@ export default function ConnectionUsageBlock(props: {
           fallback={
             <div class="conn-usage-meta">
               <Show when={props.usage.status === "unavailable"}>
-                <span>{t("conn.usage.unavailable")}</span>
+                <span>{unavailableText()}</span>
               </Show>
               <Show when={manageHref()}>
                 {(href) => (
@@ -106,6 +118,9 @@ export default function ConnectionUsageBlock(props: {
           <Show when={!props.usage.budgets?.length && !props.usage.quotas?.length}>
             <span class="conn-usage-meta">{t("conn.usage.noValues")}</span>
           </Show>
+          <Show when={props.usage.budgets?.some(isConnectionAllowance)}>
+            <p class="conn-usage-meta">{t("conn.usage.allowanceScope")}</p>
+          </Show>
           <For each={props.usage.budgets ?? []}>
             {(budget) => {
               const pct = () => budgetUsagePercent(budget);
@@ -116,7 +131,9 @@ export default function ConnectionUsageBlock(props: {
               return (
                 <>
                   <div class="conn-usage-head">
-                    <span>{budget.label || budget.asset}</span>
+                    <span>{isConnectionAllowance(budget)
+                      ? t("conn.usage.allowance", { asset: budget.label || budget.asset })
+                      : budget.label || budget.asset}</span>
                     <strong class="conn-usage-primary">{budgetHeadline(budget)}</strong>
                   </div>
                   <Show when={pct() !== undefined}>
