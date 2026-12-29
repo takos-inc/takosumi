@@ -1,5 +1,5 @@
 import { D1AccountsStore } from "../../../accounts/service/src/d1-store.ts";
-import { ensureAccountsD1WorkerSchema } from "./d1-schema-gate.ts";
+import { ensureAccountsD1WorkerSchema, ensureAccountsD1WorkerV5IssuerSchema } from "./d1-schema-gate.ts";
 import { accountMatchesLoginAllowlist } from "../../../accounts/service/src/login-email-allowlist.ts";
 import { federatedAssertionIssuerFromEnv, parseLoginEmailAllowlist, type CloudflareWorkerEnv } from "./handler.ts";
 import { AUTH_PRODUCTION_ISSUER, AUTH_STAGING_ISSUER, assertAuthTargetVariables, resolveAuthTarget } from "./auth-target.ts";
@@ -49,6 +49,18 @@ async function openAuthority(env: CloudflareWorkerEnv) {
   return { store, issuer: target.issuer, clientId: target.hostedClient.clientId };
 }
 
+/** Request-time status reads batch the read-only v5 schema evidence. */
+async function openLiveIssuerAuthority(env: CloudflareWorkerEnv) {
+  assertAuthTargetVariables(env);
+  if (!env.TAKOSUMI_ACCOUNTS_DB || typeof env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT !== "string") return undefined;
+  const target = resolveAuthTarget(env);
+  await ensureAccountsD1WorkerV5IssuerSchema(env.TAKOSUMI_ACCOUNTS_DB);
+  const store = new D1AccountsStore(env.TAKOSUMI_ACCOUNTS_DB, {
+    schemaMode: "predeployed", sessionHashSalt: env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT,
+  });
+  return { store, issuer: target.issuer, clientId: target.hostedClient.clientId };
+}
+
 // Logout must work even after an invitation or grant has been withdrawn.
 async function loadGrant(env: CloudflareWorkerEnv, input: HostedFederatedGrantRef) {
   const authority = await openAuthority(env);
@@ -73,8 +85,7 @@ export async function isStagingAccountAllowed(env: CloudflareWorkerEnv, input: {
         typeof env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT !== "string" || !env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT) return false;
     const allowlist = parseLoginEmailAllowlist(env, target.issuer);
     if (!allowlist || !allowlist.requireVerifiedEmail) return false;
-    const schema = await ensureAccountsD1WorkerSchema(env.TAKOSUMI_ACCOUNTS_DB);
-    if (Number(schema.headVersion) !== 5) return false;
+    await ensureAccountsD1WorkerV5IssuerSchema(env.TAKOSUMI_ACCOUNTS_DB);
     const store = new D1AccountsStore(env.TAKOSUMI_ACCOUNTS_DB, {
       schemaMode: "predeployed", sessionHashSalt: env.TAKOSUMI_ACCOUNT_SESSION_HASH_SALT,
     });
@@ -90,7 +101,7 @@ export async function isStagingAccountAllowed(env: CloudflareWorkerEnv, input: {
 export async function isHostedGrantCurrent(env: CloudflareWorkerEnv, input: HostedFederatedGrantRef): Promise<boolean> {
   if (!validRef(input)) return false;
   try {
-    const context = await openAuthority(env);
+    const context = await openLiveIssuerAuthority(env);
     if (!context) return false;
     const snapshot = await context.store.findLinkedHostedGrantAuthority({
       sid: input.sid, subject: input.subject as `tsub_${string}`, clientId: context.clientId,

@@ -41,7 +41,16 @@ test("private issuer signs only a current Hosted RP grant for the fixed staging 
     TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(privateJwk), TAKOSUMI_ACCOUNTS_ES256_KEY_ID: "fixture-stage-key",
   } as Parameters<typeof issueHostedFederatedAssertion>[0];
   const input = { subject, sid, audience: "https://api-staging.takoserver.com" };
+  let schemaBatches = 0;
+  const originalBatch = db.batch.bind(db);
+  db.batch = async (statements) => {
+    schemaBatches++;
+    return await originalBatch(statements);
+  };
   expect(await isHostedGrantCurrent(env, { subject, sid })).toBe(true);
+  expect(schemaBatches).toBe(1);
+  const missingLedgerEnv = { ...env, TAKOSUMI_ACCOUNTS_DB: new SqliteFakeD1() };
+  expect(await isHostedGrantCurrent(missingLedgerEnv, { subject, sid })).toBe(false);
   const assertion = await issueHostedFederatedAssertion(env, input);
   expect(typeof assertion).toBe("string");
   const parts = assertion!.split(".");
