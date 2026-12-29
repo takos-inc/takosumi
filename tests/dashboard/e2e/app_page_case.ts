@@ -10,6 +10,7 @@
  * `/apps/:id` is the canonical URL; older app URLs redirect there.
  */
 import { type BrowserContext, expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.ts";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
 import reAdoptionCoreSeam from "../fixtures/re-adoption-core-seam.json" with { type: "json" };
 import {
@@ -86,6 +87,18 @@ async function expectNoHorizontalOverflow(page: Page, label: string): Promise<vo
     await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
     `${label} must not overflow horizontally`,
   ).toBeLessThanOrEqual(1);
+}
+
+/** Model a regular Web browser on a server with personal billing. Native
+ * app and unrecognized mobile clients keep their separate read-only tests. */
+async function withBrowserBilling(page: Page, account = "https://accounts.example.test") {
+  await page.route(url => url.pathname === "/.well-known/takosumi", route => route.fulfill({
+    json: createTakosumiWellKnownDocument({
+      origin: new URL(route.request().url()).origin,
+      extensions: ["takosumi.standalone-account.v1", "takosumi.web-billing.v1"],
+      endpoints: { "takosumi.standalone-account.v1": account },
+    }, true),
+  }));
 }
 
 /** Desktop 1440×900 and mobile 390×844 full-page captures. */
@@ -771,12 +784,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         });
         let quote = 1;
         let blocked = !customer;
-        await page.route(url => url.pathname === "/.well-known/takosumi", async route => {
-          const res = await route.fetch();
-          const discovery = await res.json();
-          discovery.endpoints.extensions = { "takosumi.standalone-account.v1": "https://billing.example.test/" };
-          await route.fulfill({ response: res, json: discovery });
-        });
+        await withBrowserBilling(page, "https://billing.example.test");
         const registration = () => ({
           registrationId: "reg_sample", registrationRevision: quote, connectionId: "conn_example",
           connectionRevision: `sha256:${"a".repeat(64)}`,
@@ -2601,6 +2609,139 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(writes[2]!.key).not.toBe(writes[1]!.key);
       expect(writes.some(write => /\/(apply|approve)$/u.test(write.path))).toBe(false);
       expect(errors).toEqual([]);
+    });
+
+    test.describe("customer Cloudflare installed Plan review", () => {
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const reviewId = `aer_${Date.now()}_${"a".repeat(32)}_${"b".repeat(64)}`;
+      const failedUpdateId = "run_customer_update_plan_failed";
+      const reviewedPlanId = "run_customer_reviewed_plan";
+      type Write = { path: string; body: unknown; approval: string | undefined };
+
+      async function fixture(page: Page, path: "drift" | "update", scenario: "current" | "changed" | "other-payer" = "current") {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+        const errors = pageErrors(page);
+        const writes: Write[] = [];
+        await withBrowserBilling(page);
+        const capsule = {
+          ...PORTABLE_CAPSULES.ws_alpha[0], currentStateGeneration: 2,
+          currentStateVersionId: "sv_customer_current",
+        };
+        const failedUpdate = lifecycleRun(failedUpdateId, "plan", "failed", "2026-10-20T00:00:00.000Z", {
+          baseStateGeneration: 2, origin: { kind: "update" }, errorCode: "plan_failed",
+        });
+        const reviewedPlan = {
+          ...lifecycleRun(reviewedPlanId, "plan", "succeeded", "2026-10-21T00:00:00.000Z", {
+            baseStateGeneration: 2, origin: { kind: "update" },
+          }),
+          policyStatus: "pass", summary: { add: 0, change: 1, destroy: 0 }, planResources: [],
+        };
+        await page.route("**/api/v1/**", async route => {
+          const request = route.request();
+          const { pathname } = new URL(request.url());
+          if (request.method() !== "GET") writes.push({
+            path: pathname, body: request.postData() ? request.postDataJSON() : undefined,
+            approval: request.headers()["x-takosumi-execution-approval"],
+          });
+          if (pathname === base && request.method() === "GET") return route.fulfill({ json: { capsule,
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+            customerApprovalRequired: true, operatorApprovalRequired: false } });
+          if (pathname === `${base}/app` && request.method() === "GET") return route.fulfill({ json: {
+            app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+              viewerRole: "owner", state: "needs_attention", applied: true,
+              primaryAction: path === "update" ? "retry" : "open",
+              problems: path === "update"
+                ? [{ code: "run_failed", severity: "error", runId: failedUpdateId,
+                  runType: "plan", errorCode: "plan_failed" }]
+                : [{ code: "drift_detected", severity: "warning",
+                  driftSummary: { add: 0, change: 1, destroy: 0 } }],
+              ...(path === "update" ? { latestRun: failedUpdate } : {}),
+            }),
+          } });
+          if (pathname === `${base}/runs` && request.method() === "GET") return route.fulfill({
+            json: { runs: path === "update" ? [failedUpdate] : [] },
+          });
+          if (pathname === `/api/v1/runs/${failedUpdateId}` && request.method() === "GET")
+            return route.fulfill({ json: { run: failedUpdate } });
+          if (pathname === `/api/v1/runs/${reviewedPlanId}` && request.method() === "GET")
+            return route.fulfill({ json: { run: reviewedPlan } });
+          if (pathname === `/api/v1/runs/${reviewedPlanId}/cost` && request.method() === "GET")
+            return route.fulfill({ json: { cost: { runId: reviewedPlanId, billingMode: "disabled",
+              estimatedUsdMicros: 0, ratingStatus: "not_applicable", blocked: false, reasons: [] } } });
+          if (pathname === `${base}/plan-review` && request.method() === "POST") return route.fulfill({
+            json: { executionReview: { reviewId, action: "plan", capsuleId: CAPSULE_ID,
+              ...(scenario === "other-payer"
+                ? { runnerProfileId: "operator", computeProvider: "operator", destinationLabel: "Takoserver" }
+                : { runnerProfileId: "registered_x", computeProvider: "customer", destinationLabel: "Cloudflare Containers" }) } },
+          });
+          if (pathname === `${base}/plan` && request.method() === "POST") return route.fulfill(scenario === "changed"
+            ? { status: 409, json: { error: { code: "app_execution_review_changed",
+              message: "The reviewed execution changed." } } }
+            : { status: 201, json: { run: reviewedPlan } });
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}#attention`, { waitUntil: "domcontentloaded" });
+        return { errors, writes, reviewId };
+      }
+
+      for (const path of ["drift", "update"] as const) {
+        test(`${path} on a customer Cloudflare runner reviews once and sends one confirmed Plan`, async ({ page }) => {
+          const { errors, writes, reviewId } = await fixture(page, path);
+          const offer = page.getByTestId("customer-plan-offer");
+          await expect(offer).toBeVisible();
+          await expect(offer).toContainText("Cloudflare Containers");
+          await expect(offer).toContainText("利用料は接続先で精算");
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+          if (path === "update") await capture(page, "customer-plan-review");
+          expect(writes).toEqual([{ path: `${base}/plan-review`, body: {}, approval: undefined }]);
+          const action = offer.getByRole("button", { name: path === "drift" ? "更新を確認" : "変更を再確認", exact: true });
+          if (path === "drift") await action.click();
+          else await action.evaluate(button => {
+            (button as HTMLButtonElement).click();
+            (button as HTMLButtonElement).click();
+          });
+          await expect(page.getByRole("heading", { name: "適用する変更" })).toBeVisible();
+          await expect.poll(() => writes.length).toBe(2);
+          expect(writes).toEqual([
+            { path: `${base}/plan-review`, body: {}, approval: undefined },
+            { path: `${base}/plan`, body: {}, approval: `confirm:${reviewId}` },
+          ]);
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+          expect(errors).toEqual([]);
+        });
+      }
+
+      test("a changed payer cannot replace the registered cloud in a Plan preview", async ({ page }) => {
+        const { writes, errors } = await fixture(page, "drift", "other-payer");
+        const offer = page.getByTestId("customer-plan-offer");
+        const recheck = offer.getByRole("button", { name: "実行先と料金を再確認" });
+        await expect(recheck).toBeVisible();
+        await expect(offer).not.toContainText("Takoserver");
+        await recheck.click();
+        await expect.poll(() => writes.length).toBe(2);
+        await expect(recheck).toBeVisible();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        expect(writes.map(item => item.path)).toEqual([`${base}/plan-review`, `${base}/plan-review`]);
+        expect(errors).toEqual([]);
+      });
+
+      test("changed customer Cloudflare Plan review stops without retrying or opening a dialog", async ({ page }) => {
+        const { errors, writes, reviewId } = await fixture(page, "update", "changed");
+        const offer = page.getByTestId("customer-plan-offer");
+        await expect(offer).toBeVisible();
+        await expect(offer).toContainText("Cloudflare Containers");
+        expect(writes).toEqual([{ path: `${base}/plan-review`, body: {}, approval: undefined }]);
+        await offer.getByRole("button", { name: "変更を再確認", exact: true }).click();
+        await expect.poll(() => writes.length).toBe(2);
+        await expect(page.getByTestId("app-review")).toHaveCount(0);
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(offer.getByRole("button", { name: "実行先と料金を再確認" })).toBeVisible();
+        expect(writes).toEqual([
+          { path: `${base}/plan-review`, body: {}, approval: undefined },
+          { path: `${base}/plan`, body: {}, approval: `confirm:${reviewId}` },
+        ]);
+        expect(errors).toEqual([]);
+      });
     });
 
     for (const response of ["accepted", "interrupted", "held receipt", "held conflict"] as const) {
@@ -7962,6 +8103,7 @@ function registerPhoneOpenCases() {
       test(`one removal confirmation includes ${immediate ? "Takoserver fees" : "a connected cloud and the grace period"}`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         const base = `/api/v1/capsules/${CAPSULE_ID}`;
+        await withBrowserBilling(page);
         const stateId = "sv_reviewed";
         const action = immediate ? "remove-now" : "uninstall";
         const reviewId = "aer_1800000000000_" + "a".repeat(32) + "_" + "b".repeat(64);

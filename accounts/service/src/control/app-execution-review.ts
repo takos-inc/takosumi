@@ -31,6 +31,7 @@ const NO_STORE = { "cache-control": "no-store" };
 type AppExecutionPreview =
   | { readonly sourceSnapshotId: string }
   | { readonly stateVersionId: string }
+  | { readonly planAction: "plan" }
   | { readonly uninstallAction: "uninstall" | "remove-now" };
 
 /** The mutation and preview bind the same live deletion terms. */
@@ -110,6 +111,9 @@ async function recoverKeyedResponse(
         await ctx.session.reauthorizeBearer?.() !== "current") return changed(ctx);
       return json({ existingPlanRunId: p.id }, 200, NO_STORE);
     }
+    // Ordinary Plan previews do not use a recovery key or return an existing
+    // Run. Keep this branch closed if a future caller adds one by mistake.
+    if ("planAction" in preview) return changed(ctx);
     if (action !== "retry-initial" || p.runnerProfileId !== preview.runnerProfileId ||
       p.sourceSnapshotId !== preview.sourceSnapshotId || p.driftCheck === true ||
       p.autoApplyRequested === true || p.origin !== undefined || p.source?.kind !== "git" ||
@@ -168,6 +172,12 @@ export async function reviewAppExecution(
     const paid = profile.operator || (runnerProfileId === DEFAULT_OPENTOFU_RUNNER_PROFILE_ID &&
       ops.defaultInstallComputeProvider?.(actor, capsule.workspaceId) === "operator");
     const free = !paid && customer.kind === "unmetered";
+    // A standing customer registration can be reviewed with the same empty
+    // Plan request, but this read never quotes paid/operator or first-install
+    // work. The normal /plan still verifies its exact review before dispatch.
+    if (preview && "planAction" in preview &&
+      (action !== "plan" || paid || customer.kind !== "required" ||
+        capsule.currentStateGeneration <= 0 || !capsule.currentStateVersionId)) return changed(ctx);
     if (free && !preview) return unmetered();
     if (!profile.available || paid !== profile.operator ||
       (paid && customer.kind !== "unmetered") || saved !== runnerProfileId) return unavailable(ctx);

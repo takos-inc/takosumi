@@ -16,6 +16,7 @@ test("approval input is limited to the current app execution actions", () => {
   }
   expect(acceptsAppExecutionReview("DELETE", app)).toBe(true);
   expect(acceptsAppExecutionReview("POST", app + "/retry-initial-plan-review")).toBe(false);
+  expect(acceptsAppExecutionReview("POST", app + "/plan-review")).toBe(false);
   for (const path of [app, app + "/abandon", app + "/force-remove", app + "/members", app + "/plan/other",
     "/api/v1/connections/login", "/extensions/hosted/api/v1/capsules/cap_1/plan", "/api/v1/billing"]) {
     expect(acceptsAppExecutionReview("POST", path)).toBe(false);
@@ -211,6 +212,78 @@ test("customer cloud approval follows its current registration and connection", 
   await f.call("/plan", fresh);
   expect(f.approvals[0]).toMatchObject({ reviewId: fresh, operation: "update", computeProvider: "customer",
     baseStateGeneration: 1, currentStateVersionId: "state-reviewed", registrationId: "reg", connectionRevision: f.selection.connection });
+});
+
+test("applied customer Plan review is read-only and binds the same empty Plan request", async () => {
+  const f = await fixture(true, "customer");
+  const quote = await f.call("/plan-review", undefined, { body: {} });
+  expect(quote.status).toBe(200);
+  expect(quote.headers.get("cache-control")).toContain("no-store");
+  const offer = (await quote.json()).executionReview;
+  expect(offer).toMatchObject({ action: "plan", capsuleId, runnerProfileId: profile,
+    computeProvider: "customer", destinationLabel: "My Cloud" });
+  expect(Object.keys(offer).sort()).toEqual([
+    "action", "capsuleId", "computeProvider", "destinationLabel", "reviewId", "runnerProfileId",
+  ]);
+  expect(f.approvals).toHaveLength(0);
+  const normal = await f.call("/plan", offer.reviewId, { body: {} });
+  expect(normal.status).toBe(409); // Fixture stops at Plan entry after recording the approval.
+  expect(f.approvals).toHaveLength(1);
+  expect(f.approvals[0]).toMatchObject({ reviewId: offer.reviewId, action: "plan",
+    operation: "update", computeProvider: "customer", registrationId: "reg" });
+});
+
+test("customer Plan review rejects extra input, changed authority and other payers before work", async () => {
+  const f = await fixture(true, "customer");
+  for (const [suffix, options] of [
+    ["/plan-review", {}],
+    ["/plan-review", { body: { runnerProfileId: profile } }],
+    ["/plan-review?source=other", { body: {} }],
+    ["/plan-review", { body: {}, key: "other" }],
+  ] as const) {
+    const refused = await f.call(suffix, undefined, options);
+    expect(refused.status).toBe(400);
+    expect(refused.headers.get("cache-control")).toContain("no-store");
+  }
+  expect((await f.call("/plan-review", "aer_invalid", { body: {} })).status).toBe(400);
+  const first = await f.call("/plan-review", undefined, { body: {} });
+  expect(first.status).toBe(200);
+  const reviewId = (await first.json()).executionReview.reviewId as string;
+  expect((await (await f.call("/plan", reviewId, { body: {}, token: "session-review-B" })).json()).error.code)
+    .toBe("app_execution_review_changed");
+  f.selection.generation++;
+  expect((await (await f.call("/plan", reviewId, { body: {} })).json()).error.code)
+    .toBe("app_execution_review_changed");
+  f.selection.generation--;
+  f.selection.connection = "sha256:" + "2".repeat(64);
+  expect((await (await f.call("/plan", reviewId, { body: {} })).json()).error.code)
+    .toBe("app_execution_review_changed");
+  expect((await (await f.call("/plan", reviewId, { body: { requireInitialState: true } })).json()).error.code)
+    .toBe("app_execution_review_changed");
+  expect(f.approvals).toHaveLength(0);
+
+  const original = (await f.db.getCapsule(capsuleId))!;
+  await f.db.putCapsule({ ...original, currentStateGeneration: 2, currentStateVersionId: "state-changed" });
+  expect((await (await f.call("/plan", reviewId, { body: {} })).json()).error.code)
+    .toBe("app_execution_review_changed");
+  expect(f.approvals).toHaveLength(0);
+
+  const now = Date.now();
+  f.accounts.saveAccount({ subject: "other-account", createdAt: now, updatedAt: now });
+  f.accounts.saveAccountSession({ sessionId: "other-session", subject: "other-account",
+    createdAt: now, expiresAt: now + 600_000 });
+  expect((await f.call("/plan-review", undefined, { body: {}, token: "other-session" })).status)
+    .toBe(403);
+
+  const initial = await fixture(false, "customer");
+  expect((await initial.call("/plan-review", undefined, { body: {} })).status).toBe(409);
+  const operator = await fixture(true, "operator");
+  expect((await operator.call("/plan-review", undefined, { body: {} })).status).toBe(409);
+  expect(operator.approvals).toHaveLength(0);
+  const unregistered = await fixture(true, "customer");
+  unregistered.operations.customerRunnerApprovalRequired = () => false;
+  expect((await unregistered.call("/plan-review", undefined, { body: {} })).status).toBe(409);
+  expect(unregistered.approvals).toHaveLength(0);
 });
 
 test("reservation stays private and cancellation is free when compute is unavailable", async () => {

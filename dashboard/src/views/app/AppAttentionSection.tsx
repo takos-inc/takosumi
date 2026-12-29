@@ -46,6 +46,8 @@ import {
 } from "../../lib/run-errors.ts";
 import { locale, t, type MessageKey } from "../../i18n/index.ts";
 import { AppSection } from "./app-ui.tsx";
+import CustomerPlanAction from "./CustomerPlanAction.tsx";
+import type { CustomerPlanOffer, CustomerPlanPreview } from "./customer-plan-offer.ts";
 import { RevisionRecoveryLink } from "./RevisionRecoveryLink.tsx";
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
 import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx";
@@ -77,6 +79,7 @@ export interface AttentionActions {
   readonly discardDraft?: () => void;
   /** Starts an update plan to reconcile detected cloud drift. */
   readonly reviewDrift?: () => void;
+  readonly reviewCustomerPlan: (offer: CustomerPlanOffer, retryRunId?: string) => Promise<void>;
 }
 
 /** The action a problem card offers for its own problem. */
@@ -145,6 +148,8 @@ export default function AppAttentionSection(props: {
   readonly review: JSX.Element;
   /** The exact destination and target displayed beside the retry action. */
   readonly revisionRetry?: RevisionRetry;
+  readonly customerPlanPreview?: CustomerPlanPreview;
+  readonly customerRetryRunId?: string;
   readonly initialRetry?: InitialRetryScope;
   /** Exact partial install whose quote/review is currently being resumed. */
   readonly initialRetryInProgress?: InitialRetryScope;
@@ -557,6 +562,12 @@ export default function AppAttentionSection(props: {
                 </Button>
               </>}
             </Match>
+            <Match when={isPrimary(problem, "retry") && !!problem.runId &&
+                props.customerRetryRunId === problem.runId && props.customerPlanPreview} keyed>
+              {(preview) => <CustomerPlanAction preview={preview}
+                retryRunId={problem.runId} busy={busy()} blocked={disabled()}
+                submit={props.actions.reviewCustomerPlan} />}
+            </Match>
             <Match when={quote()}>
               {(offer) => <div class="ap-retry-offer" data-testid="retry-revision-offer">
                 <p>{t("app.version.retryTarget")} · <bdi>{offer().ref}</bdi></p>
@@ -669,7 +680,9 @@ export default function AppAttentionSection(props: {
               {t("app.problem.healthyStillRunning")}
             </p>
           </Show>
-          <Show when={!checkingApply(problem()) && !isSavedPartialInstallFailure(problem())}>
+          <Show when={!checkingApply(problem()) && !isSavedPartialInstallFailure(problem()) &&
+            !(problem().runType === "plan" &&
+              (problem().errorCode === "plan_failed" || problem().errorCode === "opentofu_plan_failed"))}>
             <p>{runFailureHint(problem().errorCode)}</p>
           </Show>
         </Match>
@@ -699,15 +712,18 @@ export default function AppAttentionSection(props: {
           <Button variant="secondary" href="/support">{t("app.problem.signInSupport")}</Button>
         </Show>
         <Show when={problem().code === "drift_detected" && props.actions.reviewDrift}>
-          <Button
-            variant="secondary"
-            type="button"
-            busy={props.startingAction === "review_drift"}
-            disabled={props.busy && props.startingAction !== "review_drift"}
-            onClick={() => props.actions.reviewDrift?.()}
-          >
-            {t("app.problem.driftCheckReview")}
-          </Button>
+          <Show when={props.customerPlanPreview} keyed fallback={
+            <Button variant="secondary" type="button"
+              busy={props.startingAction === "review_drift"}
+              disabled={props.busy && props.startingAction !== "review_drift"}
+              onClick={() => props.actions.reviewDrift?.()}>
+              {t("app.problem.driftCheckReview")}
+            </Button>
+          }>
+            {(preview) => <CustomerPlanAction preview={preview}
+              busy={props.startingAction === "review_drift"} blocked={props.busy}
+              submit={props.actions.reviewCustomerPlan} />}
+          </Show>
         </Show>
         <Show when={problem().dismissible && props.actions.dismissPlan}>
           <Button

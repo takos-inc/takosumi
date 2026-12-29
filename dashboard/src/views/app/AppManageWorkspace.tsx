@@ -111,6 +111,7 @@ import {
 import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";
 import type { RetryPlanApi } from "../../lib/run-retry.ts";
 import type { InitialRetryOffer, InitialRetryScope } from "../../lib/initial-retry-offer.ts";
+import { createCustomerPlanPreview, type CustomerPlanOffer } from "./customer-plan-offer.ts";
 import { createRevisionRetry, type RetryRevisionOffer } from "./revision-offers.ts";
 import { ensurePageMessages, locale, t, type MessageKey } from "../../i18n/index.ts";
 import type { ReviewPurpose } from "../new/InstallExecution.tsx";
@@ -2106,6 +2107,50 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     return { runId, inst };
   };
   const { revisionRetry, matchesRetry, recheck } = createRevisionRetry(props, retryPreview, retryCandidate);
+  // A saved customer registration covers the cost of computing a plan.
+  // The user's click still names this exact app, destination and state.
+  const customerPlanScope = (inst = capsule()) => {
+    const view = app();
+    if (!inst || !view?.applied || !managed() || !isOwner() || view.uninstall.scheduled ||
+      inst.id !== view.capsuleId || inst.workspaceId !== view.workspaceId ||
+      inst.customerApprovalRequired !== true || inst.operatorApprovalRequired !== false ||
+      inst.currentStateGeneration < 1 || !inst.currentStateVersionId ||
+      billingReadOnly() || isTakosEmbeddedRuntime()) return;
+    return JSON.stringify([props.principalId, props.accountId, inst.workspaceId, inst.id,
+      inst.installConfigId, inst.sourceId, inst.compatibilityReportId, inst.environment,
+      inst.currentStateGeneration, inst.currentStateVersionId]);
+  };
+  const customerRetryRunId = () => retryPreview.state === "ready" && retryPreview()?.kind === "update" &&
+      !initialRetry() && !retryTermsUnavailable() && customerPlanScope()
+    ? retryCandidate()?.runId : undefined;
+
+  const reviewCustomerPlan = async (offer: CustomerPlanOffer, retryRunId?: string) => {
+    if (reviewBusy() || !customerPlan.consume(offer)) return;
+    const terms = offer.review;
+    const matches = () => terms.capsuleId === capsuleId() && terms.action === "plan" &&
+      terms.computeProvider === "customer" && offer.scope === customerPlan.key() &&
+      performance.now() < offer.validUntil && (retryRunId
+        ? retryRunId === customerRetryRunId()
+        : app()?.problems.some(p => p.code === "drift_detected"));
+    const changed = () => new ControlApiError(409, "app_execution_review_changed", t("app.version.runnerChanged"));
+    return startReview("attention", "apply", async (isCurrent) => {
+      if (!matches()) throw changed();
+      if (retryRunId) {
+        const [run, fresh, { previewRetryChange }] = await Promise.all([
+          getRun(retryRunId, { isCurrent }), getCapsule(capsuleId(), { isCurrent }), loadSecondaryActions(),
+        ]);
+        if (!isCurrent()) return;
+        if (run.id !== retryRunId || customerPlanScope(fresh) !== customerPlanScope() ||
+          (await previewRetryChange(run, fresh, undefined, isCurrent)).kind !== "update") throw changed();
+      }
+      const { planCapsule } = await loadRunsManageApi();
+      if (!isCurrent()) return;
+      if (!matches()) throw changed();
+      return extractRunId(await planCapsule(terms.capsuleId, {
+        isCurrent, approvalHeader: `confirm:${terms.reviewId}`,
+      }));
+    }, { restartable: false, ...(retryRunId ? { action: "retry" } : { target: "review_drift" }) });
+  };
   const retryLabel = (view: CapsuleAppView): MessageKey => {
     if (view.primaryAction !== "retry" || !view.applied) return "app.problem.retry";
     if (!primaryProblem(view)?.runId) return "app.problem.retryInstalled";
@@ -2512,7 +2557,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         }
         return;
       case "retry":
-        if (revisionRetry() || initialRetry() || retryPreview.loading || retryTermsUnavailable()) openSection("attention");
+        if (revisionRetry() || initialRetry() || customerRetryRunId() || retryPreview.loading || retryTermsUnavailable()) openSection("attention");
         else void retry(step.problem);
         return;
       case "retry_screen":
@@ -2610,6 +2655,14 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     }
     return selected === id;
   };
+
+  const customerPlan = createCustomerPlanPreview(() => {
+    const scope = customerPlanScope();
+    if (!scope || !sectionVisible("attention")) return;
+    const retryRunId = customerRetryRunId();
+    const drift = app()?.problems.some(p => p.code === "drift_detected");
+    if (retryRunId || drift) return JSON.stringify([scope, retryRunId, drift]);
+  }, capsuleId);
 
   const attentionReviewRunId = () =>
     review()?.section === "attention" ? (review()!.initialRunId ?? review()!.planRunId) : undefined;
@@ -2857,6 +2910,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                     switchableReviewId={switchableUninstallReview(view())?.runId}
                     review={reviewPanel("attention")}
                     revisionRetry={revisionRetry()}
+                    customerPlanPreview={customerPlan.key() ? customerPlan : undefined}
+                    customerRetryRunId={customerRetryRunId()}
                     initialRetry={initialRetry()}
                     initialRetryInProgress={initialRetryInProgress()}
                     checkingRetry={retryPreview.loading}
@@ -2885,6 +2940,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                       ...(isOwner() ? { dismissPlan: (runId: string | undefined) => void dismissPlan(runId) } : {}),
                       discardDraft: () => void confirmAndUninstall(),
                       reviewDrift,
+                      reviewCustomerPlan,
                     }}
                   />
                 </Suspense>

@@ -415,7 +415,7 @@ not a public API and known retired paths fail closed with 404. OIDC/OAuth,
 well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
-The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 136
+The session route inventory in `accounts/service/src/control-route-inventory.ts` currently contains 137
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
@@ -657,6 +657,7 @@ data and settings.
 | GET | `/api/v1/capsule-configs` | List Capsule creation configs visible to the caller (`capsuleId=` returns the app's own; see App reads without a Workspace) |
 | GET | `/api/v1/capsule-configs/{capsuleConfigId}` | Read a Capsule creation config |
 | POST | `/api/v1/capsules/{capsuleId}/plan` | Create a Capsule plan Run |
+| POST | `/api/v1/capsules/{capsuleId}/plan-review` | Read the exact Plan execution offer for an applied app on a registered customer destination without creating a Run |
 | POST | `/api/v1/capsules/{capsuleId}/configuration-plans` | Adopt a new desired configuration and provider binding in one step, and return an OpenTofu Plan for review only |
 | POST | `/api/v1/capsules/{capsuleId}/destroy-plan` | Create a Capsule destroy plan Run |
 | POST | `/api/v1/capsules/{capsuleId}/drift-check` | Create a Capsule drift check Run |
@@ -668,6 +669,14 @@ To retry an initial install, include `requireInitialState: true` in the body of
 generation 0 and no current StateVersion before preparation and when saving
 the Plan. If the condition no longer holds, it returns `409` without creating
 a Plan Run.
+
+For an applied app using a currently registered customer-owned execution
+destination, `POST /api/v1/capsules/{capsuleId}/plan-review` accepts exactly the
+empty JSON object `{}` used by the ordinary Plan request. It requires the
+current owner's account session and returns a no-store execution offer without
+starting a Run. The matching review ID can be sent on one `POST /plan` with the
+same body. A changed owner, destination, registration, connection or app state
+invalidates the review; the ordinary Plan still performs its own authorization.
 
 Before offering a paid retry, the web client requests a quote with
 `POST /api/v1/capsules/{capsuleId}/retry-initial-plan-review`. It uses the same

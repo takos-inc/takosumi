@@ -567,6 +567,32 @@ export async function handleCapsules(
       });
       return jsonStatus(await publicPlanActionResponse(operations, response), 201);
     }
+    if (leaf === "plan-review" && segments.length === 3) {
+      if (method !== "POST") return methodNotAllowed("POST");
+      const noStore = { "cache-control": "no-store" };
+      const body = await readJsonObject(request.clone()).catch(() => null);
+      if (!body || Object.keys(body).length !== 0 || url.search ||
+        request.headers.has("idempotency-key") ||
+        request.headers.has("x-takosumi-execution-approval")) {
+        return errorJson("invalid_request", "Only an empty Plan request is accepted.", 400, request, noStore);
+      }
+      if (ctx.session.credential !== "session" || ctx.session.workspaceId !== undefined ||
+        ctx.session.appIds !== undefined || auth.authority !== "app" ||
+        auth.access.role !== "owner" || auth.access.ownerAccountId !== actor ||
+        await ctx.session.reauthorizeBearer?.() !== "current") {
+        return errorJson("forbidden", "Only the current app owner can review this work.",
+          403, request, noStore);
+      }
+      if (capsule.currentStateGeneration <= 0 || !capsule.currentStateVersionId ||
+        (capsule.status !== "active" && capsule.status !== "stale" && capsule.status !== "error")) {
+        return errorJson("failed_precondition", "Only an applied app can review this Plan.",
+          409, request, noStore);
+      }
+      const review = await reviewAppExecution(ctx, capsule, "plan", body,
+        undefined, undefined, { planAction: "plan" });
+      return review instanceof Response ? review : errorJson("runner_host_unavailable",
+        "Plan review is unavailable.", 503, request, noStore);
+    }
     if (leaf === "plan" && segments.length === 3) {
       if (method !== "POST") return methodNotAllowed("POST");
       const body = await readJsonObject(request.clone()).catch(() => null);
@@ -865,6 +891,7 @@ async function capsuleRouteAppAction(
     case "destroy-plan":
       return "uninstall";
     case "plan":
+    case "plan-review":
     case "dismiss-plan":
     case "retry-initial-plan":
     case "retry-initial-plan-review":

@@ -365,6 +365,12 @@ export const PUBLIC_SESSION_CONTROL_ENDPOINTS: readonly PublicSessionControlEndp
     },
     {
       method: "POST",
+      path: "/api/v1/capsules/{capsuleId}/plan-review",
+      summary: "Read the exact Plan execution offer for an applied app on a registered customer destination without creating a Run",
+      auth: "account-session",
+    },
+    {
+      method: "POST",
       path: "/api/v1/capsules/{capsuleId}/dismiss-plan",
       summary: "Dismiss a failed read-only plan warning on a healthy running app",
       auth: "account-session",
