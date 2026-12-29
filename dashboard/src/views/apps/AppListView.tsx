@@ -882,10 +882,11 @@ function HomeAppTile(props: {
     const surface = homeAppOpens(props.app) ? props.app.surfaces[0] : undefined;
     return surface ? screenOpenRoute(props.app.id, surface) : undefined;
   });
-  const pageHref = () =>
-    props.app.state === "needs_attention"
-      ? appPageHref(props.app.id, "attention")
-      : appPageHref(props.app.id);
+  // An alert on the tile can deep-link to recovery. An explicit request
+  // for settings must still open the overview, even after a failed removal.
+  const pageHref = () => appPageHref(props.app.id);
+  const statusHref = () => props.app.state === "needs_attention"
+    ? appPageHref(props.app.id, "attention") : pageHref();
   const uninstallHref = () => `${appPageHref(props.app.id)}?action=uninstall#danger`;
   const anchor = createMemo(() => { const open = route(); return open && openRouteAnchor(open); });
   const manageMode = () => props.managing();
@@ -994,7 +995,7 @@ function HomeAppTile(props: {
           class="av-tile"
           ref={tileLink}
           classList={{ "av-tile-waiting": homeAppWaiting(props.app) && props.app.state !== "needs_attention" }}
-          href={manageMode() ? pageHref() : anchor()?.href ?? pageHref()}
+          href={manageMode() ? pageHref() : anchor()?.href ?? statusHref()}
           target={manageMode() ? undefined : anchor()?.target}
           rel={manageMode() ? undefined : anchor()?.rel}
           data-open-route={manageMode() ? undefined : route()?.kind}
@@ -1079,7 +1080,7 @@ function HomeAppTile(props: {
           </span>
         </a>
         <Show when={props.app.attention === "update" && route() && !manageMode()}>
-          <a class="av-tile-state av-tile-state-alert" href={pageHref()} onClick={props.onNavigate}>
+          <a class="av-tile-state av-tile-state-alert" href={statusHref()} onClick={props.onNavigate}>
             {t("apps.state.checkUpdate")}
           </a>
         </Show>

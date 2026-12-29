@@ -8281,6 +8281,7 @@ function registerPhoneOpenCases() {
         await expect(detach).toBeVisible();
         await expect(panel.getByRole("button", { name: "Uninstall", exact: true })).toHaveCount(0);
         if (failed) {
+          await expect(panel.getByRole("heading", { name: "Uninstall didn't finish", exact: true })).toBeVisible();
           await expect(panel.getByRole("button", { name: "Choose connection for uninstall" })).toBeVisible();
           await expect(panel).toContainText("No reconnection needed");
           await expect(panel).toContainText("may still incur charges");
@@ -8304,6 +8305,7 @@ function registerPhoneOpenCases() {
           const remove = panel.getByRole("button", { name: "Takosumi から外す", exact: true });
           await expect(remove).toHaveCount(1);
           await expect(remove).toBeInViewport();
+          await expect(panel.getByRole("heading", { name: "アンインストールを完了できませんでした", exact: true })).toBeVisible();
           await page.screenshot({ path: test.info().outputPath(`failed-${failed}-detachment-ja.png`) });
           await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
           await page.getByRole("button", { name: "English", exact: true }).click();

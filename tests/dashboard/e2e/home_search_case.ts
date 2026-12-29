@@ -24,9 +24,9 @@ function initialsFit(label: Element): boolean {
     ink.top >= face.top - 1 && ink.bottom <= face.bottom + 1;
 }
 
-async function openHome(page: Page) {
+async function openHome(page: Page, viewport = { width: 1440, height: 900 }) {
   await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize(viewport);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("searchbox", { name: "Search your apps" })).toBeVisible();
   return page.getByTestId("home-apps");
@@ -186,6 +186,53 @@ export function registerHomeSearchCases(mode: string): void {
       await expect(tile).toHaveAttribute("data-open-route", /.+/u);
       await expect(tile).toBeFocused();
       await expect(home.getByTestId("home-other-group")).toHaveCount(0);
+    });
+
+    test("Home management opens the app overview while status and Uninstall keep their routes", async ({ page }) => {
+      const id = "cap_repository_office";
+      const row = { ...app(id, "App with failed removal"), role: "owner", state: "needs_attention",
+        primaryAction: "retry" };
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home",
+        route => route.fulfill({ json: { projection: "home", apps: [row] } }));
+      await page.route(url => url.pathname === `/api/v1/capsules/${id}/app`, route => {
+        const capsule = portableCapsule(id)!;
+        return route.fulfill({ json: { app: {
+          ...portableCapsuleApp(capsule), viewerRole: "owner", state: "needs_attention",
+          primaryAction: "retry", latestRun: {
+            id: "run_failed_removal", type: "destroy_apply", status: "failed", createdAt: "2026-12-21T00:00:00Z",
+          },
+          problems: [{ code: "run_failed", severity: "error", runType: "destroy_apply", runId: "run_failed_removal" }],
+        } } });
+      });
+      const home = await openHome(page, page.viewportSize() ?? undefined);
+      let tile = home.locator(`[data-capsule-id="${id}"]`);
+      await expect(tile.locator(".av-tile")).toHaveAttribute("href", `/apps/${id}#attention`);
+      await tile.getByTestId("home-app-menu-btn").click();
+      const menu = tile.getByRole("menu");
+      const manage = menu.getByRole("menuitem", { name: "Manage & settings" });
+      const uninstall = menu.getByRole("menuitem", { name: "Uninstall" });
+      await expect(manage).toBeFocused();
+      await expect(manage).toHaveAttribute("href", `/apps/${id}`);
+      await expect(uninstall).toHaveAttribute("href", `/apps/${id}?action=uninstall#danger`);
+      await manage.click();
+      await expect(page).toHaveURL(url => url.pathname === `/apps/${id}` && !url.hash && !url.search);
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+      await expect(page.getByTestId("app-management").locator('[data-app-section-link="settings"]')).toBeVisible();
+
+      await page.goto("/");
+      await home.getByTestId("home-manage-toggle").click();
+      tile = home.locator(`[data-capsule-id="${id}"]`);
+      await expect(tile.locator(".av-tile")).toHaveAttribute("href", `/apps/${id}`);
+      await tile.locator(".av-tile").click();
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+      await expect(page.getByTestId("app-management").locator('[data-app-section-link="settings"]')).toBeVisible();
+
+      await page.goto("/");
+      tile = home.locator(`[data-capsule-id="${id}"]`);
+      await tile.getByTestId("home-app-menu-btn").click();
+      await tile.getByRole("menuitem", { name: "Uninstall" }).click();
+      await expect(page).toHaveURL(url => url.pathname === `/apps/${id}` &&
+        url.search === "?action=uninstall" && url.hash === "#danger");
     });
 
     test("Manage finds only reverified owner initial installs on request, across account pages", async ({ page }) => {

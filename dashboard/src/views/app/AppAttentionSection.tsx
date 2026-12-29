@@ -769,7 +769,7 @@ export default function AppAttentionSection(props: {
           (hasActionableProblem() || pendingRecoveryReview(app()))}
         title={
           showUninstallCard()
-            ? t("app.uninstall.title")
+            ? t(detachOnFailedRemoval() ? "app.uninstall.failedTitle" : "app.uninstall.title")
             : hasActionableProblem()
               ? t("app.problem.title")
               : onlyNotices() || completedNoticeOnly()
