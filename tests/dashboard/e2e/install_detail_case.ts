@@ -688,6 +688,32 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.mutations).toEqual([]);
     });
 
+    test("a saved Git example has its own heading and keeps execution identifiers out of settings", async ({ page }) => {
+      const profile = `oci-${"c".repeat(64)}`;
+      const f = await detailFixture(page, base, false, false, "not_applicable", {
+        modules: [{ path: "examples/starter", providers: [] }],
+        runnerComputeProvider: "customer", runnerProfileIds: [profile], resources: [],
+      });
+      const path = "/api/v1/install-plans";
+      expect(f.attempts.handle({
+        method: "POST", path, idempotencyKey: "saved-example",
+        body: { mode: "attempt", source: { url: "https://github.com/example/my-project.git", ref: sourceCommit },
+          options: { modulePath: "examples/starter", runnerProfileId: profile } },
+      })?.status).toBe(201);
+      const id = f.attempts.latest()!.id;
+      for (let i = 0; i < 2; ++i) {
+        expect(f.attempts.handle({ method: "POST", path: `${path}/${id}/reconcile` })?.status).toBe(200);
+      }
+      await page.goto(`/new?installPlan=${id}`);
+      await expect(page.locator("#iv-app-title")).toHaveText("my-project example");
+      await expandDetails(page, "install-details");
+      const provenance = page.getByTestId("install-provenance");
+      await expect(provenance).toContainText("examples/starter");
+      await expect(provenance).not.toContainText(profile);
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.answers).toHaveLength(0);
+    });
+
     test("Back restores only public typing after the same input sheet is verified again", async ({ page }) => {
       const variables = ["welcome", "access_code", "region"].map((name) => ({
         name, required: true, type: "string" as const, sensitive: name === "access_code", userEditable: true,
@@ -4806,6 +4832,45 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(page.getByTestId("install-management-review")).toHaveCount(0);
     });
 
+    test("a saved cloud install resumes after restoring its execution destination without resubmission", async ({ page }) => {
+      const f = await detailFixture(page, base, false, false, "not_applicable", {
+        runnerComputeProvider: "customer", runnerProfileIds: ["mine"], customerApprovalRequired: true, resources: [],
+      });
+      await useWebBilling(page);
+      const path = "/api/v1/install-plans";
+      expect(f.attempts.handle({
+        method: "POST", path, idempotencyKey: "prepared-destination",
+        body: { mode: "attempt", source: { url: "https://github.com/example/my-project.git", ref: sourceCommit },
+          options: { runnerProfileId: "mine" } },
+      })?.status).toBe(201);
+      const id = f.attempts.latest()!.id;
+      for (let i = 0; i < 2; ++i) {
+        expect(f.attempts.handle({ method: "POST", path: `${path}/${id}/reconcile` })?.status).toBe(200);
+      }
+      let restored = false;
+      await routeRunnerPreferenceRead(page, route => route.fulfill({ json: {
+        runnerProfileIds: ["mine", "another"], customerApprovalRequiredProfileIds: ["mine"],
+        runnerConnectionNames: { mine: "My cloud", another: "Other cloud" },
+        runnerPreference: { revision: restored ? 4 : 3, runnerProfileId: restored ? "mine" : "another" },
+        customerExecutionRegistration: restored ? { runnerProfileId: "mine", runnerPreferenceRevision: 4,
+          registrationId: "reg", registrationRevision: 3, connectionId: "conn", connectionRevision: `sha256:${"a".repeat(64)}` } : null,
+      } }));
+      await page.goto(`/new?installPlan=${id}`);
+      const notice = page.getByTestId("install-customer-plan-consent");
+      await expect(notice).toContainText("The destination changed.");
+      await expect(notice).toContainText("My cloud");
+      await expect(notice.getByRole("link", { name: "Open execution settings" })).toHaveAttribute("href", "/account#runner-settings");
+      const install = page.getByRole("button", { name: "Install", exact: true });
+      await expect(install).toBeDisabled();
+      restored = true;
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(notice).toContainText("provider agreement");
+      await expect(install).toBeEnabled();
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.attempts.log.answers).toHaveLength(0);
+      expect(f.mutations).not.toContain(applyMutation);
+    });
+
     test("registered customer destination needs the current connection consent at each Install action", async ({ page }) => {
       const f = await detailFixture(page, base, true, false, "estimated", {
         runnerComputeProvider: "customer", customerApprovalRequired: true,
@@ -4853,6 +4918,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const planConsent = page.getByTestId("install-customer-plan-consent");
       await expect(planConsent).toContainText("My cloud");
       await expect(planConsent).toContainText("provider agreement");
+      await expect(page.getByTestId("install-runner-funding")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Install", exact: true })).toHaveAttribute(
+        "aria-describedby", /(?:^| )iv-customer-plan-consent(?: |$)/u);
       await expect(page.getByText("Review and installation will start when you approve the charges and spending cap.",
         { exact: true })).toHaveCount(0);
       const finish = page.getByRole("button", { name: "Install", exact: true });

@@ -55,6 +55,7 @@ import { currentCustomerRunnerConsent, installDestination, installExecutionDecis
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
 import { installConnectionLabel, installDestinations, readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
+import { readableAppTitle } from "../../lib/workspace-labels.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import DeferredSettings from "../../components/DeferredSettings.tsx";
@@ -459,6 +460,7 @@ function PlanPreview(props: {
   readonly cloudflareHosting: boolean;
   readonly detailsMount?: HTMLElement;
   readonly composing: boolean;
+  readonly onCustomerConsentVisible: (visible: boolean) => void;
 }) {
   const view = () => props.attempt.view();
   const block = () => view().applyBlock;
@@ -477,23 +479,46 @@ function PlanPreview(props: {
     left?.generation === right?.generation && left?.profileId === right?.profileId &&
     left?.workspaceId === right?.workspaceId });
   const session = currentSessionCheck();
-  const [customerApproval, { refetch: refetchCustomerApproval }] = createResource(customerApprovalScope, async (scope) => {
+  const [destination, { refetch: refetchCustomerApproval }] = createResource(customerApprovalScope, async (scope) => {
     try {
-      const isCurrent = () => session() && customerApprovalScope()?.id === scope.id &&
-        customerApprovalScope()?.generation === scope.generation;
+      const isCurrent = () => session() && customerApprovalScope() === scope;
       const settings = await readInstallRunnerSettings(scope.workspaceId, { isCurrent });
       if (!isCurrent()) return undefined;
+      if (settings.preference && settings.preference.runnerProfileId !== scope.profileId) {
+        const label = settings.profiles.find((profile) => profile.id === scope.profileId)?.connectionName;
+        return { changed: true as const, label };
+      }
       const decision = installExecutionDecision(scope.profileId, settings);
       if (decision.kind !== "customer" || !decision.approvalRequired) return undefined;
       const consent = await currentCustomerRunnerConsent(scope.profileId, settings, { isCurrent });
       if (!consent || !isCurrent()) return undefined;
-      return { label: decision.label, consent };
+      return { changed: false as const, label: decision.label, consent };
     } catch {
       return undefined;
     }
   });
   const showSubmitInstall = () =>
     view().stage === "provide_inputs" && !isWorking();
+  const customerApproval = () => {
+    const result = !destination.loading && destination();
+    return result && !result.changed ? result : undefined;
+  };
+  createEffect(() => props.onCustomerConsentVisible(Boolean(showSubmitInstall() && customerApprovalScope())));
+  // A settings visit may repair this exact destination. Only read on return.
+  // Never switch the prepared plan or start work on a focus event.
+  createEffect(() => {
+    if (!showSubmitInstall() || !customerApprovalScope() || destination.loading || customerApproval()) return;
+    const returned = () => {
+      if (session() && !document.hidden && !destination.loading) void refetchCustomerApproval();
+    };
+    window.addEventListener("focus", returned);
+    document.addEventListener("visibilitychange", returned);
+    onCleanup(() => {
+      window.removeEventListener("focus", returned);
+      document.removeEventListener("visibilitychange", returned);
+    });
+  });
+  onCleanup(() => props.onCustomerConsentVisible(false));
   const showInlineHint = () => showSubmitInstall() && !connectionOrLink(block()) &&
     (handoff() || !(props.attempt.response()?.installPlan.runnerComputeProvider === "operator" &&
       view().readyToConfirm));
@@ -504,7 +529,8 @@ function PlanPreview(props: {
       ? "iv-background-note"
       : (connectionOrLink(block()) || showInlineHint()) && block() && !view().progress
       ? APPLY_REASON_ID : undefined;
-    return [hint, preparedInstallerMcp() ? "iv-installer-mcp-plan-consent" : undefined]
+    return [hint, preparedInstallerMcp() ? "iv-installer-mcp-plan-consent" : undefined,
+      customerApprovalScope() ? "iv-customer-plan-consent" : undefined]
       .filter(Boolean).join(" ") || undefined;
   };
   const planned = () => (
@@ -541,11 +567,23 @@ function PlanPreview(props: {
                 </p>
               </Show>
               <Show when={customerApprovalScope()}>
-                <div class="iv-setup-note" data-testid="install-customer-plan-consent">
-                  <Show when={customerApproval()} fallback={<p role="alert">{t("installStore.executionUnavailable")}</p>}>
+                <div class="iv-customer-consent" id="iv-customer-plan-consent" data-testid="install-customer-plan-consent">
+                  <Show when={customerApproval()} fallback={
+                    <Show when={!destination.loading} fallback={<p role="status">{t("installStore.executionChecking")}</p>}>
+                      <p role="status">
+                        <Show when={destination()?.label}>{(label) => <strong><bdi>{label()}</bdi>{" "}</strong>}</Show>
+                        {t(destination()?.changed ? "installStore.restorePreparedDestination" : "installStore.executionUnavailable")}
+                      </p>
+                      <Show when={!billingReadOnly()}>
+                        <Button variant="ghost" size="sm" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+                          {t("installStore.runnerSettings")}
+                        </Button>
+                      </Show>
+                    </Show>
+                  }>
                     {(approved) => <>
-                      <p>{t("installStore.runnerProfile")} · <bdi>{approved().label}</bdi></p>
-                      <p>{t("installStore.runnerCustomerPlanApproval")}</p>
+                      <p><strong>{t("installStore.runnerProfile")} · <bdi>{approved().label}</bdi></strong>{" "}
+                        {t("installStore.runnerCustomerPlanApproval")}</p>
                     </>}
                   </Show>
                   <Show when={billingReadOnly()}><p role="status">{t("installStore.runnerReadOnly")}</p></Show>
@@ -903,6 +941,7 @@ export function InstallScreen(props: {
   onCleanup(() => { disposed = true; });
   const [statusMount, setStatusMount] = createSignal<HTMLElement>();
   const [detailsMount, setDetailsMount] = createSignal<HTMLElement>();
+  const [customerConsentVisible, setCustomerConsentVisible] = createSignal(false);
   const [applyActive, setApplyActive] = createSignal(false);
   const [progressOwned, setProgressOwned] = createSignal(false);
   const attempt = () => props.attempt;
@@ -1653,7 +1692,11 @@ export function InstallScreen(props: {
 
   // --- name and version ---------------------------------------------------------
   const currentName = () => sheet()?.name.current ?? plan()?.capsule.name ?? "";
-  const nameText = () => attempt().nameDraft() ?? currentName();
+  const [nameFocused, setNameFocused] = createSignal(false);
+  const [explicitName, setExplicitName] = createSignal<string>();
+  const generatedNameHidden = () => Boolean(currentName() && !readableAppTitle(currentName(), "") &&
+    !sheet()?.name.conflict && attempt().nameDraft() === undefined && explicitName() !== currentName() && !nameFocused());
+  const nameText = () => attempt().nameDraft() ?? (generatedNameHidden() ? "" : currentName());
   const nameError = () => {
     const typed = attempt().nameDraft()?.trim();
     if (typed !== undefined && typed !== currentName() && !appNameValue(typed)) return t("installStore.invalidName");
@@ -1671,6 +1714,7 @@ export function InstallScreen(props: {
     if (applyingProposedName() || busy()) return;
     setApplyingProposedName(true);
     try {
+      setExplicitName(name);
       attempt().setNameDraft(name);
       const saved = await attempt().saveName();
       if (saved && !disposed && button) {
@@ -1700,7 +1744,10 @@ export function InstallScreen(props: {
   };
   const versionText = () => attempt().versionDraft() ?? versionShown();
   const versionEvents = fieldEvents((value) => attempt().setVersionDraft(value), () => attempt().commitVersion());
-  const nameEvents = fieldEvents((value) => attempt().setNameDraft(value), () => void attempt().saveName());
+  const nameEvents = fieldEvents((value) => {
+    setExplicitName(value);
+    attempt().setNameDraft(value);
+  }, () => void attempt().saveName());
   const modulePath = () => sheet()?.modulePath ?? summary()?.modulePath ?? plan()?.installModulePath;
   const explicitlySelected = () => Boolean(plan()?.options.modulePath) && props.storeModulePath !== modulePath();
   const configurationLabel = () => {
@@ -1918,7 +1965,7 @@ export function InstallScreen(props: {
       }>
         <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} detailsMount={detailsMount()}
           cloudflareHosting={installDestination(rows().map(row => row.provider)) === "cloudflare"}
-          composing={!!activeComposition()} />}>
+          composing={!!activeComposition()} onCustomerConsentVisible={setCustomerConsentVisible} />}>
           {(action) => (
             <PlanReview
               attempt={props.attempt}
@@ -1982,7 +2029,7 @@ export function InstallScreen(props: {
             </Show>
           </div>
         </Show>
-        <Show when={!locked() && !moduleAction() && props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
+        <Show when={!locked() && !moduleAction() && !customerConsentVisible() && props.attempt.response()?.installPlan.runnerComputeProvider !== "operator" &&
           runnerCostHint(props.attempt)}>
           {(hint) => <p class="iv-muted" data-testid="install-runner-funding">{hint()}</p>}
         </Show>
@@ -2059,13 +2106,17 @@ export function InstallScreen(props: {
                 </div>
               </div>
               <section data-testid="install-name-settings">
-                <FormField label={t("installStore.name")} hint={t("installStore.nameHint")} error={nameError()} required>
+                <FormField label={t("installStore.name")} hint={t(generatedNameHidden()
+                  ? "installStore.nameAutomaticHint" : "installStore.nameHint")} error={nameError()} required={!generatedNameHidden()}>
                   <Input
                     value={nameText()}
+                    placeholder={generatedNameHidden() ? t("installStore.nameAutomatic") : undefined}
                     spellcheck={false}
                     disabled={!sheet() || resubmitting() || locked()}
                     data-testid="install-app-name"
                     {...nameEvents}
+                    onFocus={() => setNameFocused(true)}
+                    onBlur={() => { nameEvents.onBlur(); setNameFocused(false); }}
                   />
                 </FormField>
                 <Show when={proposedName()}>

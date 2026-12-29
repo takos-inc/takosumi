@@ -416,7 +416,7 @@ test("owner details distinguish a configured module from the Git checkout withou
   expect((await h.app()).configuredModulePath).toBeUndefined();
 });
 
-test("Capsule GET uses the App name for a direct Git install with a generated technical name", async () => {
+test("Capsule GET identifies a Git example without exposing its folder or changing its deployment name", async () => {
   const url = "https://github.com/tako0614/takosumi.git";
   const path = "examples/opentofu-basic";
   const h = await fixture({ sourceUrl: url });
@@ -438,7 +438,7 @@ test("Capsule GET uses the App name for a direct Git install with a generated te
   const response = await h.request("");
   expect(response.status).toBe(200);
   const body = await response.json();
-  const name = { ja: "takosumi", en: "takosumi" };
+  const name = { ja: "takosumi のサンプル", en: "takosumi example" };
   expect(body.capsule).toMatchObject({ id: CAPSULE, name: rawName, displayName: name });
   expect(body.capsule).not.toHaveProperty("autoUpdateAttemptSourceSnapshotId");
   expect(body.capsule).not.toHaveProperty("autoUpdateAttemptPlanRunId");

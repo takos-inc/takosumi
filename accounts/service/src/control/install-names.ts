@@ -1,4 +1,5 @@
 import type { InstallConfig } from "takosumi-contract/install-configs";
+import { repositoryExampleTitle } from "takosumi-contract";
 import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 
 const GENERATED_NAME = /^app-(?:[0-9a-f]{12}[48][0-9a-f]{3}[89ab][0-9a-f]{15}|[0-9a-f]{8}-[0-9a-f]{4}-[48][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/u;
@@ -44,7 +45,8 @@ export function installDisplayName(
   if (config?.store) return config.store.name;
   if (GENERATED_NAME.test(name) && sourceUrl) {
     const label = repositorySourceName(sourceUrl);
-    return { en: label, ja: label };
+    return repositoryExampleTitle(label, config?.sourceSelector?.path, config?.modulePath) ??
+      { en: label, ja: label };
   }
   return undefined;
 }

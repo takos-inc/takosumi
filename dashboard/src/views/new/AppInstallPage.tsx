@@ -26,7 +26,7 @@ import {
   ChevronDown,
   ExternalLink,
 } from "lucide-solid";
-import { matchingInstalledApps, normalizeInstallConfigSourceUrl } from "takosumi-contract";
+import { matchingInstalledApps, normalizeInstallConfigSourceUrl, repositoryExampleTitle } from "takosumi-contract";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { WORKSPACE_BILLING_ROUTE } from "../../lib/billing-return-url.ts";
@@ -796,7 +796,13 @@ export default function AppInstallPage(props: {
   const title = () => {
     const selected = listed();
     const text = localizedListingText(selected?.name) || selected?.suggestedName;
-    return text || presentation()?.label || prefill()?.name || (gitUrl() ? capsuleNameFromUrl(gitUrl()) : "");
+    const label = text || presentation()?.label || prefill()?.name;
+    if (label) return label;
+    const repo = gitUrl() ? capsuleNameFromUrl(gitUrl()) : "";
+    const current = sourceMismatch() ? undefined : plan();
+    const example = repositoryExampleTitle(repo, current?.source.path ?? candidateSourcePath(),
+      current?.installModulePath ?? current?.options.modulePath ?? candidateModulePath());
+    return localizedListingText(example) || repo;
   };
   const displayTitle = () => title() || (fromStore() && !attemptId() && !listingUnavailable()
     ? splitTcsListingId(store()?.listingId ?? "")?.slug : undefined) || t("app.pageTitle");
@@ -818,6 +824,10 @@ export default function AppInstallPage(props: {
   const provenanceModulePath = () => {
     const current = provenancePlan();
     return current ? current.installModulePath ?? current.options.modulePath : candidateModulePath();
+  };
+  const readableRunnerProfile = () => {
+    const id = provenancePlan()?.options.runnerProfileId;
+    return id && !/^oci-[a-f0-9]{64}$/u.test(id) ? id : undefined;
   };
   const isListingCandidate = () => !attemptId() && attempt.view().stage === "candidate";
   const listingProvider = () => {
@@ -858,7 +868,7 @@ export default function AppInstallPage(props: {
       <Show when={provenanceModulePath()}>
         {(path) => <p class="iv-provenance">{t("installStore.provenanceModulePath")} <code>{path()}</code></p>}
       </Show>
-      <Show when={provenancePlan()?.options.runnerProfileId}>
+      <Show when={readableRunnerProfile()}>
         {(id) => <p class="iv-provenance">{t("installStore.runnerProfile")} <code>{id()}</code></p>}
       </Show>
       <Show when={listingProvider()}>

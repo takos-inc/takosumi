@@ -1,4 +1,16 @@
 import type { InstallConfigInstallProjection } from "./install-configs.ts";
+import { isCanonicalRepositoryDirectoryPath } from "./sources.ts";
+
+/** A repository may contain examples of a different app. For fallback
+ * titles only, classify a conventional samples directory without returning
+ * private directory names or using the classification for installation. */
+export function repositoryExampleTitle(
+  repository: string, sourcePath?: string, modulePath?: string,
+): { readonly en: string; readonly ja: string } | undefined {
+  const path = [sourcePath, modulePath].filter(part => part && part !== ".").join("/");
+  if (!repository || !/^(?:examples|samples)\//u.test(path) || !isCanonicalRepositoryDirectoryPath(path)) return;
+  return { en: `${repository} example`, ja: `${repository} のサンプル` };
+}
 
 export interface InstallExperienceLike {
   readonly projections?: readonly InstallConfigInstallProjection[];

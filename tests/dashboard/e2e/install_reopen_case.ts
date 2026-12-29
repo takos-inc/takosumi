@@ -115,7 +115,12 @@ export function registerInstallReopenCases(
       await details.locator(":scope > summary").click();
       await optional.click();
       const nameField = sheet.getByLabel(/^App name/u);
+      await expect(nameField).toHaveValue("");
+      await expect(nameField).toHaveAttribute("placeholder", "Set automatically");
+      await nameField.focus();
       await expect(nameField).toHaveValue(fixtureAttemptName(1));
+      await nameField.blur();
+      await expect(nameField).toHaveValue("");
       const publicField = sheet.getByRole("textbox", { name: "Domain", exact: true });
       await publicField.fill(publicSetting);
       await secretField.fill(secret);
@@ -163,6 +168,8 @@ export function registerInstallReopenCases(
       await expect(reopenedConnections).toBeVisible();
       await expect(reopenedConnections).toContainText("Takosumi account · account-42");
       await optional.click();
+      await expect(sheet.getByTestId("install-app-name")).toHaveAttribute("placeholder", "Set automatically");
+      await sheet.getByTestId("install-app-name").focus();
       await expect(sheet.getByTestId("install-app-name")).toHaveValue(fixtureAttemptName(1));
       await expect(settings.locator('[data-variable-name="domain"]')).toHaveText(publicSetting);
       await expect(settings.locator('[data-variable-name="api_token"]')).toHaveText("Set");

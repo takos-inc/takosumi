@@ -1597,10 +1597,13 @@ describe("browser i18n slice loader", () => {
       "installStore.runnerCustomerApproval",
       "installStore.runnerCustomerInspectionApproval",
       "installStore.runnerCustomerPlanApproval",
+      "installStore.restorePreparedDestination",
       "installStore.runnerCustomerRetryTitle",
       "installStore.runnerCustomerRetry",
       "installStore.runnerCustomerRetryInspection",
       "installStore.executionCheckSettings",
+      "installStore.nameAutomatic",
+      "installStore.nameAutomaticHint",
     ]));
     expect(installSliceKeys).toEqual(expect.arrayContaining([
       "installStore.error.managementNeeded",
