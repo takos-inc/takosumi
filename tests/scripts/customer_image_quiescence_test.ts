@@ -23,7 +23,7 @@ function fixture() {
     insert into schema_migrations values(84);
     create table customer_runner_registrations (
       id text primary key,profile_id text,owner_account_id text,workspace_id text,
-      connection_id text,host_option_id text,executor_id text,image_digest text,
+      connection_id text,connection_revision text,host_option_id text,executor_id text,image_digest text,
       scope_kind text,status text);
     create table runs(id text primary key,space_id text,status text,run_json text);
     create table customer_runner_task_approvals (
@@ -35,7 +35,8 @@ function fixture() {
     return [{ success: true, results: db.prepare(request!.sql).all(...request!.params as []) }];
   };
   const register = (p: CustomerCloudflareRunnerEnvPin, status: string, id = "registration") => db.prepare(`insert into customer_runner_registrations
-    values(?,?,?,?,?,?,?,?,?,?)`).run(id,p.profileId,p.ownerAccountId,p.workspaceId,p.connectionId,
+    values(?,?,?,?,?,?,?,?,?,?,?)`).run(id,p.profileId,p.ownerAccountId,p.workspaceId,p.connectionId,
+      image("c"),
       p.profileId,p.executorId,p.imageDigest,p.registrationScope ?? "workspace",status);
   const run = (p: CustomerCloudflareRunnerEnvPin, status: string, id = "run", space = workspace,
     assignment = false, errorCode?: string) => db.prepare("insert into runs values(?,?,?,?)").run(id,space,status,
@@ -48,7 +49,7 @@ function fixture() {
     db.prepare("insert into customer_runner_task_approvals values(?,?,?,?)")
       .run(p.profileId,id,registrationId,JSON.stringify({ profileId: p.profileId, runId: id }));
   const launch = (id = "run") => db.prepare("insert into connection_runner_launches values(?)").run(id);
-  const check = () => assertCustomerImageQuiescence(get,dbId,prior,next);
+  const check = (priorRevision?: string) => assertCustomerImageQuiescence(get,dbId,prior,next,priorRevision);
   return { db, get, register, run, approve, launch, check };
 }
 
@@ -71,6 +72,18 @@ test("empty customer state and settled retired history permit a new image", asyn
     x.approve(otherRunner,"other_runner_run","other_registration");
     x.launch("other_runner_run");
     await x.check();
+  } finally { x.db.close(); }
+});
+
+test("historical revision proof remains present and exact through the image cutoff", async () => {
+  const x = fixture();
+  try {
+    await expect(x.check(image("c"))).rejects.toThrow("customer_staging_image_old_registration_missing");
+    x.register(prior[0], "retired");
+    await x.check(image("c"));
+    await expect(x.check(image("d"))).rejects.toThrow("customer_staging_image_registration_shape");
+    x.db.prepare("delete from customer_runner_registrations").run();
+    await expect(x.check(image("c"))).rejects.toThrow("customer_staging_image_old_registration_missing");
   } finally { x.db.close(); }
 });
 

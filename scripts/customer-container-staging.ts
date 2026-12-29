@@ -6,6 +6,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProviderConnection } from "takosumi-contract";
 import { stableJsonDigest, stableStringify } from "../core/shared/runtime/digest.ts";
+import { parseEnabledRunnerProfileIds } from "../core/domains/deploy-control/runner_profiles.ts";
 import { validateCloudflarePrivateContainerHostConnection } from "../providers/cloudflare/container-launch.ts";
 import type { CustomerCloudflareRunnerEnvPin } from "../worker/src/customer_runner_env.ts";
 import { assertCustomerImageQuiescence } from "./customer-image-quiescence.ts";
@@ -39,7 +40,8 @@ function one(list: Row[], key: string, value: unknown): Row {
   return found[0]!;
 }
 
-export async function customerStagingPin(value: unknown, accountId: string, connection: ProviderConnection) {
+async function customerStagingPinAtRevision(value: unknown, accountId: string,
+  connection: ProviderConnection, revision: string) {
   const pin = row(value);
   const { connectionId, workspaceId, ownerAccountId, imageDigest, executorId } = pin;
   const target = { connectionId, workspaceId, ownerAccountId, imageDigest, executorId };
@@ -49,7 +51,7 @@ export async function customerStagingPin(value: unknown, accountId: string, conn
     connection.id === connectionId && validateCloudflarePrivateContainerHostConnection(connection, accountId).ok &&
     ((connection.scope === "personal" && connection.workspaceId === undefined) ||
       (connection.scope === "workspace" && connection.workspaceId === workspaceId)), "connection");
-  const revision = await stableJsonDigest(connection);
+  check(image.test(revision), "revision");
   const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
   check(isDeepStrictEqual(pin, { kind: "cloudflare", launchAuthority: mode, profileId, ...target,
     accountId, imageName: "runner", instance: "standard-1", serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST",
@@ -57,18 +59,26 @@ export async function customerStagingPin(value: unknown, accountId: string, conn
   return value as CustomerCloudflareRunnerEnvPin;
 }
 
+export async function customerStagingPin(value: unknown, accountId: string, connection: ProviderConnection) {
+  return customerStagingPinAtRevision(value, accountId, connection, await stableJsonDigest(connection));
+}
+
+async function accountPairAtRevision(workspacePin: CustomerCloudflareRunnerEnvPin, revision: string): Promise<
+  readonly [CustomerCloudflareRunnerEnvPin, CustomerCloudflareRunnerEnvPin]> {
+  const target = { connectionId: workspacePin.connectionId, workspaceId: workspacePin.workspaceId,
+    ownerAccountId: workspacePin.ownerAccountId, imageDigest: workspacePin.imageDigest,
+    executorId: "customer.cloudflare.account" };
+  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
+  return [workspacePin, { ...workspacePin, executorId: target.executorId, profileId,
+    registrationScope: "account" }];
+}
+
 /** Keep the existing Workspace pin byte-for-byte; the account option differs
  * only by executor/profile identity and its explicit registration scope. */
 export async function customerStagingAccountPair(workspacePin: CustomerCloudflareRunnerEnvPin,
   connection: ProviderConnection): Promise<readonly [CustomerCloudflareRunnerEnvPin, CustomerCloudflareRunnerEnvPin]> {
   await customerStagingPin(workspacePin, workspacePin.accountId, connection);
-  const target = { connectionId: workspacePin.connectionId, workspaceId: workspacePin.workspaceId,
-    ownerAccountId: workspacePin.ownerAccountId, imageDigest: workspacePin.imageDigest,
-    executorId: "customer.cloudflare.account" };
-  const revision = await stableJsonDigest(connection);
-  const profileId = "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7);
-  return [workspacePin, { ...workspacePin, executorId: target.executorId, profileId,
-    registrationScope: "account" }];
+  return accountPairAtRevision(workspacePin, await stableJsonDigest(connection));
 }
 
 export function customerStagingWorkers(pin: CustomerCloudflareRunnerEnvPin | readonly [
@@ -245,7 +255,8 @@ export function assertCustomerStagingImage(
 
 // Use only the identity already verified by the staging control plane.
 // The CLI never receives the user's token or creates a registration.
-async function verifiedPin(get: Read, accountId: string, profile: Row, db: string) {
+async function verifiedPin(get: Read, accountId: string, profile: Row, db: string,
+  allowHistorical = false) {
   const sql = `select k.connection_json,k.owner_account_id from connections k
     join workspaces w on w.id=?1 and w.management_state='active'
     join workspace_members m on m.workspace_id=w.id and m.account_id=k.owner_account_id and m.status='active'
@@ -260,12 +271,44 @@ async function verifiedPin(get: Read, accountId: string, profile: Row, db: strin
   const records = rows(result[0].results);
   check(records.length === 1 && typeof records[0]?.connection_json === "string", "membership");
   const connection = { ...row(JSON.parse(records[0].connection_json)), ownerAccountId: records[0].owner_account_id };
-  return { pin: await customerStagingPin(profile, accountId, connection as ProviderConnection),
-    connection: connection as ProviderConnection };
+  const current = connection as ProviderConnection;
+  try {
+    return { pin: await customerStagingPin(profile, accountId, current), connection: current,
+      priorRevision: undefined as string | undefined };
+  } catch (error) {
+    if (!allowHistorical || !(error instanceof Error) || error.message !== "customer_staging_pin") throw error;
+  }
+  // A changed credential record cannot rewrite a serving profile's past identity.
+  // Require an exact saved registration revision; neither a guessed digest nor
+  // a new enrollment is authority for the old pin.
+  const historical = rows(await get("/d1/database/" + db + "/query", {
+    sql: `select id,profile_id,owner_account_id,workspace_id,connection_id,
+      connection_revision,host_option_id,executor_id,image_digest,scope_kind,status
+      from customer_runner_registrations where profile_id=?`, params: [profile.profileId],
+  }));
+  check(historical.length === 1 && historical[0]?.success === true, "historical_read");
+  const registrations = rows(historical[0].results);
+  const revision = registrations[0]?.connection_revision;
+  check(registrations.length > 0 && typeof revision === "string" && image.test(revision) &&
+    revision !== await stableJsonDigest(current) && registrations.every(registration =>
+      typeof registration.id === "string" && registration.id.length > 0 &&
+      registration.profile_id === profile.profileId &&
+      registration.owner_account_id === profile.ownerAccountId &&
+      registration.workspace_id === profile.workspaceId &&
+      registration.connection_id === profile.connectionId &&
+      registration.connection_revision === revision &&
+      registration.host_option_id === profile.profileId &&
+      registration.executor_id === profile.executorId &&
+      registration.image_digest === profile.imageDigest &&
+      registration.scope_kind === "workspace" &&
+      (registration.status === "active" || registration.status === "retired")), "historical_registration");
+  return { pin: await customerStagingPinAtRevision(profile, accountId, current, revision),
+    connection: current, priorRevision: revision };
 }
 
 export async function verifiedAccountPair(get: Read, db: string, workspacePin: CustomerCloudflareRunnerEnvPin,
-  connection: ProviderConnection) {
+  connection: ProviderConnection, priorRevision?: string) {
+  if (priorRevision) await customerStagingPinAtRevision(workspacePin, workspacePin.accountId, connection, priorRevision);
   check(connection.scope === "personal" && connection.workspaceId === undefined, "account_connection");
   const oldest = rows(await get("/d1/database/" + db + "/query", {
     sql: `select id,management_state from workspaces where owner_user_id=?1
@@ -287,15 +330,16 @@ export async function verifiedAccountPair(get: Read, db: string, workspacePin: C
   }));
   check(current.length === 1 && current[0]?.success === true &&
     rows(current[0].results).length === 1, "account_membership");
-  return customerStagingAccountPair(workspacePin, connection);
+  return priorRevision ? accountPairAtRevision(workspacePin, priorRevision)
+    : customerStagingAccountPair(workspacePin, connection);
 }
 
 type CustomerPair = Awaited<ReturnType<typeof verifiedAccountPair>>;
 type StagingImageChange = { nextPin: Row };
 
-/** Both sets are independently derived from the current personal connection
- * and its Workspace. An image change never adds a scope, moves an owner,
- * carries a profile forward or opts in a customer. */
+/** Both sets refer to the same personal connection and Workspace. The old
+ * revision may be historical. A new image cannot add a scope, move an owner,
+ * carry a profile forward or opt in a customer. */
 export function assertCustomerImagePair(prior: CustomerPair, next: CustomerPair) {
   const identities = [...prior, ...next].map(p => p.profileId);
   check(prior.length === 2 && next.length === 2 && new Set(identities).size === 4 &&
@@ -330,9 +374,9 @@ export function assertCustomerHostImageVersion(before: Active, after: Active, ch
 }
 
 async function rotationFor(get: Read, db: string, pin: CustomerCloudflareRunnerEnvPin,
-  connection: ProviderConnection, rawNext: Row, web: Active, running: Active) {
+  connection: ProviderConnection, rawNext: Row, web: Active, running: Active, priorRevision?: string) {
   const next = await customerStagingPin(rawNext, pin.accountId, connection);
-  const priorPair = await verifiedAccountPair(get, db, pin, connection);
+  const priorPair = await verifiedAccountPair(get, db, pin, connection, priorRevision);
   const nextPair = await customerStagingAccountPair(next, connection);
   assertCustomerImagePair(priorPair, nextPair);
   // Require the same standard artifact in the serving Web release and the
@@ -360,9 +404,21 @@ export async function customerStagingInventory(
   const binding = one(web.bindings, "name", "TAKOSUMI_CONTROL_DB");
   const db = binding.id;
   check(binding.type === "d1" && typeof db === "string" && uuid.test(db) && binding.database_id === db, "database");
-  const { pin, connection } = await verifiedPin(get, accountId, rawPin, db);
+  const { pin, connection, priorRevision } = await verifiedPin(get, accountId, rawPin, db,
+    operation === "code-only" || typeof operation === "object");
+  if (priorRevision) {
+    const priorPair = await verifiedAccountPair(get, db, pin, connection, priorRevision);
+    const attached = one(web.bindings, "name", "TAKOSUMI_CUSTOMER_RUNNERS");
+    const service = one(web.bindings, "name", "CUSTOMER_RUNNER_CLOUD_HOST");
+    const enabled = one(web.bindings, "name", "TAKOSUMI_ENABLED_RUNNER_PROFILES");
+    check(attached.type === "plain_text" && attached.text === JSON.stringify(priorPair) &&
+      service.type === "service" && service.service === host && service.environment === "production" &&
+      !service.entrypoint && enabled.type === "plain_text" && typeof enabled.text === "string" &&
+      priorPair.every(item => parseEnabledRunnerProfileIds(enabled.text as string)
+        .filter(id => id === item.profileId).length === 1), "historical_serving");
+  }
   const rotation = typeof operation === "object"
-    ? await rotationFor(get, db, pin, connection, operation.nextPin, web, runningCompute)
+    ? await rotationFor(get, db, pin, connection, operation.nextPin, web, runningCompute, priorRevision)
     : undefined;
   let config = rotation?.previous ?? customerStagingWorkers(pin, db);
   const current = { authority: "", host: "" };
@@ -371,7 +427,7 @@ export async function customerStagingInventory(
     const ownerPin = one(version.bindings, "name", "TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER");
     if (ownerPin.text !== config.authority.vars.TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER) {
       config = rotation ? { ...config, authority: rotation.target.authority }
-        : customerStagingWorkers(await verifiedAccountPair(get, db, pin, connection), db);
+        : customerStagingWorkers(await verifiedAccountPair(get, db, pin, connection, priorRevision), db);
     }
     await verifyPrivate(get, scripts, authority, version, config.authority.vars);
     const attached = one(version.bindings, "name", "TAKOSUMI_CONTROL_DB");
@@ -403,7 +459,7 @@ export async function customerStagingInventory(
   }
   if (rotation) {
     check(current.authority && current.host, "image_requires_existing_pair");
-    await assertCustomerImageQuiescence(get, db, rotation.priorPair, rotation.nextPair);
+    await assertCustomerImageQuiescence(get, db, rotation.priorPair, rotation.nextPair, priorRevision);
     const step = config.authority !== rotation.target.authority ? "authority"
       : config.host !== rotation.target.host ? "host" : "web";
     return { config, current, platformVersion: web.id, computeVersion: runningCompute.id,

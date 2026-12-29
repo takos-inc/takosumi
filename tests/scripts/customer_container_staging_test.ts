@@ -16,10 +16,10 @@ const connection: ProviderConnection = {
     moduleInputDefaults: { cloudflare_account_id: accountId, cloudflare_workers_subdomain: "test" } },
 };
 
-async function profile(imageDigest = "sha256:" + "8".repeat(64)) {
-  const target = { connectionId: connection.id, ownerAccountId: connection.ownerAccountId,
+async function profile(imageDigest = "sha256:" + "8".repeat(64), source = connection) {
+  const target = { connectionId: source.id, ownerAccountId: source.ownerAccountId,
     workspaceId: "ws_customer", imageDigest, executorId: "customer.cloudflare" };
-  const revision = await stableJsonDigest(connection);
+  const revision = await stableJsonDigest(source);
   return { kind: "cloudflare", launchAuthority: "private-container-host-v1", ...target, accountId,
     profileId: "oci-" + (await stableJsonDigest({ ...target, revision })).slice(7),
     imageName: "runner", instance: "standard-1", serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST",
@@ -117,11 +117,13 @@ test("an attached customer image survives a Compute upgrade only on code refresh
 
 type Snapshot = Parameters<typeof assertCustomerCodeOnlyVersion>[0];
 
-async function rollout() {
+async function rollout(currentConnection: ProviderConnection = connection) {
   const oldPin = await customerStagingPin(await profile(), accountId, connection);
-  const newPin = await customerStagingPin(await profile("sha256:" + "a".repeat(64)), accountId, connection);
+  const newPin = await customerStagingPin(await profile("sha256:" + "a".repeat(64), currentConnection),
+    accountId, currentConnection);
   const previous = await customerStagingAccountPair(oldPin, connection);
-  const next = await customerStagingAccountPair(newPin, connection);
+  const next = await customerStagingAccountPair(newPin, currentConnection);
+  const oldRevision = await stableJsonDigest(connection);
   const db = "33333333-2222-4444-9999-111111111111";
   const old = customerStagingWorkers(previous, db);
   const target = customerStagingWorkers(next, db);
@@ -151,6 +153,7 @@ async function rollout() {
   const versions = new Map<string, Snapshot>([
     [web, version([binding, plain("TAKOSUMI_ENVIRONMENT", "staging"),
       plain("TAKOSUMI_CUSTOMER_RUNNERS", JSON.stringify(previous)),
+      plain("TAKOSUMI_ENABLED_RUNNER_PROFILES", previous.map(item => item.profileId).join(",")),
       plain("TAKOSUMI_TAKOFORM_RUNNER_IMAGE", "ghcr.io/takos-inc/takosumi-runner@" + newPin.imageDigest),
       service("TAKOSUMI_EXECUTION_HOST", "takoserver-control-staging"),
       service("CUSTOMER_RUNNER_CLOUD_HOST", old.host.name)], [])],
@@ -158,21 +161,20 @@ async function rollout() {
       [{ images: { runner: target.host.containers[0]!.images.runner.image } }])],
     [old.authority.name, authorityVersion(old)], [old.host.name, hostVersion(old)],
   ]);
-  let registration = false;
+  let registration: Record<string, unknown> | undefined;
   const get = async (path: string, sql?: { sql: string; params: unknown[] }) => {
     if (path === "/d1/database/" + db + "/query" && sql) {
       const statement = sql.sql.toLowerCase().trimStart();
       expect(statement).toMatch(/^(select|with)\s/u);
       const answer = (results: unknown[]) => [{ success: true, results }];
       if (statement.startsWith("select k.connection_json"))
-        return answer([{ owner_account_id: connection.ownerAccountId, connection_json: JSON.stringify(connection) }]);
+        return answer([{ owner_account_id: currentConnection.ownerAccountId,
+          connection_json: JSON.stringify(currentConnection) }]);
       if (statement.startsWith("select id,management_state"))
         return answer([{ id: oldPin.workspaceId, management_state: "active" }]);
       if (statement.startsWith("select m.account_id")) return answer([{ account_id: oldPin.ownerAccountId }]);
       if (statement.includes("max(version)")) return answer([{ version: 84 }]);
-      if (statement.includes("from customer_runner_registrations") && registration) {
-        return answer([{ profile_id: oldPin.profileId, status: "active" }]);
-      }
+      if (statement.includes("from customer_runner_registrations")) return answer(registration ? [registration] : []);
       return answer([]);
     }
     if (path === "/workers/scripts") return [...versions.keys()].map(id => ({ id, routes: null }));
@@ -192,11 +194,55 @@ async function rollout() {
     throw new Error("unexpected read");
   };
   return { previous, next, old, target, versions, hostVersion, authorityVersion, web, compute, get,
-    register() { registration = true; },
+    register(status: "active" | "retired" = "active") {
+      registration = { id: "registration", profile_id: oldPin.profileId,
+        owner_account_id: oldPin.ownerAccountId, workspace_id: oldPin.workspaceId,
+        connection_id: oldPin.connectionId, connection_revision: oldRevision,
+        host_option_id: oldPin.profileId, executor_id: oldPin.executorId,
+        image_digest: oldPin.imageDigest, scope_kind: "workspace", status };
+    },
+    alterRegistration(patch: Record<string, unknown>) {
+      if (!registration) throw new Error("registration missing");
+      registration = { ...registration, ...patch };
+    },
     check: () => customerStagingInventory(get, accountId, { ...oldPin }, { nextPin: { ...newPin } }),
     inspect: (refresh: boolean) => customerStagingInventory(get, accountId, { ...oldPin }, refresh ? "code-only" : undefined),
   };
 }
+
+test("changed verified connection keeps the serving private code lane with an exact historical registration", async () => {
+  const refreshed = { ...connection, updatedAt: "2026-12-29T00:00:00Z" };
+  const r = await rollout(refreshed);
+  await expect(r.inspect(true)).rejects.toThrow("customer_staging_historical_registration");
+  await expect(r.check()).rejects.toThrow("customer_staging_historical_registration");
+  r.register("retired");
+  expect((await r.inspect(true)).current.authority).toBeTruthy();
+  expect((await r.check()).rotation?.step).toBe("authority");
+  r.alterRegistration({ connection_revision: await stableJsonDigest(refreshed) });
+  await expect(r.inspect(true)).rejects.toThrow("customer_staging_historical_registration");
+  r.register("retired");
+  const web = r.versions.get(r.web)!;
+  const profiles = web.bindings.find(item => item.name === "TAKOSUMI_CUSTOMER_RUNNERS")!;
+  profiles.text = JSON.stringify(r.next);
+  await expect(r.inspect(true)).rejects.toThrow("customer_staging_historical_serving");
+  profiles.text = JSON.stringify(r.previous);
+  expect((await r.inspect(true)).current.host).toBeTruthy();
+});
+
+test("refreshed connection image switch requires old retirement and keeps both new profiles distinct", async () => {
+  const r = await rollout({ ...connection, updatedAt: "2026-12-29T00:00:00Z" });
+  r.register();
+  expect((await r.inspect(true)).current.host).toBeTruthy();
+  await expect(r.check()).rejects.toThrow("customer_staging_image_old_registration");
+  r.register("retired");
+  expect(r.previous[0].profileId).not.toBe(r.next[0].profileId);
+  expect(r.previous[1].profileId).not.toBe(r.next[1].profileId);
+  expect((await r.check()).rotation?.step).toBe("authority");
+  r.versions.set(r.old.authority.name, r.authorityVersion(r.target));
+  expect((await r.check()).rotation?.step).toBe("host");
+  r.versions.set(r.old.host.name, r.hostVersion(r.target));
+  expect((await r.check()).rotation?.step).toBe("web");
+});
 
 test("rotation is one way: update the authority before host, then attach the new Web pins", async () => {
   const r = await rollout();

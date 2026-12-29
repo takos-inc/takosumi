@@ -77,6 +77,16 @@ the new image digest. The standard Web runner, active Compute image and
 mirrored image in the same Cloudflare account must agree on the candidate
 digest. Preserve both the Workspace and personal options.
 
+If a recheck or credential update already changed the connection revision,
+the active deployment can still identify its old image. The release command
+requires a matching historical Workspace registration, both original profiles
+in the serving Web configuration, the private dependencies and the same
+verified owner and account. This allows code maintenance with the existing
+configuration. The old identity cannot authorize a launch. Only the current
+verified revision can define the replacement profiles. An active old
+registration blocks image rotation until its owner retires it. A missing or
+ambiguous record stops the operation.
+
 1. Reconcile running tasks, uncertain results and outstanding approvals.
    The customer retires existing registrations from settings. An operator
    cannot transfer consent or remove a registration through this operation.

@@ -39,8 +39,10 @@ export async function assertCustomerImageQuiescence(
   get: Get, db: string,
   prior: readonly [CustomerCloudflareRunnerEnvPin, CustomerCloudflareRunnerEnvPin],
   next: readonly [CustomerCloudflareRunnerEnvPin, CustomerCloudflareRunnerEnvPin],
+  priorRevision?: string,
 ): Promise<void> {
   if (!dbPattern.test(db) || prior.length !== 2 || next.length !== 2) refuse("pin");
+  if (priorRevision !== undefined && !imagePattern.test(priorRevision)) refuse("pin");
   const pins = [...prior, ...next];
   if (pins.some(p => !profilePattern.test(p.profileId) || !imagePattern.test(p.imageDigest) ||
       !p.ownerAccountId || !p.workspaceId || !p.connectionId || !p.executorId ||
@@ -64,9 +66,10 @@ export async function assertCustomerImageQuiescence(
 
   const profiles = pins.map(p => p.profileId);
   const registrations = await query(get, db, `select id,profile_id,owner_account_id,workspace_id,
-      connection_id,host_option_id,executor_id,image_digest,scope_kind,status
+      connection_id,connection_revision,host_option_id,executor_id,image_digest,scope_kind,status
     from customer_runner_registrations where profile_id in (?,?,?,?)`, profiles);
   const registrationById = new Map<string, Row>();
+  let historicalWorkspaceRegistration = false;
   for (const registration of registrations) {
     const index = profiles.indexOf(registration.profile_id as string);
     if (index < 0) refuse("registration_shape");
@@ -77,14 +80,17 @@ export async function assertCustomerImageQuiescence(
       registration.owner_account_id !== pin.ownerAccountId ||
       registration.workspace_id !== pin.workspaceId ||
       registration.connection_id !== pin.connectionId ||
+      (priorRevision !== undefined && registration.connection_revision !== priorRevision) ||
       registration.host_option_id !== pin.profileId ||
       registration.executor_id !== pin.executorId ||
       registration.image_digest !== pin.imageDigest ||
       registration.scope_kind !== (pin.registrationScope ?? "workspace") ||
       !["active", "retired"].includes(String(registration.status))) refuse("registration_shape");
     registrationById.set(registration.id, registration);
+    if (index === 0) historicalWorkspaceRegistration = true;
     if (registration.status === "active") refuse("old_registration");
   }
+  if (priorRevision !== undefined && !historicalWorkspaceRegistration) refuse("old_registration_missing");
 
   // The two pinned profiles may only execute in their pinned Workspace, but
   // look for either profile across Workspaces to catch a broken scope fence.
