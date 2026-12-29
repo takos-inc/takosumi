@@ -319,6 +319,16 @@ test("the install page asks for the current choice without sending a profile or 
   ]);
 });
 
+test("collapsed account settings never guess a legacy Workspace or enumerate memberships", async () => {
+  const calls: string[] = [];
+  globalThis.fetch = (async input => {
+    calls.push(String(input));
+    return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
+  }) as typeof fetch;
+  await expect(readInstallRunnerSettings(undefined, {}, "account-summary")).rejects.toThrow();
+  expect(calls).toEqual(["/api/v1/install-plans/runner-preference?selection=current"]);
+});
+
 test("legacy Runner discovery reads only the selected Workspace and never creates one", async () => {
   resetAppOwnershipCache();
   const calls: string[] = [];

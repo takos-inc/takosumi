@@ -37,9 +37,9 @@ export interface InstallRunnerSettings {
 export async function readInstallRunnerSettings(
   workspaceId: string | undefined,
   scope: Scope = {},
-  selection: "all" | "current" = "all",
+  selection: "all" | "current" | "account-summary" = "all",
 ): Promise<InstallRunnerSettings> {
-  const query = selection === "current" ? "?selection=current" : "";
+  const query = selection === "all" ? "" : "?selection=current";
   // The preference route itself identifies the current namespace. A cold
   // Store visit must not wait for the unrelated account-wide app list first.
   // Only an explicit missing-route response may select legacy Workspace paths.
@@ -48,11 +48,13 @@ export async function readInstallRunnerSettings(
   try {
     body = await controlFetch<Partial<ListOpenGitInstallPlansResponse>>(
       `${BASE}/install-plans/runner-preference${query}`, {
-        ...scope, cache: "no-store", reuseRecentSharedAuthProbe: selection === "current",
+        ...scope, cache: "no-store", reuseRecentSharedAuthProbe: selection !== "all",
       },
     );
   } catch (error) {
-    if (!isMissingControlRoute(error)) throw error;
+    // A collapsed account row has not resolved a Workspace. It must not
+    // infer the current destination from the first legacy membership.
+    if (selection === "account-summary" || !isMissingControlRoute(error)) throw error;
     legacyId = await legacyWorkspaceFor404(workspaceId, scope);
     if (!legacyId) return { profiles: [], executionReviews: {} };
     body = await controlFetch<Partial<ListOpenGitInstallPlansResponse>>(

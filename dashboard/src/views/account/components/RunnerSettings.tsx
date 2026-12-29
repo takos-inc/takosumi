@@ -1,10 +1,11 @@
-import { createEffect, createMemo, createResource, createSignal, For, Show, on, onMount } from "solid-js";
+import { ChevronDown } from "lucide-solid";
+import { batch, createEffect, createMemo, createResource, createSignal, For, Show, on, onMount } from "solid-js";
 import type { RunnerHostOption, RunnerRegistration } from "takosumi-contract";
 import type { InstallRunnerSettings } from "../../../lib/control-api-install-profiles.ts";
 import { appOwnershipAvailable, listWorkspacePage, type Workspace } from "../../../lib/control-api-core.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import { t } from "../../../i18n/index.ts";
-import { readyOrUndefined } from "../../../lib/resource-read.ts";
+import { readyOrUndefined, settledOrUndefined } from "../../../lib/resource-read.ts";
 import { createRunnerPreference } from "../../../lib/runner-preference.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { workspaceName } from "../../../lib/workspace-labels.ts";
@@ -13,6 +14,8 @@ import { currentSessionCheck, type SessionRecord } from "../lib/session.ts";
 import { runnerSettingsWorkspaceId } from "./runner-workspace-selection.ts";
 import { registrationMatchesScope, registrationsForScope } from "./runner-registration-scope.ts";
 import "./RunnerSettings.css";
+
+type RegistrationChange = { add: RunnerHostOption } | { remove: RunnerRegistration };
 
 function connectionLabel(option: RunnerHostOption): string {
   const destination = option.destinationLabel.trim();
@@ -59,7 +62,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   };
   const workspaceId = () => runnerSettingsWorkspaceId(workspaces(), workspaceChoice(),
     currentWorkspaceId(), props.session.subject);
-  const [accountOwnership] = createResource(workspaceSource, async (key) => {
+  const [accountOwnership, { refetch: refetchOwnership }] = createResource(workspaceSource, async (key) => {
     const sameSession = currentSessionCheck();
     const value = await appOwnershipAvailable(undefined, { probeOnly: true });
     return { key, value: sameSession() && workspaceSource() === key && value };
@@ -68,14 +71,14 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     const read = readyOrUndefined(accountOwnership);
     return Boolean(read && read.key === workspaceSource() && read.value === true);
   };
-  const registrationScopeKey = createMemo(() => expanded() && workspaceId()
-    ? JSON.stringify([identity(), workspaceId()]) : undefined);
   // Browsing Workspace registrations must leave a confirmed personal
   // preference alone. A legacy Workspace response still follows the picker.
   const [personalScope, setPersonalScope] = createSignal<{ owner: string; key: string }>();
   createEffect(on(workspaceSource, () => setPersonalScope(undefined), { defer: true }));
   const runnerScopeKey = createMemo(() => {
-    if (!expanded()) return undefined;
+    // The collapsed row reads the saved destination without enumerating
+    // registrations or loading Workspaces. Changing it requires the full list.
+    if (!expanded()) return JSON.stringify(["summary", identity(), currentWorkspaceId()]);
     const personal = personalScope();
     if (personal?.owner === identity() && accountOwned()) return personal.key;
     return workspaceId() || accountOwned() ? JSON.stringify([identity(), workspaceId() || null]) : undefined;
@@ -83,40 +86,21 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const [failed, setFailed] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [enrolling, setEnrolling] = createSignal<string | null>(null);
-  const [enrollmentFailed, setEnrollmentFailed] = createSignal(false);
-  // Only the exact option the user reviewed can be submitted. A reload
-  // supplies new objects even when the host and connection IDs are unchanged.
-  const [acceptedOption, setAcceptedOption] = createSignal<RunnerHostOption | null>(null);
-  createEffect(() => {
-    registrationScopeKey();
-    setAcceptedOption(null);
-    setEnrollmentFailed(false);
-  });
-  const [enrollments, { refetch: refetchEnrollments }] = createResource(
-    registrationScopeKey,
-    async (key) => {
-      const selectedWorkspace = workspaceId();
-      const sameSession = currentSessionCheck();
-      const isCurrent = () => sameSession() && registrationScopeKey() === key && workspaceId() === selectedWorkspace;
-      if (!isCurrent()) return { key, value: { options: [], registrations: [] } as const };
-      const value = await readRunnerRegistrations(selectedWorkspace, { isCurrent });
-      if (value.registrations.some((registration) =>
-        !registrationMatchesScope(registration, selectedWorkspace))) throw new Error("Runner registration scope changed");
-      return { key, value };
-    },
-  );
+  const [uncertainChange, setUncertainChange] = createSignal<RegistrationChange>();
   const [runners, { refetch, mutate }] = createResource(
     runnerScopeKey,
     async (key): Promise<{ readonly key: string; readonly value: InstallRunnerSettings }> => {
+      const summaryOnly = !expanded();
       const selectedWorkspace = workspaceId();
       const sameSession = currentSessionCheck();
       const isCurrent = () => sameSession() && runnerScopeKey() === key && workspaceId() === selectedWorkspace;
       const { readInstallRunnerSettings } = await import("../../../lib/control-api-install-profiles.ts");
       if (!isCurrent()) return { key, value: { profiles: [] } };
-      const value = await readInstallRunnerSettings(selectedWorkspace || undefined, { isCurrent });
+      const value = await readInstallRunnerSettings(selectedWorkspace || undefined, { isCurrent },
+        summaryOnly ? "account-summary" : "all");
       if (value.registrationWorkspaceId && value.registrationWorkspaceId !== selectedWorkspace)
         throw new Error("Runner settings scope changed");
-      if (isCurrent()) {
+      if (isCurrent() && !summaryOnly) {
         setPersonalScope(value.preference && !value.registrationWorkspaceId
           ? { owner: identity(), key } : undefined);
       }
@@ -127,60 +111,81 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     const read = readyOrUndefined(runners);
     return read && read.key === runnerScopeKey() ? read.value : undefined;
   };
-  const personalRegistrationKey = createMemo(() => expanded() && accountOwned() && catalog() &&
-    catalog()?.registrationWorkspaceId === undefined ? identity() : undefined);
-  const [personalEnrollments, { refetch: refetchPersonalEnrollments }] = createResource(
-    personalRegistrationKey,
-    async (key) => {
+  // Only the registration editor reads offers. Opening settings or
+  // changing the default destination does not request either catalog.
+  const [registrationsOpen, setRegistrationsOpen] = createSignal(false);
+  const [workspaceMode, setWorkspaceMode] = createSignal(false);
+  createEffect(on(workspaceSource, () => {
+    setRegistrationsOpen(false);
+    setWorkspaceMode(false);
+  }, { defer: true }));
+  // Refreshing the preference after an enrollment must not briefly change
+  // which scope the user is editing or issue a second catalog request.
+  const registrationScope = createMemo(() => {
+    if (accountOwnership.state !== "ready") return;
+    if (!accountOwned()) return "workspace";
+    const read = settledOrUndefined(runners);
+    if (!read || read.key !== runnerScopeKey()) return;
+    return read.value.registrationWorkspaceId ? "workspace" : "account";
+  });
+  const personalAvailable = () => registrationScope() === "account";
+  const personal = () => personalAvailable() && !workspaceMode();
+  const registrationTarget = createMemo(() => {
+    if (!expanded() || !registrationsOpen() || !registrationScope()) return;
+    const scope = personal() ? undefined : workspaceId();
+    if (scope === "") return;
+    return { owner: identity(), workspaceId: scope };
+  });
+  const [enrollments, { refetch: refetchEnrollments }] = createResource(
+    registrationTarget,
+    async (target) => {
       const sameSession = currentSessionCheck();
-      const isCurrent = () => sameSession() && personalRegistrationKey() === key;
-      const value = await readRunnerRegistrations(undefined, { isCurrent });
-      return { key, value };
+      const isCurrent = () => sameSession() && target === registrationTarget();
+      const value = await readRunnerRegistrations(target.workspaceId, { isCurrent });
+      if (target.workspaceId && value.registrations.some((registration) =>
+        !registrationMatchesScope(registration, target.workspaceId))) {
+        throw new Error("Runner registration scope changed");
+      }
+      return { target, value };
     },
   );
-  const [acceptedPersonalOption, setAcceptedPersonalOption] = createSignal<RunnerHostOption | null>(null);
-  const [personalEnrollmentFailed, setPersonalEnrollmentFailed] = createSignal(false);
-  createEffect(() => {
-    personalRegistrationKey();
-    setAcceptedPersonalOption(null);
-    setPersonalEnrollmentFailed(false);
+  const enrollmentCatalog = () => {
+    const read = readyOrUndefined(enrollments);
+    return read && read.target === registrationTarget() ? read.value : undefined;
+  };
+  const registrations = createMemo(() => {
+    const data = enrollmentCatalog();
+    return data ? registrationsForScope(data, registrationTarget()?.workspaceId) : [];
   });
+  const availableOptions = createMemo(() => (enrollmentCatalog()?.options ?? []).filter((option) =>
+    !registrations().some((registration) => registration.connectionId === option.connectionId &&
+      registration.hostOptionId === option.hostOptionId)));
+  const optionLabel = (option: RunnerHostOption) => {
+    const name = connectionLabel(option);
+    return availableOptions().some((row) => row !== option && connectionLabel(row) === name)
+      ? `${name} · ${option.connectionId} · ${option.hostOptionId}` : name;
+  };
+  // A choice is valid only for the reviewed object in this exact read. A
+  // change of account, scope, dialog state or catalog discards cost consent.
+  const [acceptedOption, setAcceptedOption] = createSignal<RunnerHostOption | null>(null);
+  createEffect(on(enrollmentCatalog, () => setAcceptedOption(null)));
+  createEffect(on(registrationTarget, () => setUncertainChange(undefined)));
+  const enrollmentFailed = () => {
+    const change = uncertainChange();
+    if (!change || !enrollmentCatalog() || enrolling()) return false;
+    // After a lost acknowledgment, a fresh scoped catalog is authoritative.
+    // Only the reviewed connection, option and image can resolve an add.
+    if ("remove" in change) return registrations().some(row => row.id === change.remove.id);
+    return !registrations().some(row => row.status === "active" &&
+      row.connectionId === change.add.connectionId && row.hostOptionId === change.add.hostOptionId &&
+      row.imageDigest === change.add.standardImageDigest);
+  };
   // Keep the install screen's browser preference scope for account-owned
   // settings. Legacy Workspace preferences use the server-resolved scope.
   const preference = createRunnerPreference(() => ({
     subject: props.session.subject, accountId: props.session.primaryAccountId ?? props.session.subject,
     workspaceId: catalog()?.registrationWorkspaceId ?? currentWorkspaceId(),
   }));
-  const enrollmentCatalog = () => {
-    const read = readyOrUndefined(enrollments);
-    return read && read.key === registrationScopeKey() ? read.value : undefined;
-  };
-  const personalCatalog = () => {
-    const read = readyOrUndefined(personalEnrollments);
-    return read && read.key === personalRegistrationKey() ? read.value : undefined;
-  };
-  const personalRegistrations = () => personalCatalog()
-    ? registrationsForScope(personalCatalog()!) : [];
-  const personalOptions = () => (personalCatalog()?.options ?? []).filter((option) =>
-    !personalRegistrations().some((registration) =>
-      registration.connectionId === option.connectionId &&
-      registration.hostOptionId === option.hostOptionId));
-  const workspaceOnlyRegistrations = () => personalCatalog()?.registrations.some((row) =>
-    row.workspaceId !== undefined) === true;
-  const availableOptions = () => (enrollmentCatalog()?.options ?? []).filter((option) =>
-    !enrollmentCatalog()?.registrations.some((registration) =>
-      registration.connectionId === option.connectionId &&
-      registration.hostOptionId === option.hostOptionId));
-  const optionLabel = (option: RunnerHostOption) => {
-    const name = connectionLabel(option);
-    return availableOptions().some((row) => row !== option && connectionLabel(row) === name)
-      ? `${name} · ${option.connectionId} · ${option.hostOptionId}` : name;
-  };
-  const personalOptionLabel = (option: RunnerHostOption) => {
-    const name = connectionLabel(option);
-    return personalOptions().some((row) => row !== option && connectionLabel(row) === name)
-      ? `${name} · ${option.connectionId} · ${option.hostOptionId}` : name;
-  };
   const options = () => catalog()?.profiles ?? [];
   const selected = () => {
     const remote = catalog()?.preference;
@@ -201,89 +206,55 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     return workspaces().filter((row) => workspaceName(row) === name).length > 1
       ? `${name} · ${workspace.id}` : name;
   };
-  const enroll = async (option: RunnerHostOption) => {
-    const selectedWorkspace = workspaceId();
-    const key = registrationScopeKey();
-    if (!selectedWorkspace || !key || enrolling() || acceptedOption() !== option ||
-      !availableOptions().includes(option)) return;
+  const changeRegistration = async (item: RegistrationChange) => {
+    const target = registrationTarget();
+    if (!target || saving() || enrolling() || !enrollmentCatalog()) return;
+    const { workspaceId: workspace } = target;
+    if ("add" in item) {
+      if (acceptedOption() !== item.add || !availableOptions().includes(item.add)) return;
+    } else if (!registrations().includes(item.remove) || !registrationMatchesScope(item.remove, workspace)) return;
     const sameSession = currentSessionCheck();
-    const isCurrent = () => sameSession() && key === registrationScopeKey() && workspaceId() === selectedWorkspace;
-    setEnrollmentFailed(false);
-    setEnrolling(option.hostOptionId);
+    const isCurrent = () => sameSession() && registrationTarget() === target;
+    if (!isCurrent()) return;
+    setUncertainChange(undefined);
+    setAcceptedOption(null);
+    setEnrolling("add" in item ? item.add.hostOptionId : item.remove.id);
     try {
-      const saved = await registerRunnerDestination({
-        connectionId: option.connectionId,
-        hostOptionId: option.hostOptionId,
-        expectedConnectionRevision: option.expectedConnectionRevision,
-        workspaceId: selectedWorkspace,
-        acceptedCustomerComputeCost: true,
-      }, { isCurrent });
-      if (!registrationMatchesScope(saved, selectedWorkspace)) throw new Error("Runner registration scope changed");
-      if (!isCurrent()) return;
-      setAcceptedOption(null);
-      await Promise.all([refetchEnrollments(), refetch()]);
-    } catch { if (isCurrent()) setEnrollmentFailed(true); }
-    finally { setEnrolling(null); }
-  };
-  const enrollPersonal = async (option: RunnerHostOption) => {
-    const key = personalRegistrationKey();
-    if (!key || enrolling() || acceptedPersonalOption() !== option ||
-      !personalOptions().includes(option)) return;
-    const sameSession = currentSessionCheck();
-    const isCurrent = () => sameSession() && personalRegistrationKey() === key;
-    setPersonalEnrollmentFailed(false);
-    setEnrolling(option.hostOptionId);
-    try {
-      const saved = await registerRunnerDestination({
-        connectionId: option.connectionId,
-        hostOptionId: option.hostOptionId,
-        expectedConnectionRevision: option.expectedConnectionRevision,
-        acceptedCustomerComputeCost: true,
-      }, { isCurrent });
-      if (!registrationMatchesScope(saved)) throw new Error("Runner registration scope changed");
-      if (!isCurrent()) return;
-      setAcceptedPersonalOption(null);
-      await Promise.all([refetchPersonalEnrollments(), refetch()]);
-    } catch { if (isCurrent()) setPersonalEnrollmentFailed(true); }
-    finally { setEnrolling(null); }
-  };
-  const unenrollPersonal = async (registration: RunnerRegistration) => {
-    const key = personalRegistrationKey();
-    if (!key || enrolling() || !registrationMatchesScope(registration) ||
-      !personalRegistrations().includes(registration)) return;
-    const sameSession = currentSessionCheck();
-    const isCurrent = () => sameSession() && personalRegistrationKey() === key;
-    setPersonalEnrollmentFailed(false);
-    setEnrolling(registration.id);
-    try {
-      await removeRunnerDestination(registration.id, registration.revision, { isCurrent });
-      if (!isCurrent()) return;
-      await Promise.all([refetchPersonalEnrollments(), refetch()]);
-    } catch { if (isCurrent()) setPersonalEnrollmentFailed(true); }
-    finally { setEnrolling(null); }
-  };
-  const unenroll = async (registration: RunnerRegistration) => {
-    const selectedWorkspace = workspaceId();
-    const key = registrationScopeKey();
-    if (!selectedWorkspace || !key || enrolling() ||
-      !enrollmentCatalog()?.registrations.includes(registration) ||
-      !registrationMatchesScope(registration, selectedWorkspace)) return;
-    const sameSession = currentSessionCheck();
-    const isCurrent = () => sameSession() && key === registrationScopeKey() && workspaceId() === selectedWorkspace;
-    setEnrollmentFailed(false);
-    setEnrolling(registration.id);
-    try {
-      await removeRunnerDestination(registration.id, registration.revision, { isCurrent });
-      if (!isCurrent()) return;
-      await Promise.all([refetchEnrollments(), refetch()]);
-    } catch { if (isCurrent()) setEnrollmentFailed(true); }
-    finally { setEnrolling(null); }
+      if ("add" in item) {
+        const option = item.add;
+        const saved = await registerRunnerDestination({
+          connectionId: option.connectionId,
+          hostOptionId: option.hostOptionId,
+          expectedConnectionRevision: option.expectedConnectionRevision,
+          ...(workspace ? { workspaceId: workspace } : {}),
+          acceptedCustomerComputeCost: true,
+        }, { isCurrent });
+        if (!registrationMatchesScope(saved, workspace)) throw new Error("Runner registration scope changed");
+      } else {
+        await removeRunnerDestination(item.remove.id, item.remove.revision, { isCurrent });
+      }
+    } catch {
+      if (isCurrent()) setUncertainChange(item);
+    } finally {
+      try {
+        // Even a lost response may follow a committed change. Never replay
+        // the write. The editor requires a new, successful scoped read.
+        if (isCurrent()) {
+          await Promise.allSettled([
+            refetchEnrollments(),
+            ...(workspace && personalAvailable() ? [] : [refetch()]),
+          ]);
+        }
+      } finally {
+        setEnrolling(null);
+      }
+    }
   };
   const save = async (next: string, clear = false) => {
     const settings = catalog();
     const key = runnerScopeKey();
     const preferenceKey = preference.key();
-    if (!key || !settings || saving() || (!next && noDefault() && !clear) ||
+    if (!key || !settings || saving() || enrolling() || (!next && noDefault() && !clear) ||
       (next && !settings.profiles.some((item) => item.id === next))) return;
     const session = currentSessionCheck();
     const isCurrent = () => session() && key === runnerScopeKey() && preferenceKey === preference.key() && catalog() === settings;
@@ -308,220 +279,213 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       setSaving(false);
     }
   };
+  const summaryName = () => {
+    const current = catalog();
+    if (!current) return undefined;
+    const profile = active();
+    if (profile) return profile.connectionName || profile.id;
+    // A browser-only override may not be in a selected-only server reply.
+    if (selected()) return current.preference?.revision ? t("account.runner.registrationInactive") : undefined;
+    if (selected() === null) return undefined;
+    return noDefault() ? t("account.runner.unset") : t("account.runner.default");
+  };
   let panel!: HTMLDetailsElement;
   onMount(() => { if (expanded()) panel.scrollIntoView({ block: "center" }); });
   return (
     <details id="runner-settings" class="tg-settings-section" ref={panel}
       open={expanded()} onToggle={(event) => setExpanded(event.currentTarget.open)}>
-      <summary class="tg-settings-heading">{t("account.runner.title")}</summary>
-      <p class="tg-settings-note">{t("account.runner.scope")} <Show when={catalog()}>
-        {t(catalog()?.preference ? "account.runner.synced" : "account.runner.hint")}
-      </Show></p>
-      <label class="tg-settings-row tg-settings-row-wrap runner-settings-primary">
-        <span class="tg-settings-label">{t("account.runner.label")}</span>
-        <Select class="tg-settings-select" aria-label={t("account.runner.label")}
-          disabled={!catalog() || saving() || noDestinations()} value={destination() ?? "!"}
-          onChange={(event) => {
-            const next = event.currentTarget.value;
-            event.currentTarget.value = destination() ?? "!";
-            void save(next);
-          }}>
-          <option value="" disabled={noDefault()} selected={!catalog() || selected() === ""}>
-            {t(!catalog() ? (runners.loading || workspaceList.loading || accountOwnership.loading
-              ? "common.loading" : "account.runner.select") :
-              needsChoice() ? "account.runner.select" : noDefault() ? "account.runner.defaultUnavailable" : "account.runner.default")}
-          </option>
-          <Show when={catalog() && missing()}>
-            <option value={selected() ?? "!"} disabled selected>{t("account.runner.missing")}</option>
+      <summary class="runner-summary">
+        <span>{t("account.runner.title")}</span>
+        <span class="runner-summary-change">
+          <Show when={!expanded()}>
+            <Show when={summaryName()}>{name => <bdi>{name()}</bdi>}</Show>
+            <span>{t("account.runner.change")}</span>
           </Show>
-          <For each={destinations()}>{(choice) => (
-            <option value={choice.id} selected={destination() === choice.id}>
-              {choice.connectionName
-                ? choice.operatorCompute && !choice.image
-                  ? t("account.runner.paidHost", { name: choice.connectionName })
-                  : t("account.runner.connection", { name: choice.connectionName, ref: choice.id.slice(-8) })
-                : choice.id}
+          <ChevronDown size={16} aria-hidden="true" />
+        </span>
+      </summary>
+      <div class="runner-body">
+        <label class="runner-field runner-settings-primary">
+          <span>{t("account.runner.label")}</span>
+          <Select class="tg-settings-select" aria-label={t("account.runner.label")}
+            disabled={!catalog() || saving() || Boolean(enrolling()) || noDestinations()} value={destination() ?? "!"}
+            onChange={(event) => {
+              const next = event.currentTarget.value;
+              event.currentTarget.value = destination() ?? "!";
+              void save(next);
+            }}>
+            <option value="" disabled={noDefault()} selected={!catalog() || selected() === ""}>
+              {t(!catalog() ? (runners.loading || workspaceList.loading || accountOwnership.loading
+                ? "common.loading" : "account.runner.select") :
+                needsChoice() ? "account.runner.select" : noDefault() ? "account.runner.defaultUnavailable" : "account.runner.default")}
             </option>
-          )}</For>
-        </Select>
-      </label>
-      <Show when={catalog() && !missing()}>
-        <p class="tg-settings-note">{t(!active() ? "account.runner.freeManagement"
-          : active()?.operatorCompute ? "account.runner.costs"
-          : active()?.connectionName ? "account.runner.externalCosts" : "account.runner.otherCosts")}</p>
-      </Show>
-      <Show when={noDefault() && selected() && !missing()}>
-        <Button type="button" variant="secondary" size="sm" disabled={saving()}
-          onClick={() => void save("", true)}>{t("account.runner.clear")}</Button>
-      </Show>
-      <Show when={needsChoice()}>
-        <p class="tg-settings-note">{t("account.runner.choose")}</p>
-      </Show>
-      <Show when={noDestinations()}>
-        <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
-      </Show>
-      <Show when={personalRegistrationKey()}>
-        <section class="tg-settings-section" aria-label={t("account.runner.personalTitle")}>
-          <h3 class="tg-settings-heading">{t("account.runner.personalTitle")}</h3>
-          <Show when={personalOptions().length > 0}>
-            <p class="tg-settings-note">{t("account.runner.destinations")}</p>
-          </Show>
-          <Show when={personalEnrollments.error}>
-            <p class="tg-settings-note" role="alert">{t("account.runner.registrationUnavailable")}</p>
-            <Button type="button" variant="secondary" size="sm"
-              onClick={() => void refetchPersonalEnrollments()}>{t("common.retry")}</Button>
-          </Show>
-          <Show when={personalCatalog() && !personalEnrollments.error}>
-            <Show when={personalOptions().length === 0 &&
-              !personalRegistrations().some((registration) => registration.status === "active")}>
-              <p class="tg-settings-note" role="status">{t("account.runner.personalUnavailable")}</p>
-              <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
+            <Show when={catalog() && missing()}>
+              <option value={selected() ?? "!"} disabled selected>{t("account.runner.missing")}</option>
             </Show>
-            <For each={personalOptions()}>{(option) => (
-              <div class="tg-settings-row tg-settings-row-wrap" role="group" aria-label={personalOptionLabel(option)}>
-                <span class="tg-settings-label">{personalOptionLabel(option)}</span>
-                <label>
-                  <input type="checkbox" disabled={Boolean(enrolling())} checked={acceptedPersonalOption() === option}
-                    onChange={(event) => setAcceptedPersonalOption(event.currentTarget.checked ? option : null)} />
-                  <span>{t("account.runner.acceptExternalCost")}</span>
-                </label>
-                <Button type="button" variant="secondary" size="sm"
-                  disabled={acceptedPersonalOption() !== option || Boolean(enrolling())}
-                  onClick={() => void enrollPersonal(option)}>{t("account.runner.register")}</Button>
-              </div>
+            <For each={destinations()}>{(choice) => (
+              <option value={choice.id} selected={destination() === choice.id}>
+                {choice.connectionName
+                  ? choice.operatorCompute && !choice.image
+                    ? t("account.runner.paidHost", { name: choice.connectionName })
+                    : t("account.runner.connection", { name: choice.connectionName, ref: choice.id.slice(-8) })
+                  : choice.id}
+              </option>
             )}</For>
-            <For each={personalRegistrations()}>{(registration) => (
-              <div class="tg-settings-row tg-settings-row-wrap">
-                <span class="tg-settings-label">{registration.destinationLabel} · {t(registration.status === "active"
-                  ? "account.runner.registered" : "account.runner.registrationInactive")}</span>
-                <Button type="button" variant="secondary" size="sm" disabled={Boolean(enrolling())}
-                  onClick={() => void unenrollPersonal(registration)}>{t("account.runner.removeRegistration")}</Button>
-              </div>
-            )}</For>
-            <Show when={personalRegistrations().some((row) => row.status !== "active")}>
-              <p class="tg-settings-note" role="status">{t("account.runner.inactiveConnection")}</p>
-              <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
+          </Select>
+        </label>
+        <Show when={catalog() && !missing() && !noDestinations()}>
+          <div class="runner-caption">
+            <p class="tg-settings-note">{t(needsChoice() ? "account.runner.choose"
+              : !active() ? "account.runner.freeManagement"
+              : active()?.operatorCompute ? "account.runner.costs"
+              : active()?.connectionName ? "account.runner.externalCosts" : "account.runner.otherCosts")}</p>
+            <Show when={!catalog()?.preference}>
+              <p class="tg-settings-note">{t("account.runner.hint")}</p>
             </Show>
-            <Show when={workspaceOnlyRegistrations() && personalOptions().length > 0}>
-              <p class="tg-settings-note">{t("account.runner.workspaceRegistrationsNotPersonal")}</p>
+          </div>
+        </Show>
+        <Show when={noDestinations()}>
+          <a class="runner-inline-action" href="/connections">{t("account.runner.checkConnections")}</a>
+        </Show>
+        <Show when={runners.error || (!runners.loading && (missing() || noDestinations()))}>
+          <p class="tg-settings-note" role="alert">{t(noDestinations() ? "account.runner.none"
+            : "account.runner.missing")}</p>
+          <Button type="button" variant="secondary" size="sm" onClick={() => void refetch()}>{t("common.retry")}</Button>
+        </Show>
+        <Show when={failed()}><p class="tg-settings-note" role="alert">{t("account.runner.failed")}</p></Show>
+        <div class="runner-actions">
+          <Show when={noDefault() && selected() && !missing()}>
+            <button class="runner-inline-action" type="button" disabled={saving() || Boolean(enrolling())}
+              aria-label={t("account.runner.clear")} onClick={() => void save("", true)}>{t("account.runner.clearShort")}</button>
+          </Show>
+          <Show when={catalog()?.preference?.revision === 0 && selected() && !missing()}>
+            <button type="button" class="runner-inline-action" disabled={saving() || Boolean(enrolling())}
+              onClick={() => void save(selected()!)}>{t("account.runner.sync")}</button>
+          </Show>
+        </div>
+        <button type="button" class="runner-settings-action" data-testid="runner-registration-toggle"
+          aria-expanded={registrationsOpen()} aria-controls="runner-registration-panel"
+          disabled={Boolean(enrolling()) || saving()}
+          onClick={() => setRegistrationsOpen(open => !open)}>
+          <span>{t("account.runner.registerTitle")}</span><ChevronDown size={16} aria-hidden="true" />
+        </button>
+        <div id="runner-registration-panel" hidden={!registrationsOpen()}>
+          <Show when={registrationsOpen()}>
+            <Show when={workspaceList.error || accountOwnership.error}>
+              <p class="tg-settings-note" role="alert">{t("account.runner.workspaceUnavailable")}</p>
+              <Button type="button" variant="secondary" size="sm"
+                onClick={() => void (accountOwnership.error ? refetchOwnership() : refetchWorkspaces())}>
+                {t("common.retry")}
+              </Button>
+            </Show>
+            <Show when={workspaces().length > 0}>
+              <label class="runner-field">
+                <span>{t("account.runner.scopeLabel")}</span>
+                <Select class="tg-settings-select" aria-label={t("account.runner.workspaceLabel")}
+                  value={personal() ? "" : workspaceId()} disabled={saving() || Boolean(enrolling()) ||
+                    accountOwnership.loading || (accountOwned() && !catalog())}
+                  onChange={(event) => {
+                    const next = event.currentTarget.value;
+                    if (next === "" && personalAvailable()) {
+                      setWorkspaceMode(false);
+                    } else if (workspaces().some((row) => row.id === next)) {
+                      batch(() => { setWorkspaceChoice(next); setWorkspaceMode(true); });
+                    } else event.currentTarget.value = personal() ? "" : workspaceId();
+                  }}>
+                  <option value="" disabled={!personalAvailable() && Boolean(workspaceId())}
+                    selected={personal() || !workspaceId()}>
+                    {t(personalAvailable() ? "account.runner.personal" : "account.runner.chooseWorkspace")}
+                  </option>
+                  <For each={workspaces()}>{(workspace) =>
+                    <option value={workspace.id} selected={!personal() && workspace.id === workspaceId()}>
+                      {workspaceLabel(workspace)}
+                    </option>}</For>
+                </Select>
+              </label>
+            </Show>
+            <Show when={!personalAvailable() && workspaceList.state === "ready" &&
+              workspaces().length === 0 && !runners.loading && !accountOwnership.loading}>
+              <p class="tg-settings-note" role="status">{t("account.runner.workspaceNone")}</p>
+            </Show>
+            <Show when={registrationTarget()}>
+              <section class="runner-registration-list" aria-label={t(personal()
+                ? "account.runner.personalTitle" : "account.runner.workspaceOnlyTitle")}>
+                <Show when={!personal() || availableOptions().length > 0 || registrations().length > 0}>
+                  <p class="tg-settings-note">{t(personal()
+                    ? "account.runner.personalHint" : "account.runner.workspaceOnlyHint")}</p>
+                </Show>
+                <Show when={enrollments.loading}>
+                  <p role="status" class="tg-settings-note">{t("common.loading")}</p>
+                </Show>
+                <Show when={enrollments.error}>
+                  <p class="tg-settings-note" role="alert">{t("account.runner.registrationUnavailable")}</p>
+                  <Button type="button" variant="secondary" size="sm"
+                    onClick={() => void refetchEnrollments()}>{t("common.retry")}</Button>
+                </Show>
+                <Show when={enrollmentCatalog() && !enrollments.error}>
+                  <Show when={!availableOptions().length && !registrations().length}>
+                    <p class="tg-settings-note" role="status">{t(personal()
+                      ? "account.runner.personalUnavailable" : "account.runner.noApprovedOptions")}</p>
+                    <a class="runner-inline-action" href="/connections">{t("account.runner.checkConnections")}</a>
+                  </Show>
+                  <For each={registrations()}>{(registration) => (
+                    <div class="runner-registration">
+                      <span>{registration.destinationLabel} · {t(registration.status === "active"
+                        ? "account.runner.registered" : "account.runner.registrationInactive")}</span>
+                      <button type="button" class="runner-inline-action" disabled={Boolean(enrolling()) || saving()}
+                        onClick={() => void changeRegistration({ remove: registration })}>{t("account.runner.removeRegistration")}</button>
+                    </div>
+                  )}</For>
+                  <Show when={registrations().some(row => row.status !== "active")}>
+                    <p class="tg-settings-note" role="status">{t("account.runner.inactiveConnection")}</p>
+                    <a class="runner-inline-action" href="/connections">{t("account.runner.checkConnections")}</a>
+                  </Show>
+                  <For each={availableOptions()}>{(option) => (
+                    <div class="runner-offer" role="group" aria-label={optionLabel(option)}>
+                      <strong>{optionLabel(option)}</strong>
+                      <label>
+                        <input type="checkbox" disabled={Boolean(enrolling()) || saving()} checked={acceptedOption() === option}
+                          onChange={(event) => setAcceptedOption(event.currentTarget.checked ? option : null)} />
+                        <span>{t("account.runner.acceptExternalCost")}</span>
+                      </label>
+                      <Button type="button" variant="secondary" size="sm"
+                        disabled={acceptedOption() !== option || Boolean(enrolling()) || saving()}
+                        onClick={() => void changeRegistration({ add: option })}>{t("account.runner.register")}</Button>
+                    </div>
+                  )}</For>
+                </Show>
+                <Show when={enrollmentFailed() && !enrollments.error && !enrollments.loading}>
+                  <p class="tg-settings-note" role="alert">{t("account.runner.registrationFailed")}</p>
+                </Show>
+              </section>
             </Show>
           </Show>
-          <Show when={personalEnrollmentFailed()}>
-            <p class="tg-settings-note" role="alert">{t("account.runner.registrationFailed")}</p>
-          </Show>
-        </section>
-      </Show>
-      <section class="tg-settings-section" aria-label={t(personalRegistrationKey()
-        ? "account.runner.workspaceOnlyTitle" : "account.runner.registerTitle")}>
-        <h3 class="tg-settings-heading">{t(personalRegistrationKey()
-          ? "account.runner.workspaceOnlyTitle" : "account.runner.registerTitle")}</h3>
-        <p class="tg-settings-note">{t(personalRegistrationKey()
-          ? "account.runner.workspaceOnlyHint" : "account.runner.registerHint")}</p>
-        <Show when={workspaceList.error}>
-          <p class="tg-settings-note" role="alert">{t("account.runner.workspaceUnavailable")}</p>
-          <Button type="button" variant="secondary" size="sm" onClick={() => void refetchWorkspaces()}>{t("common.retry")}</Button>
+        </div>
+        <Show when={active()?.image}>
+          <details class="tg-settings-section runner-image-settings" data-testid="runner-image-settings">
+            <summary class="tg-settings-heading">{t("account.runner.advanced")}</summary>
+            <label class="tg-settings-row tg-settings-row-wrap">
+              <span class="tg-settings-label">{t("account.runner.image")}</span>
+              <Select class="tg-settings-select" aria-label={t("account.runner.image")}
+                disabled={saving() || Boolean(enrolling()) || variants().length < 2} value={selected() ?? ""}
+                onChange={(event) => {
+                  const next = event.currentTarget.value;
+                  event.currentTarget.value = selected() ?? "";
+                  if (variants().some((item) => item.id === next)) void save(next);
+                }}>
+                <For each={variants()}>{(choice) => (
+                  <option value={choice.id} selected={selected() === choice.id}>
+                    {choice.id === destination() ? t("account.runner.standard") : choice.image!.label}
+                    {" · "}{choice.image!.digest.slice(7, 19)}
+                  </option>
+                )}</For>
+              </Select>
+            </label>
+            <p class="tg-settings-note">{t("account.runner.reviewed")}</p>
+            <code style={{ "overflow-wrap": "anywhere" }}>{active()?.image?.digest}</code>
+          </details>
         </Show>
-        <Show when={!workspaceList.error && workspaceList.state === "ready" && workspaces().length === 0}>
-          <p class="tg-settings-note" role="status">{t("account.runner.workspaceNone")}</p>
-        </Show>
-        <Show when={workspaces().length > 0}>
-          <label class="tg-settings-row tg-settings-row-wrap">
-            <span class="tg-settings-label">{t("account.runner.workspaceLabel")}</span>
-            <Select class="tg-settings-select" aria-label={t("account.runner.workspaceLabel")}
-              value={workspaceId()} disabled={saving() || Boolean(enrolling())}
-              onChange={(event) => {
-                const next = event.currentTarget.value;
-                if (workspaces().some((row) => row.id === next)) setWorkspaceChoice(next);
-                else event.currentTarget.value = workspaceId();
-              }}>
-              <option value="" disabled={Boolean(workspaceId())}>{t("account.runner.chooseWorkspace")}</option>
-              <For each={workspaces()}>{(workspace) =>
-                <option value={workspace.id}>{workspaceLabel(workspace)}</option>}</For>
-            </Select>
-          </label>
-          <Show when={personalRegistrationKey() && !workspaceId()}>
-            <p class="tg-settings-note">{t("account.runner.workspaceChoicePersonalHint")}</p>
-          </Show>
-        </Show>
-        <Show when={enrollments.error}>
-          <p class="tg-settings-note" role="alert">{t("account.runner.registrationUnavailable")}</p>
-          <Button type="button" variant="secondary" size="sm" onClick={() => void refetchEnrollments()}>{t("common.retry")}</Button>
-        </Show>
-        <Show when={enrollmentCatalog() && !enrollments.error}>
-          <Show when={availableOptions().length > 0} fallback={
-            <Show when={(enrollmentCatalog()?.registrations.length ?? 0) === 0}>
-              <p class="tg-settings-note">{t(workspaceId()
-                ? "account.runner.noApprovedOptions" : "account.runner.chooseWorkspace")}</p>
-              <Show when={workspaceId()}>
-                <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
-              </Show>
-            </Show>
-          }>
-            <For each={availableOptions()}>{(option) => (
-              <div class="tg-settings-row tg-settings-row-wrap" role="group" aria-label={optionLabel(option)}>
-                <span class="tg-settings-label">{optionLabel(option)}</span>
-                <label>
-                  <input type="checkbox" disabled={Boolean(enrolling())} checked={acceptedOption() === option}
-                    onChange={(event) => setAcceptedOption(event.currentTarget.checked ? option : null)} />
-                  <span>{t("account.runner.acceptExternalCost")}</span>
-                </label>
-                <Button type="button" variant="secondary" size="sm"
-                  disabled={acceptedOption() !== option || Boolean(enrolling())}
-                  onClick={() => void enroll(option)}>{t("account.runner.register")}</Button>
-              </div>
-            )}</For>
-          </Show>
-          <For each={enrollmentCatalog()?.registrations ?? []}>{(registration) => (
-            <div class="tg-settings-row tg-settings-row-wrap">
-              <span class="tg-settings-label">{registration.destinationLabel} · {t(registration.status === "active"
-                ? "account.runner.registered" : "account.runner.registrationInactive")}</span>
-              <Button type="button" variant="secondary" size="sm" disabled={Boolean(enrolling())}
-                onClick={() => void unenroll(registration)}>{t("account.runner.removeRegistration")}</Button>
-            </div>
-          )}</For>
-          <Show when={enrollmentCatalog()?.registrations.some((row) => row.status !== "active")}>
-            <p class="tg-settings-note" role="status">{t("account.runner.inactiveConnection")}</p>
-            <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
-          </Show>
-        </Show>
-        <Show when={enrollmentFailed()}>
-          <p class="tg-settings-note" role="alert">{t("account.runner.registrationFailed")}</p>
-        </Show>
-      </section>
-      <Show when={active()?.image}>
-        <details class="tg-settings-section" data-testid="runner-image-settings">
-          <summary class="tg-settings-heading">{t("account.runner.advanced")}</summary>
-          <label class="tg-settings-row tg-settings-row-wrap">
-            <span class="tg-settings-label">{t("account.runner.image")}</span>
-            <Select class="tg-settings-select" aria-label={t("account.runner.image")}
-              disabled={saving() || variants().length < 2} value={selected() ?? ""}
-              onChange={(event) => {
-                const next = event.currentTarget.value;
-                event.currentTarget.value = selected() ?? "";
-                if (variants().some((item) => item.id === next)) void save(next);
-              }}>
-              <For each={variants()}>{(choice) => (
-                <option value={choice.id} selected={selected() === choice.id}>
-                  {choice.id === destination() ? t("account.runner.standard") : choice.image!.label}
-                  {" · "}{choice.image!.digest.slice(7, 19)}
-                </option>
-              )}</For>
-            </Select>
-          </label>
-          <p class="tg-settings-note">{t("account.runner.reviewed")}</p>
-          <code style={{ "overflow-wrap": "anywhere" }}>{active()?.image?.digest}</code>
-        </details>
-      </Show>
-      <Show when={catalog()?.preference?.revision === 0 && selected() && !missing()}>
-        <Button type="button" variant="secondary" size="sm" disabled={saving()}
-          onClick={() => void save(selected()!)}>{t("account.runner.sync")}</Button>
-      </Show>
-      <Show when={runners.error || (!runners.loading && (missing() || noDestinations()))}>
-        <p class="tg-settings-note" role="alert">{t(noDestinations() ? "account.runner.none"
-          : "account.runner.missing")}</p>
-        <Button type="button" variant="secondary" size="sm" onClick={() => void refetch()}>{t("common.retry")}</Button>
-      </Show>
-      <Show when={failed()}><p class="tg-settings-note" role="alert">{t("account.runner.failed")}</p></Show>
+      </div>
     </details>
   );
 }
