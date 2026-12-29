@@ -17,8 +17,8 @@
 //   bun run deploy -- takosumi-platform-staging-execution-host apply --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --runner-image <ghcr-digest-ref> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex> --reviewer operator:<name>
 //   bun run deploy -- takosumi-platform-staging-execution-host rotate-plan --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --compute-version <uuid> --runner-image <new-ghcr-digest-ref>
 //   bun run deploy -- takosumi-platform-staging-execution-host rotate-apply --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --compute-version <uuid> --runner-image <new-ghcr-digest-ref> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex> --reviewer operator:<name>
-//   bun run deploy -- takosumi-platform-staging-web-billing plan --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid>
-//   bun run deploy -- takosumi-platform-staging-web-billing apply --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex> --reviewer agent:<id>
+//   bun run deploy -- takosumi-platform-staging-web-billing plan --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --checkout-origin <https-origin>
+//   bun run deploy -- takosumi-platform-staging-web-billing apply --config <absolute> --previous-config <absolute> --predecessor <uuid> --control-version <uuid> --checkout-origin <https-origin> --entry-digest <sha256:hex> --dashboard-digest <sha256:hex> --reviewer agent:<id>
 //   bun run deploy -- takosumi-platform-staging-topology plan --config <absolute> --predecessor <uuid> --issuer-version <uuid>
 //   bun run deploy -- takosumi-platform-staging-topology apply --config <absolute> --predecessor <uuid> --issuer-version <uuid> --confirmation <sha256:hex> --reviewer operator:<name>
 //   To reconcile a known staging upload, supply --resume-version <uuid> --resume-tag <tag> to both topology plan and apply.
@@ -401,9 +401,9 @@ const CONTRACT = {
       lineage: "integration",
       triggers: ["authority"],
       obligations: {
-        provenance: "pin the exact serving Platform and Takoserver Control staging Versions, clean source, immutable Worker and dashboard digests, and compare the prior and next realized configs for the sole private billing binding",
-        "independent-review": "review the dedicated TakosumiWebBilling RPC and its named staging service target before invoking the existing staging publication lane",
-        "post-conditions": "read uploaded and sole serving Versions back with exact private binding, unchanged execution, secret names, data bindings, routes and nonversioned settings; verify the pinned Control entrypoint still serves",
+        provenance: "pin the exact serving Platform and Takoserver Control staging Versions, clean source, immutable Worker and dashboard digests, and compare the prior and next realized configs for only the private billing binding and reviewed checkout origin",
+        "independent-review": "review the dedicated TakosumiWebBilling RPC, its named staging service target and the exact independent HTTPS checkout origin before invoking the existing staging publication lane",
+        "post-conditions": "read uploaded and sole serving Versions back with exact private binding and checkout origin, unchanged execution, secret names, data bindings, routes and other settings; verify the pinned Control entrypoint still serves",
         reversal: "restore the preceding staging Platform Version and config after reconciling any accepted billing actions; keep the Control entrypoint until callers are gone",
         "failure-handling": "refuse a changed predecessor, config, source, artifact or dependency before upload; reconcile provider history after uncertain upload or activation without blind retry",
       },

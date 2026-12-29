@@ -21,6 +21,7 @@ function fixture() {
     TAKOSUMI_SHARED_AUTH_ORIGIN: origin, TAKOSUMI_SHARED_AUTH_ISSUER: "https://auth-staging.takos.jp",
     TAKOSUMI_SHARED_AUTH_CLIENT_SECRET: "fixture", TAKOSUMI_SHARED_AUTH_SESSION_SECRET: "x".repeat(32),
     TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: "https://account-staging.takoserver.com",
+    TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN: "https://checkout.stripe.com",
     TAKOSUMI_CONTROL_WRITE_RATE_LIMITER: { limit: async () => ({ success: true }) },
     TAKOSUMI_WEB_BILLING: { webBilling: async (input: unknown) => {
       calls.push(input);
@@ -45,7 +46,7 @@ test("current browser session projects only subject, sid and exact state command
   const response = await handlePlatformWebBillingRequest(f.get(), f.env, f.authenticate);
   expect(response?.status).toBe(200);
   expect(response?.headers.get("cache-control")).toBe("no-store");
-  expect(await response?.json()).toEqual({ kind: "state", plan });
+  expect(await response?.json()).toEqual({ kind: "state", plan: { ...plan, checkoutOrigin: "https://checkout.stripe.com" } });
   expect(f.calls).toEqual([{ v: 1, subject: "tsub_current", sid: "grant_current", command: { kind: "state" } }]);
 });
 
@@ -57,6 +58,11 @@ test("dashboard billing is discoverable only on a matched first-party RP with th
     return (await response.json() as { capabilities: { extensions: string[] } }).capabilities.extensions;
   };
   expect(await read(f.env)).toContain("takosumi.web-billing.v1");
+  for (const target of [undefined, origin, "https://account-staging.takoserver.com",
+    "https://auth-staging.takos.jp", "http://pay.example.org", "https://pay.example.org:444",
+    "https://pay.example.org/path", "https://*.example.org", "https://a.internal"]) {
+    expect(await read({ ...f.env, TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN: target })).not.toContain("takosumi.web-billing.v1");
+  }
   expect(await read({ ...f.env, TAKOSUMI_WEB_BILLING: undefined })).not.toContain("takosumi.web-billing.v1");
   expect(await read({ ...f.env, TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN: "https://example.test" })).not.toContain("takosumi.web-billing.v1");
   expect(f.calls).toHaveLength(0);
@@ -130,6 +136,8 @@ test("bounded Stripe fragment and a full offer quote survive the safe projection
   const payment = { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () => Response.json({ kind: "payment", url }, { headers: { "cache-control": "no-store" } }) } };
   const paymentResponse = await handlePlatformWebBillingRequest(f.post({ kind: "payment", requestId: id }), payment, f.authenticate);
   expect(paymentResponse?.status).toBe(200);
+  const other = { ...payment, TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN: "https://pay.example.test" };
+  expect((await handlePlatformWebBillingRequest(f.post({ kind: "payment", requestId: id }), other, f.authenticate))?.status).toBe(503);
   expect(await paymentResponse?.json()).toEqual({ kind: "payment", url });
   const quote = { kind: "quote", quote: { orderId: id, review: "review", expiresAt: "2026-12-29T04:00:00Z",
     services: ["management", "runtime"], maximumMicros: 12_000_000, baseMicros: 2_000_000,

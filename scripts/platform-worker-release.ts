@@ -2442,20 +2442,21 @@ export async function runPlatformWebBillingActivation(
   const action = argv[0];
   const apply = action === "apply";
   if (environment !== "staging" || (action !== "plan" && !apply) ||
-      argv.length !== (apply ? 15 : 9)) throw invalid();
+      argv.length !== (apply ? 17 : 11)) throw invalid();
   const options = new Map<string, string>();
   for (let index = 1; index < argv.length; index += 2) {
     const key = argv[index], value = argv[index + 1];
     if (!key || !value || options.has(key) || value.startsWith("--")) throw invalid();
     options.set(key, value);
   }
-  const keys = ["--config", "--previous-config", "--predecessor", "--control-version",
+  const keys = ["--config", "--previous-config", "--predecessor", "--control-version", "--checkout-origin",
     ...(apply ? ["--entry-digest", "--dashboard-digest", "--reviewer"] : [])];
   const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
   if (options.size !== keys.length || [...options.keys()].some(key => !keys.includes(key)) ||
     !isAbsolute(options.get("--config") ?? "") || !isAbsolute(options.get("--previous-config") ?? "") ||
     options.get("--config") === options.get("--previous-config") ||
     !uuid.test(options.get("--predecessor") ?? "") || !uuid.test(options.get("--control-version") ?? "") ||
+    !validWebBillingCheckoutOrigin(options.get("--checkout-origin"), "staging") ||
     (apply && (!SHA256.test(options.get("--entry-digest") ?? "") ||
       !SHA256.test(options.get("--dashboard-digest") ?? "") ||
       !/^(?:operator:[A-Za-z0-9._@-]{3,128}|agent:[A-Za-z0-9._@/-]{3,128}|agent-[A-Za-z0-9._@-]{3,128})$/u.test(options.get("--reviewer") ?? "")))) throw invalid();
@@ -2463,6 +2464,7 @@ export async function runPlatformWebBillingActivation(
   return runPlatformWorkerCodePublication(["apply", "--config", options.get("--config")!], environment, runtime, {
     kind: "web-billing",
     priorConfig: options.get("--previous-config")!,
+    reviewedOrigin: options.get("--checkout-origin")!,
     predecessor: options.get("--predecessor")!,
     dependencyVersion: options.get("--control-version")!,
     entryDigest: options.get("--entry-digest")!,
@@ -2482,7 +2484,7 @@ async function planPlatformWebBillingActivation(
   const source = new TextDecoder("utf-8", { fatal: true }).decode(configBytes);
   const prior = new TextDecoder("utf-8", { fatal: true }).decode(
     readStablePhysicalBytes(previous, "platform_worker_web_billing_predecessor_invalid"));
-  webBillingPredecessorSource(source, prior);
+  webBillingPredecessorSource(source, prior, options.get("--checkout-origin")!);
   if (!runtime.assertSelectedSource) {
     assertPinnedSourceRoot(readPlatformReleaseSourcePin(config));
     if (!cleanStagingCodeSource(root, config, digest(configBytes))) {
@@ -2512,7 +2514,8 @@ async function planPlatformWebBillingActivation(
     process.stdout.write(`${JSON.stringify({
       kind: "takosumi.platform-web-billing-artifact-pins@v1", status: "local-artifact-pins",
       predecessorVersionId: options.get("--predecessor"), controlVersionId: options.get("--control-version"),
-      configSha256: digest(configBytes), entryDigest, dashboardDigest: dashboard.digest,
+      checkoutOrigin: options.get("--checkout-origin"), configSha256: digest(configBytes),
+      entryDigest, dashboardDigest: dashboard.digest,
     })}\n`);
   } finally {
     projected.dispose();
@@ -2868,10 +2871,24 @@ function isWebBillingBinding(entry: unknown): boolean {
     entry.name === webBillingService.binding || entry.entrypoint === webBillingService.entrypoint);
 }
 
+const webBillingCheckoutOriginVar = "TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN";
+
+function validWebBillingCheckoutOrigin(value: unknown, environment: PlatformEnvironment): value is string {
+  if (typeof value !== "string" ||
+    parseStandaloneAccountOrigin(value, platformTargetForEnvironment(environment).origin) !== value) return false;
+  const url = new URL(value);
+  const accountOrigins = [AUTH_STAGING_PUBLIC_CLIENTS, AUTH_PRODUCTION_PUBLIC_CLIENTS]
+    .map(clients => new URL(clients[0].redirectUris[0]).origin);
+  return url.port === "" && url.pathname === "/" && !url.hostname.includes("*") &&
+    ![platformTargetForEnvironment("staging").origin, platformTargetForEnvironment("production").origin,
+      AUTH_STAGING_ISSUER, AUTH_PRODUCTION_ISSUER, ...accountOrigins,
+      "https://takosumi.com"].includes(value);
+}
+
 function webBillingConfigured(config: Record<string, unknown>, environment: PlatformEnvironment): boolean {
   const vars = record(config.vars) ? config.vars : {};
   const matches = Array.isArray(config.services) ? config.services.filter(isWebBillingBinding) : [];
-  if (!matches.length && !(webBillingService.binding in vars)) return false;
+  if (!matches.length && !(webBillingService.binding in vars) && !(webBillingCheckoutOriginVar in vars)) return false;
   const expected = environment === "production" ? productionWebBillingService : webBillingService;
   const accountOrigin = new URL((environment === "production"
     ? AUTH_PRODUCTION_PUBLIC_CLIENTS : AUTH_STAGING_PUBLIC_CLIENTS)[0].redirectUris[0]).origin;
@@ -2886,24 +2903,32 @@ function webBillingConfigured(config: Record<string, unknown>, environment: Plat
       (vars.TAKOSUMI_SHARED_AUTH_CLIENT_ID !== undefined && vars.TAKOSUMI_SHARED_AUTH_CLIENT_ID !== clientId) ||
       (vars.TAKOSUMI_SHARED_AUTH_CLIENT_AUTH_METHOD !== undefined &&
         vars.TAKOSUMI_SHARED_AUTH_CLIENT_AUTH_METHOD !== "client_secret_basic") ||
+      !validWebBillingCheckoutOrigin(vars[webBillingCheckoutOriginVar], environment) ||
+      vars.TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN !== undefined ||
       webBillingService.binding in vars || !platformWorkerCodeEqual(matches, [expected])) {
     throw new Error("platform_worker_web_billing_config_invalid");
   }
   return true;
 }
 
-/** Admit only the named private billing service on an otherwise unchanged config. */
-export function webBillingPredecessorSource(target: string, previous: string): string {
+/** Admit only the named private billing service and its reviewed checkout origin. */
+export function webBillingPredecessorSource(target: string, previous: string, reviewedOrigin: string): string {
   const invalid = () => new Error("platform_worker_web_billing_transition_invalid");
   assertConfigTargetsSource(target, "staging");
   assertConfigTargetsSource(previous, "staging");
   const before = Bun.TOML.parse(previous);
   const after = Bun.TOML.parse(target);
   if (!record(before) || !record(after) || !Array.isArray(before.services) ||
-      !Array.isArray(after.services) || webBillingConfigured(before, "staging") ||
+      !Array.isArray(after.services) || !record(before.vars) || !record(after.vars) ||
+      !validWebBillingCheckoutOrigin(reviewedOrigin, "staging") ||
+      before.vars.TAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN !== undefined ||
+      webBillingCheckoutOriginVar in before.vars || webBillingConfigured(before, "staging") ||
+      after.vars[webBillingCheckoutOriginVar] !== reviewedOrigin ||
       !webBillingConfigured(after, "staging")) throw invalid();
   const services = after.services.filter(entry => !isWebBillingBinding(entry));
-  if (!platformWorkerCodeEqual(before, { ...after, services })) throw invalid();
+  const vars = { ...after.vars };
+  delete vars[webBillingCheckoutOriginVar];
+  if (!platformWorkerCodeEqual(before, { ...after, services, vars })) throw invalid();
   return previous;
 }
 const executionHostPriorImage =
@@ -3905,7 +3930,7 @@ async function runPlatformWorkerCodePublication(
     : federatedAssertion ? federatedAssertionPredecessor(configSource)
     : runnerBilling ? runnerBillingPredecessor(configSource, activation.runnerWorkspaceId!)
     : webBilling ? webBillingPredecessorSource(configSource, new TextDecoder("utf-8", { fatal: true }).decode(
-      readStablePhysicalBytes(activation.priorConfig!, "platform_worker_web_billing_predecessor_invalid")))
+      readStablePhysicalBytes(activation.priorConfig!, "platform_worker_web_billing_predecessor_invalid")), activation.reviewedOrigin!)
     : executionHost ? (activation.rotation ? executionHostRotationPredecessorSource : executionHostPredecessorSource)(configSource, new TextDecoder("utf-8", { fatal: true }).decode(
       readStablePhysicalBytes(activation.priorConfig!, "platform_worker_execution_host_predecessor_invalid")), activation.reviewedImage!)
     : customerRunner ? customerRunnerPredecessorSource(configSource, new TextDecoder("utf-8", { fatal: true }).decode(
@@ -4087,7 +4112,8 @@ async function runPlatformWorkerCodePublication(
       (capsuleOwner && baseline.secrets.includes(capsuleOwnerService.binding)) ||
       (federatedAssertion && baseline.secrets.includes(federatedAssertionService.binding)) ||
       (executionHost && baseline.secrets.includes(executionHostService.binding)) ||
-      (webBilling && baseline.secrets.includes(webBillingService.binding)) ||
+      (webBilling && (baseline.secrets.includes(webBillingService.binding) ||
+        baseline.secrets.includes(webBillingCheckoutOriginVar))) ||
       (runnerBilling && (baseline.secrets.some(name => runnerBillingNames.has(name) ||
         name === "TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION" || name === "TAKOSUMI_BILLING_EXTENSION_FACTORY") ||
         !hasRunnerBillingHandlers(baseline.version.namedHandlers))) ||
@@ -4358,7 +4384,8 @@ async function runPlatformWorkerCodePublication(
         ...(capsuleOwner || federatedAssertion ? { issuerVersionId: activation.dependencyVersion } : {}),
         ...(hostedDependency ? { hostedVersionId: activation.dependencyVersion } : {}),
         ...(executionHost ? { controlVersionId: activation.dependencyVersion, ...(activation.rotation ? { computeVersionId: activation.computeVersion } : {}), reviewedRunnerImage: activation.reviewedImage, reviewer: activation.reviewer } : {}),
-        ...(webBilling ? { controlVersionId: activation.dependencyVersion, reviewer: activation.reviewer } : {}),
+        ...(webBilling ? { controlVersionId: activation.dependencyVersion,
+          checkoutOrigin: activation.reviewedOrigin, configSha256, reviewer: activation.reviewer } : {}),
         ...(customerRunner ? { hostVersionId: activation.dependencyVersion,
           authorityVersionId: activation.authorityVersion, reviewer: activation.reviewer } : {}),
         ...(sourceProvenance ? { sourceProvenance } : {}),
@@ -4379,7 +4406,8 @@ async function runPlatformWorkerCodePublication(
         ...(capsuleOwner || federatedAssertion ? { expectedIssuerVersionId: activation.dependencyVersion } : {}),
         ...(hostedDependency ? { expectedHostedVersionId: activation.dependencyVersion } : {}),
         ...(executionHost ? { expectedControlVersionId: activation.dependencyVersion, ...(activation.rotation ? { expectedComputeVersionId: activation.computeVersion } : {}), reviewedRunnerImage: activation.reviewedImage } : {}),
-        ...(webBilling ? { expectedControlVersionId: activation.dependencyVersion } : {}),
+        ...(webBilling ? { expectedControlVersionId: activation.dependencyVersion,
+          checkoutOrigin: activation.reviewedOrigin, configSha256 } : {}),
         ...(customerRunner ? { expectedHostVersionId: activation.dependencyVersion,
           expectedAuthorityVersionId: activation.authorityVersion } : {}),
         candidateVersionId,
@@ -7768,13 +7796,17 @@ export function assertPlatformWorkerStatusVersion(
     } else if (actualExecutionHost.length) throw new Error("platform_worker_release_status_execution_host_mismatch");
     const webBilling = webBillingConfigured(config, environment);
     const actualWebBilling = bindings.filter(isWebBillingBinding);
+    const actualWebBillingOrigin = bindings.filter(entry => record(entry) &&
+      (entry.name === webBillingCheckoutOriginVar || entry.binding === webBillingCheckoutOriginVar));
     if (webBilling) {
-      const expected = platformWorkerCodeExpectedBindings(config).get(webBillingService.binding);
-      if (!platformWorkerCodeEqual(actualWebBilling, [expected])) {
+      const expected = platformWorkerCodeExpectedBindings(config);
+      if (!platformWorkerCodeEqual(actualWebBilling, [expected.get(webBillingService.binding)]) ||
+        !platformWorkerCodeEqual(actualWebBillingOrigin, [expected.get(webBillingCheckoutOriginVar)])) {
         throw new Error("platform_worker_release_status_web_billing_mismatch");
       }
-      names.push(webBillingService.binding);
-    } else if (actualWebBilling.length) throw new Error("platform_worker_release_status_web_billing_mismatch");
+      names.push(webBillingService.binding, webBillingCheckoutOriginVar);
+    } else if (actualWebBilling.length || actualWebBillingOrigin.length)
+      throw new Error("platform_worker_release_status_web_billing_mismatch");
     const scope = runnerBillingScope(config, environment);
     const actual = bindings.filter(binding => record(binding) &&
       (runnerBillingNames.has(String(binding.name ?? binding.binding)) ||

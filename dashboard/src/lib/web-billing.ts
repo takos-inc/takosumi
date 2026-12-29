@@ -4,6 +4,7 @@ export type WebBillingStatus = "unstarted" | "current" | "due" | "pending" | "fa
 export type WebBillingRate = { service: WebBillingService; label: string; unit: string; amount: string };
 export type WebBillingPlan = {
   previewRates?: WebBillingRate[];
+  checkoutOrigin?: string;
   sandbox: boolean; state: WebBillingStatus; baseMicros: number; thresholdMicros: number;
   cardMinimumMicros: number; maximumMicros: number | null; basePaidMicros: number;
   usage: string; reserved: string; projected: string; periodEnd: string | null;
@@ -60,14 +61,15 @@ export function webBillingMoney(value: string): string | undefined {
   const [whole, fraction = ""] = value.split(".");
   return `$${BigInt(whole).toLocaleString("en-US")}.${fraction.padEnd(2, "0")}`;
 }
-/** Open only the Account fallback or the exact Stripe Checkout host and session path. */
-export function webBillingPaymentUrl(value: string, accountOrigin: string): string | undefined {
+/** Match the independently pinned origin in the current Account view. */
+export function webBillingPaymentUrl(value: string, accountOrigin: string, checkoutOrigin?: string): string | undefined {
   try {
     const url = new URL(value);
     if (url.protocol !== "https:" || url.username || url.password) return undefined;
-    if (url.search || url.href.length > 8192 || url.hash.length > 4096) return undefined;
+    if (url.search || url.href !== value || value.length > 2048 || url.port) return undefined;
     if (url.origin === accountOrigin && url.pathname === "/account/payment-method" && !url.hash) return url.href;
-    if (url.origin === "https://checkout.stripe.com" &&
+    if (checkoutOrigin && url.origin === checkoutOrigin && checkoutOrigin !== accountOrigin &&
+      (!url.hash || /^#[A-Za-z0-9._~!$&'()*+,;=:@%/?-]+$/u.test(url.hash)) &&
       /^\/c\/pay\/cs_(?:test|live)_[A-Za-z0-9_]{1,256}$/u.test(url.pathname)) return url.href;
   } catch { /* malformed destination */ }
   return undefined;
@@ -105,6 +107,8 @@ function validPlan(value: unknown): value is WebBillingPlan {
       ["paid", "pending", "failed", "action-required", "voided"].includes(String(payment.status)) &&
       decimal(payment.amount) && date(payment.date)));
   return validBreakdown && (value.previewRates === undefined || validRates(value.previewRates)) &&
+    (value.checkoutOrigin === undefined || (typeof value.checkoutOrigin === "string" &&
+      /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(value.checkoutOrigin))) &&
     typeof value.sandbox === "boolean" &&
     ["unstarted", "current", "due", "pending", "failed", "action-required", "stopped"].includes(String(value.state)) &&
     micros(value.baseMicros) && micros(value.thresholdMicros) && micros(value.cardMinimumMicros) &&

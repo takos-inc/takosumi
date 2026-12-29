@@ -111,7 +111,7 @@ export default function WebBillingPanel(props: {
   let settlementCheck: ReturnType<typeof setTimeout> | undefined;
   const settleDelays = [1_000, 2_500, 5_000, 9_000] as const;
   let settlementReads = 0;
-  // Stripe may have accepted the request before the Account has its final
+  // The processor may have accepted the request before Account has its final
   // receipt. Only re-read state, never resubmit an approval or a card.
   function checkSettlement() {
     clearTimeout(settlementCheck);
@@ -138,7 +138,7 @@ export default function WebBillingPanel(props: {
       if (returned.requestId && plan()?.hasPaymentMethod) sessionStorage.removeItem(PAYMENT_KEY);
       if (returned.requestId && !plan()?.hasPaymentMethod) setPaymentPendingId(returned.requestId);
       if (returned.outcome !== "complete" || !returned.requestId) return;
-      // A browser return is only a hint. Account verifies the Stripe session.
+      // A browser return is only a hint. Account verifies the setup session.
       await confirmPayment(returned.requestId);
     })();
   });
@@ -279,10 +279,11 @@ export default function WebBillingPanel(props: {
     try {
       const reply = await webBillingRequest({ kind: "payment", requestId });
       if (reply.kind !== "payment") throw new WebBillingError(503, "invalid_response");
-      const destination = webBillingPaymentUrl(reply.url, props.accountOrigin);
+      if (!alive || !stillCurrent()) return;
+      const destination = webBillingPaymentUrl(reply.url, props.accountOrigin, plan()?.checkoutOrigin);
       if (!destination) throw new WebBillingError(503, "invalid_response");
       sessionStorage.setItem(PAYMENT_KEY, JSON.stringify({
-        requestId: new URL(destination).origin === "https://checkout.stripe.com" ? requestId : null,
+        requestId: new URL(destination).origin === plan()?.checkoutOrigin ? requestId : null,
         subject, expiresAt: Date.now() + PAYMENT_TTL,
         intent: props.intent ?? null, selected: selected(), maximum: maximum(),
       }));

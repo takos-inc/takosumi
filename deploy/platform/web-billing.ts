@@ -95,7 +95,7 @@ function safeQuote(value: unknown): boolean {
     typeof value.basePaid === "boolean" && string(value.priceVersion, 128) && safeRates(value.rates);
 }
 
-function safeReply(value: unknown, requested: WebBillingCommand["kind"], accountOrigin: string): boolean {
+function safeReply(value: unknown, requested: WebBillingCommand["kind"], accountOrigin: string, checkoutOrigin: string): boolean {
   if (!object(value)) return false;
   if (value.kind === "state") return requested === "state" && keys(value, ["kind", "plan"]) && safePlan(value.plan);
   if (value.kind === "quote") return requested === "quote" && keys(value, ["kind", "quote"]) && safeQuote(value.quote);
@@ -105,7 +105,7 @@ function safeReply(value: unknown, requested: WebBillingCommand["kind"], account
     try {
       const url = new URL(value.url);
       return url.protocol === "https:" && !url.username && !url.password && !url.search &&
-        ((url.origin === "https://checkout.stripe.com" &&
+        url.href === value.url && ((url.origin === checkoutOrigin &&
           /^\/c\/pay\/cs_(?:test|live)_[A-Za-z0-9_]{1,256}$/u.test(url.pathname) &&
           (url.hash === "" || (url.hash.length <= 2048 && /^#[A-Za-z0-9._~!$&'()*+,;=:@%/?-]+$/u.test(url.hash)))) ||
           (url.origin === accountOrigin && url.pathname === "/account/payment-method" && !url.hash));
@@ -127,7 +127,11 @@ export function webBillingAccountOrigin(origin: string, env: CloudflareWorkerEnv
     : env.TAKOSUMI_ENVIRONMENT === "production"
       ? new URL(AUTH_PRODUCTION_PUBLIC_CLIENTS[0].redirectUris[0]).origin : undefined;
   try {
+    const checkout = env.TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN;
     if (account && env.TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN === account &&
+      checkout && checkout !== origin && checkout !== account && checkout !== env.TAKOSUMI_SHARED_AUTH_ISSUER &&
+      /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(checkout) &&
+      !/\.(?:internal|local|localhost)$/u.test(checkout) && new URL(checkout).origin === checkout &&
       typeof env.TAKOSUMI_WEB_BILLING?.webBilling === "function" && externalOidcConfigured(env) &&
       resolveExternalOidcConfig(env).origin === origin) return account;
   } catch { /* An incomplete operator configuration cannot advertise checkout. */ }
@@ -144,7 +148,8 @@ export async function handlePlatformWebBillingRequest(
   if (url.pathname !== WEB_BILLING_PATH) return undefined;
   const binding = env.TAKOSUMI_WEB_BILLING;
   const expectedAccount = webBillingAccountOrigin(url.origin, env);
-  if (!binding || !expectedAccount) return fail(404, "not_found");
+  const checkoutOrigin = env.TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN;
+  if (!binding || !expectedAccount || !checkoutOrigin) return fail(404, "not_found");
   if (url.search || url.hash) return fail(400, "invalid_request");
   if (request.method !== "GET" && request.method !== "POST") return fail(400, "invalid_request");
   if (request.headers.get("x-takosumi-billing") !== "1" ||
@@ -189,6 +194,10 @@ export async function handlePlatformWebBillingRequest(
     if (response.status !== 200) return fail(503, "billing_unavailable");
     const maxReplyBytes = parsed.kind === "quote" || parsed.kind === "state" ? 131_072 : parsed.kind === "resume-options" ? 65_536 : 16_384;
     const reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBody(response, request.signal, maxReplyBytes)));
-    return safeReply(reply, parsed.kind, expectedAccount) ? Response.json(reply, { headers }) : fail(503, "billing_unavailable");
+    if (!safeReply(reply, parsed.kind, expectedAccount, checkoutOrigin)) return fail(503, "billing_unavailable");
+    // The payment reply cannot choose its own redirect policy. Send only the
+    // public origin from the matched operator configuration on the state read.
+    return Response.json(reply.kind === "state"
+      ? { kind: "state", plan: { ...reply.plan, checkoutOrigin } } : reply, { headers });
   } catch { return fail(503, "billing_unavailable"); }
 }

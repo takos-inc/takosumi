@@ -1,4 +1,4 @@
-/** A short lived, source-only way back from Account or Stripe Checkout.
+/** A short lived, source-only way back from Account or external payment setup.
  * The destination is constructed from the install link parser, never from a
  * caller-supplied URL. No credentials, app variables or approval are retained. */
 import { installReturnContext, installReturnPathFromPrefill, installReturnPathFromReturnParam } from "./install-return-context.ts";
@@ -111,7 +111,7 @@ export function installBillingReturnPath(owner: Owner, storage?: Store, now = Da
   } catch { return; }
 }
 
-/** Account may clear its Workspace preference on a full Stripe return.
+/** Account may clear its Workspace preference on a full-page checkout return.
  * On an explicit return click, reselect the saved Workspace for this person;
  * the install page still performs its normal authorization and review reads. */
 export function restoreInstallBillingWorkspace(owner: Owner, storage?: Store, now = Date.now()): boolean {

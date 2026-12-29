@@ -2439,14 +2439,17 @@ function webBillingFixture() {
   const previous = executionHostFixture().target.replace("[vars]\n",
     '[vars]\nTAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "https://account-staging.takoserver.com"\n');
   const service = '\n[[services]]\nbinding = "TAKOSUMI_WEB_BILLING"\nservice = "takoserver-control-staging"\nentrypoint = "TakosumiWebBilling"\n';
-  return { previous, target: previous + service, service };
+  const checkoutOrigin = "https://pay.example.test";
+  return { previous, target: previous.replace("[vars]\n",
+    `[vars]\nTAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN = "${checkoutOrigin}"\n`) + service,
+    service, checkoutOrigin };
 }
 
-test("Web billing opt-in changes only the exact private staging service", async () => {
-  const { previous, target, service } = webBillingFixture();
+test("Web billing opt-in changes only the exact service and reviewed checkout origin", async () => {
+  const { previous, target, service, checkoutOrigin } = webBillingFixture();
   assertConfigTargetsSource(previous, "staging");
   assertConfigTargetsSource(target, "staging");
-  expect(webBillingPredecessorSource(target, previous)).toBe(previous);
+  expect(webBillingPredecessorSource(target, previous, checkoutOrigin)).toBe(previous);
   for (const invalid of [
     target.replace('service = "takoserver-control-staging"\nentrypoint = "TakosumiWebBilling"',
       'service = "takoserver-control"\nentrypoint = "TakosumiWebBilling"'),
@@ -2459,10 +2462,19 @@ test("Web billing opt-in changes only the exact private staging service", async 
       'TAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "https://other.example"'),
     target.replace('[vars]\n', '[vars]\nTAKOSUMI_SHARED_AUTH_CLIENT_ID = "other-client"\n'),
     target.replace('[vars]\n', '[vars]\nTAKOSUMI_SHARED_AUTH_CLIENT_AUTH_METHOD = "none"\n'),
+    target.replace(`TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN = "${checkoutOrigin}"`,
+      'TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN = "https://other.example.test"'),
+    target.replace(`TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN = "${checkoutOrigin}"`,
+      'TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN = "https://pay.example.test/path"'),
+    target.replace('[vars]\n', '[vars]\nTAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN = "https://pay.example.test"\n'),
     target.replace('fixture@example.test', 'changed@example.test'),
     target + service,
-  ]) expect(() => webBillingPredecessorSource(invalid, previous)).toThrow();
-  expect(() => webBillingPredecessorSource(target, target)).toThrow();
+  ]) expect(() => webBillingPredecessorSource(invalid, previous, checkoutOrigin)).toThrow();
+  expect(() => webBillingPredecessorSource(target, previous, "https://other.example.test")).toThrow();
+  expect(() => webBillingPredecessorSource(target, target, checkoutOrigin)).toThrow();
+  expect(() => webBillingPredecessorSource(target,
+    previous.replace('[vars]\n', '[vars]\nTAKOSUMI_PAYMENT_METHOD_CHECKOUT_ORIGIN = "https://pay.example.test"\n'),
+    checkoutOrigin)).toThrow();
   expect(hasWebBillingEntrypoint({ id: STATUS_VERSION_ID, resources: { script: { named_handlers: [
     { name: "TakosumiWebBilling", handlers: ["webBilling"] },
   ] } } }, STATUS_VERSION_ID)).toBe(true);
@@ -2473,6 +2485,15 @@ test("Web billing opt-in changes only the exact private staging service", async 
   }
   await expect(runPlatformWebBillingActivation(["apply"], "production"))
     .rejects.toThrow("arguments_invalid");
+  for (const invalid of ["http://pay.example.test", "https://pay.example.test/path",
+    "https://pay.example.test:443", "https://*.example.test", "https://auth-staging.takos.jp",
+    "https://account-staging.takoserver.com", "https://app-staging.takosumi.com",
+    "https://account.takoserver.com", "https://app.takosumi.com", "https://takosumi.com"]) {
+    await expect(runPlatformWebBillingActivation(["plan", "--config", "/tmp/target.toml",
+      "--previous-config", "/tmp/old.toml", "--predecessor", CODE_PREDECESSOR_ID,
+      "--control-version", STATUS_VERSION_ID, "--checkout-origin", invalid], "staging"))
+      .rejects.toThrow("arguments_invalid");
+  }
 });
 
 test("Web billing activation checks the private Control RPC and reads the sole serving binding back", async () => {
@@ -2510,6 +2531,7 @@ test("Web billing activation checks the private Control RPC and reads the sole s
   let activated = false;
   let rpcPresent = true;
   let controlServing = true;
+  let checkoutSecret = false;
   const command: PlatformReleaseCommand = async (argv) => {
     if (argv[1] === "versions" && argv[2] === "upload" && argv.includes("--dry-run")) {
       writeFileSync(join(argv[argv.indexOf("--outdir") + 1]!, "index.js"), CODE_BUNDLE);
@@ -2530,7 +2552,8 @@ test("Web billing activation checks the private Control RPC and reads the sole s
       exitCode: 0, stdout: JSON.stringify({ versions: [{ version_id: activated ? CODE_DEPLOYED_ID : CODE_PREDECESSOR_ID, percentage: 100 }] }), stderr: "",
     };
     if (argv[1] === "secret" && argv[2] === "list") return {
-      exitCode: 0, stdout: JSON.stringify(CODE_SECRETS.map((name) => ({ name }))), stderr: "",
+      exitCode: 0, stdout: JSON.stringify([...(checkoutSecret
+        ? ["TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN"] : []), ...CODE_SECRETS].map((name) => ({ name }))), stderr: "",
     };
     throw new Error(`unexpected command ${argv.slice(1).join(" ")}`);
   };
@@ -2558,10 +2581,20 @@ test("Web billing activation checks the private Control RPC and reads the sole s
     publicReadback: async () => {}, loginStartReadback: async () => {},
   };
   const common = ["--config", configPath, "--previous-config", priorPath,
-    "--predecessor", CODE_PREDECESSOR_ID, "--control-version", STATUS_VERSION_ID];
+    "--predecessor", CODE_PREDECESSOR_ID, "--control-version", STATUS_VERSION_ID,
+    "--checkout-origin", fixture.checkoutOrigin];
   try {
+    await expect(runPlatformWebBillingActivation(["plan", ...common.slice(0, -1), "https://other.example.test"],
+      "staging", runtime)).rejects.toThrow("transition_invalid");
+    expect(uploaded).toBe(0);
     await runPlatformWebBillingActivation(["plan", ...common], "staging", runtime);
     expect(uploaded).toBe(0);
+    checkoutSecret = true;
+    await expect(runPlatformWebBillingActivation(["apply", ...common,
+      "--entry-digest", entryDigest, "--dashboard-digest", dashboardDigest,
+      "--reviewer", "agent:reviewer"], "staging", runtime)).rejects.toThrow();
+    expect(uploaded).toBe(0);
+    checkoutSecret = false;
     rpcPresent = false;
     await expect(runPlatformWebBillingActivation(["apply", ...common,
       "--entry-digest", entryDigest, "--dashboard-digest", dashboardDigest,
@@ -2584,11 +2617,18 @@ test("Web billing activation checks the private Control RPC and reads the sole s
     expect(assertPlatformWorkerStatusVersion(JSON.stringify(candidate), "takosumi-hosted-staging", CODE_DEPLOYED_ID, target))
       .toContainEqual({ name: "TAKOSUMI_WEB_BILLING", type: "service" });
     expect(assertPlatformWorkerStatusVersion(JSON.stringify(candidate), "takosumi-hosted-staging", CODE_DEPLOYED_ID, target))
+      .toContainEqual({ name: "TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN", type: "plain_text" });
+    expect(assertPlatformWorkerStatusVersion(JSON.stringify(candidate), "takosumi-hosted-staging", CODE_DEPLOYED_ID, target))
       .toContainEqual({ name: "TAKOSUMI_EXECUTION_HOST", type: "service" });
     const altered = structuredClone(candidate);
     altered.resources.bindings.find((entry: { name: string }) => entry.name === "TAKOSUMI_WEB_BILLING").service = "other";
     expect(() => assertPlatformWorkerStatusVersion(JSON.stringify(altered), "takosumi-hosted-staging", CODE_DEPLOYED_ID, target))
       .toThrow("web_billing_mismatch");
+    const alteredOrigin = structuredClone(candidate);
+    alteredOrigin.resources.bindings.find((entry: { name: string }) =>
+      entry.name === "TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN").text = "https://other.example.test";
+    expect(() => assertPlatformWorkerStatusVersion(JSON.stringify(alteredOrigin),
+      "takosumi-hosted-staging", CODE_DEPLOYED_ID, target)).toThrow("web_billing_mismatch");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -3058,7 +3098,9 @@ function productionExecutionHostFixture() {
 test("production Web billing mapping validates offline but cannot activate through staging", async () => {
   const previous = productionExecutionHostFixture().target.replace("[vars]\n",
     '[vars]\nTAKOSUMI_SHARED_AUTH_PROFILE = "shared-account"\nTAKOSUMI_STANDALONE_ACCOUNT_ORIGIN = "https://account.takoserver.com"\n');
-  const target = previous + '\n[[services]]\nbinding = "TAKOSUMI_WEB_BILLING"\nservice = "takoserver-control"\nentrypoint = "TakosumiWebBilling"\n';
+  const target = previous.replace("[vars]\n",
+    '[vars]\nTAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN = "https://pay.example.test"\n') +
+    '\n[[services]]\nbinding = "TAKOSUMI_WEB_BILLING"\nservice = "takoserver-control"\nentrypoint = "TakosumiWebBilling"\n';
   expect(() => assertConfigTargetsSource(target, "production")).not.toThrow();
   expect(() => assertConfigTargetsSource(target.replace('service = "takoserver-control"\nentrypoint = "TakosumiWebBilling"',
     'service = "takoserver-control-staging"\nentrypoint = "TakosumiWebBilling"'), "production")).toThrow();
