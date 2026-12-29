@@ -6,6 +6,22 @@ import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.
 const ACCOUNT = "https://accounts.example.test";
 const review = "opaque_review";
 
+// Width alone never changes checkout visibility. Model the Web browser and
+// the app screen separately, with the account / checkout endpoints stubbed.
+const iphoneBrowser = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+const androidBrowser = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36";
+async function phone(page: Page, userAgent: string) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(agent => {
+    const android = agent.includes("Android");
+    Object.defineProperties(navigator, {
+      userAgent: { configurable: true, value: agent },
+      maxTouchPoints: { configurable: true, value: 5 },
+      userAgentData: { configurable: true, value: android ? { platform: "Android", mobile: true } : undefined },
+    });
+  }, userAgent);
+}
+
 function plan(overrides: Record<string, unknown> = {}) {
   return {
     checkoutOrigin: "https://checkout.stripe.com", sandbox: true, state: "unstarted", baseMicros: 2_000_000,
@@ -160,6 +176,15 @@ export function registerWebBillingCase(mode: string): void {
     });
 
     test("card setup keeps the selected service and cap through Stripe return without approving", async ({ page }) => {
+      await checkCardReturn(page);
+    });
+
+    test("iPhone browser returns to the same order after cancel or completion", async ({ page }) => {
+      await phone(page, iphoneBrowser);
+      await checkCardReturn(page, true);
+    });
+
+    async function checkCardReturn(page: Page, narrow = false) {
       await discovery(page);
       const commands: Record<string, unknown>[] = [];
       let hasPaymentMethod = false;
@@ -221,7 +246,7 @@ export function registerWebBillingCase(mode: string): void {
       await panel.getByLabel("月間の合計上限（USD）").fill("24.00");
       await expect(panel.getByRole("button", { name: "料金を確認" })).toHaveCount(0);
       const cardShotsDir = process.env.TAKOSUMI_WEB_BILLING_SHOTS_DIR;
-      if (cardShotsDir) {
+      if (cardShotsDir && !narrow) {
         mkdirSync(cardShotsDir, { recursive: true });
         await page.screenshot({ path: join(cardShotsDir, "web-billing-card-desktop.png"), fullPage: true });
         await page.setViewportSize({ width: 390, height: 844 });
@@ -255,7 +280,7 @@ export function registerWebBillingCase(mode: string): void {
       expect(commands[3]?.requestId).not.toBe(commands[2]?.requestId);
       expect(stateReads - beforeReturn).toBe(1);
       expect(new URL(page.url()).searchParams.has("payment")).toBe(false);
-    });
+    }
 
     test("checkout can return to the original space after a different selection, with a fresh access check", async ({ page }) => {
       await discovery(page);
@@ -401,7 +426,8 @@ export function registerWebBillingCase(mode: string): void {
       expect(commands).toEqual(["quote"]);
     });
 
-    test("a phone shows the quoted renewal, all rates and the shared base fee before accepting", async ({ page }) => {
+    test("iPhone Safari shows the quoted renewal, all rates and the shared base fee before accepting", async ({ page }) => {
+      await phone(page, iphoneBrowser);
       await discovery(page);
       const commands: string[] = [];
       await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
@@ -427,7 +453,6 @@ export function registerWebBillingCase(mode: string): void {
           },
         } });
       });
-      await page.setViewportSize({ width: 390, height: 844 });
       await page.goto("/account/usage?intent=runtime");
       const panel = page.getByTestId("web-billing");
       await panel.getByRole("button", { name: "料金を確認" }).click();
@@ -696,6 +721,65 @@ export function registerWebBillingCase(mode: string): void {
       await expect(panel.getByRole("button", { name: /支払い方法を変更|を支払う|未払いの金額を確認/u })).toHaveCount(0);
       expect(calls).toHaveLength(3);
     });
+
+    test("Android browser opens personal billing from the menu without starting a payment", async ({ page }) => {
+      await phone(page, androidBrowser);
+      await discovery(page);
+      const calls: string[] = [];
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        const request = route.request();
+        calls.push(request.method() + " " + request.headers()["x-takosumi-billing"]);
+        return route.fulfill({ json: { kind: "state", plan: plan({ hasPaymentMethod: false, canRegisterPayment: true }) } });
+      });
+      await page.goto("/");
+      await page.getByRole("button", { name: /ユーザーメニュー|User menu/u }).click();
+      const shortcut = page.getByRole("group", { name: /ユーザーメニュー|User menu/u }).getByRole("link", { name: "料金と利用量" });
+      await expect(shortcut).toHaveAttribute("href", "/account/usage");
+      expect(calls).toEqual([]);
+      await shortcut.click();
+      await expect(page.getByTestId("web-billing").getByRole("button", { name: "支払い方法を登録" })).toBeVisible();
+      await expect(page.getByTestId("web-usage")).toHaveCount(0);
+      expect(calls).toEqual(["GET 1"]);
+    });
+
+    for (const [platform, agent] of [
+      ["Android", "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/143.0.0.0 Mobile Safari/537.36"],
+      ["iOS", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 WebView"],
+    ] as const) {
+      test(`${platform} app reads only the statement, even on a payment return`, async ({ page }) => {
+        await phone(page, agent);
+        await discovery(page);
+        const calls: string[] = [];
+        await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+          const request = route.request();
+          calls.push(request.method() + " " + request.headers()["x-takosumi-billing"]);
+          return route.fulfill({ json: { kind: "usage", usage: {
+            sandbox: true, state: "current", maximumMicros: 12_000_000,
+            basePaidMicros: 2_000_000, usage: "0.13198716", reserved: "0.03798725",
+            projected: "2.16997441", periodEnd: "2027-01-01T00:00:00.000Z",
+          } } });
+        });
+        await page.goto("/account/usage?intent=both&payment=complete");
+        const usage = page.getByTestId("web-usage");
+        await expect(usage.getByText("$2.13", { exact: true })).toBeVisible();
+        await expect(usage.getByText("$12.00", { exact: true })).toBeVisible();
+        await expect(usage.getByText("上限まであと $9.83")).toBeVisible();
+        await expect(usage.getByText("$0.03798725", { exact: false })).toBeVisible();
+        await expect(page.getByTestId("web-billing")).toHaveCount(0);
+        await expect(page.getByRole("region", { name: "クラウドの契約と明細" })).toHaveCount(0);
+        await expect(page.locator('a[href^="https://accounts.example.test"], a[href^="https://checkout.stripe.com"]')).toHaveCount(0);
+        await expect(usage.getByRole("button")).toHaveCount(1);
+        await usage.getByRole("button", { name: "最新の状態を確認" }).click();
+        await expect(usage).toHaveAttribute("aria-busy", "false");
+        expect(calls).toEqual(["GET usage", "GET usage"]);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+        const shots = process.env.TAKOSUMI_WEB_BILLING_SHOTS_DIR;
+        if (shots) {
+          mkdirSync(shots, { recursive: true });
+          await page.screenshot({ path: join(shots, `web-usage-${platform}.png`) });
+        }
+      });
+    }
 
     test("missing integration preserves standalone account link; mobile has no purchase", async ({ page }) => {
       await discovery(page);

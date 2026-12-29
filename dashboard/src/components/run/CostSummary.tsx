@@ -37,8 +37,8 @@ export default function CostSummary(props: CostSummaryProps) {
   // The host's structured decision, never inferred from error-code prefixes.
   const blocked = () =>
     props.state.kind === "unavailable" ? props.state.blocked === true : cost()?.blocked === true;
-  const readOnly = billingReadOnly();
-  const reasons = () => (cost()?.reasons ?? []).filter(reason => !readOnly ||
+  const readOnly = () => billingReadOnly();
+  const reasons = () => (cost()?.reasons ?? []).filter(reason => !readOnly() ||
     reason === "monthly_spending_limit" || reason === "insufficient_funds");
   const commercialBilling = () =>
     hasPlatformExtensionCapability("billing.commercial.v1");
@@ -70,7 +70,7 @@ export default function CostSummary(props: CostSummaryProps) {
           <Show when={!commercialBilling()}>
             <p class="muted">{t("run.cost.operatorHelp")}</p>
           </Show>
-          <Show when={!readOnly}>
+          <Show when={!readOnly()}>
             <Show when={props.preserveReview}>
               <p class="muted" id={returnHintId}>{t("run.cost.returnToReview")}</p>
             </Show>

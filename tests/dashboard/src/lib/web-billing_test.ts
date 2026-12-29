@@ -1,8 +1,74 @@
 import { expect, test } from "bun:test";
 import {
-  recordedBillingShare, recordedBillingTotal, webBillingCapMicros, webBillingMoney, webBillingPaymentUrl,
-  webBillingRequest, WebBillingError,
+  recordedBillingShare, recordedBillingTotal, readWebBillingUsage, webBillingCapMicros, webBillingMoney,
+  webBillingPaymentUrl, webBillingRemaining, webBillingRequest, WebBillingError,
 } from "../../../../dashboard/src/lib/web-billing.ts";
+
+const usage = {
+  sandbox: true, state: "current" as const, basePaidMicros: 2_000_000, maximumMicros: 12_000_000,
+  usage: "0.13198716", reserved: "0.03798725", projected: "2.16997441",
+  periodEnd: "2030-01-01T00:00:00.000Z",
+};
+
+test("readWebBillingUsage requests the dedicated read-only first-party projection", async () => {
+  const seen: { url?: RequestInfo | URL; init?: RequestInit }[] = [];
+  const fetchImpl: typeof fetch = async (url, init) => {
+    seen.push({ url, init });
+    return Response.json({ kind: "usage", usage });
+  };
+  expect(await readWebBillingUsage(fetchImpl)).toEqual(usage);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]?.url).toBe("/__takosumi/platform/web-billing");
+  expect(seen[0]?.init).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store",
+    redirect: "error", referrerPolicy: "strict-origin", headers: { "X-Takosumi-Billing": "usage" } });
+  expect(seen[0]?.init?.headers).not.toHaveProperty("Content-Type");
+});
+
+test("usage projection rejects unknown fields, state envelopes, noncanonical values and malformed data", async () => {
+  const read = (value: unknown) => readWebBillingUsage((async () => Response.json(value)) as typeof fetch);
+  expect(await read({ kind: "usage", usage })).toEqual(usage);
+  expect(await read({ kind: "usage", usage: { ...usage, usage: "0.10", reserved: "0.00000000",
+    periodEnd: "2026-12-29T12:00:00Z" } })).toMatchObject({ usage: "0.10", reserved: "0.00000000" });
+  const invalid = [
+    { kind: "state", plan: usage },
+    { kind: "usage", extra: true, usage },
+    { kind: "usage", usage: { ...usage, extra: true } },
+    { kind: "usage", usage: { ...usage, state: "unknown" } },
+    { kind: "usage", usage: { ...usage, state: ["current"] } },
+    { kind: "usage", usage: { ...usage, sandbox: 1 } },
+    { kind: "usage", usage: { ...usage, basePaidMicros: Number.NaN } },
+    { kind: "usage", usage: { ...usage, basePaidMicros: Number.POSITIVE_INFINITY } },
+    { kind: "usage", usage: { ...usage, basePaidMicros: Number.MAX_SAFE_INTEGER + 1 } },
+    { kind: "usage", usage: { ...usage, maximumMicros: "12000000" } },
+    { kind: "usage", usage: { ...usage, usage: "01" } },
+    { kind: "usage", usage: { ...usage, usage: "1e3" } },
+    { kind: "usage", usage: { ...usage, reserved: "NaN" } },
+    { kind: "usage", usage: { ...usage, projected: "-1" } },
+    { kind: "usage", usage: { ...usage, periodEnd: "not-a-date" } },
+    { kind: "usage", usage: { ...usage, periodEnd: "2030-02-30T00:00:00Z" } },
+  ];
+  for (const value of invalid) await expect(read(value)).rejects.toMatchObject({ status: 503, code: "invalid_response" });
+});
+
+test("usage read preserves the safe first-party error treatment", async () => {
+  await expect(readWebBillingUsage((async () => Response.json({ code: "usage_unavailable" }, { status: 503 })) as typeof fetch))
+    .rejects.toMatchObject({ status: 503, code: "usage_unavailable" });
+  await expect(readWebBillingUsage((async () => new Response("bad", { status: 502 })) as typeof fetch))
+    .rejects.toMatchObject({ status: 502, code: "unavailable" });
+});
+
+test("remaining cap uses the larger of posted plus reserved and projected totals, truncated to cents", () => {
+  expect(webBillingRemaining(usage)).toBe("$9.83");
+  expect(webBillingRemaining({ ...usage, projected: "1", basePaidMicros: 0, usage: "1", reserved: "0" }))
+    .toBe("$11.00");
+  expect(webBillingRemaining({ ...usage, projected: "11.99999999" })).toBe("< $0.01");
+  expect(webBillingRemaining({ ...usage, projected: "12" })).toBe("$0.00");
+  expect(webBillingRemaining({ ...usage, projected: "13" })).toBe("$0.00");
+  expect(webBillingRemaining({ ...usage, projected: "0.99999999", basePaidMicros: 0, usage: "0", reserved: "0",
+    maximumMicros: 1_000_000 })).toBe("< $0.01");
+  expect(webBillingRemaining({ ...usage, maximumMicros: null })).toBeUndefined();
+  expect(webBillingRemaining({ ...usage, projected: "1e3" })).toBeUndefined();
+});
 
 test("Web quote cap is whole cents and finite", () => {
   expect(webBillingCapMicros("12")).toBe(12_000_000);

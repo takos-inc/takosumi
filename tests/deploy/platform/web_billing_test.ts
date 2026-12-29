@@ -16,6 +16,7 @@ const plan = {
 };
 function fixture() {
   const calls: unknown[] = [];
+  const authCalls: number[] = [];
   const env = {
     TAKOSUMI_ENVIRONMENT: "staging", TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
     TAKOSUMI_SHARED_AUTH_ORIGIN: origin, TAKOSUMI_SHARED_AUTH_ISSUER: "https://auth-staging.takos.jp",
@@ -28,7 +29,7 @@ function fixture() {
       return Response.json({ kind: "state", plan }, { headers: { "cache-control": "no-store" } });
     } },
   } as unknown as CloudflareWorkerEnv;
-  const authenticate = async () => identity;
+  const authenticate = async () => { authCalls.push(1); return identity; };
   const get = (headers: Record<string, string> = {}) => new Request(path, { headers: {
     cookie: "__Host-takosumi_rp_session=opaque", "sec-fetch-site": "same-origin",
     "x-takosumi-billing": "1", ...headers,
@@ -38,7 +39,7 @@ function fixture() {
       "sec-fetch-site": "same-origin", "x-takosumi-billing": "1", "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
-  return { env, calls, authenticate, get, post };
+  return { env, calls, authCalls, authenticate, get, post };
 }
 
 test("current browser session projects only subject, sid and exact state command", async () => {
@@ -48,6 +49,49 @@ test("current browser session projects only subject, sid and exact state command
   expect(response?.headers.get("cache-control")).toBe("no-store");
   expect(await response?.json()).toEqual({ kind: "state", plan: { ...plan, checkoutOrigin: "https://checkout.stripe.com" } });
   expect(f.calls).toEqual([{ v: 1, subject: "tsub_current", sid: "grant_current", command: { kind: "state" } }]);
+});
+
+test("usage mode returns only the restricted statement fields for the current same-origin browser session", async () => {
+  const f = fixture();
+  const detail = { ...plan, state: "current", basePaidMicros: 2_000_000, maximumMicros: 12_000_000,
+    usage: "1.25", reserved: "0.50", projected: "1.75", periodEnd: "2027-01-01T00:00:00Z",
+    active: { management: true, runtime: true }, available: [], hasPaymentMethod: true,
+    canRegisterPayment: false, cancelReviews: { runtime: "private-review" },
+    breakdown: { management: "1", runtime: "2", paidUsage: "3", payments: [] } };
+  const env = { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async (input: unknown) => {
+    f.calls.push(input);
+    return Response.json({ kind: "state", plan: detail }, { headers: { "cache-control": "no-store" } });
+  } } };
+  const response = await handlePlatformWebBillingRequest(f.get({
+    "x-takosumi-billing": "usage",
+    "user-agent": "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/143.0.0.0 Mobile Safari/537.36",
+  }), env, f.authenticate);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ kind: "usage", usage: {
+    sandbox: true, state: "current", basePaidMicros: 2_000_000, maximumMicros: 12_000_000,
+    usage: "1.25", reserved: "0.50", projected: "1.75", periodEnd: "2027-01-01T00:00:00Z",
+  } });
+  expect(f.calls).toEqual([{ v: 1, subject: "tsub_current", sid: "grant_current", command: { kind: "state" } }]);
+});
+
+test("usage mode and known webviews fail closed before authentication or private billing calls", async () => {
+  const f = fixture();
+  const invalid = [
+    f.get({ "x-takosumi-billing": "usage", origin: "https://evil.example" }),
+    f.get({ "x-takosumi-billing": "usage", origin, authorization: "Bearer mobile-token",
+      "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36" }),
+    new Request(path, { method: "POST", headers: {
+      cookie: "__Host-takosumi_rp_session=opaque", origin, "sec-fetch-site": "same-origin",
+      "x-takosumi-billing": "usage", "content-type": "application/json",
+    }, body: "{}" }),
+    f.get({ "user-agent": "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/143.0.0.0 Mobile Safari/537.36" }),
+    f.post({ kind: "payment", requestId: id }, { "user-agent": "Example WebView/1.0" }),
+    f.get({ "sec-ch-ua": '"Chromium";v="131", "Android WebView";v="131"' }),
+    f.get({ "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36", cookie: "" }),
+  ];
+  for (const request of invalid) expect((await handlePlatformWebBillingRequest(request, f.env, f.authenticate)).ok).toBe(false);
+  expect(f.authCalls).toHaveLength(0);
+  expect(f.calls).toHaveLength(0);
 });
 
 test("dashboard billing is discoverable only on a matched first-party RP with the private binding", async () => {

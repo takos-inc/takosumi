@@ -24,6 +24,8 @@ export type WebBillingPlan = {
     }[];
   };
 };
+export type WebBillingUsage = Pick<WebBillingPlan,
+  "sandbox" | "state" | "basePaidMicros" | "maximumMicros" | "usage" | "reserved" | "projected" | "periodEnd">;
 export type WebBillingQuote = {
   orderId: string; review: string; expiresAt: string; services: WebBillingService[];
   maximumMicros: number; baseMicros: number; thresholdMicros: number;
@@ -77,9 +79,7 @@ type RecordedCharges = Pick<WebBillingPlan, "basePaidMicros" | "usage">;
 
 function recordedAtoms(plan: RecordedCharges) {
   if (!micros(plan.basePaidMicros) || !decimal(plan.usage)) return undefined;
-  const [dollars, fraction = ""] = plan.usage.split(".");
-  return BigInt(plan.basePaidMicros) * 100n +
-    BigInt(dollars) * 100_000_000n + BigInt(fraction.padEnd(8, "0"));
+  return BigInt(plan.basePaidMicros) * 100n + usageAtoms(plan.usage);
 }
 
 /** Visual proportion of the cap already used. Holds affect admission only. */
@@ -119,6 +119,10 @@ function micros(value: unknown): value is number {
 }
 function decimal(value: unknown): value is string {
   return typeof value === "string" && webBillingMoney(value) !== undefined;
+}
+function canonicalIsoDate(value: unknown): value is string {
+  if (!date(value) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(value)) return false;
+  return new Date(value).toISOString().slice(0, 19) === value.slice(0, 19);
 }
 function date(value: unknown): value is string {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) &&
@@ -197,21 +201,64 @@ function validReply(value: unknown): value is WebBillingReply {
       micros(item.resources) && token(item.review));
   return false;
 }
-export async function webBillingRequest(command?: WebBillingCommand, fetchImpl: typeof fetch = fetch): Promise<WebBillingReply> {
+const WEB_BILLING_USAGE_FIELDS = [
+  "basePaidMicros", "maximumMicros", "periodEnd", "projected", "reserved", "sandbox", "state", "usage",
+] as const;
+function validWebBillingUsage(value: unknown): value is WebBillingUsage {
+  if (!object(value) || Object.keys(value).length !== WEB_BILLING_USAGE_FIELDS.length ||
+    WEB_BILLING_USAGE_FIELDS.some((field) => !Object.hasOwn(value, field))) return false;
+  return typeof value.sandbox === "boolean" && typeof value.state === "string" &&
+    ["unstarted", "current", "due", "pending", "failed", "action-required", "stopped"].includes(value.state) &&
+    micros(value.basePaidMicros) && (value.maximumMicros === null || micros(value.maximumMicros)) &&
+    decimal(value.usage) && decimal(value.reserved) && decimal(value.projected) &&
+    (value.periodEnd === null || canonicalIsoDate(value.periodEnd));
+}
+function validUsageEnvelope(value: unknown): value is { kind: "usage"; usage: WebBillingUsage } {
+  return object(value) && Object.keys(value).length === 2 && value.kind === "usage" &&
+    Object.hasOwn(value, "usage") && validWebBillingUsage(value.usage);
+}
+/** Call after validating the provider's unsigned decimal amount. */
+function usageAtoms(value: string): bigint {
+  const [whole, fraction = ""] = value.split(".");
+  return BigInt(whole) * 100_000_000n + BigInt(fraction.padEnd(8, "0"));
+}
+/** Safe headroom after both recorded and reserved use. Fractional cents are
+ * truncated, never rounded up, and a sub-cent remainder is labeled explicitly. */
+export function webBillingRemaining(usage: WebBillingUsage): string | undefined {
+  if (!validWebBillingUsage(usage) || usage.maximumMicros === null) return undefined;
+  const cap = BigInt(usage.maximumMicros) * 100n;
+  const committed = BigInt(usage.basePaidMicros) * 100n + usageAtoms(usage.usage) + usageAtoms(usage.reserved);
+  const projected = usageAtoms(usage.projected);
+  const used = committed > projected ? committed : projected;
+  const remaining = cap > used ? cap - used : 0n;
+  if (remaining > 0n && remaining < 1_000_000n) return "< $0.01";
+  const cents = remaining / 1_000_000n;
+  return `$${(cents / 100n).toLocaleString("en-US")}.${(cents % 100n).toString().padStart(2, "0")}`;
+}
+async function webBillingResponse(fetchImpl: typeof fetch, headers: HeadersInit, command?: WebBillingCommand): Promise<Response> {
   const response = await fetchImpl("/__takosumi/platform/web-billing", {
     method: command ? "POST" : "GET", credentials: "same-origin", cache: "no-store",
     redirect: "error", referrerPolicy: "strict-origin",
-    headers: { "X-Takosumi-Billing": "1", ...(command ? { "Content-Type": "application/json" } : {}) },
+    headers,
     ...(command ? { body: JSON.stringify(command) } : {}),
   });
-  if (!response.ok) {
-    let code = "unavailable";
-    try {
-      const data: unknown = await response.json();
-      if (object(data) && typeof data.code === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(data.code)) code = data.code;
-    } catch { /* safe generic failure */ }
-    throw new WebBillingError(response.status, code);
-  }
+  if (response.ok) return response;
+  let code = "unavailable";
+  try {
+    const data: unknown = await response.json();
+    if (object(data) && typeof data.code === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(data.code)) code = data.code;
+  } catch { /* safe generic failure */ }
+  throw new WebBillingError(response.status, code);
+}
+export async function readWebBillingUsage(fetchImpl: typeof fetch = fetch): Promise<WebBillingUsage> {
+  const response = await webBillingResponse(fetchImpl, { "X-Takosumi-Billing": "usage" });
+  const value: unknown = await response.json();
+  if (!validUsageEnvelope(value)) throw new WebBillingError(503, "invalid_response");
+  return value.usage;
+}
+export async function webBillingRequest(command?: WebBillingCommand, fetchImpl: typeof fetch = fetch): Promise<WebBillingReply> {
+  const response = await webBillingResponse(fetchImpl,
+    { "X-Takosumi-Billing": "1", ...(command ? { "Content-Type": "application/json" } : {}) }, command);
   const value: unknown = await response.json();
   if (!validReply(value) ||
     (value.kind === "payment-review" && (command?.kind !== value.kind ||

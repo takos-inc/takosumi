@@ -137,6 +137,14 @@ function safeReply(value: unknown, requested: WebBillingCommand, accountOrigin: 
 
 /** A UI hint only. Never treat a discovery flag as session or spending authority. */
 export const WEB_BILLING_CAPABILITY = "takosumi.web-billing.v1";
+
+/** In-app webviews are presentation-restricted. These markers grant no authority. */
+function knownBillingWebView(request: Request): boolean {
+  const userAgent = request.headers.get("user-agent") ?? "";
+  const brands = request.headers.get("sec-ch-ua") ?? "";
+  return /\b(?:wv|webview)\b/iu.test(userAgent) || /\bandroid\s+webview\b/iu.test(brands);
+}
+
 export function webBillingAccountOrigin(origin: string, env: CloudflareWorkerEnv): string | undefined {
   const account = env.TAKOSUMI_ENVIRONMENT === "staging"
     ? new URL(AUTH_STAGING_PUBLIC_CLIENTS[0].redirectUris[0]).origin
@@ -168,7 +176,10 @@ export async function handlePlatformWebBillingRequest(
   if (!binding || !expectedAccount || !checkoutOrigin) return fail(404, "not_found");
   if (url.search || url.hash) return fail(400, "invalid_request");
   if (request.method !== "GET" && request.method !== "POST") return fail(400, "invalid_request");
-  if (request.headers.get("x-takosumi-billing") !== "1" ||
+  const billingMode = request.headers.get("x-takosumi-billing");
+  if ((billingMode !== "1" && billingMode !== "usage") ||
+    (billingMode === "usage" && request.method !== "GET") ||
+    (billingMode === "1" && knownBillingWebView(request)) ||
     request.headers.get("sec-fetch-site") !== "same-origin" || !request.headers.get("cookie") ||
     request.headers.has("authorization") || request.headers.has("proxy-authorization") ||
     request.headers.has("x-takosumi-account-session") || request.headers.has("x-api-key") ||
@@ -211,6 +222,20 @@ export async function handlePlatformWebBillingRequest(
     const maxReplyBytes = parsed.kind === "quote" || parsed.kind === "state" ? 131_072 : parsed.kind === "resume-options" ? 65_536 : 16_384;
     const reply = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBody(response, request.signal, maxReplyBytes)));
     if (!safeReply(reply, parsed, expectedAccount, checkoutOrigin)) return fail(503, "billing_unavailable");
+    if (billingMode === "usage") {
+      if (reply.kind !== "state") return fail(503, "billing_unavailable");
+      const plan = reply.plan;
+      return Response.json({ kind: "usage", usage: {
+        sandbox: plan.sandbox,
+        state: plan.state,
+        basePaidMicros: plan.basePaidMicros,
+        maximumMicros: plan.maximumMicros,
+        usage: plan.usage,
+        reserved: plan.reserved,
+        projected: plan.projected,
+        periodEnd: plan.periodEnd,
+      } }, { headers });
+    }
     // The payment reply cannot choose its own redirect policy. Send only the
     // public origin from the matched operator configuration on the state read.
     return Response.json(reply.kind === "state"

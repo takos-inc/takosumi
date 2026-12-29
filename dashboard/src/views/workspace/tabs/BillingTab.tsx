@@ -79,8 +79,8 @@ import { friendlyError } from "../../../lib/error-copy-core.ts";
 import { useLazyChunkError } from "../../../lib/lazy-chunk-error.ts";
 import { routeModule } from "../../../lib/route-module.ts";
 import ManagementUsage from "../../account/components/ManagementUsage.tsx";
-import WebBillingPanel from "./WebBillingPanel.tsx";
-import { billingReadOnly } from "../../account/lib/billing-display.ts";
+import WebBillingPanel, { ReadOnlyBillingUsage } from "./WebBillingPanel.tsx";
+import { billingReadOnly, personalBillingAvailable } from "../../account/lib/billing-display.ts";
 import RelativeTime from "../../account/components/RelativeTime.tsx";
 import {
   quotaBalance,
@@ -377,12 +377,13 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     billing.error ? undefined : settledOrUndefined(billing),
   );
   const mode = createMemo(() => current()?.settings.mode ?? "disabled");
-  const readOnly = billingReadOnly();
+  const readOnly = createMemo(() => billingReadOnly());
   const [nativeBillingState, setNativeBillingState] = createSignal<"pending" | "ready" | "absent">("pending");
-  const webBillingEnabled = () => !readOnly && !props.workspaceId && !commercialBillingEnabled() &&
+  const usageOnly = () => !props.workspaceId && readOnly() && personalBillingAvailable();
+  const webBillingEnabled = () => !readOnly() && !props.workspaceId && !commercialBillingEnabled() &&
     hasPlatformExtensionCapability("takosumi.web-billing.v1") &&
     !!runtimeStandaloneAccountOrigin();
-  const nativeAccount = () => webBillingEnabled() && nativeBillingState() !== "absent";
+  const nativeAccount = () => (webBillingEnabled() || usageOnly()) && nativeBillingState() !== "absent";
   const [showCloudUsage, setShowCloudUsage] = createSignal(
     typeof window !== "undefined" && window.location.hash === "#cloud-usage",
   );
@@ -392,7 +393,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     const hint = new URLSearchParams(window.location.search).get("intent");
     return hint === "management" || hint === "runtime" || hint === "both" ? hint : undefined;
   };
-  const configuredContributions = createMemo(() => readOnly ? [] :
+  const configuredContributions = createMemo(() => readOnly() ? [] :
     platformContributionsForSlot(readyOrUndefined(contributions), "workspace.billing"),
   );
   /** Billing is readable by the workspace's owners and admins only. */
@@ -656,7 +657,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   }
 
   const mayMountCommercialBilling = () =>
-    !readOnly && hasPlatformExtensionCapability("billing.commercial.v1");
+    !readOnly() && hasPlatformExtensionCapability("billing.commercial.v1");
   const activeCommercialKeys = createMemo<readonly string[]>(() => {
     if (!commercialBillingEnabled()) return [];
     const workspace = readyOrUndefined(billingWorkspace);
@@ -923,6 +924,9 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
           </Button>
         </Toast>
       </Show>
+      <Show when={usageOnly()}>
+        <ReadOnlyBillingUsage onAvailability={available => setNativeBillingState(available ? "ready" : "absent")} />
+      </Show>
       <Show when={webBillingEnabled() && runtimeStandaloneAccountOrigin()}>{origin => (
         <WebBillingPanel accountOrigin={origin()} intent={webBillingIntent()}
           onAvailability={available => setNativeBillingState(available ? "ready" : "absent")}
@@ -1027,7 +1031,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       </Show>
 
       <Show when={!aboveHistoryPending()}>
-        <Show when={!readOnly && !props.workspaceId && !commercialBillingEnabled() &&
+        <Show when={!readOnly() && !props.workspaceId && !commercialBillingEnabled() &&
           (!webBillingEnabled() || nativeBillingState() === "absent") && runtimeStandaloneAccountOrigin()}>
           {(origin) => (
             <section class="tg-card usage-standalone-billing" aria-label={t("billing.standalone.title")}>
@@ -1059,7 +1063,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
         <Show when={!props.workspaceId}>
           <ManagementUsage
             quota={runQuota()}
-            readOnly={readOnly}
+            readOnly={readOnly()}
             webBillingActive={nativeAccount()}
             accountGateway={nativeAccount() ? undefined : accountGateway()}
             ownedWorkspace={readyOrUndefined(hostedBillingWorkspace)}

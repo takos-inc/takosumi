@@ -3,6 +3,7 @@ import { ChevronDown, RefreshCw } from "lucide-solid";
 import { formatDate, formatDateTime, t, type MessageKey } from "../../../i18n/index.ts";
 import { formatUsdMicros } from "../../../lib/billing-format.ts";
 import {
+  readWebBillingUsage, webBillingRemaining, type WebBillingUsage,
   WebBillingError, recordedBillingShare, recordedBillingTotal, webBillingCapInput, webBillingCapMicros, webBillingMoney,
   webBillingPaymentUrl, webBillingRequest, webBillingRequestId,
   type WebBillingPlan, type WebBillingQuote, type WebBillingRate, type WebBillingService, type WebPaymentReview,
@@ -114,6 +115,96 @@ function errorKey(error: unknown): string {
     if (error.status === 429) return "billing.web.error.busy";
   }
   return "billing.web.error.unavailable";
+}
+
+/** Shared amounts, without checkout controls or service links. */
+function BillingTotals(props: { usage: WebBillingUsage }) {
+  const share = () => recordedBillingShare(props.usage);
+  return (
+    <>
+      <div class="web-billing-primary">
+        <span>{t("billing.web.projected")}</span>
+        <strong>{recordedBillingTotal(props.usage)?.headline ?? t("billing.web.unknown")}</strong>
+      </div>
+      <div class="web-billing-cap-current">
+        <span>{t("billing.web.cap")}</span>
+        <strong>{props.usage.maximumMicros === null ? t("billing.web.notSet") : formatUsdMicros(props.usage.maximumMicros)}</strong>
+      </div>
+      <Show when={share() !== undefined}>
+        <div class="web-billing-meter" aria-hidden="true">
+          <span style={{ width: `${(share() ?? 0) * 100}%` }} />
+        </div>
+      </Show>
+      <Show when={props.usage.periodEnd}>{end => (
+        <p class="web-billing-period">{t("billing.web.period", { date: formatDate(end()) })}</p>
+      )}</Show>
+    </>
+  );
+}
+
+/** The store app never mounts checkout or processes a payment return. */
+export function ReadOnlyBillingUsage(props: { onAvailability: (available: boolean) => void }) {
+  const [usage, setUsage] = createSignal<WebBillingUsage>();
+  const [loading, setLoading] = createSignal(false);
+  const [error, setError] = createSignal<string>();
+  const current = currentSessionCheck();
+  let alive = true;
+  async function refresh() {
+    if (loading() || !alive || !current()) return;
+    setLoading(true);
+    setError(undefined);
+    try {
+      const snapshot = await readWebBillingUsage();
+      if (!alive || !current()) return;
+      setUsage(snapshot);
+      props.onAvailability(true);
+    } catch (reason) {
+      if (!alive || !current()) return;
+      setUsage(undefined);
+      if (reason instanceof WebBillingError && reason.status === 404) props.onAvailability(false);
+      else setError(errorKey(reason));
+    } finally {
+      if (alive) setLoading(false);
+    }
+  }
+  onMount(() => { void refresh(); });
+  onCleanup(() => { alive = false; });
+  return (
+    <Show when={usage() || loading() || error()}>
+      <section class="web-billing" aria-labelledby="web-usage-title" data-testid="web-usage" aria-busy={loading()}>
+        <header class="web-billing-head">
+          <h2 id="web-usage-title">Takoserver</h2>
+          <Show when={usage()}>{snapshot => (
+            <span class="web-billing-status" data-status={snapshot().state}>
+              {t(contractStatus[snapshot().state])}
+              <Show when={snapshot().sandbox}> · {t("billing.web.sandbox")}</Show>
+            </span>
+          )}</Show>
+          <button type="button" class="web-billing-refresh" disabled={loading()}
+            title={t("billing.web.refresh")} aria-label={t("billing.web.refresh")} onClick={() => void refresh()}>
+            <RefreshCw size={16} aria-hidden="true" />
+          </button>
+        </header>
+        <Show when={loading() && !usage()}><p class="web-billing-muted">{t("billing.web.loading")}</p></Show>
+        <Show when={error()}>{key => <p class="web-billing-error" role="alert">{t(key() as MessageKey)}</p>}</Show>
+        <Show when={usage()}>{snapshot => (
+          <Show when={snapshot().state !== "unstarted" || snapshot().maximumMicros !== null}>
+            <div class="web-billing-summary" aria-label={t("billing.web.summary")}>
+              <BillingTotals usage={snapshot()} />
+              <Show when={snapshot().state === "current" && webBillingRemaining(snapshot())}>{remaining => (
+                <p class="web-billing-period">{t("billing.web.remaining", { amount: remaining() })}</p>
+              )}</Show>
+            </div>
+            <Show when={!/^0(?:\.0+)?$/u.test(snapshot().reserved)}>
+              <p class="web-billing-muted">{t("billing.web.reserved", {
+                amount: webBillingMoney(snapshot().reserved) ?? t("billing.web.unknown"),
+              })}</p>
+            </Show>
+          </Show>
+        )}</Show>
+      </section>
+    </Show>
+  );
 }
 
 export default function WebBillingPanel(props: {
@@ -475,22 +566,7 @@ export default function WebBillingPanel(props: {
           <>
             <Show when={!quote() && !isNew(current())}>
               <div class="web-billing-summary" aria-label={t("billing.web.summary")}>
-                <div class="web-billing-primary">
-                  <span>{t("billing.web.projected")}</span>
-                  <strong>{recorded()?.headline ?? t("billing.web.unknown")}</strong>
-                </div>
-                <div class="web-billing-cap-current">
-                  <span>{t("billing.web.cap")}</span>
-                  <strong>{current().maximumMicros === null ? t("billing.web.notSet") : formatUsdMicros(current().maximumMicros!)}</strong>
-                </div>
-                <Show when={recordedBillingShare(current()) !== undefined}>
-                  <div class="web-billing-meter" aria-hidden="true">
-                    <span style={{ width: `${(recordedBillingShare(current()) ?? 0) * 100}%` }} />
-                  </div>
-                </Show>
-                <Show when={current().periodEnd}>{end => (
-                  <p class="web-billing-period">{t("billing.web.period", { date: formatDate(end()) })}</p>
-                )}</Show>
+                <BillingTotals usage={current()} />
                 <Show when={current().breakdown || current().basePaidMicros > 0 || current().usage !== "0"}>
                   <details class="web-billing-breakdown">
                     <summary>{t("billing.web.breakdown")}<ChevronDown size={17} aria-hidden="true" /></summary>

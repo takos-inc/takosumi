@@ -33,8 +33,8 @@ import {
   themePreference,
   type ThemePreference,
 } from "../../../../lib/theme.ts";
-import { dashboardDocsHref, hasPlatformExtensionCapability, isTakosEmbeddedRuntime } from "../../../../lib/runtime-capabilities.ts";
-import { billingReadOnly } from "../../lib/billing-display.ts";
+import { dashboardDocsHref } from "../../../../lib/runtime-capabilities.ts";
+import { personalBillingAvailable } from "../../lib/billing-display.ts";
 import { appOwnershipAvailable } from "../../../../lib/control-api-core.ts";
 import { readyOrUndefined } from "../../../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../../../lib/workspace-state.ts";
@@ -189,8 +189,7 @@ export default function UserMenuPopover(props: UserMenuPopoverProps) {
     nav("/sign-in", { replace: true });
   };
 
-  const showUsage = () => !isTakosEmbeddedRuntime() && !billingReadOnly() &&
-    hasPlatformExtensionCapability("takosumi.web-billing.v1");
+  const showUsage = personalBillingAvailable;
   const onUsage = () => location.pathname === "/account/usage" || location.pathname === "/account/billing";
   return (
     <div
