@@ -862,6 +862,37 @@ async function readRunnerPreference(ctx: ControlDispatchContext, workspaceId?: s
   return store.readRunnerPreference(ctx.session.subject, workspaceId);
 }
 
+type CustomerPreparation = NonNullable<StoredGitInstallPlan["customerPreparationConsent"]>;
+
+/** The saved preference and the granted execution scope are independent. */
+function customerPreferenceWorkspace(consent: CustomerPreparation, workspaceId: string) {
+  return consent.scope === "account" || consent.preferenceScope === "account" ? undefined : workspaceId;
+}
+
+/** A read can expose the current destination, never consent, a Workspace selector or a new namespace. */
+async function reviewCustomerRegistration(
+  ctx: ControlDispatchContext, workspaceId: string | undefined, runnerProfileId: string,
+  runnerPreferenceRevision: number,
+): Promise<NonNullable<ListOpenGitInstallPlansResponse["customerExecutionRegistration"]> | null> {
+  try {
+    const personal = workspaceId === undefined
+      ? await personalResourceNamespace(ctx.operations, ctx.store, ctx.session, false) : undefined;
+    const registration = await currentCustomerRunnerAdmission(ctx.operations, ctx.session.subject,
+      personal ? { personalInstallWorkspaceId: personal.id } : { workspaceId }, runnerProfileId);
+    if (registration.kind !== "required") return null;
+    if (registration.registrationWorkspaceId !== undefined && workspaceId === undefined &&
+      (!personal || registration.registrationWorkspaceId !== personal.id ||
+        !await personalReviewWorkspaceIsOwned(ctx, personal.id) ||
+        await recheckRunnerSettingsAccess(ctx, personal.id))) return null;
+    const { registrationId, registrationRevision, connectionId, connectionRevision } = registration;
+    return { runnerProfileId, runnerPreferenceRevision, registrationId, registrationRevision,
+      connectionId, connectionRevision };
+  } catch {
+    // A broken registration must not make it impossible to repair settings.
+    return null;
+  }
+}
+
 // Pricing is scoped to a fresh settings read. A new app must not depend on
 // enumerating, materializing or quoting any previously started installation.
 async function installRunnerSettings(
@@ -873,6 +904,7 @@ async function installRunnerSettings(
   let catalog: Awaited<ReturnType<typeof selectableRunners>>;
   let preference;
   let defaultRunnerAvailable;
+  let customerExecutionRegistration: ListOpenGitInstallPlansResponse["customerExecutionRegistration"];
   let runnerExecutionReviews: Readonly<Record<string, OperatorInstallExecutionReview>> | undefined;
   if (canUseRunnerPreference(ctx)) {
     try {
@@ -893,6 +925,9 @@ async function installRunnerSettings(
       defaultRunnerAvailable = ctx.operations.defaultInstallRunnerAvailable?.(ctx.session.subject);
       const quoteIds = (catalog.operatorIds ?? []).filter((item) => !selectedOnly || item === id);
       runnerExecutionReviews = await operatorExecutionReviews(ctx, workspaceId, quoteIds);
+      if (id && catalog.customerIds?.includes(id)) {
+        customerExecutionRegistration = await reviewCustomerRegistration(ctx, workspaceId, id, saved.revision);
+      }
       const stale = await recheckRunnerSettingsAccess(ctx, workspaceId);
       if (stale) return stale;
     } catch {
@@ -908,6 +943,7 @@ async function installRunnerSettings(
     ...(images ? { runnerImages: images } : {}),
     ...(operatorIds?.length ? { operatorRunnerProfileIds: operatorIds } : {}),
     ...(customerIds?.length ? { customerApprovalRequiredProfileIds: customerIds } : {}),
+    ...(customerExecutionRegistration === undefined ? {} : { customerExecutionRegistration }),
     ...(runnerExecutionReviews ? { runnerExecutionReviews } : {}),
   };
 }
@@ -1102,6 +1138,7 @@ async function assertCustomerPlanApplyCurrent(
     preparation.workspaceId !== plan.workspaceId || preparation.runnerProfileId !== selected ||
     approval.actorAccountId !== plan.actorSubject || approval.workspaceId !== plan.workspaceId ||
     approval.runnerProfileId !== selected || approval.scope !== preparation.scope ||
+    approval.preferenceScope !== preparation.preferenceScope ||
     approval.capsuleId !== deterministicInitialCapsuleId(plan.id) ||
     approval.planRunId !== deterministicPlanRunId(plan.id)) {
     throw permanent("customer_execution_consent_required", "Confirm the customer cloud execution cost before installing.");
@@ -1113,14 +1150,15 @@ async function assertCustomerPlanApplyCurrent(
     approval.connectionRevision !== preparation.connectionRevision) {
     throw permanent("customer_execution_consent_changed", "The registered execution destination changed.");
   }
-  if (preparation.scope === "account") {
+  const preferenceWorkspaceId = customerPreferenceWorkspace(preparation, plan.workspaceId);
+  if (preferenceWorkspaceId === undefined) {
     const workspace = await operations.workspaces.getWorkspace(plan.workspaceId);
-    if (workspace.type !== "personal" || workspace.ownerUserId !== plan.actorSubject || workspace.archivedAt) {
+    if (workspace.id !== plan.workspaceId || workspace.type !== "personal" ||
+      workspace.ownerUserId !== plan.actorSubject || workspace.archivedAt) {
       throw permanent("customer_execution_consent_changed", "The personal execution scope changed.");
     }
   }
-  const preference = await operations.gitInstallPlans.readRunnerPreference(plan.actorSubject,
-    preparation.scope === "account" ? undefined : plan.workspaceId);
+  const preference = await operations.gitInstallPlans.readRunnerPreference(plan.actorSubject, preferenceWorkspaceId);
   if (preference.runnerProfileId !== selected ||
     preference.revision !== preparation.runnerPreferenceRevision) {
     throw permanent("runner_preference_conflict", "Runner settings changed after customer execution consent.");
@@ -1259,10 +1297,11 @@ async function confirmCustomerPlanApplyConsent(
       "Confirm the external cloud execution cost before installing.", 409, ctx.request);
   }
   const reviewWorkspaceId = preparation.scope === "account" ? undefined : plan.workspaceId;
-  if (preparation.scope === "account" && !await personalReviewWorkspaceIsOwned(ctx, plan.workspaceId)) {
+  const preferenceWorkspaceId = customerPreferenceWorkspace(preparation, plan.workspaceId);
+  if (preferenceWorkspaceId === undefined && !await personalReviewWorkspaceIsOwned(ctx, plan.workspaceId)) {
     return errorJson("forbidden", "The personal install namespace changed.", 403, ctx.request);
   }
-  const preference = await readRunnerPreference(ctx, reviewWorkspaceId);
+  const preference = await readRunnerPreference(ctx, preferenceWorkspaceId);
   if (!preference || preference.runnerProfileId !== preparation.runnerProfileId ||
     preference.revision !== preparation.runnerPreferenceRevision) {
     return errorJson("runner_preference_conflict", "Reload Runner settings before installing.", 409, ctx.request);
@@ -1327,8 +1366,8 @@ async function personalReviewWorkspaceIsOwned(
 ): Promise<boolean> {
   try {
     const workspace = await ctx.operations.workspaces.getWorkspace(workspaceId);
-    return workspace.type === "personal" && workspace.ownerUserId === ctx.session.subject &&
-      !workspace.archivedAt;
+    return workspace.id === workspaceId && workspace.type === "personal" &&
+      workspace.ownerUserId === ctx.session.subject && !workspace.archivedAt;
   } catch {
     return false;
   }
@@ -1534,7 +1573,8 @@ async function customerPreparationAtCreate(
   try {
     admission = await currentCustomerRunnerAdmission(
       ctx.operations, ctx.session.subject,
-      reviewWorkspaceId ? { workspaceId: reviewWorkspaceId } : {}, selected,
+      accountInstall && canUseRunnerPreference(ctx) ? { personalInstallWorkspaceId: workspaceId } :
+        { workspaceId: reviewWorkspaceId }, selected,
     );
   } catch {
     return errorJson("runner_registration_unavailable", "Reload the current execution destination.", 503, ctx.request);
@@ -1558,9 +1598,11 @@ async function customerPreparationAtCreate(
   if (!customerConsentMatches(consent, admission, selected, preference.revision)) {
     return errorJson("customer_execution_consent_changed", "The registered execution destination changed.", 409, ctx.request);
   }
-  const denied = await recheckRunnerSettingsAccess(ctx, reviewWorkspaceId);
+  const denied = await recheckRunnerSettingsAccess(ctx, admission.registrationWorkspaceId);
   if (denied) return denied;
-  return { phase: "source_preparation", scope: accountInstall ? "account" : "workspace",
+  const scoped = admission.registrationWorkspaceId !== undefined;
+  return { phase: "source_preparation", scope: scoped ? "workspace" : "account",
+    ...(scoped && accountInstall ? { preferenceScope: "account" as const } : {}),
     actorAccountId: ctx.session.subject, workspaceId, runnerProfileId: selected,
     runnerPreferenceRevision: preference.revision,
     registrationId: admission.registrationId,
@@ -1640,10 +1682,11 @@ async function assertCustomerPreparationCurrent(
     ctx.session.subject !== plan.actorSubject || !canUseRunnerPreference(ctx)) {
     throw permanent("customer_execution_consent_required", "Confirm the customer cloud execution cost before preparing.");
   }
-  if (consent.scope === "account" && !await personalReviewWorkspaceIsOwned(ctx, plan.workspaceId)) {
+  const preferenceWorkspaceId = customerPreferenceWorkspace(consent, plan.workspaceId);
+  if (preferenceWorkspaceId === undefined && !await personalReviewWorkspaceIsOwned(ctx, plan.workspaceId)) {
     throw permanent("customer_execution_consent_changed", "The personal execution scope changed.");
   }
-  const preference = await readRunnerPreference(ctx, reviewWorkspaceId);
+  const preference = await readRunnerPreference(ctx, preferenceWorkspaceId);
   if (!preference || preference.runnerProfileId !== selected ||
     preference.revision !== consent.runnerPreferenceRevision) {
     throw permanent("runner_preference_conflict", "Runner settings changed after customer execution consent.");

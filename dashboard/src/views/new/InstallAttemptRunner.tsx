@@ -53,8 +53,7 @@ import type { useTabBrowse } from "../../lib/tab-browse.ts";
 import { listAuthorizedUiSurfaces } from "../../lib/ui-surface-interfaces.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
-import { readRunnerRegistrations } from "../../lib/control-api-runner-registrations.ts";
-import { customerRunnerConsent, executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
+import { currentCustomerRunnerConsent, executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
 import {
   attemptProblemKey,
   INSTALL_SCREEN_STAGES,
@@ -410,7 +409,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
   };
   const [customerReview, setCustomerReview] = createSignal<{
     readonly key: string; readonly label: string;
-    readonly consent: NonNullable<ReturnType<typeof customerRunnerConsent>> & { readonly runnerPreferenceRevision: number };
+    readonly consent: NonNullable<Awaited<ReturnType<typeof currentCustomerRunnerConsent>>>;
   }>();
   const [customerReviewProblem, setCustomerReviewProblem] = createSignal<string>();
   const [customerReviewBusy, setCustomerReviewBusy] = createSignal(false);
@@ -420,23 +419,24 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     const current = plan();
     const profileId = current?.options.runnerProfileId;
     const key = pendingCustomerReviewKey();
-    if (!current || !profileId || !key || customerReviewBusy() || !props.sameSession()) return;
+    if (!current || !profileId || !key || customerReviewBusy() || !props.sameSession() ||
+      (approve && billingReadOnly())) return;
     setCustomerReviewBusy(true);
     setCustomerReviewProblem(undefined);
     const isCurrent = () => !disposed && props.sameSession() && pendingCustomerReviewKey() === key;
     try {
       const workspaceId = current.workspaceId || undefined;
       const settings = await readInstallRunnerSettings(workspaceId, { isCurrent });
-      const registrations = await readRunnerRegistrations(settings.registrationWorkspaceId, { isCurrent });
       if (!isCurrent()) return;
       const decision = installExecutionDecision(profileId, settings);
-      const consent = customerRunnerConsent(profileId, settings.registrationWorkspaceId, registrations);
+      const consent = await currentCustomerRunnerConsent(profileId, settings, { isCurrent });
+      if (!isCurrent()) return;
       if (decision.kind !== "customer" || !decision.approvalRequired || !consent) {
         setCustomerReview(undefined);
         setCustomerReviewProblem(decision.kind === "blocked" ? decision.reason : "unavailable");
         return;
       }
-      const next = { key, label: decision.label, consent: { ...consent, runnerPreferenceRevision: decision.revision } };
+      const next = { key, label: decision.label, consent };
       const displayed = customerReview();
       setCustomerReview(next);
       if (!approve) return;
@@ -445,6 +445,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
         setCustomerReviewProblem("review_changed");
         return;
       }
+      if (billingReadOnly()) return;
       await attempt.confirmCustomerReplacement(next.consent);
     } catch {
       if (isCurrent()) setCustomerReviewProblem("unavailable");
@@ -610,7 +611,8 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
           <Match when={attempt.customerReplacementPending()}>
             <section class="iv-workbench" data-testid="install-customer-replacement-review">
               <h2 data-stage-heading tabindex="-1">{t("installStore.runnerCustomerRetryTitle")}</h2>
-              <Show when={customerReview()} fallback={<p role="status">{t("installStore.executionChecking")}</p>}>
+              <Show when={customerReview()} fallback={customerReviewProblem() ? null :
+                <p role="status">{t("installStore.executionChecking")}</p>}>
                 {(review) => <>
                   <p>{t("installStore.runnerProfile")} · <bdi>{review().label}</bdi></p>
                   <p>{t("installStore.runnerCustomerCost")}</p>

@@ -319,6 +319,32 @@ test("the install page asks for the current choice without sending a profile or 
   ]);
 });
 
+test("account settings accept only the selected, revision-bound customer registration", async () => {
+  const registration = { runnerProfileId: "cloud", runnerPreferenceRevision: 7,
+    registrationId: "registration_1", registrationRevision: 3, connectionId: "connection_1",
+    connectionRevision: `sha256:${"a".repeat(64)}` };
+  const response = { runnerProfileIds: ["cloud"], runnerConnectionNames: { cloud: "My cloud" },
+    customerApprovalRequiredProfileIds: ["cloud"], runnerPreference: { revision: 7, runnerProfileId: "cloud" },
+    customerExecutionRegistration: registration };
+  const calls = record(() => response);
+  expect((await readInstallRunnerSettings(undefined, {}, "current")).customerExecutionRegistration).toEqual(registration);
+  expect(calls.map(call => call.url)).toEqual(["/api/v1/install-plans/runner-preference?selection=current"]);
+  record(() => ({ ...response, customerExecutionRegistration: null }));
+  expect((await readInstallRunnerSettings(undefined, {}, "current")).customerExecutionRegistration).toBeNull();
+  record(() => ({ ...response, customerExecutionRegistration: undefined }));
+  expect((await readInstallRunnerSettings(undefined, {}, "current")).customerExecutionRegistration).toBeUndefined();
+  for (const bad of [
+    { ...registration, runnerPreferenceRevision: 6 },
+    { ...registration, runnerProfileId: "other" },
+    { ...registration, connectionRevision: "not-a-digest" },
+    { ...registration, registrationRevision: 0 },
+    { ...registration, acceptedCustomerComputeCost: true },
+  ]) {
+    record(() => ({ ...response, customerExecutionRegistration: bad }));
+    await expect(readInstallRunnerSettings(undefined, {}, "current")).rejects.toThrow("Invalid Runner registration");
+  }
+});
+
 test("collapsed account settings never guess a legacy Workspace or enumerate memberships", async () => {
   const calls: string[] = [];
   globalThis.fetch = (async input => {

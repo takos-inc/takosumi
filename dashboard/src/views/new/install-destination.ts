@@ -30,8 +30,36 @@ export function installExecutionDecision(id: string, settings: InstallRunnerSett
       ...(review.totalInstallMaximumMicros === 200_000 ? { totalInstallMaximumMicros: 200_000 } : {}) };
   }
   if (!profile.connectionName) return { kind: "blocked", reason: "unavailable" };
+  if (settings!.customerApprovalRequiredProfileIds?.includes(id) === true &&
+    settings!.customerExecutionRegistration !== undefined &&
+    (!settings!.customerExecutionRegistration ||
+      settings!.customerExecutionRegistration.runnerProfileId !== id ||
+      settings!.customerExecutionRegistration.runnerPreferenceRevision !== revision)) {
+    return { kind: "blocked", reason: "unavailable" };
+  }
   return { kind: "customer", id, revision, label,
     approvalRequired: settings!.customerApprovalRequiredProfileIds?.includes(id) === true };
+}
+
+/** A current server returns the exact registration without accepting its cost.
+ * Only an older server can require the existing same-scope catalog read. */
+export async function currentCustomerRunnerConsent(
+  profileId: string,
+  settings: InstallRunnerSettings,
+  scope: { readonly isCurrent?: () => boolean; readonly signal?: AbortSignal } = {},
+): Promise<(NonNullable<ReturnType<typeof customerRunnerConsent>> & { readonly runnerPreferenceRevision: number }) | undefined> {
+  const decision = installExecutionDecision(profileId, settings);
+  if (decision.kind !== "customer" || !decision.approvalRequired) return undefined;
+  if (settings.customerExecutionRegistration !== undefined) {
+    const registration = settings.customerExecutionRegistration;
+    if (!registration || registration.runnerProfileId !== profileId ||
+      registration.runnerPreferenceRevision !== decision.revision) return undefined;
+    return { ...registration, acceptedCustomerComputeCost: true };
+  }
+  const { readRunnerRegistrations } = await import("../../lib/control-api-runner-registrations.ts");
+  const catalog = await readRunnerRegistrations(settings.registrationWorkspaceId, scope);
+  const consent = customerRunnerConsent(profileId, settings.registrationWorkspaceId, catalog);
+  return consent ? { ...consent, runnerPreferenceRevision: decision.revision } : undefined;
 }
 
 /** The browser only echoes a current, exact registration. The server rechecks it before work. */

@@ -4812,21 +4812,21 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
           id: "pc_customer_consent", displayName: "Cloudflare app destination", status: "verified" }],
       });
+      await useWebBilling(page);
       const connectionRevision = `sha256:${"a".repeat(64)}`;
-      const imageDigest = `sha256:${"b".repeat(64)}`;
       let registrationRevision = 3;
       const posted: unknown[] = [];
       await routeRunnerPreferenceRead(page, route =>
         route.fulfill({ json: { installPlans: [], runnerProfileIds: ["mine"],
           customerApprovalRequiredProfileIds: ["mine"], runnerConnectionNames: { mine: "My cloud" },
-          runnerPreference: { revision: 2, runnerProfileId: "mine" } } }));
-      await page.route(url => url.pathname === "/api/v1/runner-registrations", route => route.fulfill({ json: {
-        options: [{ hostOptionId: "cloud", connectionId: "conn", connectionName: "My cloud",
-          destinationLabel: "Containers", providerSource: "cloudflare/cloudflare",
-          standardImageDigest: imageDigest, expectedConnectionRevision: connectionRevision, costOwner: "customer" }],
-        registrations: [{ id: "reg", profileId: "mine", connectionId: "conn", hostOptionId: "cloud",
-          destinationLabel: "Containers", imageDigest, revision: registrationRevision, status: "active" }],
-      } }));
+          runnerPreference: { revision: 2, runnerProfileId: "mine" },
+          customerExecutionRegistration: { runnerProfileId: "mine", runnerPreferenceRevision: 2,
+            registrationId: "reg", registrationRevision, connectionId: "conn", connectionRevision } } }));
+      let registrationReads = 0;
+      await page.route(url => url.pathname === "/api/v1/runner-registrations", route => {
+        if (route.request().method() === "GET") registrationReads++;
+        return route.fulfill({ status: 500, json: { error: "customer install uses account settings projection" } });
+      });
       await page.route("**/api/v1/install-plans", route => {
         if (route.request().method() !== "POST") return route.fallback();
         posted.push(route.request().postDataJSON());
@@ -4843,6 +4843,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(start).toBeEnabled();
       await start.click();
       await expect.poll(() => posted.length).toBe(1);
+      expect(registrationReads).toBe(0);
       expect(posted[0]).toMatchObject({ customerExecutionConsent: {
         runnerProfileId: "mine", runnerPreferenceRevision: 2, registrationId: "reg",
         registrationRevision: 3, connectionId: "conn", connectionRevision,
@@ -4870,6 +4871,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const replacement = page.getByTestId("install-customer-replacement-review");
       await expect(replacement).toContainText("My cloud");
       expect(posted).toHaveLength(1);
+      expect(registrationReads).toBe(0);
       registrationRevision = 4;
       await replacement.getByRole("button", { name: "Retry on this destination" }).click();
       await expect(replacement).toContainText("changed");
@@ -4879,7 +4881,138 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(posted[1]).toMatchObject({ customerExecutionConsent: {
         registrationRevision: 4, acceptedCustomerComputeCost: true,
       } });
+      expect(registrationReads).toBe(0);
     });
+
+    test("legacy customer settings still use the same-scope registration catalog", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "customer", customerApprovalRequired: true,
+        connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+          id: "pc_customer_consent", displayName: "Cloudflare app destination", status: "verified" }],
+      });
+      await useWebBilling(page);
+      const connectionRevision = `sha256:${"f".repeat(64)}`;
+      const registrationReads: string[] = [];
+      const posted: unknown[] = [];
+      await routeRunnerPreferenceRead(page, route => route.fulfill({ json: { installPlans: [],
+        runnerProfileIds: ["mine"], customerApprovalRequiredProfileIds: ["mine"],
+        runnerConnectionNames: { mine: "My cloud" }, runnerPreference: { revision: 2, runnerProfileId: "mine" },
+        // No customerExecutionRegistration: this is an older server response.
+      } }));
+      await page.route(url => url.pathname === "/api/v1/runner-registrations", route => {
+        if (route.request().method() === "GET") {
+          registrationReads.push(new URL(route.request().url()).search);
+          return route.fulfill({ json: {
+            options: [{ hostOptionId: "cloud", connectionId: "conn", connectionName: "My cloud",
+              destinationLabel: "Containers", providerSource: "cloudflare/cloudflare",
+              standardImageDigest: `sha256:${"b".repeat(64)}`,
+              expectedConnectionRevision: connectionRevision, costOwner: "customer" }],
+            registrations: [{ id: "reg", profileId: "mine", connectionId: "conn", hostOptionId: "cloud",
+              destinationLabel: "Containers", imageDigest: `sha256:${"b".repeat(64)}`,
+              revision: 3, status: "active" }],
+          } });
+        }
+        return route.fulfill({ status: 500 });
+      });
+      await page.route("**/api/v1/install-plans", route => {
+        if (route.request().method() !== "POST") return route.fallback();
+        posted.push(route.request().postDataJSON());
+        return route.fallback();
+      });
+      await page.goto(sourceUrl);
+      await expect(page.getByTestId("install-customer-approval-required")).toBeVisible();
+      const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+      await start.click();
+      await expect.poll(() => posted.length).toBe(1);
+      expect(registrationReads.length).toBeGreaterThan(0);
+      expect(registrationReads.every((query) => query === "")).toBe(true);
+      expect(posted[0]).toMatchObject({ customerExecutionConsent: {
+        runnerProfileId: "mine", runnerPreferenceRevision: 2, registrationId: "reg",
+        registrationRevision: 3, connectionId: "conn", connectionRevision,
+        acceptedCustomerComputeCost: true,
+      } });
+      expect(f.attempts.log.creates).toHaveLength(1);
+    });
+
+    test("missing account-scoped customer registration sends the install back to settings", async ({ page }) => {
+      const f = await detailFixture(page, base, true, false, "estimated", {
+        runnerComputeProvider: "customer", customerApprovalRequired: true,
+        connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+          id: "pc_customer_consent", displayName: "Cloudflare app destination", status: "verified" }],
+      });
+      let registrationReads = 0;
+      let posts = 0;
+      await routeRunnerPreferenceRead(page, route => route.fulfill({ json: { installPlans: [],
+        runnerProfileIds: ["mine"], customerApprovalRequiredProfileIds: ["mine"],
+        runnerConnectionNames: { mine: "My cloud" }, runnerPreference: { revision: 2, runnerProfileId: "mine" },
+        customerExecutionRegistration: null } }));
+      await page.route(url => url.pathname === "/api/v1/runner-registrations", route => {
+        if (route.request().method() === "GET") registrationReads++;
+        return route.fulfill({ status: 500, json: { error: "must not search another scope" } });
+      });
+      await page.route("**/api/v1/install-plans", route => {
+        if (route.request().method() === "POST") posts++;
+        return route.fallback();
+      });
+      await page.goto(sourceUrl);
+      const blocked = page.getByTestId("install-execution-blocked");
+      await expect(blocked).toBeVisible();
+      await expect(blocked.getByRole("link", { name: "Open execution settings" }))
+        .toHaveAttribute("href", "/account#runner-settings");
+      await expect(page.getByTestId("install-customer-approval-required")).toHaveCount(0);
+      await expect(page.getByTestId("install-customer-execution-consent")).toHaveCount(0);
+      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }))
+        .toHaveCount(0);
+      expect(registrationReads).toBe(0);
+      expect(posts).toBe(0);
+      expect(f.attempts.log.creates).toHaveLength(0);
+    });
+
+    for (const changedGeneration of ["registration", "connection"] as const) {
+      test(`customer ${changedGeneration} generation changed at Install is blocked before plan POST`, async ({ page }) => {
+        const f = await detailFixture(page, base, true, false, "estimated", {
+          runnerComputeProvider: "customer", customerApprovalRequired: true,
+          connections: () => [{ ...PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1],
+            id: "pc_customer_consent", displayName: "Cloudflare app destination", status: "verified" }],
+        });
+        await useWebBilling(page);
+        let connectionRevision = `sha256:${"c".repeat(64)}`;
+        let registrationRevision = 3;
+        let settingsReads = 0;
+        let registrationReads = 0;
+        let posts = 0;
+        await routeRunnerPreferenceRead(page, route => {
+          settingsReads++;
+          return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["mine"],
+            customerApprovalRequiredProfileIds: ["mine"], runnerConnectionNames: { mine: "My cloud" },
+            runnerPreference: { revision: 2, runnerProfileId: "mine" },
+            customerExecutionRegistration: { runnerProfileId: "mine", runnerPreferenceRevision: 2,
+              registrationId: "reg", registrationRevision, connectionId: "conn", connectionRevision } } });
+        });
+        await page.route(url => url.pathname === "/api/v1/runner-registrations", route => {
+          if (route.request().method() === "GET") registrationReads++;
+          return route.fulfill({ status: 500, json: { error: "must not search another scope" } });
+        });
+        await page.route("**/api/v1/install-plans", route => {
+          if (route.request().method() === "POST") posts++;
+          return route.fallback();
+        });
+        await page.goto(sourceUrl);
+        const consent = page.getByTestId("install-customer-approval-required");
+        await expect(consent).toBeVisible();
+        await expect(page.getByTestId("install-customer-execution-consent")).toBeHidden();
+        if (changedGeneration === "registration") registrationRevision = 4;
+        else connectionRevision = `sha256:${"d".repeat(64)}`;
+        const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+        await start.click();
+        const blocked = page.getByTestId("install-execution-blocked");
+        await expect(blocked).toContainText("changed");
+        expect(settingsReads).toBeGreaterThanOrEqual(2);
+        expect(registrationReads).toBe(0);
+        expect(posts).toBe(0);
+        expect(f.attempts.log.creates).toHaveLength(0);
+      });
+    }
 
     const reviewedBuild = process.env.TAKOSUMI_E2E_REVIEWED_RELEASE === "1";
     const candidate = { slug: "yurucommu", title: "Yurucommu", tag: "", withMcp: false,

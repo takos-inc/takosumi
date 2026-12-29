@@ -790,6 +790,9 @@ test("customer app Plan needs the second explicit Plan/Apply consent", async () 
   const control = { runLease: { runId, leaseToken: "lease_plan_once" } };
   await expect(writeD1CustomerRunnerApproval(f.options, host, invocation, control)).rejects.toThrow("unavailable");
   await f.db.prepare("update git_install_plans set record_json=? where id=?")
+    .bind(JSON.stringify({ ...plan, customerPlanApplyConsent: { ...consent, preferenceScope: "account" } }),planId).run();
+  await expect(writeD1CustomerRunnerApproval(f.options, host, invocation, control)).rejects.toThrow("unavailable");
+  await f.db.prepare("update git_install_plans set record_json=? where id=?")
     .bind(JSON.stringify({ ...plan, customerPlanApplyConsent: consent }),planId).run();
   const approval = await writeD1CustomerRunnerApproval(f.options, host, invocation, control);
   expect(approval.spendingApproved).toBe(true);
@@ -830,6 +833,196 @@ test("customer app Plan needs the second explicit Plan/Apply consent", async () 
   expect(await reader(await stableJsonDigest(invocation))).toBeUndefined();
   await f.db.prepare("update git_install_plans set phase='failed' where id=?").bind(planId).run();
   expect(await reader(await stableJsonDigest(invocation))).toBeUndefined();
+});
+
+test("personal Workspace registration may use only its owner's current account preference for a first install", async () => {
+  const f = await fixture();
+  const fence = await acquireControlD1MaintenanceFence(f.db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
+  await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  await f.store.putWorkspaceMember({ id: "wsm_personal_account_preference", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+    profileId: f.profileId, imagePolicy: f.options.imagePolicy,
+    canRunInWorkspace: f.options.canRunInWorkspace };
+  const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
+  const option = (await port.list(owner, workspaceId)).options[0]!;
+  const registration = (await port.register({ subject: owner, workspaceId,
+    hostOptionId: host.hostOptionId, connectionId: connection.id,
+    expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true })).registration;
+  const capsule = f.seeded.capsule;
+  await new D1AppOwnershipStore(f.db, f.store).initializeOwnershipIfMissing({
+    capsuleId: capsule.id, ownerAccountId: owner, ownershipEpoch: 1,
+    managementState: "active", managementEpoch: 0,
+    storageRoot: `apps/${capsule.id}`,
+  });
+  const planId = "gip_personal_account_preference", runId = "plan_personal_account_preference";
+  const consent = { phase: "plan_apply", scope: "workspace", preferenceScope: "account",
+    actorAccountId: owner, workspaceId, runnerProfileId: f.profileId,
+    runnerPreferenceRevision: 1, registrationId: registration.id,
+    registrationRevision: registration.revision, connectionId: connection.id,
+    connectionRevision: option.expectedConnectionRevision, capsuleId: capsule.id,
+    planRunId: runId, confirmedGeneration: 1 };
+  const plan = { id: planId, workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    actorSubject: owner, createdBy: owner, operation: "install", mode: "attempt",
+    phase: "planning", generation: 2, capsuleId: capsule.id,
+    options: { runnerProfileId: f.profileId }, customerPlanApplyConsent: consent,
+    expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  const run = { id: runId, type: "plan", status: "running", workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    capsuleId: capsule.id, createdBy: owner, runnerProfileId: f.profileId,
+    initialInstall: { attemptId: planId }, ownershipEpoch: 1, appManagementEpoch: 0,
+    runnerAssignment: { runnerProfileId: f.profileId, executorId: target.executorId,
+      selfManaged: true, connectionBacked: true } };
+  await f.db.prepare(`insert into git_install_plans
+    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, owner, "hash", "digest", "planning", 2,
+      JSON.stringify(plan), time, time).run();
+  const leaseToken = "lease_personal_account_preference";
+  await f.db.prepare(`insert into runs(id,space_id,installation_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, workspaceId, capsule.id, "plan", "running",
+      leaseToken, Date.now(), JSON.stringify(run)).run();
+  const invocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: option.expectedConnectionRevision, capsuleId: capsule.id,
+    runId, planRunId: runId, requestedBy: owner, phase: "plan" };
+  const control = { runLease: { runId, leaseToken } };
+  const writePlan = (value: object) => f.db.prepare("update git_install_plans set record_json=? where id=?")
+    .bind(JSON.stringify(value), planId).run();
+  const rejected = () => expect(writeD1CustomerRunnerApproval(f.options, host, invocation, control))
+    .rejects.toThrow("unavailable");
+  await rejected(); // No saved account preference is not implicit consent.
+  await f.db.prepare(`insert into install_runner_preferences
+    (actor_subject,scope_key,revision,runner_profile_id) values (?,?,?,?)`)
+    .bind(owner, "account", 1, f.profileId).run();
+  await writePlan({ ...plan, customerPlanApplyConsent: { ...consent, scope: "account" } });
+  await rejected(); // The registration is still Workspace-scoped.
+  await writePlan({ ...plan, customerPlanApplyConsent: { ...consent, actorAccountId: "other" } });
+  await rejected();
+  await writePlan({ ...plan, customerPlanApplyConsent: { ...consent, workspaceId: "other_workspace" } });
+  await rejected();
+  await writePlan({ ...plan, customerPlanApplyConsent: { ...consent, registrationRevision: 2 } });
+  await rejected();
+  await writePlan({ ...plan, customerPlanApplyConsent: { ...consent, runnerPreferenceRevision: undefined } });
+  await rejected();
+  await writePlan({ ...plan, delegateCapsuleId: "delegate_other" });
+  await rejected();
+  await writePlan(plan);
+  await f.db.prepare("update install_runner_preferences set revision=2 where actor_subject=? and scope_key='account'")
+    .bind(owner).run();
+  await rejected();
+  await f.db.prepare("update install_runner_preferences set revision=1,runner_profile_id='different' where actor_subject=? and scope_key='account'")
+    .bind(owner).run();
+  await rejected();
+  await f.db.prepare("update install_runner_preferences set runner_profile_id=? where actor_subject=? and scope_key='account'")
+    .bind(f.profileId, owner).run();
+  await f.db.prepare(`update workspace_members set status='suspended',
+    record_json=json_set(record_json,'$.status','suspended') where workspace_id=? and account_id=?`)
+    .bind(workspaceId, owner).run();
+  await rejected();
+  await f.db.prepare(`update workspace_members set status='active',
+    record_json=json_set(record_json,'$.status','active') where workspace_id=? and account_id=?`)
+    .bind(workspaceId, owner).run();
+  await f.db.prepare("update workspaces set record_json=json_set(record_json,'$.ownerUserId','other') where id=?")
+    .bind(workspaceId).run();
+  await rejected();
+  await f.db.prepare("update workspaces set record_json=json_set(record_json,'$.ownerUserId',?) where id=?")
+    .bind(owner, workspaceId).run();
+  const approved = await writeD1CustomerRunnerApproval(f.options, host, invocation, control);
+  expect(approved.spendingApproved).toBe(true);
+  const reader = readD1CustomerRunnerApprovedTask(f.options, host);
+  const invocationDigest = await stableJsonDigest(invocation);
+  expect(await reader(invocationDigest)).toBeDefined();
+  await f.db.prepare("update install_runner_preferences set revision=2 where actor_subject=? and scope_key='account'")
+    .bind(owner).run();
+  expect(await reader(invocationDigest)).toBeUndefined();
+  await f.db.prepare("update install_runner_preferences set revision=1 where actor_subject=? and scope_key='account'")
+    .bind(owner).run();
+  expect(await reader(invocationDigest)).toBeDefined();
+  await f.store.putWorkspace({ ...f.seeded.workspace, id: "workspace_earlier_personal",
+    handle: "earlier-personal", ownerUserId: owner,
+    createdAt: "2020-01-01T00:00:00.000Z", updatedAt: "2020-01-01T00:00:00.000Z" });
+  await f.db.prepare("update workspaces set management_state='frozen' where id='workspace_earlier_personal'").run();
+  expect(await reader(invocationDigest)).toBeUndefined();
+  await f.db.prepare("update workspaces set record_json=json_set(record_json,'$.archivedAt',?) where id='workspace_earlier_personal'")
+    .bind("2026-12-17T00:00:00.000Z").run();
+  expect(await reader(invocationDigest)).toBeDefined();
+  await port.remove({ subject: owner, id: registration.id, expectedRevision: registration.revision });
+  expect(await reader(invocationDigest)).toBeUndefined();
+});
+
+test("first-install SourceSync keeps Workspace enrollment while checking the account preference", async () => {
+  const f = await fixture();
+  const fence = await acquireControlD1MaintenanceFence(f.db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(f.db, fence, "2026-10-15T00:00:01.000Z");
+  await f.store.putWorkspace({ ...f.seeded.workspace, ownerUserId: owner });
+  await f.store.putWorkspaceMember({ id: "wsm_preparation_account_preference", workspaceId,
+    accountId: owner, roles: ["owner"], status: "active",
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z" });
+  const host = { hostOptionId: f.profileId, destinationLabel: "My Cloudflare", target,
+    profileId: f.profileId, imagePolicy: f.options.imagePolicy,
+    canRunInWorkspace: f.options.canRunInWorkspace };
+  const port = createD1CustomerRunnerRegistrationPort(f.db, [host]);
+  const option = (await port.list(owner, workspaceId)).options[0]!;
+  const registration = (await port.register({ subject: owner, workspaceId,
+    hostOptionId: host.hostOptionId, connectionId: connection.id,
+    expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true })).registration;
+  const planId = "gip_9876543210abcdef", runId = "ssr_personal_preference";
+  const sourceId = deterministicInstallSourceId(planId), capsuleId = deterministicInitialCapsuleId(planId);
+  const url = "https://example.test/account-preference.git";
+  const archiveRef = `apps/${capsuleId}/sources/${sourceId}/snapshots/${runId}/source.tar.zst`;
+  const consent = { phase: "source_preparation", scope: "workspace", preferenceScope: "account",
+    actorAccountId: owner, workspaceId, runnerProfileId: f.profileId,
+    runnerPreferenceRevision: 1, registrationId: registration.id,
+    registrationRevision: registration.revision, connectionId: connection.id,
+    connectionRevision: option.expectedConnectionRevision };
+  const plan = { id: planId, workspaceId,
+    workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    actorSubject: owner, createdBy: owner, operation: "install", mode: "attempt",
+    phase: "syncing_source", sourceId, source: { url, ref: "main", path: "." },
+    options: { runnerProfileId: f.profileId }, customerPreparationConsent: consent,
+    expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  const run = { id: runId, kind: "source_sync", status: "running", workspaceId, sourceId,
+    coordinatorPlanId: planId, workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    runnerProfileId: f.profileId, actorAccountId: owner, url, ref: "main", path: ".", archiveRef };
+  const source = { id: sourceId, workspaceId, ownerCapsuleId: capsuleId,
+    createdByInstallPlanId: planId, status: "active", url };
+  await f.db.prepare(`insert into sources(id,space_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?)`).bind(sourceId, workspaceId, "active", JSON.stringify(source), time, time).run();
+  await f.db.prepare(`insert into git_install_plans
+    (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, owner, "hash", "digest", "syncing_source", 1,
+      JSON.stringify(plan), time, time).run();
+  const leaseToken = "lease_source_personal_preference";
+  await f.db.prepare(`insert into runs(id,space_id,source_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(runId, workspaceId, sourceId, "source_sync", "running",
+      leaseToken, Date.now(), JSON.stringify(run)).run();
+  const invocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: option.expectedConnectionRevision, capsuleId, runId, planRunId: runId,
+    requestedBy: owner, phase: "source_sync", sourceId, sourceUrl: url,
+    sourceRef: "main", sourcePath: ".", sourceArchiveRef: archiveRef };
+  const control = { runLease: { runId, leaseToken } };
+  await expect(writeD1CustomerRunnerApproval(f.options, host, invocation, control))
+    .rejects.toThrow("unavailable");
+  await f.db.prepare(`insert into install_runner_preferences
+    (actor_subject,scope_key,revision,runner_profile_id) values (?,?,?,?)`)
+    .bind(owner, "account", 1, f.profileId).run();
+  const approved = await writeD1CustomerRunnerApproval(f.options, host, invocation, control);
+  expect(approved.spendingApproved).toBe(true);
+  const reader = readD1CustomerRunnerApprovedTask(f.options, host);
+  const invocationDigest = await stableJsonDigest(invocation);
+  expect(await reader(invocationDigest)).toBeDefined();
+  await f.db.prepare("update connections set status='revoked' where id=?").bind(connection.id).run();
+  expect(await reader(invocationDigest)).toBeUndefined();
 });
 
 test("markerless manual create approves only its reviewed customer Plan and Apply", async () => {

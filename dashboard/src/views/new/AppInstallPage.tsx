@@ -88,7 +88,7 @@ import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { createRunnerPreference } from "../../lib/runner-preference.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { failedRouteModule } from "../../lib/route-module.ts";
-import { customerRunnerConsent, runnerSelectionMatches } from "./install-destination.ts";
+import { currentCustomerRunnerConsent, runnerSelectionMatches } from "./install-destination.ts";
 import { ExecutionRecovery } from "./ExecutionRecovery.tsx";
 import { installExecutionDecision, type InstallExecutionDecision } from "./install-destination.ts";
 import type { InstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
@@ -985,7 +985,7 @@ export default function AppInstallPage(props: {
     separateFrom = "",
     verifiedDecision?: Exclude<InstallExecutionDecision, { readonly kind: "blocked" }>,
     consent?: NonNullable<ReturnType<typeof activeExecutionOffer>>,
-    customerConsent?: NonNullable<ReturnType<typeof customerRunnerConsent>> & { readonly runnerPreferenceRevision: number },
+    customerConsent?: NonNullable<Awaited<ReturnType<typeof currentCustomerRunnerConsent>>>,
   ) => {
     // A Store tap or an outstanding inventory refresh must not bypass a
     // newly discovered receipt. Only the separate-app action opts into this.
@@ -995,22 +995,33 @@ export default function AppInstallPage(props: {
     const selectedRunner = runnerProfile();
     const recovered = restoredRunner();
     if (!selectedRunner || (recovered && preference.current() !== recovered.localId)) return;
+    if (verifiedDecision && (verifiedDecision.id !== selectedRunner ||
+      (verifiedDecision.kind === "customer" && verifiedDecision.approvalRequired &&
+        customerConsent?.runnerProfileId !== selectedRunner))) return;
     const checkInventory = needsFreshInstalledBeforeStart();
     const checkRunner = !verifiedDecision;
     if (checkInventory || checkRunner) {
       const workspaceId = currentWorkspaceId();
       const clickedRoute = `${location.pathname}${location.search}`;
       const clicked = installIntent();
+      const preferenceKey = preference.key();
+      const preferenceRevision = preference.revision();
       const matches = existingApps().map((app) => app.capsuleId).sort().join("\n");
+      const previewDecision = candidateExecutionDecision();
+      const previewRegistration = candidateRunnerSettings()?.customerExecutionRegistration;
       setVerifyingInstalled(true);
       void Promise.all([
         checkInventory ? refetchInstalledApps() : undefined,
         checkRunner ? verifyRunner(workspaceId, () => !disposed && sameSession() &&
-          currentWorkspaceId() === workspaceId && clicked === installIntent()).catch(() => undefined) : undefined,
+          currentWorkspaceId() === workspaceId && clicked === installIntent() &&
+          runnerProfile() === selectedRunner && preference.key() === preferenceKey &&
+          preference.revision() === preferenceRevision).catch(() => undefined) : undefined,
       ]).then(async ([fresh, settings]) => {
         if (disposed || !sameSession() || currentWorkspaceId() !== workspaceId ||
           installPageIdentity(location.pathname, location.search) !== candidateIdentity ||
-          `${location.pathname}${location.search}` !== clickedRoute || clicked !== installIntent()) return;
+          `${location.pathname}${location.search}` !== clickedRoute || clicked !== installIntent() ||
+          runnerProfile() !== selectedRunner || preference.key() !== preferenceKey ||
+          preference.revision() !== preferenceRevision) return;
         if (recovered && (restoredRunner() !== recovered || !settings?.preference ||
           settings.preference.runnerProfileId !== recovered.id || settings.preference.revision !== recovered.revision ||
           !settings.profiles.some(choice => choice.id === recovered.id && computeFor(choice) === recovered.compute))) {
@@ -1025,6 +1036,15 @@ export default function AppInstallPage(props: {
           if (decision?.reason === "selection_changed") setUnavailableRunner(selectedRunner);
           return;
         }
+        if (checkRunner && decision.kind === "customer" &&
+          (previewDecision.kind !== "customer" || previewDecision.id !== decision.id ||
+            previewDecision.revision !== decision.revision ||
+            previewDecision.approvalRequired !== decision.approvalRequired ||
+            (decision.approvalRequired && JSON.stringify(previewRegistration) !==
+              JSON.stringify(settings?.customerExecutionRegistration)))) {
+          setRunnerReviewProblem("review_changed");
+          return;
+        }
         if (checkInventory) {
           if (!transferredProjection?.sessionIsCurrent() || transferredProjection.workspaceId !== (workspaceId || undefined) ||
             !fresh?.complete || installedApps.state !== "ready") return;
@@ -1033,18 +1053,16 @@ export default function AppInstallPage(props: {
         if (matches !== existingApps().map((app) => app.capsuleId).sort().join("\n")) return;
         let freshCustomerConsent = customerConsent;
         if (decision.kind === "customer" && decision.approvalRequired && !freshCustomerConsent) {
+          if (billingReadOnly()) return;
           try {
-            const { readRunnerRegistrations } = await import("../../lib/control-api-runner-registrations.ts");
-            const registrationWorkspaceId = settings?.registrationWorkspaceId;
-            const catalog = await readRunnerRegistrations(registrationWorkspaceId, {
+            const currentConsent = await currentCustomerRunnerConsent(decision.id, settings!, {
               isCurrent: () => !disposed && sameSession() && currentWorkspaceId() === workspaceId &&
                 clicked === installIntent(),
             });
             if (disposed || !sameSession() || currentWorkspaceId() !== workspaceId ||
               clicked !== installIntent()) return;
-            const currentConsent = customerRunnerConsent(decision.id, registrationWorkspaceId, catalog);
             if (!currentConsent) return setRunnerReviewProblem("unavailable");
-            freshCustomerConsent = { ...currentConsent, runnerPreferenceRevision: decision.revision };
+            freshCustomerConsent = currentConsent;
           } catch {
             setRunnerReviewProblem("unavailable");
             return;
@@ -1972,7 +1990,8 @@ export default function AppInstallPage(props: {
                       </Show>
                     </Portal>}
                   </Show>
-                  <Show when={customerDestination()?.approvalRequired && !billingReadOnly()}>
+                  <Show when={!needsExecutionSetup() && !runnerSettingsLoading() &&
+                    customerDestination()?.approvalRequired && !billingReadOnly()}>
                     <p class="iv-setup-note" data-testid="install-customer-approval-required">
                       {t("installStore.runnerProfile")} · <bdi>{customerDestination()!.label}</bdi><br />
                       {t("installStore.runnerCustomerCost")} {t("installStore.runnerCustomerApproval")}

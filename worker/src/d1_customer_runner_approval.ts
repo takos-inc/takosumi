@@ -29,6 +29,25 @@ const digest = /^sha256:[a-f0-9]{64}$/u;
 function deny(): never { throw new Error("Customer Runner approval unavailable"); }
 function parse<T>(raw: string): T | undefined { try { return JSON.parse(raw) as T; } catch { return; } }
 
+/** The first personal namespace remains canonical even while suspended. */
+const personalWorkspaceAuthorityFence = `
+  and w.workspace_type='personal' and w.owner_user_id=?
+  and json_extract(w.record_json,'$.type')='personal'
+  and json_extract(w.record_json,'$.ownerUserId')=?
+  and json_extract(w.record_json,'$.archivedAt') is null
+  and w.id=(select id from workspaces where owner_user_id=?
+    and workspace_type='personal' and json_extract(record_json,'$.archivedAt') is null
+    order by created_at,id limit 1)
+  and exists (select 1 from workspace_members wm where wm.workspace_id=w.id
+    and wm.account_id=? and wm.status='active'
+    and json_extract(wm.record_json,'$.workspaceId')=wm.workspace_id
+    and json_extract(wm.record_json,'$.accountId')=wm.account_id
+    and json_extract(wm.record_json,'$.status')='active'
+    and exists (select 1 from json_each(wm.record_json,'$.roles') role
+      where role.value in ('owner','admin')))`;
+const personalWorkspaceAuthorityBindings = (actor: string) =>
+  [actor,actor,actor,actor] as const;
+
 async function schema(db: D1Database): Promise<83 | 84> {
   await verifyD1OpenTofuLedgerSchemaPredeployed(db);
   const row = await db.prepare("select max(version) as version from schema_migrations where version in (83,84)")
@@ -216,6 +235,23 @@ async function currentConsent(
     consent.connectionRevision !== invocation.connectionRevision ||
     consent.phase !== (plan.operation === "revision" ? "revision" :
       preparation ? "source_preparation" : "plan_apply")) return;
+  const accountPreferenceInPersonalWorkspace = consent.scope === "workspace" &&
+    consent.preferenceScope === "account";
+  if (consent.preferenceScope !== undefined && !accountPreferenceInPersonalWorkspace) return;
+  if (accountPreferenceInPersonalWorkspace) {
+    // The account preference may fund only the actor's canonical personal
+    // Workspace on an ordinary first install. A delegated or revision Plan
+    // cannot borrow it, even when it names the same registered destination.
+    if (head !== 84 || plan.operation !== "install" || plan.mode !== "attempt" ||
+      plan.delegateCapsuleId !== undefined || plan.revision !== undefined ||
+      !Number.isSafeInteger(consent.runnerPreferenceRevision) ||
+      consent.runnerPreferenceRevision! < 1) return;
+    const personal = await db.prepare(`select w.id from workspaces w
+      where w.id=? and w.management_state='active' ${personalWorkspaceAuthorityFence}`)
+      .bind(invocation.workspaceId,...personalWorkspaceAuthorityBindings(invocation.requestedBy))
+      .first<{ id: string }>();
+    if (personal?.id !== invocation.workspaceId) return;
+  }
   if (plan.operation !== "revision" && !preparation) {
     if (!plan.customerPlanApplyConsent ||
       plan.customerPlanApplyConsent.capsuleId !== invocation.capsuleId ||
@@ -226,7 +262,8 @@ async function currentConsent(
   const preference = await db.prepare(`select revision,runner_profile_id from install_runner_preferences
     where actor_subject=? and scope_key=?`)
     .bind(invocation.requestedBy,
-      runnerPreferenceScope(consent.scope === "account" ? undefined : invocation.workspaceId))
+      runnerPreferenceScope(consent.preferenceScope === "account" || consent.scope === "account"
+        ? undefined : invocation.workspaceId))
     .first<{ revision: number; runner_profile_id: string | null }>();
   if (consent.runnerPreferenceRevision !== undefined &&
     (!preference || preference.revision !== consent.runnerPreferenceRevision ||
@@ -288,6 +325,20 @@ export async function writeD1CustomerRunnerApproval(
   const enrollmentScopeFence = head === 84
     ? `e.scope_kind='${host.registrationScope === "account" ? "account" : "workspace"}'`
     : "1=1";
+  const storedConsent = found && (invocation.phase === "source_sync" ||
+    invocation.phase === "compatibility_check" || found.plan.operation === "revision"
+    ? found.plan.customerPreparationConsent : found.plan.customerPlanApplyConsent);
+  const accountPreferenceInPersonalWorkspace = found?.plan.operation === "install" &&
+    storedConsent?.scope === "workspace" && storedConsent.preferenceScope === "account";
+  const personalAccountPreferenceFence = accountPreferenceInPersonalWorkspace ? `
+      ${personalWorkspaceAuthorityFence}
+      and exists (select 1 from install_runner_preferences pref
+        where pref.actor_subject=? and pref.scope_key='account'
+          and pref.revision=? and pref.runner_profile_id=?)` : "";
+  const personalAccountPreferenceBindings = accountPreferenceInPersonalWorkspace
+    ? [...personalWorkspaceAuthorityBindings(invocation.requestedBy),invocation.requestedBy,
+      storedConsent?.runnerPreferenceRevision,
+      invocation.profileId] : [];
   if (app.kind === "current" && invocation.phase === "compatibility_check") {
     await db.prepare(`insert into customer_runner_task_approvals
       (invocation_digest,run_id,lease_digest,profile_id,registration_id,consent_digest,
@@ -401,6 +452,7 @@ export async function writeD1CustomerRunnerApproval(
       invocation_json,approval_id,expires_at,created_at)
     select ?,?,?,?,?,?,?,?,?,? from runs r
     join git_install_plans g on g.id=? and g.record_json=? and g.phase=?
+      and g.actor_subject=? and g.workspace_id=r.space_id
     join customer_runner_registrations e on e.id=? and e.status='active'
     join connections k on k.id=e.connection_id and k.status='verified'
     join workspaces w on w.id=r.space_id and w.management_state='active' and w.management_epoch=?
@@ -415,14 +467,16 @@ export async function writeD1CustomerRunnerApproval(
         where singleton=1 and active=0 and migration_bypass=0)
       and (select max(version) from schema_migrations)=${head}
       and ${enrollmentScopeFence}
+      ${personalAccountPreferenceFence}
     on conflict do nothing`)
     .bind(invocationDigest,invocation.runId,leaseDigest,invocation.profileId,
       enrollment.id,consentDigest,JSON.stringify(invocation),approval.approvalId,expiresAt,now,
-      found.row.id,found.row.record_json,found.row.phase,enrollment.id,found.row.management_epoch,
+      found.row.id,found.row.record_json,found.row.phase,invocation.requestedBy,
+      enrollment.id,found.row.management_epoch,
       invocation.runId,leaseToken,run.run_json,invocation.workspaceId,RUN_HEARTBEAT_STALE_MS,now,
       invocation.profileId,enrollment.revision,invocation.ownerAccountId,
       invocation.connectionRevision,invocation.executorId,invocation.imageDigest,
-      connection.connection_json).run();
+      connection.connection_json,...personalAccountPreferenceBindings).run();
   }
   const row = await db.prepare(`select invocation_digest,run_id,lease_digest,profile_id,
     registration_id,consent_digest,invocation_json,approval_id,expires_at

@@ -755,6 +755,13 @@ export interface ListOpenGitInstallPlansResponse {
   readonly operatorRunnerProfileIds?: readonly string[];
   /** Trusted current registration matches that require action-level customer consent. */
   readonly customerApprovalRequiredProfileIds?: readonly string[];
+  /**
+   * Exact destination for the saved customer-funded selection, without consent.
+   * null blocks execution. Older servers omit this and require a scoped catalog read.
+   */
+  readonly customerExecutionRegistration?:
+    | (Omit<GitInstallCustomerExecutionConsent, "acceptedCustomerComputeCost"> & { readonly runnerPreferenceRevision: number })
+    | null;
   /** Current, read-only review keyed by an eligible operator-backed profile. */
   readonly runnerExecutionReviews?: Readonly<Record<string, OperatorInstallExecutionReview>>;
   /** Reviewed images only, keyed by the opaque profile used for saving a choice. */

@@ -4,8 +4,10 @@ import { controlFetch, type RequestOpts } from "./control-transport.ts";
 
 type Preference = NonNullable<ListOpenGitInstallPlansResponse["runnerPreference"]>;
 type ExecutionReview = NonNullable<ListOpenGitInstallPlansResponse["runnerExecutionReviews"]>[string];
+type CustomerRegistration = NonNullable<ListOpenGitInstallPlansResponse["customerExecutionRegistration"]>;
 type Scope = Pick<RequestOpts, "isCurrent" | "signal">;
 const profileId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const digest = /^sha256:[a-f0-9]{64}$/u;
 
 function checkedPreference(value: Preference | undefined): Preference {
   if (!value || !Number.isSafeInteger(value.revision) || value.revision < 0 ||
@@ -29,6 +31,8 @@ export interface InstallRunnerSettings {
   readonly executionReviews?: Readonly<Record<string, ExecutionReview>>;
   /** Trusted IDs whose customer-funded compute requires a fresh registration consent. */
   readonly customerApprovalRequiredProfileIds?: readonly string[];
+  /** undefined: older server; null: the current server refused this selection. */
+  readonly customerExecutionRegistration?: CustomerRegistration | null;
   readonly preference?: Preference;
   readonly save?: (id: string | null, expectedRevision: number, scope: Scope) => Promise<Preference>;
 }
@@ -107,14 +111,41 @@ export async function readInstallRunnerSettings(
   });
   const availability = body.defaultRunnerAvailable;
   if (availability !== undefined && typeof availability !== "boolean") throw new Error("Invalid Runner availability");
+  const preference = body.runnerPreference === undefined ? undefined : checkedPreference(body.runnerPreference);
+  const registration = body.customerExecutionRegistration;
+  if (registration !== undefined && registration !== null &&
+    (typeof registration !== "object" ||
+      Object.keys(registration).sort().join() !==
+        "connectionId,connectionRevision,registrationId,registrationRevision,runnerPreferenceRevision,runnerProfileId" ||
+      typeof registration.runnerProfileId !== "string" || !profileId.test(registration.runnerProfileId) ||
+      typeof registration.registrationId !== "string" || !profileId.test(registration.registrationId) ||
+      typeof registration.connectionId !== "string" || !profileId.test(registration.connectionId) ||
+      typeof registration.connectionRevision !== "string" || !digest.test(registration.connectionRevision) ||
+      !Number.isSafeInteger(registration.registrationRevision) || registration.registrationRevision < 1 ||
+      !Number.isSafeInteger(registration.runnerPreferenceRevision) || registration.runnerPreferenceRevision < 1 ||
+      !customerApprovalRequiredProfileIds.includes(registration.runnerProfileId) ||
+      preference?.runnerProfileId !== registration.runnerProfileId ||
+      preference.revision !== registration.runnerPreferenceRevision)) {
+    throw new Error("Invalid Runner registration");
+  }
+  const currentRegistration = registration == null ? registration : {
+    runnerProfileId: registration.runnerProfileId,
+    runnerPreferenceRevision: registration.runnerPreferenceRevision,
+    registrationId: registration.registrationId,
+    registrationRevision: registration.registrationRevision,
+    connectionId: registration.connectionId,
+    connectionRevision: registration.connectionRevision,
+  } satisfies CustomerRegistration;
   const catalog = availability === undefined
-    ? { profiles, executionReviews: reviews, customerApprovalRequiredProfileIds, registrationWorkspaceId: legacyId }
+    ? { profiles, executionReviews: reviews, customerApprovalRequiredProfileIds, registrationWorkspaceId: legacyId,
+      ...(registration !== undefined ? { customerExecutionRegistration: currentRegistration } : {}) }
     : { profiles, executionReviews: reviews, customerApprovalRequiredProfileIds,
-      registrationWorkspaceId: legacyId, defaultRunnerAvailable: availability };
-  if (body.runnerPreference === undefined) return catalog;
+      registrationWorkspaceId: legacyId, defaultRunnerAvailable: availability,
+      ...(registration !== undefined ? { customerExecutionRegistration: currentRegistration } : {}) };
+  if (preference === undefined) return catalog;
   return {
     ...catalog,
-    preference: checkedPreference(body.runnerPreference),
+    preference,
     async save(runnerProfileId, expectedRevision, requestScope) {
       const result = await controlFetch<{ runnerPreference: Preference }>(
         `${prefix}/install-plans/runner-preference`, {

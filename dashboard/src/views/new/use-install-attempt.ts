@@ -63,8 +63,7 @@ import {
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import { t } from "../../i18n/index.ts";
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
-import { customerRunnerConsent, executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
-import { readRunnerRegistrations } from "../../lib/control-api-runner-registrations.ts";
+import { currentCustomerRunnerConsent, executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import {
   installRestartReceiptKey,
@@ -2366,7 +2365,10 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * connections or settings: flush active edits, arm the in-memory fast path,
    * and confirm immediately without waiting for SETTLE_MS.
    */
-  const submitInstall = async (fromStoreClick?: GitInstallPlanResponse): Promise<void> => {
+  const submitInstall = async (
+    fromStoreClick?: GitInstallPlanResponse,
+    displayedCustomerConsent?: NonNullable<Awaited<ReturnType<typeof currentCustomerRunnerConsent>>>,
+  ): Promise<void> => {
     if (submitPending() || (mutating() && mutating() !== "answer") || reviewHeld() || locked() || confirming()) return;
     const expected = epoch;
     const clickIsCurrent = () => fromStoreClick === undefined ||
@@ -2474,23 +2476,30 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           const workspaceId = current.installPlan.workspaceId || undefined;
           let fresh: GitInstallPlanResponse;
           let settings: Awaited<ReturnType<typeof readInstallRunnerSettings>>;
-          let registrations: Awaited<ReturnType<typeof readRunnerRegistrations>>;
           try {
             [fresh, settings] = await Promise.all([
               getGitInstallPlan(current.installPlan.id, { isCurrent }),
               readInstallRunnerSettings(workspaceId, { isCurrent }),
             ]);
-            registrations = await readRunnerRegistrations(settings.registrationWorkspaceId, { isCurrent });
           } catch {
             if (isCurrent()) setError(t("installStore.executionUnavailable"));
             return;
           }
           if (!isCurrent()) return;
           const decision = installExecutionDecision(profileId, settings);
-          const approved = customerRunnerConsent(profileId, settings.registrationWorkspaceId, registrations);
-          if (fresh.installPlan.generation !== current.installPlan.generation ||
+          const approved = await currentCustomerRunnerConsent(profileId, settings, { isCurrent });
+          if (!isCurrent() || response() !== current || !clickIsCurrent()) return;
+          if (billingReadOnly()) {
+            setError(t("installStore.runnerReadOnly"));
+            return;
+          }
+          if (fresh.installPlan.id !== current.installPlan.id ||
+            fresh.installPlan.workspaceId !== current.installPlan.workspaceId ||
+            fresh.installPlan.options.runnerProfileId !== profileId ||
+            fresh.installPlan.generation !== current.installPlan.generation ||
             fresh.userAction.kind !== "provide_inputs" || !fresh.installPlan.customerApprovalRequired ||
-            decision.kind !== "customer" || !decision.approvalRequired || !approved) {
+            decision.kind !== "customer" || !decision.approvalRequired || !approved ||
+            !displayedCustomerConsent || JSON.stringify(approved) !== JSON.stringify(displayedCustomerConsent)) {
             setError(t(decision.kind === "blocked"
               ? executionReviewProblemKey(decision.reason) : "installStore.executionReviewChanged"));
             return;
@@ -2498,7 +2507,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           autoSentFor = `${current.installPlan.id}:${editVersion()}`;
           setArmed(true);
           setAutoApplyArmed(true);
-          await confirm(true, undefined, { ...approved, runnerPreferenceRevision: decision.revision });
+          await confirm(true, undefined, approved);
           return;
         }
         autoSentFor = `${current.installPlan.id}:${editVersion()}`;

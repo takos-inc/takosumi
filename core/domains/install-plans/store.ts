@@ -140,6 +140,8 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
   readonly customerPreparationConsent?: {
     readonly phase: "source_preparation" | "revision";
     readonly scope: "account" | "workspace";
+    /** Account selection of a registration confined to the installer's own personal Workspace. */
+    readonly preferenceScope?: "account";
     readonly actorAccountId: string;
     readonly workspaceId: string;
     readonly runnerProfileId: string;
@@ -153,6 +155,8 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
   readonly customerPlanApplyConsent?: {
     readonly phase: "plan_apply";
     readonly scope: "account" | "workspace";
+    /** Account selection of a registration confined to the installer's own personal Workspace. */
+    readonly preferenceScope?: "account";
     readonly actorAccountId: string;
     readonly workspaceId: string;
     readonly runnerProfileId: string;
@@ -1167,6 +1171,7 @@ function sameOrFirstCustomerPlanApplyConsent(
     next.creationAttempted === true && next.generation === current.generation + 1 &&
     preparation?.phase === "source_preparation" && candidate.phase === "plan_apply" &&
     candidate.scope === preparation.scope &&
+    candidate.preferenceScope === preparation.preferenceScope &&
     candidate.actorAccountId === preparation.actorAccountId &&
     candidate.workspaceId === preparation.workspaceId &&
     candidate.runnerProfileId === preparation.runnerProfileId &&

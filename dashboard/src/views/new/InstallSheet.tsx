@@ -51,9 +51,8 @@ import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { listConnections } from "../../lib/control-api-connections-read.ts";
 import { verifiedInstallHostOrigin } from "../workspace/connections/takoform-direct-login.ts";
 import { ExecutionRecovery } from "./ExecutionRecovery.tsx";
-import { customerRunnerConsent, installDestination, installExecutionDecision } from "./install-destination.ts";
+import { currentCustomerRunnerConsent, installDestination, installExecutionDecision } from "./install-destination.ts";
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
-import { readRunnerRegistrations } from "../../lib/control-api-runner-registrations.ts";
 import { installConnectionLabel, installDestinations, readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
@@ -478,17 +477,17 @@ function PlanPreview(props: {
     left?.generation === right?.generation && left?.profileId === right?.profileId &&
     left?.workspaceId === right?.workspaceId });
   const session = currentSessionCheck();
-  const [customerApproval] = createResource(customerApprovalScope, async (scope) => {
+  const [customerApproval, { refetch: refetchCustomerApproval }] = createResource(customerApprovalScope, async (scope) => {
     try {
       const isCurrent = () => session() && customerApprovalScope()?.id === scope.id &&
         customerApprovalScope()?.generation === scope.generation;
       const settings = await readInstallRunnerSettings(scope.workspaceId, { isCurrent });
-      const registrations = await readRunnerRegistrations(settings.registrationWorkspaceId, { isCurrent });
       if (!isCurrent()) return undefined;
       const decision = installExecutionDecision(scope.profileId, settings);
-      if (decision.kind !== "customer" || !decision.approvalRequired ||
-        !customerRunnerConsent(scope.profileId, settings.registrationWorkspaceId, registrations)) return undefined;
-      return { label: decision.label };
+      if (decision.kind !== "customer" || !decision.approvalRequired) return undefined;
+      const consent = await currentCustomerRunnerConsent(scope.profileId, settings, { isCurrent });
+      if (!consent || !isCurrent()) return undefined;
+      return { label: decision.label, consent };
     } catch {
       return undefined;
     }
@@ -588,7 +587,9 @@ function PlanPreview(props: {
                     props.attempt.mutating() !== "continue" &&
                     props.attempt.mutating() !== "answer")
                 }
-                onClick={() => void props.attempt.submitInstall()}
+                onClick={() => void props.attempt.submitInstall(undefined, customerApproval()?.consent).finally(() => {
+                  if (props.attempt.error() && customerApprovalScope()) void refetchCustomerApproval();
+                })}
               >
                 {t(included() && handoff()
                   ? "installStore.allowInstall" : included() ? "installStore.reviewInputs" :

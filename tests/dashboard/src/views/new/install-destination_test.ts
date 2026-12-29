@@ -4,7 +4,7 @@ import { jaInstall } from "../../../../../dashboard/src/i18n/install/ja.ts";
 import { enInstall } from "../../../../../dashboard/src/i18n/install/en.ts";
 import { jaConnections } from "../../../../../dashboard/src/i18n/connections/ja.ts";
 import { enConnections } from "../../../../../dashboard/src/i18n/connections/en.ts";
-import { customerRunnerConsent, installDestination, installExecutionDecision, runnerSelectionMatches } from "../../../../../dashboard/src/views/new/install-destination.ts";
+import { currentCustomerRunnerConsent, customerRunnerConsent, installDestination, installExecutionDecision, runnerSelectionMatches } from "../../../../../dashboard/src/views/new/install-destination.ts";
 
 test("install guidance explains supported routes without assuming an official account", () => {
   for (const prefix of ["", "registry.opentofu.org/", "registry.terraform.io/"]) {
@@ -70,6 +70,32 @@ test("registered customer approval binds the exact active destination and connec
       standardImageDigest: `sha256:${"c".repeat(64)}` as const }] })).toBeUndefined();
   expect(customerRunnerConsent("profile", "ws", { ...catalog,
     registrations: [{ ...catalog.registrations[0]!, status: "unavailable" as const }] })).toBeUndefined();
+});
+
+test("current registration creates consent only for the same selected revision without another lookup", async () => {
+  const registration = { runnerProfileId: "profile", runnerPreferenceRevision: 4,
+    registrationId: "reg", registrationRevision: 7, connectionId: "conn",
+    connectionRevision: `sha256:${"a".repeat(64)}` as const };
+  const settings = { profiles: [{ id: "profile", connectionName: "My cloud" }],
+    customerApprovalRequiredProfileIds: ["profile"],
+    preference: { revision: 4, runnerProfileId: "profile" },
+    customerExecutionRegistration: registration };
+  const originalFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = (async () => { fetches += 1; throw new Error("unexpected registration lookup"); }) as typeof fetch;
+  try {
+    expect(await currentCustomerRunnerConsent("profile", settings)).toEqual({
+      ...registration, acceptedCustomerComputeCost: true,
+    });
+    expect(installExecutionDecision("profile", { ...settings, customerExecutionRegistration: null }))
+      .toEqual({ kind: "blocked", reason: "unavailable" });
+    expect(await currentCustomerRunnerConsent("profile", { ...settings, customerExecutionRegistration: null }))
+      .toBeUndefined();
+    expect(installExecutionDecision("profile", { ...settings,
+      customerExecutionRegistration: { ...registration, runnerPreferenceRevision: 5 } }))
+      .toEqual({ kind: "blocked", reason: "unavailable" });
+    expect(fetches).toBe(0);
+  } finally { globalThis.fetch = originalFetch; }
 });
 
 test("execution costs describe the selected cloud without selling a separate Runner", () => {

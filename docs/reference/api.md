@@ -977,6 +977,18 @@ separate choice per account and Workspace. The installation screen links to
 settings when a profile is unavailable. No credential or spending approval
 is stored in the preference.
 
+An account preference can select a registered destination confined to the
+new app's own personal Workspace. It does not broaden the registration to
+other Workspaces. The server resolves that namespace, checks ownership and
+the current registration, and returns `customerExecutionRegistration` for
+the selected customer-funded profile. This preview contains the profile,
+preference revision, registration and connection IDs and revisions. It
+grants no permission to run. A null value blocks execution until repaired.
+Older servers omit the field and require the original scoped registration read.
+The client rechecks the preview when the user acts and never supplies a
+Workspace ID to the account install endpoint. The server verifies both the
+saved preference and the original scoped grant before execution.
+
 Runner registration uses an existing Provider Connection only when the operator
 has published a compatible launch option with a pinned OCI image. A Provider
 entry by itself does not imply it can start containers. POST supplies the exact

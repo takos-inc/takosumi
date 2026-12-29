@@ -2316,7 +2316,12 @@ test("paid confirmation adopts lost Capsule and Plan acknowledgements without la
   expect(fixture.counts.plan).toBe(1);
 });
 
-test("registered customer Runner needs exact consent at both existing install actions", async () => {
+test.each([
+  { preference: "workspace", registration: "workspace" },
+  { preference: "account", registration: "workspace" },
+  { preference: "account", registration: "account" },
+] as const)("registered customer Runner needs exact consent at both actions ($preference, $registration)",
+async ({ preference, registration }) => {
   const fixture = attemptFixture({ compatibilityRootModuleVariableDeclarations: [] });
   const profile = "customer-oci";
   const digest = `sha256:${"a".repeat(64)}` as `sha256:${string}`;
@@ -2326,17 +2331,28 @@ test("registered customer Runner needs exact consent at both existing install ac
     runnerProfiles: [{ id: profile, lifecycle: { state: "active" }, availability: { state: "available" } }],
     runnerConnectionNames: { [profile]: "Existing customer cloud" }, operatorRunnerProfileIds: [],
   } as Awaited<ReturnType<ControlPlaneOperations["listRunnerProfiles"]>>);
+  fixture.operations.workspaces.listWorkspacesByOwner = async (actor) =>
+    actor === WORKSPACE.ownerUserId ? [WORKSPACE] : [];
+  let registrationWorkspace = registration === "workspace" ? WORKSPACE.id : undefined;
+  let ambiguous = false;
+  let staleScopedRead = false;
   fixture.operations.runnerRegistrations = {
-    list: async () => ({ options: [{ hostOptionId: "host_1", connectionId: "conn_customer01",
+    list: async (actor, workspaceId) => {
+      expect(actor).toBe(WORKSPACE.ownerUserId);
+      const entry = { id: "reg_customer01", profileId: profile, connectionId: "conn_customer01",
+        hostOptionId: "host_1", workspaceId: registrationWorkspace, destinationLabel: "Container",
+        imageDigest: digest, revision: staleScopedRead && workspaceId ? 3 : 2, status: "active" as const };
+      return { options: workspaceId !== registrationWorkspace ? [] : [{ hostOptionId: "host_1", connectionId: "conn_customer01",
       connectionName: "Existing cloud", destinationLabel: "Container", providerSource: "example/cloud",
       standardImageDigest: digest, expectedConnectionRevision: connectionRevision, costOwner: "customer" }],
-      registrations: [{ id: "reg_customer01", profileId: profile, connectionId: "conn_customer01",
-        hostOptionId: "host_1", workspaceId: WORKSPACE.id, destinationLabel: "Container",
-        imageDigest: digest, revision: 2, status: "active" }] }),
+      registrations: workspaceId !== undefined && workspaceId !== registrationWorkspace ? [] :
+        [entry, ...(ambiguous ? [{ ...entry, id: "reg_other", workspaceId: undefined }] : [])] };
+    },
     register: async () => { throw new Error("not used"); },
     remove: async () => { throw new Error("not used"); },
   } satisfies RunnerRegistrationPort;
-  const endpoint = "/api/v1/workspaces/ws_install/install-plans";
+  const endpoint = preference === "workspace" ? "/api/v1/workspaces/ws_install/install-plans" :
+    "/api/v1/install-plans";
   await fixture.requestAsSession(endpoint + "/runner-preference", "PUT", {
     expectedRevision: 0, runnerProfileId: profile,
   });
@@ -2352,11 +2368,32 @@ test("registered customer Runner needs exact consent at both existing install ac
     registrationId: "reg_customer01", registrationRevision: 2,
     connectionId: "conn_customer01", connectionRevision: digest,
     acceptedCustomerComputeCost: true };
+  const preview = async () => (await (await fixture.requestAsSession(
+    endpoint + "/runner-preference?selection=current", "GET")).json()).customerExecutionRegistration;
+  const { acceptedCustomerComputeCost: _consent, ...destination } = consent;
+  expect(await preview()).toEqual(destination);
+  const scopedPreference = preference === "account" && registration === "workspace";
+  if (scopedPreference) {
+    registrationWorkspace = "ws_other";
+    expect(await preview()).toBeNull();
+    expect((await send({ ...base, customerExecutionConsent: consent }, "other-workspace")).status).toBe(503);
+    registrationWorkspace = WORKSPACE.id;
+    ambiguous = true;
+    expect(await preview()).toBeNull();
+    expect((await send({ ...base, customerExecutionConsent: consent }, "ambiguous")).status).toBe(503);
+    ambiguous = false;
+    staleScopedRead = true;
+    expect(await preview()).toBeNull();
+    expect((await send({ ...base, customerExecutionConsent: consent }, "changed-registration")).status).toBe(503);
+    staleScopedRead = false;
+    expect(fixture.counts.source).toBe(0);
+  }
   const created = await send({ ...base, customerExecutionConsent: consent });
   expect(created.status).toBe(201);
   const id = (await created.json()).installPlan.id as string;
   expect((await fixture.planStore.get(id))?.customerPreparationConsent).toMatchObject({
-    phase: "source_preparation", registrationId: "reg_customer01", connectionRevision: digest,
+    phase: "source_preparation", scope: registration, ...(scopedPreference ? { preferenceScope: "account" } : {}),
+    registrationId: "reg_customer01", connectionRevision: digest,
   });
   const reconcile = async () => (await fixture.requestAsSession(`/api/v1/install-plans/${id}/reconcile`, "POST")).json();
   await reconcile();
@@ -2380,7 +2417,8 @@ test("registered customer Runner needs exact consent at both existing install ac
   expect(confirmed.status).toBe(200);
   expect(fixture.counts.capsule).toBe(1);
   expect((await fixture.planStore.get(id))?.customerPlanApplyConsent).toMatchObject({
-    phase: "plan_apply", registrationId: "reg_customer01", connectionRevision: digest,
+    phase: "plan_apply", scope: registration, ...(scopedPreference ? { preferenceScope: "account" } : {}),
+    registrationId: "reg_customer01", connectionRevision: digest,
   });
   connectionRevision = `sha256:${"b".repeat(64)}` as `sha256:${string}`;
   await reconcile();
