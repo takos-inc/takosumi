@@ -821,6 +821,99 @@ test("control D1 verify is read-only and accepts host extension tables", async (
   }
 });
 
+test("control D1 REST verification inventories all owned tables in one read query", async () => {
+  const plan = await buildControlD1SchemaPlan();
+  expect(plan.manifestDigest).toBe("sha256:074fb77b0eeb84ece7481ecb7d3e3b4b2983887524ae646dcc4ebffcb4cf5ea5");
+  expect(plan.tables.length).toBe(59);
+  expect(plan.tables.reduce((count, table) => count + table.indexes.length, 0)).toBe(184);
+  const backing = new SqliteControlD1Database();
+  const { fetch: base, stats } = createD1RestAndImportFetch(backing);
+  let queryRequests = 0;
+  let aggregateQueries = 0;
+  const database = new CloudflareControlD1RestDatabase({
+    accountId: "account_123", databaseId: "database_456", apiToken: "secret-token",
+    fetch: async (input, init) => {
+      if (new URL(String(input)).pathname.endsWith("/query")) {
+        queryRequests += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as RestQuery;
+        if (body.sql?.includes("pragma_table_xinfo(tables.name)")) aggregateQueries += 1;
+      }
+      return base(input, init);
+    },
+  });
+  try {
+    await ensureD1OpenTofuLedgerSchema(backing);
+    const result = await verifyControlD1Schema(database, plan);
+    expect(result).toMatchObject({
+      status: "ready", issues: [], schemaDigest: plan.schemaDigest,
+      ledgerDigest: plan.ledgerDigest, tableCount: plan.tables.length,
+    });
+    expect(aggregateQueries).toBe(1);
+    expect(queryRequests).toBe(7);
+    expect(stats.importIngests).toBe(0);
+  } finally {
+    backing.close();
+  }
+});
+
+test("control D1 REST aggregate verification retains schema drift decisions", async () => {
+  const plan = await buildControlD1SchemaPlan();
+  for (const [label, change, issue] of [
+    ["column", "alter table runner_profiles add column unexpected text", "schema_table_mismatch:runner_profiles"],
+    ["index", "drop index capsules_owner_inventory_idx", "schema_table_mismatch:capsules"],
+    ["trigger", "create trigger extra_capsule_trigger after insert on capsules begin select 1; end", "schema_attached_object_mismatch"],
+    ["foreign key", `drop table runner_profiles;
+      create table runner_profiles (id text primary key, record_json text not null
+        references workspaces(id), created_at text not null)`, "schema_table_mismatch:runner_profiles"],
+    ["missing", "drop table runner_profiles", "schema_table_missing:runner_profiles"],
+  ] as const) {
+    const backing = new SqliteControlD1Database();
+    try {
+      await ensureD1OpenTofuLedgerSchema(backing);
+      backing.exec(change);
+      const { fetch } = createD1RestAndImportFetch(backing);
+      const remote = new CloudflareControlD1RestDatabase({
+        accountId: "account_123", databaseId: "database_456", apiToken: "secret-token", fetch,
+      });
+      const result = await verifyControlD1Schema(remote, plan);
+      expect(result.status, label).toBe("mismatch");
+      expect(result.issues, label).toContain(issue);
+      expect(result.schemaDigest, label).not.toBe(plan.schemaDigest);
+      expect(result.ledgerDigest, label).toBe(plan.ledgerDigest);
+    } finally {
+      backing.close();
+    }
+  }
+});
+
+test("control D1 REST aggregate verification refuses malformed inventory", async () => {
+  const plan = await buildControlD1SchemaPlan();
+  const backing = new SqliteControlD1Database();
+  try {
+    await ensureD1OpenTofuLedgerSchema(backing);
+    const { fetch: base } = createD1RestAndImportFetch(backing);
+    for (const results of [
+      [{ tables_json: "{malformed" }],
+      [{ tables_json: "[]" }, { tables_json: "[]" }],
+    ]) {
+      const remote = new CloudflareControlD1RestDatabase({
+        accountId: "account_123", databaseId: "database_456", apiToken: "secret-token",
+        fetch: async (input, init) => {
+          if (new URL(String(input)).pathname.endsWith("/query") &&
+            String(init?.body ?? "").includes("pragma_table_xinfo(tables.name)")) {
+            return Response.json({ success: true, result: [{ success: true, results }] });
+          }
+          return base(input, init);
+        },
+      });
+      await expect(verifyControlD1Schema(remote, plan))
+        .rejects.toThrow("schema_inventory_invalid");
+    }
+  } finally {
+    backing.close();
+  }
+});
+
 test("control D1 verification inventories triggers and views attached to OSS tables", async () => {
   const plan = await buildControlD1SchemaPlan();
   const database = new SqliteControlD1Database();
