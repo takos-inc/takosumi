@@ -18,6 +18,7 @@ test("only the reviewed staging modules offer their immutable Edge v2 candidates
     ["tako/yurumeet", "https://github.com/takos-inc/yurumeet", "deploy/takoform-edge-v2", "b43fe5321125abbc062dd59b0c842af258323ef8"],
     ["tako/takos-git", "https://github.com/takos-inc/takos-git", "deploy/takoform-edge-v2", "14d290c4823b027fa0eac8e9c807aadfc3782e19"],
     ["tako/takos-drop", "https://github.com/takos-inc/takos-drop", "deploy/takoform-edge-v2", "b431e3a86fe650e8e8c75f22b6c703b70343f63e"],
+    ["tako/takos-notes", "https://github.com/takos-inc/takos-notes", "deploy/takoform-edge-v2", "f82d3686dc0fc952dbc197f01a9436d1b01f520c"],
     ["tako/vega-editor", "https://github.com/takos-inc/vega-editor", "deploy/takoform-edge-v2", "f655c06aa33937144f51332b5b4ea9e9806c3260"],
     ["tako/homer", "https://github.com/takos-inc/homer", "deploy/takoform-edge-v2", "005492eaf5670716357d2330549dad9413c1f09c"],
     ["tako/vyline", "https://github.com/takos-inc/vyline", "deploy/takoform-edge-v2", "1b9ef1a3fd94c828a16961dc06f5fb2c3b2b9d35"],
@@ -26,7 +27,7 @@ test("only the reviewed staging modules offer their immutable Edge v2 candidates
   expect(JSON.parse(config!).candidates).toHaveLength(approved.length);
   for (const [listingId, repository, root, commit] of approved) {
     expect(storeCandidate(config, origin, { base, listingId }, repository, root, ".")).toEqual({
-      commit, installerMcp: ["tako/takos-storage", "tako/takos-git", "tako/takos-drop"].includes(listingId),
+      commit, installerMcp: ["tako/takos-storage", "tako/takos-git", "tako/takos-drop", "tako/takos-notes"].includes(listingId),
     });
     expect(storeCandidate(config, origin, { base, listingId }, repository, "deploy/takoform-edge-v1", ".")).toBeUndefined();
   }

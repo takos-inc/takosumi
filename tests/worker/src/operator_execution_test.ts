@@ -347,6 +347,7 @@ test("superseded app revisions confer no automatic creation authority in either 
     ["takos-storage", "543a3ab2db2228888d760afd9d50770b95f4aaed"],
     ["takos-office", "8bf5d493cbc3eb327b79011c73e18a32ac10181d"],
     ["takos-drop", "87537c66bcf4335b3f79f6d06a3507294e2e87be"],
+    ["takos-notes", "0e4f8b33aeed6faf07511533ba1f98ccd6d05f4a"],
   ] as const;
   for (const [repo, ref] of prior) {
     const source = { url: `https://github.com/takos-inc/${repo}`, ref, path: ".", modulePath: "deploy/takoform-edge-v2" };
