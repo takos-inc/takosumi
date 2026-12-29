@@ -12,7 +12,7 @@ const hint = "別のアプリとして新しくインストールします。デ
 const listing = {
   id: "example/installed-app", source: { git: repository, path: modulePath },
   suggestedName: "another-office", name: { ja: "共有オフィス", en: "Shared Office" },
-  description: { ja: "導入済みのアプリを開くか、別のアプリを追加します。", en: "Open an installed app or add a separate one." },
+  description: { ja: "チームの文書と予定をひとつの場所で管理できます。", en: "Manage team documents and schedules in one place." },
   badge: { ja: "アプリ", en: "App" }, createdAt: "2026-10-28T00:00:00.000Z", updatedAt: "2026-10-28T00:00:00.000Z",
 };
 function app(capsuleId: string, name: string): InstalledAppSummary {
@@ -997,13 +997,16 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.reads).not.toContain("/api/v1/capsules/cap_repository_office");
       await card.locator(".tcs-card-open").click();
       const installed = page.getByTestId("install-existing-apps");
-      await expect(installed.getByText("インストール済み", { exact: true })).toBeVisible();
+      await expect(installed.getByText("インストール済み", { exact: true })).toHaveCount(0);
+      await expect(page.locator(".iv-app-badge")).toHaveCount(0);
+      await expect(installed.getByRole("link", { name: "アプリを管理: 共有オフィス", exact: true })).toBeVisible();
+      await expect(page.getByTestId("install-separate-toggle")).toHaveClass(/tg-btn-ghost/u);
       await expect(installed.getByRole("link")).toHaveCount(1);
       await expect(installed.getByRole("link", { name: /^開く/ })).toHaveCount(0);
       expect(h.reads).not.toContain("/api/v1/capsules/cap_repository_office");
       expect(h.reads.some((path) => path.startsWith("/api/v1/capsule-configs/"))).toBe(false);
       const separate = page.getByTestId("install-separate-toggle");
-      await expect(separate).toHaveText(/別のアプリとして追加/u);
+      await expect(separate).toHaveText("同じアプリをもう1つ追加");
       await expect(separate).toHaveAttribute("aria-expanded", "false");
       await expect(page.getByRole("button", { name: "もう1つインストール", exact: true })).toHaveCount(0);
       await expect(page.getByText(hint, { exact: true })).toHaveCount(0);
@@ -1026,7 +1029,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       // A different ref still names the same app; opening this URL creates nothing.
       const query = new URLSearchParams({ git: `${repository}.git`, path: modulePath, ref: "v2.0.0", name: "another-office" });
       await page.goto(`/new?${query}`);
-      await expect(page.getByTestId("install-existing-apps").getByText("インストール済み", { exact: true })).toBeVisible();
+      await expect(page.getByTestId("install-existing-apps").getByText("インストール済み", { exact: true })).toHaveCount(0);
       await expect(page.getByTestId("install-separate-toggle")).toHaveAttribute("aria-expanded", "false");
       await expect(page.getByRole("button", { name: "もう1つインストール", exact: true })).toHaveCount(0);
       await page.getByTestId("install-separate-toggle").click();

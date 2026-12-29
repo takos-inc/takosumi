@@ -102,7 +102,14 @@ export function registerHomeSearchCases(mode: string): void {
       await expect(home.locator('[data-capsule-id="manage"]')).toContainText("開ける画面がありません");
       await expect(home.locator('[data-capsule-id="cloud_0"]')).toContainText("クラウド接続を確認");
       await page.setViewportSize({ width: 375, height: 812 });
-      await page.screenshot({ path: test.info().outputPath("home-unified-ja-mobile.png"), fullPage: true });
+      await expect.poll(() => tiles.evaluateAll(rows => {
+        const entries = rows.map(row => row.getBoundingClientRect());
+        return entries.every((box, i) => i === 0 || box.top >= entries[i - 1]!.bottom - 1);
+      })).toBe(true);
+      await expect.poll(() => home.locator(".av-tile-state").evaluateAll(captions =>
+        captions.every(el => el.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).lineHeight) + 1),
+      )).toBe(true);
+      await page.screenshot({ path: test.info().outputPath("home-unified-ja-mobile.png") });
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.screenshot({ path: test.info().outputPath("home-unified-ja-desktop.png"), fullPage: true });
       expect(writes).toEqual([]);
@@ -1274,19 +1281,19 @@ export function registerHomeSearchCases(mode: string): void {
         const items = grid.getByTestId("home-app");
         const columns = () => items.evaluateAll(nodes =>
           new Set(nodes.map(node => Math.round(node.getBoundingClientRect().left))).size);
-        await expect.poll(columns).toBe(5);
+        await expect.poll(columns).toBe(3);
         const tile = items.nth(1).locator(".av-tile");
         await tile.focus();
         const selected = await items.nth(1).getAttribute("data-capsule-id");
         await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
         try {
           await page.setViewportSize({ width: 320, height: 844 });
-          await expect.poll(columns).toBe(3);
+          await expect.poll(columns).toBe(1);
           expect(await items.count()).toBeLessThan(apps.length);
           await expect(tile).toBeFocused();
           expect(await items.nth(1).getAttribute("data-capsule-id")).toBe(selected);
           await page.setViewportSize({ width: 1440, height: 900 });
-          await expect.poll(columns).toBe(5);
+          await expect.poll(columns).toBe(3);
         } finally {
           await page.clock.resume();
         }
@@ -1317,7 +1324,7 @@ export function registerHomeSearchCases(mode: string): void {
           await page.evaluate(size => { document.documentElement.style.fontSize = size; }, size);
           await expect.poll(() => layout.evaluate(el => {
             const row = parseFloat(getComputedStyle(el).gridAutoRows);
-            return Math.abs(el.clientHeight - row) < 1 && el.scrollHeight <= el.clientHeight + 1 &&
+            return Math.abs(el.clientHeight - 2 * row) < 1 && el.scrollHeight <= el.clientHeight + 1 &&
               el.getBoundingClientRect().bottom <= document.querySelector(".app-shell-footer")!.getBoundingClientRect().top;
           })).toBe(true);
         }
@@ -1333,8 +1340,19 @@ export function registerHomeSearchCases(mode: string): void {
         })).toBe(true);
         await expect.poll(() => grid.locator(".av-tile-face").evaluateAll(faces => {
           const rects = faces.map(face => face.getBoundingClientRect());
-          return rects.length === 2 && rects.every(r => r.left >= 0 && r.right <= innerWidth) && rects[0]!.right <= rects[1]!.left;
+          return rects.length === 2 && rects.every(r => r.left >= 0 && r.right <= innerWidth) && rects[0]!.bottom <= rects[1]!.top;
         })).toBe(true);
+        const menu = grid.locator('[data-capsule-id="cap_repository_office"]').getByTestId("home-app-menu-btn");
+        await expect(menu).toBeVisible();
+        const appBounds = (await tile.boundingBox())!;
+        const menuBounds = (await menu.boundingBox())!;
+        expect(menuBounds.width).toBeGreaterThanOrEqual(44);
+        expect(menuBounds.height).toBeGreaterThanOrEqual(44);
+        expect(appBounds.x + appBounds.width).toBeLessThanOrEqual(menuBounds.x + 1);
+        await menu.tap();
+        await expect(grid.getByRole("menu")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(grid.getByRole("menu")).toHaveCount(0);
         await tile.locator(".av-tile-face").tap();
         const management = page.getByTestId("app-management");
         await expect(management).toBeVisible();

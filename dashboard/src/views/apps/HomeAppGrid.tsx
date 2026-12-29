@@ -29,6 +29,9 @@ export default function HomeAppGrid(props: {
   });
   const positions = createMemo(() => new Map(props.apps.map((app, index) => [app.id, index])));
   const rendered = createMemo(() => {
+    // A small library replaces the six skeleton rows in place, even at
+    // large text sizes. Visibility still controls any screen lookups.
+    if (count() <= 6) return props.apps;
     const shown = visible();
     const id = focusedId() ?? props.restoreId;
     const focusedIndex = id === undefined ? undefined : positions().get(id);

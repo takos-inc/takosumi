@@ -538,9 +538,6 @@ export default function AppInstallPage(props: {
     return apps.length < 2 ||
       new Set(apps.map(app => app.displayName?.[locale()]?.trim() || app.name)).size === apps.length;
   });
-  const installedLabel = () => existingApps().length === 1
-    ? t("installStore.installed")
-    : t("installStore.installedCount", { count: existingApps().length });
   const { openRoutes, appUrls } = useInstalledAppTargets(
     existingApps,
     () => props.principalId,
@@ -806,6 +803,8 @@ export default function AppInstallPage(props: {
     const detail = resolvedListing();
     if (!detail) return undefined;
     const text = localizedListingText(detail.detailBadge);
+    // A generic type label adds no information beside the app title.
+    if (text && /^(?:アプリ|app)$/iu.test(text.trim())) return undefined;
     return text && text !== title() && text !== description() ? text : undefined;
   };
   const version = () => {
@@ -1100,7 +1099,9 @@ export default function AppInstallPage(props: {
   // Keep the existing open/manage controls outside the submission form too.
   const ExistingInstances = () => (
     <div class="iv-existing-apps" data-testid="install-existing-apps">
-      <p class="iv-muted">{installedLabel()}</p>
+      <Show when={existingApps().length > 1}>
+        <p class="iv-muted">{t("installStore.installedCount", { count: existingApps().length })}</p>
+      </Show>
       <For each={existingApps()}>{(app, index) => {
         const multiple = () => existingApps().length > 1 || submitted();
         const label = () => {
@@ -1760,7 +1761,7 @@ export default function AppInstallPage(props: {
                 <Show when={hasPreviousInstall()}>
                   <Button
                     type="button"
-                    variant="secondary"
+                    variant="ghost"
                     size="sm"
                     class="iv-separate-install-toggle"
                     data-testid="install-separate-toggle"

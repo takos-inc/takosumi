@@ -335,11 +335,27 @@
   border-radius: var(--tg-r-full);
 }
 .iv-separate-install-toggle {
-  margin-top: var(--tg-s-5);
+  display: flex;
+  justify-self: start;
+  width: fit-content;
+  margin-inline-end: auto;
+  margin-top: var(--tg-s-2);
   max-width: 100%;
+  min-height: 44px;
+  padding-inline: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--tg-fg-muted);
   white-space: normal;
   text-align: start;
 }
+.iv-separate-install-toggle:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--tg-fg);
+  text-decoration: underline;
+}
+.iv-separate-install-toggle:focus-visible { outline-offset: 2px; }
 .iv-separate-install-toggle svg { transition: transform 0.2s ease; }
 .iv-separate-install-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 @media (min-width: 40rem) {
