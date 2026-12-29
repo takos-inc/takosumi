@@ -2151,7 +2151,7 @@ export type PlatformWorkerCodeRuntime = Readonly<{
     environment: PlatformEnvironment,
     versionId: string,
   ) => Promise<void>;
-  loginStartReadback?: (versionId: string) => Promise<void>;
+  loginStartReadback?: (versionId: string, predecessorVersionId?: string) => Promise<void>;
   apiKeyIssuerReadback?: (versionId: string) => Promise<void>;
   nonce?: () => string;
 }>;
@@ -3772,6 +3772,7 @@ async function readPlatformWorkerCodePublicEndpoints(
   requiresLoginAdmission: boolean,
   runtime: PlatformWorkerCodeRuntime,
   expectHostedDiscovery = true,
+  predecessorVersionId?: string,
 ): Promise<void> {
   if (runtime.publicReadback) {
     await runtime.publicReadback(environment, version);
@@ -3781,12 +3782,13 @@ async function readPlatformWorkerCodePublicEndpoints(
     });
   }
   if (requiresLoginAdmission) {
-    await (runtime.loginStartReadback ?? ((versionId) => verifyPlatformLoginStart({
+    await (runtime.loginStartReadback ?? ((versionId, predecessor) => verifyPlatformLoginStart({
       origin: platformTargetForEnvironment(environment).origin,
       issuer: AUTH_STAGING_ISSUER,
       versionId,
+      ...(predecessor ? { predecessorVersionId: predecessor } : {}),
       headers: platformReadbackHeaders(environment),
-    })))(version);
+    })))(version, predecessorVersionId);
   }
 }
 
@@ -4364,6 +4366,7 @@ async function runPlatformWorkerCodePublication(
       requiresLoginAdmission && !hostedMaintenance,
       runtime,
       configExpectsHostedExtensions(configSource),
+      predecessorVersionId,
     );
     await assertActivationDependency();
     assertAssetsUnchanged();

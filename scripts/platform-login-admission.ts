@@ -108,37 +108,49 @@ export async function verifyPlatformLoginStart(input: {
   readonly origin: string;
   readonly issuer: string;
   readonly versionId: string;
+  readonly predecessorVersionId?: string;
   readonly headers?: HeadersInit;
   readonly fetcher?: (url: string, init: RequestInit) => Promise<Response>;
+  readonly waitForRetry?: (milliseconds: number) => Promise<void>;
 }): Promise<void> {
   const signal = AbortSignal.timeout(10_000);
-  let response: Response;
   const headers = new Headers(input.headers);
   headers.set("cache-control", "no-cache");
-  try {
-    response = await (input.fetcher ?? fetch)(`${input.origin}/auth/oidc/login?return=%2F`, {
-      redirect: "manual", cache: "no-store", headers, signal,
-    });
-  } catch (error) {
-    const timedOut = signal.aborted || (error instanceof DOMException && error.name === "TimeoutError");
-    throw new PlatformLoginStartReadbackError({ reason: timedOut ? "request_timeout" : "request_failed" });
-  }
-  try {
-    const version = response.headers.get("x-takosumi-version-id");
-    const servingVersion = version === input.versionId ? "match" : version ? "mismatch" : "missing";
-    const fail = (reason: LoginStartResponseFailure["reason"]) =>
-      new PlatformLoginStartReadbackError({ reason, httpStatus: response.status, servingVersion });
+  const retries = [150, 300] as const;
+  for (let attempt = 0; ; attempt++) {
+    let response: Response;
+    try {
+      response = await (input.fetcher ?? fetch)(`${input.origin}/auth/oidc/login?return=%2F`, {
+        redirect: "manual", cache: "no-store", headers, signal,
+      });
+    } catch (error) {
+      const timedOut = signal.aborted || (error instanceof DOMException && error.name === "TimeoutError");
+      throw new PlatformLoginStartReadbackError({ reason: timedOut ? "request_timeout" : "request_failed" });
+    }
+    let retryKnownPredecessor = false;
+    try {
+      const version = response.headers.get("x-takosumi-version-id");
+      const servingVersion = version === input.versionId ? "match" : version ? "mismatch" : "missing";
+      const fail = (reason: LoginStartResponseFailure["reason"]) =>
+        new PlatformLoginStartReadbackError({ reason, httpStatus: response.status, servingVersion });
 
-    if (response.status !== 302 && response.status !== 303) throw fail("unexpected_http_status");
-    if (servingVersion === "missing") throw fail("serving_version_missing");
-    if (servingVersion === "mismatch") throw fail("serving_version_mismatch");
-    const location = response.headers.get("location");
-    if (!location) throw fail("redirect_missing");
-    const destination = URL.parse(location);
-    if (!destination) throw fail("redirect_invalid");
-    if (destination.origin !== input.issuer || destination.pathname !== "/oauth/authorize" ||
-      destination.username || destination.password || destination.hash) throw fail("redirect_target_mismatch");
-  } finally {
-    await response.body?.cancel().catch(() => {});
+      if (response.status !== 302 && response.status !== 303) throw fail("unexpected_http_status");
+      if (servingVersion === "missing") throw fail("serving_version_missing");
+      const location = response.headers.get("location");
+      if (!location) throw fail("redirect_missing");
+      const destination = URL.parse(location);
+      if (!destination) throw fail("redirect_invalid");
+      if (destination.origin !== input.issuer || destination.pathname !== "/oauth/authorize" ||
+        destination.username || destination.password || destination.hash) throw fail("redirect_target_mismatch");
+      if (servingVersion === "mismatch") {
+        if (version === input.predecessorVersionId && attempt < retries.length) retryKnownPredecessor = true;
+        else throw fail("serving_version_mismatch");
+      }
+    } finally {
+      await response.body?.cancel().catch(() => {});
+    }
+    if (!retryKnownPredecessor) return;
+    await (input.waitForRetry ?? Bun.sleep)(retries[attempt]!);
+    if (signal.aborted) throw new PlatformLoginStartReadbackError({ reason: "request_timeout" });
   }
 }

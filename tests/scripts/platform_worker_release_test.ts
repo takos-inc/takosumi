@@ -1164,8 +1164,9 @@ async function exerciseCodeLane(options: {
           publicReadbackCount++;
           if (options.codeSource === "after-activation") writeFileSync(claimPath, "// changed during readback\n");
         },
-        loginStartReadback: async (versionId) => {
+        loginStartReadback: async (versionId, predecessorVersionId) => {
           expect(versionId).toBe(CODE_DEPLOYED_ID);
+          expect(predecessorVersionId).toBe(options.confirm ? undefined : CODE_PREDECESSOR_ID);
           loginSmokeCount++;
           if (options.loginSmokeFails) {
             await verifyPlatformLoginStart({

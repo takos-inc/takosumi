@@ -38,6 +38,74 @@ test("fresh login-start smoke uses one anonymous manual GET and retains no redir
   }
 });
 
+test("fresh login-start smoke retries only a valid redirect from the exact known staging predecessor", async () => {
+  const predecessorVersionId = "55555555-5555-4555-8555-555555555555";
+  let calls = 0;
+  const waits: number[] = [];
+  await verifyPlatformLoginStart({
+    origin, issuer, versionId, predecessorVersionId,
+    waitForRetry: async (milliseconds) => { waits.push(milliseconds); },
+    fetcher: async () => {
+      calls++;
+      return new Response(null, { status: 303, headers: {
+        location: `${issuer}/oauth/authorize?state=fixture-sensitive`,
+        "x-takosumi-version-id": calls === 1 ? predecessorVersionId : versionId,
+      } });
+    },
+  });
+  expect(calls).toBe(2);
+  expect(waits).toEqual([150]);
+});
+
+test("login-start readback never retries an unknown predecessor or an unsafe predecessor response", async () => {
+  const predecessorVersionId = "55555555-5555-4555-8555-555555555555";
+  const thirdVersionId = "66666666-6666-4666-8666-666666666666";
+  const validLocation = `${issuer}/oauth/authorize?state=fixture-sensitive`;
+  for (const [headers, status, suppliedPredecessor] of [
+    [{ location: validLocation, "x-takosumi-version-id": thirdVersionId }, 303, predecessorVersionId],
+    [{ location: validLocation, "x-takosumi-version-id": predecessorVersionId }, 303, undefined],
+    [{ location: "https://foreign.test/oauth/authorize", "x-takosumi-version-id": predecessorVersionId }, 303, predecessorVersionId],
+    [{ location: validLocation, "x-takosumi-version-id": predecessorVersionId }, 503, predecessorVersionId],
+  ] as const) {
+    let calls = 0;
+    let waits = 0;
+    const failure = await verifyPlatformLoginStart({
+      origin, issuer, versionId, predecessorVersionId: suppliedPredecessor,
+      waitForRetry: async () => { waits++; },
+      fetcher: async () => {
+        calls++;
+        return new Response(null, { status, headers });
+      },
+    }).catch((cause: unknown) => cause);
+    expect(failure).toMatchObject({ message: "platform_worker_login_start_readback_invalid" });
+    expect(calls).toBe(1);
+    expect(waits).toBe(0);
+  }
+});
+
+test("login-start readback stops after the bounded predecessor retry budget", async () => {
+  const predecessorVersionId = "55555555-5555-4555-8555-555555555555";
+  let calls = 0;
+  const waits: number[] = [];
+  const failure = await verifyPlatformLoginStart({
+    origin, issuer, versionId, predecessorVersionId,
+    waitForRetry: async (milliseconds) => { waits.push(milliseconds); },
+    fetcher: async () => {
+      calls++;
+      return new Response(null, { status: 302, headers: {
+        location: `${issuer}/oauth/authorize?state=fixture-sensitive`,
+        "x-takosumi-version-id": predecessorVersionId,
+      } });
+    },
+  }).catch((cause: unknown) => cause);
+  expect(failure).toMatchObject({
+    message: "platform_worker_login_start_readback_invalid",
+    diagnostic: { reason: "serving_version_mismatch", servingVersion: "mismatch" },
+  });
+  expect(calls).toBe(3);
+  expect(waits).toEqual([150, 300]);
+});
+
 test("fresh login-start smoke reports sanitized failure evidence from one request", async () => {
   const redirect = `${issuer}/oauth/authorize?state=fixture-sensitive`;
   const response = (status: number, location?: string, version?: string) => new Response(
