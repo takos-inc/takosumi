@@ -2538,8 +2538,25 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         return;
     }
   };
+  const canDetachFromAttention = (view: CapsuleAppView) =>
+    isOwner() && view.applied && view.state === "needs_attention" &&
+    (view.primaryAction === "fix_connection" ||
+      (view.primaryAction === "retry" && appUninstallFailure(view) && appUninstallConnectionNotice(view))) &&
+    !view.uninstall.scheduled && activeSection() !== "danger" && !review() && !view.progress.run &&
+    !view.progress.review && !view.progress.revisionPreparing && !appRemovalStateIssue(view) &&
+    !uninstallRecovery() && !sectionError()?.uninstallPlanUnconfirmed;
+  // A failed cloud removal has two distinct choices. The original recovery
+  // action remains available in Details, using the same permissions and handler.
+  const removalAlternative = (view: CapsuleAppView) => {
+    if (!sectionVisible("attention") || !canDetachFromAttention(view) ||
+      !appUninstallFailure(view)?.runId || !appUninstallConnectionNotice(view) ||
+      !appPrimaryAllowed(appRole(), view)) return;
+    const label = primaryLabel(view);
+    if (label) return { label, run: () => runPrimary(view), busy: primaryBusy(view) };
+  };
   /** A visible review, Resources row, or calm attention banner already provides this action. */
   const primaryOpenInPlace = (view: CapsuleAppView) =>
+    Boolean(removalAlternative(view)) ||
     (activeSection() === "danger" && view.primaryAction === "fix_connection" &&
       isOwner() && view.applied && !view.uninstall.scheduled && Boolean(uninstallConnectionNotice())) ||
     (view.primaryAction === "review" && review()?.section === "attention" && !switchableUninstallReview(view)) ||
@@ -2856,13 +2873,8 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
                       },
                       retryScreen: (problem) => void retryScreen(problem),
                       fixConnection,
-                      ...(isOwner() && view().applied && view().state === "needs_attention" &&
-                        view().primaryAction === "fix_connection" && !view().uninstall.scheduled &&
-                        activeSection() !== "danger" && !review() && !view().progress.run &&
-                        !view().progress.review && !view().progress.revisionPreparing &&
-                        !appRemovalStateIssue(view()) && !uninstallRecovery() &&
-                        !sectionError()?.uninstallPlanUnconfirmed
-                        ? { detach: () => void forceRemove() } : {}),
+                      ...(canDetachFromAttention(view()) ? { detach: () => void forceRemove() } : {}),
+                      removalAlternative: removalAlternative(view()),
                       fixInterfaceLink: () => openSection("links"),
                       continueInstall,
                       cancelUninstall: () => void cancelUninstall(),

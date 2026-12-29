@@ -60,6 +60,7 @@ export interface AttentionActions {
   readonly retryScreen: (problem: CapsuleAppProblem) => void;
   readonly fixConnection: () => void;
   readonly detach?: () => void;
+  readonly removalAlternative?: { readonly label: MessageKey; readonly run: () => void; readonly busy: boolean } | undefined;
   readonly fixInterfaceLink: () => void;
   readonly continueInstall: () => void;
   readonly cancelUninstall: () => void;
@@ -366,10 +367,35 @@ export default function AppAttentionSection(props: {
     props.startingAction === "uninstall_now" ||
     props.busyDangerAction === "confirm_uninstall";
 
-  const detailsDisclosure = (runId: string) => (
+  // The uninstall card replaces the connection problem card. Preserve the
+  // owner's local removal choice there without duplicating the cloud action.
+  const detachOnFailedRemoval = () => Boolean(props.actions.detach && props.canUninstall !== false &&
+    !scheduled() && !outcomeUnknown() && uninstallFailed() && uninstallConnectionNotice());
+  const detachButton = () => (
+    <Show when={props.actions.detach}>
+      {(detach) => <Button type="button" variant="secondary"
+        busy={props.busyDangerAction === "force_remove"}
+        disabled={(props.busy || props.uninstallBusy) && props.busyDangerAction !== "force_remove"}
+        onClick={() => detach()()}>
+        {t("app.uninstall.forceRemoveCta")}
+      </Button>}
+    </Show>
+  );
+  const signInStatus = () => (
+    <Show when={signInRecoveryWithoutProblem()}>
+      {(recovery) => <p class="ap-muted" role="status" data-testid="sign-in-recovery-status">
+        {t(recovery().status === "mismatch" ? "app.problem.signInRecoveryPending" : "app.problem.signInUnverified")}
+        <Show when={recovery().currentLoginOrigin}>
+          {(origin) => <> {t("app.problem.currentSignInOrigin")}: <bdi>{origin()}</bdi></>}
+        </Show>
+      </p>}
+    </Show>
+  );
+  const detailsDisclosure = (runId: string, extra?: JSX.Element) => (
     <details class="ap-problem-details">
       <summary>{t("app.problem.details")}</summary>
       <div class="ap-problem-details-body">
+        {extra}
         <a
           class="ap-problem-run-link"
           href={`/runs/${encodeURIComponent(runId)}`}
@@ -424,14 +450,7 @@ export default function AppAttentionSection(props: {
             <Button variant={variant} type="button" onClick={() => props.actions.fixConnection()}>
               {t(connectionRecoveryCopy(problem.connectionStatus).action)}
             </Button>
-            <Show when={lead && isPrimary(problem, "fix_connection") && props.actions.detach}>
-              {(detach) => <Button type="button" variant="secondary"
-                busy={props.busyDangerAction === "force_remove"}
-                disabled={(props.busy || props.uninstallBusy) && props.busyDangerAction !== "force_remove"}
-                onClick={() => detach()()}>
-                {t("app.uninstall.forceRemoveCta")}
-              </Button>}
-            </Show>
+            <Show when={lead && isPrimary(problem, "fix_connection")}>{detachButton()}</Show>
           </>
         );
       case "continue_install":
@@ -727,13 +746,22 @@ export default function AppAttentionSection(props: {
             <p class="ap-muted" role="status" data-progress="remaining-review">{t("app.review.loading")}</p>
           </Show>
           <Show when={showUninstallCard()}>
-            <article class="ap-problem ap-problem-warn" data-problem="uninstall">
-              <strong>{banner()}</strong>
-              <Show when={uninstallConnectionNotice()}>
-                {(notice) => <p>{t(notice())}</p>}
-              </Show>
-              <Show when={uninstallFailed()}>
-                {(problem) => <p>{runFailureHint(problem().errorCode)}</p>}
+            <article class="ap-problem" data-problem="uninstall"
+              classList={{ "ap-problem-warn": !detachOnFailedRemoval(), "ap-removal-options": detachOnFailedRemoval() }}>
+              <Show when={detachOnFailedRemoval()} fallback={
+                <>
+                  <strong>{banner()}</strong>
+                  <Show when={uninstallConnectionNotice()}>
+                    {(notice) => <p>{t(notice())}</p>}
+                  </Show>
+                  <Show when={uninstallFailed()}>
+                    {(problem) => <p>{runFailureHint(problem().errorCode)}</p>}
+                  </Show>
+                </>
+              }>
+                <strong>{t("app.problem.connectionErrorTitle")}</strong>
+                <p>{t("app.uninstall.forceRemoveHint")}</p>
+                <Show when={!uninstallFailed()?.runId}><p>{runFailureHint(uninstallFailed()?.errorCode)}</p></Show>
               </Show>
               <Show when={authorizationBlocked()}>
                 <Show when={props.canUninstall !== false && scheduled()?.cancellable === true}>
@@ -742,6 +770,7 @@ export default function AppAttentionSection(props: {
               </Show>
               <Show when={exportNote()}>{(note) => <p>{note()}</p>}</Show>
               <div class="ap-row-actions">
+                <Show when={detachOnFailedRemoval()}>{detachButton()}</Show>
                 <Show when={offerCancel()}>
                   <Button
                     variant="secondary"
@@ -793,7 +822,7 @@ export default function AppAttentionSection(props: {
                 <Show
                   when={
                     uninstallConnectionNotice() === "app.uninstall.connectionUnavailable" &&
-                    props.canUninstall !== false &&
+                    props.canUninstall !== false && !detachOnFailedRemoval() &&
                     app().primaryAction !== "fix_connection"
                   }
                 >
@@ -805,9 +834,6 @@ export default function AppAttentionSection(props: {
                   </Button>
                 </Show>
               </div>
-              <Show when={uninstallFailed()?.runId}>
-                {(runId) => detailsDisclosure(runId())}
-              </Show>
               <Show when={recoveryKey()} keyed>
                 {(_scope) => (
                   <AppUninstallConnectionRecovery
@@ -817,6 +843,20 @@ export default function AppAttentionSection(props: {
                     onReview={props.actions.reviewUninstallWithConnection}
                   />
                 )}
+              </Show>
+              <Show when={uninstallFailed()?.runId}>
+                {(runId) => detailsDisclosure(runId(), (
+                  <Show when={detachOnFailedRemoval()}>
+                    <p>{runFailureHint(uninstallFailed()?.errorCode)}</p>
+                    <Show when={props.actions.removalAlternative}>
+                      {(action) => <Button type="button" variant="secondary" busy={action().busy}
+                        disabled={!action().busy && (props.busy || props.uninstallBusy)} onClick={() => action().run()}>
+                        {t(action().label)}
+                      </Button>}
+                    </Show>
+                    {signInStatus()}
+                  </Show>
+                ))}
               </Show>
             </article>
           </Show>
@@ -849,14 +889,7 @@ export default function AppAttentionSection(props: {
             </details>
           </Show>
 
-          <Show when={signInRecoveryWithoutProblem()}>
-            {(recovery) => <p class="ap-muted" role="status" data-testid="sign-in-recovery-status">
-              {t(recovery().status === "mismatch" ? "app.problem.signInRecoveryPending" : "app.problem.signInUnverified")}
-              <Show when={recovery().currentLoginOrigin}>
-                {(origin) => <> {t("app.problem.currentSignInOrigin")}: <bdi>{origin()}</bdi></>}
-              </Show>
-            </p>}
-          </Show>
+          <Show when={!detachOnFailedRemoval() || !uninstallFailed()?.runId}>{signInStatus()}</Show>
 
           <Show when={screenProblemsUnknown()}>
             <p class="ap-muted" role="status" data-incomplete="screen_problems">

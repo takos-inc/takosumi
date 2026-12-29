@@ -277,7 +277,7 @@ export const jaAppManage = {
   "app.uninstall.forceRemoveConfirmBody": "アプリの管理と連携を解除します。元に戻せません。クラウド上のデータは残り、稼働や課金が続く場合があります。不要なリソースは接続先の管理画面から削除してください。",
   "app.uninstall.forceRemoveConfirmTitle": "「{name}」を Takosumi から外しますか？",
   "app.uninstall.forceRemoveCta": "Takosumi から外す",
-  "app.uninstall.forceRemoveHint": "再接続は不要です。クラウド上のデータは残り、料金がかかる場合があります。",
+  "app.uninstall.forceRemoveHint": "一覧から外すのに再接続は不要です。クラウドにデータが残り、課金が続く場合があります。",
   "app.uninstall.detached": "{name} を Takosumi から外しました。クラウドのデータや料金は接続先で確認してください。",
   "app.uninstall.costDetails": "料金の詳細",
   "app.uninstall.operatorCostDetails": "{destination}：開始した1分ごとに $0.01（端数切り上げ）、この削除の合計は最大 $0.10 です。アプリの稼働料金は別です。",

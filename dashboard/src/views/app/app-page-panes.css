@@ -74,6 +74,9 @@
 .ap-problems { display: grid; gap: var(--tg-s-3); }
 .ap-problem { display: grid; gap: var(--tg-s-2); padding: var(--tg-s-4); border: 1px solid var(--tg-danger-border); border-radius: var(--tg-r-lg); background: var(--tg-danger-soft); min-width: 0; }
 .ap-problem-warn { border-color: var(--tg-warn-border); background: var(--tg-warn-soft); }
+.ap-problem.ap-removal-options { padding: 0; border: 0; background: none; }
+.ap-removal-options > .ap-row-actions { margin-block-start: var(--tg-s-2); }
+.ap-removal-options > .ap-row-actions .tg-btn { min-height: 44px; }
 .ap-problem-info { border-color: var(--tg-info-border); background: var(--tg-info-soft); }
 .ap-problem p { margin: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.6; }
 .ap-retry-offer { display: grid; justify-items: start; gap: var(--tg-s-2); min-width: 0; overflow-wrap: anywhere; }

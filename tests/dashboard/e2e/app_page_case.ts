@@ -7988,8 +7988,11 @@ function registerPhoneOpenCases() {
       });
     }
 
-    for (const [entry, lost] of [["attention", false], ["danger", false], ["attention", true]] as const) {
-      test(`an owner can remove an app from Takosumi without reconnecting via ${entry}${lost ? " after response loss" : ""}`, async ({ page }) => {
+    for (const [entry, lost, failed] of [
+      ["attention", false], ["danger", false], ["attention", true],
+      ["attention", false, "destroy_plan"], ["attention", true, "destroy_apply"],
+    ] as const) {
+      test(`an owner can remove an app from Takosumi without reconnecting via ${entry}${failed ? " after failed " + failed : ""}${lost ? " after response loss" : ""}`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         const base = `/api/v1/capsules/${CAPSULE_ID}`;
         const writes: string[] = [];
@@ -8007,9 +8010,14 @@ function registerPhoneOpenCases() {
             app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, removed ? {
               status: "destroyed", applied: false, state: "uninstalled", primaryAction: "reinstall",
             } : {
-              state: "needs_attention", primaryAction: "fix_connection", viewerRole: "owner",
+              state: "needs_attention", primaryAction: failed === "destroy_apply" ? "retry" : "fix_connection", viewerRole: "owner",
+              ...(failed ? {
+                latestRun: { id: "run_failed_remove", type: failed, status: "failed", createdAt: "2026-10-28T00:00:00.000Z" },
+                signInRecovery: { status: "mismatch", currentLoginOrigin: "https://auth.example.test" },
+              } : {}),
               problems: [{ code: "connection_unavailable", severity: "error", provider: "cloudflare",
-                connectionId: "conn_missing", connectionStatus: "expired" }],
+                connectionId: "conn_missing", connectionStatus: failed ? "revoked" : "expired" },
+                ...(failed ? [{ code: "run_failed", severity: "error", runId: "run_failed_remove", runType: failed }] : [])],
               uninstall: { mode: "scheduled", graceDays: 7, requiredConnectionIds: ["conn_missing"],
                 recoveryConnectionIds: ["conn_missing"], impact: { usedBy: [] } },
             }),
@@ -8036,6 +8044,32 @@ function registerPhoneOpenCases() {
         const detach = panel.getByRole("button", { name: "Remove from Takosumi", exact: true });
         await expect(detach).toBeVisible();
         await expect(panel.getByRole("button", { name: "Uninstall", exact: true })).toHaveCount(0);
+        if (failed) {
+          await expect(panel.getByRole("button", { name: "Choose connection for uninstall" })).toBeVisible();
+          await expect(panel).toContainText("No reconnection needed");
+          await expect(panel).toContainText("may still incur charges");
+          const signIn = page.getByTestId("sign-in-recovery-status");
+          await expect(signIn).toBeHidden();
+          const more = panel.locator("details.ap-problem-details");
+          await expect(page.getByTestId("app-header").getByRole("button", { name: /Check connection|Retry|Try again/ })).toHaveCount(0);
+          await more.locator("summary").click();
+          await expect(signIn).toContainText("https://auth.example.test");
+          await expect(more.getByRole("button")).toBeEnabled();
+          await more.locator("summary").click();
+          await expect(signIn).toBeHidden();
+          expect(writes).toEqual([]);
+          await page.setViewportSize({ width: 375, height: 812 });
+          await page.getByRole("button", { name: "User menu", exact: true }).click();
+          await page.getByRole("button", { name: "日本語", exact: true }).click();
+          await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+          const remove = panel.getByRole("button", { name: "Takosumi から外す", exact: true });
+          await expect(remove).toHaveCount(1);
+          await expect(remove).toBeInViewport();
+          await page.screenshot({ path: test.info().outputPath(`failed-${failed}-detachment-ja.png`) });
+          await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
+          await page.getByRole("button", { name: "English", exact: true }).click();
+          await page.getByRole("button", { name: "User menu", exact: true }).click();
+        }
         if (entry === "danger") {
           await expect(page.getByRole("link", { name: "View cloud connections" })).toHaveCount(0);
           await expect(panel.getByRole("button", { name: "Choose connection for uninstall" })).toBeVisible();

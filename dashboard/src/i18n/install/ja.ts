@@ -245,7 +245,7 @@ export const jaInstall = {
   "installStore.executionReviewChanged": "実行先または料金確認が変わりました。ここでは開始していません。内容を確認し直してください。",
   "installStore.executionSelectionChanged": "別の画面で実行先が変更されました。",
   "installStore.executionUnavailable": "この実行先を現在利用できません。設定を確認してください。導入処理は開始していません。",
-  "installStore.executionConnectionRequired": "実行先への接続を追加してください。",
+  "installStore.executionConnectionRequired": "実行先への接続を設定してください。",
   "installStore.executionConnectionExpired": "実行先の接続期限が切れました。",
   "installStore.executionConnectionUnverified": "実行先への接続を確認してください。",
   "installStore.executionConnectionAmbiguous": "同じ実行先に複数の接続があり、費用の負担先を決められません。接続を整理してください。",
