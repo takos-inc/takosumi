@@ -156,8 +156,6 @@ export default function AppAttentionSection(props: {
   const signInRecovery = () => app().viewerRole === "owner" ? app().signInRecovery : undefined;
   const signInRecoveryWithoutProblem = () => cards().some((problem) => problem.code === "oidc_issuer_mismatch")
     ? undefined : signInRecovery();
-  const [supportReferenceStatus, setSupportReferenceStatus] = createSignal<"copied" | "select" | undefined>();
-  let supportReferenceField: HTMLTextAreaElement | undefined;
   // Keep each value on one line, including pasted names with line separators
   // or text-direction controls. Never put the reference into the support URL.
   const supportReference = () => [
@@ -166,17 +164,6 @@ export default function AppAttentionSection(props: {
     [t("app.problem.signInReferenceWorkspaceId"), app().workspaceId],
   ].map(([label, value]) => label + "  " +
     (value ?? "").replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, " ").trim()).join("\n");
-  const copySupportReference = async () => {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
-      await navigator.clipboard.writeText(supportReference());
-      setSupportReferenceStatus("copied");
-    } catch {
-      supportReferenceField?.focus();
-      supportReferenceField?.select();
-      setSupportReferenceStatus("select");
-    }
-  };
   const first = () => primaryProblem(app());
   /** True when this card's action matches the server's primary action. */
   const isPrimary = (problem: CapsuleAppProblem, action: CapsuleAppAction | undefined) => {
@@ -382,24 +369,44 @@ export default function AppAttentionSection(props: {
     </Show>
   );
   const signInSupportBody = () => (
-    <div class="ap-problem-details-body">
-      <p>{t("app.problem.signInReferenceHint")}</p>
-      <textarea
-        ref={supportReferenceField}
-        readOnly
-        rows={4}
-        value={supportReference()}
-        aria-label={t("app.problem.signInReferenceTitle")}
-        style={{ width: "100%", "box-sizing": "border-box" }}
-      />
-      <Button variant="secondary" type="button" onClick={() => void copySupportReference()}>
-        {t("app.problem.signInReferenceCopy")}
-      </Button>
-      <Show when={supportReferenceStatus()}>
-        {(status) => <p role="status">{t(status() === "copied"
-          ? "app.problem.signInReferenceCopied" : "app.problem.signInReferenceSelect")}</p>}
-      </Show>
-    </div>
+    <Show when={supportReference()} keyed>{reference => {
+      const [status, setStatus] = createSignal<"copied" | "select">();
+      let field!: HTMLTextAreaElement;
+      let attempt = 0;
+      const copy = async () => {
+        const current = ++attempt;
+        setStatus(undefined);
+        try {
+          await navigator.clipboard.writeText(reference);
+          if (current === attempt && field.isConnected) setStatus("copied");
+        } catch {
+          if (current !== attempt || !field.isConnected) return;
+          field.focus();
+          field.select();
+          setStatus("select");
+        }
+      };
+      return (
+        <div class="ap-problem-details-body">
+          <p>{t("app.problem.signInReferenceHint")}</p>
+          <textarea
+            ref={field}
+            readOnly
+            rows={4}
+            value={reference}
+            aria-label={t("app.problem.signInReferenceTitle")}
+            style={{ width: "100%", "box-sizing": "border-box" }}
+          />
+          <Button variant="secondary" type="button" onClick={() => void copy()}>
+            {t("app.problem.signInReferenceCopy")}
+          </Button>
+          <Show when={status()}>
+            {(result) => <p role="status">{t(result() === "copied"
+              ? "app.problem.signInReferenceCopied" : "app.problem.signInReferenceSelect")}</p>}
+          </Show>
+        </div>
+      );
+    }}</Show>
   );
   const signInSupportDetails = () => (
     <details class="ap-problem-details" data-testid="sign-in-support-reference">

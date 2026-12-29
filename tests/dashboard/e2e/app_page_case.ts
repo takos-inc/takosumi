@@ -259,6 +259,28 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(help).toContainText("本人確認には使いません");
       await expect(help.getByRole("textbox", { name: "問い合わせに必要な情報" }))
         .not.toHaveValue(/auth\.example|client|secret/iu);
+      // The first clipboard request can resolve after a newer successful copy.
+      // Its failure must not steal focus or replace the later result.
+      await page.evaluate(() => {
+        let first = true;
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+          writeText() {
+            if (!first) return Promise.resolve();
+            first = false;
+            return new Promise<void>((_, reject) => {
+              window.addEventListener("reject-previous-copy", () => reject(new Error("Denied")), { once: true });
+            });
+          },
+        } });
+      });
+      const reference = help.getByTestId("sign-in-support-reference");
+      const copy = reference.getByRole("button", { name: "アプリの情報をコピー" });
+      await copy.click();
+      await copy.click();
+      await expect(reference.getByRole("status")).toContainText("コピーしました");
+      await page.evaluate(() => window.dispatchEvent(new Event("reject-previous-copy")));
+      await expect(reference.getByRole("status")).toContainText("コピーしました");
+      await expect(reference.getByRole("textbox")).not.toBeFocused();
 
       phase = "pending";
       await page.reload();
