@@ -31,5 +31,8 @@ export const enConnectionUsage: Record<keyof typeof jaConnectionUsage, string> =
   "conn.usage.resumeApps": "Review stopped apps on {host}",
   "conn.usage.spent": "{amount} spent",
   "conn.usage.unavailable": "Usage unavailable",
+  "conn.usage.inlineAccessRequired": "Check access",
+  "conn.usage.inlineProviderUnreachable": "Usage read failed",
+  "conn.usage.inlineUnavailable": "Usage unavailable",
   "conn.usage.zeroLimit": "{used} used · limit {limit}",
 };

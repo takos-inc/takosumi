@@ -70,8 +70,16 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   };
   const registrationScopeKey = createMemo(() => expanded() && workspaceId()
     ? JSON.stringify([identity(), workspaceId()]) : undefined);
-  const runnerScopeKey = createMemo(() => expanded() && (workspaceId() || accountOwned())
-    ? JSON.stringify([identity(), workspaceId() || null]) : undefined);
+  // Browsing Workspace registrations must leave a confirmed personal
+  // preference alone. A legacy Workspace response still follows the picker.
+  const [personalScope, setPersonalScope] = createSignal<{ owner: string; key: string }>();
+  createEffect(on(workspaceSource, () => setPersonalScope(undefined), { defer: true }));
+  const runnerScopeKey = createMemo(() => {
+    if (!expanded()) return undefined;
+    const personal = personalScope();
+    if (personal?.owner === identity() && accountOwned()) return personal.key;
+    return workspaceId() || accountOwned() ? JSON.stringify([identity(), workspaceId() || null]) : undefined;
+  });
   const [failed, setFailed] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [enrolling, setEnrolling] = createSignal<string | null>(null);
@@ -108,6 +116,10 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       const value = await readInstallRunnerSettings(selectedWorkspace || undefined, { isCurrent });
       if (value.registrationWorkspaceId && value.registrationWorkspaceId !== selectedWorkspace)
         throw new Error("Runner settings scope changed");
+      if (isCurrent()) {
+        setPersonalScope(value.preference && !value.registrationWorkspaceId
+          ? { owner: identity(), key } : undefined);
+      }
       return { key, value };
     },
   );
@@ -302,7 +314,9 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     <details id="runner-settings" class="tg-settings-section" ref={panel}
       open={expanded()} onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary class="tg-settings-heading">{t("account.runner.title")}</summary>
-      <p class="tg-settings-note">{t("account.runner.scope")} {t(catalog()?.preference ? "account.runner.synced" : "account.runner.hint")}</p>
+      <p class="tg-settings-note">{t("account.runner.scope")} <Show when={catalog()}>
+        {t(catalog()?.preference ? "account.runner.synced" : "account.runner.hint")}
+      </Show></p>
       <label class="tg-settings-row tg-settings-row-wrap runner-settings-primary">
         <span class="tg-settings-label">{t("account.runner.label")}</span>
         <Select class="tg-settings-select" aria-label={t("account.runner.label")}
@@ -312,10 +326,12 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
             event.currentTarget.value = destination() ?? "!";
             void save(next);
           }}>
-          <option value="" disabled={noDefault()} selected={selected() === ""}>
-            {t(needsChoice() ? "account.runner.select" : noDefault() ? "account.runner.defaultUnavailable" : "account.runner.default")}
+          <option value="" disabled={noDefault()} selected={!catalog() || selected() === ""}>
+            {t(!catalog() ? (runners.loading || workspaceList.loading || accountOwnership.loading
+              ? "common.loading" : "account.runner.select") :
+              needsChoice() ? "account.runner.select" : noDefault() ? "account.runner.defaultUnavailable" : "account.runner.default")}
           </option>
-          <Show when={missing()}>
+          <Show when={catalog() && missing()}>
             <option value={selected() ?? "!"} disabled selected>{t("account.runner.missing")}</option>
           </Show>
           <For each={destinations()}>{(choice) => (
@@ -329,9 +345,11 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
           )}</For>
         </Select>
       </label>
-      <p class="tg-settings-note">{t(!active() ? "account.runner.freeManagement"
-        : active()?.operatorCompute ? "account.runner.costs"
-        : active()?.connectionName ? "account.runner.externalCosts" : "account.runner.otherCosts")}</p>
+      <Show when={catalog() && !missing()}>
+        <p class="tg-settings-note">{t(!active() ? "account.runner.freeManagement"
+          : active()?.operatorCompute ? "account.runner.costs"
+          : active()?.connectionName ? "account.runner.externalCosts" : "account.runner.otherCosts")}</p>
+      </Show>
       <Show when={noDefault() && selected() && !missing()}>
         <Button type="button" variant="secondary" size="sm" disabled={saving()}
           onClick={() => void save("", true)}>{t("account.runner.clear")}</Button>

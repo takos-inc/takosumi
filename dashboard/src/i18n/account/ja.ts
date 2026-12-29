@@ -90,7 +90,7 @@ export const jaAccount = {
   "account.runner.personalUnavailable": "個人用に追加できる実行先はありません。スペース専用の登録は個人の導入には使えません。",
   "account.runner.workspaceOnlyTitle": "スペース専用の実行先",
   "account.runner.workspaceOnlyHint": "この実行先は、選んだスペースでの導入だけに使えます。",
-  "account.runner.workspaceChoicePersonalHint": "上のスペース選択は下のスペース専用登録を管理するためのものです。個人の導入先は変わりません。",
+  "account.runner.workspaceChoicePersonalHint": "スペースを選んでも、個人の実行先は変わりません。",
   "account.runner.workspaceRegistrationsNotPersonal": "スペース用の登録もあります。下でスペースを選んで確認できますが、個人の導入には使われません。",
   "account.runner.noApprovedOptions": "登録できる実行先はまだありません。接続を確認するか、管理者に対応する起動方式の設定を依頼してください。",
   "account.runner.chooseWorkspace": "登録先のスペースを選んでください。",

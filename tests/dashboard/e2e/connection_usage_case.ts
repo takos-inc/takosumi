@@ -497,6 +497,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         const connection = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
         await expect(connection).toBeVisible();
         await expect.poll(() => usageReads).toBe(1);
+        await expect(connection.getByTestId("conn-usage-inline")).toHaveText("Usage unavailable");
         await connection.locator("summary").click();
         const usageReadState = connection.locator(".conn-detail-body > .conn-usage-state[aria-busy]");
         await expect(usageReadState.getByText("Usage unavailable", { exact: true })).toBeVisible();
@@ -591,6 +592,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         const usageReadState = connection.locator(".conn-detail-body > .conn-usage-state[aria-busy]");
         const retry = usageReadState.getByRole("button", { name: "Retry usage", exact: true });
         await expect(usageSummary).toContainText("Usage unavailable. Check the connection and its permission to read usage.");
+        await expect(connection.getByTestId("conn-usage-inline")).toHaveText("Check access");
         await expect(manageLink).toHaveAttribute("href", "https://dash.cloudflare.com/billing");
         await expect(retry).toBeVisible();
 
@@ -611,6 +613,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         await expect(manageLink).toBeVisible();
 
         await expect(usageSummary).toContainText("The provider could not return usage.");
+        await expect(connection.getByTestId("conn-usage-inline")).toHaveText("Usage read failed");
         // Second retry resolves available: focus moves cleanly to <summary> and usage renders.
         await retry.click();
         await secondRetryStarted.promise;
@@ -630,7 +633,9 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       }
     });
 
-    test("a late response for the prior list revision cannot replace the current summary", async ({ page }) => {
+    for (const changed of [false, true]) test(
+      changed ? "a late response for the prior list revision cannot replace the current summary"
+        : "same-revision recheck refreshes only the selected summary and ignores the old response", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       let listReads = 0;
       let usageReads = 0;
@@ -638,8 +643,12 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       const releaseOldRead = Promise.withResolvers<void>();
       const oldReadReturned = Promise.withResolvers<void>();
       const writes: string[] = [];
+      const usagePaths: string[] = [];
       page.on("request", (request) => {
         const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/connections/") && url.pathname.endsWith("/usage")) {
+          usagePaths.push(url.pathname);
+        }
         if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") {
           writes.push(`${request.method()} ${url.pathname}`);
         }
@@ -650,7 +659,7 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
           listReads++;
           const direct = PORTABLE_PERSONAL_CONNECTIONS[0];
           const operator = PORTABLE_PERSONAL_CONNECTIONS[1];
-          const updatedAt = listReads === 1 ? "2026-12-01T00:00:00.000Z" : "2026-12-02T00:00:00.000Z";
+          const updatedAt = changed && listReads > 1 ? "2026-12-02T00:00:00.000Z" : "2026-12-01T00:00:00.000Z";
           return route.fulfill({
             json: { connections: [{ ...direct, updatedAt }, operator] },
           });
@@ -690,6 +699,10 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         await expect(pill).toHaveText("8 / 10 runs");
         expect(listReads).toBe(2);
         expect(usageReads).toBe(2);
+        expect(usagePaths).toEqual([
+          `/api/v1/connections/${CONNECTION.id}/usage`,
+          `/api/v1/connections/${CONNECTION.id}/usage`,
+        ]);
         expect(await retained?.evaluate(node => node.isConnected && node.hasAttribute("open"))).toBe(true);
         releaseOldRead.resolve();
         await oldReadReturned.promise;

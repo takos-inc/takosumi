@@ -850,13 +850,14 @@ export default function ConnectionsTab(props: {
   const refreshProviderUsageForConnection = (
     connection: ProviderConnection,
     retryButton?: HTMLButtonElement,
+    force = false,
   ) => {
     if (props.embedded || connection.scope === "operator" || connection.status !== "verified") {
       return;
     }
     const revision = providerUsageRevision(connection);
-    if (providerUsageReadState(connection)?.status === "loading") return;
-    if (!retryButton && fetchedUsageRevision.get(connection.id) === revision) return;
+    if (providerUsageReadState(connection)?.status === "loading" && !force) return;
+    if (!retryButton && !force && fetchedUsageRevision.get(connection.id) === revision) return;
     fetchedUsageRevision.set(connection.id, revision);
     const workspaceId = connectionListWorkspaceId();
     const requestId = Symbol(connection.id);
@@ -925,6 +926,27 @@ export default function ConnectionsTab(props: {
           [connection.id]: { revision, status: "error" },
         }));
       });
+  };
+  const providerUsageInlineSummary = (connection: ProviderConnection) => {
+    const usage = providerUsageById()[connection.id];
+    const readState = providerUsageReadState(connection);
+    if (readState?.status === "error") return t("conn.usage.inlineUnavailable");
+    if (usage?.status === "unavailable") {
+      switch (usage.reason) {
+        case "unauthorized":
+        case "missing_credentials":
+          return t("conn.usage.inlineAccessRequired");
+        case "provider_unreachable":
+          return t("conn.usage.inlineProviderUnreachable");
+        default:
+          return t("conn.usage.inlineUnavailable");
+      }
+    }
+    if (readState?.status === "unavailable") {
+      return t("conn.usage.inlineUnavailable");
+    }
+    if (usage?.status === "unsupported") return undefined;
+    return usageSummaryModule()?.connectionUsageInlineSummary(usage);
   };
   createEffect(() => {
     if (props.embedded) return;
@@ -1099,6 +1121,8 @@ export default function ConnectionsTab(props: {
       (!providerConnectionForConnectionId(id) &&
         !(lastCreatedConnectionId() === id && lastCreatedConnectionName()))) return;
     const isCurrent = currentConnectionOwner();
+    const prior = providerConnectionForConnectionId(id);
+    const checkedRevision = prior && providerUsageRevision(prior);
     const fromUninstall = inUninstallReturnContext();
     setTestBusy(id, true);
     setTestError(id, null);
@@ -1129,6 +1153,16 @@ export default function ConnectionsTab(props: {
         setLastCreatedVerifiedHint,
         bumpConnectionListRequest: () => { connectionListRequest += 1; },
         refreshConnections,
+        refreshProviderUsage: () => {
+          const connection = providerConnectionForConnectionId(id);
+          // A new revision already gets its own read from the visible-row observer.
+          if (connection?.status !== "verified" || providerUsageRevision(connection) !== checkedRevision) return;
+          const readState = providerUsageReadState(connection);
+          const usage = providerUsageById()[connection.id];
+          if (readState || usage?.status === "unavailable") {
+            refreshProviderUsageForConnection(connection, undefined, true);
+          }
+        },
       });
     } catch (e) {
       if (!isCurrent()) return;
@@ -1436,7 +1470,7 @@ export default function ConnectionsTab(props: {
                         </Show>
                       </span>
                       <span class="conn-summary-badges">
-                        <Show when={usageSummaryModule()?.connectionUsageInlineSummary(providerUsageById()[id])}>
+                        <Show when={providerUsageInlineSummary(connection())}>
                           {(summaryText) => (
                             <span class="conn-usage-inline-pill" data-testid="conn-usage-inline">
                               {summaryText()}

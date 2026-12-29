@@ -92,7 +92,7 @@ export const enAccount: Record<keyof typeof jaAccount, string> = {
   "account.runner.personalUnavailable": "No execution destination can be registered for personal installs yet. Workspace-only registrations do not qualify for personal installs.",
   "account.runner.workspaceOnlyTitle": "Workspace-only execution destinations",
   "account.runner.workspaceOnlyHint": "These destinations are available only to installs in the selected Workspace.",
-  "account.runner.workspaceChoicePersonalHint": "The Workspace choice above controls only the Workspace registrations below. It does not change your personal install destination.",
+  "account.runner.workspaceChoicePersonalHint": "Choosing a Workspace does not change your personal execution destination.",
   "account.runner.workspaceRegistrationsNotPersonal": "Workspace registrations also exist. Select a Workspace below to review them; they do not qualify for personal installs.",
   "account.runner.noApprovedOptions": "No execution destination can be registered yet. Check your connections or ask the administrator to configure a supported launcher.",
   "account.runner.chooseWorkspace": "Select a Workspace for this execution destination.",

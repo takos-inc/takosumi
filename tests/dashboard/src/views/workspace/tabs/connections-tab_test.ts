@@ -312,9 +312,10 @@ describe("接続 shows which apps use each connection", () => {
     expect(rowDetailsSource).toContain('t("common.retry")');
     expect(rowDetailsSource).toContain('aria-disabled={readState().status === "loading"}');
     // Auto-read and disclosure-open reads share the same in-flight request;
-    // only the explicit retry bypasses the per-revision attempt cache.
+    // a retry or successful same-revision recheck can refresh a failed read.
     expect(source).toContain('providerUsageReadState(connection)?.status === "loading"');
-    expect(source).toContain('if (!retryButton && fetchedUsageRevision.get(connection.id) === revision) return;');
+    expect(source).toContain('if (!retryButton && !force && fetchedUsageRevision.get(connection.id) === revision) return;');
+    expect(source).toContain('providerUsageReadState(connection)?.status === "loading" && !force');
     expect(source).toContain('providerUsageRequestById.get(connection.id) === requestId');
     expect(source).toContain('current.id === connection.id && providerUsageRevision(current) === revision');
     // The retry button stays mounted and keeps its Retry label during loading;
@@ -332,7 +333,14 @@ describe("接続 shows which apps use each connection", () => {
   test("provider usage is read at startup because closed rows show its inline summary", () => {
     expect(source).toContain('const eligible = rows.filter(');
     expect(source).toContain('refreshProviderUsageForConnection(row);');
-    expect(source).toContain('connectionUsageInlineSummary(providerUsageById()[id])');
+    expect(source).toContain('providerUsageRevision(connection) !== checkedRevision');
+    expect(source).toContain('if (usage?.status === "unsupported") return undefined');
+    expect(source).toContain('connectionUsageInlineSummary(usage)');
+    expect(source).toContain('providerUsageInlineSummary(connection())');
+    expect(source).toContain('refreshProviderUsageForConnection(connection, undefined, true)');
+    expect(rowActionsSource).toContain('options.refreshProviderUsage?.();');
+    expect(jaConnectionUsage["conn.usage.inlineProviderUnreachable"]).toBe("利用量は確認できません");
+    expect(enConnectionUsage["conn.usage.inlineProviderUnreachable"]).toBe("Usage read failed");
   });
 });
 

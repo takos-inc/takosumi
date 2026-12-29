@@ -4297,10 +4297,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           ? { workspaces: [spaces[0]], returned: 1, limit: 50, truncated: true, nextCursor: "next" }
           : { workspaces: [spaces[1]], returned: 1, limit: 50, truncated: false } });
       });
-      await routeRunnerPreferenceRead(page,
-        route => route.fulfill({ json: { installPlans: [], runnerProfileIds: ["takoserver"],
+      let preferenceReads = 0;
+      const firstPreference = Promise.withResolvers<void>();
+      await routeRunnerPreferenceRead(page, async route => {
+        preferenceReads++;
+        await firstPreference.promise;
+        await route.fulfill({ json: { installPlans: [], runnerProfileIds: ["takoserver"],
           operatorRunnerProfileIds: ["takoserver"], runnerConnectionNames: { takoserver: "Takoserver" },
-          runnerPreference: { revision: 3, runnerProfileId: "takoserver" } } }));
+          runnerPreference: { revision: 3, runnerProfileId: "takoserver" } } });
+      });
       await page.route(url => url.pathname === "/api/v1/runner-registrations", async route => {
         const request = route.request();
         if (request.method() !== "GET") { writes.push(request.method()); return route.fulfill({ status: 409 }); }
@@ -4317,7 +4322,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const panel = page.locator("#runner-settings");
       const choice = panel.getByRole("combobox", { name: "Workspace for execution destinations" });
       await expect(choice).toHaveValue("");
-      await expect(panel.getByRole("combobox", { name: "Run installations on" })).toHaveValue("takoserver");
+      const personalDestination = panel.getByRole("combobox", { name: "Run installations on" });
+      try {
+        await expect.poll(() => preferenceReads).toBe(1);
+        await expect(personalDestination).toBeDisabled();
+        await expect(personalDestination.locator("option:checked")).toHaveText("Loading…");
+        await expect(panel).not.toContainText("This choice is saved in this browser only.");
+        await expect(panel).not.toContainText("Takosumi app management and connections are free");
+      } finally { firstPreference.resolve(); }
+      await expect(personalDestination).toHaveValue("takoserver");
       await expect(choice.locator("option")).toContainText(["Select a Workspace for this execution destination.",
         "Team Space · ws_first", "Team Space · ws_second"]);
       expect(reads).toEqual([]);
@@ -4330,6 +4343,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(panel.getByRole("combobox", { name: "Run installations on" })).toHaveValue("takoserver");
       await expect(panel).not.toContainText("Destination ws_first · ws_first");
       expect(reads).toEqual(["ws_first", "ws_second"]);
+      expect(preferenceReads).toBe(1);
       expect(writes).toEqual([]);
       expect(mutations).toEqual([]);
       expect(await page.evaluate(() => localStorage.getItem("takosumi.currentWorkspaceId"))).toBeNull();

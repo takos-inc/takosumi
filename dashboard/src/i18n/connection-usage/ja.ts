@@ -29,5 +29,8 @@ export const jaConnectionUsage = {
   "conn.usage.resumeApps": "停止中のアプリを確認（{host}）",
   "conn.usage.spent": "利用済み {amount}",
   "conn.usage.unavailable": "利用状況を取得できませんでした",
+  "conn.usage.inlineAccessRequired": "利用量の閲覧権限を確認",
+  "conn.usage.inlineProviderUnreachable": "利用量は確認できません",
+  "conn.usage.inlineUnavailable": "利用量未取得",
   "conn.usage.zeroLimit": "使用 {used}・上限 {limit}",
 } as const;
