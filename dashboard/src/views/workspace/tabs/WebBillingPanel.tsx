@@ -55,7 +55,7 @@ function WebBillingRates(props: { readonly rows: WebBillingRate[]; readonly expa
 }
 
 function paymentReturn(): {
-  outcome: string | null; requestId?: string; intent?: Intent;
+  outcome: string | null; requestId?: string; quoteRequestId?: string; intent?: Intent;
   selected?: WebBillingService[]; maximum?: string;
 } {
   const url = new URL(window.location.href);
@@ -65,6 +65,7 @@ function paymentReturn(): {
     history.replaceState(history.state, "", url.pathname + url.search + url.hash);
   }
   let requestId: string | undefined;
+  let quoteRequestId: string | undefined;
   let intent: Intent | undefined;
   let selected: WebBillingService[] | undefined;
   let maximum: string | undefined;
@@ -78,9 +79,10 @@ function paymentReturn(): {
       record.expiresAt > Date.now()) {
       if (outcome === "cancelled") {
         sessionStorage.setItem(PAYMENT_KEY, JSON.stringify({ ...record, requestId: null }));
-      } else if (typeof record.requestId === "string" &&
-        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(record.requestId)) {
-        requestId = record.requestId;
+      } else {
+        const id = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+        if (typeof record.requestId === "string" && id.test(record.requestId)) requestId = record.requestId;
+        if (typeof record.quoteRequestId === "string" && id.test(record.quoteRequestId)) quoteRequestId = record.quoteRequestId;
       }
       if (record.intent === "management" || record.intent === "runtime" || record.intent === "both") {
         intent = record.intent;
@@ -95,7 +97,7 @@ function paymentReturn(): {
       }
     }
   } catch { /* no usable local return state */ }
-  return { outcome, requestId, intent, selected, maximum };
+  return { outcome, requestId, quoteRequestId, intent, selected, maximum };
 }
 
 function errorKey(error: unknown): string {
@@ -158,34 +160,46 @@ export default function WebBillingPanel(props: {
     void (async () => {
       const ready = await readState(true);
       if (!ready || !stillCurrent() || absent()) return;
-      if (returned.requestId && plan()?.hasPaymentMethod) sessionStorage.removeItem(PAYMENT_KEY);
       if (returned.requestId && !plan()?.hasPaymentMethod) setPaymentPendingId(returned.requestId);
       if (returned.outcome !== "complete" || !returned.requestId) return;
-      // A browser return is only a hint. Account verifies the setup session.
-      await confirmPayment(returned.requestId);
+      // Only a verified card setup for this exact draft can continue to a
+      // non-binding quote. A return URL never authorizes a purchase.
+      const confirmed = await confirmPayment(returned.requestId);
+      if (!confirmed || !alive || !stillCurrent() || !returned.quoteRequestId ||
+        !plan()?.hasPaymentMethod || !validDraft() || !returned.selected?.length ||
+        returned.selected.length !== selected().length ||
+        !returned.selected.every((service, index) => service === selected()[index]) ||
+        !returned.maximum || webBillingCapMicros(returned.maximum) !==
+          (plan()?.maximumMicros ?? webBillingCapMicros(maximum()))) return;
+      await quoteSelection(returned.quoteRequestId);
     })();
   });
   onCleanup(() => { alive = false; clearTimeout(settlementCheck); });
 
   async function confirmPayment(requestId: string) {
-    if (busy()) return;
+    if (busy()) return false;
     setBusy(true);
+    let confirmed = false;
     try {
       const reply = await webBillingRequest({ kind: "payment-confirm", requestId });
       if (reply.kind !== "accepted" || reply.action !== "payment-confirm") {
         throw new WebBillingError(503, "invalid_response");
       }
-      sessionStorage.removeItem(PAYMENT_KEY);
+      if (!alive || !stillCurrent()) return false;
+      try { sessionStorage.removeItem(PAYMENT_KEY); } catch { /* optional tab state */ }
       setPaymentPendingId(undefined);
       setError(undefined);
+      confirmed = true;
     } catch (reason) {
       if (alive) setError(errorKey(reason));
     } finally {
       if (alive) {
-        await readState(false);
+        const fresh = await readState(false);
+        confirmed = confirmed && fresh;
         setBusy(false);
       }
     }
+    return confirmed;
   }
 
   async function readState(initial: boolean): Promise<boolean> {
@@ -241,7 +255,7 @@ export default function WebBillingPanel(props: {
       : SERVICES.filter(item => previous.includes(item) || item === service));
   }
 
-  async function quoteSelection() {
+  async function quoteSelection(requestId = webBillingRequestId()) {
     const cap = plan()?.maximumMicros ?? webBillingCapMicros(maximum());
     if (!cap || cap < (plan()?.baseMicros ?? Number.POSITIVE_INFINITY) ||
       selected().length === 0 || busy()) {
@@ -251,13 +265,15 @@ export default function WebBillingPanel(props: {
     setError(undefined);
     setBusy(true);
     setQuote(undefined);
+    const services = [...selected()];
     try {
-      const reply = await webBillingRequest({
-        kind: "quote", requestId: webBillingRequestId(),
-        services: [...selected()], maximumMicros: cap,
-      });
+      const reply = await webBillingRequest({ kind: "quote", requestId, services, maximumMicros: cap });
       if (alive && stillCurrent()) {
-        if (reply.kind !== "quote") throw new WebBillingError(503, "invalid_response");
+        if (reply.kind !== "quote" || reply.quote.maximumMicros !== cap ||
+          reply.quote.services.length !== services.length ||
+          !services.every(service => reply.quote.services.includes(service))) {
+          throw new WebBillingError(503, "invalid_response");
+        }
         setQuote(reply.quote);
       }
     } catch (reason) {
@@ -307,6 +323,7 @@ export default function WebBillingPanel(props: {
       if (!destination) throw new WebBillingError(503, "invalid_response");
       sessionStorage.setItem(PAYMENT_KEY, JSON.stringify({
         requestId: new URL(destination).origin === plan()?.checkoutOrigin ? requestId : null,
+        quoteRequestId: requiresDraft ? webBillingRequestId() : null,
         subject, expiresAt: Date.now() + PAYMENT_TTL,
         intent: props.intent ?? null, selected: selected(), maximum: maximum(),
       }));

@@ -63,7 +63,7 @@ export const enUsage: Record<keyof typeof jaUsage, string> = {
   "billing.web.cardRequired": "Add a payment method before approving.",
   "billing.web.revise": "Change selection",
   "billing.web.approve": "Agree and subscribe",
-  "billing.web.paymentNote": "Enter card details with the payment provider. Return here to review your contract.",
+  "billing.web.paymentNote": "After you add a card, review the price here. Adding a card won’t start a subscription.",
   "billing.web.paymentAction": "Add payment method",
   "billing.web.paymentAttention": "Payment method needs attention",
   "billing.web.paymentAttentionNote": "Check your payment method, then return here to see the latest payment status.",

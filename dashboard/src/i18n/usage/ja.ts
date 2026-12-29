@@ -61,7 +61,7 @@ export const jaUsage = {
   "billing.web.cardRequired": "承認には支払い方法の登録が必要です。",
   "billing.web.revise": "選び直す",
   "billing.web.approve": "この内容で契約",
-  "billing.web.paymentNote": "カードを登録するとここに戻ります。契約はまだ始まりません。",
+  "billing.web.paymentNote": "カード登録後にここで料金を確認できます。登録だけでは契約は始まりません。",
   "billing.web.paymentAction": "支払い方法を登録",
   "billing.web.paymentAttention": "支払い方法の確認が必要です",
   "billing.web.paymentAttentionNote": "支払い方法を確認してください。手続き後に、この画面で支払い状況を確認できます。",

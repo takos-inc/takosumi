@@ -158,12 +158,21 @@ export function registerWebBillingCase(mode: string): void {
         const command = route.request().postDataJSON() as Record<string, unknown>;
         commands.push(command);
         if (command.kind === "payment") return route.fulfill({
-          json: { kind: "payment", url: "https://checkout.stripe.com/c/pay/cs_test_fixture#return" },
+          json: { kind: "payment", url: "https://checkout.stripe.com/g/pay/cs_test_fixture#return" },
         });
         if (command.kind === "payment-confirm") {
           hasPaymentMethod = true;
           return route.fulfill({ json: { kind: "accepted", action: "payment-confirm" } });
         }
+        if (command.kind === "quote") return route.fulfill({ json: {
+          kind: "quote", quote: {
+            orderId: "new_order", review, expiresAt: "2027-01-01T00:00:00.000Z",
+            services: ["runtime"], maximumMicros: 24_000_000,
+            baseMicros: 2_000_000, thresholdMicros: 10_000_000,
+            cardMinimumMicros: 2_000_000, basePaid: false, priceVersion: "p1",
+            rates: [{ service: "runtime", label: "Worker · リクエスト（税込）", unit: "100万回", amount: "0.5" }],
+          },
+        } });
         return route.fulfill({ status: 400, json: { code: "invalid_command" } });
       });
       await page.goto("/account/usage?intent=runtime");
@@ -201,7 +210,7 @@ export function registerWebBillingCase(mode: string): void {
         await page.setViewportSize({ width: 1440, height: 1000 });
       }
       await panel.getByRole("button", { name: "支払い方法を登録" }).click();
-      await expect(page).toHaveURL(/^https:\/\/checkout\.stripe\.com\/c\/pay\//u);
+      await expect(page).toHaveURL(/^https:\/\/checkout\.stripe\.com\/g\/pay\//u);
       await page.getByRole("link", { name: "Cancel" }).click();
       await expect(panel.getByRole("checkbox", { name: "アプリの稼働" })).toBeChecked();
       await expect(panel.getByLabel("月間の合計上限（USD）")).toHaveValue("24.00");
@@ -209,14 +218,55 @@ export function registerWebBillingCase(mode: string): void {
       expect(commands.map(command => command.kind)).toEqual(["payment"]);
       await panel.getByRole("button", { name: "支払い方法を登録" }).click();
       await page.getByRole("link", { name: "Complete" }).click();
+      await expect(panel.getByRole("heading", { name: "契約前の確認" })).toBeVisible();
+      await expect(panel.getByRole("button", { name: "この内容で契約" })).toBeEnabled();
+      await expect(panel.getByText("$24.00")).toBeVisible();
+      await expect(panel.getByRole("button", { name: "料金を確認" })).toHaveCount(0);
+      await expect(panel.getByRole("link", { name: "インストールに戻る" })).toBeVisible();
+      await panel.getByRole("button", { name: "選び直す" }).click();
       await expect(panel.getByRole("checkbox", { name: "アプリの稼働" })).toBeChecked();
       await expect(panel.getByLabel("月間の合計上限（USD）")).toHaveValue("24.00");
       await expect(panel.getByRole("button", { name: "支払い方法を登録" })).toHaveCount(0);
       await expect(panel.getByRole("button", { name: "料金を確認" })).toBeVisible();
       await expect(panel.getByRole("link", { name: "インストールに戻る" })).toBeVisible();
-      expect(commands.map(command => command.kind)).toEqual(["payment", "payment", "payment-confirm"]);
+      expect(commands.map(command => command.kind)).toEqual(["payment", "payment", "payment-confirm", "quote"]);
       expect(commands[2]?.requestId).toBe(commands[1]?.requestId);
+      expect(commands[3]).toMatchObject({ maximumMicros: 24_000_000, services: ["runtime"] });
+      expect(commands[3]?.requestId).not.toBe(commands[2]?.requestId);
       expect(new URL(page.url()).searchParams.has("payment")).toBe(false);
+    });
+
+    test("returning to changed terms never creates a quote for a different cap or service", async ({ page }) => {
+      await discovery(page);
+      const commands: string[] = [];
+      let registered = false;
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        if (route.request().method() === "GET") return route.fulfill({ json: {
+          kind: "state", plan: plan({ hasPaymentMethod: registered, canRegisterPayment: !registered,
+            maximumMicros: registered ? 12_000_000 : null }),
+        } });
+        const command = route.request().postDataJSON();
+        commands.push(command.kind);
+        if (command.kind === "payment-confirm") {
+          registered = true;
+          return route.fulfill({ json: { kind: "accepted", action: "payment-confirm" } });
+        }
+        return route.fulfill({ status: 409, json: { code: "conflict" } });
+      });
+      await page.goto("/account/usage");
+      const panel = page.getByTestId("web-billing");
+      await expect(panel.getByRole("button", { name: "支払い方法を登録" })).toBeVisible();
+      await page.evaluate(() => sessionStorage.setItem("takosumi.web-billing.payment.v1", JSON.stringify({
+        subject: "sub_portable_e2e", expiresAt: Date.now() + 15 * 60_000, intent: "runtime",
+        requestId: crypto.randomUUID(), quoteRequestId: crypto.randomUUID(), selected: ["runtime"], maximum: "24.00",
+      })));
+      await page.goto("/account/usage?payment=complete");
+      await expect(panel.getByRole("button", { name: "料金を確認" })).toBeVisible();
+      await expect(panel.getByText(/現在の月間上限.*12\.00/u)).toBeVisible();
+      await expect(panel.getByRole("heading", { name: "契約前の確認" })).toHaveCount(0);
+      await page.reload();
+      await expect(panel.getByRole("button", { name: "料金を確認" })).toBeVisible();
+      expect(commands).toEqual(["payment-confirm"]);
     });
 
     test("missing integration preserves standalone account link; mobile has no purchase", async ({ page }) => {
