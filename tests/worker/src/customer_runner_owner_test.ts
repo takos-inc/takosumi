@@ -4,6 +4,8 @@ import { ensureD1OpenTofuLedgerSchema, createCloudflareD1OpenTofuControlStore } 
 import { createCustomerRunnerOwnerHandler, type CustomerRunnerApprovedTask } from "../../../worker/src/customer_runner_owner.ts";
 import { createDefaultRunnerProfiles } from "../../../core/domains/deploy-control/runner_profiles.ts";
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
+import { createConnectionRunner } from "../../../core/domains/deploy-control/connection_runner.ts";
+import { bindOwnedCompatibility } from "../../../worker/src/run_owner_compatibility.ts";
 import { deterministicInitialCapsuleId, deterministicInstallSourceId, deterministicPlanRunId } from "../../../core/domains/install-plans/source-reservation.ts";
 import { seedCapsuleModel, FIXTURE_EXECUTION_EVIDENCE_AUTHORITY as authority, type SeedCapsuleModelOptions } from "../../helpers/deploy-control/model_fixture.ts";
 import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-control/connection_runner.ts";
@@ -995,7 +997,7 @@ test("first-install SourceSync keeps Workspace enrollment while checking the acc
   const archiveRef = `apps/${capsuleId}/sources/${sourceId}/snapshots/${runId}/source.tar.zst`;
   const consent = { phase: "source_preparation", scope: "workspace", preferenceScope: "account",
     actorAccountId: owner, workspaceId, runnerProfileId: f.profileId,
-    runnerPreferenceRevision: 1, registrationId: registration.id,
+    runnerPreferenceRevision: 8, registrationId: registration.id,
     registrationRevision: registration.revision, connectionId: connection.id,
     connectionRevision: option.expectedConnectionRevision };
   const plan = { id: planId, workspaceId,
@@ -1028,14 +1030,130 @@ test("first-install SourceSync keeps Workspace enrollment while checking the acc
     .rejects.toThrow("unavailable");
   await f.db.prepare(`insert into install_runner_preferences
     (actor_subject,scope_key,revision,runner_profile_id) values (?,?,?,?)`)
-    .bind(owner, "account", 1, f.profileId).run();
+    .bind(owner, "account", 8, f.profileId).run();
   const approved = await writeD1CustomerRunnerApproval(f.options, host, invocation, control);
   expect(approved.spendingApproved).toBe(true);
   const reader = readD1CustomerRunnerApprovedTask(f.options, host);
   const invocationDigest = await stableJsonDigest(invocation);
   expect(await reader(invocationDigest)).toBeDefined();
+  // One successful SourceSync advances this same first-install attempt to a
+  // concrete snapshot. Compatibility is a second approved read, not a reuse
+  // of the SourceSync Run or a new customer cost consent.
+  const compatibilityRunId = "ccr_0123456789abcdef";
+  const snapshotId = "snap_personal_preference";
+  const archiveDigest = "sha256:486d5bdcac19daf193f4c2f5904144dd8b920904ce328f111972c76a09154b22";
+  const archiveSizeBytes = 15_576_889;
+  const snapshot = { id: snapshotId, sourceId, workspaceId, origin: "git", url,
+    ref: "main", resolvedCommit: "e8af3c78846e90cdfb37989b73ddb9010964a087",
+    path: ".", archiveRef, archiveDigest, archiveSizeBytes,
+    fetchedByRunId: runId, fetchedAt: new Date().toISOString() };
+  await f.db.prepare(`insert into source_snapshots(id,source_id,record_json,fetched_at)
+    values (?,?,?,?)`).bind(snapshotId,sourceId,JSON.stringify(snapshot),time).run();
+  await f.db.prepare("update runs set status='succeeded',lease_token=null,run_json=? where id=?")
+    .bind(JSON.stringify({ ...run, status: "succeeded", snapshotId, archiveDigest, archiveSizeBytes }),runId).run();
+  const updatedAt = new Date().toISOString();
+  const compiling = { ...plan, phase: "compiling_install", generation: 4, updatedAt,
+    sourceSyncRunId: runId, sourceSnapshotId: snapshotId,
+    expiresAt: new Date(Date.parse(updatedAt) + 60_000).toISOString() };
+  await f.db.prepare(`update git_install_plans set phase='compiling_install',generation=4,
+    updated_at=?,record_json=? where id=?`).bind(updatedAt,JSON.stringify(compiling),planId).run();
+  const compatibilityStartedAt = new Date().toISOString();
+  const compatibilityHeartbeatAt = Date.now();
+  const compatibility = { id: compatibilityRunId, type: "compatibility_check", status: "running",
+    workspaceId, workspaceManagementAuthority: await f.store.getWorkspaceManagement(workspaceId),
+    sourceId, sourceSnapshotId: snapshotId, runnerProfileId: f.profileId,
+    actorAccountId: owner, ownerCapsuleId: capsuleId, sourceArchiveRef: archiveRef,
+    modulePath: "examples/opentofu-basic", requireProviderMirror: false,
+    installPlanId: planId,
+    createdBy: `git-install-plan:${planId}:${compatibilityRunId.slice(4)}`,
+    createdAt: compatibilityStartedAt, startedAt: compatibilityStartedAt,
+    heartbeatAt: compatibilityHeartbeatAt };
+  const compatibilityLease = "a".repeat(32);
+  await f.db.prepare(`insert into runs(id,space_id,source_id,type,status,lease_token,heartbeat_at,run_json)
+    values (?,?,?,?,?,?,?,?)`).bind(compatibilityRunId,workspaceId,sourceId,
+      "compatibility_check","running",compatibilityLease,compatibilityHeartbeatAt,JSON.stringify(compatibility)).run();
+  expect(await f.store.getCompatibilityCheckRun(compatibilityRunId)).toMatchObject({
+    id: compatibilityRunId, type: "compatibility_check", status: "running",
+    startedAt: compatibilityStartedAt, heartbeatAt: compatibilityHeartbeatAt,
+    sourceSnapshotId: snapshotId, modulePath: "examples/opentofu-basic",
+  });
+  expect(await f.store.getSourceSnapshot(snapshotId)).toMatchObject({
+    id: snapshotId, archiveRef, archiveDigest, archiveSizeBytes,
+  });
+  const compatibilityInvocation: ConnectionRunnerInvocation = { ...target, profileId: f.profileId,
+    connectionRevision: option.expectedConnectionRevision, capsuleId,
+    runId: compatibilityRunId, planRunId: compatibilityRunId, requestedBy: owner,
+    phase: "compatibility_check", sourceId, sourceSnapshotId: snapshotId,
+    sourceArchiveRef: archiveRef, sourceArchiveDigest: archiveDigest,
+    modulePath: "examples/opentofu-basic", requireProviderMirror: false,
+    installPlanId: planId };
+  const compatibilityControl = { runLease: { runId: compatibilityRunId, leaseToken: compatibilityLease } };
+  const approvedCompatibility = await writeD1CustomerRunnerApproval(f.options, host,
+    compatibilityInvocation, compatibilityControl);
+  expect(approvedCompatibility.spendingApproved).toBe(true);
+  const checkCompatibility = await claimD1ConnectionLaunch(f.db, compatibilityInvocation,
+    compatibilityControl, approvedCompatibility, host.hostOptionId);
+  await checkCompatibility();
+  expect((await reader(await stableJsonDigest(compatibilityInvocation)))?.approval.approvalId)
+    .toBe(approvedCompatibility.approvalId);
+  await f.db.prepare("delete from customer_runner_task_approvals where run_id=?")
+    .bind(compatibilityRunId).run();
+  await f.db.prepare("delete from connection_runner_launches where run_id=?")
+    .bind(compatibilityRunId).run();
+  // The normal connection runner must admit the same pre-app compatibility
+  // job before its private Container transport is involved.
+  const profile = await f.store.getRunnerProfile(f.profileId);
+  expect(profile).toBeDefined();
+  let dispatched = 0;
+  let coreInvocation: ConnectionRunnerInvocation | undefined;
+  const connected = await createConnectionRunner(target, {
+    getConnection: id => f.store.getConnection(id),
+    getOwnership: async () => undefined,
+    canRunInWorkspace: f.options.canRunInWorkspace,
+    compatibilityCheckSupported: true,
+    imagePolicy: f.options.imagePolicy, imageArtifact: "executorArtifact",
+    launchVerifier: { profileId: f.profileId, imageDigest: target.imageDigest,
+      verify: async () => true },
+    authorize: (input, runControl) => {
+      coreInvocation = input;
+      return writeD1CustomerRunnerApproval(f.options, host, input, runControl);
+    },
+    async withIsolatedRunner(input, runControl, dispatch, approval) {
+      const check = await claimD1ConnectionLaunch(f.db, input, runControl,
+        approval, host.hostOptionId);
+      await check();
+      dispatched += 1;
+      return dispatch({ readCapsuleSourceFiles: async () => [{ path: "main.tf", text: "terraform {}\n" }] } as never,
+        { runId: input.runId, profileId: input.profileId, imageDigest: input.imageDigest,
+          isolation: "single-run" });
+    },
+  });
+  const owned = bindOwnedCompatibility(f.db, f.store,
+    new Map([[target.executorId, connected.runner]]));
+  let ownerClaims = 0;
+  expect(await owned({ runId: compatibilityRunId, workspaceId,
+    leaseToken: compatibilityLease, sourceSnapshotId: snapshotId }, async () => {
+    const physical = await f.db.prepare("select status,lease_token,heartbeat_at,run_json from runs where id=?")
+      .bind(compatibilityRunId).first<{ status: string; lease_token: string;
+        heartbeat_at: number; run_json: string }>();
+    expect(physical?.status).toBe("running");
+    expect(physical?.lease_token).toBe(compatibilityLease);
+    expect(physical?.heartbeat_at).toBe(compatibilityHeartbeatAt);
+    expect(JSON.parse(physical!.run_json)).toMatchObject(compatibility);
+    ownerClaims += 1;
+  })).toEqual([{ path: "main.tf", text: "terraform {}\n" }]);
+  expect(ownerClaims).toBe(1);
+  await expect(owned({ runId: compatibilityRunId, workspaceId,
+    leaseToken: "b".repeat(32), sourceSnapshotId: snapshotId }, async () => {
+    ownerClaims += 1;
+  })).rejects.toThrow("unavailable");
+  expect(ownerClaims).toBe(1);
+  expect(dispatched).toBe(1);
+  expect(await stableJsonDigest(coreInvocation)).toBe(await stableJsonDigest(compatibilityInvocation));
+  expect((await reader(await stableJsonDigest(coreInvocation)))?.approval.approvalId).toBeDefined();
   await f.db.prepare("update connections set status='revoked' where id=?").bind(connection.id).run();
   expect(await reader(invocationDigest)).toBeUndefined();
+  expect(await reader(await stableJsonDigest(coreInvocation))).toBeUndefined();
 });
 
 test("markerless manual create approves only its reviewed customer Plan and Apply", async () => {

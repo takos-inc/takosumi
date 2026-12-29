@@ -1,3 +1,4 @@
+import { bindOwnedCompatibility, customerCompatibilityReader } from "./run_owner_compatibility.ts";
 import { resolvedRunnerProfiles } from "./connection_runner_profiles.ts";
 import { createD1CustomerRunnerRegistrationPort, withD1CustomerRunnerEnrollment } from "./d1_customer_runner_registrations.ts";
 import { connectionReceiptProbe } from "./connection_recovery.ts";
@@ -238,6 +239,7 @@ interface WorkerServiceOptions {
 
 export interface WorkerRunOwnerService extends CreatedTakosumiService {
   readonly dispatchOwnedRun: RunOwnerDispatch;
+  readonly inspectOwnedSource: ReturnType<typeof bindOwnedCompatibility>;
 }
 
 export function createWorkerServiceApp(
@@ -790,6 +792,9 @@ export async function createWorkerServiceApp(
     interfaceOAuth2ResourceAuthorizer,
     operatorCapabilities,
     opentofuRunner,
+    ...(mode !== "run-owner" && options.connectionRunners?.length
+      ? { readOwnedCustomerCompatibility: customerCompatibilityReader(env) }
+      : {}),
     ...(runnerExecutors
       ? { opentofuRunnerExecutors: runnerExecutors }
       : {}),
@@ -843,6 +848,7 @@ export async function createWorkerServiceApp(
   ownNotificationOperations = service.operations;
   if (mode === "run-owner") {
     return Object.assign(service, {
+      inspectOwnedSource: bindOwnedCompatibility(env.TAKOSUMI_CONTROL_DB, opentofuControlStore, runnerExecutors),
       dispatchOwnedRun: bindRunOwnerDispatch(service, opentofuRunner,
         options.connectionRunners !== undefined && runnerExecutors
           ? (runId, workspaceId) => connectionReceiptProbe(env.TAKOSUMI_CONTROL_DB, runnerExecutors, runId, workspaceId)

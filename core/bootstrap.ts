@@ -53,6 +53,7 @@ import {
   type CapsulePlanCreationFence,
   type OpenTofuRunner,
   type OpenTofuRunnerExecutorRegistry,
+  type OpenTofuCapsuleSourceFile,
   type RunDispatchControl,
   type RunExecutionAuthority,
   type ReleaseActivator,
@@ -586,6 +587,14 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
    * execution authority.
    */
   readonly opentofuRunnerExecutors?: OpenTofuRunnerExecutorRegistry;
+  /** A host with per-Run execution ownership can hand a leased inspection to
+   * its owner. The owner derives the job from storage, never from HTTP input. */
+  readonly readOwnedCustomerCompatibility?: (input: {
+    readonly runId: string;
+    readonly workspaceId: string;
+    readonly sourceSnapshotId: string;
+    readonly leaseToken: string;
+  }) => Promise<readonly OpenTofuCapsuleSourceFile[]>;
   /**
    * ProviderConnection Vault used to mint run-scoped provider credentials for
    * plan/apply/destroy. Hosts that execute provider-using runs must inject this;
@@ -1528,6 +1537,12 @@ export async function createTakosumiService(
             if (!runner?.readCapsuleSourceFiles) {
               throw new OpenTofuControllerError("failed_precondition", "The selected Runner cannot inspect the source archive.",
                 { reason: "runner_capability_missing" });
+            }
+            if (lease && admitted && runner.computeProvider === "customer" && options.readOwnedCustomerCompatibility) {
+              return options.readOwnedCustomerCompatibility({
+                runId: admitted.id, workspaceId: admitted.workspaceId,
+                sourceSnapshotId: snapshot.id, leaseToken: lease.leaseToken,
+              });
             }
             const deadlineAt = admitted?.startedAt && admitted.heartbeatAt
               ? Math.min(Date.parse(admitted.startedAt) + 15 * 60_000,
