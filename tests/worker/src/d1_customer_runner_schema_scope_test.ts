@@ -7,7 +7,7 @@ import { createD1CustomerRunnerSchemaScope } from "../../../worker/src/d1_custom
 
 test("one customer Runner authority scope shares immutable qualification but rereads mutable fences", async () => {
   const db = new SqliteFakeD1();
-  await ensureD1OpenTofuLedgerSchema(db);
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 84 });
   const fence = await acquireControlD1MaintenanceFence(db, {
     sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
     environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
@@ -42,7 +42,7 @@ test("one customer Runner authority scope shares immutable qualification but rer
   expect(structureReads()).toBe(5);
 });
 
-test("v85 keeps v84 customer Runner authority and detects an in-flight schema change", async () => {
+test("v85 returns the physical fence version and rejects a proof held across migration", async () => {
   const db = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 84 });
   const fence = await acquireControlD1MaintenanceFence(db, {
@@ -54,7 +54,7 @@ test("v85 keeps v84 customer Runner authority and detects an in-flight schema ch
   expect(await scope.currentHead(db)).toBe(84);
   await ensureD1OpenTofuLedgerSchema(db);
   await expect(scope.currentHead(db)).rejects.toThrow("Customer Runner schema changed");
-  expect(await createD1CustomerRunnerSchemaScope(db).currentHead(db)).toBe(84);
+  expect(await createD1CustomerRunnerSchemaScope(db).currentHead(db)).toBe(85);
   await db.prepare("drop index capsules_owner_inventory_idx").run();
   await expect(createD1CustomerRunnerSchemaScope(db).currentHead(db))
     .rejects.toThrow("schema verification failed");

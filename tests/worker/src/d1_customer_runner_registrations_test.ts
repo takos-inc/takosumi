@@ -155,7 +155,7 @@ test("personal Cloudflare host registration stays account-scoped and follows the
     acceptedCustomerComputeCost: true })).rejects.toThrow("unavailable");
   expect(await currentD1CustomerRunnerEnrollment(db, host)).toBeUndefined();
   expect(await db.prepare("select count(*) as n from customer_runner_registrations").first()).toEqual({ n: 0 });
-  await ensureD1OpenTofuLedgerSchema(db);
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 84 });
   expect((await port.list(owner, workspaceId)).options).toEqual([]);
   const option = (await port.list(owner)).options[0];
   expect(option?.connectionId).toBe(connection.id);
@@ -169,6 +169,12 @@ test("personal Cloudflare host registration stays account-scoped and follows the
   expect((await db.prepare("select scope_kind,workspace_id from customer_runner_registrations where id=?")
     .bind(enrolled.registration.id).first())).toEqual({ scope_kind: "account", workspace_id: workspaceId });
   expect((await port.list(owner)).registrations[0]?.status).toBe("active");
+  expect((await port.list(owner, workspaceId)).registrations).toEqual([]);
+  expect((await currentD1CustomerRunnerEnrollment(db, host))?.id).toBe(enrolled.registration.id);
+  // A v84 enrollment must stay usable on v85 without rewriting its scope
+  // or asking the user to register again. These reads check the SQL fence.
+  await ensureD1OpenTofuLedgerSchema(db);
+  expect((await port.list(owner)).registrations).toEqual([enrolled.registration]);
   expect((await port.list(owner, workspaceId)).registrations).toEqual([]);
   expect((await currentD1CustomerRunnerEnrollment(db, host))?.id).toBe(enrolled.registration.id);
   const operations = { runnerRegistrations: port,

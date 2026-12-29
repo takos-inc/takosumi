@@ -11,7 +11,10 @@ import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { RUN_HEARTBEAT_STALE_MS } from "../../core/domains/deploy-control/run_lifecycle.ts";
 import { currentAppExecutionApproval, currentConfigurationCompatibilityApproval, currentCustomerRunnerRun, type CustomerRunnerApprovedTask, type CustomerRunnerRunAuthority } from "./customer_runner_owner.ts";
 import { currentD1CustomerRunnerEnrollment, type D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
-import { createD1CustomerRunnerSchemaScope, type D1CustomerRunnerSchemaScope } from "./d1_customer_runner_schema_scope.ts";
+import {
+  createD1CustomerRunnerSchemaScope, hasRunnerScopeColumn,
+  type CustomerRunnerSchemaHead, type D1CustomerRunnerSchemaScope,
+} from "./d1_customer_runner_schema_scope.ts";
 import { installPreparationMatches } from "./d1_install_preparation_fence.ts";
 import type { D1Database } from "./bindings.ts";
 import type { StoredSource } from "../../core/domains/sources/stored_source.ts";
@@ -49,7 +52,7 @@ const personalWorkspaceAuthorityFence = `
 const personalWorkspaceAuthorityBindings = (actor: string) =>
   [actor,actor,actor,actor] as const;
 
-async function schema(db: D1Database, scope: D1CustomerRunnerSchemaScope): Promise<83 | 84> {
+async function schema(db: D1Database, scope: D1CustomerRunnerSchemaScope): Promise<CustomerRunnerSchemaHead> {
   return scope.currentHead(db);
 }
 
@@ -217,13 +220,13 @@ async function planProvenance(
 async function currentConsent(
   db: D1Database, invocation: ConnectionRunnerInvocation, plan: StoredGitInstallPlan,
   enrollment: NonNullable<Awaited<ReturnType<typeof currentD1CustomerRunnerEnrollment>>>,
-  head: 83 | 84,
+  head: CustomerRunnerSchemaHead,
 ) {
   const preparation = invocation.phase === "source_sync" || invocation.phase === "compatibility_check";
   const consent = preparation || plan.operation === "revision"
     ? plan.customerPreparationConsent : plan.customerPlanApplyConsent;
   if (!consent || consent.actorAccountId !== invocation.requestedBy ||
-    (head === 84 && consent.scope !== (enrollment.workspaceId === undefined ? "account" : "workspace")) ||
+    (hasRunnerScopeColumn(head) && consent.scope !== (enrollment.workspaceId === undefined ? "account" : "workspace")) ||
     consent.workspaceId !== invocation.workspaceId ||
     consent.runnerProfileId !== invocation.profileId ||
     consent.registrationId !== enrollment.id ||
@@ -239,7 +242,7 @@ async function currentConsent(
     // The account preference may fund only the actor's canonical personal
     // Workspace on an ordinary first install. A delegated or revision Plan
     // cannot borrow it, even when it names the same registered destination.
-    if (head !== 84 || plan.operation !== "install" || plan.mode !== "attempt" ||
+    if (!hasRunnerScopeColumn(head) || plan.operation !== "install" || plan.mode !== "attempt" ||
       plan.delegateCapsuleId !== undefined || plan.revision !== undefined ||
       !Number.isSafeInteger(consent.runnerPreferenceRevision) ||
       consent.runnerPreferenceRevision! < 1) return;
@@ -320,7 +323,7 @@ export async function writeD1CustomerRunnerApproval(
     .bind(invocation.connectionId, invocation.ownerAccountId).first<{ connection_json: string }>();
   if (!connection || !digest.test(invocationDigest) || !digest.test(leaseDigest) ||
     !digest.test(consentDigest)) deny();
-  const enrollmentScopeFence = head === 84
+  const enrollmentScopeFence = hasRunnerScopeColumn(head)
     ? `e.scope_kind='${host.registrationScope === "account" ? "account" : "workspace"}'`
     : "1=1";
   const storedConsent = found && (invocation.phase === "source_sync" ||

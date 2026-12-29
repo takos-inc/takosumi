@@ -2,15 +2,20 @@ import type { D1Database } from "./bindings.ts";
 import { assertControlD1MaintenanceResultInactive, CONTROL_D1_MAINTENANCE_TABLE } from "./d1_schema_maintenance.ts";
 import { verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
 
-type Head = 83 | 84;
-type PhysicalHead = Head | 85;
+/** The exact ledger head is part of every SQL authorization fence. A
+ * compatible layout does not make two ledger versions interchangeable. */
+export type CustomerRunnerSchemaHead = 83 | 84 | 85;
+
+export function hasRunnerScopeColumn(head: CustomerRunnerSchemaHead): boolean {
+  return head === 84 || head === 85;
+}
 
 /** One authority operation, one D1 object. No schema proof crosses requests or bindings. */
 export interface D1CustomerRunnerSchemaScope {
-  currentHead(db: D1Database): Promise<Head>;
+  currentHead(db: D1Database): Promise<CustomerRunnerSchemaHead>;
 }
 
-async function mutableHead(db: D1Database): Promise<PhysicalHead> {
+async function mutableHead(db: D1Database): Promise<CustomerRunnerSchemaHead> {
   // The maintenance decision and catalog head come from the same D1 read.
   // Neither is part of the memoized, immutable structure proof.
   const result = await db.prepare(`select m.*,
@@ -24,7 +29,7 @@ async function mutableHead(db: D1Database): Promise<PhysicalHead> {
 }
 
 export function createD1CustomerRunnerSchemaScope(binding: D1Database): D1CustomerRunnerSchemaScope {
-  let proof: Promise<PhysicalHead> | undefined;
+  let proof: Promise<CustomerRunnerSchemaHead> | undefined;
   return {
     async currentHead(db) {
       if (db !== binding) throw new Error("Customer Runner schema binding changed");
@@ -39,9 +44,7 @@ export function createD1CustomerRunnerSchemaScope(binding: D1Database): D1Custom
         }
         const verified = await proof;
         if (verified !== head) throw new Error("Customer Runner schema changed");
-        // v85 only adds an app inventory index. Customer enrollment and
-        // approval retain their v84 physical columns and authority rules.
-        return head === 85 ? 84 : head;
+        return verified;
       } catch (error) {
         proof = undefined;
         throw error;
