@@ -54,7 +54,11 @@ export function cloudflareOAuthValues(input: {
   // initial request or previous refresh. An explicit reduction is not success.
   const scopes = scopesFromResponse(input.tokenResponse.scope) ?? input.previous?.scopes ?? input.requestedScopes;
   requireScopes(scopes, input.requestedScopes);
-  requireScopes(scopes, input.previous?.scopes);
+  const original = input.previous?.scopes;
+  requireScopes(scopes, original);
+  if (original?.length && scopes?.some(scope => !original.includes(scope))) {
+    throw new CloudflareCredentialError("Cloudflare permission scopes changed; reconnect Cloudflare");
+  }
   const session: Session = {
     clientId: input.clientId,
     ...(typeof refresh === "string" && refresh ? { refreshToken: refresh } :
@@ -78,6 +82,23 @@ function sessionFromValues(values: Readonly<Record<string, string>>): Session | 
         value.scopes.every((scope) => typeof scope === "string" && /^[\x21\x23-\x5B\x5D-\x7E]{1,256}$/u.test(scope))))) return value as Session;
   } catch { /* Never expose malformed sealed material in error messages. */ }
   throw new CloudflareCredentialError("Cloudflare connection must be reconnected");
+}
+
+/** Only a refresh of a known grant can preserve an existing account proof.
+ * This predicate never sees an initial authorization or a reconnect. */
+export function sameCloudflareOAuthGrant(
+  previous: Readonly<Record<string, string>>,
+  renewed: Readonly<Record<string, string>>,
+): boolean {
+  const before = sessionFromValues(previous);
+  const after = sessionFromValues(renewed);
+  if (!before?.refreshToken || !after?.refreshToken || before.clientId !== after.clientId ||
+    !before.scopes?.length || !after.scopes?.length) return false;
+  const scopes = new Set(before.scopes);
+  if (scopes.size !== new Set(after.scopes).size || !after.scopes.every(scope => scopes.has(scope))) return false;
+  // Account selectors and any additional material must be unchanged.
+  return [...new Set([...Object.keys(previous), ...Object.keys(renewed)])].every(key =>
+    key === SESSION || key === "CLOUDFLARE_API_TOKEN" || previous[key] === renewed[key]);
 }
 
 export function cloudflareOAuthExpiresAt(values: Readonly<Record<string, string>>): string | undefined {

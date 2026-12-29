@@ -133,6 +133,15 @@ export interface CredentialRecipeRuntimeDriver {
   refresh?(input: CredentialRecipeDriverContext): Promise<Readonly<Record<string, string>> | undefined>;
   /** Pure local decision; no network or secret mutation before Core claims renewal. */
   refreshRequired?(values: Readonly<Record<string, string>>, now: Date, minimumLifetimeSeconds?: number): boolean;
+  /**
+   * Trusted proof for an automatic exchange of an existing, verified grant.
+   * True keeps its public revision. False or a failed probe suspends the
+   * connection. Undefined uses ordinary rotation with a new revision.
+   */
+  verifyRenewedGrant?(
+    input: CredentialRecipeDriverContext,
+    previous: Readonly<Record<string, string>>,
+  ): Promise<boolean | undefined>;
   /** Host-pinned bounded label persisted in provider credential evidence. */
   readonly evidenceIssuer: string;
   /** Optional host-composed verifier identity for successful verification. */

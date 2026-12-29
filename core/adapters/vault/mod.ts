@@ -1,4 +1,5 @@
 import { ConnectionVaultError } from "./errors.ts";
+import { stableStringify } from "../../shared/runtime/digest.ts";
 import type { AppOwnershipStore } from "../../domains/app-ownership/store.ts";
 import { appOwnershipWithInMemoryFallback } from "../../domains/app-ownership/in_memory_reader.ts";
 import { CredentialRecipeRefreshFailure } from "./driver_ports.ts";
@@ -1229,10 +1230,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
       envNames: [...envNames].sort(),
       ...(normalizedScopeHints ? { scopeHints: normalizedScopeHints } : {}),
       ...(expiresAt ? { expiresAt } : {}),
-      updatedAt:
-        Date.parse(expectedConnection.updatedAt) >= Date.parse(nowIso)
-          ? expectedConnection.updatedAt
-          : nowIso,
+      updatedAt: nextConnectionRevisionTime(expectedConnection, now),
     };
     const replaced = await this.#store
       .commitConnectionTestResult({
@@ -1701,7 +1699,18 @@ export class StaticSecretConnectionVault implements ConnectionVault {
       );
       throw error;
     }
-    const verifiedAtIso = this.#now().toISOString();
+    const completedAt = this.#now();
+    const verifiedAtIso = completedAt.toISOString();
+    if (connectionIsExpired(testSnapshot.expectedConnection, completedAt)) {
+      if (this.#operatorProviderConnections.has(connection.id)) {
+        await this.#markConnectionExpired(connection);
+      } else {
+        await this.#commitTestResult(testSnapshot, {
+          ...testSnapshot.expectedConnection, status: "expired", updatedAt: verifiedAtIso,
+        });
+      }
+      return { status: "expired", detail: `connection ${connectionId} expired at ${connection.expiresAt}` };
+    }
     const {
       credentialVerification: _previousCredentialVerification,
       verifiedAt: _previousVerifiedAt,
@@ -1712,14 +1721,27 @@ export class StaticSecretConnectionVault implements ConnectionVault {
       ...connectionWithoutVerification,
       status: "verified",
       verifiedAt: verifiedAtIso,
-      updatedAt: verifiedAtIso,
+      // Reconnecting and testing may race the same wall-clock tick.
+      updatedAt: connection.status === "verified"
+        ? nextConnectionRevisionTime(connection, completedAt)
+        : new Date(Math.max(Date.parse(connection.updatedAt), completedAt.getTime())).toISOString(),
       ...(persistedScopeHints ? { scopeHints: persistedScopeHints } : {}),
       ...(credentialVerification ? { credentialVerification } : {}),
     };
     if (this.#operatorProviderConnections.has(connection.id)) {
       return { status: "verified" };
     }
-    await this.#commitTestResult(testSnapshot, verifiedConnection);
+    // The complete connection is pinned by execution destinations. The start
+    // of an unchanged attestation stays stable across a successful recheck.
+    // Always run the row, ciphertext and membership CAS, even for a no-op.
+    const prior = testSnapshot.expectedConnection;
+    const unchanged = observed.preservesVerification && prior.status === "verified" &&
+      prior.verifiedAt && Date.parse(prior.verifiedAt) <= completedAt.getTime() &&
+      Number.isFinite(Date.parse(prior.updatedAt)) &&
+      credentialVerification !== undefined &&
+      stableStringify({ ...verifiedConnection, verifiedAt: prior.verifiedAt, updatedAt: prior.updatedAt }) ===
+        stableStringify(prior);
+    await this.#commitTestResult(testSnapshot, unchanged ? prior : verifiedConnection);
     return { status: "verified" };
   }
 
@@ -2605,7 +2627,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     const pendingConnection: ProviderConnection = {
       ...connectionWithoutVerification,
       status: "pending",
-      updatedAt: this.#now().toISOString(),
+      updatedAt: nextConnectionRevisionTime(connection, this.#now()),
       ...(normalizedScopeHints ? { scopeHints: normalizedScopeHints } : {}),
     };
     await this.#commitTestResult(testSnapshot, pendingConnection);
@@ -2634,16 +2656,20 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     actorAuthority: ConnectionActorAuthority | null = null,
     minimumLifetimeSeconds = 1800,
     claimRetries = 0,
-  ): Promise<ObservedProviderSecretMaterial & { readonly connection: ProviderConnection }> {
+  ): Promise<ObservedProviderSecretMaterial & { readonly connection: ProviderConnection; readonly preservesVerification?: boolean }> {
     const driver = this.#credentialDriver(connection);
     let observed = await this.#observeProviderMaterialForConnection(connection);
     if (!driver?.refresh || !driver.refreshRequired?.(observed.material.env, this.#now(), minimumLifetimeSeconds)) {
-      return await this.#applyBestEffortMaterialRefresh(
+      const result = await this.#applyBestEffortMaterialRefresh(
         connection,
         observed,
         authority,
         actorAuthority,
       );
+      // Unchanged material is returned with the same sealed snapshot. A
+      // rotation or a lost refresh race supplies a newly observed snapshot.
+      return { ...result, preservesVerification: !!observed.secretBlob && !observed.secretBlob.renewalLease &&
+        observed.secretBlob === result.secretBlob && connection === result.connection };
     }
     if (this.#operatorProviderConnections.has(connection.id) || !observed.secretBlob) {
       throw new ConnectionVaultError("failed_precondition", "Release-owned credentials cannot be renewed at runtime");
@@ -2677,7 +2703,11 @@ export class StaticSecretConnectionVault implements ConnectionVault {
           current.provider !== connection.provider || JSON.stringify(current.credentialRecipe) !== JSON.stringify(connection.credentialRecipe) ||
           (connection.status === "verified" && current.status !== "verified")) throw connectionVerificationRaceError();
         const blob = await this.#store.getSecretBlob(connection.id);
-        if (!blob?.renewalLease) return await this.#renewProviderMaterial(current, capturedAuthority, actorAuthority, minimumLifetimeSeconds, claimRetries);
+        if (!blob?.renewalLease) {
+          const latest = await this.#renewProviderMaterial(current, capturedAuthority, actorAuthority, minimumLifetimeSeconds, claimRetries);
+          return { ...latest, preservesVerification: latest.preservesVerification === true &&
+            stableStringify(latest.connection) === stableStringify(connection) };
+        }
       }
       throw new ConnectionVaultError("failed_precondition", "Provider credentials are being renewed; retry shortly");
     }
@@ -2692,7 +2722,9 @@ export class StaticSecretConnectionVault implements ConnectionVault {
       if (current.workspaceId !== connection.workspaceId || current.scope !== connection.scope || current.provider !== connection.provider ||
         JSON.stringify(current.credentialRecipe) !== JSON.stringify(connection.credentialRecipe) ||
         (connection.status === "verified" && current.status !== "verified")) throw connectionVerificationRaceError();
-      return await this.#renewProviderMaterial(current, capturedAuthority, actorAuthority, minimumLifetimeSeconds, claimRetries + 1);
+      const latest = await this.#renewProviderMaterial(current, capturedAuthority, actorAuthority, minimumLifetimeSeconds, claimRetries + 1);
+      return { ...latest, preservesVerification: latest.preservesVerification === true &&
+        stableStringify(latest.connection) === stableStringify(connection) };
     }
     const originalBlob = observed.secretBlob;
     observed = { ...observed, secretBlob: claimedBlob };
@@ -2729,12 +2761,34 @@ export class StaticSecretConnectionVault implements ConnectionVault {
       secretPartition: targetPartition, createdAt: originalBlob.createdAt, crypto: this.#crypto,
       envelopeVersion: targetVersion }),
       id: originalBlob.id, rotatedAt: this.#now().toISOString() };
-    const replacement = { ...connection, updatedAt: this.#now().toISOString() };
+    let preservesVerification = false;
+    if (driver.verifyRenewedGrant && this.hasVerifiedAccountScope(connection)) {
+      let sameGrant: boolean | undefined;
+      try {
+        sameGrant = await driver.verifyRenewedGrant({
+          connection, values, minimumLifetimeSeconds, files: observed.material.files,
+          fetch: this.#fetch, now: this.#now, staticEvidence: () => staticCredentialEvidence(connection, this.#now()),
+        }, observed.material.env);
+      } catch { sameGrant = false; }
+      if (sameGrant === false || connectionIsExpired(connection, this.#now())) {
+        // The refresh token may already have rotated. Keep its sealed successor
+        // in the same commit that removes the old verification authority.
+        await this.#verificationFailed({ expectedConnection: connection, expectedSecretBlob: observed.secretBlob,
+          expectedWorkspaceManagementAuthority: capturedAuthority, actorAuthority, replacementSecretBlob },
+          "Renewed provider credentials require verification");
+        throw new ConnectionVaultError("failed_precondition", "Recheck the renewed provider connection",
+          undefined, "provider_connection_setup_required");
+      }
+      preservesVerification = sameGrant === true;
+    }
+    const replacement = preservesVerification ? connection : {
+      ...connection, updatedAt: nextConnectionRevisionTime(connection, this.#now()),
+    };
     const replaced = await this.#store.commitConnectionTestResult({ expectedConnection: connection,
       expectedSecretBlob: observed.secretBlob, replacement, replacementSecretBlob,
       expectedWorkspaceManagementAuthority: capturedAuthority, actorAuthority });
     if (!replaced) throw connectionVerificationRaceError();
-    return { connection: replacement, secretBlob: replacementSecretBlob,
+    return { connection: replacement, secretBlob: replacementSecretBlob, preservesVerification,
       material: { env: values, files: observed.material.files } };
   }
 
@@ -3882,6 +3936,12 @@ function normalizeConnectionExpiresAt(
     );
   }
   return new Date(expiresAtMs).toISOString();
+}
+
+// A fresh grant must not reproduce the old full-row execution revision even
+// if the clock is unchanged. Expiration and verification use wall time.
+function nextConnectionRevisionTime(connection: ProviderConnection, now: Date): string {
+  return new Date(Math.max(now.getTime(), Date.parse(connection.updatedAt) + 1)).toISOString();
 }
 
 function connectionIsExpired(

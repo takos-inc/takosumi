@@ -9,6 +9,10 @@ import { createD1CustomerRunnerRegistrationPort, currentD1CustomerRunnerEnrollme
 import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { currentCustomerRunnerAdmission } from "../../../accounts/service/src/control/customer-runner-consent.ts";
 import type { ControlPlaneOperations } from "../../../accounts/service/src/control-operations.ts";
+import { StaticSecretConnectionVault } from "../../../core/adapters/vault/mod.ts";
+import { PartitionedSecretBoundaryCrypto } from "../../../core/adapters/secret-store/memory.ts";
+import { referenceCredentialDriversFromEnv, REFERENCE_CREDENTIAL_RECIPE_COMPOSITION } from "../../../providers/registry.ts";
+import { cloudflareOAuthDescriptorFromEnv } from "../../../providers/cloudflare/setup.ts";
 
 test("customer Runner enrollment is pinned and does not authorize a Run", async () => {
   const db = new SqliteFakeD1();
@@ -181,4 +185,115 @@ test("personal Cloudflare host registration stays account-scoped and follows the
   expect(await currentD1CustomerRunnerEnrollment(db, host)).toBeUndefined();
   await expect(currentCustomerRunnerAdmission(operations, owner, {}, proposal.profileId))
     .rejects.toThrow("unavailable");
+});
+
+test("personal Cloudflare OAuth Runner enrollment survives same-scope recheck and refresh, then fails closed on verified hint changes", async () => {
+  const db = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 83 });
+  const fence = await acquireControlD1MaintenanceFence(db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(db, fence, "2026-10-15T00:00:01.000Z");
+  await ensureD1OpenTofuLedgerSchema(db);
+  const store = createCloudflareD1OpenTofuControlStore(db, { schemaMode: "predeployed" });
+  const owner = "user_test", workspaceId = "workspace_cloudflare_oauth_runner";
+  let time = Date.now();
+  const now = new Date(time).toISOString();
+  await seedCapsuleModel(store, { workspaceId, environment: "preview", requiredProviders: [] });
+  const member = { id: "member_cloudflare_oauth_runner", accountId: owner, workspaceId,
+    roles: ["owner"], status: "active", createdAt: now, updatedAt: now };
+  await db.prepare(`insert into workspace_members
+    (id,workspace_id,account_id,status,record_json,created_at,updated_at)
+    values (?,?,?,?,?,?,?)`).bind(member.id,workspaceId,owner,"active",JSON.stringify(member),now,now).run();
+
+  const provider = "registry.opentofu.org/cloudflare/cloudflare";
+  const accountId = "0123456789abcdef0123456789abcdef";
+  const descriptor = cloudflareOAuthDescriptorFromEnv({
+    TAKOSUMI_CLOUDFLARE_OAUTH_CLIENT_ID: "client-id-fixture",
+    TAKOSUMI_CLOUDFLARE_OAUTH_REDIRECT_URI: "https://product.example.test/api/v1/connections/oauth/cloudflare/callback",
+  })!;
+  let refreshes = 0;
+  const vault = new StaticSecretConnectionVault({
+    store,
+    crypto: new PartitionedSecretBoundaryCrypto({ globalPassphrase: "fixture-cloudflare-runner-vault-passphrase-012345" }),
+    now: () => new Date(time), newId: () => "conn_cloudflare_oauth_runner",
+    credentialRecipeResolver: (id) => REFERENCE_CREDENTIAL_RECIPE_COMPOSITION.credentialRecipes.find((recipe) => recipe.id === id),
+    credentialDrivers: referenceCredentialDriversFromEnv({
+      TAKOSUMI_CLOUDFLARE_OAUTH_CLIENT_ID: "client-id-fixture",
+      TAKOSUMI_CLOUDFLARE_OAUTH_SCOPES: "account-settings.read workers-scripts.admin offline_access",
+    }),
+    fetch: async (url, init) => {
+      if (url === "https://dash.cloudflare.com/oauth2/token") {
+        refreshes++;
+        const body = new URLSearchParams(String(init?.body));
+        expect(body.get("client_id")).toBe("client-id-fixture");
+        expect(body.get("refresh_token")).toBe("refresh-fixture");
+        expect(body.has("client_secret")).toBe(false);
+        return Response.json({ access_token: `access-renewed-${refreshes}`,
+          refresh_token: `refresh-fixture-${refreshes}`, expires_in: 3600,
+          scope: "account-settings.read workers-scripts.admin offline_access" });
+      }
+      if (url.endsWith("/user/tokens/verify")) return Response.json({ success: true, result: { status: "active" } });
+      if (url.endsWith("?per_page=2")) return Response.json({ success: true, result: [{ id: accountId }] });
+      if (url.endsWith("/workers/subdomain")) return Response.json({ success: true, result: { subdomain: "fixture" } });
+      if (url.endsWith(accountId)) return Response.json({ success: true, result: { id: accountId } });
+      throw new Error("Unexpected Cloudflare OAuth Runner fixture request");
+    },
+  });
+  const values = descriptor.mapTokenResponse({ helperId: "cloudflare", clientId: descriptor.clientId,
+    tokenResponse: { access_token: "access-original", refresh_token: "refresh-fixture", expires_in: 3600,
+      scope: "account-settings.read workers-scripts.admin offline_access" },
+    scopeHints: { providerSettings: { accountId } } });
+  const connection = await vault.register({ ownerAccountId: owner, scope: "personal", provider,
+    credentialRecipe: { id: "cloudflare", authMode: "oauth", secretPartition: "provider-credentials" },
+    materialization: "oauth", scopeHints: { providerSettings: { accountId } }, values }, undefined, owner);
+  expect(await vault.test(connection.id, undefined, owner)).toEqual({ status: "verified" });
+  const selected = (await store.getConnection(connection.id))!;
+  expect(selected.scopeHints?.providerSettings?.accountId).toBe(accountId);
+  expect(selected.scopeHints?.moduleInputDefaults?.cloudflare_account_id).toBe(accountId);
+
+  const target = { connectionId: connection.id, ownerAccountId: owner, workspaceId,
+    executorId: "customer.personal.cloudflare.oci", imageDigest: authority.executorArtifact.digest };
+  const imagePolicy = { standardExecutorId: target.executorId, standardImageDigest: target.imageDigest,
+    label: "Pinned Cloudflare image", verify: async () => ({ imageDigest: target.imageDigest, trusted: true, compatible: true }) };
+  const canRunInWorkspace = async (account: string, workspace: string) => account === owner && workspace === workspaceId;
+  const proposal = await proposeD1CustomerRunner(db, target, { imagePolicy, canRunInWorkspace });
+  await store.putRunnerProfile({ ...createDefaultRunnerProfiles(1)[0]!, id: proposal.profileId,
+    executorId: target.executorId, executionEvidenceAuthority: authority });
+  const host = { registrationScope: "account" as const, hostOptionId: "personal-cloudflare-oauth",
+    destinationLabel: "My Cloudflare", target, profileId: proposal.profileId, imagePolicy, canRunInWorkspace };
+  const port = createD1CustomerRunnerRegistrationPort(db, [host]);
+  const option = (await port.list(owner)).options[0]!;
+  const enrollment = await port.register({ subject: owner, connectionId: connection.id,
+    hostOptionId: host.hostOptionId, expectedConnectionRevision: option.expectedConnectionRevision,
+    acceptedCustomerComputeCost: true });
+  expect(enrollment.registration.status).toBe("active");
+  expect(await port.customerRunnerApprovalRequired(proposal.profileId)).toBe(true);
+  expect((await db.prepare("select count(*) as n from customer_runner_registrations where owner_account_id=? and status='active'")
+    .bind(owner).first())).toEqual({ n: 1 });
+  expect((await db.prepare("select count(*) as n from customer_runner_task_approvals").first())).toEqual({ n: 0 });
+
+  time += 30_000;
+  expect(await vault.test(connection.id, undefined, owner)).toEqual({ status: "verified" });
+  expect((await port.list(owner)).registrations[0]?.status).toBe("active");
+  time += 3_600_000;
+  expect((await vault.mint(workspaceId, [provider], { connectionIds: [connection.id] })).env)
+    .toEqual({ CLOUDFLARE_API_TOKEN: "access-renewed-1" });
+  expect(refreshes).toBe(1);
+  expect(await vault.test(connection.id, undefined, owner)).toEqual({ status: "verified" });
+  expect((await store.getConnection(connection.id))?.scopeHints?.providerSettings?.accountId).toBe(accountId);
+  expect((await port.list(owner)).registrations[0]?.status).toBe("active");
+  expect((await db.prepare("select count(*) as n from customer_runner_registrations where owner_account_id=? and status='active'")
+    .bind(owner).first())).toEqual({ n: 1 });
+  expect((await db.prepare("select count(*) as n from customer_runner_task_approvals").first())).toEqual({ n: 0 });
+
+  const refreshed = (await store.getConnection(connection.id))!;
+  await store.putConnection({ ...refreshed,
+    scopeHints: { ...refreshed.scopeHints,
+      providerSettings: { ...refreshed.scopeHints?.providerSettings, accountId: "fedcba9876543210fedcba9876543210" } } });
+  expect((await port.list(owner)).options).toEqual([]);
+  expect((await port.list(owner)).registrations[0]?.status).toBe("unavailable");
+  expect(await currentD1CustomerRunnerEnrollment(db, host)).toBeUndefined();
+  expect(await port.customerRunnerApprovalRequired(proposal.profileId)).toBe(true);
 });

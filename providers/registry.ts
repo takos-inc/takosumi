@@ -47,7 +47,7 @@ import {
   hasCloudflareVerifiedAccountScope,
 } from "./cloudflare/credentials.ts";
 import { cloudflareProviderSettings } from "./cloudflare/settings.ts";
-import { assertCloudflareOAuthScopes, cloudflareOAuthExpiresAt, cloudflareOAuthRefreshRequired, refreshCloudflareOAuthValues } from "./cloudflare/oauth.ts";
+import { assertCloudflareOAuthScopes, cloudflareOAuthExpiresAt, cloudflareOAuthRefreshRequired, refreshCloudflareOAuthValues, sameCloudflareOAuthGrant } from "./cloudflare/oauth.ts";
 import { buildAwsAssumeRoleConnection } from "./aws/setup.ts";
 import {
   buildGitHttpsTokenConnection,
@@ -292,6 +292,16 @@ const cloudflareOAuthDriver: CredentialRecipeRuntimeDriver = {
   evidenceIssuer: cloudflareDriver.evidenceIssuer,
   refresh: refreshCloudflareOAuthValues,
   refreshRequired: cloudflareOAuthRefreshRequired,
+  async verifyRenewedGrant(input, previous) {
+    if (!sameCloudflareOAuthGrant(previous, input.values)) return undefined;
+    // The old proof pins an exact account and Workers subdomain. Probe them
+    // with the replacement token before either a mint or a verification CAS.
+    const proof = await cloudflareDriver.verify!(input);
+    const claimed = input.connection.scopeHints?.providerSettings;
+    const current = proof.verifiedScopeHints?.providerSettings;
+    return proof.ok && !!claimed && !!current &&
+      current.accountId === claimed.accountId && current.workersSubdomain === claimed.workersSubdomain;
+  },
   async verify(input) {
     if (input.values.CLOUDFLARE_ACCOUNT_ID || cloudflareProviderSettings(input.connection.scopeHints).accountId) {
       return await cloudflareDriver.verify!(input);
