@@ -12,20 +12,24 @@ export function ExecutionRecovery(props: {
   readonly operator: boolean;
   readonly busy: boolean;
   readonly recheck: () => void;
+  readonly onBilling?: () => void;
 }) {
   const payment = () => ["payment_method_required", "payment_required", "spending_limit_reached"].includes(props.reason);
   const action = () => executionRecoveryLink(
     props.reason, props.operator, billingReadOnly(), runtimeStandaloneAccountOrigin(),
   );
+  const localBilling = () => payment() && Boolean(action()) && Boolean(props.onBilling);
   return (
     <div class="install-status-notice install-recovery">
       <p role="alert">{t(payment() && billingReadOnly()
         ? "installStore.runnerReadOnly" : executionReviewProblemKey(props.reason))}</p>
       <Show when={action()}>
         {(link) => <>
-          <p>{t("installStore.executionReturn")}</p>
-          <Button variant="primary" href={link().href} target="_blank" rel="noopener noreferrer">
-            {t(link().label)}<ExternalLink size={16} aria-hidden="true" />
+          <p>{t(localBilling() ? "installStore.managementReturn" : "installStore.executionReturn")}</p>
+          <Button variant="primary" href={localBilling() ? "/account/usage?intent=management" : link().href}
+            target={localBilling() ? undefined : "_blank"} rel={localBilling() ? undefined : "noopener noreferrer"}
+            onClick={() => { if (localBilling()) props.onBilling?.(); }}>
+            {t(link().label)}<Show when={!localBilling()}><ExternalLink size={16} aria-hidden="true" /></Show>
           </Button>
         </>}
       </Show>

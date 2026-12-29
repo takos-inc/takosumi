@@ -34,6 +34,7 @@ import {
 } from "../../lib/app-handoff.ts";
 import { appPageHref } from "../../lib/app-url.ts";
 import { WORKSPACE_BILLING_ROUTE } from "../../lib/billing-return-url.ts";
+import { installBillingReturnFromLocation, saveInstallBillingReturn } from "../../lib/install-billing-return.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import {
   cancelDashboardRecovery,
@@ -45,7 +46,7 @@ import { capsuleNameFromUrl } from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { billingSetupUrlForRunFailure, executionProblem, isBillingOrPaymentFailure } from "../../lib/run-errors.ts";
-import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
+import { hasPlatformExtensionCapability, runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 import type { useTabBrowse } from "../../lib/tab-browse.ts";
@@ -54,6 +55,7 @@ import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { readInstallRunnerSettings } from "../../lib/control-api-install-profiles.ts";
 import { readRunnerRegistrations } from "../../lib/control-api-runner-registrations.ts";
 import { customerRunnerConsent, executionReviewProblemKey, installExecutionDecision } from "./install-destination.ts";
+import { officialInstallBillingRefusal } from "./execution-recovery-link.ts";
 import {
   attemptProblemKey,
   INSTALL_SCREEN_STAGES,
@@ -641,6 +643,9 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
           </Match>
           <Match when={true}>
             <AttemptProblem
+              principalId={props.principalId}
+              accountId={props.accountId}
+              sameSession={props.sameSession}
               attempt={attempt}
               handoff={props.handoff()}
               onEditSource={async (problemCode) => {
@@ -834,6 +839,9 @@ function isEditablePreInputProblem(code: string | undefined): boolean {
 
 /** A stopped attempt: why, and the one way forward. */
 function AttemptProblem(props: {
+  readonly principalId: string;
+  readonly accountId: string;
+  readonly sameSession: () => boolean;
   readonly attempt: InstallAttempt;
   readonly handoff?: AppHandoff;
   readonly onEditSource: (code: string | undefined) => Promise<void>;
@@ -851,6 +859,16 @@ function AttemptProblem(props: {
   const planFailure = () => (view().stage === "failed" || view().stage === "retry") && code() === "plan_run_failed";
   const planRunId = () => props.attempt.response()?.installPlan.planRunId;
   const compute = () => props.attempt.response()?.installPlan.runnerComputeProvider;
+  const billingSource = () => installBillingReturnFromLocation(window.location);
+  const nativeBilling = () => compute() === "operator" && officialInstallBillingRefusal(code()) && props.sameSession() &&
+    hasPlatformExtensionCapability("takosumi.web-billing.v1") && Boolean(billingSource());
+  const rememberBilling = () => {
+    const source = billingSource();
+    if (source && props.sameSession()) saveInstallBillingReturn({
+      subject: props.principalId, accountId: props.accountId,
+      workspaceId: currentWorkspaceId(), ...source,
+    });
+  };
   const billingDiagnostics = () => diagnostic() ? [diagnostic()!] : undefined;
   const readOnlyPayment = () => billingReadOnly() && isBillingOrPaymentFailure(code(), billingDiagnostics());
   const title = () => {
@@ -927,11 +945,12 @@ function AttemptProblem(props: {
       <Show when={billingSetupUrlForRunFailure(code(), runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly(), compute: props.attempt.response()?.installPlan.runnerComputeProvider })}>
         {(setupUrl) => (
           <Button
-            href={setupUrl()}
-            target="_blank"
-            rel="noopener noreferrer"
+            href={nativeBilling() ? "/account/usage?intent=management" : setupUrl()}
+            target={nativeBilling() ? undefined : "_blank"}
+            rel={nativeBilling() ? undefined : "noopener noreferrer"}
+            onClick={() => { if (nativeBilling()) rememberBilling(); }}
             variant="primary"
-            icon={<ExternalLink size={16} />}
+            icon={nativeBilling() ? undefined : <ExternalLink size={16} />}
           >
             {t(setupUrl().endsWith("/payment-method") ? "runError.billingSetupCta" : "runError.billingReviewCta")}
           </Button>

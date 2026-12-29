@@ -1,5 +1,8 @@
 import { SharedAuthSessionPreflightError } from "../../lib/shared-auth-session-preflight.ts";
 import { billingReadOnly } from "../account/lib/billing-display.ts";
+import { currentSessionCheck, readSession } from "../account/lib/session.ts";
+import { installBillingReturnFromLocation, saveInstallBillingReturn } from "../../lib/install-billing-return.ts";
+import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import "./install-browse.css";
 import { useDeniedPlanAccount, usePlanRunnerReview, runnerReviewMessage } from "./install-runner-review.ts";
 import "./install-view.css";
@@ -55,7 +58,7 @@ import CostSummary from "../../components/run/CostSummary.tsx";
 import PlanResourceList from "../../components/run/PlanResourceList.tsx";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import { billingSetupUrlForRunFailure, isBillingOrPaymentFailure, isPlanBillingDenial, runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
-import { runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
+import { hasPlatformExtensionCapability, runtimeStandaloneAccountOrigin } from "../../lib/runtime-capabilities.ts";
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, previewRetryChange, retryPlanForRun } from "../../lib/run-retry.ts";
 import { needsInstallRetryContext } from "../../lib/initial-plan-retry.ts";
@@ -78,6 +81,7 @@ import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { recoverApplyRun } from "../../lib/apply-run-recovery.ts";
 import { appendAppHandoff, type AppHandoff } from "../../lib/app-handoff.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";
+import { officialInstallBillingRefusal } from "./execution-recovery-link.ts";
 
 /**
  * Why this Plan is being reviewed. Every purpose shares the same review and
@@ -521,6 +525,20 @@ function isDocumentVisible(): boolean {
 }
 
 export default function InstallExecution(props: Props) {
+  const sessionIsCurrent = currentSessionCheck();
+  const nativeBillingSource = () => props.runnerComputeProvider === "operator" &&
+    officialInstallBillingRefusal(runLatest()?.errorCode) &&
+    (props.purpose === undefined || props.purpose === "install") && sessionIsCurrent() &&
+    hasPlatformExtensionCapability("takosumi.web-billing.v1")
+      ? installBillingReturnFromLocation(window.location) : undefined;
+  const rememberBilling = () => {
+    const session = readSession();
+    const source = nativeBillingSource();
+    if (session && source) saveInstallBillingReturn({
+      subject: session.subject, accountId: session.primaryAccountId ?? session.subject,
+      workspaceId: currentWorkspaceId(), ...source,
+    });
+  };
   let disposed = false;
   let executionEpoch = 0;
   let recoveryController: AbortController | undefined;
@@ -2034,11 +2052,12 @@ export default function InstallExecution(props: Props) {
                   <Show when={billingSetupUrlForRunFailure(current().errorCode, runtimeStandaloneAccountOrigin(), { readOnly: billingReadOnly(), compute: props.runnerComputeProvider })}>
                     {(setupUrl) => (
                       <Button
-                        href={setupUrl()}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                        href={nativeBillingSource() ? "/account/usage?intent=management" : setupUrl()}
+                        target={nativeBillingSource() ? undefined : "_blank"}
+                        rel={nativeBillingSource() ? undefined : "noopener noreferrer"}
+                        onClick={() => { if (nativeBillingSource()) rememberBilling(); }}
                         variant="primary"
-                        icon={<ExternalLink size={16} />}
+                        icon={nativeBillingSource() ? undefined : <ExternalLink size={16} />}
                       >
                         {t(setupUrl().endsWith("/payment-method") ? "runError.billingSetupCta" : "runError.billingReviewCta")}
                       </Button>

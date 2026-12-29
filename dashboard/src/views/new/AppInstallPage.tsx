@@ -30,6 +30,8 @@ import { matchingInstalledApps, normalizeInstallConfigSourceUrl } from "takosumi
 import { billingReadOnly } from "../account/lib/billing-display.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { WORKSPACE_BILLING_ROUTE } from "../../lib/billing-return-url.ts";
+import { installBillingReturnCandidate, saveInstallBillingReturn } from "../../lib/install-billing-return.ts";
+import { hasPlatformExtensionCapability } from "../../lib/runtime-capabilities.ts";
 import AppFace from "../../components/AppFace.tsx";
 import {
   activityReturn,
@@ -840,6 +842,21 @@ export default function AppInstallPage(props: {
       candidateRunnerSettings() && decision.kind === "blocked" ? decision.reason : undefined);
   };
   const paidReadOnly = () => billingReadOnly() && candidateExecutionDecision().kind === "operator";
+  const nativeBillingAvailable = () => hasPlatformExtensionCapability("takosumi.web-billing.v1");
+  const billingReturnInput = () => ({
+      subject: props.principalId,
+      accountId: props.accountId,
+      workspaceId: currentWorkspaceId(),
+      source: {
+        git: gitUrl(), ref: ref().trim(), sourcePath: candidateSourcePath(),
+        path: candidateModulePath(), name: prefill()?.name,
+        ...(store() ? { store: store()! } : {}),
+      },
+      attemptId: attemptId(),
+    });
+  const safeBillingReturn = () => installBillingReturnCandidate(
+    billingReturnInput().source, billingReturnInput().attemptId);
+  const rememberBillingReturn = () => { saveInstallBillingReturn(billingReturnInput()); };
   const canStartInstall = () => !missingRunner() && !runnerSettingsLoading() && !paidReadOnly() &&
     candidateExecutionDecision().kind !== "blocked" && !sourceMismatch() && Boolean(gitUrl()) &&
     !(customerDestination()?.approvalRequired && billingReadOnly()) &&
@@ -1724,15 +1741,21 @@ export default function AppInstallPage(props: {
               <section class="iv-workbench iv-start" data-testid="install-start">
                 <Show when={attempt.error()}>
                   {(message) => (
-                    <Show when={runner()?.reviewManagement() && restoredRunner()?.compute === "operator" && sameSession() && !billingReadOnly()}
+                    <Show when={runner()?.reviewManagement() && restoredRunner()?.compute === "operator" &&
+                      sameSession() && !billingReadOnly()}
                       fallback={<div class="iv-error" role="alert">{message()}</div>}>
                       <section class="install-status-notice" data-testid="install-management-review">
                         <p role="alert">{message()}</p>
-                        <p id={billingHintId}>{t("installStore.managementReturn")}</p>
-                        <Button variant="secondary" href={WORKSPACE_BILLING_ROUTE}
-                          target="_blank" rel="noopener noreferrer" aria-describedby={billingHintId}>
+                        <p id={billingHintId}>{t(nativeBillingAvailable() && safeBillingReturn()
+                          ? "installStore.managementReturn" : "installStore.managementReturnLegacy")}</p>
+                        <Button variant="secondary" href={nativeBillingAvailable() && safeBillingReturn()
+                          ? "/account/usage?intent=management" : WORKSPACE_BILLING_ROUTE}
+                          target={nativeBillingAvailable() && safeBillingReturn() ? undefined : "_blank"}
+                          rel={nativeBillingAvailable() && safeBillingReturn() ? undefined : "noopener noreferrer"}
+                          onClick={() => { if (nativeBillingAvailable() && safeBillingReturn()) rememberBillingReturn(); }}
+                          aria-describedby={billingHintId}>
                           {t("installStore.reviewManagement")}
-                          <ExternalLink size={16} aria-hidden="true" />
+                          <Show when={!nativeBillingAvailable() || !safeBillingReturn()}><ExternalLink size={16} aria-hidden="true" /></Show>
                         </Button>
                       </section>
                     </Show>
@@ -1770,6 +1793,8 @@ export default function AppInstallPage(props: {
                         item.id === runnerProfile() && item.operatorCompute === true &&
                         candidateRunnerSettings()?.preference?.runnerProfileId === item.id &&
                         candidateRunnerSettings()?.executionReviews?.[item.id]?.status === reason()) === true}
+                      onBilling={nativeBillingAvailable() && safeBillingReturn() && sameSession()
+                        ? rememberBillingReturn : undefined}
                       recheck={() => void retryRunner()} />
                   </section>}
                 </Show>
