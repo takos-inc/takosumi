@@ -11,6 +11,29 @@ type ModuleStatus = typeof UNAVAILABLE | typeof AVAILABLE | typeof RETIRED;
 type ReplacementEntryCheck = (controller: AbortController) => Promise<boolean>;
 const [activeCheck, setActiveCheck] = createSignal<AssetCheck>();
 
+/** A saved attempt is read by GET on entry. No other query, fragment or
+ * signed callback is safe to replay merely because a script was retired. */
+export function safeSavedInstallRecovery(
+  page: Pick<Location, "href" | "pathname" | "search" | "hash">,
+  entryPage: string | undefined,
+  hasMountedInputs: boolean,
+): boolean {
+  return !hasMountedInputs && entryPage === page.href && page.pathname === "/new" && page.hash === "" &&
+    /^\?installPlan=gip_[a-f0-9]{16}$/u.test(page.search);
+}
+
+function savedInstallEntryUrl(): boolean {
+  return safeSavedInstallRecovery(window.location, window.location.href, false);
+}
+
+function pristineSavedInstallEntry(entry: ReturnType<typeof failedEntryModules>): boolean {
+  if (!entry || !savedInstallEntryUrl()) return false;
+  const root = document.getElementById("root");
+  // A mounted form, even outside the detail view, may already hold user input.
+  return root !== null && safeSavedInstallRecovery(window.location, entry?.page,
+    Boolean(root.querySelector("form, input, textarea, select, [contenteditable]")));
+}
+
 export function checkingDashboardAsset(error: unknown): boolean {
   const check = activeCheck();
   return Boolean(check && check.error === error);
@@ -35,6 +58,7 @@ function requestReload(error: unknown, automatic: boolean, replacementEntryCheck
   const page = window.location.href;
   const moduleUrl = failedRouteModule(error);
   const entry = failedEntryModules(error);
+  const savedEntry = Boolean(automatic && entry && pristineSavedInstallEntry(entry));
   if (!moduleUrl && !entry) return reloadNow(automatic);
   if (window.navigator.onLine === false) return false;
   const check = { error, controller: new AbortController() };
@@ -42,10 +66,10 @@ function requestReload(error: unknown, automatic: boolean, replacementEntryCheck
   // WebKit can retain a failed module preload across a document reload.
   // Revalidate only failed static scripts. Never import the responses.
   void refreshModules(moduleUrl, entry, check.controller).then(async (status) => {
-    // A retired shell can fail before the route boundary has mounted. Only
-    // verified initial imports on the original, query-free shell navigation
-    // can opt in here. Callback and install parameters must never be replayed.
-    const replacement = automatic && entry && !window.location.search
+    // Only an initial, query-free entry or an untouched saved-attempt GET may
+    // take a verified replacement build. Other query/fragment routes retain
+    // the existing explicit recovery action.
+    const replacement = (automatic && entry && !window.location.search && !window.location.hash) || savedEntry
       ? replacementEntryAvailable : moduleUrl && replacementEntryCheck;
     const recovered = status === AVAILABLE ||
       (replacement && status === RETIRED && activeCheck() === check &&
@@ -54,18 +78,19 @@ function requestReload(error: unknown, automatic: boolean, replacementEntryCheck
     setActiveCheck(undefined);
     // A failed recheck must not throw away a working shell or consume the
     // one automatic reload. An explicit Reload remains available.
-    if ((recovered || !automatic) && window.location.href === page && window.navigator.onLine !== false) {
-      reloadNow(automatic);
+    if ((recovered || !automatic) && window.location.href === page && window.navigator.onLine !== false &&
+      (!savedEntry || pristineSavedInstallEntry(entry))) {
+      reloadNow(automatic, savedEntry);
     }
   });
   return true;
 }
 
-function reloadNow(automatic: boolean): boolean {
+function reloadNow(automatic: boolean, once = false): boolean {
   if (automatic) {
     // Only consume the cooldown when the original page actually reloads.
     try {
-      window.sessionStorage.setItem(RELOAD_KEY, JSON.stringify({ href: window.location.href, at: Date.now() }));
+      window.sessionStorage.setItem(RELOAD_KEY, JSON.stringify({ href: window.location.href, at: Date.now(), ...(once ? { once: true } : {}) }));
     } catch {
       // Without a cooldown, automatic reloads could loop. Keep manual recovery.
       return false;
@@ -142,6 +167,7 @@ export function reloadForStaleAsset(value: unknown, replacementEntryCheck?: Repl
   // Never fetch a URL from browser error text. Only a real failed preload
   // can trigger a check for a replacement build.
   if (!failedRouteModule(value) && !isLikelyStaleAssetError(value)) return false;
+  if (savedInstallEntryUrl() && !pristineSavedInstallEntry(failedEntryModules(value))) return false;
   if (recentReload(window.location.href, Date.now())) return false;
   return requestReload(value, true, replacementEntryCheck);
 }
@@ -188,9 +214,10 @@ function recentReload(href: string, now: number): boolean {
     const previous = JSON.parse(raw) as {
       readonly href?: unknown;
       readonly at?: unknown;
+      readonly once?: unknown;
     };
     return previous.href === href && typeof previous.at === "number" &&
-      Number.isFinite(previous.at) && now - previous.at < RELOAD_COOLDOWN_MS;
+      Number.isFinite(previous.at) && (previous.once === true || now - previous.at < RELOAD_COOLDOWN_MS);
   } catch {
     return false;
   }

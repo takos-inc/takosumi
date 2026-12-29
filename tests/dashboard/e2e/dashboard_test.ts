@@ -3282,6 +3282,94 @@ test.describe("Takosumi dashboard browser surface", () => {
     });
   }
 
+  const savedAttemptEntry = "/new?installPlan=gip_0123456789abcdef";
+  for (const scenario of [
+    { name: "saved attempt GET", destination: savedAttemptEntry, automatic: true },
+    { name: "a persistently missing saved attempt entry", destination: savedAttemptEntry, automatic: true, persist: true },
+    { name: "extra query", destination: `${savedAttemptEntry}&source=other`, automatic: false },
+    { name: "callback parameter", destination: `${savedAttemptEntry}&callback=code`, automatic: false },
+    { name: "fragment", destination: `${savedAttemptEntry}#review`, automatic: false },
+    { name: "mounted draft input", destination: savedAttemptEntry, automatic: false, input: true },
+  ] as const) {
+    test(`a retired entry on ${scenario.name} ${scenario.automatic ? "reopens only the saved GET" : "keeps manual recovery"}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses an isolated dashboard build transition");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      if ("input" in scenario) await page.addInitScript(() => {
+        const mount = () => {
+          const root = document.getElementById("root");
+          if (!root) return false;
+          const input = document.createElement("input");
+          input.value = "unsaved draft";
+          input.id = "unsaved-recovery-probe";
+          root.append(input);
+          return true;
+        };
+        if (!mount()) {
+          const observer = new MutationObserver(() => { if (mount()) observer.disconnect(); });
+          observer.observe(document, { childList: true, subtree: true });
+        }
+      });
+      const documents: string[] = [];
+      const writes: string[] = [];
+      let inspected = 0;
+      let verified = false;
+      let planReads = 0;
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (request.isNavigationRequest()) documents.push(request.url());
+        if (request.method() !== "GET") writes.push(request.method());
+        if (url.pathname === "/api/v1/install-plans/gip_0123456789abcdef" && request.method() === "GET") planReads++;
+      });
+      await page.route("**/assets/ShellLayout-*.js", route =>
+        verified && !("persist" in scenario) ? route.continue() : route.fulfill({ status: 404, body: "" }),
+      );
+      await page.route(url => url.pathname === "/", async route => {
+        if (route.request().resourceType() !== "fetch") return route.continue();
+        inspected++;
+        const source = await route.fetch();
+        const html = await source.text();
+        const old = html.match(/\/assets\/startup-[\w-]{8}\.js/u)?.[0];
+        expect(old).toBeTruthy();
+        return route.fulfill({ status: 200, contentType: "text/html",
+          body: html.replace(old!, "/assets/startup-next1234.js") });
+      });
+      await page.route("**/assets/startup-next1234.js", route => {
+        expect(route.request().resourceType()).toBe("fetch");
+        verified = true;
+        return route.fulfill({ status: 200, contentType: "application/javascript", body: "throw Error('probe executed')" });
+      });
+      await page.goto(scenario.destination, { waitUntil: "domcontentloaded" });
+      if (scenario.automatic) {
+        await expect.poll(() => documents.length).toBe(2);
+        expect(inspected).toBe(1);
+        expect(verified).toBe(true);
+        const marker = await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"));
+        expect(JSON.parse(marker ?? "null")).toMatchObject({ href: page.url(), once: true });
+        // Keep the script missing across the automatic reload in the failure
+        // case. A successful immutable module can remain in a WebKit cache.
+        if ("persist" in scenario) {
+          const reload = page.getByRole("button", { name: "Reload", exact: true });
+          await expect(reload).toBeVisible();
+          await expect(reload).not.toHaveAttribute("aria-busy", "true");
+          expect(planReads).toBe(0);
+        } else {
+          await expect.poll(() => planReads).toBe(1);
+          await expect(page.getByRole("heading", { name: "App", exact: true })).toBeVisible();
+        }
+        expect(documents).toEqual([page.url(), page.url()]);
+        expect(inspected).toBe(1);
+      } else {
+        await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        expect(documents).toHaveLength(1);
+        expect(inspected).toBe(0);
+        expect(verified).toBe(false);
+        expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
+      }
+      expect(writes).toEqual([]);
+    });
+  }
+
   test("a retired route chunk reopens its destination only after a new dashboard entry is available", async ({ page }) => {
     test.skip(mode !== "portable", "uses an isolated dashboard build transition");
     await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
