@@ -233,6 +233,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
   const needsChoice = () => noDefault() && selected() === "" && destinations().length > 0;
   const missing = () => selected() === null ||
     Boolean(selected() && !options().some((item) => item.id === selected()));
+  const showDefaultOption = () => !noDefault() || !selected() || missing();
   const workspaceLabel = (workspace: Workspace) => {
     const name = workspaceName(workspace);
     return workspaces().filter((row) => workspaceName(row) === name).length > 1
@@ -371,7 +372,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
         <span>{t("account.runner.title")}</span>
         <span class="runner-summary-change">
           <Show when={!expanded()}>
-            <Show when={summaryName()}>{name => <bdi>{name()}</bdi>}</Show>
+            <Show when={summaryName()}>{name => <bdi title={name()}>{name()}</bdi>}</Show>
             <span>{t("account.runner.change")}</span>
           </Show>
           <ChevronDown size={16} aria-hidden="true" />
@@ -381,22 +382,25 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
         <label class="runner-field runner-settings-primary">
           <span>{t("account.runner.label")}</span>
           <Select class="tg-settings-select" aria-label={t("account.runner.label")} aria-describedby="runner-settings-scope"
+            title={summaryName()}
             disabled={!catalog() || runners.loading || saving() || Boolean(enrolling()) || noDestinations()} value={destination() ?? "!"}
             onChange={(event) => {
               const next = event.currentTarget.value;
               event.currentTarget.value = destination() ?? "!";
               void save(next);
             }}>
-            <option value="" disabled={noDefault()} selected={!catalog() || selected() === ""}>
-              {t(!catalog() ? (runners.loading || workspaceList.loading || accountOwnership.loading
-                ? "common.loading" : "account.runner.select") :
-                needsChoice() ? "account.runner.select" : noDefault() ? "account.runner.defaultUnavailable" : "account.runner.default")}
-            </option>
+            <Show when={showDefaultOption()}>
+              <option value="" disabled={noDefault()} selected={!catalog() || selected() === ""}>
+                {t(!catalog() ? (runners.loading || workspaceList.loading || accountOwnership.loading
+                  ? "common.loading" : "account.runner.select") :
+                  needsChoice() ? "account.runner.select" : noDefault() ? "account.runner.defaultUnavailable" : "account.runner.default")}
+              </option>
+            </Show>
             <Show when={catalog() && missing()}>
               <option value={selected() ?? "!"} disabled selected>{t("account.runner.missing")}</option>
             </Show>
             <For each={destinations()}>{(choice) => (
-              <option value={choice.id} selected={destination() === choice.id}>
+              <option value={choice.id} selected={destination() === choice.id} title={destinationLabel(choice)}>
                 {destinationLabel(choice)}
               </option>
             )}</For>
@@ -467,6 +471,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
               <label class="runner-field">
                 <span>{t("account.runner.scopeLabel")}</span>
                 <Select class="tg-settings-select" aria-label={t("account.runner.workspaceLabel")}
+                  title={personal() ? t("account.runner.personal") : workspaceId() ? workspaceDisplay(workspaceId()) : undefined}
                   value={personal() ? "" : workspaceId()} disabled={saving() || Boolean(enrolling()) ||
                     accountOwnership.loading || (accountOwned() && !catalog())}
                   onChange={(event) => {

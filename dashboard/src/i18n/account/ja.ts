@@ -99,7 +99,7 @@ export const jaAccount = {
   "account.runner.workspaceLabel": "実行先の登録先",
   "account.runner.workspaceUnavailable": "登録先を読み込めませんでした。",
   "account.runner.workspaceNone": "登録できるスペースがありません。",
-  "account.runner.acceptExternalCost": "この接続での実行料金は、接続先のクラウドに支払います。",
+  "account.runner.acceptExternalCost": "実行にかかる費用は、接続先のクラウドに支払います。",
   "account.runner.register": "登録する",
   "account.runner.registered": "登録済み",
   "account.runner.registrationInactive": "利用不可",
