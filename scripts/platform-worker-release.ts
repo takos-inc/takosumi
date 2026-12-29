@@ -8797,6 +8797,26 @@ async function platformWorkerCodeNativeReader(
   computeVersion?: string,
   customerAuthorityVersion?: string,
 ): Promise<PlatformWorkerCodeNativeRead> {
+  const paths = platformWorkerCodeReadPaths(
+    workerName, activation, issuerVersionPath, computeVersion, customerAuthorityVersion,
+  );
+  return platformNativeReader(
+    configPath,
+    accountId,
+    command,
+    (path) => paths.has(path),
+    "platform_worker_code",
+  );
+}
+
+/** Keep the operator and offline transports on the same exact provider paths. */
+export function platformWorkerCodeReadPaths(
+  workerName: string,
+  activation?: PinnedPlatformActivation["kind"] | InstallLimitsActivation["kind"] | HandlerTransition["kind"],
+  issuerVersionPath?: string,
+  computeVersion?: string,
+  customerAuthorityVersion?: string,
+): ReadonlySet<string> {
   const encoded = encodeURIComponent(workerName);
   const paths = new Set([
     "/workers/scripts",
@@ -8805,6 +8825,18 @@ async function platformWorkerCodeNativeReader(
     `/workers/scripts/${encoded}/schedules`,
     `/workers/domains?service=${encoded}&environment=production`,
   ]);
+  if (activation === "web-billing") {
+    const prefix = `/workers/scripts/${webBillingService.service}/versions/`;
+    if (workerName !== platformTargetForEnvironment("staging").workerName ||
+      !issuerVersionPath?.startsWith(prefix) ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(issuerVersionPath.slice(prefix.length))) {
+      throw new Error("platform_worker_web_billing_control_path_invalid");
+    }
+    paths.add(issuerVersionPath);
+    paths.add(executionHostDeployments);
+    paths.add(pinnedPlatformActivationVersions);
+    return paths;
+  }
   if (activation) {
     if ((activation === "capsule-owner-subject" || activation === "federated-assertion-issuer" || activation === "execution-host" || activation === "customer-runner") && issuerVersionPath) paths.add(issuerVersionPath);
     if (activation !== "install-limits" && !Object.hasOwn(stagingHandlerSets, activation)) {
@@ -8826,13 +8858,7 @@ async function platformWorkerCodeNativeReader(
     }
     paths.add(pinnedPlatformActivationVersions);
   }
-  return platformNativeReader(
-    configPath,
-    accountId,
-    command,
-    (path) => paths.has(path),
-    "platform_worker_code",
-  );
+  return paths;
 }
 
 async function platformNativeReader(

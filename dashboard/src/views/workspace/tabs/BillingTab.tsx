@@ -336,7 +336,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       workspaceId: currentWorkspaceId(),
     });
   };
-  const billingContributions = createMemo(() => readOnly ? [] :
+  const configuredContributions = createMemo(() => readOnly ? [] :
     platformContributionsForSlot(readyOrUndefined(contributions), "workspace.billing"),
   );
   /** Billing is readable by the workspace's owners and admins only. */
@@ -345,10 +345,14 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const commercialBillingEnabled = createMemo(
     () =>
       hasPlatformExtensionCapability("billing.commercial.v1") &&
-      billingContributions().some((contribution) => contribution.presentation === "native"),
+      configuredContributions().some((contribution) => contribution.presentation === "native"),
   );
+  // Hide the external link and skip its Workspace lookup together while
+  // the personal view is active. Preserve other extension contributions.
+  const billingContributions = createMemo(() => webBillingEnabled() && nativeBillingState() !== "absent"
+    ? configuredContributions().filter(contribution => !isHostedBillingLink(contribution))
+    : configuredContributions());
   const hostedBillingEnabled = () => !props.workspaceId &&
-    (!webBillingEnabled() || nativeBillingState() === "absent") &&
     isKnownSharedAuthRoutePresent() && billingContributions().some(isHostedBillingLink);
   const accountGateway = createMemo(() => hostedBillingEnabled()
     ? billingContributions().find(item => isHostedBillingLink(item) && item.href === "/api/v1/billing/account")
@@ -883,8 +887,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
             }}>{t("billing.web.returnToInstall")}</A>
           )}</Show>} />
       )}</Show>
-      <For each={billingContributions().filter(contribution =>
-        !(webBillingEnabled() && nativeBillingState() !== "absent" && isHostedBillingLink(contribution)))}>
+      <For each={billingContributions()}>
         {(contribution) => {
           const label = () =>
             platformContributionLabel(contribution, intlLocale());

@@ -16,6 +16,7 @@ import {
   hasFederatedAssertionHandler,
   hasExecutionHostEntrypoint,
   hasWebBillingEntrypoint,
+  platformWorkerCodeReadPaths,
   injectPlatformExecutionEvidencePins,
   matchesHostedRenewableEnvDescriptor,
   inspectPlatformWorkerStatus,
@@ -2496,6 +2497,22 @@ test("Web billing opt-in changes only the exact service and reviewed checkout or
   }
 });
 
+test("the native Web billing reader admits only the exact Control staging version and its serving history", () => {
+  const root = "/workers/scripts/takoserver-control-staging";
+  const target = root + "/versions/" + STATUS_VERSION_ID;
+  const paths = platformWorkerCodeReadPaths("takosumi-staging", "web-billing", target);
+  expect(paths.has(target)).toBe(true);
+  expect(paths.has(root + "/deployments")).toBe(true);
+  for (const invalid of [target + "?extra=1", target + "/..", root + "/settings",
+    target.replace("control-staging", "control"), target.replace("control-staging", "compute-staging")]) {
+    expect(paths.has(invalid)).toBe(false);
+    expect(() => platformWorkerCodeReadPaths("takosumi-staging", "web-billing", invalid)).toThrow("path_invalid");
+  }
+  expect(paths.has(root + "/versions/" + CODE_PREDECESSOR_ID)).toBe(false);
+  expect(paths.has("/workers/scripts/takoserver-compute-staging/deployments")).toBe(false);
+  expect(() => platformWorkerCodeReadPaths("takosumi", "web-billing", target)).toThrow("path_invalid");
+});
+
 test("Web billing activation checks the private Control RPC and reads the sole serving binding back", async () => {
   const directory = mkdtempSync(join(tmpdir(), "takosumi-web-billing-"));
   const configPath = join(directory, "wrangler.staging.toml");
@@ -2562,6 +2579,9 @@ test("Web billing activation checks the private Control RPC and reads the sole s
     runScopedGate: async () => {}, buildDashboard: async () => dashboardAssetTreeSeal(dashboardPath),
     nonce: () => "1".repeat(32),
     nativeRead: async (path: string) => {
+      const reads = platformWorkerCodeReadPaths("takosumi-staging", "web-billing",
+        `/workers/scripts/takoserver-control-staging/versions/${STATUS_VERSION_ID}`);
+      if (!reads.has(path)) throw new Error("platform_worker_code_native_path_invalid");
       if (path.endsWith(`/takoserver-control-staging/versions/${STATUS_VERSION_ID}`)) return {
         result: { id: STATUS_VERSION_ID, resources: { script: { named_handlers: [
           { name: "TakosumiWebBilling", handlers: rpcPresent ? ["webBilling"] : ["fetch"] },
