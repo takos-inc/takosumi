@@ -102,6 +102,9 @@ export function registerWebBillingCase(mode: string): void {
       await panel.getByLabel("月間の合計上限（USD）").fill("12.00");
       await panel.getByRole("button", { name: "料金を確認" }).click();
       await expect(panel.getByText("従量料金の内訳（2項目）")).toBeVisible();
+      await expect(panel.getByRole("heading", { name: "契約前の確認" })).toBeFocused();
+      await expect(panel.getByText("基本料の支払いが完了すると利用できます。")).toBeVisible();
+      await expect(panel.getByText("解約するまで毎月自動更新されます。")).toBeVisible();
       await expect(panel.getByText("実行時間")).toBeVisible();
       await expect(panel.getByText("税")).toBeVisible();
       if (shotsDir) {
@@ -202,6 +205,8 @@ export function registerWebBillingCase(mode: string): void {
       expect(commands).toHaveLength(0);
       await panel.getByText("従量料金の内訳（1項目）").click();
       await panel.getByLabel("月間の合計上限（USD）").fill("1.00");
+      await expect(panel.getByLabel("月間の合計上限（USD）")).toHaveAttribute("aria-invalid", "true");
+      await expect(panel.getByText("基本料を含めて $2.00 以上", { exact: false })).toBeVisible();
       await expect(panel.getByRole("button", { name: "支払い方法を登録" })).toBeDisabled();
       await panel.getByLabel("月間の合計上限（USD）").fill("24.00");
       await expect(panel.getByRole("button", { name: "料金を確認" })).toHaveCount(0);
@@ -240,6 +245,138 @@ export function registerWebBillingCase(mode: string): void {
       expect(commands[3]?.requestId).not.toBe(commands[2]?.requestId);
       expect(stateReads - beforeReturn).toBe(1);
       expect(new URL(page.url()).searchParams.has("payment")).toBe(false);
+    });
+
+    test("hosting limits are checked before opening payment and follow the selected service", async ({ page }) => {
+      await discovery(page);
+      const commands: string[] = [];
+      let current: Record<string, unknown> = plan({
+        hasPaymentMethod: false, canRegisterPayment: true,
+        runtimeCap: { minimumMicros: 3_000_000, maximumMicros: 1_002_000_000 },
+      });
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        const request = route.request();
+        if (request.method() === "GET") return route.fulfill({ json: { kind: "state", plan: current } });
+        commands.push(request.postDataJSON().kind);
+        return route.fulfill({ status: 400 });
+      });
+      await page.goto("/account/usage?intent=both");
+      const panel = page.getByTestId("web-billing");
+      const cap = panel.getByLabel("月間の合計上限（USD）");
+      const register = panel.getByRole("button", { name: "支払い方法を登録" });
+      const range = panel.getByText("基本料込みで $3.00〜$1,002.00", { exact: false });
+      for (const amount of ["2", "2.99", "1002.01", "1e3"]) {
+        await cap.fill(amount);
+        await expect(register).toBeDisabled();
+        await expect(cap).toHaveAttribute("aria-invalid", "true");
+        await expect(range).toBeVisible();
+      }
+      for (const amount of ["3", "1002.00"]) {
+        await cap.fill(amount);
+        await expect(register).toBeEnabled();
+        await expect(cap).toHaveAttribute("aria-invalid", "false");
+      }
+      await cap.fill("2.99");
+      await panel.getByRole("checkbox", { name: "アプリの稼働" }).uncheck();
+      await expect(register).toBeEnabled();
+      await cap.fill("2");
+      await expect(panel.getByText("従量分は使えません。", { exact: false })).toBeVisible();
+      current = { ...current, hasPaymentMethod: true, maximumMicros: 2_990_000,
+        active: { management: true, runtime: false }, available: ["runtime"], state: "current" };
+      await page.reload();
+      await expect(panel.getByRole("button", { name: "料金を確認" })).toBeDisabled();
+      await expect(panel.getByRole("alert")).toContainText("今の上限では追加できません。");
+      await expect(panel.getByRole("link", { name: "接続を管理" })).toHaveAttribute("href", "/connections");
+      expect(commands).toHaveLength(0);
+    });
+
+    test("zero usage headroom stays explicit at final review", async ({ page }) => {
+      await discovery(page);
+      const commands: string[] = [];
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        const request = route.request();
+        if (request.method() === "GET") return route.fulfill({ json: { kind: "state", plan: plan() } });
+        commands.push(request.postDataJSON().kind);
+        return route.fulfill({ json: { kind: "quote", quote: {
+          orderId: "empty_cap", review, expiresAt: "2030-01-01T00:00:00.000Z",
+          services: ["management"], maximumMicros: 2_000_000, baseMicros: 2_000_000,
+          thresholdMicros: 10_000_000, cardMinimumMicros: 500_000, basePaid: false, priceVersion: "p1",
+          rates: [{ service: "management", label: "実行時間", unit: "1 分", amount: "0.01" }],
+        } } });
+      });
+      await page.goto("/account/usage?intent=management");
+      const panel = page.getByTestId("web-billing");
+      await panel.getByLabel("月間の合計上限（USD）").fill("2");
+      await panel.getByRole("button", { name: "料金を確認" }).click();
+      const group = panel.getByRole("group", { name: "契約前の確認" });
+      await expect(group.getByText("従量分は使えません。", { exact: false })).toBeVisible();
+      await group.getByRole("button", { name: "選び直す" }).click();
+      await expect(panel.getByLabel("月間の合計上限（USD）")).toHaveValue("2");
+      expect(commands).toEqual(["quote"]);
+    });
+
+    test("a phone shows the quoted renewal, all rates and the shared base fee before accepting", async ({ page }) => {
+      await discovery(page);
+      const commands: string[] = [];
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        if (route.request().method() === "GET") return route.fulfill({ json: {
+          kind: "state", plan: plan({
+            state: "current", active: { management: true, runtime: false }, available: ["runtime"],
+            cancelReviews: { management: "cancel" }, maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
+            usage: "3.25", reserved: "0.1", projected: "5.35",
+          }),
+        } });
+        const command = route.request().postDataJSON();
+        commands.push(command.kind);
+        if (command.kind === "resume-options") return route.fulfill({ json: { kind: "resume-options", handoff: null, items: [] } });
+        if (command.kind !== "quote") return route.fulfill({ status: 400 });
+        return route.fulfill({ json: {
+          kind: "quote", quote: {
+            orderId: "add_hosting", review, expiresAt: "2030-01-01T00:00:00.000Z",
+            services: ["runtime"], maximumMicros: 12_000_000, baseMicros: 2_000_000,
+            thresholdMicros: 8_000_000, cardMinimumMicros: 500_000, basePaid: true, priceVersion: "p2",
+            rates: Array.from({ length: 25 }, (_, i) => ({
+              service: "runtime", label: `保存と読み取り・項目 ${i + 1}`, unit: "100万回", amount: "0.00123456",
+            })),
+          },
+        } });
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto("/account/usage?intent=runtime");
+      const panel = page.getByTestId("web-billing");
+      await panel.getByRole("button", { name: "料金を確認" }).click();
+      const group = panel.getByRole("group", { name: "契約前の確認" });
+      await expect(group.getByText("追加の基本料は $0.00", { exact: false })).toBeVisible();
+      await expect(group.getByText("今期の利用額 $5.25　別途確保中 $0.10")).toBeVisible();
+      await expect(group.getByText("解約するまで毎月自動更新されます。")).toBeVisible();
+      await expect(group.getByText("従量分は $8.00 ごと", { exact: false })).toBeVisible();
+      await expect(panel.getByText("従量分は $10.00 ごと", { exact: false })).toHaveCount(0);
+      await expect(group.getByText("残額が $0.50 未満", { exact: false })).toBeVisible();
+      await expect(panel.getByText("支払い方法・契約・解約")).toHaveCount(0);
+      const list = group.getByRole("region", { name: "従量料金の内訳（25項目）" });
+      await expect(list.locator("dt")).toHaveCount(25);
+      await expect(list.getByText("$0.00123456", { exact: true })).toHaveCount(25);
+      const button = group.getByRole("button", { name: "この内容で契約" });
+      await expect(button).toBeVisible();
+      await expect.poll(() => button.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        return box.top >= 0 && box.bottom < innerHeight &&
+          node.contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 2));
+      })).toBe(true);
+      const shots = process.env.TAKOSUMI_WEB_BILLING_SHOTS_DIR;
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        await page.screenshot({ path: join(shots, "web-billing-renewal-390.png") });
+      }
+      await list.focus();
+      await page.keyboard.press("End");
+      await expect(list.locator("dt").last()).toBeInViewport();
+      await page.setViewportSize({ width: 320, height: 650 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      await group.getByRole("button", { name: "選び直す" }).click();
+      await expect(panel.getByText("支払い方法・契約・解約")).toBeVisible();
+      await expect(panel.getByRole("checkbox", { name: "アプリの稼働" })).toBeChecked();
+      expect(commands).toEqual(["quote"]);
     });
 
     test("returning to changed terms never creates a quote for a different cap or service", async ({ page }) => {

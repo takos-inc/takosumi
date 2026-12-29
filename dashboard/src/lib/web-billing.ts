@@ -5,6 +5,8 @@ export type WebBillingService = "management" | "runtime";
 export type WebBillingStatus = "unstarted" | "current" | "due" | "pending" | "failed" | "action-required" | "stopped";
 export type WebBillingRate = { service: WebBillingService; label: string; unit: string; amount: string };
 export type WebBillingPlan = {
+  /** Combined limit, including the base fee, when the Host runs an app. */
+  runtimeCap?: { minimumMicros: number; maximumMicros: number };
   previewRates?: WebBillingRate[];
   checkoutOrigin?: string;
   sandbox: boolean; state: WebBillingStatus; baseMicros: number; thresholdMicros: number;
@@ -125,6 +127,11 @@ function date(value: unknown): value is string {
 function validPlan(value: unknown): value is WebBillingPlan {
   if (!object(value) || !object(value.active) || !object(value.cancelReviews) ||
     !Array.isArray(value.available)) return false;
+  const range = value.runtimeCap;
+  if (range !== undefined && (!object(range) || Object.keys(range).length !== 2 ||
+    !micros(value.baseMicros) || !micros(range.minimumMicros) || !micros(range.maximumMicros) ||
+    range.minimumMicros <= value.baseMicros || range.maximumMicros < range.minimumMicros ||
+    range.minimumMicros % 10_000 !== 0 || range.maximumMicros % 10_000 !== 0)) return false;
   const breakdown = value.breakdown;
   const validBreakdown = breakdown === undefined || (object(breakdown) &&
     decimal(breakdown.management) && decimal(breakdown.runtime) &&
@@ -158,13 +165,16 @@ function validRates(rates: unknown): rates is WebBillingRate[] {
 }
 function validQuote(value: unknown): value is WebBillingQuote {
   if (!object(value) || !Array.isArray(value.services) || !Array.isArray(value.rates)) return false;
+  const { services, rates } = value;
   return token(value.orderId) && token(value.review) && date(value.expiresAt) &&
     value.services.length > 0 && value.services.every(service) &&
     new Set(value.services).size === value.services.length &&
-    micros(value.maximumMicros) && micros(value.baseMicros) &&
-    micros(value.thresholdMicros) && micros(value.cardMinimumMicros) &&
-    typeof value.basePaid === "boolean" && typeof value.priceVersion === "string" &&
-    validRates(value.rates);
+    micros(value.maximumMicros) && micros(value.baseMicros) && value.baseMicros > 0 &&
+    value.maximumMicros >= value.baseMicros &&
+    micros(value.thresholdMicros) && value.thresholdMicros > 0 && micros(value.cardMinimumMicros) &&
+    typeof value.basePaid === "boolean" && typeof value.priceVersion === "string" && value.priceVersion.length > 0 &&
+    validRates(rates) && rates.every(rate => services.includes(rate.service)) &&
+    services.every(name => rates.some(rate => rate.service === name));
 }
 function validReply(value: unknown): value is WebBillingReply {
   if (!object(value)) return false;

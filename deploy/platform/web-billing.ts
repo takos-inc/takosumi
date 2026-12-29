@@ -77,7 +77,14 @@ function safeBreakdown(value: unknown): boolean {
 }
 
 function safePlan(value: unknown): boolean {
-  if (!object(value) || !keys(value, ["sandbox", "state", "baseMicros", "thresholdMicros", "cardMinimumMicros", "maximumMicros", "basePaidMicros", "usage", "reserved", "projected", "periodEnd", "active", "available", "hasPaymentMethod", "canRegisterPayment", "cancelReviews"], ["breakdown", "previewRates"])) return false;
+  if (!object(value) || !keys(value, ["sandbox", "state", "baseMicros", "thresholdMicros", "cardMinimumMicros", "maximumMicros", "basePaidMicros", "usage", "reserved", "projected", "periodEnd", "active", "available", "hasPaymentMethod", "canRegisterPayment", "cancelReviews"], ["breakdown", "previewRates", "runtimeCap"])) return false;
+  if (value.runtimeCap !== undefined) {
+    const range = value.runtimeCap;
+    if (!object(range) || !keys(range, ["minimumMicros", "maximumMicros"]) ||
+      !micros(range.minimumMicros) || !micros(range.maximumMicros) || !micros(value.baseMicros) ||
+      range.minimumMicros <= value.baseMicros || range.maximumMicros < range.minimumMicros ||
+      range.minimumMicros % 10_000 !== 0 || range.maximumMicros % 10_000 !== 0) return false;
+  }
   if (value.previewRates !== undefined && !safeRates(value.previewRates)) return false;
   if (value.breakdown !== undefined && !safeBreakdown(value.breakdown)) return false;
   if (typeof value.sandbox !== "boolean" || typeof value.state !== "string" || !["unstarted", "current", "due", "pending", "failed", "action-required", "stopped"].includes(String(value.state)) ||

@@ -179,6 +179,14 @@ test("private response cannot smuggle fields, HTML, cookies or unsafe checkout U
     const env = { ...f.env, TAKOSUMI_WEB_BILLING: { webBilling: async () => Response.json(body, { headers: { "cache-control": "no-store", ...headers } }) } };
     return await handlePlatformWebBillingRequest(f.get(), env, f.authenticate);
   };
+  const limits = { minimumMicros: 3_000_000, maximumMicros: 1_002_000_000 };
+  const range = (runtimeCap: unknown) => reply({ kind: "state", plan: { ...plan, runtimeCap } });
+  expect((await range(limits)).status).toBe(200);
+  for (const bad of [
+    null, [], { ...limits, account: "unexpected" }, { ...limits, minimumMicros: plan.baseMicros },
+    { ...limits, maximumMicros: 2_999_999 }, { ...limits, maximumMicros: 2_990_000 },
+    { ...limits, maximumMicros: "1002" }, { ...limits, minimumMicros: 3_000_001 },
+  ]) expect((await range(bad)).status).toBe(503);
   const row = { kind: "activation", status: "paid", amount: "2", date: "2026-12-29T00:00:00.000Z" };
   const rate = { service: "runtime", label: "Worker", unit: "100万回", amount: "0.5" };
   const preview = (entry: unknown) => reply({ kind: "state", plan: { ...plan, previewRates: [entry] } });

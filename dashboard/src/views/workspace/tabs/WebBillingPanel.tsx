@@ -288,8 +288,7 @@ export default function WebBillingPanel(props: {
 
   async function quoteSelection(requestId = webBillingRequestId()) {
     const cap = plan()?.maximumMicros ?? webBillingCapMicros(maximum());
-    if (!cap || cap < (plan()?.baseMicros ?? Number.POSITIVE_INFINITY) ||
-      selected().length === 0 || busy()) {
+    if (!cap || !validDraft() || busy()) {
       setError("billing.web.error.selection");
       return;
     }
@@ -418,11 +417,22 @@ export default function WebBillingPanel(props: {
   const serviceName = (service: WebBillingService) =>
     t(service === "management" ? "billing.web.service.management" : "billing.web.service.runtime");
   const money = (amount: string) => webBillingMoney(amount) ?? t("billing.web.unknown");
-  const validDraft = () => {
+  const runtimeCap = () => selected().includes("runtime") ? plan()?.runtimeCap : undefined;
+  const validCap = () => {
     const current = plan();
     const cap = current?.maximumMicros ?? webBillingCapMicros(maximum());
-    return !!current && selected().length > 0 && cap !== undefined && cap >= current.baseMicros;
+    const range = runtimeCap();
+    return !!current && cap !== undefined && cap >= current.baseMicros &&
+      (!range || (cap >= range.minimumMicros && cap <= range.maximumMicros));
   };
+  const rangeHint = () => {
+    const range = runtimeCap();
+    if (!range) return t("billing.web.capHelp", { amount: formatUsdMicros(plan()!.baseMicros) });
+    return t("billing.web.runtimeCap", {
+      minimum: formatUsdMicros(range.minimumMicros), maximum: formatUsdMicros(range.maximumMicros),
+    });
+  };
+  const validDraft = () => selected().length > 0 && validCap();
   const resumeName = (name: string, hostname: string) =>
     /^app-[0-9a-z]{8,}$/iu.test(name) ? hostname : name;
   const recorded = () => {
@@ -460,7 +470,7 @@ export default function WebBillingPanel(props: {
         )}</Show>
         <Show when={plan()}>{current => (
           <>
-            <Show when={isNew(current())} fallback={
+            <Show when={!quote() && !isNew(current())}>
               <div class="web-billing-summary" aria-label={t("billing.web.summary")}>
                 <div class="web-billing-primary">
                   <span>{t("billing.web.projected")}</span>
@@ -520,18 +530,17 @@ export default function WebBillingPanel(props: {
                   </details>
                 </Show>
               </div>
-            }>
-              <Show when={!quote()}>
-                <div class="web-billing-intro">
-                  <p><strong>{formatUsdMicros(current().baseMicros)}</strong> {t("billing.web.priceUnit")}</p>
-                  <p class="web-billing-muted">{t("billing.web.intro")}</p>
-                </div>
-              </Show>
+            </Show>
+            <Show when={!quote() && isNew(current())}>
+              <div class="web-billing-intro">
+                <p><strong>{formatUsdMicros(current().baseMicros)}</strong> {t("billing.web.priceUnit")}</p>
+                <p class="web-billing-muted">{t("billing.web.intro")}</p>
+              </div>
               <Show when={!current().available.length}>
                 <p class="web-billing-muted">{t("billing.web.unavailable")}</p>
               </Show>
             </Show>
-            <Show when={current().available.length > 0}>
+            <Show when={!quote() && current().available.length > 0}>
               <p class="web-billing-muted">{t("billing.web.settlement", { amount: formatUsdMicros(current().thresholdMicros) })}</p>
             </Show>
             <Show when={current().state === "pending"}>
@@ -601,7 +610,7 @@ export default function WebBillingPanel(props: {
                 </div>
               </div>
             </Show>
-            <Show when={!paymentReview() && (current().active.management || current().active.runtime)}>
+            <Show when={!quote() && !paymentReview() && (current().active.management || current().active.runtime)}>
               <details class="web-billing-details">
                 <summary>{t("billing.web.activeServices")}<ChevronDown size={17} aria-hidden="true" /></summary>
                 <div class="web-billing-services">
@@ -652,20 +661,27 @@ export default function WebBillingPanel(props: {
                     <WebBillingRates rows={(current().previewRates ?? []).filter(row =>
                       !selected().length || selected().includes(row.service))} />
                   </Show>
-                  <Show when={current().maximumMicros === null} fallback={
+                  <Show when={current().maximumMicros === null} fallback={<>
                     <p class="web-billing-muted">{t("billing.web.existingCap", {
                       amount: formatUsdMicros(current().maximumMicros ?? 0),
                     })}</p>
-                  }>
+                    <Show when={!validCap()}>
+                      <p class="web-billing-error" role="alert">{rangeHint()} {t("billing.web.existingCapUnavailable")}</p>
+                      <a href="/connections" class="web-billing-text-button">{t("billing.providerUsage.openConnections")}</a>
+                    </Show>
+                  </>}>
                     <label class="web-billing-cap">
                       <span>{t("billing.web.capInput")}</span>
                       <span><b>$</b><input type="text" inputmode="decimal" autocomplete="off"
                         value={maximum()} disabled={busy()} onInput={event => { setMaximum(event.currentTarget.value); setQuote(undefined); }}
-                        aria-describedby="web-billing-cap-help" /></span>
+                        aria-invalid={!!maximum() && !validCap()} aria-describedby="web-billing-cap-help" /></span>
                     </label>
-                    <p id="web-billing-cap-help" class="web-billing-muted" classList={{ "web-billing-help-hidden": validDraft() }}>{t("billing.web.capHelp", {
-                      amount: formatUsdMicros(current().baseMicros),
-                    })}</p>
+                    <p id="web-billing-cap-help" class="web-billing-muted" classList={{
+                      "web-billing-help-hidden": validCap(), "web-billing-error": !!maximum() && !validCap(),
+                    }}>{rangeHint()}</p>
+                    <Show when={!runtimeCap() && selected().length > 0 && webBillingCapMicros(maximum()) === current().baseMicros}>
+                      <p class="web-billing-muted">{t("billing.web.noHeadroom")}</p>
+                    </Show>
                   </Show>
                   <Show when={current().hasPaymentMethod} fallback={
                     <Show when={current().canRegisterPayment} fallback={
@@ -688,20 +704,36 @@ export default function WebBillingPanel(props: {
                 </div>
               </Show>
             }>{offer => (
-              <div class="web-billing-quote" aria-label={t("billing.web.quoteTitle")}>
-                <h3>{t("billing.web.quoteTitle")}</h3>
-                <p>{t("billing.web.quoteFor", { choices: offer().services.map(serviceName).join("・") })}</p>
-                <dl>
-                  <div><dt>{t("billing.web.monthlyBase")}
-                    <Show when={offer().basePaid}><small>{t("billing.web.alreadyPaid")}</small></Show>
-                  </dt><dd>{formatUsdMicros(offer().baseMicros)}</dd></div>
+              <div class="web-billing-quote" role="group" aria-labelledby="web-billing-review">
+                <div class="web-billing-review-head">
+                  <h3 id="web-billing-review" tabindex="-1" ref={node => queueMicrotask(() => {
+                    if (!node.isConnected || !stillCurrent()) return;
+                    node.focus({ preventScroll: true });
+                    node.scrollIntoView({ block: "nearest" });
+                  })}>{t("billing.web.quoteTitle")}</h3>
+                  <span>{offer().services.map(serviceName).join(" · ")}</span>
+                </div>
+                <dl class="web-billing-terms">
+                  <div><dt>{t("billing.web.monthlyBase")}</dt><dd>{formatUsdMicros(offer().baseMicros)}</dd></div>
                   <div><dt>{t("billing.web.totalCap")}</dt><dd>{formatUsdMicros(offer().maximumMicros)}</dd></div>
-                  <Show when={offer().cardMinimumMicros > 0}>
-                    <div><dt>{t("billing.web.cardMinimum")}<small>{t("billing.web.cardMinimumNote")}</small></dt>
-                      <dd>{formatUsdMicros(offer().cardMinimumMicros)}</dd></div>
-                  </Show>
                 </dl>
+                <div class="web-billing-conditions">
+                  <Show when={!isNew(current())}>
+                    <p class="web-billing-muted">{t("billing.web.reviewSpend", {
+                      amount: recorded()?.exact ?? t("billing.web.unknown"), reserved: money(current().reserved),
+                    })}</p>
+                  </Show>
+                  <Show when={offer().maximumMicros === offer().baseMicros}>
+                    <p class="web-billing-error">{t("billing.web.noHeadroom")}</p>
+                  </Show>
+                  <p>{t(offer().basePaid ? "billing.web.alreadyPaid" : "billing.web.activation")}</p>
+                  <p>{t("billing.web.renewal")}</p>
+                  <p>{t("billing.web.settlement", { amount: formatUsdMicros(offer().thresholdMicros) })}</p>
+                </div>
                 <WebBillingRates rows={offer().rates} expanded />
+                <Show when={offer().cardMinimumMicros > 0}>
+                  <p class="web-billing-muted">{t("billing.web.cardMinimumNote", { amount: formatUsdMicros(offer().cardMinimumMicros) })}</p>
+                </Show>
                 <p class="web-billing-muted">{t("billing.web.expires", { date: formatDateTime(offer().expiresAt) })}</p>
                 <Show when={!current().hasPaymentMethod}>
                   <p class="web-billing-muted">{t("billing.web.cardRequired")}</p>
@@ -716,7 +748,7 @@ export default function WebBillingPanel(props: {
                 </div>
               </div>
             )}</Show>
-            <Show when={!paymentReview() && resumeOptions()}>{options => (
+            <Show when={!quote() && !paymentReview() && resumeOptions()}>{options => (
               <div class="web-billing-resume">
                 <h3>{t("billing.web.resumeTitle")}</h3>
                   <div class="web-billing-resume-options">

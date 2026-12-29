@@ -45,6 +45,24 @@ test("usage indicator tracks posted charges only and never invents a cap", () =>
   expect(recordedBillingShare({ ...plan, usage: "-" })).toBeUndefined();
 });
 
+test("review only shows prices for all and exactly the selected services", async () => {
+  const request = {
+    kind: "quote" as const, requestId: "req", services: ["management" as const, "runtime" as const], maximumMicros: 12_000_000,
+  };
+  const rates = ["management", "runtime"].map(service => ({ service, unit: "minute", label: service, amount: "0.001" }));
+  const review = (patch: Record<string, unknown>) => webBillingRequest(request,
+    (async () => Response.json({ kind: "quote", quote: {
+      orderId: "order", review: "review", expiresAt: "2030-01-01T00:00:00.000Z", services: request.services,
+      rates, baseMicros: 2_000_000, thresholdMicros: 10_000_000, cardMinimumMicros: 500_000,
+      maximumMicros: request.maximumMicros, basePaid: false, priceVersion: "v1", ...patch,
+    } })) as typeof fetch);
+  expect((await review({})).kind).toBe("quote");
+  for (const patch of [
+    { services: ["runtime"] }, { rates: [rates[0]] }, { rates: [rates[1], rates[1]] },
+    { maximumMicros: 1_999_999 }, { thresholdMicros: 0 }, { priceVersion: "" },
+  ]) await expect(review(patch)).rejects.toMatchObject({ code: "invalid_response" });
+});
+
 test("a payment review never treats an identity, zero amount or precision below card units as a payable charge", async () => {
   const request = { kind: "payment-review" as const, setupRequestId: null };
   const issue = (charge: unknown) => webBillingRequest(request,

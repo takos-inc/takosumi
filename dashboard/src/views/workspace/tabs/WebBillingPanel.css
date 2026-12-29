@@ -118,16 +118,16 @@
 .web-billing-details:not([open]):last-child { margin-bottom: -.75rem; }
 .web-billing .web-billing-rates > summary { font-size: var(--tg-fs-sm); }
 .web-billing :is(summary, button, input), .web-billing-footer a { scroll-margin-block: 5rem 7rem; }
-.web-billing-breakdown dl, .web-billing-rates dl, .web-billing-quote > dl {
+.web-billing-breakdown dl, .web-billing-rates dl {
   margin: 0;
   border-top: 1px solid var(--tg-line);
 }
 .web-billing-rates dl {
   max-block-size: min(18rem, 45vh);
   overflow-y: auto;
-  overscroll-behavior: contain;
+  scroll-margin-block: 5rem 7rem;
 }
-.web-billing-breakdown dl > div, .web-billing-rates dl > div, .web-billing-quote > dl > div {
+.web-billing-breakdown dl > div, .web-billing-rates dl > div {
   display: flex;
   justify-content: space-between;
   gap: var(--tg-s-3);
@@ -218,9 +218,35 @@
 }
 .web-billing-text-button:disabled { opacity: .5; cursor: default; }
 .web-billing-actions { display: flex; flex-wrap: wrap; gap: var(--tg-s-2); }
-.web-billing-quote > p:first-of-type { font-weight: 550; }
+.web-billing-review-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .3rem;
+}
+.web-billing-review-head h3 { scroll-margin-block: 6rem 8rem; }
+.web-billing-review-head span, .web-billing-terms dt {
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+}
+.web-billing-terms {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .25rem .5rem;
+  margin: .25rem 0;
+}
+.web-billing-terms > div:last-child { margin-inline-start: auto; text-align: end; }
+.web-billing-terms dd { font-size: 1.35rem; letter-spacing: -.02em; }
+.web-billing-conditions { font-size: var(--tg-fs-sm); line-height: 1.45; text-wrap: pretty; }
+.web-billing-quote .web-billing-rates dl { max-block-size: min(13rem, 26svh); }
+.web-billing-quote .web-billing-rates dl > div { padding-block: .45rem; }
+.web-billing-quote .web-billing-rates dt { font-size: var(--tg-fs-sm); }
+.web-billing-quote .web-billing-rates dt small { display: inline; white-space: normal; }
+.web-billing-quote .web-billing-rates dd { font-size: var(--tg-fs-sm); }
 .web-billing-resume-options { display: grid; gap: var(--tg-s-2); }
-.web-billing-error { color: var(--tg-danger, var(--tg-warn)); font-size: var(--tg-fs-sm); }
+.web-billing .web-billing-error { color: var(--tg-danger, var(--tg-warn)); font-size: var(--tg-fs-sm); }
 .web-billing-footer:empty { display: none; }
 .web-billing-footer a {
   display: inline-flex;
@@ -263,7 +289,9 @@
   .web-billing-choices label { padding-block: .15rem; }
   .web-billing-order { gap: .4rem; }
   .web-billing-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .web-billing dl dd { max-width: 52%; text-align: end; }
+  .web-billing dl:not(.web-billing-terms) dd { max-width: 52%; text-align: end; }
+  .web-billing-quote .web-billing-rates dl { max-block-size: min(7.5rem, 20svh); }
+  .web-billing-quote .web-billing-rates > summary { min-height: 44px; }
   .web-billing-cap { width: 100%; }
   .web-billing-cap input { font-size: 1rem; }
   .web-billing-order > .tg-btn, .web-billing-resume > .tg-btn { justify-self: stretch; }
