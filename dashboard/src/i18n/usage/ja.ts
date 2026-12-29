@@ -65,6 +65,7 @@ export const jaUsage = {
   "billing.web.expires": "見積もりの有効期限　{date}",
   "billing.web.cardRequired": "承認には支払い方法の登録が必要です。",
   "billing.web.revise": "選び直す",
+  "billing.web.submitting": "手続き中…",
   "billing.web.approve": "この内容で契約",
   "billing.web.paymentNote": "カード登録後にここで料金を確認します。登録だけでは請求されません。",
   "billing.web.paymentAction": "支払い方法を登録",

@@ -1,0 +1,15 @@
+/* Runner controls need room for real connection and Workspace names. */
+#runner-settings .tg-settings-select.tg-select {
+  flex: 1 1 18rem;
+  width: min(100%, 38rem);
+  max-width: 100%;
+  min-width: min(100%, 16rem);
+  text-align: start;
+}
+
+@container dashboard-shell (width < 24rem) {
+  #runner-settings .tg-settings-select.tg-select {
+    flex-basis: 100%;
+    min-width: 0;
+  }
+}

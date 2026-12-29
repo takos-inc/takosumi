@@ -67,6 +67,7 @@ export const enUsage: Record<keyof typeof jaUsage, string> = {
   "billing.web.expires": "Quote valid until {date}",
   "billing.web.cardRequired": "Add a payment method before approving.",
   "billing.web.revise": "Change selection",
+  "billing.web.submitting": "Processing…",
   "billing.web.approve": "Agree and subscribe",
   "billing.web.paymentNote": "Add a card, then return here to review the price. Adding a card won’t start a subscription.",
   "billing.web.paymentAction": "Add payment method",

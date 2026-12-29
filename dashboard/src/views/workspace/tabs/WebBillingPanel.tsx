@@ -344,12 +344,11 @@ export default function WebBillingPanel(props: {
   ) {
     if (busy() || !alive || !stillCurrent()) return;
     const changingOnly = command.kind === "payment-apply" && paymentReview()?.charge === null;
+    // Keep the reviewed information in place until the authoritative read
+    // returns. Otherwise a slow approval briefly shows the old purchase form.
     setBusy(true);
     setError(undefined);
-    setQuote(undefined);
-    setPaymentReview(undefined);
     setCardUpdated(false);
-    setCancelChoice(undefined);
     setResumeOptions(undefined);
     resumeReadId++;
     try {
@@ -569,7 +568,7 @@ export default function WebBillingPanel(props: {
                     onClick={dismissPaymentReview}>{t("billing.web.keep")}</button>
                   <button type="button" class="tg-btn tg-btn-primary" disabled={busy()}
                     onClick={() => void mutate({ kind: "payment-apply", setupRequestId: decision().setupRequestId, review: decision().review })}>
-                    {decision().charge ? t("billing.web.pay", { amount: money(decision().charge!.amount) }) : t("billing.web.useCard")}
+                    {busy() ? t("billing.web.submitting") : decision().charge ? t("billing.web.pay", { amount: money(decision().charge!.amount) }) : t("billing.web.useCard")}
                   </button>
                 </div>
               </div>
@@ -641,7 +640,7 @@ export default function WebBillingPanel(props: {
                     onClick={() => {
                       const review = current().cancelReviews[service()];
                       if (review) void mutate({ kind: "cancel", requestId: webBillingRequestId(), service: service(), review });
-                    }}>{t("billing.web.confirmCancel")}</button>
+                    }}>{t(busy() ? "billing.web.submitting" : "billing.web.confirmCancel")}</button>
                 </div>
               </div>
             )}</Show>
@@ -743,7 +742,7 @@ export default function WebBillingPanel(props: {
                     onClick={() => setQuote(undefined)}>{t("billing.web.revise")}</button>
                   <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || !current().hasPaymentMethod}
                     onClick={() => void mutate({ kind: "approve", orderId: offer().orderId, review: offer().review })}>
-                    {t("billing.web.approve")}
+                    <span aria-live="polite">{t(busy() ? "billing.web.submitting" : "billing.web.approve")}</span>
                   </button>
                 </div>
               </div>

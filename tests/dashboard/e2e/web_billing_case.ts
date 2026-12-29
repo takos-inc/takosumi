@@ -39,6 +39,8 @@ export function registerWebBillingCase(mode: string): void {
       let current = plan();
       let reads = 0;
       let waitingForReceipt = false;
+      let allowReceipt!: () => void;
+      const confirmation = new Promise<void>(resolve => { allowReceipt = resolve; });
       await page.route(url => url.pathname === "/__takosumi/platform/web-billing", async route => {
         const request = route.request();
         expect(request.headers()["x-takosumi-billing"]).toBe("1");
@@ -46,6 +48,7 @@ export function registerWebBillingCase(mode: string): void {
         if (request.method() === "GET") {
           reads++;
           if (waitingForReceipt) {
+            await confirmation;
             waitingForReceipt = false;
             return route.fulfill({ json: { kind: "state", plan: plan({
               state: "pending", maximumMicros: 12_000_000, available: [],
@@ -116,6 +119,13 @@ export function registerWebBillingCase(mode: string): void {
       expect(commands[0]?.services).toEqual(["management"]);
       expect(commands[0]?.maximumMicros).toBe(12_000_000);
       await panel.getByRole("button", { name: "この内容で契約" }).click();
+      try {
+        await expect.poll(() => reads).toBeGreaterThan(1);
+        await expect(panel.getByRole("button", { name: "手続き中…" })).toBeDisabled();
+        await expect(panel.getByRole("heading", { name: "契約前の確認" })).toBeVisible();
+        await expect(panel.getByRole("checkbox")).toHaveCount(0);
+        expect(commands.map(item => item.kind)).toEqual(["quote", "approve"]);
+      } finally { allowReceipt(); }
       await expect(panel.locator(".web-billing-status")).toHaveAttribute("data-status", "current");
       await expect(panel.getByText("$2.03", { exact: true })).toBeVisible();
       await expect(panel.getByText("$2.06998725", { exact: true })).toHaveCount(0);

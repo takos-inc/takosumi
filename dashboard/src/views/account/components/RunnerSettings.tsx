@@ -12,6 +12,7 @@ import { readRunnerRegistrations, registerRunnerDestination, removeRunnerDestina
 import { currentSessionCheck, type SessionRecord } from "../lib/session.ts";
 import { runnerSettingsWorkspaceId } from "./runner-workspace-selection.ts";
 import { registrationMatchesScope, registrationsForScope } from "./runner-registration-scope.ts";
+import "./RunnerSettings.css";
 
 function connectionLabel(option: RunnerHostOption): string {
   const destination = option.destinationLabel.trim();
@@ -301,35 +302,8 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
     <details id="runner-settings" class="tg-settings-section" ref={panel}
       open={expanded()} onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary class="tg-settings-heading">{t("account.runner.title")}</summary>
-      <p class="tg-settings-note">{t("account.runner.destinations")}</p>
-      <p class="tg-settings-note">{t(catalog()?.preference ? "account.runner.synced" : "account.runner.hint")}</p>
-      <Show when={workspaceList.error}>
-        <p class="tg-settings-note" role="alert">{t("account.runner.workspaceUnavailable")}</p>
-        <Button type="button" variant="secondary" size="sm" onClick={() => void refetchWorkspaces()}>{t("common.retry")}</Button>
-      </Show>
-      <Show when={!workspaceList.error && workspaceList.state === "ready" && workspaces().length === 0}>
-        <p class="tg-settings-note" role="status">{t("account.runner.workspaceNone")}</p>
-      </Show>
-      <Show when={workspaces().length > 0}>
-        <label class="tg-settings-row tg-settings-row-wrap">
-          <span class="tg-settings-label">{t("account.runner.workspaceLabel")}</span>
-          <Select class="tg-settings-select" aria-label={t("account.runner.workspaceLabel")}
-            value={workspaceId()} disabled={saving() || Boolean(enrolling())}
-            onChange={(event) => {
-              const next = event.currentTarget.value;
-              if (workspaces().some((row) => row.id === next)) setWorkspaceChoice(next);
-              else event.currentTarget.value = workspaceId();
-            }}>
-            <option value="" disabled={Boolean(workspaceId())}>{t("account.runner.chooseWorkspace")}</option>
-            <For each={workspaces()}>{(workspace) =>
-              <option value={workspace.id}>{workspaceLabel(workspace)}</option>}</For>
-          </Select>
-        </label>
-        <Show when={personalRegistrationKey()}>
-          <p class="tg-settings-note">{t("account.runner.workspaceChoicePersonalHint")}</p>
-        </Show>
-      </Show>
-      <label class="tg-settings-row tg-settings-row-wrap">
+      <p class="tg-settings-note">{t("account.runner.scope")} {t(catalog()?.preference ? "account.runner.synced" : "account.runner.hint")}</p>
+      <label class="tg-settings-row tg-settings-row-wrap runner-settings-primary">
         <span class="tg-settings-label">{t("account.runner.label")}</span>
         <Select class="tg-settings-select" aria-label={t("account.runner.label")}
           disabled={!catalog() || saving() || noDestinations()} value={destination() ?? "!"}
@@ -371,7 +345,9 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       <Show when={personalRegistrationKey()}>
         <section class="tg-settings-section" aria-label={t("account.runner.personalTitle")}>
           <h3 class="tg-settings-heading">{t("account.runner.personalTitle")}</h3>
-          <p class="tg-settings-note">{t("account.runner.registerHint")}</p>
+          <Show when={personalOptions().length > 0}>
+            <p class="tg-settings-note">{t("account.runner.destinations")}</p>
+          </Show>
           <Show when={personalEnrollments.error}>
             <p class="tg-settings-note" role="alert">{t("account.runner.registrationUnavailable")}</p>
             <Button type="button" variant="secondary" size="sm"
@@ -404,7 +380,11 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
                   onClick={() => void unenrollPersonal(registration)}>{t("account.runner.removeRegistration")}</Button>
               </div>
             )}</For>
-            <Show when={workspaceOnlyRegistrations()}>
+            <Show when={personalRegistrations().some((row) => row.status !== "active")}>
+              <p class="tg-settings-note" role="status">{t("account.runner.inactiveConnection")}</p>
+              <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
+            </Show>
+            <Show when={workspaceOnlyRegistrations() && personalOptions().length > 0}>
               <p class="tg-settings-note">{t("account.runner.workspaceRegistrationsNotPersonal")}</p>
             </Show>
           </Show>
@@ -419,6 +399,32 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
           ? "account.runner.workspaceOnlyTitle" : "account.runner.registerTitle")}</h3>
         <p class="tg-settings-note">{t(personalRegistrationKey()
           ? "account.runner.workspaceOnlyHint" : "account.runner.registerHint")}</p>
+        <Show when={workspaceList.error}>
+          <p class="tg-settings-note" role="alert">{t("account.runner.workspaceUnavailable")}</p>
+          <Button type="button" variant="secondary" size="sm" onClick={() => void refetchWorkspaces()}>{t("common.retry")}</Button>
+        </Show>
+        <Show when={!workspaceList.error && workspaceList.state === "ready" && workspaces().length === 0}>
+          <p class="tg-settings-note" role="status">{t("account.runner.workspaceNone")}</p>
+        </Show>
+        <Show when={workspaces().length > 0}>
+          <label class="tg-settings-row tg-settings-row-wrap">
+            <span class="tg-settings-label">{t("account.runner.workspaceLabel")}</span>
+            <Select class="tg-settings-select" aria-label={t("account.runner.workspaceLabel")}
+              value={workspaceId()} disabled={saving() || Boolean(enrolling())}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                if (workspaces().some((row) => row.id === next)) setWorkspaceChoice(next);
+                else event.currentTarget.value = workspaceId();
+              }}>
+              <option value="" disabled={Boolean(workspaceId())}>{t("account.runner.chooseWorkspace")}</option>
+              <For each={workspaces()}>{(workspace) =>
+                <option value={workspace.id}>{workspaceLabel(workspace)}</option>}</For>
+            </Select>
+          </label>
+          <Show when={personalRegistrationKey() && !workspaceId()}>
+            <p class="tg-settings-note">{t("account.runner.workspaceChoicePersonalHint")}</p>
+          </Show>
+        </Show>
         <Show when={enrollments.error}>
           <p class="tg-settings-note" role="alert">{t("account.runner.registrationUnavailable")}</p>
           <Button type="button" variant="secondary" size="sm" onClick={() => void refetchEnrollments()}>{t("common.retry")}</Button>
@@ -455,6 +461,10 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
                 onClick={() => void unenroll(registration)}>{t("account.runner.removeRegistration")}</Button>
             </div>
           )}</For>
+          <Show when={enrollmentCatalog()?.registrations.some((row) => row.status !== "active")}>
+            <p class="tg-settings-note" role="status">{t("account.runner.inactiveConnection")}</p>
+            <a class="tg-settings-link" href="/connections">{t("account.runner.checkConnections")}</a>
+          </Show>
         </Show>
         <Show when={enrollmentFailed()}>
           <p class="tg-settings-note" role="alert">{t("account.runner.registrationFailed")}</p>

@@ -4202,7 +4202,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto("/account#runner-settings");
       const panel = page.locator("#runner-settings");
-      await expect(panel.getByRole("combobox", { name: "Workspace for execution destinations" })).toHaveValue("ws_alpha");
+      const workspaceChoice = panel.getByRole("combobox", { name: "Workspace for execution destinations" });
+      await expect(workspaceChoice).toHaveValue("ws_alpha");
+      const mainChoice = panel.locator(".runner-settings-primary select");
+      await expect(mainChoice).toBeVisible();
+      const mainBox = await mainChoice.boundingBox();
+      const workspaceBox = await workspaceChoice.boundingBox();
+      expect(mainBox!.y).toBeLessThan(workspaceBox!.y);
+      expect(mainBox!.width).toBeGreaterThan(200);
+      expect(workspaceBox!.width).toBeGreaterThan(200);
       await expect(panel.getByRole("region", { name: "Execution destinations for personal installs" }))
         .toContainText("No execution destination can be registered for personal installs yet");
       await expect(panel.getByRole("region", { name: "Execution destinations for personal installs" }))
