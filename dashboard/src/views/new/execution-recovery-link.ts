@@ -3,14 +3,14 @@ import { executionRecoveryTarget } from "../../lib/execution-recovery-target.ts"
 export type ExecutionRecoveryLink = {
   readonly href: string;
   readonly label: "installStore.setupPaymentMethod" | "installStore.reviewPlanBilling" |
-    "installStore.runnerSettings" | "nav.connections";
+    "installStore.runnerSettings" | "installStore.openConnections";
 };
 
 const labels = {
   "payment-method": "installStore.setupPaymentMethod",
   account: "installStore.reviewPlanBilling",
   runner: "installStore.runnerSettings",
-  connections: "nav.connections",
+  connections: "installStore.openConnections",
 } as const;
 
 export function executionRecoveryLink(

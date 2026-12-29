@@ -36,6 +36,7 @@
 .iv-handoff-fallback > .iv-muted { margin: 0; }
 .iv-handoff-fallback-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--tg-s-2) var(--tg-s-3); min-width: 0; }
 .iv-handoff-host { flex: 1 1 14rem; min-width: 0; font-family: var(--tg-font-mono); font-size: var(--tg-fs-xs); color: var(--tg-fg); overflow-wrap: anywhere; }
+.iv-recover-settings > button.tg-btn-ghost { min-width: 44px; min-height: 44px; padding-inline: var(--tg-s-2); }
 .iv-start-hint { margin: var(--tg-s-3) 0 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.6; }
 .iv-configure-page .iv-workbench > .tg-btn { width: 100%; min-height: 3.25rem; justify-content: center; }
 
@@ -464,7 +465,7 @@
   }
   .iv-app-surface > .iv-start:not(:has(> .iv-execution-consent, > .iv-execution-blocked, > .iv-runner-settings-required)) .iv-decision .iv-action-row,
   .iv-app-surface > .iv-start > .iv-execution-consent > .tg-btn-primary,
-  .iv-app-surface > .iv-start > .iv-execution-blocked .install-recovery > .tg-btn-primary {
+  .iv-app-surface > .iv-start > .iv-execution-blocked .install-recovery:not(.iv-recover-settings) > .tg-btn-primary {
     position: fixed;
     z-index: calc(var(--tg-z-nav) - 1);
     inset-block-end: calc(var(--tg-mobile-tab-h) + env(safe-area-inset-bottom, 0px) + var(--tg-s-2));

@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import type { Capsule, GitInstallPlanResponse } from "takosumi-contract";
+import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.ts";
 import { canonicalProviderSource } from "../../../contract/provider-env-rules.ts";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
 import {
@@ -32,6 +33,17 @@ const cancelUninstallPath = `/api/v1/capsules/${capId}/cancel-uninstall-reservat
 
 const runnerPreferencePath = (url: URL) => url.pathname === "/api/v1/install-plans/runner-preference" ||
   /^\/api\/v1\/workspaces\/[^/]+\/install-plans\/runner-preference$/u.test(url.pathname);
+
+/** Top-level Web with the personal billing connection advertised. */
+async function useWebBilling(page: Page) {
+  await page.route(url => url.pathname === "/.well-known/takosumi", route => route.fulfill({
+    json: createTakosumiWellKnownDocument({
+      origin: new URL(route.request().url()).origin,
+      extensions: ["takosumi.standalone-account.v1", "takosumi.web-billing.v1"],
+      endpoints: { "takosumi.standalone-account.v1": "https://billing.example.test" },
+    }, true),
+  }));
+}
 
 /** Settings reads do not enumerate open attempts or handle preference writes. */
 async function routeRunnerPreferenceRead(page: Page, handle: (route: Route) => Promise<void> | void) {
@@ -2739,6 +2751,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const fixture = await detailFixture(page, base, false, false, "estimated", {
         runnerComputeProvider: "operator",
       });
+      await useWebBilling(page);
       const pending = Promise.withResolvers<void>();
       await routeRunnerPreferenceRead(page, async route => {
         await pending.promise;
@@ -2767,6 +2780,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         runnerComputeProvider: "operator",
         backgroundInstall: () => ({ stage: "preparing" }),
       });
+      await useWebBilling(page);
       let reads = 0;
       await routeRunnerPreferenceRead(page, route => {
         reads++;
@@ -2779,7 +2793,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const notice = page.getByTestId("runner-settings-required");
       const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
       await expect(notice).toBeVisible();
-      await expect(start).toBeDisabled();
+      await expect(start).toHaveCount(0);
       expect(fixture.attempts.log.creates).toHaveLength(0);
       await notice.getByRole("button", { name: "Retry" }).click();
       await expect(start).toHaveCount(0);
@@ -5533,7 +5547,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           await expect(link).toHaveAttribute("target", "_blank");
           await expect(link).toHaveAttribute("rel", /noopener/);
         }
-        await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeDisabled();
+        await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
         await expect(page.getByTestId("install-execution-consent")).toHaveCount(0);
         expect(f.attempts.log.creates).toHaveLength(0);
         if (next === "payment_method_required") {
@@ -5549,6 +5563,76 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       }
     });
 
+    test("returning from connection settings refreshes the same draft once without spending", async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      const f = await detailFixture(page, base, true, false, "not_applicable", { runnerComputeProvider: "operator" });
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await useWebBilling(page);
+      let repaired = false;
+      let reads = 0;
+      await routeRunnerPreferenceRead(page, route => {
+        reads++;
+        return route.fulfill({ json: { installPlans: [], runnerProfileIds: ["paid"],
+          operatorRunnerProfileIds: ["paid"], runnerPreference: { revision: 3, runnerProfileId: "paid" },
+          runnerExecutionReviews: { paid: repaired
+            ? { status: "ready", priceReviewId: "review-after-reconnect" }
+            : { status: "connection_expired" } } } });
+      });
+      await page.goto(sourceUrl);
+      const blocked = page.getByTestId("install-execution-blocked");
+      await expect(blocked).toContainText("接続期限が切れました");
+      await page.screenshot({ path: test.info().outputPath("connection-return-ja.png") });
+      await expect(page.getByTestId("install-start").getByRole("button", { name: "インストール", exact: true })).toHaveCount(0);
+      await expectNoHorizontalOverflow(page, "Repair execution connection");
+      await expandDetails(page, "install-source-fields");
+      const version = page.locator("#install-source-ref");
+      await version.fill("keep-this-version");
+      await version.press("Enter");
+      await expect(blocked).toBeVisible();
+      const initial = reads;
+      const original = page.url();
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("blur"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      await page.context().route(url => url.pathname === "/connections", route =>
+        route.fulfill({ contentType: "text/html", body: "<title>Connection settings</title>" }));
+      const [settings] = await Promise.all([page.waitForEvent("popup"), blocked.getByRole("link").click()]);
+      try {
+        await expect(settings).toHaveTitle("Connection settings");
+        expect(await settings.evaluate(() => [document.referrer, window.opener === null])).toEqual(["", true]);
+        // Headless browsers may keep both tabs visible. Exercise the two return
+        // events in the same turn, as on desktop and mobile respectively.
+        await page.evaluate(() => {
+          Object.defineProperty(document, "hidden", { configurable: true, value: true });
+          document.dispatchEvent(new Event("visibilitychange"));
+          window.dispatchEvent(new Event("blur"));
+        });
+        expect(reads).toBe(initial);
+        repaired = true;
+      } finally {
+        await settings.close();
+      }
+      await page.bringToFront();
+      await page.evaluate(() => {
+        Reflect.deleteProperty(document, "hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      await expect(blocked).toHaveCount(0, { timeout: 5_000 });
+      await expect(page.getByTestId("install-execution-consent").getByRole("button")).toBeEnabled();
+      await expect(version).toHaveValue("keep-this-version");
+      await expect(page).toHaveURL(original);
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("blur"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      await page.screenshot({ path: test.info().outputPath("connection-recovered-ja.png") });
+      expect(reads).toBe(initial + 1);
+      expect(f.attempts.log.creates).toHaveLength(0);
+      expect(f.mutations).not.toContain(applyMutation);
+    });
+
     test("mobile read-only view cannot approve Takoserver preparation", async ({ page }) => {
       await page.addInitScript(() => {
         Object.defineProperty(navigator, "userAgentData", {
@@ -5562,10 +5646,19 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           runnerExecutionReviews: { paid: { status: "ready", priceReviewId: "mobile-price" } } } }));
       await page.goto(sourceUrl);
       await expect(page.getByTestId("install-execution-read-only")).toContainText("cannot approve execution charges");
-      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeDisabled();
+      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
       await expect(page.getByTestId("install-execution-blocked")).toHaveCount(0);
       await expect(page.locator('a[href*="billing"], a[href*="payment-method"]')).toHaveCount(0);
       await expect(page.getByTestId("install-execution-consent")).toHaveCount(0);
+      await routeRunnerPreferenceRead(page, route =>
+        route.fulfill({ json: { installPlans: [], runnerProfileIds: ["mine"],
+          customerApprovalRequiredProfileIds: ["mine"], runnerConnectionNames: { mine: "My cloud" },
+          runnerPreference: { revision: 3, runnerProfileId: "mine" } } }));
+      await page.reload();
+      await expect(page.getByTestId("install-execution-read-only")).toContainText("cannot approve execution charges");
+      await expect(page.getByTestId("install-customer-approval-required")).toHaveCount(0);
+      await expect(page.locator("#install-start-form button[type=submit]")).toHaveCount(0);
+      await expect(page.locator('a[href*="billing"], a[href*="payment-method"]')).toHaveCount(0);
       expect(f.attempts.log.creates).toHaveLength(0);
     });
 
@@ -5591,12 +5684,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const notice = page.getByTestId("runner-settings-required");
       const retry = notice.getByRole("button");
       await expect(notice).toContainText("Save a specific destination");
-      await expect(start).toBeDisabled();
+      await expect(start).toHaveCount(0);
       const initialReads = reads;
       await retry.click();
       await expect.poll(() => reads).toBe(initialReads + 1);
       await expect(retry).toBeEnabled();
-      await expect(start).toBeDisabled();
+      await expect(start).toHaveCount(0);
       preference = { revision: 2, runnerProfileId: "home" };
       await retry.click();
       const restored = page.getByTestId("runner-settings-restored");
@@ -5676,7 +5769,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           defaultRunnerAvailable: false, runnerPreference: { revision: 1, runnerProfileId: null } } }));
       await notice.getByRole("button").click();
       await expect(notice.getByRole("status")).toContainText("Could not confirm the execution destination");
-      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeDisabled();
+      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
       expect(posts).toBe(1);
       expect(f.attempts.log.creates).toHaveLength(0);
     });
@@ -5701,14 +5794,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(sourceUrl);
       const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
       const notice = page.getByTestId("install-execution-blocked");
-      const retry = notice.getByRole("button", { name: "Reload approval status" });
+      const retry = notice.getByRole("button", { name: "Check again", exact: true });
       await expect(notice).toContainText("destination changed in another screen");
-      await expect(start).toBeDisabled();
+      await expect(start).toHaveCount(0);
       expect(posts).toBe(0);
       const initialReads = reads;
       await retry.click();
       await expect.poll(() => reads).toBe(initialReads + 1);
-      await expect(start).toBeDisabled();
+      await expect(start).toHaveCount(0);
       expect(posts).toBe(0);
       selected = "home";
       revision++;
@@ -5753,7 +5846,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
       await expect(page.getByTestId("install-execution-blocked")).toContainText("destination changed in another screen");
       await expect(page.getByRole("link", { name: "Open execution settings" })).toHaveAttribute("href", "/account#runner-settings");
-      await expect(start).toBeDisabled();
+      await expect(start).toHaveCount(0);
       expect(f.attempts.log.creates).toHaveLength(0);
       ids = ["team-b"];
       const settings = await page.context().newPage();

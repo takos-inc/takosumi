@@ -644,14 +644,20 @@ export default function AppInstallPage(props: {
   }));
   const computeFor = (profile: { operatorCompute?: true; connectionName?: string }) =>
     profile.operatorCompute ? "operator" as const : profile.connectionName ? "customer" as const : undefined;
+  let settingsVisit: AbortController | undefined;
+  onCleanup(() => settingsVisit?.abort());
   const retryRunner = async () => {
-    if (verifyingInstalled()) return;
+    settingsVisit?.abort();
+    if (verifyingInstalled() || disposed || !sameSession() || stage() !== "candidate" ||
+      !needsExecutionPreview() || submitted() || pendingStart()) return;
     setRunnerRetryFailed(false);
     const localId = preference.value();
     const key = preference.key();
     const localRevision = preference.revision();
     const workspaceId = currentWorkspaceId();
+    const listing = separateInstallContext();
     const current = () => !disposed && sameSession() && stage() === "candidate" &&
+      needsExecutionPreview() && !submitted() && !pendingStart() && separateInstallContext() === listing &&
       currentWorkspaceId() === workspaceId && preference.key() === key &&
       preference.revision() === localRevision && preference.current() === localId;
     setVerifyingInstalled(true);
@@ -879,7 +885,15 @@ export default function AppInstallPage(props: {
     return runnerReviewProblem() ?? (runnerRetryFailed() ? "unavailable" :
       candidateRunnerSettings() && decision.kind === "blocked" ? decision.reason : undefined);
   };
-  const paidReadOnly = () => billingReadOnly() && candidateExecutionDecision().kind === "operator";
+  // A replacement quote can be accepted explicitly. A missing or blocked
+  // execution destination only offers the recovery action, even on Enter.
+  const needsExecutionSetup = () => {
+    const problem = runnerBlockReason();
+    return missingRunner() || candidateExecutionDecision().kind === "blocked" ||
+      (problem !== undefined && problem !== "review_changed");
+  };
+  const paidReadOnly = () => billingReadOnly() &&
+    (candidateExecutionDecision().kind === "operator" || customerDestination()?.approvalRequired === true);
   const nativeBillingAvailable = () => hasPlatformExtensionCapability("takosumi.web-billing.v1");
   const billingReturnInput = () => ({
       subject: props.principalId,
@@ -895,9 +909,8 @@ export default function AppInstallPage(props: {
   const safeBillingReturn = () => installBillingReturnCandidate(
     billingReturnInput().source, billingReturnInput().attemptId);
   const rememberBillingReturn = () => { saveInstallBillingReturn(billingReturnInput()); };
-  const canStartInstall = () => !missingRunner() && !runnerSettingsLoading() && !paidReadOnly() &&
-    candidateExecutionDecision().kind !== "blocked" && !sourceMismatch() && Boolean(gitUrl()) &&
-    !(customerDestination()?.approvalRequired && billingReadOnly()) &&
+  const canStartInstall = () => !needsExecutionSetup() && !runnerSettingsLoading() && !paidReadOnly() &&
+    !sourceMismatch() && Boolean(gitUrl()) &&
     !submitted() && !checkingActivity() && !props.installActivity.unavailable(gitUrl()) &&
     installedApps.state === "ready" && !(needsFreshInstalledBeforeStart() && partialInventory()) &&
     !(store() !== undefined && listing.loading) &&
@@ -912,6 +925,33 @@ export default function AppInstallPage(props: {
 
   const installIntent = () => JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
     selectedSourceAuth()?.id, choosingStoreConfiguration(), runnerProfile()]);
+  // Keep the draft in this tab. Only a settings link arms one read on return.
+  // A saved preference change already has its own refresh above.
+  const watchSettingsReturn = () => {
+    settingsVisit?.abort();
+    const visit = new AbortController();
+    settingsVisit = visit;
+    const { signal } = visit;
+    const context = separateInstallContext();
+    const intent = installIntent();
+    const revision = preference.revision();
+    let away = false;
+    const returned = () => {
+      if (document.hidden) {
+        away = true;
+        return;
+      }
+      if (!away) return;
+      visit.abort();
+      if (sameSession() && context === separateInstallContext() && intent === installIntent() &&
+        revision === preference.revision() && !runnerSettingsLoading() && (missingRunner() || runnerBlockReason())) {
+        void retryRunner();
+      }
+    };
+    window.addEventListener("blur", () => { away = true; }, { signal });
+    window.addEventListener("focus", returned, { signal });
+    document.addEventListener("visibilitychange", returned, { signal });
+  };
   // The price lookup never authorizes work. Bind the click to the exact app,
   // cost and payer even when optional install settings remain closed.
   // The default action names its deployment Host. Choosing a different
@@ -930,8 +970,8 @@ export default function AppInstallPage(props: {
   const installerMcpOffer = () => reviewedStoreInstall() && storeReview()?.installerMcp === true;
   const activeExecutionOffer = createMemo(() => {
     const decision = candidateExecutionDecision();
-    if (decision.kind !== "operator" || missingRunner() || runnerSettingsLoading() ||
-      runnerRetryFailed() || paidReadOnly() || !sameSession() || installedApps.state !== "ready") return;
+    if (decision.kind !== "operator" || needsExecutionSetup() || runnerSettingsLoading() ||
+      paidReadOnly() || !sameSession() || installedApps.state !== "ready") return;
     return {
       id: decision.id, revision: decision.revision, priceReviewId: decision.priceReviewId,
       totalInstallMaximumMicros: decision.totalInstallMaximumMicros,
@@ -1829,18 +1869,19 @@ export default function AppInstallPage(props: {
                     </aside>
                   </Show>
                   <Show when={!runnerSettingsLoading() && missingRunner()}>
-                    <section class="install-status-notice iv-runner-settings-required" data-testid="runner-settings-required">
+                    <section class="install-status-notice install-recovery iv-runner-settings-required" data-testid="runner-settings-required">
                       <p role="alert">{t(preference.value() === null
                         ? "installStore.runnerStorageUnavailable" : "installStore.runnerProfileUnavailable")}</p>
                       <Show when={runnerRetryFailed()}>
                         <p role="status">{t("installStore.runnerRetryFailed")}</p>
                       </Show>
-                      <Button type="button" variant="secondary" busy={verifyingInstalled()} disabled={verifyingInstalled()} onClick={() => void retryRunner()}>
-                        {t("common.retry")}
-                      </Button>
-                      <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+                      <Button variant="primary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer"
+                        onClick={watchSettingsReturn}>
                         {t("installStore.runnerSettings")}
                         <ExternalLink size={16} aria-hidden="true" />
+                      </Button>
+                      <Button type="button" variant="ghost" busy={verifyingInstalled()} disabled={verifyingInstalled()} onClick={() => void retryRunner()}>
+                        {t("common.retry")}
                       </Button>
                     </section>
                   </Show>
@@ -1854,12 +1895,13 @@ export default function AppInstallPage(props: {
                           item.id === runnerProfile() && item.operatorCompute === true &&
                           candidateRunnerSettings()?.preference?.runnerProfileId === item.id &&
                           candidateRunnerSettings()?.executionReviews?.[item.id]?.status === reason()) === true}
+                        onSettings={watchSettingsReturn}
                         onBilling={nativeBillingAvailable() && safeBillingReturn() && sameSession()
                           ? rememberBillingReturn : undefined}
                         recheck={() => void retryRunner()} />
                     </section>}
                   </Show>
-                  <Show when={!missingRunner() && !runnerSettingsLoading() && paidReadOnly()}>
+                  <Show when={!needsExecutionSetup() && !runnerSettingsLoading() && paidReadOnly()}>
                     <p class="iv-setup-note" role="status" data-testid="install-execution-read-only">
                       {t("installStore.runnerReadOnly")}
                     </p>
@@ -1967,7 +2009,7 @@ export default function AppInstallPage(props: {
                       if (!activeExecutionOffer()) install();
                     }}
                   >
-                    <Show when={!runnerSettingsLoading() && !activeExecutionOffer()}>
+                    <Show when={!runnerSettingsLoading() && !needsExecutionSetup() && !paidReadOnly() && !activeExecutionOffer()}>
                       <Show
                         when={existingApps().length > 0 || related().length > 0}
                         fallback={
