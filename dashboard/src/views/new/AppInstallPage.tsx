@@ -1934,7 +1934,7 @@ export default function AppInstallPage(props: {
                           </Show>
                         </p>}
                       </Show>
-                      <Show when={customerDestination()}>
+                      <Show when={!restoredRunner() && customerDestination()}>
                         {(destination) => <p class="iv-setup-note" data-testid="install-customer-execution-consent">
                           {t("installStore.runnerProfile")} · <bdi>{destination().label}</bdi><br />
                           {t("installStore.runnerCustomerCost")}
@@ -1994,7 +1994,7 @@ export default function AppInstallPage(props: {
                     customerDestination()?.approvalRequired && !billingReadOnly()}>
                     <p class="iv-setup-note" data-testid="install-customer-approval-required">
                       {t("installStore.runnerProfile")} · <bdi>{customerDestination()!.label}</bdi><br />
-                      {t("installStore.runnerCustomerCost")} {t("installStore.runnerCustomerApproval")}
+                      {t("installStore.runnerCustomerApproval")}
                     </p>
                   </Show>
                   <Show when={activeExecutionOffer()}>

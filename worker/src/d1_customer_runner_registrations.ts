@@ -4,7 +4,8 @@ import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { workspaceAccountAuthorityAllowed } from "../../core/domains/workspaces/membership_authority.ts";
 import { proposeD1CustomerRunner, type D1RunnerRegistration } from "./d1_connection_runner.ts";
 import { DEFAULT_OPENTOFU_RUNNER_PROFILE_ID } from "../../core/domains/deploy-control/runner_profiles.ts";
-import { createCloudflareD1OpenTofuControlStore, verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
+import { createCloudflareD1OpenTofuControlStore } from "./d1_opentofu_store.ts";
+import { createD1CustomerRunnerSchemaScope, type D1CustomerRunnerSchemaScope } from "./d1_customer_runner_schema_scope.ts";
 import type { D1Database } from "./bindings.ts";
 
 /** An operator-verified launch capability; a Provider Connection alone is not a host. */
@@ -41,15 +42,12 @@ const profileId = /^oci-[a-f0-9]{64}$/u;
 const optionId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 function unavailable(): never { throw new Error("Customer Runner destination unavailable"); }
 
-async function schema(db: D1Database): Promise<83 | 84> {
-  await verifyD1OpenTofuLedgerSchemaPredeployed(db);
-  const row = await db.prepare("select max(version) as version from schema_migrations where version in (83,84)")
-    .first<{ version: number | null }>();
-  if (row?.version !== 83 && row?.version !== 84) unavailable();
-  return row.version;
+async function schema(db: D1Database, scope: D1CustomerRunnerSchemaScope): Promise<83 | 84> {
+  return scope.currentHead(db);
 }
 
-async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, subject: string) {
+async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, subject: string,
+  scope: D1CustomerRunnerSchemaScope) {
   const target = host.target;
   const accountScope = host.registrationScope === "account";
   if (!optionId.test(host.hostOptionId) || !profileId.test(host.profileId) ||
@@ -62,7 +60,7 @@ async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, s
   const [connection, workspace, actor, profile, proposal, physicalWorkspace] = await Promise.all([
     store.getConnection(target.connectionId), store.getWorkspace(target.workspaceId),
     store.getWorkspaceMember(target.workspaceId, subject), store.getRunnerProfile(host.profileId),
-    proposeD1CustomerRunner(db, target, host).catch(() => undefined),
+    proposeD1CustomerRunner(db, target, host, scope).catch(() => undefined),
     db.prepare("select management_state,owner_user_id,workspace_type from workspaces where id=?")
       .bind(target.workspaceId).first<{ management_state: string; owner_user_id: string; workspace_type: string }>(),
   ]);
@@ -109,8 +107,9 @@ async function currentOption(db: D1Database, host: D1CustomerRunnerHostOption, s
 
 /** Probe only on a user offer or opt-in. Each actual dispatch independently
  * verifies the live host after the durable enrollment check. */
-async function verifiedOption(db: D1Database, host: D1CustomerRunnerHostOption, subject: string) {
-  const option = await currentOption(db, host, subject);
+async function verifiedOption(db: D1Database, host: D1CustomerRunnerHostOption, subject: string,
+  scope: D1CustomerRunnerSchemaScope) {
+  const option = await currentOption(db, host, subject, scope);
   if (!option) return;
   const verifier = host.offerVerifier;
   if (!verifier) return option;
@@ -141,13 +140,14 @@ export function createD1CustomerRunnerRegistrationPort(
       return profile !== DEFAULT_OPENTOFU_RUNNER_PROFILE_ID;
     },
     async list(subject, workspaceId) {
-      const head = await schema(db);
+      const scope = createD1CustomerRunnerSchemaScope(db);
+      const head = await schema(db, scope);
       if (!subject) unavailable();
       const options: RunnerHostOption[] = [];
       const checked = new Map<string, Awaited<ReturnType<typeof verifiedOption>>>();
       async function check(host: D1CustomerRunnerHostOption) {
         if (!checked.has(host.hostOptionId)) {
-          checked.set(host.hostOptionId, await verifiedOption(db, host, subject));
+          checked.set(host.hostOptionId, await verifiedOption(db, host, subject, scope));
         }
         return checked.get(host.hostOptionId);
       }
@@ -183,7 +183,8 @@ export function createD1CustomerRunnerRegistrationPort(
       return { options, registrations };
     },
     async register(input) {
-      const head = await schema(db);
+      const scope = createD1CustomerRunnerSchemaScope(db);
+      const head = await schema(db, scope);
       const host = catalog.get(input.hostOptionId);
       if (!host || (head === 83 && host.registrationScope === "account") ||
         input.acceptedCustomerComputeCost !== true ||
@@ -192,7 +193,7 @@ export function createD1CustomerRunnerRegistrationPort(
         input.connectionId !== host.target.connectionId) unavailable();
       const scopeKind = host.registrationScope ?? "workspace";
       const physicalWorkspaceId = host.target.workspaceId;
-      const current = await verifiedOption(db, host, input.subject);
+      const current = await verifiedOption(db, host, input.subject, scope);
       if (!current || input.expectedConnectionRevision !== current.published.expectedConnectionRevision) unavailable();
       // Keep the physical connection, Workspace and profile check in the INSERT.
       // A concurrent revoke cannot be converted into a newly active enrollment.
@@ -236,7 +237,7 @@ export function createD1CustomerRunnerRegistrationPort(
         revision: 1, status: "active" } };
     },
     async remove(input) {
-      await schema(db);
+      await schema(db, createD1CustomerRunnerSchemaScope(db));
       if (!input.subject || !input.id || !Number.isSafeInteger(input.expectedRevision) ||
         input.expectedRevision < 1) return false;
       const removed = await db.prepare(`update customer_runner_registrations
@@ -254,10 +255,11 @@ export function createD1CustomerRunnerRegistrationPort(
 /** Exact active registration check for launch admission; stale pins fail closed. */
 export async function currentD1CustomerRunnerEnrollment(
   db: D1Database, host: D1CustomerRunnerHostOption,
+  scope: D1CustomerRunnerSchemaScope = createD1CustomerRunnerSchemaScope(db),
 ): Promise<RunnerRegistration | undefined> {
-  const head = await schema(db);
+  const head = await schema(db, scope);
   if (head === 83 && host.registrationScope === "account") return;
-  const current = await currentOption(db, host, host.target.ownerAccountId);
+  const current = await currentOption(db, host, host.target.ownerAccountId, scope);
   if (!current) return;
   const row = await db.prepare(`select id,profile_id,owner_account_id,workspace_id,
     ${head === 84 ? "scope_kind" : "'workspace' as scope_kind"},

@@ -316,6 +316,26 @@ test("one private owner service resolves either pinned profile without choosing 
   const account = await makePin("customer.cloudflare.account", "account");
   const env = { TAKOSUMI_CONTROL_DB: db,
     TAKOSUMI_CLOUDFLARE_CUSTOMER_RUNNER_OWNER: JSON.stringify([workspace, account]) };
+  let openedPrimarySessions = 0;
+  const sessionDb = Object.assign(Object.create(db) as typeof db, {
+    withSession(constraint: string) {
+      expect(constraint).toBe("first-primary");
+      openedPrimarySessions += 1;
+      return db;
+    },
+  });
+  const requestAuthority = () => cloudflareCustomerRunnerAuthoritiesFor({
+    ...env, TAKOSUMI_CONTROL_DB: sessionDb,
+  });
+  const firstRequest = requestAuthority();
+  expect(openedPrimarySessions).toBe(0);
+  expect(firstRequest[1]!.options.db).toBe(db);
+  expect(firstRequest[1]!.options.db).toBe(db);
+  expect(openedPrimarySessions).toBe(1);
+  const nextRequest = requestAuthority();
+  expect(openedPrimarySessions).toBe(1);
+  expect(nextRequest[0]!.options.db).toBe(db);
+  expect(openedPrimarySessions).toBe(2);
   const profile = (id: string) => ownerEntry.fetch(new Request(
     "https://customer-runner-owner.internal/v1/runner-owner/profile", {
       method: "POST", headers: { "content-type": "application/json" },

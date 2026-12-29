@@ -1,4 +1,6 @@
 import { bindConnectionReader } from "./connection_recovery.ts";
+import type { D1CustomerRunnerSchemaScope } from "./d1_customer_runner_schema_scope.ts";
+import { installPreparationMatches } from "./d1_install_preparation_fence.ts";
 import type { RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import { D1AppOwnershipStore } from "../../core/domains/app-ownership/store.ts";
 import {
@@ -311,7 +313,8 @@ async function claimD1ConnectionCompatibilityLaunch(
           and exists (select 1 from git_install_plans g where g.id=?23
             and g.workspace_id=r.space_id and g.actor_subject=?8
             and g.phase in ('compiling_install','analyzing_compatibility')
-            and g.record_json=?24 and json_extract(g.record_json,'$.mode')='attempt'
+            and ${installPreparationMatches("?24", "compatibility_check")}
+            and json_extract(g.record_json,'$.mode')='attempt'
             and json_extract(g.record_json,'$.operation')='install'
             and json_extract(g.record_json,'$.createdBy')=?8
             and json_extract(g.record_json,'$.options.runnerProfileId')=?10
@@ -459,7 +462,7 @@ async function claimD1ConnectionSourceLaunch(
           and not exists (select 1 from capsules c where c.id=?16)
           and exists (select 1 from git_install_plans g where g.id=?17
             and g.workspace_id=r.space_id and g.actor_subject=?8
-            and g.phase='syncing_source' and g.record_json=?18
+            and g.phase='syncing_source' and ${installPreparationMatches("?18", "source_sync")}
             and json_extract(g.record_json,'$.mode')='attempt'
             and json_extract(g.record_json,'$.operation')='install'
             and json_extract(g.record_json,'$.createdBy')=?8
@@ -513,8 +516,9 @@ export type D1RunnerRegistration = {
     };
 };
 
-async function runnerStore(db: D1Database) {
-  await verifyD1OpenTofuLedgerSchemaPredeployed(db);
+async function runnerStore(db: D1Database, scope?: D1CustomerRunnerSchemaScope) {
+  if (scope) await scope.currentHead(db);
+  else await verifyD1OpenTofuLedgerSchemaPredeployed(db);
   if (!await db.prepare("select version from schema_migrations where version=82").first()) refused();
   return createCloudflareD1OpenTofuControlStore(db, { schemaMode: "predeployed" });
 }
@@ -524,10 +528,12 @@ async function runnerStore(db: D1Database) {
 export async function proposeD1CustomerRunner(db: D1Database, target: ConnectionRunnerTarget,
   host: Pick<D1RunnerRegistration["host"], "canRunInWorkspace"> & {
     readonly imagePolicy: NonNullable<D1RunnerRegistration["host"]["imagePolicy"]>;
-  }) {
+  },
+  scope?: D1CustomerRunnerSchemaScope,
+) {
   if (target.executorId === DEFAULT_OPENTOFU_RUNNER_EXECUTOR_ID ||
       !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(target.executorId)) refused();
-  const store = await runnerStore(db);
+  const store = await runnerStore(db, scope);
   return proposeCustomerRunner(target, {
     getConnection: id => store.getConnection(id),
     canRunInWorkspace: (account, workspace) => host.canRunInWorkspace(account, workspace),

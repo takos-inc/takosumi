@@ -99,7 +99,10 @@ test("current registration creates consent only for the same selected revision w
 });
 
 test("execution costs describe the selected cloud without selling a separate Runner", () => {
-  for (const [install, connections] of [[jaInstall, jaConnections], [enInstall, enConnections]] as const) {
+  for (const [install, connections, localCostText, approvalText, hostingSeparateText] of [
+    [jaInstall, jaConnections, "ローカル実行", "互換性を確認", "配備先とは別"],
+    [enInstall, enConnections, "Local work", "compatibility checks", "Hosting is separate"],
+  ] as const) {
     const copy = [...Object.values(install), ...Object.values(connections)].join(" ");
     expect(copy).not.toMatch(/(?:official|managed|your own|公式|自前|運営側の)\s*Runner/iu);
     expect(install["installStore.runnerProfileUnavailable"]).toContain("Docker");
@@ -110,6 +113,9 @@ test("execution costs describe the selected cloud without selling a separate Run
       expect(text.match(/\$2/gu)).toHaveLength(1);
     }
     expect(install["installStore.runnerCustomerCost"]).not.toContain("Takoserver");
+    expect(install["installStore.runnerCustomerCost"]).toContain(localCostText);
+    expect(install["installStore.runnerCustomerCost"]).toContain(hostingSeparateText);
+    expect(install["installStore.runnerCustomerApproval"]).toContain(approvalText);
     for (const key of ["installStore.installNowButton", "installStore.combinedButton",
       "installStore.executionConsentButton", "installStore.planExecutionConsentButton"] as const) {
       expect(install[key]).not.toMatch(/\$|cap|limit|上限|承認/iu);

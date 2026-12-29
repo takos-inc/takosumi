@@ -54,6 +54,9 @@ export function isSourceSyncGuidanceReason(value: unknown): value is SourceSyncG
 export function sourceSyncPublicErrorCode(error: unknown): string {
   const reason = structuredErrorReason(error);
   if (error instanceof OpenTofuControllerError && isSourceSyncGuidanceReason(reason)) return reason;
+  // A rejected launch says nothing about Git access. Only the trusted
+  // controller can assert this reason before the guest starts.
+  if (error instanceof OpenTofuControllerError && reason === "runner_launch_not_admitted") return "runner_rejected";
   if ((error instanceof OpenTofuControllerError ||
     error instanceof OpenTofuRunnerExecutionError ||
     error instanceof OpenTofuRunnerInfrastructureError) && reason && TECHNICAL.has(reason)) return reason;

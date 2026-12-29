@@ -11,7 +11,8 @@ import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
 import { RUN_HEARTBEAT_STALE_MS } from "../../core/domains/deploy-control/run_lifecycle.ts";
 import { currentAppExecutionApproval, currentConfigurationCompatibilityApproval, currentCustomerRunnerRun, type CustomerRunnerApprovedTask, type CustomerRunnerRunAuthority } from "./customer_runner_owner.ts";
 import { currentD1CustomerRunnerEnrollment, type D1CustomerRunnerHostOption } from "./d1_customer_runner_registrations.ts";
-import { verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
+import { createD1CustomerRunnerSchemaScope, type D1CustomerRunnerSchemaScope } from "./d1_customer_runner_schema_scope.ts";
+import { installPreparationMatches } from "./d1_install_preparation_fence.ts";
 import type { D1Database } from "./bindings.ts";
 import type { StoredSource } from "../../core/domains/sources/stored_source.ts";
 import type { SourceSnapshot } from "takosumi-contract/sources";
@@ -48,12 +49,8 @@ const personalWorkspaceAuthorityFence = `
 const personalWorkspaceAuthorityBindings = (actor: string) =>
   [actor,actor,actor,actor] as const;
 
-async function schema(db: D1Database): Promise<83 | 84> {
-  await verifyD1OpenTofuLedgerSchemaPredeployed(db);
-  const row = await db.prepare("select max(version) as version from schema_migrations where version in (83,84)")
-    .first<{ version: number | null }>();
-  if (row?.version !== 83 && row?.version !== 84) deny();
-  return row.version;
+async function schema(db: D1Database, scope: D1CustomerRunnerSchemaScope): Promise<83 | 84> {
+  return scope.currentHead(db);
 }
 
 async function approvedPlan(
@@ -277,7 +274,8 @@ export async function writeD1CustomerRunnerApproval(
   invocation: ConnectionRunnerInvocation, control: RunExecutionControl,
 ): Promise<LaunchApproval> {
   const db = options.db;
-  const head = await schema(db);
+  const scope = createD1CustomerRunnerSchemaScope(db);
+  const head = await schema(db, scope);
   if (head === 83 && host.registrationScope === "account") deny();
   const leaseToken = control.runLease?.leaseToken;
   const now = options.now?.() ?? Date.now();
@@ -289,7 +287,7 @@ export async function writeD1CustomerRunnerApproval(
     invocation.executorId !== host.target.executorId ||
     invocation.imageDigest !== host.target.imageDigest ||
     invocation.computeProvider !== undefined || control.signal?.aborted) deny();
-  const enrollment = await currentD1CustomerRunnerEnrollment(db, host);
+  const enrollment = await currentD1CustomerRunnerEnrollment(db, host, scope);
   if (!enrollment) deny();
   const run = await db.prepare(`select id,type,space_id,source_id,installation_id,status,
     lease_token,heartbeat_at,run_json from runs where id=?`)
@@ -447,11 +445,14 @@ export async function writeD1CustomerRunnerApproval(
         connection.connection_json,invocation.requestedBy,consentDigest,app.scopePlanId).run();
   } else {
   if (!found) deny();
+  const planFence = found.plan.operation === "install" &&
+    (invocation.phase === "source_sync" || invocation.phase === "compatibility_check")
+    ? installPreparationMatches("?", invocation.phase) : "g.record_json=?";
   await db.prepare(`insert into customer_runner_task_approvals
     (invocation_digest,run_id,lease_digest,profile_id,registration_id,consent_digest,
       invocation_json,approval_id,expires_at,created_at)
     select ?,?,?,?,?,?,?,?,?,? from runs r
-    join git_install_plans g on g.id=? and g.record_json=? and g.phase=?
+    join git_install_plans g on g.id=? and ${planFence} and g.phase=?
       and g.actor_subject=? and g.workspace_id=r.space_id
     join customer_runner_registrations e on e.id=? and e.status='active'
     join connections k on k.id=e.connection_id and k.status='verified'
@@ -481,10 +482,10 @@ export async function writeD1CustomerRunnerApproval(
   const row = await db.prepare(`select invocation_digest,run_id,lease_digest,profile_id,
     registration_id,consent_digest,invocation_json,approval_id,expires_at
     from customer_runner_task_approvals where run_id=?`).bind(invocation.runId).first<ApprovalRow>();
-  if (await schema(db) !== head || !row || row.invocation_digest !== invocationDigest || row.lease_digest !== leaseDigest ||
+  if (await schema(db, scope) !== head || !row || row.invocation_digest !== invocationDigest || row.lease_digest !== leaseDigest ||
     row.profile_id !== invocation.profileId || row.registration_id !== enrollment.id ||
     row.consent_digest !== consentDigest || row.invocation_json !== JSON.stringify(invocation) ||
-    row.expires_at <= now || !await currentD1CustomerRunnerEnrollment(db, host)) deny();
+    row.expires_at <= now || !await currentD1CustomerRunnerEnrollment(db, host, scope)) deny();
   const issued: LaunchApproval = { executionApproved: true, spendingApproved: true,
     approvalId: row.approval_id, expiresAt: row.expires_at };
   if (!await currentCustomerRunnerRun(options, { invocation, leaseToken, approval: issued })) deny();
@@ -498,7 +499,8 @@ export function readD1CustomerRunnerApprovedTask(
   return async (invocationDigest) => {
     try {
       const db = options.db;
-      const head = await schema(db);
+      const scope = createD1CustomerRunnerSchemaScope(db);
+      const head = await schema(db, scope);
       if (head === 83 && host.registrationScope === "account") return;
       if (!digest.test(invocationDigest)) return;
       const row = await db.prepare(`select invocation_digest,run_id,lease_digest,profile_id,
@@ -513,9 +515,9 @@ export function readD1CustomerRunnerApprovedTask(
       const run = await db.prepare(`select id,type,space_id,source_id,installation_id,status,
         lease_token,heartbeat_at,run_json from runs where id=?`).bind(row.run_id).first<RunRow>();
       if (!run?.lease_token || await stableJsonDigest(run.lease_token) !== row.lease_digest) return;
-      const enrollment = await currentD1CustomerRunnerEnrollment(db, host);
+      const enrollment = await currentD1CustomerRunnerEnrollment(db, host, scope);
       if (!enrollment || enrollment.id !== row.registration_id) return;
-      if (await schema(db) !== head) return;
+      if (await schema(db, scope) !== head) return;
       const configuration = await currentConfigurationCompatibilityApproval(db, invocation);
       const app = configuration.kind === "absent" ? await currentAppExecutionApproval(db, invocation) : configuration;
       if (app.kind === "invalid") return;
@@ -528,7 +530,7 @@ export function readD1CustomerRunnerApprovedTask(
       const approval: LaunchApproval = { executionApproved: true, spendingApproved: true,
         approvalId: row.approval_id, expiresAt: row.expires_at };
       const approved = { invocation, leaseToken: run.lease_token, approval };
-      return await currentCustomerRunnerRun(options, approved) && await schema(db) === head ? approved : undefined;
+      return await currentCustomerRunnerRun(options, approved) && await schema(db, scope) === head ? approved : undefined;
     } catch { return; }
   };
 }

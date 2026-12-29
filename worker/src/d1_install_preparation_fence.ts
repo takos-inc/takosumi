@@ -1,0 +1,42 @@
+import { GIT_INSTALL_ATTEMPT_IDLE_TTL_MS } from "../../core/domains/install-plans/store.ts";
+
+/**
+ * Polling advances the coordinator generation while a Run is starting.
+ * Compare all other fields, including the phase, exact consent, source,
+ * snapshot and bindings. A refreshed idle expiry never extends the original
+ * admission or lease. The first source receipt can only name this same Run.
+ *
+ * Both the one-use INSERT and later checks use this predicate in the same
+ * statement as the lease, registration, Workspace and Run predicates.
+ * The caller joins git_install_plans g and runs r.
+ */
+export function installPreparationMatches(
+  parameter: "?18" | "?24" | "?",
+  phase: "source_sync" | "compatibility_check",
+): string {
+  const source = phase === "source_sync";
+  const fields = "'$.generation','$.updatedAt','$.expiresAt'" + (source ? ",'$.sourceSyncRunId'" : "");
+  return `exists (select 1 from (select ${parameter} as prior)
+    where json_extract(g.record_json,'$.phase')=g.phase
+      ${source ? `and (json_type(g.record_json,'$.sourceSyncRunId') is null
+        or json_extract(g.record_json,'$.sourceSyncRunId')=r.id)
+      and (json_type(prior,'$.sourceSyncRunId') is null
+        or (json_extract(prior,'$.sourceSyncRunId')=r.id
+          and json_extract(g.record_json,'$.sourceSyncRunId')=r.id))` : ""}
+      and (g.record_json=prior or (
+        json_type(prior,'$.generation') in ('integer','real')
+        and json_extract(prior,'$.generation')=cast(json_extract(prior,'$.generation') as integer)
+        and json_extract(prior,'$.generation')>0
+        and typeof(g.generation)='integer' and json_type(g.record_json,'$.generation') in ('integer','real')
+        and json_extract(g.record_json,'$.generation')=g.generation
+        and g.generation>=json_extract(prior,'$.generation')
+        and json_extract(g.record_json,'$.updatedAt')=g.updated_at
+        and g.updated_at>=json_extract(prior,'$.updatedAt')
+        and json_extract(prior,'$.expiresAt')>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        and (json_extract(g.record_json,'$.expiresAt')=json_extract(prior,'$.expiresAt')
+          or (json_extract(g.record_json,'$.expiresAt')>=json_extract(prior,'$.expiresAt')
+            and json_extract(g.record_json,'$.expiresAt')=
+              strftime('%Y-%m-%dT%H:%M:%fZ',g.updated_at,'+${GIT_INSTALL_ATTEMPT_IDLE_TTL_MS / 1000} seconds')))
+        and json_remove(g.record_json,${fields})=json_remove(prior,${fields})
+      )))`;
+}

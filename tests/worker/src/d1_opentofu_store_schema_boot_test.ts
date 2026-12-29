@@ -788,6 +788,24 @@ test("predeployed verification is strictly read-only", async () => {
   );
 });
 
+test("complete explicit predeployed proof warms only its exact D1 binding", async () => {
+  const db = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(db);
+  await prepareInactiveBridgeMaintenance(db);
+  const queries: string[] = [];
+  const observed: D1Database = { prepare(query) { queries.push(query); return db.prepare(query); } };
+  const structures = () => queries.filter(query => query.includes("pragma_table_xinfo(master.name)")).length;
+  await verifyD1OpenTofuLedgerSchemaPredeployed(observed);
+  expect(structures()).toBe(1);
+  await createCloudflareD1OpenTofuControlStore(observed, { schemaMode: "predeployed" })
+    .getWorkspace("missing");
+  expect(structures()).toBe(1);
+  const otherBinding: D1Database = { prepare(query) { queries.push(query); return db.prepare(query); } };
+  await createCloudflareD1OpenTofuControlStore(otherBinding, { schemaMode: "predeployed" })
+    .getWorkspace("missing");
+  expect(structures()).toBe(2); // The proof is not transferred to another object.
+});
+
 test("predeployed qualification verification accepts complete v75 through v84 ledgers during the additive rollout", async () => {
   const predecessor = new SqliteFakeD1();
   await ensureD1OpenTofuLedgerSchema(predecessor, {

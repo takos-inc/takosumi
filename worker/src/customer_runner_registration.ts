@@ -152,14 +152,10 @@ export function ownerRunnerComposition(
       };
     }
     if (item.cloudflare !== undefined) {
-      if (!env.TAKOSUMI_CONTROL_DB || item.remote.origin !== "https://customer-runner.internal") {
+      const controlDb = env.TAKOSUMI_CONTROL_DB;
+      if (!controlDb || item.remote.origin !== "https://customer-runner.internal") {
         throw new Error("Cloudflare customer Runner owner is not configured");
       }
-      const owner: CustomerRunnerOwnerOptions = {
-        db: storedOwnerDatabase(env.TAKOSUMI_CONTROL_DB), target: item.approved.target,
-        profileId: item.approved.profileId, ...item.cloudflare,
-        imagePolicy: item.imagePolicy, canRunInWorkspace: item.canRunInWorkspace,
-      };
       const host: D1CustomerRunnerHostOption = {
         hostOptionId: item.approved.profileId, destinationLabel: item.imagePolicy.label,
         ...(item.registrationScope === "account" ? { registrationScope: "account" as const } : {}),
@@ -170,6 +166,15 @@ export function ownerRunnerComposition(
         async authorize(input, control) {
           if (input.workspaceId !== workspaceId) throw new Error("Customer Runner scope unavailable");
           await contextForRun(input.runId);
+          // This composition is retained by the RunOwner DO across Runs. A
+          // first-primary session belongs to one authorization attempt only;
+          // its direct D1 reads share this session, then the next attempt
+          // starts with a fresh one. Other authority ports read independently.
+          const owner: CustomerRunnerOwnerOptions = {
+            db: storedOwnerDatabase(controlDb), target: item.approved.target,
+            profileId: item.approved.profileId, ...item.cloudflare,
+            imagePolicy: item.imagePolicy, canRunInWorkspace: item.canRunInWorkspace,
+          };
           return writeD1CustomerRunnerApproval(owner, host, input, control);
         },
       };

@@ -250,7 +250,8 @@ test("pre-app SourceSync consumes one customer connection approval without a Cap
     createdAt: time, updatedAt: time };
   const plan = { id: planId, workspaceId, actorSubject: ownerAccountId,
     createdBy: ownerAccountId, operation: "install", mode: "attempt",
-    phase: "syncing_source", sourceId, source: { name: "App", url, ref: "main", path: "." },
+    phase: "syncing_source", generation: 1, updatedAt: time,
+    sourceId, source: { name: "App", url, ref: "main", path: "." },
     options: { runnerProfileId: profileId },
     expiresAt: new Date(Date.now() + 120_000).toISOString() };
   const run = { id: runId, kind: "source_sync", status: "running", workspaceId,
@@ -262,7 +263,9 @@ test("pre-app SourceSync consumes one customer connection approval without a Cap
   await db.prepare(`insert into git_install_plans
     (id,workspace_id,actor_subject,idempotency_key_hash,request_digest,phase,generation,record_json,created_at,updated_at)
     values (?,?,?,?,?,?,?,?,?,?)`).bind(planId, workspaceId, ownerAccountId,
-      "hash", "digest", "syncing_source", 1, JSON.stringify(plan), time, time).run();
+      "hash", "digest", "syncing_source", 1,
+      // A retained D1 record may encode the integral generation as a JSON real.
+      JSON.stringify(plan).replace('"generation":1', '"generation":1.0'), time, time).run();
   await db.prepare(`insert into runs(id,source_id,space_id,type,status,lease_token,heartbeat_at,run_json)
     values (?,?,?,?,?,?,?,?)`).bind(runId, sourceId, workspaceId, "source_sync",
       "running", "lease_sync", Date.now(), JSON.stringify(run)).run();
@@ -301,6 +304,32 @@ test("pre-app SourceSync consumes one customer connection approval without a Cap
     .rejects.toThrow("not admitted");
   expect((await db.prepare("select run_id from connection_runner_launches").all()).results)
     .toEqual([{ run_id: runId }]);
+  // The dashboard reconciles while the task host is starting. The coordinator
+  // first claims a new generation, then records this exact run and refreshes idle expiry.
+  const updatedAt = new Date().toISOString();
+  const observed = { ...plan, generation: 2, updatedAt, sourceSyncRunId: runId,
+    expiresAt: new Date(Date.parse(updatedAt) + 86_400_000).toISOString() };
+  const update = async (record: unknown) => {
+    await db.prepare("update git_install_plans set record_json=?,generation=2,updated_at=? where id=?")
+      .bind(JSON.stringify(record), updatedAt, planId).run();
+  };
+  await update({ ...plan, generation: 2, updatedAt });
+  await check();
+  await update(observed);
+  await check();
+  for (const change of [
+    { sourceSyncRunId: "other" }, { sourceSyncRunId: null }, { generation: 1 },
+    { customerPreparationConsent: { registrationId: "new" } }, { sourceId: "changed" },
+    { options: { runnerProfileId: "other" } }, { expiresAt: time },
+    { expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString() },
+    { updatedAt: time }, { generation: 3 }, { generation: 1.5 },
+    { source: { ...plan.source, authConnectionId: "other" } },
+  ]) {
+    await update({ ...observed, ...change });
+    await expect(check()).rejects.toThrow("not admitted");
+  }
+  await update(observed);
+  await check();
   await db.prepare("update connections set status='revoked' where id=?").bind(connection.id).run();
   await expect(check()).rejects.toThrow("not admitted");
   await db.prepare("update connections set status='verified' where id=?").bind(connection.id).run();
@@ -357,7 +386,7 @@ test("pre-app compatibility claim pins the physical lease, policy, archive and l
   const snapshot = { id: snapshotId, sourceId, workspaceId, archiveRef, archiveDigest };
   const plan = { id: planId, workspaceId, actorSubject: ownerAccountId, createdBy: ownerAccountId,
     operation: "install", mode: "attempt", phase: "compiling_install", sourceId,
-    sourceSnapshotId: snapshotId,
+    generation: 1, updatedAt: time, sourceSnapshotId: snapshotId,
     options: { runnerProfileId: profileId }, expiresAt: new Date(Date.now() + 120_000).toISOString() };
   const run = { id: runId, type: "compatibility_check", status: "running", workspaceId,
     sourceId, sourceSnapshotId: snapshotId, runnerProfileId: profileId,
@@ -398,6 +427,18 @@ test("pre-app compatibility claim pins the physical lease, policy, archive and l
   await check();
   await expect(claimD1ConnectionLaunch(db, invocation, control, approval()))
     .rejects.toThrow("not admitted");
+  const updatedAt = new Date().toISOString();
+  const observed = { ...plan, generation: 2, updatedAt,
+    expiresAt: new Date(Date.parse(updatedAt) + 86_400_000).toISOString() };
+  await db.prepare("update git_install_plans set generation=2,updated_at=?,record_json=? where id=?")
+    .bind(updatedAt, JSON.stringify(observed), planId).run();
+  await check();
+  for (const change of [{ sourceSnapshotId: "snap_replaced" }, { sourceSyncRunId: "other" },
+    { compatibilityCheckRunId: "other" }, { options: { runnerProfileId: "other" } }]) {
+    await db.prepare("update git_install_plans set record_json=? where id=?")
+      .bind(JSON.stringify({ ...observed, ...change }), planId).run();
+    await expect(check()).rejects.toThrow("not admitted");
+  }
   await db.prepare("update git_install_plans set record_json=? where id=?")
     .bind(JSON.stringify({ ...plan, sourceSnapshotId: "snap_replaced" }), planId).run();
   await expect(check()).rejects.toThrow("not admitted");

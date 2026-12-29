@@ -22275,6 +22275,9 @@ export async function verifyD1OpenTofuLedgerSchemaPredeployed(
 ): Promise<void> {
   await verifyD1PredeployedSchemaEvidence(db, 75);
   await assertWorkspaceFinancialD1Triggers(db);
+  // The explicit complete proof also satisfies this binding's immutable
+  // readiness. Request-local maintenance and schema-head checks remain live.
+  verifiedPredeployedD1Bindings.add(db);
 }
 
 /** Runtime floors never weaken complete catalog and physical qualification. */

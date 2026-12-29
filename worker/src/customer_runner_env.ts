@@ -942,8 +942,14 @@ export function cloudflareCustomerRunnerAuthorityFor(env: {
   const imagePolicy = cloudflareImagePolicy({ TAKOSUMI_CONTROL_DB: db }, common, accountId, launchAuthority);
   const canRunInWorkspace = buildWorkspaceAuthorizer({ TAKOSUMI_CONTROL_DB: db },
     common.ownerAccountId, common.workspaceId);
+  // The authority entry creates both pinned profiles for each incoming
+  // request, but a profile check uses only one. Do not create a D1 session for
+  // the unselected pin. Keep this session local to the selected authority
+  // object; the entry constructs new objects for the next request.
+  let selectedPrimary: CloudflareWorkerEnv["TAKOSUMI_CONTROL_DB"];
   const options: CustomerRunnerOwnerOptions = {
-    db: storedOwnerDatabase(db), target, profileId: common.profileId, accountId,
+    get db() { return selectedPrimary ??= storedOwnerDatabase(db); },
+    target, profileId: common.profileId, accountId,
     imageName, instance: instance as CustomerCloudflareRunnerEnvPin["instance"],
     imagePolicy, canRunInWorkspace,
     ...(launchAuthority ? { launchAuthority } : {}),

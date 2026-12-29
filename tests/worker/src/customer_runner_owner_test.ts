@@ -608,7 +608,14 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
     executorId: target.executorId, imageDigest: target.imageDigest, accountId,
     imageName: "CustomerRunner", instance: "lite",
     serviceBindingName: "CUSTOMER_RUNNER_CLOUD_HOST", label: "Customer Cloudflare" };
-  const mainEnv = { TAKOSUMI_CONTROL_DB: f.db,
+  const primarySessions: string[] = [];
+  const sessionDb = Object.assign(Object.create(f.db) as typeof f.db, {
+    withSession(constraint: string) {
+      primarySessions.push(constraint);
+      return f.db;
+    },
+  });
+  const mainEnv = { TAKOSUMI_CONTROL_DB: sessionDb,
     TAKOSUMI_CONTROLLER_ARTIFACT_DIGEST: authority.controllerArtifact.digest,
     TAKOSUMI_RUNNER_ARTIFACT_DIGEST: authority.runnerArtifact.digest,
     TAKOSUMI_EXECUTOR_ARTIFACT_DIGEST: authority.executorArtifact.digest,
@@ -622,8 +629,14 @@ test("customer owner mints one SourceSync approval only from explicit persisted 
     sync: async () => {}, transaction: async (callback: (store: unknown) => unknown) => callback({}),
   } as unknown as Parameters<typeof ownerRunnerComposition>[2];
   const composed = ownerRunnerComposition(mainEnv, customerRunnerRegistrationsFor(mainEnv), receiptStorage);
+  expect(primarySessions).toEqual([]);
   const issued = await composed.connectionRunners![0]!.host.authorize(invocation, control);
   expect(issued.executionApproved && issued.spendingApproved).toBe(true);
+  expect(primarySessions).toContain("first-primary");
+  const afterFirstAuthorization = primarySessions.length;
+  expect((await composed.connectionRunners![0]!.host.authorize(invocation, control)).approvalId)
+    .toBe(issued.approvalId);
+  expect(primarySessions.length).toBeGreaterThan(afterFirstAuthorization);
   expect(JSON.stringify((await f.db.prepare("select * from customer_runner_task_approvals").all()).results))
     .not.toContain(leaseToken);
   expect((await writeD1CustomerRunnerApproval(f.options, host, invocation, control)).approvalId)

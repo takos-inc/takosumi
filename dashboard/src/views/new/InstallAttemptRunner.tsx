@@ -615,7 +615,6 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
                 <p role="status">{t("installStore.executionChecking")}</p>}>
                 {(review) => <>
                   <p>{t("installStore.runnerProfile")} · <bdi>{review().label}</bdi></p>
-                  <p>{t("installStore.runnerCustomerCost")}</p>
                   <p>{t("installStore.runnerCustomerApproval")}</p>
                 </>}
               </Show>

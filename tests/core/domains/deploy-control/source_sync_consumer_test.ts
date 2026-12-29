@@ -2069,6 +2069,10 @@ test("source_sync ignores guest-supplied payment reason", async () => {
 });
 
 test("source_sync setup reasons require trusted control provenance", () => {
+  const launch = { reason: "runner_launch_not_admitted" };
+  expect(sourceSyncPublicErrorCode(new OpenTofuControllerError("failed_precondition", "private", launch)))
+    .toBe("runner_rejected");
+  expect(sourceSyncPublicErrorCode(new OpenTofuRunnerExecutionError("guest", launch))).toBe("source_sync_failed");
   for (const reason of SOURCE_SYNC_GUIDANCE_REASONS) {
     expect(sourceSyncPublicErrorCode(new OpenTofuControllerError("failed_precondition", "private", { reason })))
       .toBe(reason);
