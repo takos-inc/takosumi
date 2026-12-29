@@ -341,6 +341,20 @@ test("a previous rehearsal revision cannot authorize a new automatic installatio
   expect(reviewedStoreCreation("staging", endpoint, previous)).toBeUndefined();
 });
 
+test("superseded app revisions confer no automatic creation authority in either environment", () => {
+  const prior = [
+    ["takos-git", "d7eff6650ed132358fdce83a70e66f496f21a0dc"],
+    ["takos-storage", "543a3ab2db2228888d760afd9d50770b95f4aaed"],
+    ["takos-office", "8bf5d493cbc3eb327b79011c73e18a32ac10181d"],
+    ["takos-drop", "87537c66bcf4335b3f79f6d06a3507294e2e87be"],
+  ] as const;
+  for (const [repo, ref] of prior) {
+    const source = { url: `https://github.com/takos-inc/${repo}`, ref, path: ".", modulePath: "deploy/takoform-edge-v2" };
+    expect(reviewedStoreCreation("staging", endpoint, source)).toBeUndefined();
+    expect(reviewedStoreCreation("production", "https://api.takoserver.com", source)).toBeUndefined();
+  }
+});
+
 test("stable modules are unique and bound to their own Host, immutable revision and budget", async () => {
   const releases = [...stableInstallReleases, ...stagingInstallReleases];
   expect(new Set(releases.map(r => r.listing)).size).toBe(releases.length);

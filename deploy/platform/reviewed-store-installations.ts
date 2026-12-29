@@ -9,11 +9,11 @@ export const stagingInstallReleases = [
     path: "deploy/takoform-edge-v2", commit: "35b0b86994d92173df57547668845a1696016887",
     maxAdditions: 32, resources: ["random_bytes", "tls_private_key", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_actor_namespace", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/takos-storage", git: "https://github.com/takos-inc/takos-storage",
-    path: "deploy/takoform-edge-v2", commit: "543a3ab2db2228888d760afd9d50770b95f4aaed",
+    path: "deploy/takoform-edge-v2", commit: "8f7b84dcc379512d00dd09cb2957f4551fbabed0",
     installerMcp: { definitionDigest: "sha256:ef0ad3579e6bfb4f71d0933a1d799472f87185825368e3659415eb1b31e69c57" },
     maxAdditions: 3, resources: ["random_bytes", "edge_object_bucket", "edge_worker"] },
   { listing: "tako/takos-office", git: "https://github.com/takos-inc/takos-office",
-    path: "deploy/takoform-edge-v2", commit: "8bf5d493cbc3eb327b79011c73e18a32ac10181d",
+    path: "deploy/takoform-edge-v2", commit: "bf73ca2b459e3b8d22a6c805a2a302915b4f3f0b",
     maxAdditions: 4, resources: ["random_bytes", "edge_object_bucket", "edge_worker"] },
   { listing: "tako/yurucommu", git: "https://github.com/takos-inc/yurucommu",
     path: "deploy/takoform-edge-v2", commit: "86677da7ec6ea96d13fe8905e1834c1735ceb0ff",
@@ -22,7 +22,7 @@ export const stagingInstallReleases = [
     path: "deploy/takoform-edge-v2", commit: "b43fe5321125abbc062dd59b0c842af258323ef8",
     maxAdditions: 12, resources: ["random_bytes", "edge_sqlite_database", "edge_sqlite_migration", "edge_kv_namespace", "edge_object_bucket", "edge_queue", "edge_worker", "edge_queue_consumer", "edge_cron_trigger"] },
   { listing: "tako/takos-git", git: "https://github.com/takos-inc/takos-git",
-    path: "deploy/takoform-edge-v2", commit: "d7eff6650ed132358fdce83a70e66f496f21a0dc",
+    path: "deploy/takoform-edge-v2", commit: "14d290c4823b027fa0eac8e9c807aadfc3782e19",
     installerMcp: { definitionDigest: "sha256:3d7c4699b11d2059db74d5a045cac5cd5ceb4b099afbd12cb5256fcf51c31a77" },
     // Actions and the custom domain default to disabled. Compatibility counts
     // their declarations, but only the default six additions can be created.
@@ -30,6 +30,12 @@ export const stagingInstallReleases = [
       edge_queue: 2, edge_actor_namespace: 2, edge_container: 1, edge_worker: 1,
       edge_custom_domain: 1, edge_cron_trigger: 1, edge_queue_consumer: 1 },
     maxAdditions: 6, resources: ["random_bytes", "edge_object_bucket", "edge_sqlite_database", "edge_worker", "edge_cron_trigger"] },
+  // Keep the corrected invocation policy in rehearsal until a new
+  // immutable release exists. The previous tag cannot authorize new installs.
+  { listing: "tako/takos-drop", git: "https://github.com/takos-inc/takos-drop",
+    path: "deploy/takoform-edge-v2", commit: "b431e3a86fe650e8e8c75f22b6c703b70343f63e",
+    installerMcp: { definitionDigest: "sha256:b9fe8e8ae7547a9de3c5119d19ee24028da1c64d4c4093296a6cdd0696a0c01d" },
+    maxAdditions: 6, resources: ["edge_worker", "edge_sqlite_database", "edge_sqlite_migration", "random_bytes", "edge_object_bucket"] },
   { listing: "tako/vega-editor", git: "https://github.com/takos-inc/vega-editor",
     path: "deploy/takoform-edge-v2", commit: "f655c06aa33937144f51332b5b4ea9e9806c3260",
     maxAdditions: 1, resources: ["edge_worker"] },
@@ -51,7 +57,6 @@ const dataResources = ["edge_worker", "edge_sqlite_database", "edge_sqlite_migra
 const profiles = {
   static: { maxAdditions: 1, resources: ["edge_worker"] },
   data: { maxAdditions: 5, resources: dataResources },
-  files: { maxAdditions: 6, resources: [...dataResources, "edge_object_bucket"] },
   schedule: { maxAdditions: 6, resources: [...dataResources, "edge_cron_trigger"] },
 } as const;
 
@@ -85,8 +90,6 @@ const stableReviews = [
   ["swagger-editor", "swagger-editor", "v2.0.0", "6739e5705e9ecc1cefafbc49a78a4e661e483e22", "static"],
   ["takos-analytics", "takos-analytics", "v0.2.0", "ad3edba32c73d20ea1e29b0143657e61c3ac9f13", "data",
     "sha256:cf6268aabf1cf5472a25aa71dd6852c53c03ee120d5cc7aff935bc6f64e23572"],
-  ["takos-drop", "takos-drop", "v0.3.0", "87537c66bcf4335b3f79f6d06a3507294e2e87be", "files",
-    "sha256:b9fe8e8ae7547a9de3c5119d19ee24028da1c64d4c4093296a6cdd0696a0c01d"],
   ["takos-forms", "takos-forms", "v0.2.0", "28ac5f610cdca58631f8091ca2d833f63c3fbdaa", "data",
     "sha256:5985d2e69ff1379f9234166113617761457c270858ef00de28f3b5aa9efc4fdb"],
   ["takos-links", "takos-links", "v0.3.0", "1d62aee552fd92bce5a3568e57f2de6abd54ebbb", "data",

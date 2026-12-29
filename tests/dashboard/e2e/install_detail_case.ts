@@ -4657,7 +4657,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
     const candidate = { slug: "yurucommu", title: "Yurucommu", tag: "", withMcp: false,
       commit: "86677da7ec6ea96d13fe8905e1834c1735ceb0ff" };
     const storage = { slug: "takos-storage", title: "Takos Storage", tag: "", withMcp: true,
-      commit: "543a3ab2db2228888d760afd9d50770b95f4aaed" };
+      commit: "8f7b84dcc379512d00dd09cb2957f4551fbabed0" };
     const beepbox = { slug: "beepbox", title: "BeepBox", tag: "v2.0.0", withMcp: false,
       commit: "05403aceb4c81df39254204cbad820982f3e8e90" };
     const notes = { slug: "takos-notes", title: "Takos Notes", tag: "v0.3.0", withMcp: true,
@@ -4666,6 +4666,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       { scenario: "candidate", ...candidate }, { scenario: "stable", ...beepbox },
       ...(reviewedBuild ? [
         { scenario: "installer MCP", ...storage }, { scenario: "stable MCP", ...notes },
+        { scenario: "reviewed Drop", slug: "takos-drop", title: "Takos Drop", tag: "", withMcp: true,
+          commit: "b431e3a86fe650e8e8c75f22b6c703b70343f63e" },
         { scenario: "different tag", ...beepbox }, { scenario: "retagged", ...beepbox },
         { scenario: "retagged MCP", ...notes },
       ] : []),

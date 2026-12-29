@@ -12,11 +12,12 @@ const listing = { base, listingId: "tako/takos" };
 test("only the reviewed staging modules offer their immutable Edge v2 candidates", () => {
   const approved = [
     ["tako/takos", "https://github.com/takos-inc/takos", "deploy/takoform-edge-v2", "35b0b86994d92173df57547668845a1696016887"],
-    ["tako/takos-storage", "https://github.com/takos-inc/takos-storage", "deploy/takoform-edge-v2", "543a3ab2db2228888d760afd9d50770b95f4aaed"],
-    ["tako/takos-office", "https://github.com/takos-inc/takos-office", "deploy/takoform-edge-v2", "8bf5d493cbc3eb327b79011c73e18a32ac10181d"],
+    ["tako/takos-storage", "https://github.com/takos-inc/takos-storage", "deploy/takoform-edge-v2", "8f7b84dcc379512d00dd09cb2957f4551fbabed0"],
+    ["tako/takos-office", "https://github.com/takos-inc/takos-office", "deploy/takoform-edge-v2", "bf73ca2b459e3b8d22a6c805a2a302915b4f3f0b"],
     ["tako/yurucommu", "https://github.com/takos-inc/yurucommu", "deploy/takoform-edge-v2", "86677da7ec6ea96d13fe8905e1834c1735ceb0ff"],
     ["tako/yurumeet", "https://github.com/takos-inc/yurumeet", "deploy/takoform-edge-v2", "b43fe5321125abbc062dd59b0c842af258323ef8"],
-    ["tako/takos-git", "https://github.com/takos-inc/takos-git", "deploy/takoform-edge-v2", "d7eff6650ed132358fdce83a70e66f496f21a0dc"],
+    ["tako/takos-git", "https://github.com/takos-inc/takos-git", "deploy/takoform-edge-v2", "14d290c4823b027fa0eac8e9c807aadfc3782e19"],
+    ["tako/takos-drop", "https://github.com/takos-inc/takos-drop", "deploy/takoform-edge-v2", "b431e3a86fe650e8e8c75f22b6c703b70343f63e"],
     ["tako/vega-editor", "https://github.com/takos-inc/vega-editor", "deploy/takoform-edge-v2", "f655c06aa33937144f51332b5b4ea9e9806c3260"],
     ["tako/homer", "https://github.com/takos-inc/homer", "deploy/takoform-edge-v2", "005492eaf5670716357d2330549dad9413c1f09c"],
     ["tako/vyline", "https://github.com/takos-inc/vyline", "deploy/takoform-edge-v2", "1b9ef1a3fd94c828a16961dc06f5fb2c3b2b9d35"],
@@ -25,7 +26,7 @@ test("only the reviewed staging modules offer their immutable Edge v2 candidates
   expect(JSON.parse(config!).candidates).toHaveLength(approved.length);
   for (const [listingId, repository, root, commit] of approved) {
     expect(storeCandidate(config, origin, { base, listingId }, repository, root, ".")).toEqual({
-      commit, installerMcp: listingId === "tako/takos-storage" || listingId === "tako/takos-git",
+      commit, installerMcp: ["tako/takos-storage", "tako/takos-git", "tako/takos-drop"].includes(listingId),
     });
     expect(storeCandidate(config, origin, { base, listingId }, repository, "deploy/takoform-edge-v1", ".")).toBeUndefined();
   }
