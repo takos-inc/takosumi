@@ -389,6 +389,53 @@ export function registerWebBillingCase(mode: string): void {
       });
     }
 
+    test("a connection loss after setup and a reload both reuse the same registration without charging", async ({ page }) => {
+      await discovery(page);
+      const setupRequestId = "10000000-0000-4000-8000-000000000001";
+      const calls: Record<string, unknown>[] = [];
+      let unavailable = true;
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        if (route.request().method() === "GET") return route.fulfill({ json: {
+          kind: "state", plan: plan({ state: "current", basePaidMicros: 2_000_000, maximumMicros: 12_000_000,
+            active: { management: true, runtime: false }, available: [], canRegisterPayment: true }),
+        } });
+        const command = route.request().postDataJSON();
+        calls.push(command);
+        if (command.kind === "payment-confirm")
+          return route.fulfill({ json: { kind: "accepted", action: "payment-confirm" } });
+        if (command.kind === "payment-review") {
+          if (unavailable) return route.fulfill({ status: 503, json: { code: "unavailable" } });
+          return route.fulfill({ json: { kind: "payment-review", charge: null, review } });
+        }
+        return route.fulfill({ status: 409 });
+      });
+      await page.goto("/account/usage");
+      const panel = page.getByTestId("web-billing");
+      await expect(panel.getByText("$12.00")).toBeVisible();
+      await page.evaluate(requestId => sessionStorage.setItem("takosumi.web-billing.payment.v1", JSON.stringify({
+        subject: "sub_portable_e2e", expiresAt: Date.now() + 15 * 60_000, change: true, requestId,
+      })), setupRequestId);
+      await page.goto("/account/usage?payment=complete");
+      await expect(panel.getByRole("alert")).toBeVisible();
+      const resume = panel.getByRole("button", { name: "カード登録を確認" });
+      await expect(resume).toBeEnabled();
+      unavailable = false;
+      await page.reload();
+      await resume.click();
+      await expect(panel.getByRole("button", { name: "カードを変更", exact: true })).toBeVisible();
+      await page.reload();
+      await resume.click();
+      await expect(panel.getByRole("button", { name: "カードを変更", exact: true })).toBeVisible();
+      await panel.getByRole("button", { name: "戻る", exact: true }).click();
+      await expect(resume).toHaveCount(0);
+      await page.reload();
+      await expect(panel.getByText("$12.00")).toBeVisible();
+      await expect(resume).toHaveCount(0);
+      expect(calls).toEqual(Array.from({ length: 3 }, () => [
+        { kind: "payment-confirm", requestId: setupRequestId }, { kind: "payment-review", setupRequestId },
+      ]).flat());
+    });
+
     test("the current card may retry one exact decline but never an unresolved payment", async ({ page }) => {
       await discovery(page);
       const calls: Record<string, unknown>[] = [];

@@ -190,6 +190,18 @@ export default function WebBillingPanel(props: {
   });
   onCleanup(() => { alive = false; clearTimeout(settlementCheck); });
 
+  function discardSetup() {
+    try { sessionStorage.removeItem(PAYMENT_KEY); } catch { /* optional tab state */ }
+    setPaymentPendingId(undefined);
+    setChangingCard(false);
+  }
+
+  function dismissPaymentReview() {
+    setPaymentReview(undefined);
+    setError(undefined);
+    if (changingCard()) discardSetup();
+  }
+
   async function confirmPayment(requestId: string, initial = false) {
     if (busy() || !alive || !stillCurrent()) return false;
     setBusy(true);
@@ -200,8 +212,9 @@ export default function WebBillingPanel(props: {
         throw new WebBillingError(503, "invalid_response");
       }
       if (!alive || !stillCurrent()) return false;
-      try { sessionStorage.removeItem(PAYMENT_KEY); } catch { /* optional tab state */ }
-      setPaymentPendingId(undefined);
+      // For a replacement, retain this scoped reference until the owner
+      // cancels or the Host accepts the change. A review can expire or fail.
+      if (!changingCard()) discardSetup();
       setError(undefined);
       confirmed = true;
     } catch (reason) {
@@ -229,10 +242,7 @@ export default function WebBillingPanel(props: {
       setCancelChoice(undefined);
       if (reply.plan.state !== "pending") settlementReads = 0;
       checkSettlement();
-      if (reply.plan.hasPaymentMethod && !changingCard()) {
-        try { sessionStorage.removeItem(PAYMENT_KEY); } catch { /* optional tab state */ }
-        setPaymentPendingId(undefined);
-      }
+      if (reply.plan.hasPaymentMethod && !changingCard()) discardSetup();
       setAbsent(false);
       props.onAvailability?.(true);
       if (reply.plan.active.runtime) void readResumeOptions();
@@ -346,7 +356,10 @@ export default function WebBillingPanel(props: {
     try {
       const reply = await webBillingRequest(command);
       if (reply.kind !== "accepted" || reply.action !== command.kind) throw new WebBillingError(503, "invalid_response");
-      if (changingOnly && alive && stillCurrent()) setCardUpdated(true);
+      if (command.kind === "payment-apply" && alive && stillCurrent()) {
+        if (command.setupRequestId !== null) discardSetup();
+        if (changingOnly) setCardUpdated(true);
+      }
     } catch (reason) {
       if (alive) setError(errorKey(reason));
     } finally {
@@ -544,7 +557,7 @@ export default function WebBillingPanel(props: {
                 </>)}</Show>
                 <div class="web-billing-actions">
                   <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}
-                    onClick={() => setPaymentReview(undefined)}>{t("billing.web.keep")}</button>
+                    onClick={dismissPaymentReview}>{t("billing.web.keep")}</button>
                   <button type="button" class="tg-btn tg-btn-primary" disabled={busy()}
                     onClick={() => void mutate({ kind: "payment-apply", setupRequestId: decision().setupRequestId, review: decision().review })}>
                     {decision().charge ? t("billing.web.pay", { amount: money(decision().charge!.amount) }) : t("billing.web.useCard")}
@@ -553,8 +566,14 @@ export default function WebBillingPanel(props: {
               </div>
             )}</Show>
             <Show when={!paymentReview() && changingCard() && paymentPendingId()}>{requestId => (
-              <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}
-                onClick={() => void finishCardChange(requestId())}>{t("billing.web.paymentConfirm")}</button>
+              <div class="web-billing-actions">
+                <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}
+                  onClick={dismissPaymentReview}>{t("billing.web.keep")}</button>
+                <Show when={current().state === "current" || current().state === "failed"}>
+                  <button type="button" class="tg-btn tg-btn-primary" disabled={busy()}
+                    onClick={() => void finishCardChange(requestId())}>{t("billing.web.paymentConfirm")}</button>
+                </Show>
+              </div>
             )}</Show>
             <Show when={current().state === "action-required"}>
               <div class="web-billing-payment">
@@ -564,7 +583,7 @@ export default function WebBillingPanel(props: {
                   rel="noopener noreferrer">{t("billing.web.paymentFallback")}</a>
               </div>
             </Show>
-            <Show when={current().state === "failed" && !paymentReview()}>
+            <Show when={current().state === "failed" && !paymentReview() && !changingCard()}>
               <div class="web-billing-payment">
                 <strong>{t("billing.web.paymentAttention")}</strong>
                 <p>{t("billing.web.paymentAttentionNote")}</p>
@@ -587,7 +606,7 @@ export default function WebBillingPanel(props: {
               <details class="web-billing-details">
                 <summary>{t("billing.web.activeServices")}<ChevronDown size={17} aria-hidden="true" /></summary>
                 <div class="web-billing-services">
-                  <Show when={current().state === "current" && current().canRegisterPayment && current().checkoutOrigin && !cancelChoice() && !quote()}>
+                  <Show when={current().state === "current" && current().canRegisterPayment && current().checkoutOrigin && !changingCard() && !cancelChoice() && !quote()}>
                     <button type="button" class="tg-btn tg-btn-secondary web-billing-change" disabled={busy() || loading()}
                       onClick={() => void setupPayment(false)}>{t("billing.web.changeCard")}</button>
                   </Show>
