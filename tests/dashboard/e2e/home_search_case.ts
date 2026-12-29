@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
-import { PORTABLE_APPS } from "./fixture-data.ts";
+import { PORTABLE_APPS, portableCapsule, portableCapsuleApp } from "./fixture-data.ts";
 
 function app(id: string, name: string) {
   return { ...PORTABLE_APPS[0], capsuleId: id, name, displayName: name, screens: [] };
@@ -41,6 +41,92 @@ async function emptyUnfinishedHistory(page: Page): Promise<void> {
 export function registerHomeSearchCases(mode: string): void {
   test.describe("Home server search", () => {
     test.skip(mode !== "portable", "synthetic account fixtures; no live account reads");
+
+    test("mixed launcher leads with usable apps and labels the remaining records without hiding them", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const rows = [
+        { ...app("chat", "Yurucommu"), screens: [{ interfaceId: "chat-home", url: "https://apps.example.test/chat" }] },
+        { ...app("manage", "Takosumi management"), primaryAction: "view_resources" },
+        ...Array.from({ length: 4 }, (_, index) => ({
+          ...app(`cloud_${index}`, `Cloud ${index + 1}`), state: "needs_attention", primaryAction: "fix_connection",
+        })),
+        { ...app("sign_in", "Old sign-in"), state: "needs_attention", primaryAction: "none", signInIssue: "issuer_changed" },
+      ];
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/"))
+          writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route => {
+        const q = new URL(route.request().url()).searchParams.get("q")?.toLowerCase() ?? "";
+        return route.fulfill({ json: { projection: "home", apps: rows.filter(row => row.name.toLowerCase().includes(q)),
+          ...(q ? { appliedQuery: q } : {}) } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      const tiles = home.getByTestId("home-app");
+      await expect(tiles).toHaveCount(7);
+      await expect(tiles.first()).toHaveAttribute("data-capsule-id", "chat");
+      await expect(tiles.first()).toHaveAttribute("data-app-opens", "true");
+      const group = home.getByTestId("home-other-group");
+      await expect(group.getByRole("heading", { name: "Manage or review · 6" })).toBeVisible();
+      await expect(home.locator('[data-capsule-id="manage"]')).toContainText("Management only");
+      await expect(home.locator('[data-capsule-id="cloud_0"]')).toContainText("Check cloud connection");
+      await expect(home.locator('[data-capsule-id="sign_in"]')).toContainText("Check sign-in");
+      await expect.poll(async () => {
+        const first = await tiles.first().boundingBox();
+        const heading = await group.boundingBox();
+        const other = await home.locator('[data-capsule-id="manage"]').boundingBox();
+        return Boolean(first && heading && other && first.y + first.height <= heading.y && heading.y + heading.height <= other.y);
+      }).toBe(true);
+      const search = home.getByRole("searchbox", { name: "Search your apps" });
+      await search.fill("Cloud");
+      await expect(tiles).toHaveCount(4);
+      await expect(group).toHaveCount(0);
+      await search.fill("Yurucommu");
+      await expect(tiles).toHaveCount(1);
+      await expect(group).toHaveCount(0);
+      await search.fill("");
+      await expect(tiles).toHaveCount(7);
+      await home.getByRole("button", { name: "Manage apps" }).click();
+      await expect(tiles).toHaveCount(7);
+      await expect(group).toBeVisible();
+      await expect(tiles.first().locator(".av-tile")).toHaveAttribute("href", "/apps/chat");
+      expect(writes).toEqual([]);
+    });
+
+    test("a verified safe failed update moves into the usable group without losing keyboard focus", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const old = { ...app("cap_repository_office", "Office with failed update"), state: "needs_attention",
+        primaryAction: "retry", screens: [{ interfaceId: "office-home", url: "https://apps.example.test/office" }] };
+      const healthy = { ...app("healthy", "Healthy app"),
+        screens: [{ interfaceId: "healthy-home", url: "https://apps.example.test/healthy" }] };
+      let release!: () => void;
+      const detailAllowed = new Promise<void>(resolve => { release = resolve; });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: [old, healthy] } }));
+      await page.route(url => url.pathname === "/api/v1/capsules/cap_repository_office/app", async route => {
+        await detailAllowed;
+        const capsule = portableCapsule("cap_repository_office")!;
+        return route.fulfill({ json: { app: {
+          ...portableCapsuleApp(capsule), state: "needs_attention", primaryAction: "retry", viewerRole: "owner",
+          latestRun: { id: "run-update", type: "apply", status: "failed", createdAt: "2026-12-21T00:00:00Z" },
+          problems: [{ code: "run_failed", severity: "error", runType: "apply", runId: "run-update", errorCode: "provider_apply_failed" }],
+        } } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.getByTestId("home-apps");
+      const tile = home.locator('[data-capsule-id="cap_repository_office"] .av-tile');
+      await expect(tile).toBeVisible();
+      await expect(tile).toHaveAttribute("href", "/apps/cap_repository_office#attention");
+      await tile.focus();
+      release();
+      await expect(home.getByTestId("home-app").first()).toHaveAttribute("data-capsule-id", "healthy");
+      await expect(tile).toHaveAttribute("data-open-route", /.+/u);
+      await expect(tile).toBeFocused();
+      await expect(home.getByTestId("home-other-group")).toHaveCount(0);
+    });
 
     test("Manage finds only reverified owner initial installs on request, across account pages", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));

@@ -640,15 +640,28 @@
 }
 .av-home-grid {
   --home-row-height: 11.5rem;
+  --home-group-height: 2.5rem;
+  --home-group-extra: 0px;
   grid-auto-rows: var(--home-row-height);
   /* Natural height on first paint. Virtual rows keep the same dimensions
      as the visible ones, even when text is enlarged without a resize. */
-  height: calc(var(--home-row-count) * (var(--home-row-height) + var(--home-row-gap)) - var(--home-row-gap));
+  height: calc(var(--home-row-count) * (var(--home-row-height) + var(--home-row-gap)) - var(--home-row-gap) + var(--home-group-extra));
   padding-block: 0;
   align-content: start;
   overflow-anchor: none;
 }
 .av-home-grid > li { align-items: stretch; }
+.av-home-grid > .av-home-group {
+  justify-content: flex-start;
+  align-items: flex-end;
+  border-bottom: 1px solid var(--tg-line-subtle);
+  color: var(--tg-fg-muted);
+}
+.av-home-group h2 {
+  margin: 0 0 var(--tg-s-1);
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+}
 .av-home-loading { text-align: center; color: var(--tg-fg-muted); }
 .av-home-toolbar {
   display: flex;

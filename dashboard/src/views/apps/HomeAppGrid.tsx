@@ -9,6 +9,9 @@ export default function HomeAppGrid(props: {
   readonly apps: readonly HomeApp[];
   readonly installations: readonly HomeInstallation[];
   readonly labelId: string;
+  /** Index of the first nonlaunchable app, only when both groups are present. */
+  readonly secondaryStart?: number;
+  readonly secondaryLabel?: string;
   readonly restoreId?: string;
   readonly render: (app: Accessor<HomeApp>, position: Position) => JSX.Element;
   readonly renderInstallation: (activity: Accessor<HomeInstallation>, position: Position) => JSX.Element;
@@ -22,6 +25,7 @@ export default function HomeAppGrid(props: {
   // virtualizing the installed apps and fetching screens for visible apps only.
   const leading = () => props.installations.length;
   const count = () => leading() + props.apps.length;
+  const boundary = () => props.secondaryStart === undefined ? undefined : leading() + props.secondaryStart;
   const visible = createMemo(() => props.apps.slice(
     Math.max(0, viewport().start - leading()), Math.max(0, viewport().end - leading()),
   ), [], {
@@ -39,13 +43,33 @@ export default function HomeAppGrid(props: {
   });
   // CSS handles the first frame. A guessed single column makes a long list
   // temporarily taller than the actual grid and corrupts Back scroll offsets.
-  const position = (index: number): JSX.CSSProperties => !viewport().columns ? {} : ({
-    "grid-row": Math.floor(index / viewport().columns) + 1,
-    "grid-column": index % viewport().columns + 1,
-  });
+  const position = (index: number): JSX.CSSProperties => {
+    const { columns } = viewport();
+    if (!columns) return {};
+    const split = boundary();
+    if (split !== undefined && index >= split) {
+      const after = index - split;
+      return {
+        "grid-row": Math.ceil(split / columns) + 2 + Math.floor(after / columns),
+        "grid-column": after % columns + 1,
+      };
+    }
+    return { "grid-row": Math.floor(index / columns) + 1, "grid-column": index % columns + 1 };
+  };
   const layout = (): JSX.CSSProperties => {
     const { columns } = viewport();
     if (!columns) return {};
+    const split = boundary();
+    if (split !== undefined) {
+      const beforeRows = Math.ceil(split / columns);
+      const afterRows = Math.ceil((count() - split) / columns);
+      return {
+        "--home-row-count": beforeRows + afterRows,
+        "--home-group-extra": "calc(var(--home-group-height) + var(--home-row-gap))",
+        "grid-template-columns": `repeat(${columns}, minmax(0, 1fr))`,
+        "grid-template-rows": `repeat(${beforeRows}, var(--home-row-height)) var(--home-group-height) repeat(${afterRows}, var(--home-row-height))`,
+      };
+    }
     // Let CSS size rows in rem. A saved pixel height prevents ResizeObserver
     // from seeing text-size changes when the viewport width stays the same.
     return {
@@ -53,7 +77,7 @@ export default function HomeAppGrid(props: {
       "grid-template-columns": `repeat(${columns}, minmax(0, 1fr))`,
     };
   };
-  type GridMetrics = { readonly columns: number; readonly pitch: number };
+  type GridMetrics = { readonly columns: number; readonly pitch: number; readonly groupPitch: number };
   let frame = 0;
   let measuredWidth = 0;
   let cachedMetrics: GridMetrics | undefined;
@@ -74,7 +98,9 @@ export default function HomeAppGrid(props: {
     const columns = Math.max(1, Math.floor((width + columnGap) / (minimum + columnGap)));
     const pitch = parseFloat(css.gridAutoRows) + (parseFloat(css.rowGap) || 0);
     if (!Number.isFinite(pitch) || pitch <= 0) return undefined;
-    return { columns, pitch };
+    const groupHeight = parseFloat(css.getPropertyValue("--home-group-height")) *
+      (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+    return { columns, pitch, groupPitch: groupHeight + (parseFloat(css.rowGap) || 0) };
   }
   function measure(recomputeMetrics = false) {
     frame = 0;
@@ -85,15 +111,28 @@ export default function HomeAppGrid(props: {
       metricsDirty = false;
     }
     if (!cachedMetrics) return;
-    const { columns, pitch } = cachedMetrics;
+    const { columns, pitch, groupPitch } = cachedMetrics;
     const top = grid.getBoundingClientRect().top;
-    const firstRow = Math.max(0, Math.floor(-top / pitch) - 2);
-    const lastRow = Math.max(firstRow + 1, Math.ceil((innerHeight - top) / pitch) + 2);
-    const start = Math.min(firstRow * columns, Math.max(0, Math.floor((count() - 1) / columns) * columns));
+    const split = boundary();
+    const beforeRows = split === undefined ? 0 : Math.ceil(split / columns);
+    const rowAt = (y: number) => {
+      if (split === undefined || y < beforeRows * pitch) return Math.floor(y / pitch);
+      if (y < beforeRows * pitch + groupPitch) return beforeRows;
+      return beforeRows + 1 + Math.floor((y - beforeRows * pitch - groupPitch) / pitch);
+    };
+    const indexAt = (row: number) => split === undefined || row < beforeRows
+      ? row * columns
+      : split + Math.max(0, row - beforeRows - 1) * columns;
+    const firstRow = Math.max(0, rowAt(-top) - 2);
+    const lastRow = Math.max(firstRow + 1, rowAt(innerHeight - top) + 3);
+    const lastStart = split === undefined
+      ? Math.max(0, Math.floor((count() - 1) / columns) * columns)
+      : split + Math.max(0, Math.floor((count() - split - 1) / columns) * columns);
+    const start = Math.min(indexAt(firstRow), lastStart);
     // Cache viewport capacity, not the number of items already present.
     // A new app can fill a spare cell before the next measurement, even
     // when replacing a pending tile leaves the grid height unchanged.
-    const end = lastRow * columns;
+    const end = indexAt(lastRow);
     setViewport((old) => old.start === start && old.end === end && old.columns === columns
       ? old
       : { start, end, columns });
@@ -134,7 +173,7 @@ export default function HomeAppGrid(props: {
       cancelAnimationFrame(frame);
     });
   });
-  createEffect(() => { count(); schedule(); });
+  createEffect(() => { count(); boundary(); scheduleLayout(); });
   createEffect(() => { const apps = visible(); untrack(() => props.onVisible(apps)); });
   return <ul ref={grid} class="av-launcher av-home-grid" aria-labelledby={props.labelId}
     style={layout()} onFocusIn={focusChanged} onFocusOut={() => queueMicrotask(focusChanged)}>
@@ -148,7 +187,15 @@ export default function HomeAppGrid(props: {
     <For each={rendered().map(app => app.id)}>
       {(id) => (
         <Show when={props.apps[positions().get(id) ?? -1]}>
-          {(app) => props.render(app, () => position(leading() + (positions().get(id) ?? 0)))}
+          {(app) => <>
+            <Show when={boundary() !== undefined && viewport().columns > 0 && props.apps[props.secondaryStart!]?.id === id}>
+              <li class="av-home-group" data-testid="home-other-group"
+                style={{ "grid-row": Math.ceil(boundary()! / viewport().columns) + 1, "grid-column": "1 / -1" }}>
+                <h2>{props.secondaryLabel}</h2>
+              </li>
+            </Show>
+            {props.render(app, () => position(leading() + (positions().get(id) ?? 0)))}
+          </>}
         </Show>
       )}
     </For>

@@ -460,6 +460,19 @@ function Inner(props: { readonly subject: string }) {
     if (home.loading || home.error) return wasShown;
     return Boolean(firstPage() && (apps().length > 0 || cursor()));
   }, false);
+  const groupedApps = createMemo(() => {
+    const launchable: HomeApp[] = [];
+    const other: HomeApp[] = [];
+    for (const app of matches()) {
+      const detail = app.needsScreenRead ? readScreenDetail(app.id) : undefined;
+      (homeAppOpens(detail ? { ...app, ...detail } : app) ? launchable : other).push(app);
+    }
+    return {
+      apps: [...launchable, ...other],
+      secondaryStart: launchable.length && other.length ? launchable.length : undefined,
+      otherCount: other.length,
+    };
+  });
   let searchInput: HTMLInputElement | undefined;
   let composing = false;
   function clearSearch() { setQuery(""); searchInput?.focus(); }
@@ -603,7 +616,9 @@ function Inner(props: { readonly subject: string }) {
                 <Show when={openingName()}>{(name) => t("apps.openingManagement", { name: name() })}</Show>
               </span>
               <HomeAppGrid
-                apps={matches()} installations={[]} labelId={titleId}
+                apps={groupedApps().apps} installations={[]} labelId={titleId}
+                secondaryStart={groupedApps().secondaryStart}
+                secondaryLabel={t("apps.sectionOther", { n: groupedApps().otherCount })}
                 restoreId={restoreFocus()?.capsuleId}
                 onVisible={handleVisibleApps}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
@@ -866,7 +881,10 @@ function HomeAppTile(props: {
     }
     return STATE_MARK[props.app.state] ?? (managementOnly()
       ? { label: "apps.state.managementOnly", kind: "quiet" }
-      : undefined);
+      : !route() && props.app.state === "ready"
+        ? { label: props.app.screenReadComplete && !props.app.screensFailed
+          ? "apps.state.noScreen" as const : "apps.state.screenPending" as const, kind: "quiet" as MarkKind }
+        : undefined);
   };
   const shared = () => props.app.role === "member";
   const owner = () => props.app.ownerDisplayName?.trim();
