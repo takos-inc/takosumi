@@ -209,7 +209,7 @@ export function registerWebBillingCase(mode: string): void {
       }));
       const panel = page.getByTestId("web-billing");
       await expect(panel.getByRole("checkbox", { name: "アプリの稼働" })).toBeChecked();
-      await expect(panel.getByRole("link", { name: "インストールに戻る" })).toBeVisible();
+      await expect(panel.getByRole("button", { name: "インストールに戻る", exact: true })).toBeVisible();
       await panel.getByText("従量料金の内訳（1項目）").click();
       await expect(panel.getByText("100万回")).toBeVisible();
       expect(commands).toHaveLength(0);
@@ -233,7 +233,7 @@ export function registerWebBillingCase(mode: string): void {
       await page.getByRole("link", { name: "Cancel" }).click();
       await expect(panel.getByRole("checkbox", { name: "アプリの稼働" })).toBeChecked();
       await expect(panel.getByLabel("月間の合計上限（USD）")).toHaveValue("24.00");
-      await expect(panel.getByRole("link", { name: "インストールに戻る" })).toBeVisible();
+      await expect(panel.getByRole("button", { name: "インストールに戻る", exact: true })).toBeVisible();
       expect(commands.map(command => command.kind)).toEqual(["payment"]);
       await panel.getByRole("button", { name: "支払い方法を登録" }).click();
       const beforeReturn = stateReads;
@@ -242,19 +242,95 @@ export function registerWebBillingCase(mode: string): void {
       await expect(panel.getByRole("button", { name: "この内容で契約" })).toBeEnabled();
       await expect(panel.getByText("$24.00")).toBeVisible();
       await expect(panel.getByRole("button", { name: "料金を確認" })).toHaveCount(0);
-      await expect(panel.getByRole("link", { name: "インストールに戻る" })).toBeVisible();
+      await expect(panel.getByRole("button", { name: "インストールに戻る", exact: true })).toBeVisible();
       await panel.getByRole("button", { name: "選び直す" }).click();
       await expect(panel.getByRole("checkbox", { name: "アプリの稼働" })).toBeChecked();
       await expect(panel.getByLabel("月間の合計上限（USD）")).toHaveValue("24.00");
       await expect(panel.getByRole("button", { name: "支払い方法を登録" })).toHaveCount(0);
       await expect(panel.getByRole("button", { name: "料金を確認" })).toBeVisible();
-      await expect(panel.getByRole("link", { name: "インストールに戻る" })).toBeVisible();
+      await expect(panel.getByRole("button", { name: "インストールに戻る", exact: true })).toBeVisible();
       expect(commands.map(command => command.kind)).toEqual(["payment", "payment", "payment-confirm", "quote"]);
       expect(commands[2]?.requestId).toBe(commands[1]?.requestId);
       expect(commands[3]).toMatchObject({ maximumMicros: 24_000_000, services: ["runtime"] });
       expect(commands[3]?.requestId).not.toBe(commands[2]?.requestId);
       expect(stateReads - beforeReturn).toBe(1);
       expect(new URL(page.url()).searchParams.has("payment")).toBe(false);
+    });
+
+    test("checkout can return to the original space after a different selection, with a fresh access check", async ({ page }) => {
+      await discovery(page);
+      const commands: string[] = [];
+      const lookups: string[] = [];
+      let allowed = false;
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        const request = route.request();
+        if (request.method() === "GET") return route.fulfill({ json: { kind: "state", plan: plan() } });
+        commands.push(request.postDataJSON().kind);
+        return route.fulfill({ status: 400 });
+      });
+      await page.route(url => url.pathname.endsWith("/workspaces/ws_alpha"), route => {
+        lookups.push(route.request().method());
+        return allowed
+          ? route.fulfill({ json: { workspace: { id: "ws_alpha", displayName: "Alpha" } } })
+          : route.fulfill({ status: 403, json: { code: "forbidden" } });
+      });
+      await page.goto("/account/usage");
+      await expect(page.getByTestId("web-billing").getByRole("button", { name: "料金を確認" })).toBeVisible();
+      await page.evaluate(() => {
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_other");
+        sessionStorage.setItem("takosumi.installBillingReturn.v1", JSON.stringify({
+          subject: "sub_portable_e2e", accountId: "sub_portable_e2e", workspaceId: "ws_alpha",
+          path: "/new?git=https%3A%2F%2Fgithub.com%2Fexample%2Ffixture.git&path=deploy%2Fapp",
+          until: Date.now() + 20 * 60_000,
+        }));
+      });
+      await page.goto("/account/usage?payment=cancelled");
+      const panel = page.getByTestId("web-billing");
+      const back = panel.getByRole("button", { name: "元のスペースでインストールに戻る" });
+      await expect(back).toBeVisible();
+      expect(lookups).toEqual([]);
+      await back.click();
+      await expect(panel.getByRole("alert")).toContainText("元のスペース");
+      await expect(page).toHaveURL(/\/account\/usage$/u);
+      expect(await page.evaluate(() => localStorage.getItem("takosumi.currentWorkspaceId"))).not.toBe("ws_alpha");
+      // The account shell can also clear the stored selection while the user is away.
+      await page.evaluate(() => localStorage.removeItem("takosumi.currentWorkspaceId"));
+      await page.reload();
+      const resume = panel.getByRole("button", { name: "インストールに戻る", exact: true });
+      await resume.click();
+      await expect(panel.getByRole("alert")).toContainText("元のスペース");
+      await expect(page).toHaveURL(/\/account\/usage$/u);
+      expect(lookups).toEqual(["GET", "GET"]);
+      allowed = true;
+      await resume.click();
+      await expect(page).toHaveURL(/\/new\?git=.*fixture\.git&path=deploy%2Fapp$/u);
+      expect(await page.evaluate(() => sessionStorage.getItem("takosumi.installBillingReturn.v1"))).toBeNull();
+      expect(lookups.slice(0, 3)).toEqual(["GET", "GET", "GET"]);
+      expect(commands).toEqual([]);
+    });
+
+    test("a draft belonging to another billing account cannot confirm a card on return", async ({ page }) => {
+      await discovery(page);
+      const commands: string[] = [];
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        const request = route.request();
+        if (request.method() === "GET") return route.fulfill({ json: { kind: "state",
+          plan: plan({ hasPaymentMethod: false, canRegisterPayment: true }) } });
+        commands.push(request.postDataJSON().kind);
+        return route.fulfill({ status: 409 });
+      });
+      await page.goto("/account/usage");
+      const panel = page.getByTestId("web-billing");
+      await expect(panel.getByRole("button", { name: "支払い方法を登録" })).toBeVisible();
+      await page.evaluate(() => sessionStorage.setItem("takosumi.web-billing.payment.v1", JSON.stringify({
+        subject: "sub_portable_e2e", accountId: "another-account", expiresAt: Date.now() + 12 * 60_000,
+        requestId: crypto.randomUUID(), quoteRequestId: crypto.randomUUID(), selected: ["runtime"], maximum: "24.00",
+      })));
+      await page.goto("/account/usage?payment=complete");
+      await expect(panel.getByRole("button", { name: "支払い方法を登録" })).toBeVisible();
+      await expect(panel.getByLabel("月間の合計上限（USD）")).not.toHaveValue("24.00");
+      await expect(panel.getByRole("button", { name: "カード登録を確認" })).toHaveCount(0);
+      expect(commands).toEqual([]);
     });
 
     test("hosting limits are checked before opening payment and follow the selected service", async ({ page }) => {
@@ -410,7 +486,7 @@ export function registerWebBillingCase(mode: string): void {
       const panel = page.getByTestId("web-billing");
       await expect(panel.getByRole("button", { name: "支払い方法を登録" })).toBeVisible();
       await page.evaluate(() => sessionStorage.setItem("takosumi.web-billing.payment.v1", JSON.stringify({
-        subject: "sub_portable_e2e", expiresAt: Date.now() + 15 * 60_000, intent: "runtime",
+        subject: "sub_portable_e2e", accountId: "sub_portable_e2e", expiresAt: Date.now() + 15 * 60_000, intent: "runtime",
         requestId: crypto.randomUUID(), quoteRequestId: crypto.randomUUID(), selected: ["runtime"], maximum: "24.00",
       })));
       await page.goto("/account/usage?payment=complete");
@@ -560,7 +636,7 @@ export function registerWebBillingCase(mode: string): void {
       const panel = page.getByTestId("web-billing");
       await expect(panel.getByText("$12.00")).toBeVisible();
       await page.evaluate(requestId => sessionStorage.setItem("takosumi.web-billing.payment.v1", JSON.stringify({
-        subject: "sub_portable_e2e", expiresAt: Date.now() + 15 * 60_000, change: true, requestId,
+        subject: "sub_portable_e2e", accountId: "sub_portable_e2e", expiresAt: Date.now() + 15 * 60_000, change: true, requestId,
       })), setupRequestId);
       await page.goto("/account/usage?payment=complete");
       await expect(panel.getByRole("alert")).toBeVisible();

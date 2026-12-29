@@ -94,6 +94,8 @@ export const enUsage: Record<keyof typeof jaUsage, string> = {
   "billing.web.resume": "Resume selected app",
   "billing.web.refresh": "Check latest state",
   "billing.web.returnToInstall": "Return to installation",
+  "billing.web.returnToSpace": "Resume installation in the original space",
+  "billing.web.returnUnavailable": "We couldn’t verify the original space. Try again or select the app in the store.",
   "billing.web.status.unstarted": "Not subscribed",
   "billing.web.status.current": "Active",
   "billing.web.status.due": "Payment due",

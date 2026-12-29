@@ -29,7 +29,7 @@ import {
   type JSX,
 } from "solid-js";
 import { Portal } from "solid-js/web";
-import { A } from "@solidjs/router";
+import { A, useNavigate } from "@solidjs/router";
 import { ArrowDown, ChevronDown, ExternalLink } from "lucide-solid";
 import { readyOrUndefined, settledOrUndefined } from "../../../lib/resource-read.ts";
 import { listViewport, onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
@@ -62,8 +62,9 @@ import { hasPlatformExtensionCapability, runtimeStandaloneAccountOrigin } from "
 import { isKnownSharedAuthRoutePresent, SharedAuthSessionPreflightError } from "../../../lib/shared-auth-session-preflight.ts";
 import { currentSessionCheck, readSession } from "../../account/lib/session.ts";
 import { listWorkspacesCached } from "../../../lib/workspace-list.ts";
-import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
-import { clearInstallBillingReturn, installBillingReturnPath, restoreInstallBillingWorkspace } from "../../../lib/install-billing-return.ts";
+import { currentWorkspaceId, setCurrentWorkspaceId } from "../../../lib/workspace-state.ts";
+import { getWorkspace } from "../../../lib/control-api-apps-read.ts";
+import { clearInstallBillingReturn, installBillingReturnTarget } from "../../../lib/install-billing-return.ts";
 import { createServiceNames } from "../../../lib/service-names.ts";
 import { ensurePageMessages, formatDateTime, intlLocale, locale, type MessageKey, t } from "../../../i18n/index.ts";
 import {
@@ -275,6 +276,64 @@ function SlotEstimate(props: { readonly at: number }) {
   );
 }
 
+function InstallReturn() {
+  const navigate = useNavigate();
+  const sessionCurrent = currentSessionCheck();
+  const lifetime = new AbortController();
+  onCleanup(() => lifetime.abort());
+  const [checking, setChecking] = createSignal(false);
+  const [unavailable, setUnavailable] = createSignal(false);
+  const readTarget = () => {
+    const session = readSession();
+    return installBillingReturnTarget({
+      subject: session?.subject ?? "",
+      accountId: session?.primaryAccountId ?? session?.subject ?? "",
+    });
+  };
+  const target = readTarget();
+  if (!target) return null;
+
+  const stillMatches = () => {
+    const saved = readTarget();
+    return !lifetime.signal.aborted && sessionCurrent() &&
+      saved?.workspaceId === target.workspaceId && saved.path === target.path;
+  };
+  const returnToInstall = async () => {
+    if (checking()) return;
+    const previous = currentWorkspaceId();
+    const isCurrent = () => currentWorkspaceId() === previous && stillMatches();
+    if (!isCurrent()) { setUnavailable(true); return; }
+    setChecking(true);
+    setUnavailable(false);
+    try {
+      // Checkout can clear the selection or return to a different space.
+      // Do not change it or consume the draft if access has since been lost.
+      if (target.workspaceId) {
+        const space = await getWorkspace(target.workspaceId, { cache: "no-store", signal: lifetime.signal, isCurrent });
+        if (space.id !== target.workspaceId || space.archivedAt) { setUnavailable(true); return; }
+      }
+      if (!isCurrent()) { setUnavailable(true); return; }
+      if (previous !== target.workspaceId) setCurrentWorkspaceId(target.workspaceId);
+      navigate(target.path);
+      clearInstallBillingReturn();
+    } catch {
+      if (!lifetime.signal.aborted) setUnavailable(true);
+    } finally {
+      if (!lifetime.signal.aborted) setChecking(false);
+    }
+  };
+  return (
+    <>
+      <button type="button" class="web-billing-text-button" disabled={checking()}
+        onClick={() => void returnToInstall()}>{t(currentWorkspaceId() && target.workspaceId && currentWorkspaceId() !== target.workspaceId
+          ? "billing.web.returnToSpace" : "billing.web.returnToInstall")}</button>
+      <Show when={unavailable()}>
+        <p role="alert" class="web-billing-error">{t("billing.web.returnUnavailable")}</p>
+      </Show>
+    </>
+  );
+}
+
 export default function BillingTab(props: { readonly workspaceId?: string; readonly actionTarget?: HTMLElement; readonly returnToApp?: JSX.Element }) {
   const [billing, { refetch }] = createResource(
     () => props.workspaceId ?? null,
@@ -332,14 +391,6 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     if (typeof window === "undefined") return undefined;
     const hint = new URLSearchParams(window.location.search).get("intent");
     return hint === "management" || hint === "runtime" || hint === "both" ? hint : undefined;
-  };
-  const installReturnPath = () => {
-    const session = readSession();
-    return installBillingReturnPath({
-      subject: session?.subject ?? "",
-      accountId: session?.primaryAccountId ?? session?.subject ?? "",
-      workspaceId: currentWorkspaceId(),
-    });
   };
   const configuredContributions = createMemo(() => readOnly ? [] :
     platformContributionsForSlot(readyOrUndefined(contributions), "workspace.billing"),
@@ -875,22 +926,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       <Show when={webBillingEnabled() && runtimeStandaloneAccountOrigin()}>{origin => (
         <WebBillingPanel accountOrigin={origin()} intent={webBillingIntent()}
           onAvailability={available => setNativeBillingState(available ? "ready" : "absent")}
-          returnToApp={props.returnToApp ?? <Show when={installReturnPath()}>{path => (
-            <A href={path()} onClick={event => {
-              if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-                const session = readSession();
-                if (!restoreInstallBillingWorkspace({
-                  subject: session?.subject ?? "",
-                  accountId: session?.primaryAccountId ?? session?.subject ?? "",
-                  workspaceId: currentWorkspaceId(),
-                })) {
-                  event.preventDefault();
-                  return;
-                }
-                clearInstallBillingReturn();
-              }
-            }}>{t("billing.web.returnToInstall")}</A>
-          )}</Show>} />
+          returnToApp={props.returnToApp ?? <InstallReturn />} />
       )}</Show>
       <For each={billingContributions()}>
         {(contribution) => {

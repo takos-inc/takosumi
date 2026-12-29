@@ -4,12 +4,11 @@
 import { installReturnContext, installReturnPathFromPrefill, installReturnPathFromReturnParam } from "./install-return-context.ts";
 import type { InstallPrefill, StoreReturn } from "./install-link.ts";
 import { installAttemptId, withInstallAttempt } from "../views/new/install-attempt-url.ts";
-import { setCurrentWorkspaceId } from "./workspace-state.ts";
 
 const KEY = "takosumi.installBillingReturn.v1";
 const TTL_MS = 30 * 60_000;
 const validWorkspace = (value: unknown): value is string =>
-  typeof value === "string" && (value === "" || /^[A-Za-z0-9_.:-]{1,128}$/u.test(value));
+  typeof value === "string" && value !== "." && value !== ".." && (value === "" || /^[A-Za-z0-9_.:-]{1,128}$/u.test(value));
 
 type Owner = { readonly subject: string; readonly accountId: string; readonly workspaceId: string };
 type Source = Pick<InstallPrefill, "git"> &
@@ -92,8 +91,11 @@ export function saveInstallBillingReturn(value: Save, storage?: Store, now = Dat
   } catch { return false; }
 }
 
-/** Account uses this for a plain link. A new install still requires a fresh review. */
-export function installBillingReturnPath(owner: Owner, storage?: Store, now = Date.now()): string | undefined {
+/** This is a navigation hint for one person. A different active Workspace
+ * needs an explicit switch and a new access check before opening the source. */
+export function installBillingReturnTarget(
+  owner: Pick<Owner, "subject" | "accountId">, storage?: Store, now = Date.now(),
+): { readonly workspaceId: string; readonly path: string } | undefined {
   const store = targetStore(storage);
   if (!store || !owner.subject || !owner.accountId) return;
   try {
@@ -104,27 +106,11 @@ export function installBillingReturnPath(owner: Owner, storage?: Store, now = Da
     const record = saved as Record<string, unknown>;
     if (record.subject !== owner.subject || record.accountId !== owner.accountId ||
       !validWorkspace(record.workspaceId) ||
-      (owner.workspaceId !== "" && record.workspaceId !== owner.workspaceId) ||
       typeof record.until !== "number" ||
       record.until <= now || record.until > now + TTL_MS) return;
-    return recordedPath(record.path);
+    const path = recordedPath(record.path);
+    if (path) return { path, workspaceId: record.workspaceId };
   } catch { return; }
-}
-
-/** Account may clear its Workspace preference on a full-page checkout return.
- * On an explicit return click, reselect the saved Workspace for this person;
- * the install page still performs its normal authorization and review reads. */
-export function restoreInstallBillingWorkspace(owner: Owner, storage?: Store, now = Date.now()): boolean {
-  if (!installBillingReturnPath(owner, storage, now)) return false;
-  try {
-    const raw = targetStore(storage)?.getItem(KEY);
-    if (!raw) return false;
-    const saved: { workspaceId?: unknown } = JSON.parse(raw);
-    if (owner.workspaceId === "" && typeof saved.workspaceId === "string" && saved.workspaceId) {
-      setCurrentWorkspaceId(saved.workspaceId);
-    }
-    return true;
-  } catch { return false; }
 }
 
 export function clearInstallBillingReturn(storage?: Store): void {

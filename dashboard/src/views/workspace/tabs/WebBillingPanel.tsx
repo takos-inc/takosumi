@@ -77,8 +77,11 @@ function paymentReturn(): {
     const saved: unknown = JSON.parse(raw);
     if (!saved || typeof saved !== "object") return { outcome };
     const record = saved as Record<string, unknown>;
-    if (record.subject === readSession()?.subject && typeof record.expiresAt === "number" &&
-      record.expiresAt > Date.now()) {
+    const session = readSession();
+    const now = Date.now();
+    if (session?.subject && record.subject === session.subject &&
+      record.accountId === (session.primaryAccountId ?? session.subject) &&
+      typeof record.expiresAt === "number" && record.expiresAt > now && record.expiresAt <= now + PAYMENT_TTL) {
       if (outcome === "cancelled") {
         sessionStorage.setItem(PAYMENT_KEY, JSON.stringify({ ...record, requestId: null }));
       } else {
@@ -373,8 +376,8 @@ export default function WebBillingPanel(props: {
     if (busy() || !alive || !stillCurrent()) return;
     setCardUpdated(false);
     if (requiresDraft && !validDraft()) { setError("billing.web.error.selection"); return; }
-    const subject = readSession()?.subject;
-    if (!subject) { setError("billing.web.error.session"); return; }
+    const session = readSession();
+    if (!session?.subject) { setError("billing.web.error.session"); return; }
     const requestId = webBillingRequestId();
     setBusy(true);
     setError(undefined);
@@ -388,7 +391,8 @@ export default function WebBillingPanel(props: {
         requestId: new URL(destination).origin === plan()?.checkoutOrigin ? requestId : null,
         quoteRequestId: requiresDraft ? webBillingRequestId() : null,
         change: !requiresDraft,
-        subject, expiresAt: Date.now() + PAYMENT_TTL,
+        subject: session.subject, accountId: session.primaryAccountId ?? session.subject,
+        expiresAt: Date.now() + PAYMENT_TTL,
         intent: props.intent ?? null, selected: selected(), maximum: maximum(),
       }));
       window.location.assign(destination);

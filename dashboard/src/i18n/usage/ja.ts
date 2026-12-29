@@ -92,6 +92,8 @@ export const jaUsage = {
   "billing.web.resume": "選んだ対象を再開",
   "billing.web.refresh": "最新の状態を確認",
   "billing.web.returnToInstall": "インストールに戻る",
+  "billing.web.returnToSpace": "元のスペースでインストールに戻る",
+  "billing.web.returnUnavailable": "元のスペースを確認できません。もう一度試すか、ストアでアプリを選んでください。",
   "billing.web.status.unstarted": "未契約",
   "billing.web.status.current": "利用中",
   "billing.web.status.due": "請求待ち",

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  clearInstallBillingReturn, officialInstallBillingRefusal, installBillingReturnFromLocation, installBillingReturnPath, saveInstallBillingReturn,
+  clearInstallBillingReturn, officialInstallBillingRefusal, installBillingReturnFromLocation, installBillingReturnTarget, saveInstallBillingReturn,
 } from "../../../../dashboard/src/lib/install-billing-return.ts";
 
 function storage() {
@@ -34,17 +34,18 @@ describe("install billing return", () => {
   test("keeps one reviewed source and attempt for the same account and Workspace", () => {
     const state = storage();
     expect(saveInstallBillingReturn({ ...owner, source, attemptId: "gip_1234567890abcdef" }, state, 1000)).toBe(true);
-    const path = installBillingReturnPath(owner, state, 1001)!;
+    const { path, workspaceId } = installBillingReturnTarget(owner, state, 1001)!;
+    expect(workspaceId).toBe(owner.workspaceId);
     expect(path).toStartWith("/new?git=");
     expect(new URL(path, "https://example.test").searchParams.get("installPlan")).toBe("gip_1234567890abcdef");
     expect(new URL(path, "https://example.test").searchParams.get("path")).toBe("deploy/app");
-    expect(installBillingReturnPath({ ...owner, workspaceId: "other" }, state, 1001)).toBeUndefined();
-    expect(installBillingReturnPath({ ...owner, workspaceId: "" }, state, 1001)).toBe(path);
-    expect(installBillingReturnPath({ ...owner, subject: "other" }, state, 1001)).toBeUndefined();
-    expect(installBillingReturnPath({ ...owner, accountId: "other" }, state, 1001)).toBeUndefined();
-    expect(installBillingReturnPath(owner, state, 31 * 60_000)).toBeUndefined();
+    expect(installBillingReturnTarget({ subject: owner.subject, accountId: owner.accountId }, state, 1001))
+      .toEqual({ path, workspaceId: owner.workspaceId });
+    expect(installBillingReturnTarget({ ...owner, subject: "other" }, state, 1001)).toBeUndefined();
+    expect(installBillingReturnTarget({ ...owner, accountId: "other" }, state, 1001)).toBeUndefined();
+    expect(installBillingReturnTarget(owner, state, 31 * 60_000)).toBeUndefined();
     clearInstallBillingReturn(state);
-    expect(installBillingReturnPath(owner, state, 1001)).toBeUndefined();
+    expect(installBillingReturnTarget(owner, state, 1001)).toBeUndefined();
   });
 
   test("rejects credentials, arbitrary destinations and forged attempt IDs", () => {
@@ -52,13 +53,15 @@ describe("install billing return", () => {
     expect(saveInstallBillingReturn({ ...owner, source: { ...source, git: "https://user:secret@github.com/acme/example.git" } }, state)).toBe(false);
     expect(saveInstallBillingReturn({ ...owner, source: { ...source, git: "https://github.com/acme/example.git?token=secret" } }, state)).toBe(false);
     expect(saveInstallBillingReturn({ ...owner, source, attemptId: "../../outside" }, state)).toBe(false);
-    expect(saveInstallBillingReturn({ ...owner, workspaceId: "ws:invalid/segment", source }, state)).toBe(false);
+    for (const workspaceId of ["ws:invalid/segment", ".", ".."]) {
+      expect(saveInstallBillingReturn({ ...owner, workspaceId, source }, state)).toBe(false);
+    }
     expect(saveInstallBillingReturn({ ...owner, source }, state, 1000)).toBe(true);
     const [key, value] = [...state.values][0]!;
     state.values.set(key, JSON.stringify({ ...JSON.parse(value), path: "//evil.test/new?git=https://github.com/acme/app" }));
-    expect(installBillingReturnPath(owner, state, 1001)).toBeUndefined();
+    expect(installBillingReturnTarget(owner, state, 1001)).toBeUndefined();
     state.values.set(key, JSON.stringify({ ...JSON.parse(value), path: "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fapp.git&installPlan=../../outside" }));
-    expect(installBillingReturnPath(owner, state, 1001)).toBeUndefined();
+    expect(installBillingReturnTarget(owner, state, 1001)).toBeUndefined();
   });
 
   test("an existing install URL supplies only validated public source fields", () => {
