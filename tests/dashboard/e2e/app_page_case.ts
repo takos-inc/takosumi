@@ -6871,7 +6871,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(page.getByRole("heading", { name: "App not found" })).toHaveCount(0);
     });
 
-    test("Home distinguishes a management-only app from an unavailable or unverified launch", async ({ page }) => {
+    test("Home explains an app without a screen and keeps its management link", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const errors = pageErrors(page);
       const base = `/api/v1/capsules/${CAPSULE_ID}`;
@@ -6879,6 +6879,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         capsuleId: CAPSULE_ID, role: "owner", state: "installed", applied: true,
         name: "Sample project", primaryAction: "view_resources", screens: [],
       };
+      let viewerRole: "owner" | "member" = "owner";
+      let modulePath = "examples/opentofu-basic";
       const writes: string[] = [];
       await page.route("**/api/v1/**", async (route) => {
         const request = route.request();
@@ -6894,42 +6896,41 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           ],
         } });
         if (path === base + "/app") return route.fulfill({ json: {
-          app: appView(CAPSULE_ID, managed.name, { primaryAction: "view_resources", viewerRole: "owner" }),
+          app: appView(CAPSULE_ID, managed.name, {
+            primaryAction: "view_resources", viewerRole, configuredModulePath: modulePath,
+            version: { current: { sourceSnapshotId: "snap_basic", ref: "main", path: ".",
+              commit: PORTABLE_SOURCE_COMMIT }, updateAvailable: false, stale: false, autoUpdate: false },
+          }),
         } });
         return route.fallback();
       });
       await page.goto("/");
       const tiles = page.getByTestId("home-app");
-      // Known connection repair and verified management-only state share the
-      // background disclosure while incomplete and shared records stay visible.
-      await expect(tiles).toHaveCount(3);
-      const background = page.getByTestId("home-other-group");
-      const disclosure = background.getByTestId("home-background-disclosure");
-      await expect(disclosure).toHaveAccessibleName(/Other apps \(2\)/u);
-      await expect(disclosure).toContainText("Connection 1");
-      await expect(disclosure).toContainText("Management only 1");
+      await expect(tiles).toHaveCount(5);
+      await expect(page.getByTestId("home-other-group")).toHaveCount(0);
       const card = tiles.filter({ hasText: managed.name });
-      await expect(card).toHaveCount(0);
-      await expect(tiles.filter({ hasText: "Management only" })).toHaveCount(0);
+      await expect(card).toContainText("No screen available to open");
       const tileOrder = () => tiles.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-capsule-id")));
       const initialOrder = await tileOrder();
-      expect(initialOrder).toEqual(["cap_usable", "cap_failed_read", "cap_shared"]);
-      await disclosure.click();
-      await expect(disclosure).toHaveAttribute("aria-expanded", "true");
-      await expect(tiles).toHaveCount(5);
-      const expandedCard = tiles.filter({ hasText: managed.name });
-      await expect(expandedCard).toContainText("Management only");
-      await expect(expandedCard).toHaveAttribute("data-app-opens", "false");
+      expect(initialOrder).toContain(CAPSULE_ID);
+      await expect(card).toHaveAttribute("data-app-opens", "false");
       expect((await tileOrder()).indexOf("cap_usable")).toBeLessThan((await tileOrder()).indexOf(CAPSULE_ID));
-      await disclosure.click();
-      await expect(tiles).toHaveCount(3);
       await page.getByTestId("home-manage-toggle").click();
       await expect(page.getByTestId("home-manage-toggle")).toHaveAttribute("aria-pressed", "true");
       await expect(tiles).toHaveCount(5);
       expect(await tileOrder()).toEqual(expect.arrayContaining(initialOrder));
       await tiles.filter({ hasText: managed.name }).getByRole("link", { name: `Manage ${managed.name}`, exact: true }).click();
-      await expect(page.getByTestId("app-header")).toContainText("Management only");
+      await expect(page.getByTestId("app-header")).toContainText("No screen available to open");
+      await expect(page.getByTestId("app-source-module")).toHaveText("Module folder · examples/opentofu-basic");
       await expect(page.getByTestId("app-header").getByRole("link", { name: "Open" })).toHaveCount(0);
+      await capture(page, "home-no-screen-source");
+      viewerRole = "member";
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("app-source-module")).toHaveCount(0);
+      viewerRole = "owner";
+      modulePath = ".";
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("app-source-module")).toHaveCount(0);
       expect(writes).toEqual([]);
       expect(errors).toEqual([]);
     });
@@ -7030,20 +7031,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(officeIcon!.width).toBeGreaterThanOrEqual(48);
       expect(officeIcon!.width).toBeLessThanOrEqual(64);
       expect(officeIcon!.width).toBe(officeIcon!.height);
-      // Only Office has an authorized screen. Other icons begin on a new
-      // aligned row beneath their heading, and retain their internal order.
-      const other = page.getByTestId("home-other-group");
-      await expect(other.getByRole("heading", { name: "Manage or review · 4" })).toBeVisible();
-      await expect.poll(async () => {
-        const [launch, heading, blog, mail] = await Promise.all([
-          office.locator(".av-tile-icon").boundingBox(), other.boundingBox(),
-          tile("Team Blog").locator(".av-tile-icon").boundingBox(),
-          tile("Mail Relay").locator(".av-tile-icon").boundingBox(),
-        ]);
-        return Boolean(launch && heading && blog && mail &&
-          launch.y + launch.height <= heading.y && heading.y + heading.height <= blog.y &&
-          launch.x === blog.x && blog.y === mail.y && blog.x < mail.x);
-      }).toBe(true);
+      // Authorized launch and management links share one continuous grid.
+      await expect(page.getByTestId("home-other-group")).toHaveCount(0);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.setViewportSize({ width: 375, height: 812 });
       const manageToggle = page.getByTestId("home-manage-toggle");
       await expect(manageToggle).toHaveAttribute("aria-pressed", "false");
@@ -7068,12 +7058,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       chatDeployed = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       // The completed app has no launcher. It remains directly manageable.
-      const others = page.getByTestId("home-background-disclosure");
-      await expect(others).toContainText("Management only 1");
-      await expect(tile("Chat")).toHaveCount(0);
-      await others.click();
       await expect(tile("Chat")).toHaveAttribute("data-app-state", "ready");
       await expect(tile("Chat")).toHaveAttribute("data-app-opens", "false");
+      await expect(tile("Chat")).toContainText("No screen available to open");
       await expect(tile("Chat").getByRole("link")).toHaveAttribute("href", "/apps/cap_chat");
       expect(errors).toEqual([]);
       traffic.assertNoFailures();

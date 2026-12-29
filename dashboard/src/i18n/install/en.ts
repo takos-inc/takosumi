@@ -84,6 +84,7 @@ export const enInstall: Record<keyof typeof jaInstall, string> = {
   "installStore.inDevelopment": "In development",
   "installStore.installAcceptedHint": "You can close this tab. This installation will continue.",
   "installStore.installAnotherHint": "This installs a separate app. Its data and settings are not shared.",
+  "installStore.addSeparateApp": "Add as a separate app",
   "installStore.installSettings": "Install settings",
   "installStore.installSeparate": "Install as a separate app",
   "installStore.installed": "Installed",

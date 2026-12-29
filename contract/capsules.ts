@@ -1074,6 +1074,9 @@ export interface CapsuleAppView {
   readonly primaryAction: CapsuleAppAction;
   /** Ordered by {@link CAPSULE_APP_PROBLEM_CODES} priority. */
   readonly problems: readonly CapsuleAppProblem[];
+  /** Owner-only display hint for an app with no launcher. Relative to the
+   * repository root, distinct from the Git checkout directory in version.current.path. */
+  readonly configuredModulePath?: string;
   /** Owner-only guidance. This public origin is not an app login link. */
   readonly signInRecovery?: {
     readonly status: "mismatch" | "unverified";

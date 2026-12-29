@@ -334,6 +334,14 @@
 .iv-existing-apps .iv-action-row > .tg-btn-secondary {
   border-radius: var(--tg-r-full);
 }
+.iv-separate-install-toggle {
+  margin-top: var(--tg-s-5);
+  max-width: 100%;
+  white-space: normal;
+  text-align: start;
+}
+.iv-separate-install-toggle svg { transition: transform 0.2s ease; }
+.iv-separate-install-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 @media (min-width: 40rem) {
   .iv-app-head + .iv-start {
     padding-inline-start: calc(var(--iv-icon-size) + var(--tg-s-4));

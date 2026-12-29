@@ -625,6 +625,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const second = existing.getByRole("group", { name: team.displayName.ja });
       await expect(second.getByRole("link", { name: "開く: 会議ノート" })).toHaveAttribute("href", "https://team.example.test/");
       await expect(second.getByRole("link", { name: "アプリを管理: 会議ノート" })).toHaveAttribute("href", "/apps/" + team.capsuleId);
+      await expect(page.getByTestId("install-separate-toggle")).toHaveAttribute("aria-expanded", "false");
+      await expect(page.getByRole("button", { name: "もう1つインストール", exact: true })).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
       expect(requests).toEqual(["?projection=home"]);
       expect(f.mutations).toEqual([]);
@@ -1000,8 +1002,22 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await expect(installed.getByRole("link", { name: /^開く/ })).toHaveCount(0);
       expect(h.reads).not.toContain("/api/v1/capsules/cap_repository_office");
       expect(h.reads.some((path) => path.startsWith("/api/v1/capsule-configs/"))).toBe(false);
+      const separate = page.getByTestId("install-separate-toggle");
+      await expect(separate).toHaveText(/別のアプリとして追加/u);
+      await expect(separate).toHaveAttribute("aria-expanded", "false");
+      await expect(page.getByRole("button", { name: "もう1つインストール", exact: true })).toHaveCount(0);
+      await expect(page.getByText(hint, { exact: true })).toHaveCount(0);
+      await expect(page.getByTestId("install-source-fields")).toHaveCount(0);
+      await capture(page, "new-installed-one-closed");
+      await separate.click();
+      await expect(separate).toHaveAttribute("aria-expanded", "true");
       await expect(page.getByRole("button", { name: "もう1つインストール", exact: true })).toBeEnabled();
       await expect(page.getByText(hint, { exact: true })).toBeVisible();
+      await expect(page.getByTestId("install-source-fields")).toBeVisible();
+      await page.getByTestId("install-source-fields").locator("summary").click();
+      await page.locator("#install-source-ref").fill("v2.0.0");
+      await expect(separate).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByTestId("install-source-fields")).toBeVisible();
       expect(h.mutations).toEqual([]);
       await installed.getByRole("link", { name: "アプリを管理: 共有オフィス", exact: true }).click();
       await expect(page).toHaveURL(/\/apps\/cap_repository_office$/u);
@@ -1011,12 +1027,69 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const query = new URLSearchParams({ git: `${repository}.git`, path: modulePath, ref: "v2.0.0", name: "another-office" });
       await page.goto(`/new?${query}`);
       await expect(page.getByTestId("install-existing-apps").getByText("インストール済み", { exact: true })).toBeVisible();
+      await expect(page.getByTestId("install-separate-toggle")).toHaveAttribute("aria-expanded", "false");
+      await expect(page.getByRole("button", { name: "もう1つインストール", exact: true })).toHaveCount(0);
+      await page.getByTestId("install-separate-toggle").click();
       await expect(page.getByRole("button", { name: "もう1つインストール", exact: true })).toBeEnabled();
       await expect(page.getByText(hint, { exact: true })).toBeVisible();
       await capture(page, "new-installed-one");
       expect(h.mutations).toEqual([]);
       await page.getByRole("button", { name: "もう1つインストール", exact: true }).click();
       await expect.poll(() => h.mutations.filter((entry) => entry === "POST /api/v1/install-plans").length).toBe(1);
+      expect(h.errors).toEqual([]);
+    });
+
+    test("an installed app opens despite a missing execution destination until a separate install is requested", async ({ page }) => {
+      const id = "cap_repository_office";
+      const h = await fixture(page, [app(id, "office-personal")]);
+      await page.route(url => url.pathname === "/api/v1/install-plans/runner-preference", route =>
+        route.fulfill({ json: { runnerProfileIds: [], runnerPreference: { revision: 1, runnerProfileId: null } } }));
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home",
+        route => route.fulfill({ json: { projection: "home", apps: [{
+          capsuleId: id, role: "owner", state: "installed",
+          screens: [{ interfaceId: "if_office_web", url: "https://office.example.test/" }],
+        }] } }));
+      await page.goto("/new");
+      await page.locator('[data-tcs-listing-id="example/installed-app"] .tcs-card-open').click();
+      const existing = page.getByTestId("install-existing-apps");
+      await expect(existing.getByRole("link", { name: "開く: 共有オフィス" }))
+        .toHaveAttribute("href", "https://office.example.test/");
+      await expect(existing.getByRole("link", { name: "アプリを管理: 共有オフィス" }))
+        .toHaveAttribute("href", "/apps/" + id);
+      await expect(page.getByTestId("runner-settings-required")).toHaveCount(0);
+      await expect(page.getByTestId("install-execution-blocked")).toHaveCount(0);
+      await expect(page.locator("#install-start-form")).toHaveCount(0);
+      await expect(page.getByTestId("install-source-fields")).toHaveCount(0);
+      await page.getByTestId("install-separate-toggle").click();
+      await expect(page.getByTestId("runner-settings-required")).toBeVisible();
+      await page.getByTestId("install-separate-toggle").click();
+      await expect(page.getByTestId("runner-settings-required")).toHaveCount(0);
+      await expect(existing.getByRole("link", { name: "開く: 共有オフィス" })).toBeVisible();
+      expect(h.mutations).toEqual([]);
+      expect(h.errors).toEqual([]);
+    });
+
+    test("a separate-install choice does not carry to another Store listing", async ({ page }) => {
+      const h = await fixture(page, [app("cap_repository_office", "office-personal")]);
+      const other = {
+        ...listing, id: "example/other-app", suggestedName: "other-app",
+        name: { ja: "別のアプリ", en: "Other app" },
+        source: { git: "https://github.com/example/other-app", path: "." },
+      };
+      await page.route(url => url.origin === "https://store.example.test" && url.pathname === "/tcs/v2/listings",
+        route => route.fulfill({ json: { items: [listing, other] } }));
+      await page.route(url => url.origin === "https://store.example.test" &&
+        url.pathname === "/tcs/v2/listings/example/other-app", route => route.fulfill({ json: other }));
+      await page.goto("/new");
+      await page.locator('[data-tcs-listing-id="example/installed-app"] .tcs-card-open').click();
+      await page.getByTestId("install-separate-toggle").click();
+      await expect(page.getByTestId("install-separate-toggle")).toHaveAttribute("aria-expanded", "true");
+      await page.locator(".iv-back-link").click();
+      await page.locator('[data-tcs-listing-id="example/other-app"] .tcs-card-open').click();
+      await expect(page.getByRole("heading", { name: "別のアプリ" })).toBeVisible();
+      await expect(page.getByTestId("install-separate-toggle")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeEnabled();
+      expect(h.mutations).toEqual([]);
       expect(h.errors).toEqual([]);
     });
 

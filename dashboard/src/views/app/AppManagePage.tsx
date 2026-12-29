@@ -1045,7 +1045,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
           ? { label: "apps.state.updateAvailable", tone: "info" }
           : managed() && appRole() === "owner" &&
           !appViewIncomplete(view, "screens") && view.primaryAction === "view_resources" && view.screens.length === 0
-          ? { label: "app.status.managementOnly", tone: "muted" }
+          ? { label: "app.status.noScreen", tone: "muted" }
           : { label: "app.status.ready", tone: "ok" };
       case "needs_attention":
         return { label: "apps.state.needsAttention", tone: "danger" };
@@ -1075,6 +1075,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
       {(loaded) => {
         const view = () => loaded().view;
         const statusPill = () => appStatusPill(view());
+        const sourceModulePath = () => {
+          if (!isOwner() || statusPill()?.label !== "app.status.noScreen" || appViewIncomplete(view(), "version")) return;
+          const path = view().configuredModulePath;
+          return typeof path === "string" && path !== "." && isCanonicalRepoDirPath(path) ? path : undefined;
+        };
         const showAppSettingsGroup = () =>
           managed() ||
           (!destroyed() && appRole() !== undefined && sharingAvailable() !== false) ||
@@ -1163,6 +1168,9 @@ function AppManageContent({ page: props, reads, homeLink }: {
                         </span>
                       </Show>
                     </div>
+                  </Show>
+                  <Show when={sourceModulePath()}>
+                    {(path) => <p class="ap-muted ap-source-path" data-testid="app-source-module">{t("app.source.modulePath", { path: path() })}</p>}
                   </Show>
                   <Show when={(view().state !== "installed" || view().primaryAction !== "open") &&
                     statusPill()?.label !== "apps.state.needsAttention" &&

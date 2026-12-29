@@ -515,6 +515,21 @@ export default function AppInstallPage(props: {
       readyOrUndefined(installedApps)?.installedApps ?? [], { ...item.source, ref: ref().trim() });
   });
   const relatedIds = () => related().map(row => row.attemptId).join(",");
+  // A Store detail with an existing app or an unfinished install is primarily
+  // a way back to that app. A separate install requires an explicit choice.
+  const hasPreviousInstall = () => existingApps().length > 0 || related().length > 0;
+  // Bind the choice to this selected listing and account immediately. Local
+  // version/module edits stay inside the opened setup, but a new selection
+  // cannot briefly display a previous one's installation or price consent.
+  const separateInstallContext = () => JSON.stringify([
+    store()?.base, store()?.listingId, prefill()?.git, prefill()?.path, prefill()?.name,
+    gitInstallEntry(), currentWorkspaceId(), props.principalId, props.accountId,
+  ]);
+  const [separateInstallFor, setSeparateInstallFor] = createSignal<string>();
+  const showSeparateInstall = () => separateInstallFor() === separateInstallContext();
+  const setShowSeparateInstall = (show: boolean) =>
+    setSeparateInstallFor(show ? separateInstallContext() : undefined);
+  createEffect(on(separateInstallContext, () => setSeparateInstallFor(undefined), { defer: true }));
   // Use the same names as Home when they distinguish all installations.
   // Listings often supply one shared display name; keep the distinct app
   // names in that case, including in the accessible action labels.
@@ -1663,6 +1678,8 @@ export default function AppInstallPage(props: {
                 clearPendingStart={(request) => setPendingStart((current) => current === request ? undefined : current)}
                 onReady={setRunner}
                 onEditSourceReady={(openPrivate) => {
+                  // Editing a saved attempt explicitly resumes its setup.
+                  setShowSeparateInstall(true);
                   setOpenSourceFields(true);
                   if (openPrivate) {
                     setOpenPrivateSource(true);
@@ -1739,230 +1756,244 @@ export default function AppInstallPage(props: {
             </Match>
             <Match when={stage() === "candidate"}>
               <section class="iv-workbench iv-start" data-testid="install-start">
-                <Show when={attempt.error()}>
-                  {(message) => (
-                    <Show when={runner()?.reviewManagement() && restoredRunner()?.compute === "operator" &&
-                      sameSession() && !billingReadOnly()}
-                      fallback={<div class="iv-error" role="alert">{message()}</div>}>
-                      <section class="install-status-notice" data-testid="install-management-review">
-                        <p role="alert">{message()}</p>
-                        <p id={billingHintId}>{t(nativeBillingAvailable() && safeBillingReturn()
-                          ? "installStore.managementReturn" : "installStore.managementReturnLegacy")}</p>
-                        <Button variant="secondary" href={nativeBillingAvailable() && safeBillingReturn()
-                          ? "/account/usage?intent=management" : WORKSPACE_BILLING_ROUTE}
-                          target={nativeBillingAvailable() && safeBillingReturn() ? undefined : "_blank"}
-                          rel={nativeBillingAvailable() && safeBillingReturn() ? undefined : "noopener noreferrer"}
-                          onClick={() => { if (nativeBillingAvailable() && safeBillingReturn()) rememberBillingReturn(); }}
-                          aria-describedby={billingHintId}>
-                          {t("installStore.reviewManagement")}
-                          <Show when={!nativeBillingAvailable() || !safeBillingReturn()}><ExternalLink size={16} aria-hidden="true" /></Show>
-                        </Button>
-                      </section>
-                    </Show>
-                  )}
+                <Show when={existingApps().length}><ExistingInstances /></Show>
+                <Show when={hasPreviousInstall()}>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    class="iv-separate-install-toggle"
+                    data-testid="install-separate-toggle"
+                    aria-expanded={showSeparateInstall()}
+                    onClick={() => setShowSeparateInstall(!showSeparateInstall())}
+                  >
+                    {t("installStore.addSeparateApp")}
+                    <ChevronDown size={16} aria-hidden="true" />
+                  </Button>
                 </Show>
-                <Show when={candidateCommit() && ref().trim() === candidateCommit()}>
-                  <aside class="install-status-notice iv-candidate-note" data-testid="store-candidate">
-                    <strong>{t("installStore.selectedCandidate")} · <code>{candidateCommit()!.slice(0, 7)}</code></strong>
-                    <p>{t("installStore.candidateHint")}</p>
-                  </aside>
-                </Show>
-                <Show when={!runnerSettingsLoading() && missingRunner()}>
-                  <section class="install-status-notice iv-runner-settings-required" data-testid="runner-settings-required">
-                    <p role="alert">{t(preference.value() === null
-                      ? "installStore.runnerStorageUnavailable" : "installStore.runnerProfileUnavailable")}</p>
-                    <Show when={runnerRetryFailed()}>
-                      <p role="status">{t("installStore.runnerRetryFailed")}</p>
-                    </Show>
-                    <Button type="button" variant="secondary" busy={verifyingInstalled()} disabled={verifyingInstalled()} onClick={() => void retryRunner()}>
-                      {t("common.retry")}
-                    </Button>
-                    <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
-                      {t("installStore.runnerSettings")}
-                      <ExternalLink size={16} aria-hidden="true" />
-                    </Button>
-                  </section>
-                </Show>
-                <Show when={runnerSettingsLoading()}>
-                  <p role="status" class="iv-setup-note">{t("installStore.executionChecking")}</p>
-                </Show>
-                <Show when={!missingRunner() && !runnerSettingsLoading() && runnerBlockReason()}>
-                  {(reason) => <section class="iv-execution-blocked" data-testid="install-execution-blocked">
-                    <ExecutionRecovery reason={reason()} busy={verifyingInstalled()}
-                      operator={candidateRunnerSettings()?.profiles.some((item) =>
-                        item.id === runnerProfile() && item.operatorCompute === true &&
-                        candidateRunnerSettings()?.preference?.runnerProfileId === item.id &&
-                        candidateRunnerSettings()?.executionReviews?.[item.id]?.status === reason()) === true}
-                      onBilling={nativeBillingAvailable() && safeBillingReturn() && sameSession()
-                        ? rememberBillingReturn : undefined}
-                      recheck={() => void retryRunner()} />
-                  </section>}
-                </Show>
-                <Show when={!missingRunner() && !runnerSettingsLoading() && paidReadOnly()}>
-                  <p class="iv-setup-note" role="status" data-testid="install-execution-read-only">
-                    {t("installStore.runnerReadOnly")}
-                  </p>
-                </Show>
-                <Show when={stage() === "candidate" ? installSettingsMount() : undefined}>
-                  {(mount) => <Portal mount={mount()}>
-                    <Show when={!runnerSettingsLoading() && !missingRunner() && !activeExecutionOffer() && !paidReadOnly() && restoredRunner()}>
-                      {(profile) => <p class="iv-setup-note" data-testid="runner-settings-restored">
-                        {t("installStore.runnerProfile")} · <bdi style={{ "overflow-wrap": "anywhere" }}>{profile().label}</bdi>
-                        <Show when={profile().compute}>
-                          <br />{t(profile().compute === "operator" ? "installStore.runnerOperatorSummary" : "installStore.runnerCustomerCost")}
-                        </Show>
-                      </p>}
-                    </Show>
-                    <Show when={customerDestination()}>
-                      {(destination) => <p class="iv-setup-note" data-testid="install-customer-execution-consent">
-                        {t("installStore.runnerProfile")} · <bdi>{destination().label}</bdi><br />
-                        {t("installStore.runnerCustomerCost")}
-                      </p>}
-                    </Show>
-                    <Show when={activeExecutionOffer()}>
-                      {(offer) => <div class="iv-install-settings-content" data-testid="install-execution-settings">
-                        <div class="iv-destination-row">
-                          <h3>{t(offer().createWhenReady ? "installStore.combinedTitle"
-                            : chooseDeployment() ? "installStore.chooseAfterPreparation" : "installStore.executionConsentTitle")}</h3>
-                          <Show when={offer().totalInstallMaximumMicros === 200_000 && reviewedStoreInstall()}>
-                            <button type="button" class="iv-destination-switch" disabled={verifyingInstalled()}
-                              onClick={() => setChooseDeployment(!chooseDeployment())}>
-                              {t(chooseDeployment() ? "installStore.useSameHost" : "installStore.chooseOtherHost")}
-                            </button>
-                          </Show>
-                        </div>
-                        <dl class="iv-install-facts">
-                          <div>
-                            <dt>{t("installStore.runnerProfile")}</dt>
-                            <dd><bdi>{offer().label}</bdi>
-                              <Show when={!offer().createWhenReady}>
-                                <span>{t("installStore.runnerOperatorSummary")}</span>
-                              </Show>
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>{t("installStore.installCharge")}</dt>
-                            <dd>
-                              <span id="iv-preparation-price">{t(offer().createWhenReady ? "installStore.allInCap" :
-                                offer().totalInstallMaximumMicros === 200_000
-                                ? "installStore.combinedCap" : "installStore.executionConsentCap")}</span>
-                              <Show when={offer().createWhenReady}>
-                                <span>{t("installStore.installPriceParts")}</span>
-                              </Show>
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>{t("installStore.billing")}</dt>
-                            <dd>
-                              <span>{t("installStore.planSharedBase")}</span>
-                              <Show when={offer().createWhenReady} fallback={
-                                <span id="iv-install-price">{t(offer().totalInstallMaximumMicros === 200_000
-                                  ? "installStore.combinedHint" : "installStore.executionConsentHint")}</span>
-                              }>
-                                <span>{t("installStore.hostedUsage")}</span>
-                              </Show>
-                            </dd>
-                          </div>
-                        </dl>
-                        <Show when={offer().createWhenReady}><p>{t("installStore.createIfReady")}</p></Show>
-                      </div>}
-                    </Show>
-                  </Portal>}
-                </Show>
-                <Show when={customerDestination()?.approvalRequired && !billingReadOnly()}>
-                  <p class="iv-setup-note" data-testid="install-customer-approval-required">
-                    {t("installStore.runnerProfile")} · <bdi>{customerDestination()!.label}</bdi><br />
-                    {t("installStore.runnerCustomerCost")} {t("installStore.runnerCustomerApproval")}
-                  </p>
-                </Show>
-                <Show when={activeExecutionOffer()}>
-                  {(offer) => <section class="iv-execution-consent" data-testid="install-execution-consent">
-                    <Show when={offer().createWhenReady && offer().installerMcp}>
-                      <p id="iv-installer-mcp-consent" data-testid="install-installer-mcp-consent">
-                        {t("installStore.installerMcpConsent")}
-                      </p>
-                    </Show>
-                    <Show when={existingApps().length > 0 || related().length > 0 || partialInventory()}>
-                      <p>{t("installStore.installAnotherHint")}</p>
-                    </Show>
-                    <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
-                      <Button type="button" variant="primary" busy={verifyingInstalled()} disabled={!canStartInstall() || verifyingInstalled()}
-                        aria-describedby={offer().createWhenReady && offer().installerMcp
-                          ? "iv-installer-mcp-consent" : undefined}
-                        onClick={() => install(offer().separateFrom, undefined, offer())}>
-                        {t(offer().createWhenReady ? "installStore.installNowButton" :
-                          offer().totalInstallMaximumMicros === 200_000
-                          ? "installStore.combinedButton" : "installStore.executionConsentButton")}
+                <Show when={!hasPreviousInstall() || showSeparateInstall()}>
+                  <Show when={attempt.error()}>
+                    {(message) => (
+                      <Show when={runner()?.reviewManagement() && restoredRunner()?.compute === "operator" &&
+                        sameSession() && !billingReadOnly()}
+                        fallback={<div class="iv-error" role="alert">{message()}</div>}>
+                        <section class="install-status-notice" data-testid="install-management-review">
+                          <p role="alert">{message()}</p>
+                          <p id={billingHintId}>{t(nativeBillingAvailable() && safeBillingReturn()
+                            ? "installStore.managementReturn" : "installStore.managementReturnLegacy")}</p>
+                          <Button variant="secondary" href={nativeBillingAvailable() && safeBillingReturn()
+                            ? "/account/usage?intent=management" : WORKSPACE_BILLING_ROUTE}
+                            target={nativeBillingAvailable() && safeBillingReturn() ? undefined : "_blank"}
+                            rel={nativeBillingAvailable() && safeBillingReturn() ? undefined : "noopener noreferrer"}
+                            onClick={() => { if (nativeBillingAvailable() && safeBillingReturn()) rememberBillingReturn(); }}
+                            aria-describedby={billingHintId}>
+                            {t("installStore.reviewManagement")}
+                            <Show when={!nativeBillingAvailable() || !safeBillingReturn()}><ExternalLink size={16} aria-hidden="true" /></Show>
+                          </Button>
+                        </section>
+                      </Show>
+                    )}
+                  </Show>
+                  <Show when={candidateCommit() && ref().trim() === candidateCommit()}>
+                    <aside class="install-status-notice iv-candidate-note" data-testid="store-candidate">
+                      <strong>{t("installStore.selectedCandidate")} · <code>{candidateCommit()!.slice(0, 7)}</code></strong>
+                      <p>{t("installStore.candidateHint")}</p>
+                    </aside>
+                  </Show>
+                  <Show when={!runnerSettingsLoading() && missingRunner()}>
+                    <section class="install-status-notice iv-runner-settings-required" data-testid="runner-settings-required">
+                      <p role="alert">{t(preference.value() === null
+                        ? "installStore.runnerStorageUnavailable" : "installStore.runnerProfileUnavailable")}</p>
+                      <Show when={runnerRetryFailed()}>
+                        <p role="status">{t("installStore.runnerRetryFailed")}</p>
+                      </Show>
+                      <Button type="button" variant="secondary" busy={verifyingInstalled()} disabled={verifyingInstalled()} onClick={() => void retryRunner()}>
+                        {t("common.retry")}
                       </Button>
-                    </Show>
-                  </section>}
-                </Show>
-                <form
-                  id="install-start-form"
-                  class="iv-form"
-                  onKeyDown={guardImeEnter}
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (!activeExecutionOffer()) install();
-                  }}
-                >
-                  <Show when={!runnerSettingsLoading() && !activeExecutionOffer()} fallback={
-                    <Show when={existingApps().length}><ExistingInstances /></Show>
-                  }>
-                    <Show
-                      when={existingApps().length > 0 || related().length > 0}
-                      fallback={
-                        <div class="iv-decision">
-                          <div class="iv-action-row">
-                            <Button
-                              type="submit"
-                              variant="primary"
-                              size="lg"
-                              busy={attempt.mutating() === "start" || listing.loading || installedApps.loading}
-                              disabled={!canStartInstall() || verifyingInstalled()}
-                              onPointerEnter={preloadInstallScreen}
-                              onFocus={preloadInstallScreen}
-                              onTouchStart={preloadInstallScreen}
-                            >
-                              {partialInventory() && !needsFreshInstalledBeforeStart()
-                                ? t("installStore.installSeparate")
-                                : t("installStore.prepare")}
-                            </Button>
-                          </div>
-                          <Show when={partialInventory() && !needsFreshInstalledBeforeStart()}>
-                            <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
+                      <Button variant="secondary" href="/account#runner-settings" target="_blank" rel="noopener noreferrer">
+                        {t("installStore.runnerSettings")}
+                        <ExternalLink size={16} aria-hidden="true" />
+                      </Button>
+                    </section>
+                  </Show>
+                  <Show when={runnerSettingsLoading()}>
+                    <p role="status" class="iv-setup-note">{t("installStore.executionChecking")}</p>
+                  </Show>
+                  <Show when={!missingRunner() && !runnerSettingsLoading() && runnerBlockReason()}>
+                    {(reason) => <section class="iv-execution-blocked" data-testid="install-execution-blocked">
+                      <ExecutionRecovery reason={reason()} busy={verifyingInstalled()}
+                        operator={candidateRunnerSettings()?.profiles.some((item) =>
+                          item.id === runnerProfile() && item.operatorCompute === true &&
+                          candidateRunnerSettings()?.preference?.runnerProfileId === item.id &&
+                          candidateRunnerSettings()?.executionReviews?.[item.id]?.status === reason()) === true}
+                        onBilling={nativeBillingAvailable() && safeBillingReturn() && sameSession()
+                          ? rememberBillingReturn : undefined}
+                        recheck={() => void retryRunner()} />
+                    </section>}
+                  </Show>
+                  <Show when={!missingRunner() && !runnerSettingsLoading() && paidReadOnly()}>
+                    <p class="iv-setup-note" role="status" data-testid="install-execution-read-only">
+                      {t("installStore.runnerReadOnly")}
+                    </p>
+                  </Show>
+                  <Show when={stage() === "candidate" ? installSettingsMount() : undefined}>
+                    {(mount) => <Portal mount={mount()}>
+                      <Show when={!runnerSettingsLoading() && !missingRunner() && !activeExecutionOffer() && !paidReadOnly() && restoredRunner()}>
+                        {(profile) => <p class="iv-setup-note" data-testid="runner-settings-restored">
+                          {t("installStore.runnerProfile")} · <bdi style={{ "overflow-wrap": "anywhere" }}>{profile().label}</bdi>
+                          <Show when={profile().compute}>
+                            <br />{t(profile().compute === "operator" ? "installStore.runnerOperatorSummary" : "installStore.runnerCustomerCost")}
                           </Show>
-                        </div>
-                      }
-                    >
-                      <Show when={existingApps().length}><ExistingInstances /></Show>
-                      <div class="iv-install-another">
-                        <Button
-                          type={related().length ? "button" : "submit"}
-                          variant="ghost"
-                          size="sm"
-                          busy={attempt.mutating() === "start" || installedApps.loading}
-                          disabled={!canStartInstall() || verifyingInstalled()}
-                          onPointerEnter={preloadInstallScreen}
-                          onFocus={preloadInstallScreen}
-                          onTouchStart={preloadInstallScreen}
-                          onClick={event => {
-                            if (!related().length) return;
-                            event.preventDefault();
-                            install(relatedIds());
-                          }}
-                        >
-                          {related().length ? t("installStore.installSeparate")
-                            : handoff() ? t("installStore.createNewAnother") : t("installStore.prepareAnother")}
+                        </p>}
+                      </Show>
+                      <Show when={customerDestination()}>
+                        {(destination) => <p class="iv-setup-note" data-testid="install-customer-execution-consent">
+                          {t("installStore.runnerProfile")} · <bdi>{destination().label}</bdi><br />
+                          {t("installStore.runnerCustomerCost")}
+                        </p>}
+                      </Show>
+                      <Show when={activeExecutionOffer()}>
+                        {(offer) => <div class="iv-install-settings-content" data-testid="install-execution-settings">
+                          <div class="iv-destination-row">
+                            <h3>{t(offer().createWhenReady ? "installStore.combinedTitle"
+                              : chooseDeployment() ? "installStore.chooseAfterPreparation" : "installStore.executionConsentTitle")}</h3>
+                            <Show when={offer().totalInstallMaximumMicros === 200_000 && reviewedStoreInstall()}>
+                              <button type="button" class="iv-destination-switch" disabled={verifyingInstalled()}
+                                onClick={() => setChooseDeployment(!chooseDeployment())}>
+                                {t(chooseDeployment() ? "installStore.useSameHost" : "installStore.chooseOtherHost")}
+                              </button>
+                            </Show>
+                          </div>
+                          <dl class="iv-install-facts">
+                            <div>
+                              <dt>{t("installStore.runnerProfile")}</dt>
+                              <dd><bdi>{offer().label}</bdi>
+                                <Show when={!offer().createWhenReady}>
+                                  <span>{t("installStore.runnerOperatorSummary")}</span>
+                                </Show>
+                              </dd>
+                            </div>
+                            <div>
+                              <dt>{t("installStore.installCharge")}</dt>
+                              <dd>
+                                <span id="iv-preparation-price">{t(offer().createWhenReady ? "installStore.allInCap" :
+                                  offer().totalInstallMaximumMicros === 200_000
+                                  ? "installStore.combinedCap" : "installStore.executionConsentCap")}</span>
+                                <Show when={offer().createWhenReady}>
+                                  <span>{t("installStore.installPriceParts")}</span>
+                                </Show>
+                              </dd>
+                            </div>
+                            <div>
+                              <dt>{t("installStore.billing")}</dt>
+                              <dd>
+                                <span>{t("installStore.planSharedBase")}</span>
+                                <Show when={offer().createWhenReady} fallback={
+                                  <span id="iv-install-price">{t(offer().totalInstallMaximumMicros === 200_000
+                                    ? "installStore.combinedHint" : "installStore.executionConsentHint")}</span>
+                                }>
+                                  <span>{t("installStore.hostedUsage")}</span>
+                                </Show>
+                              </dd>
+                            </div>
+                          </dl>
+                          <Show when={offer().createWhenReady}><p>{t("installStore.createIfReady")}</p></Show>
+                        </div>}
+                      </Show>
+                    </Portal>}
+                  </Show>
+                  <Show when={customerDestination()?.approvalRequired && !billingReadOnly()}>
+                    <p class="iv-setup-note" data-testid="install-customer-approval-required">
+                      {t("installStore.runnerProfile")} · <bdi>{customerDestination()!.label}</bdi><br />
+                      {t("installStore.runnerCustomerCost")} {t("installStore.runnerCustomerApproval")}
+                    </p>
+                  </Show>
+                  <Show when={activeExecutionOffer()}>
+                    {(offer) => <section class="iv-execution-consent" data-testid="install-execution-consent">
+                      <Show when={offer().createWhenReady && offer().installerMcp}>
+                        <p id="iv-installer-mcp-consent" data-testid="install-installer-mcp-consent">
+                          {t("installStore.installerMcpConsent")}
+                        </p>
+                      </Show>
+                      <Show when={existingApps().length > 0 || related().length > 0 || partialInventory()}>
+                        <p>{t("installStore.installAnotherHint")}</p>
+                      </Show>
+                      <Show when={!billingReadOnly()} fallback={<p role="status">{t("installStore.runnerReadOnly")}</p>}>
+                        <Button type="button" variant="primary" busy={verifyingInstalled()} disabled={!canStartInstall() || verifyingInstalled()}
+                          aria-describedby={offer().createWhenReady && offer().installerMcp
+                            ? "iv-installer-mcp-consent" : undefined}
+                          onClick={() => install(offer().separateFrom, undefined, offer())}>
+                          {t(offer().createWhenReady ? "installStore.installNowButton" :
+                            offer().totalInstallMaximumMicros === 200_000
+                            ? "installStore.combinedButton" : "installStore.executionConsentButton")}
                         </Button>
-                        <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
-                      </div>
+                      </Show>
+                    </section>}
+                  </Show>
+                  <form
+                    id="install-start-form"
+                    class="iv-form"
+                    onKeyDown={guardImeEnter}
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (!activeExecutionOffer()) install();
+                    }}
+                  >
+                    <Show when={!runnerSettingsLoading() && !activeExecutionOffer()}>
+                      <Show
+                        when={existingApps().length > 0 || related().length > 0}
+                        fallback={
+                          <div class="iv-decision">
+                            <div class="iv-action-row">
+                              <Button
+                                type="submit"
+                                variant="primary"
+                                size="lg"
+                                busy={attempt.mutating() === "start" || listing.loading || installedApps.loading}
+                                disabled={!canStartInstall() || verifyingInstalled()}
+                                onPointerEnter={preloadInstallScreen}
+                                onFocus={preloadInstallScreen}
+                                onTouchStart={preloadInstallScreen}
+                              >
+                                {partialInventory() && !needsFreshInstalledBeforeStart()
+                                  ? t("installStore.installSeparate")
+                                  : t("installStore.prepare")}
+                              </Button>
+                            </div>
+                            <Show when={partialInventory() && !needsFreshInstalledBeforeStart()}>
+                              <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
+                            </Show>
+                          </div>
+                        }
+                      >
+                        <div class="iv-install-another">
+                          <Button
+                            type={related().length ? "button" : "submit"}
+                            variant="ghost"
+                            size="sm"
+                            busy={attempt.mutating() === "start" || installedApps.loading}
+                            disabled={!canStartInstall() || verifyingInstalled()}
+                            onPointerEnter={preloadInstallScreen}
+                            onFocus={preloadInstallScreen}
+                            onTouchStart={preloadInstallScreen}
+                            onClick={event => {
+                              if (!related().length) return;
+                              event.preventDefault();
+                              install(relatedIds());
+                            }}
+                          >
+                            {related().length ? t("installStore.installSeparate")
+                              : handoff() ? t("installStore.createNewAnother") : t("installStore.prepareAnother")}
+                          </Button>
+                          <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
+                        </div>
+                      </Show>
                     </Show>
-                  </Show>
-                  <Show when={installedApps.error || partialInventory() || retryingInstalledApps()}>
-                    <RetryInstalledRead />
-                  </Show>
-                </form>
+                  </form>
+                </Show>
+                <Show when={installedApps.error || partialInventory() || retryingInstalledApps()}>
+                  <RetryInstalledRead />
+                </Show>
               </section>
             </Match>
           </Switch>
@@ -2009,150 +2040,152 @@ export default function AppInstallPage(props: {
               </Show>
             )}
           </Show>
-          <details
-            class="iv-disclosure iv-choice iv-version-choice iv-start-version"
-            data-testid="install-source-fields"
-            ref={(element) => {
-              createEffect(() => {
-                if (!openSourceFields()) return;
-                element.open = true;
-                setOpenSourceFields(false);
-              });
-            }}
-          >
-            <summary>
-              <span>{t("installStore.installSettings")}</span>
-              <ChevronDown size={16} aria-hidden="true" />
-            </summary>
-            <div class="iv-choice-content">
-              <div ref={setInstallSettingsMount} />
-              <p class="iv-muted">{t("installStore.versionLabel")} · {versionSummary()}</p>
-              <Show when={fromStore()}>
-                <div class="iv-version-modes" classList={{ "iv-with-candidate": !!candidateCommit() }}
-                  role="group" aria-label={t("installStore.versionLabel")}>
-                  <Show when={candidateCommit()}>
-                    {(commit) => <Button type="button" size="sm" variant="ghost"
-                      aria-pressed={ref().trim() === commit()} onClick={() => setRef(commit())}>
-                      {t("installStore.candidateVersion")}
-                    </Button>}
-                  </Show>
-                  <Button type="button" size="sm" variant="ghost" aria-pressed={!ref().trim()}
-                    onClick={() => setRef("")}>{t("installStore.latest")}</Button>
-                  <Button type="button" size="sm" variant="ghost" aria-pressed={ref().trim() === "HEAD"}
-                    onClick={() => setRef("HEAD")}>{t("installStore.developmentPreview")}</Button>
-                </div>
-              </Show>
-              <Show when={candidateCommit()}>
-                {(commit) => (
-                  <>
-                    <Show when={!fromStore() && ref().trim() !== commit()}>
-                      <Button type="button" variant="secondary" onClick={() => setRef(commit())}>
-                        {t("installStore.candidateVersion")} · {commit().slice(0, 7)}
-                      </Button>
+          <Show when={!hasPreviousInstall() || showSeparateInstall()}>
+            <details
+              class="iv-disclosure iv-choice iv-version-choice iv-start-version"
+              data-testid="install-source-fields"
+              ref={(element) => {
+                createEffect(() => {
+                  if (!openSourceFields()) return;
+                  element.open = true;
+                  setOpenSourceFields(false);
+                });
+              }}
+            >
+              <summary>
+                <span>{t("installStore.installSettings")}</span>
+                <ChevronDown size={16} aria-hidden="true" />
+              </summary>
+              <div class="iv-choice-content">
+                <div ref={setInstallSettingsMount} />
+                <p class="iv-muted">{t("installStore.versionLabel")} · {versionSummary()}</p>
+                <Show when={fromStore()}>
+                  <div class="iv-version-modes" classList={{ "iv-with-candidate": !!candidateCommit() }}
+                    role="group" aria-label={t("installStore.versionLabel")}>
+                    <Show when={candidateCommit()}>
+                      {(commit) => <Button type="button" size="sm" variant="ghost"
+                        aria-pressed={ref().trim() === commit()} onClick={() => setRef(commit())}>
+                        {t("installStore.candidateVersion")}
+                      </Button>}
                     </Show>
-                    <Show when={prefill()?.ref && prefill()!.ref !== ref().trim() &&
-                      prefill()!.ref !== commit() && (!fromStore() || prefill()!.ref !== "HEAD")}>
-                      <Button type="button" variant="secondary" onClick={() => setRef(prefill()!.ref!)}>
-                        {t("installStore.restoreLinkVersion")}
-                      </Button>
-                    </Show>
-                  </>
-                )}
-              </Show>
-              <FormField
-                label={t("installStore.sourceRef")}
-                hint={fromStore() ? undefined : t("installStore.sourceRefHint")}
-              >
-                <Input
-                  id="install-source-ref"
-                  name="ref"
-                  form="install-start-form"
-                  value={ref()}
-                  placeholder={fromStore() ? t("installStore.sourceRefStable") : undefined}
-                  spellcheck={false}
-                  onKeyDown={guardImeEnter}
-                  onInput={(event) => setRef(event.currentTarget.value)}
-                />
-              </FormField>
-              <Show when={canChooseStoreConfiguration() || choosingStoreConfiguration()}>
-                <FormField
-                  label={t("installStore.configuration")}
-                  error={choosingStoreConfiguration() && !listing.loading && !canChooseStoreConfiguration()
-                    ? t("installStore.configurationChoiceUnavailable") : undefined}
-                >
-                  <Select
-                    id="install-source-configuration"
-                    name="configuration"
-                    form="install-start-form"
-                    value={choosingStoreConfiguration() ? "choose" : "store"}
-                    disabled={attempt.mutating() === "start"}
-                    onChange={(event) => setChooseStoreConfiguration(event.currentTarget.value === "choose")}
-                  >
-                    <option value="store" selected={!choosingStoreConfiguration()}>{t("installStore.configurationStoreDefault")}</option>
-                    <option value="choose" selected={choosingStoreConfiguration()}>{t("installStore.configurationChooseFromSource")}</option>
-                  </Select>
-                </FormField>
-              </Show>
-              <Show when={gitUrl()}>
-                <div class="iv-details-provenance">
-                  <p class="iv-details-label">{t("installStore.provenance")}</p>
-                  {sourceProvenance()}
-                </div>
-              </Show>
-              <Show when={connectionOwner()}>
-                <details
-                  class="iv-disclosure iv-sub-disclosure"
-                  data-testid="install-private-source"
-                  ref={(element) => {
-                    createEffect(() => {
-                      if (!openPrivateSource()) return;
-                      element.open = true;
-                      setOpenPrivateSource(false);
-                    });
-                  }}
-                  onToggle={(event) => {
-                    if (event.currentTarget.open) setConnectionsDisclosureOpened(true);
-                  }}
-                >
-                  <summary>
-                    <span>{t("installStore.privateSourceOptions")}</span>
-                    <ChevronDown size={16} aria-hidden="true" />
-                  </summary>
-                  <div class="iv-sub-disclosure-body">
-                    <Show when={connections.loading && !retryingConnections()}>
-                      <p class="iv-muted" role="status">{t("common.loading")}</p>
-                    </Show>
-                    <Show when={connections.error || retryingConnections()}>
-                      <p class="iv-error" role="alert">{t("installStore.sourceConnectionsLoadFailed")}</p>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        busy={retryingConnections() || connections.loading}
-                        onClick={(event) => retryConnections(event.currentTarget)}
-                      >
-                        {t("common.retry")}
-                      </Button>
-                    </Show>
-                    <Show when={sourceConnections().length > 0}>
-                      <FormField label={t("installStore.sourceAuth")}>
-                        <Select
-                          form="install-start-form"
-                          value={selectedSourceAuth()?.id ?? ""}
-                          onChange={(event) => setSourceAuth(event.currentTarget.value)}
-                        >
-                          <option value="">{t("installStore.publicSource")}</option>
-                          <For each={sourceConnections()}>
-                            {(connection) => <option value={connection.id}>{connection.displayName}</option>}
-                          </For>
-                        </Select>
-                      </FormField>
-                    </Show>
-                    <Button variant="secondary" size="sm" href={gitConnectionHref()}>{t("installStore.connectGit")}</Button>
+                    <Button type="button" size="sm" variant="ghost" aria-pressed={!ref().trim()}
+                      onClick={() => setRef("")}>{t("installStore.latest")}</Button>
+                    <Button type="button" size="sm" variant="ghost" aria-pressed={ref().trim() === "HEAD"}
+                      onClick={() => setRef("HEAD")}>{t("installStore.developmentPreview")}</Button>
                   </div>
-                </details>
+                </Show>
+                <Show when={candidateCommit()}>
+                  {(commit) => (
+                    <>
+                      <Show when={!fromStore() && ref().trim() !== commit()}>
+                        <Button type="button" variant="secondary" onClick={() => setRef(commit())}>
+                          {t("installStore.candidateVersion")} · {commit().slice(0, 7)}
+                        </Button>
+                      </Show>
+                      <Show when={prefill()?.ref && prefill()!.ref !== ref().trim() &&
+                        prefill()!.ref !== commit() && (!fromStore() || prefill()!.ref !== "HEAD")}>
+                        <Button type="button" variant="secondary" onClick={() => setRef(prefill()!.ref!)}>
+                          {t("installStore.restoreLinkVersion")}
+                        </Button>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+                <FormField
+                  label={t("installStore.sourceRef")}
+                  hint={fromStore() ? undefined : t("installStore.sourceRefHint")}
+                >
+                  <Input
+                    id="install-source-ref"
+                    name="ref"
+                    form="install-start-form"
+                    value={ref()}
+                    placeholder={fromStore() ? t("installStore.sourceRefStable") : undefined}
+                    spellcheck={false}
+                    onKeyDown={guardImeEnter}
+                    onInput={(event) => setRef(event.currentTarget.value)}
+                  />
+                </FormField>
+                <Show when={canChooseStoreConfiguration() || choosingStoreConfiguration()}>
+                  <FormField
+                    label={t("installStore.configuration")}
+                    error={choosingStoreConfiguration() && !listing.loading && !canChooseStoreConfiguration()
+                      ? t("installStore.configurationChoiceUnavailable") : undefined}
+                  >
+                    <Select
+                      id="install-source-configuration"
+                      name="configuration"
+                      form="install-start-form"
+                      value={choosingStoreConfiguration() ? "choose" : "store"}
+                      disabled={attempt.mutating() === "start"}
+                      onChange={(event) => setChooseStoreConfiguration(event.currentTarget.value === "choose")}
+                    >
+                      <option value="store" selected={!choosingStoreConfiguration()}>{t("installStore.configurationStoreDefault")}</option>
+                      <option value="choose" selected={choosingStoreConfiguration()}>{t("installStore.configurationChooseFromSource")}</option>
+                    </Select>
+                  </FormField>
+                </Show>
+                <Show when={gitUrl()}>
+                  <div class="iv-details-provenance">
+                    <p class="iv-details-label">{t("installStore.provenance")}</p>
+                    {sourceProvenance()}
+                  </div>
+                </Show>
+                <Show when={connectionOwner()}>
+                  <details
+                    class="iv-disclosure iv-sub-disclosure"
+                    data-testid="install-private-source"
+                    ref={(element) => {
+                      createEffect(() => {
+                        if (!openPrivateSource()) return;
+                        element.open = true;
+                        setOpenPrivateSource(false);
+                      });
+                    }}
+                    onToggle={(event) => {
+                      if (event.currentTarget.open) setConnectionsDisclosureOpened(true);
+                    }}
+                  >
+                    <summary>
+                      <span>{t("installStore.privateSourceOptions")}</span>
+                      <ChevronDown size={16} aria-hidden="true" />
+                    </summary>
+                    <div class="iv-sub-disclosure-body">
+                      <Show when={connections.loading && !retryingConnections()}>
+                        <p class="iv-muted" role="status">{t("common.loading")}</p>
+                      </Show>
+                      <Show when={connections.error || retryingConnections()}>
+                        <p class="iv-error" role="alert">{t("installStore.sourceConnectionsLoadFailed")}</p>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          busy={retryingConnections() || connections.loading}
+                          onClick={(event) => retryConnections(event.currentTarget)}
+                        >
+                          {t("common.retry")}
+                        </Button>
+                      </Show>
+                      <Show when={sourceConnections().length > 0}>
+                        <FormField label={t("installStore.sourceAuth")}>
+                          <Select
+                            form="install-start-form"
+                            value={selectedSourceAuth()?.id ?? ""}
+                            onChange={(event) => setSourceAuth(event.currentTarget.value)}
+                          >
+                            <option value="">{t("installStore.publicSource")}</option>
+                            <For each={sourceConnections()}>
+                              {(connection) => <option value={connection.id}>{connection.displayName}</option>}
+                            </For>
+                          </Select>
+                        </FormField>
+                      </Show>
+                      <Button variant="secondary" size="sm" href={gitConnectionHref()}>{t("installStore.connectGit")}</Button>
+                    </div>
+                  </details>
               </Show>
             </div>
           </details>
+          </Show>
         </Show>
       </article>
       </div>

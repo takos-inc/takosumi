@@ -1,5 +1,5 @@
 import { installDisplayName } from "./install-names.ts";
-import { normalizeInstallConfigSourceUrl } from "takosumi-contract/install-configs";
+import { installConfigSourceCoordinateMatches, normalizeInstallConfigSourceUrl } from "takosumi-contract/install-configs";
 import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsules";
 import { capsuleInstallConfigReAdoptionAuthoritySnapshot, readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
 import { matchesCurrentRevision, revisionTargetIdentity } from "./install-config-re-adoption-context.ts";
@@ -58,6 +58,7 @@ import {
 import {
   hasCredentialQueryParams,
   installedReleaseRef,
+  isCanonicalRepositoryDirectoryPath,
   isValidInterfaceName,
   parseInterfaceClients,
   parseInterfaceDisplay,
@@ -467,6 +468,14 @@ export async function readCapsuleAppView(
   ]);
   if (source.failed || adopted.failed) incomplete.add("version");
   if (displays.failed) incomplete.add("links");
+  // A checkout directory can contain many modules. Only the owner of a
+  // screenless app needs the configured subdirectory to identify it.
+  const configuredModulePath = viewerRole === "owner" && applied &&
+      overview.view.state === "installed" && overview.view.primaryAction === "view_resources" &&
+      overview.view.screens.length === 0 && !incomplete.has("screens") && !incomplete.has("version") &&
+      !version.savedReAdoption
+    ? ownerModulePath(capsule, source.value, installConfig.value, version.current)
+    : undefined;
   // Only the authorized owner detail read receives a login destination.
   const signInRecovery = viewerRole === "owner" && ctx.appSignInIssuer && capsule.status !== "destroyed"
     ? await readAppSignInRecovery(ctx, capsule, installConfig.value,
@@ -479,6 +488,7 @@ export async function readCapsuleAppView(
   return {
     ...overview.view,
     ...(signInRecovery ? { signInRecovery } : {}),
+    ...(configuredModulePath ? { configuredModulePath } : {}),
     links: { uses: overview.view.links.uses.map(enrich), usedBy: overview.view.links.usedBy.map(enrich) },
     version,
     ...(destroyIds
@@ -486,6 +496,22 @@ export async function readCapsuleAppView(
       : {}),
     ...(incomplete.size ? { incomplete: [...incomplete].sort() } : {}),
   };
+}
+
+function ownerModulePath(
+  capsule: Capsule, source: Source | undefined, config: InstallConfig | undefined,
+  current: CapsuleAppVersion["current"],
+): string | undefined {
+  if (!current || !source || !config || source.id !== capsule.sourceId ||
+    source.workspaceId !== capsule.workspaceId || config.id !== capsule.installConfigId ||
+    config.workspaceId !== capsule.workspaceId || !isCanonicalRepositoryDirectoryPath(current.path)) return;
+  if (config.sourceSelector &&
+    !installConfigSourceCoordinateMatches(config.sourceSelector, { url: source.url, path: current.path })) return;
+  const modulePath = config.modulePath ?? ".";
+  if (!isCanonicalRepositoryDirectoryPath(modulePath)) return;
+  const folder = [current.path, modulePath].filter(part => part !== ".").join("/");
+  return isCanonicalRepositoryDirectoryPath(folder) && !/[\u0000-\u001f\u007f?#\u202a-\u202e\u2066-\u2069]/u.test(folder)
+    ? folder : undefined;
 }
 
 async function readAppSignInRecovery(

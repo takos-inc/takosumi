@@ -460,70 +460,6 @@ function Inner(props: { readonly subject: string }) {
     if (home.loading || home.error) return wasShown;
     return Boolean(firstPage() && (apps().length > 0 || cursor()));
   }, false);
-  const [showBackground, setShowBackground] = createSignal(false);
-  const groupedApps = createMemo(() => {
-    const launchable: HomeApp[] = [];
-    const other: HomeApp[] = [];
-    const background: HomeApp[] = [];
-    const backgroundCounts = { connection: 0, signIn: 0, management: 0 };
-    for (const app of matches()) {
-      const detail = app.needsScreenRead ? readScreenDetail(app.id) : undefined;
-      const current = detail ? { ...app, ...detail } : app;
-      if (homeAppOpens(current)) {
-        launchable.push(app);
-        continue;
-      }
-      // Keep uncertain, failed, removal, review, recovery and active work in
-      // the visible list. Fold only complete management-only records and the
-      // specific connection and sign-in summaries the Home API
-      // already classified.
-      let reason: keyof typeof backgroundCounts | undefined;
-      const managementOnly = homeAppManagementOnly({
-        state: current.state,
-        primaryAction: current.primaryAction,
-        role: current.role,
-        registeredScreenCount: current.registeredScreenCount,
-        screenReadComplete: current.screenReadComplete === true,
-      });
-      const screenReadResolved = !app.needsScreenRead || detail !== undefined;
-      if (managementOnly && screenReadResolved) reason = "management";
-      else if (current.state === "needs_attention" && screenReadResolved && !current.screensFailed && current.attention === "connection") reason = "connection";
-      else if (current.state === "needs_attention" && screenReadResolved && !current.screensFailed && current.attention === "sign_in") reason = "signIn";
-      if (reason) {
-        background.push(app);
-        backgroundCounts[reason] += 1;
-      } else {
-        other.push(app);
-      }
-    }
-    const canFold = !managing() && !term() && launchable.length > 0 && background.length > 0;
-    const restoreId = restoreFocus()?.capsuleId;
-    const restoringBackground = background.some((app) => app.id === restoreId);
-    const expandedBackground = !canFold || showBackground() || restoringBackground;
-    const allSecondaryCount = other.length + background.length;
-    const backgroundSummary = [
-      backgroundCounts.connection ? t("apps.homeBackground.connection", { n: backgroundCounts.connection }) : undefined,
-      backgroundCounts.signIn ? t("apps.homeBackground.signIn", { n: backgroundCounts.signIn }) : undefined,
-      backgroundCounts.management ? t("apps.homeBackground.management", { n: backgroundCounts.management }) : undefined,
-    ].filter((part): part is string => Boolean(part)).join(" · ");
-    return {
-      apps: [...launchable, ...other, ...(expandedBackground ? background : [])],
-      secondaryStart: canFold ? launchable.length + other.length :
-        launchable.length && allSecondaryCount ? launchable.length : undefined,
-      otherCount: allSecondaryCount,
-      restoringBackground,
-      backgroundDisclosure: canFold ? {
-        expanded: showBackground() || restoringBackground,
-        label: t("apps.homeBackground.title", { n: background.length }),
-        summary: backgroundSummary,
-        onToggle: () => setShowBackground(value => !value),
-      } : undefined,
-    };
-  });
-  createEffect(() => {
-    // Returning from a hidden tile must keep it mounted after focus restoration.
-    if (restoreFocus()?.capsuleId && groupedApps().restoringBackground) setShowBackground(true);
-  });
   let searchInput: HTMLInputElement | undefined;
   let composing = false;
   function clearSearch() { setQuery(""); searchInput?.focus(); }
@@ -667,10 +603,7 @@ function Inner(props: { readonly subject: string }) {
                 <Show when={openingName()}>{(name) => t("apps.openingManagement", { name: name() })}</Show>
               </span>
               <HomeAppGrid
-                apps={groupedApps().apps} installations={[]} labelId={titleId}
-                secondaryStart={groupedApps().secondaryStart}
-                secondaryLabel={t("apps.sectionOther", { n: groupedApps().otherCount })}
-                secondaryToggle={groupedApps().backgroundDisclosure}
+                apps={matches()} installations={[]} labelId={titleId}
                 restoreId={restoreFocus()?.capsuleId}
                 onVisible={handleVisibleApps}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
@@ -932,7 +865,7 @@ function HomeAppTile(props: {
       case "update": return route() && !manageMode() ? undefined : STATE_MARK.needs_attention;
     }
     return STATE_MARK[props.app.state] ?? (managementOnly()
-      ? { label: "apps.state.managementOnly", kind: "quiet" }
+      ? { label: "apps.state.noScreen", kind: "quiet" }
       : !route() && props.app.state === "ready"
         ? { label: props.app.screenReadComplete && !props.app.screensFailed
           ? "apps.state.noScreen" as const : "apps.state.screenPending" as const, kind: "quiet" as MarkKind }

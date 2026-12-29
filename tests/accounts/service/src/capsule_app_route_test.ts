@@ -382,6 +382,40 @@ test("malformed or misbound OIDC registration evidence stays incomplete instead 
   expect(app.problems.map((problem) => problem.code)).not.toContain("oidc_issuer_mismatch");
 });
 
+test("owner details distinguish a configured module from the Git checkout without sharing it", async () => {
+  const h = await fixture({
+    currentStateVersionId: "sv_module",
+    overrides: {
+      getCapsuleAdoptedSourceRevision: async () => ({
+        sourceSnapshotId: "snap_app_route", ref: "main", path: ".", resolvedCommit: "a".repeat(40),
+      }),
+    },
+  });
+  const config = { ...h.seeded.installConfig, sourceSelector: { url: h.seeded.source.url, path: "." },
+    modulePath: "examples/opentofu-basic" };
+  await h.ledger.putInstallConfig(config);
+  expect((await h.app()).configuredModulePath).toBeUndefined();
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const app = await h.app();
+  expect(app.primaryAction).toBe("view_resources");
+  expect(app.version.current?.path).toBe(".");
+  expect(app.configuredModulePath).toBe(config.modulePath);
+  const at = new Date().toISOString();
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", createdAt: at, updatedAt: at,
+  });
+  expect((await h.app(h.stranger)).configuredModulePath).toBeUndefined();
+  for (const modulePath of [".", "../other", "/absolute", "unsafe?query", "line\nbreak"]) {
+    await h.ledger.putInstallConfig({ ...config, modulePath });
+    expect((await h.app()).configuredModulePath).toBeUndefined();
+  }
+  await h.ledger.putInstallConfig({ ...config, sourceSelector: { ...config.sourceSelector, path: "elsewhere" } });
+  expect((await h.app()).configuredModulePath).toBeUndefined();
+});
+
 test("Capsule GET uses the App name for a direct Git install with a generated technical name", async () => {
   const url = "https://github.com/tako0614/takosumi.git";
   const path = "examples/opentofu-basic";
