@@ -391,6 +391,7 @@ export const capsules = sqliteTable(
       table.id,
     ),
     index("capsules_space_source_idx").on(table.workspaceId, table.sourceId),
+    index("capsules_owner_inventory_idx").on(table.ownerAccountId, table.id),
   ],
 );
 

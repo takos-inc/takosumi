@@ -41,3 +41,21 @@ test("one customer Runner authority scope shares immutable qualification but rer
   expect(await changed.currentHead(observed)).toBe(84); // Failed proof is retried.
   expect(structureReads()).toBe(5);
 });
+
+test("v85 keeps v84 customer Runner authority and detects an in-flight schema change", async () => {
+  const db = new SqliteFakeD1();
+  await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 84 });
+  const fence = await acquireControlD1MaintenanceFence(db, {
+    sourceCommit: "a".repeat(40), manifestDigest: `sha256:${"b".repeat(64)}`,
+    environment: "test", databaseRole: "in_place", releasePolicy: "in_place",
+  }, "2026-10-15T00:00:00.000Z");
+  await releaseControlD1MaintenanceFence(db, fence, "2026-10-15T00:00:01.000Z");
+  const scope = createD1CustomerRunnerSchemaScope(db);
+  expect(await scope.currentHead(db)).toBe(84);
+  await ensureD1OpenTofuLedgerSchema(db);
+  await expect(scope.currentHead(db)).rejects.toThrow("Customer Runner schema changed");
+  expect(await createD1CustomerRunnerSchemaScope(db).currentHead(db)).toBe(84);
+  await db.prepare("drop index capsules_owner_inventory_idx").run();
+  await expect(createD1CustomerRunnerSchemaScope(db).currentHead(db))
+    .rejects.toThrow("schema verification failed");
+});

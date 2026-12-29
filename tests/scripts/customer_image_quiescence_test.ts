@@ -142,9 +142,9 @@ test("any new profile registration, run, or approval means the new image is not 
 test("unknown schema, malformed rows and D1 failure refuse without identifiers", async () => {
   const x = fixture();
   try {
-    x.db.prepare("insert into schema_migrations values(85)").run();
+    x.db.prepare("insert into schema_migrations values(86)").run();
     await expect(x.check()).rejects.toThrow("customer_staging_image_schema");
-    x.db.prepare("delete from schema_migrations where version=85").run();
+    x.db.prepare("delete from schema_migrations where version=86").run();
     x.db.prepare("insert into runs values(?,?,?,?)").run("bad",workspace,"succeeded","{");
     await expect(x.check()).rejects.toThrow("customer_staging_image_run_shape");
     x.db.prepare("delete from runs").run();

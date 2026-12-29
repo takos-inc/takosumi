@@ -863,7 +863,7 @@ test("predeployed qualification verification accepts complete v75 through v84 le
   await extra
     .prepare(
       `insert into schema_migrations (version, name, checksum, applied_at)
-      values (85, 'unexpected', ?, '2026-08-05T00:00:00.000Z')`,
+      values (86, 'unexpected', ?, '2026-08-05T00:00:00.000Z')`,
     )
     .bind(`sha256:${"f".repeat(64)}`)
     .run();
@@ -1710,6 +1710,8 @@ test("existing bootstrap verification never migrates and observes a fence acquir
   await expect(store.getWorkspace("missing")).rejects.toThrow("predeployed schema verification failed");
   expect((await tableNames(db)).has("schema_migrations")).toBe(false);
   await ensureD1OpenTofuLedgerSchema(db);
+  await db.prepare("delete from schema_migrations where version = 85").run();
+  await db.prepare("drop index capsules_owner_inventory_idx").run();
   await db.prepare("delete from schema_migrations where version = 84").run();
   await db.prepare("drop table customer_runner_registrations").run();
   await db.prepare("delete from schema_migrations where version = 83").run();

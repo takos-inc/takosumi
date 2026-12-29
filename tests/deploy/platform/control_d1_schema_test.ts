@@ -668,15 +668,18 @@ test("control D1 plan captures the full OSS schema and migration ledger", async 
   expect(plan.manifestDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
   expect(plan.schemaDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
   expect(plan.ledgerDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
-  expect(plan.migrations).toHaveLength(81);
-  expect(plan.migrations.at(-3)).toMatchObject({
+  expect(plan.migrations).toHaveLength(82);
+  expect(plan.migrations.at(-4)).toMatchObject({
     version: 82, name: "d1_connection_runner_launches",
   });
-  expect(plan.migrations.at(-2)).toMatchObject({
+  expect(plan.migrations.at(-3)).toMatchObject({
     version: 83, name: "d1_customer_runner_registrations",
   });
-  expect(plan.migrations.at(-1)).toMatchObject({
+  expect(plan.migrations.at(-2)).toMatchObject({
     version: 84, name: "d1_customer_runner_registration_scope",
+  });
+  expect(plan.migrations.at(-1)).toMatchObject({
+    version: 85, name: "d1_app_owner_inventory_index",
   });
   const registrations = plan.tables.find((table) => table.name === "customer_runner_registrations");
   expect(registrations?.indexes.filter((index) => index.unique).map((index) => index.name)).toEqual(
@@ -812,7 +815,7 @@ test("control D1 verify is read-only and accepts host extension tables", async (
     const verification = await verifyControlD1Schema(database, plan);
     expect(verification.status).toBe("ready");
     expect(verification.issues).toEqual([]);
-    expect(verification.latestMigrationVersion).toBe(84);
+    expect(verification.latestMigrationVersion).toBe(85);
   } finally {
     database.close();
   }
@@ -2294,7 +2297,7 @@ test("control D1 CLI verify reports a ready remote ledger", async () => {
       mode: "verify",
       environment: "staging",
       status: "ready",
-      verification: { latestMigrationVersion: 84 },
+      verification: { latestMigrationVersion: 85 },
     });
   } finally {
     database.close();
@@ -3902,7 +3905,7 @@ test("control D1 CLI reports the exact predecessor fence transition on recovery"
   const database = new SqliteControlD1Database();
   try {
     await ensureD1OpenTofuLedgerSchema(database, {
-      throughMigrationVersion: 83,
+      throughMigrationVersion: 84,
     });
     const predecessorFence = await acquireControlD1MaintenanceFence(
       database,
@@ -3955,7 +3958,7 @@ test("control D1 CLI reports the exact predecessor fence transition on recovery"
     expect(code, JSON.stringify(transcript)).toBe(0);
     expect(transcript).toMatchObject({
       status: "ready",
-      appliedMigrationVersions: [84],
+      appliedMigrationVersions: [85],
       maintenanceFenceTransition: {
         predecessorSourceCommit: PREDECESSOR_SOURCE_COMMIT,
         predecessorManifestDigest: PREDECESSOR_MANIFEST_DIGEST,
@@ -3986,7 +3989,7 @@ test("control D1 CLI preserves the fence transition on post-apply schema mismatc
   const database = new SqliteControlD1Database();
   try {
     await ensureD1OpenTofuLedgerSchema(database, {
-      throughMigrationVersion: 83,
+      throughMigrationVersion: 84,
     });
     await database
       .prepare(
@@ -4072,7 +4075,7 @@ test("control D1 CLI preserves the fence transition on post-apply schema mismatc
       await database
         .prepare(`select max(version) as version from schema_migrations`)
         .first(),
-    ).toEqual({ version: 84 });
+    ).toEqual({ version: 85 });
     await expect(
       database
         .prepare(

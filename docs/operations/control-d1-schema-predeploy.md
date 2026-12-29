@@ -59,6 +59,26 @@ valid reversal. Recover by deploying a v84-compatible reader with customer
 registration disabled until exact Control readback succeeds. There is no
 production v84 owner surface in this runbook.
 
+For v85, add the nonunique `capsules_owner_inventory_idx` index on
+`(owner_account_id, id)`. The app list can read v84 or v85. Enrollment,
+launch, and billing ownership use the same fields and checks on both
+versions. An older verifier capped at v84 rejects v85 even though existing
+rows are unchanged.
+
+1. Keep the v84-compatible code available. Stage a reader that accepts both
+   v84 and v85 on the platform, issuer and customer authorization Worker.
+   Verify the account inventory, login and registration at v84 before taking
+   a recovery bookmark and applying the reviewed v85 manifest.
+2. While fenced, check the installed index name, key order, uniqueness and
+   predicate, the migration ledger and the three reader versions. If a check
+   fails, leave the fence in place until a compatible reader or schema
+   repair is verified.
+3. Release and verify through the staging surface. Recheck the issuer, Store
+   redirect, app list and saved execution destination. A code rollback after
+   v85 must keep the v85-capable readers. The prior inventory query works
+   with the new index. Do not restore an older database or delete its
+   migration entry as part of a code rollback.
+
 Selecting this surface fixes the staging environment; caller-supplied
 `--environment` arguments are refused. There is no official production in-place
 schema surface in the generic lane. A temporary, explicit production owner lane

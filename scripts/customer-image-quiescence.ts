@@ -59,10 +59,10 @@ export async function assertCustomerImageQuiescence(
     prior[0].registrationScope !== next[0].registrationScope ||
     prior[1].registrationScope !== next[1].registrationScope) refuse("pin");
 
-  // A later migration may change the meaning of these rows. Do not infer
-  // quiescence from an older or unknown layout.
+  // v85 only adds the Capsule owner inventory index. Neither version changes
+  // these registration/approval rows; reject every other layout.
   const migration = await query(get, db, "select max(version) as version from schema_migrations");
-  if (migration.length !== 1 || migration[0]?.version !== 84) refuse("schema");
+  if (migration.length !== 1 || (migration[0]?.version !== 84 && migration[0]?.version !== 85)) refuse("schema");
 
   const profiles = pins.map(p => p.profileId);
   const registrations = await query(get, db, `select id,profile_id,owner_account_id,workspace_id,

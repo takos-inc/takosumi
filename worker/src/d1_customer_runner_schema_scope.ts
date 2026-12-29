@@ -3,13 +3,14 @@ import { assertControlD1MaintenanceResultInactive, CONTROL_D1_MAINTENANCE_TABLE 
 import { verifyD1OpenTofuLedgerSchemaPredeployed } from "./d1_opentofu_store.ts";
 
 type Head = 83 | 84;
+type PhysicalHead = Head | 85;
 
 /** One authority operation, one D1 object. No schema proof crosses requests or bindings. */
 export interface D1CustomerRunnerSchemaScope {
   currentHead(db: D1Database): Promise<Head>;
 }
 
-async function mutableHead(db: D1Database): Promise<Head> {
+async function mutableHead(db: D1Database): Promise<PhysicalHead> {
   // The maintenance decision and catalog head come from the same D1 read.
   // Neither is part of the memoized, immutable structure proof.
   const result = await db.prepare(`select m.*,
@@ -18,12 +19,12 @@ async function mutableHead(db: D1Database): Promise<Head> {
     .all<{ schema_head: number }>();
   await assertControlD1MaintenanceResultInactive(result);
   const head = result.results?.[0]?.schema_head;
-  if (head !== 83 && head !== 84) throw new Error("Customer Runner schema unavailable");
+  if (head !== 83 && head !== 84 && head !== 85) throw new Error("Customer Runner schema unavailable");
   return head;
 }
 
 export function createD1CustomerRunnerSchemaScope(binding: D1Database): D1CustomerRunnerSchemaScope {
-  let proof: Promise<Head> | undefined;
+  let proof: Promise<PhysicalHead> | undefined;
   return {
     async currentHead(db) {
       if (db !== binding) throw new Error("Customer Runner schema binding changed");
@@ -38,7 +39,9 @@ export function createD1CustomerRunnerSchemaScope(binding: D1Database): D1Custom
         }
         const verified = await proof;
         if (verified !== head) throw new Error("Customer Runner schema changed");
-        return head;
+        // v85 only adds an app inventory index. Customer enrollment and
+        // approval retain their v84 physical columns and authority rules.
+        return head === 85 ? 84 : head;
       } catch (error) {
         proof = undefined;
         throw error;

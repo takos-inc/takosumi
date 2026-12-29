@@ -20907,7 +20907,17 @@ ${D1_CONNECTION_RUNNER_LAUNCH_STATEMENTS.join("\n---\n")}`,
     async atomicStatements(db) { return await d1CustomerRunnerScopeStatements(db); },
     async apply(db) { await runD1AtomicSql(db, await d1CustomerRunnerScopeStatements(db)); },
   },
+  {
+    version: 85,
+    name: "d1_app_owner_inventory_index",
+    checksumSource: () => `Additive nonunique owner-and-cursor index for account app inventory. NULL owners retain the legacy Workspace authority path; no row or authority change.\n${D1_APP_OWNER_INVENTORY_INDEX_STATEMENT}`,
+    async atomicStatements() { return [D1_APP_OWNER_INVENTORY_INDEX_STATEMENT]; },
+    async apply(db) { await runD1AtomicSql(db, [D1_APP_OWNER_INVENTORY_INDEX_STATEMENT]); },
+  },
 ] as const satisfies readonly D1OpenTofuSchemaMigration[];
+
+const D1_APP_OWNER_INVENTORY_INDEX_STATEMENT =
+  `create index if not exists capsules_owner_inventory_idx on capsules (owner_account_id, id)`;
 
 const D1_CUSTOMER_RUNNER_REGISTRATION_STATEMENTS = [
   `create table if not exists customer_runner_registrations (
@@ -22134,6 +22144,15 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
       }
     }
   }
+  if (head >= 85) {
+    const indexes = tables.get("capsules")?.indexes.filter((index) => index.name === "capsules_owner_inventory_idx") ?? [];
+    const index = indexes[0];
+    if (indexes.length !== 1 || !index || index.unique !== 0 || index.partial !== 0 ||
+      stableStringify(index.columns) !== stableStringify(["owner_account_id", "id"]) ||
+      normalizedD1IndexSql(index.sql) !== normalizedD1IndexSql(D1_APP_OWNER_INVENTORY_INDEX_STATEMENT)) {
+      throw new Error("D1 OpenTofu predeployed schema verification failed");
+    }
+  }
   check("scheduled_sweep_cursors", [["lane", "text", 0, 1], ["generation", "integer", 1], ["cursor_created_at", "text", 0], ["cursor_id", "text", 0], ["upper_created_at", "text", 0], ["upper_id", "text", 0]]);
   if (head >= 72) {
     check("workspace_billing_intents", [["workspace_id", "text", 0, 1], ["intent_id", "text", 1], ["billing_authority", "text", 1], ["workspace_ref", "text", 1], ["record_json", "text", 1], ["created_at", "text", 1]],
@@ -22267,7 +22286,7 @@ function validateD1RuntimeStructures(value: unknown, head: number): void {
  * Strict read-only readiness check for hosts that predeploy the OSS control
  * schema. Unlike {@link ensureD1OpenTofuLedgerSchema}, this function never
  * executes DDL or data migration. During the additive TASK-0118 rollout it
- * accepts complete v75 through v84 catalogs with exact names/checksums and
+ * accepts complete v75 through v85 catalogs with exact names/checksums and
  * physical shape.
  */
 export async function verifyD1OpenTofuLedgerSchemaPredeployed(
@@ -22281,7 +22300,7 @@ export async function verifyD1OpenTofuLedgerSchemaPredeployed(
 }
 
 /** Runtime floors never weaken complete catalog and physical qualification. */
-async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84): Promise<void> {
+async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85): Promise<void> {
   let columns: readonly D1TableInfoRow[];
   let rows: readonly D1SchemaMigrationRow[];
   let structures: string | null;
@@ -22311,11 +22330,11 @@ async function verifyD1PredeployedSchemaEvidence(db: D1Database, minimumVersion:
 async function validateD1OpenTofuLedgerSchemaPredeployed(
   columns: readonly D1TableInfoRow[],
   rows: readonly D1SchemaMigrationRow[],
-  minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 = 76,
+  minimumVersion: 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 | 82 | 83 | 84 | 85 = 76,
 ): Promise<void> {
   assertD1SchemaMigrationLedgerShape(columns);
   const head = rows.at(-1)?.version;
-  if ((head !== 71 && head !== 72 && head !== 73 && head !== 74 && head !== 75 && head !== 76 && head !== 77 && head !== 78 && head !== 79 && head !== 80 && head !== 81 && head !== 82 && head !== 83 && head !== 84) || head < minimumVersion) throw new Error("D1 OpenTofu predeployed schema verification failed");
+  if ((head !== 71 && head !== 72 && head !== 73 && head !== 74 && head !== 75 && head !== 76 && head !== 77 && head !== 78 && head !== 79 && head !== 80 && head !== 81 && head !== 82 && head !== 83 && head !== 84 && head !== 85) || head < minimumVersion) throw new Error("D1 OpenTofu predeployed schema verification failed");
   const catalog = D1_OPEN_TOFU_SCHEMA_MIGRATIONS.filter((migration) => migration.version <= head);
   if (rows.length !== catalog.length) {
     throw new Error("D1 OpenTofu predeployed schema verification failed");
