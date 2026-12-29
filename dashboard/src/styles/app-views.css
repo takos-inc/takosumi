@@ -597,6 +597,16 @@
   text-underline-offset: 2px;
 }
 .av-tile-state-info { color: var(--tg-info); }
+.av-tile-state-info::before {
+  content: "";
+  display: inline-block;
+  width: 0.4em;
+  height: 0.4em;
+  margin-inline-end: 0.4em;
+  vertical-align: 0.15em;
+  background: currentColor;
+  border-radius: 50%;
+}
 
 /* Virtualized home grid container + manage toolbar (merged with primary launcher rules above). */
 .av-tile-name-skel {

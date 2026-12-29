@@ -4340,6 +4340,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(panel.getByRole("combobox", { name: "Run installations on" })).toHaveValue("takoserver");
       const disclosure = panel.getByTestId("runner-registration-toggle");
       await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+      await expect(disclosure).toHaveAccessibleDescription(/Takoserver.*Docker/u);
+      await expect(panel.getByRole("combobox", { name: "Run installations on" })).toHaveAccessibleDescription(/different cloud for hosting/u);
       await expect(panel.getByRole("combobox", { name: "Run installations on" })).toBeVisible();
       await expect(panel.getByRole("combobox", { name: "Workspace for execution destinations" })).toHaveCount(0);
       await expect.poll(() => requests).toEqual([]);

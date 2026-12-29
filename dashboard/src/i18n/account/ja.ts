@@ -110,7 +110,7 @@ export const jaAccount = {
   "account.runner.label": "新しいアプリのインストール",
   "account.runner.select": "実行先を選択",
   "account.runner.paidHost": "{name}（従量課金）",
-  "account.runner.externalCosts": "実行料金は接続先のクラウドから請求されます。アプリの公開先は別に選べます。",
+  "account.runner.externalCosts": "実行料金は接続先のクラウドから請求されます。アプリを動かす場所は別に選べます。",
   "account.runner.checkConnections": "接続を確認",
   "account.runner.default": "既定の実行先",
   "account.runner.defaultUnavailable": "既定の実行先（利用不可）",

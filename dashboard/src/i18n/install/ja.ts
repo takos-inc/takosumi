@@ -82,7 +82,7 @@ export const jaInstall = {
   "installStore.inDevelopment": "開発中",
   "installStore.installAcceptedHint": "この画面を閉じても導入処理は続きます。",
   "installStore.installAnotherHint": "別のアプリとして新しくインストールします。データや設定は共有されません。",
-  "installStore.addSeparateApp": "同じアプリをもう1つ追加",
+  "installStore.addSeparateApp": "同じアプリをもう1つ",
   "installStore.installSettings": "インストール設定",
   "installStore.installSeparate": "別のアプリとしてインストール",
   "installStore.installedCount": "{count}件インストール済み",

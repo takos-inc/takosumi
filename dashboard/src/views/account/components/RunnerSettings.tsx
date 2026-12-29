@@ -307,7 +307,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
       <div class="runner-body">
         <label class="runner-field runner-settings-primary">
           <span>{t("account.runner.label")}</span>
-          <Select class="tg-settings-select" aria-label={t("account.runner.label")}
+          <Select class="tg-settings-select" aria-label={t("account.runner.label")} aria-describedby="runner-settings-scope"
             disabled={!catalog() || saving() || Boolean(enrolling()) || noDestinations()} value={destination() ?? "!"}
             onChange={(event) => {
               const next = event.currentTarget.value;
@@ -333,6 +333,7 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
             )}</For>
           </Select>
         </label>
+        <span id="runner-settings-scope" class="sr-only">{t("account.runner.scope")}</span>
         <Show when={catalog() && !missing() && !noDestinations()}>
           <div class="runner-caption">
             <p class="tg-settings-note">{t(needsChoice() ? "account.runner.choose"
@@ -365,10 +366,12 @@ export default function RunnerSettings(props: { readonly session: SessionRecord 
         </div>
         <button type="button" class="runner-settings-action" data-testid="runner-registration-toggle"
           aria-expanded={registrationsOpen()} aria-controls="runner-registration-panel"
+          aria-describedby="runner-destinations-hint"
           disabled={Boolean(enrolling()) || saving()}
           onClick={() => setRegistrationsOpen(open => !open)}>
           <span>{t("account.runner.registerTitle")}</span><ChevronDown size={16} aria-hidden="true" />
         </button>
+        <span id="runner-destinations-hint" class="sr-only">{t("account.runner.destinations")}</span>
         <div id="runner-registration-panel" hidden={!registrationsOpen()}>
           <Show when={registrationsOpen()}>
             <Show when={workspaceList.error || accountOwnership.error}>

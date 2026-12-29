@@ -1006,7 +1006,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.reads).not.toContain("/api/v1/capsules/cap_repository_office");
       expect(h.reads.some((path) => path.startsWith("/api/v1/capsule-configs/"))).toBe(false);
       const separate = page.getByTestId("install-separate-toggle");
-      await expect(separate).toHaveText("同じアプリをもう1つ追加");
+      await expect(separate).toHaveText("同じアプリをもう1つ");
       await expect(separate).toHaveAttribute("aria-expanded", "false");
       await expect(page.getByRole("button", { name: "もう1つインストール", exact: true })).toHaveCount(0);
       await expect(page.getByText(hint, { exact: true })).toHaveCount(0);
