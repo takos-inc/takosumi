@@ -49,6 +49,114 @@ export function registerWebBillingCase(mode: string): void {
   test.describe("First-party Web billing", () => {
     test.skip(mode !== "portable", "controlled browser fixture; no live payment");
 
+    test("a billing refresh locks the old offer and cancellation until the updated state arrives", async ({ page }) => {
+      await discovery(page);
+      const commands: string[] = [];
+      let reads = 0;
+      let release!: () => void;
+      const next = new Promise<void>(resolve => { release = resolve; });
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", async route => {
+        if (route.request().method() !== "GET") {
+          commands.push(route.request().postDataJSON().kind);
+          return route.fulfill({ status: 409 });
+        }
+        if (++reads > 1) await next;
+        return route.fulfill({ json: { kind: "state", plan: plan({
+          state: "current", maximumMicros: reads === 1 ? 12_000_000 : 24_000_000,
+          basePaidMicros: 2_000_000, active: { management: true, runtime: false },
+          available: ["runtime"], cancelReviews: reads === 1 ? { management: "old_cancel" } : {},
+        }) } });
+      });
+      await page.goto("/account/usage?intent=runtime");
+      const panel = page.getByTestId("web-billing");
+      const quote = panel.getByRole("button", { name: "料金を確認" });
+      const cancel = panel.getByRole("button", { name: "実行を解約" });
+      await panel.getByText("支払い方法・契約・解約").click();
+      await expect(quote).toBeEnabled();
+      await expect(cancel).toBeEnabled();
+      try {
+        await panel.getByRole("button", { name: "最新の状態を確認" }).click();
+        await expect.poll(() => reads).toBe(2);
+        expect(await quote.isDisabled()).toBe(true);
+        expect(await cancel.isDisabled()).toBe(true);
+        expect(await panel.getByRole("checkbox").isDisabled()).toBe(true);
+      } finally { release(); }
+      await expect(quote).toBeEnabled();
+      await expect(panel.locator(".web-billing-cap-current")).toContainText("$24.00");
+      await expect(cancel).toHaveCount(0);
+      expect(commands).toEqual([]);
+    });
+
+    test("returning to pending billing resumes a bounded status read without another purchase", async ({ page }) => {
+      await discovery(page);
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      let reads = 0;
+      const commands: string[] = [];
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        if (route.request().method() !== "GET") {
+          commands.push(route.request().postDataJSON().kind);
+          return route.fulfill({ status: 409 });
+        }
+        return route.fulfill({ json: { kind: "state", plan: plan({
+          state: ++reads === 1 ? "pending" : "current", maximumMicros: 12_000_000, available: [],
+        }) } });
+      });
+      await page.goto("/account/usage");
+      const status = page.getByTestId("web-billing").locator(".web-billing-status");
+      await expect(status).toHaveAttribute("data-status", "pending");
+      const hidden = (value: boolean) => page.evaluate(hidden => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, value);
+      await hidden(true);
+      await page.clock.fastForward(20_000);
+      expect(reads).toBe(1);
+      await hidden(false);
+      await hidden(false);
+      await page.clock.runFor(1_100);
+      await expect(status).toHaveAttribute("data-status", "current");
+      await page.clock.fastForward(30_000);
+      expect(reads).toBe(2);
+      expect(commands).toEqual([]);
+    });
+
+    test("a denied billing limit change keeps the real reason after reading the unchanged limit", async ({ page }) => {
+      await discovery(page);
+      const commands: string[] = [];
+      let reads = 0;
+      const current = plan({
+        state: "current", maximumMicros: 12_000_000, basePaidMicros: 2_000_000,
+        active: { management: true, runtime: false }, available: ["runtime"],
+        capChange: { minimumMicros: 2_000_000, maximumMicros: null },
+      });
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        if (route.request().method() === "GET") {
+          reads++;
+          return route.fulfill({ json: { kind: "state", plan: current } });
+        }
+        const command = route.request().postDataJSON();
+        commands.push(command.kind);
+        if (command.kind === "cap-review") return route.fulfill({ json: {
+          ...command, previousMaximumMicros: current.maximumMicros, periodEnd: current.periodEnd, review,
+        } });
+        return route.fulfill({ status: 403, json: { code: "forbidden" } });
+      });
+      await page.goto("/account/usage");
+      const panel = page.getByTestId("web-billing");
+      await panel.getByRole("button", { name: "月間上限を変更" }).click();
+      const editor = panel.getByTestId("web-billing-cap-editor");
+      await editor.getByLabel("新しい月間上限（USD）").fill("24");
+      await editor.getByRole("button", { name: "変更内容を確認" }).click();
+      await editor.getByRole("button", { name: "上限を変更", exact: true }).click();
+      await expect.poll(() => reads).toBe(2);
+      await expect(editor.getByRole("button", { name: "上限を変更", exact: true })).toHaveCount(0);
+      await expect(panel.getByRole("alert")).toContainText("この契約を操作する権限がありません");
+      await expect(panel.locator(".web-billing-cap-current")).toContainText("$12.00");
+      expect(commands).toEqual(["cap-review", "cap-apply"]);
+    });
+
     test("quote, approve and scoped cancellation stay on usage and re-read Account", async ({ page }) => {
       await discovery(page);
       const commands: Record<string, unknown>[] = [];
@@ -173,6 +281,43 @@ export function registerWebBillingCase(mode: string): void {
       expect(commands[2]).toMatchObject({ kind: "cancel", service: "management", review: "opaque_cancel" });
       expect(reads).toBeGreaterThanOrEqual(3);
       expect(new URL(page.url()).pathname).toBe("/account/usage");
+    });
+
+    test("the card form stays locked until navigation and becomes usable on return", async ({ page }) => {
+      await discovery(page);
+      const requests: string[] = [];
+      await page.route(url => url.pathname === "/__takosumi/platform/web-billing", route => {
+        if (route.request().method() === "GET") return route.fulfill({ json: {
+          kind: "state", plan: plan({ hasPaymentMethod: false, canRegisterPayment: true }),
+        } });
+        const input = route.request().postDataJSON();
+        expect(input.kind).toBe("payment");
+        requests.push(input.requestId);
+        return route.fulfill({ json: { kind: "payment", url: "https://checkout.stripe.com/g/pay/cs_test_fixture" } });
+      });
+      await page.route("https://checkout.stripe.com/**", route =>
+        route.fulfill({ contentType: "text/html", body: '<p>Test checkout</p>' }));
+      await page.goto("/account/usage?intent=runtime");
+      const panel = page.getByTestId("web-billing");
+      await panel.getByLabel("月間の合計上限（USD）").fill("12");
+      const start = panel.getByRole("button", { name: "支払い方法を登録" });
+      await start.evaluate(button => {
+        window.addEventListener("pagehide", () => {
+          const setup = JSON.parse(sessionStorage.getItem("takosumi.web-billing.payment.v1")!);
+          sessionStorage.setItem("test.handoff", JSON.stringify({
+            locked: (button as HTMLButtonElement).disabled, id: setup.requestId,
+          }));
+        }, { once: true });
+        // Two taps queued together may only register one card handoff.
+        (button as HTMLButtonElement).click();
+        (button as HTMLButtonElement).click();
+      });
+      await expect(page.getByText("Test checkout")).toBeVisible();
+      await page.goBack();
+      const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem("test.handoff")!));
+      expect(saved.locked).toBe(true);
+      expect(requests).toEqual([saved.id]);
+      await expect(panel.getByRole("button", { name: "支払い方法を登録" })).toBeEnabled();
     });
 
     test("card setup keeps the selected service and cap through Stripe return without approving", async ({ page }) => {

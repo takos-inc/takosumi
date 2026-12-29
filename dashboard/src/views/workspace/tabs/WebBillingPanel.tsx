@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { ChevronDown, RefreshCw } from "lucide-solid";
 import { formatDate, formatDateTime, t, type MessageKey } from "../../../i18n/index.ts";
 import { formatUsdMicros } from "../../../lib/billing-format.ts";
@@ -227,8 +227,12 @@ export default function WebBillingPanel(props: {
   const [quote, setQuote] = createSignal<WebBillingQuote>();
   const [selected, setSelected] = createSignal<readonly WebBillingService[]>([]);
   const [maximum, setMaximum] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
+  const [submitting, setSubmitting] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
+  // All choices and their signed reviews belong to the displayed snapshot.
+  // Serialize changes and reads so a late GET cannot replace a new decision.
+  const busy = () => submitting() || loading();
+  const [visible, setVisible] = createSignal(!document.hidden);
   const [absent, setAbsent] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const [cancelChoice, setCancelChoice] = createSignal<WebBillingService>();
@@ -249,26 +253,43 @@ export default function WebBillingPanel(props: {
   const stillCurrent = currentSessionCheck();
   let alive = true;
   let resumeReadId = 0;
-  let settlementCheck: ReturnType<typeof setTimeout> | undefined;
+  let leavingForPayment = false;
   const settleDelays = [1_000, 2_500, 5_000, 9_000] as const;
   let settlementReads = 0;
-  // The processor may have accepted the request before Account has its final
-  // receipt. Only re-read state, never resubmit an approval or a card.
-  function checkSettlement() {
-    clearTimeout(settlementCheck);
+  // Only re-read a pending settlement. Hiding the tab or reviewing a change
+  // pauses the same bounded series; neither consumes nor resets an attempt.
+  const mayPoll = () => visible() && !busy() && plan()?.state === "pending" &&
+    !cancelChoice() && !quote() && !paymentReview() && !capEditorOpen() && resumeChoice() === undefined;
+  createEffect(() => {
+    if (!mayPoll()) return;
     const delay = settleDelays[settlementReads];
-    if (delay === undefined || plan()?.state !== "pending") return;
-    settlementCheck = setTimeout(() => {
-      if (!alive || !stillCurrent() || document.hidden || busy() || loading() ||
-        cancelChoice() || quote() || plan()?.state !== "pending") return;
+    if (delay === undefined) return;
+    const timer = setTimeout(() => {
+      if (!alive || !stillCurrent() || !mayPoll()) return;
       settlementReads++;
       void readState(false);
     }, delay);
-  }
+    onCleanup(() => clearTimeout(timer));
+  });
   let initialIntent = props.intent;
   let restoredSelection: WebBillingService[] | undefined;
   let restoredMaximum: string | undefined;
   onMount(() => {
+    const visibilityChanged = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", visibilityChanged);
+    onCleanup(() => document.removeEventListener("visibilitychange", visibilityChanged));
+    // A back/forward cache restoration does not run onMount again.
+    const restoreCheckout = (event: PageTransitionEvent) => {
+      if (!event.persisted || !leavingForPayment || !alive || !stillCurrent()) return;
+      leavingForPayment = false;
+      const returned = paymentReturn();
+      setPaymentPendingId(returned.requestId);
+      setChangingCard(returned.change === true);
+      setSubmitting(false);
+      void readState(false);
+    };
+    window.addEventListener("pageshow", restoreCheckout);
+    onCleanup(() => window.removeEventListener("pageshow", restoreCheckout));
     const returned = paymentReturn();
     initialIntent = returned.intent ?? props.intent;
     restoredSelection = returned.selected;
@@ -298,7 +319,7 @@ export default function WebBillingPanel(props: {
       await quoteSelection(returned.quoteRequestId);
     })();
   });
-  onCleanup(() => { alive = false; clearTimeout(settlementCheck); });
+  onCleanup(() => { alive = false; });
 
   function discardSetup() {
     try { sessionStorage.removeItem(PAYMENT_KEY); } catch { /* optional tab state */ }
@@ -313,8 +334,8 @@ export default function WebBillingPanel(props: {
   }
 
   async function confirmPayment(requestId: string, initial = false) {
-    if (busy() || !alive || !stillCurrent()) return false;
-    setBusy(true);
+    if (submitting() || (!initial && loading()) || !alive || !stillCurrent()) return false;
+    setSubmitting(true);
     let confirmed = false;
     try {
       const reply = await webBillingRequest({ kind: "payment-confirm", requestId });
@@ -328,12 +349,12 @@ export default function WebBillingPanel(props: {
       setError(undefined);
       confirmed = true;
     } catch (reason) {
-      if (alive) setError(errorKey(reason));
+      if (alive && stillCurrent()) setError(errorKey(reason));
     } finally {
-      if (alive) {
+      if (alive && stillCurrent()) {
         const fresh = await readState(initial);
         confirmed = confirmed && fresh;
-        setBusy(false);
+        setSubmitting(false);
       }
     }
     return confirmed;
@@ -342,6 +363,11 @@ export default function WebBillingPanel(props: {
   async function readState(initial: boolean): Promise<boolean> {
     if (!alive || !stillCurrent()) return false;
     setLoading(true);
+    // Invalidate an outstanding read even if the refreshed contract no longer
+    // includes hosting and will not request another list of retained apps.
+    resumeReadId++;
+    setResumeOptions(undefined);
+    setResumeChoice(undefined);
     try {
       const reply = await webBillingRequest();
       if (!alive || !stillCurrent()) return false;
@@ -354,12 +380,10 @@ export default function WebBillingPanel(props: {
       setQuote(undefined);
       setCancelChoice(undefined);
       if (reply.plan.state !== "pending") settlementReads = 0;
-      checkSettlement();
       if (reply.plan.hasPaymentMethod && !changingCard()) discardSetup();
       setAbsent(false);
       props.onAvailability?.(true);
       if (reply.plan.active.runtime) void readResumeOptions();
-      else setResumeOptions(undefined);
       if (initial) {
         setSelected(SERVICES.filter(service => reply.plan.available.includes(service) &&
           (restoredSelection ? restoredSelection.includes(service) :
@@ -379,7 +403,7 @@ export default function WebBillingPanel(props: {
         setPlan(undefined);
         setQuote(undefined);
         setCapReview(undefined);
-        setResumeOptions(undefined);
+        setCapEditorOpen(false);
         setError(errorKey(reason));
       }
       return false;
@@ -389,6 +413,7 @@ export default function WebBillingPanel(props: {
   }
 
   function refresh() {
+    if (busy() || !alive || !stillCurrent()) return;
     setError(undefined);
     settlementReads = 0;
     void readState(!plan());
@@ -396,7 +421,7 @@ export default function WebBillingPanel(props: {
 
   function openCapEditor() {
     const current = plan();
-    if (!canEditCap() || !current?.capChange || current.maximumMicros === null || busy() || loading()) return;
+    if (!canEditCap() || !current?.capChange || current.maximumMicros === null || busy()) return;
     setCapDraft(capInputValue(current.maximumMicros));
     setCapReview(undefined);
     setCapChanged(false);
@@ -435,7 +460,7 @@ export default function WebBillingPanel(props: {
     const maximumMicros = parsedCapDraft();
     if (busy() || !alive || !stillCurrent() || !current?.capChange || current.maximumMicros === null ||
       maximumMicros === undefined || !validCapChange()) return;
-    setBusy(true);
+    setSubmitting(true);
     setError(undefined);
     setCapReview(undefined);
     try {
@@ -448,14 +473,14 @@ export default function WebBillingPanel(props: {
       }
       setCapReview(reply);
     } catch (reason) {
-      if (alive) {
+      if (alive && stillCurrent()) {
         setError(errorKey(reason));
         // A stale or uncertain review is never retried. Return to the current
         // authoritative cap before allowing another review.
         await readState(false);
       }
     } finally {
-      if (alive) setBusy(false);
+      if (alive) setSubmitting(false);
     }
   }
 
@@ -465,7 +490,7 @@ export default function WebBillingPanel(props: {
     if (busy() || !alive || !stillCurrent() || !review || !current?.capChange ||
       current.maximumMicros !== review.previousMaximumMicros || parsedCapDraft() !== review.maximumMicros ||
       current.periodEnd !== review.periodEnd) return;
-    setBusy(true);
+    setSubmitting(true);
     setError(undefined);
     setCapChanged(false);
     try {
@@ -476,7 +501,7 @@ export default function WebBillingPanel(props: {
         throw new WebBillingError(503, "invalid_response");
       }
     } catch (reason) {
-      if (alive) setError(errorKey(reason));
+      if (alive && stillCurrent()) setError(errorKey(reason));
     } finally {
       if (alive && stillCurrent()) {
         // A lost response can follow a successful change. Confirm only from
@@ -487,10 +512,10 @@ export default function WebBillingPanel(props: {
           setCapChanged(true);
           setCapEditorOpen(false);
         } else if (refreshed) {
-          setError("billing.web.error.changed");
+          setError(previous => previous ?? "billing.web.error.changed");
           setCapReview(undefined);
         }
-        setBusy(false);
+        setSubmitting(false);
       }
     }
   }
@@ -504,12 +529,13 @@ export default function WebBillingPanel(props: {
 
   async function quoteSelection(requestId = webBillingRequestId()) {
     const cap = plan()?.maximumMicros ?? webBillingCapMicros(maximum());
-    if (!cap || !validDraft() || busy()) {
+    if (busy() || !alive || !stillCurrent()) return;
+    if (!cap || !validDraft()) {
       setError("billing.web.error.selection");
       return;
     }
     setError(undefined);
-    setBusy(true);
+    setSubmitting(true);
     setQuote(undefined);
     const services = [...selected()];
     try {
@@ -523,8 +549,8 @@ export default function WebBillingPanel(props: {
         setQuote(reply.quote);
       }
     } catch (reason) {
-      if (alive) setError(errorKey(reason));
-    } finally { if (alive) setBusy(false); }
+      if (alive && stillCurrent()) setError(errorKey(reason));
+    } finally { if (alive) setSubmitting(false); }
   }
 
   async function reviewPayment(setupRequestId: string | null) {
@@ -533,7 +559,7 @@ export default function WebBillingPanel(props: {
     setCardUpdated(false);
     setQuote(undefined);
     setCancelChoice(undefined);
-    setBusy(true);
+    setSubmitting(true);
     try {
       const reply = await webBillingRequest({ kind: "payment-review", setupRequestId });
       if (!alive || !stillCurrent()) return;
@@ -542,9 +568,9 @@ export default function WebBillingPanel(props: {
       }
       setPaymentReview({ ...reply, setupRequestId });
     } catch (reason) {
-      if (alive) setError(errorKey(reason));
+      if (alive && stillCurrent()) setError(errorKey(reason));
     } finally {
-      if (alive) setBusy(false);
+      if (alive) setSubmitting(false);
     }
   }
 
@@ -562,7 +588,7 @@ export default function WebBillingPanel(props: {
     const changingOnly = command.kind === "payment-apply" && paymentReview()?.charge === null;
     // Keep the reviewed information in place until the authoritative read
     // returns. Otherwise a slow approval briefly shows the old purchase form.
-    setBusy(true);
+    setSubmitting(true);
     setError(undefined);
     setCardUpdated(false);
     setResumeOptions(undefined);
@@ -575,12 +601,12 @@ export default function WebBillingPanel(props: {
         if (changingOnly) setCardUpdated(true);
       }
     } catch (reason) {
-      if (alive) setError(errorKey(reason));
+      if (alive && stillCurrent()) setError(errorKey(reason));
     } finally {
       // A response failure can follow a change. Only Account's fresh state is shown.
-      if (alive) {
+      if (alive && stillCurrent()) {
         await readState(false);
-        setBusy(false);
+        setSubmitting(false);
       }
     }
   }
@@ -592,7 +618,7 @@ export default function WebBillingPanel(props: {
     const session = readSession();
     if (!session?.subject) { setError("billing.web.error.session"); return; }
     const requestId = webBillingRequestId();
-    setBusy(true);
+    setSubmitting(true);
     setError(undefined);
     try {
       const reply = await webBillingRequest({ kind: "payment", requestId });
@@ -600,21 +626,26 @@ export default function WebBillingPanel(props: {
       if (!alive || !stillCurrent()) return;
       const destination = webBillingPaymentUrl(reply.url, props.accountOrigin, plan()?.checkoutOrigin);
       if (!destination) throw new WebBillingError(503, "invalid_response");
+      const cap = plan()?.maximumMicros;
       sessionStorage.setItem(PAYMENT_KEY, JSON.stringify({
         requestId: new URL(destination).origin === plan()?.checkoutOrigin ? requestId : null,
         quoteRequestId: requiresDraft ? webBillingRequestId() : null,
         change: !requiresDraft,
         subject: session.subject, accountId: session.primaryAccountId ?? session.subject,
         expiresAt: Date.now() + PAYMENT_TTL,
-        intent: props.intent ?? null, selected: selected(), maximum: maximum(),
+        intent: props.intent ?? null, selected: selected(), maximum: cap == null ? maximum() : webBillingCapInput(cap),
       }));
+      // Navigation is asynchronous. Keep this registration locked until the
+      // browser leaves so a second click cannot overwrite the return state.
+      leavingForPayment = true;
       window.location.assign(destination);
     } catch (reason) {
-      if (alive) {
+      leavingForPayment = false;
+      if (alive && stillCurrent()) {
         setError(errorKey(reason));
         await readState(false);
       }
-    } finally { if (alive) setBusy(false); }
+    } finally { if (alive && !leavingForPayment) setSubmitting(false); }
   }
 
   async function readResumeOptions() {
@@ -627,7 +658,7 @@ export default function WebBillingPanel(props: {
           ? { handoff: reply.handoff, items: reply.items } : undefined);
         setResumeChoice(undefined);
       }
-    } catch { if (alive && readId === resumeReadId) setResumeOptions(undefined); }
+    } catch { if (alive && stillCurrent() && readId === resumeReadId) setResumeOptions(undefined); }
   }
 
   const serviceName = (service: WebBillingService) =>
@@ -673,7 +704,7 @@ export default function WebBillingPanel(props: {
             </span>
           )}</Show>
           <Show when={plan() && !isNew(plan()!) && !quote() && !cancelChoice() && !paymentReview() && !capEditorOpen()}>
-            <button type="button" class="web-billing-refresh" disabled={busy() || loading()}
+            <button type="button" class="web-billing-refresh" disabled={busy()}
               title={t("billing.web.refresh")} aria-label={t("billing.web.refresh")}
               onClick={refresh}>
               <RefreshCw size={16} aria-hidden="true" />
@@ -688,7 +719,7 @@ export default function WebBillingPanel(props: {
           <>
             <Show when={!quote() && !isNew(current())}>
               <div class="web-billing-summary" aria-label={t("billing.web.summary")}>
-                <BillingTotals usage={current()} capChangeBusy={busy() || loading()}
+                <BillingTotals usage={current()} capChangeBusy={busy()}
                   canChangeCap={canEditCap() && validCap()}
                   onCapChange={openCapEditor} />
                 <Show when={current().breakdown || current().basePaidMicros > 0 || current().usage !== "0"}>
@@ -755,7 +786,7 @@ export default function WebBillingPanel(props: {
                   <label class="web-billing-cap" for="web-billing-cap-change">
                     <span>{t("billing.web.capChangeInput")}</span>
                     <span><b>$</b><input id="web-billing-cap-change" type="text" inputmode="decimal"
-                      autocomplete="off" value={capDraft()} disabled={busy() || loading()}
+                      autocomplete="off" value={capDraft()} disabled={busy()}
                       onInput={event => { setCapDraft(event.currentTarget.value); setCapReview(undefined); setCapChanged(false); }}
                       aria-invalid={!!capDraft() && parsedCapDraft() !== current().maximumMicros && !validCapChange()}
                       aria-describedby="web-billing-cap-change-range web-billing-cap-change-help" /></span>
@@ -776,13 +807,13 @@ export default function WebBillingPanel(props: {
                   <p class="web-billing-muted">{t("billing.web.capChangeEffect")}</p>
                 </>}</Show>
                 <div class="web-billing-actions">
-                  <button type="button" class="tg-btn tg-btn-secondary" disabled={busy() || loading()}
+                  <button type="button" class="tg-btn tg-btn-secondary" disabled={busy()}
                     onClick={cancelCapEditor}>{t("billing.web.stopEditing")}</button>
                   <Show when={capReview()} fallback={
-                    <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || loading() || !validCapChange()}
+                    <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || !validCapChange()}
                       onClick={() => void reviewCapChange()}>{busy() ? t("billing.web.submitting") : t("billing.web.reviewCapChange")}</button>
                   }>
-                    <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || loading() || !validCapChange()}
+                    <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || !validCapChange()}
                       onClick={() => void applyCapChange()}>{busy() ? t("billing.web.submitting") : t("billing.web.applyCapChange")}</button>
                   </Show>
                 </div>
@@ -872,7 +903,7 @@ export default function WebBillingPanel(props: {
                 <summary>{t("billing.web.activeServices")}<ChevronDown size={17} aria-hidden="true" /></summary>
                 <div class="web-billing-services">
                   <Show when={current().state === "current" && current().canRegisterPayment && current().checkoutOrigin && !changingCard() && !cancelChoice() && !quote()}>
-                    <button type="button" class="tg-btn tg-btn-secondary web-billing-change" disabled={busy() || loading()}
+                    <button type="button" class="tg-btn tg-btn-secondary web-billing-change" disabled={busy()}
                       onClick={() => void setupPayment(false)}>{t("billing.web.changeCard")}</button>
                   </Show>
                   <For each={SERVICES.filter(service => current().active[service])}>{service => (
@@ -898,7 +929,7 @@ export default function WebBillingPanel(props: {
                     onClick={() => {
                       const review = current().cancelReviews[service()];
                       if (review) void mutate({ kind: "cancel", requestId: webBillingRequestId(), service: service(), review });
-                    }}>{t(busy() ? "billing.web.submitting" : "billing.web.confirmCancel")}</button>
+                    }}>{t(submitting() ? "billing.web.submitting" : "billing.web.confirmCancel")}</button>
                 </div>
               </div>
             )}</Show>
@@ -929,7 +960,7 @@ export default function WebBillingPanel(props: {
                           <a href="/connections" class="web-billing-text-button">{t("billing.providerUsage.openConnections")}</a>
                         </>}>
                         <p class="web-billing-muted">{rangeHint()}</p>
-                        <button type="button" class="web-billing-text-button" disabled={busy() || loading()}
+                        <button type="button" class="web-billing-text-button" disabled={busy()}
                           onClick={openCapEditor}>{t("billing.web.changeCapAccessible")}</button>
                       </Show>
                     </Show>
@@ -1007,17 +1038,17 @@ export default function WebBillingPanel(props: {
                     onClick={() => setQuote(undefined)}>{t("billing.web.revise")}</button>
                   <button type="button" class="tg-btn tg-btn-primary" disabled={busy() || !current().hasPaymentMethod}
                     onClick={() => void mutate({ kind: "approve", orderId: offer().orderId, review: offer().review })}>
-                    <span aria-live="polite">{t(busy() ? "billing.web.submitting" : "billing.web.approve")}</span>
+                    <span aria-live="polite">{t(submitting() ? "billing.web.submitting" : "billing.web.approve")}</span>
                   </button>
                 </div>
               </div>
             )}</Show>
-            <Show when={!quote() && !paymentReview() && resumeOptions()}>{options => (
+            <Show when={!quote() && !paymentReview() && !cancelChoice() && !capEditorOpen() && resumeOptions()}>{options => (
               <div class="web-billing-resume">
                 <h3>{t("billing.web.resumeTitle")}</h3>
                   <div class="web-billing-resume-options">
                     <For each={options().items}>{(item, index) => (
-                      <label><input type="radio" name="web-billing-resume" checked={resumeChoice() === index()}
+                      <label><input type="radio" name="web-billing-resume" checked={resumeChoice() === index()} disabled={busy()}
                         onChange={() => setResumeChoice(index())} />
                         <span><strong>{resumeName(item.name, item.hostname)}</strong><small>{item.hostname} · {t("billing.web.resources", { count: String(item.resources) })}</small></span>
                       </label>
