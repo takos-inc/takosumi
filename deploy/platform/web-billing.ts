@@ -135,9 +135,9 @@ export async function handlePlatformWebBillingRequest(
   request: Request,
   env: CloudflareWorkerEnv,
   authenticate: typeof authenticateSharedAuthRequest = authenticateSharedAuthRequest,
-): Promise<Response | undefined> {
+): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname !== WEB_BILLING_PATH) return undefined;
+  if (url.pathname !== WEB_BILLING_PATH) return fail(404, "not_found");
   const binding = env.TAKOSUMI_WEB_BILLING;
   const expectedAccount = webBillingAccountOrigin(url.origin, env);
   const checkoutOrigin = env.TAKOSUMI_WEB_BILLING_CHECKOUT_ORIGIN;

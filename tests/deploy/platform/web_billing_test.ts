@@ -94,6 +94,8 @@ test("only exact browser command shape reaches the private billing method", asyn
 
 test("missing grant, binding, rate limiter, or account profile fails closed", async () => {
   const f = fixture();
+  const wrongRoute = await handlePlatformWebBillingRequest(new Request(path + "/", f.get()), f.env, f.authenticate);
+  expect(wrongRoute.status).toBe(404);
   const noGrant = await handlePlatformWebBillingRequest(f.get(), f.env, async () => ({ kind: "authenticated", accountId: "tsub_current" }));
   expect(noGrant?.status).toBe(401);
   const absent = await handlePlatformWebBillingRequest(f.get(), { ...f.env, TAKOSUMI_WEB_BILLING: undefined }, f.authenticate);
