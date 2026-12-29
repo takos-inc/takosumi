@@ -3,7 +3,7 @@ import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import type { ConnectionRunnerInvocation } from "../../../core/domains/deploy-control/connection_runner.ts";
 import { createCustomerRunnerHost, type CustomerRunnerContainer,
   type CustomerRunnerHostContext, type CustomerRunnerHostEnv } from "../../../deploy/cloudflare/customer-runner-host.ts";
-import { enrolledRemoteConnection } from "../../../worker/src/remote_connection_runner.ts";
+import { enrolledRemoteConnection, remoteRunnerRelayHeaders } from "../../../worker/src/remote_connection_runner.ts";
 import { remoteRunnerApproval } from "../../../worker/src/remote_runner_approval.ts";
 
 const profileId = `oci-${"a".repeat(64)}`;
@@ -341,10 +341,10 @@ test("source sync rejects missing authority and a different source ref before gu
 
 test("provider lock restore is limited to Apply/Destroy task paths and marker follows the reviewed lock", async () => {
   const digestValue = `sha256:${"c".repeat(64)}`;
-  for (const privateFiles of [false, true]) {
+  for (const phase of ["apply", "destroy"] as const) for (const privateFiles of [false, true]) {
     const applyInvocation: ConnectionRunnerInvocation = {
-      ...invocation, runId: privateFiles ? "apply_private_1" : "apply_ordinary_1",
-      planRunId: "plan_1", phase: "apply",
+      ...invocation, runId: `${phase}_${privateFiles ? "private" : "ordinary"}_1`,
+      planRunId: "plan_1", phase,
     };
     const fixture = setup({ taskInvocation: applyInvocation });
     const invocationDigest = await stableJsonDigest(applyInvocation);
@@ -360,26 +360,43 @@ test("provider lock restore is limited to Apply/Destroy task paths and marker fo
     const restorePath = `/relay/runs/${guestRunId}/provider-lockfile/restore`;
     expect((await fixture.host.fetch(new Request(root + restorePath, { method: "PUT",
       headers: { "content-type": "application/vnd.opentofu.lock.hcl" }, body: "lock-bytes" }))).status).toBe(200);
-    const envelope = { kind: "takosumi.opentofu-run@v1", action: "apply", runId: guestRunId,
+    const envelope = { kind: "takosumi.opentofu-run@v1", action: phase, runId: guestRunId,
       requestedAt: Date.now(), request: {
-        planRun: { id: "plan_1", runnerProfileId: profileId, operation: "create",
+        planRun: { id: "plan_1", runnerProfileId: profileId, operation: phase === "destroy" ? "destroy" : "create",
           runnerAssignment: { selfManaged: true, connectionBacked: true },
           providerLockDigest: digestValue,
           providerLockArtifact: { kind: "object-storage", digest: digestValue } },
         runnerProfile: { id: profileId, executionEvidenceAuthority: { executorArtifact: { digest: imageDigest } } },
-        applyRun: { id: applyInvocation.runId, planRunId: "plan_1", runnerProfileId: profileId, operation: "create" },
+        applyRun: { id: applyInvocation.runId, planRunId: "plan_1", runnerProfileId: profileId,
+          operation: phase === "destroy" ? "destroy" : "create" },
         ...(privateFiles ? { privateRunFiles: [{ slot: "checkpoint" }] } : {}),
       } };
+    const proxiedSubmit = (marker: string | undefined) => {
+      const request = post(`/relay/runs/${guestRunId}`, envelope,
+        marker ? { "x-takosumi-provider-lock-restore-digest": marker } : {});
+      const headers = remoteRunnerRelayHeaders(request, phase, `/runs/${guestRunId}`);
+      return fixture.host.fetch(new Request(request.url, {
+        method: request.method, headers, body: JSON.stringify(envelope),
+      }));
+    };
     const beforeMismatch = fixture.counters().portCalls;
-    const mismatched = await fixture.host.fetch(post(`/relay/runs/${guestRunId}`, envelope,
-      { "x-takosumi-provider-lock-restore-digest": `sha256:${"d".repeat(64)}` }));
+    expect((await proxiedSubmit(undefined)).status).toBe(400);
+    expect(fixture.counters().portCalls).toBe(beforeMismatch);
+    const mismatched = await proxiedSubmit(`sha256:${"d".repeat(64)}`);
     expect(mismatched.status).toBe(400);
     expect(fixture.counters().portCalls).toBe(beforeMismatch);
-    const accepted = await fixture.host.fetch(post(`/relay/runs/${guestRunId}`, envelope,
-      { "x-takosumi-provider-lock-restore-digest": digestValue }));
+    const accepted = await proxiedSubmit(digestValue);
     expect(accepted.status).toBe(200);
     expect(fixture.portRequests.at(-1)).toEqual({ path: `/runs/${guestRunId}`, method: "POST", lockDigest: digestValue });
   }
+  const withMarker = (phase: ConnectionRunnerInvocation["phase"], method: string, path: string) =>
+    remoteRunnerRelayHeaders(new Request(`https://opentofu-runner.internal${path}`, {
+      method, headers: { "x-takosumi-provider-lock-restore-digest": digestValue },
+    }), phase, path);
+  for (const phase of ["plan", "source_sync", "compatibility_check"] as const)
+    expect(() => withMarker(phase, "POST", "/runs/run_1")).toThrow("Private Runner task unavailable");
+  expect(() => withMarker("apply", "PUT", "/runs/run_1/provider-lockfile/restore"))
+    .toThrow("Private Runner task unavailable");
   const plan = setup();
   const planDigest = await stableJsonDigest(invocation);
   const ticket = { profileId, imageDigest, runId: invocation.runId, planRunId: invocation.planRunId,

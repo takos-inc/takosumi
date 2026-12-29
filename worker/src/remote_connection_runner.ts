@@ -1,4 +1,6 @@
 import { stableJsonDigest } from "../../core/shared/runtime/digest.ts";
+import { RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER } from "../../deploy/shared/runner-task-protocol.ts";
+import type { ConnectionRunnerInvocation } from "../../core/domains/deploy-control/connection_runner.ts";
 import { readBoundedResponseBytes } from "./runner_artifact_reads.ts";
 import { connectionContainerLauncher } from "./connection_container_runner.ts";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
@@ -17,6 +19,28 @@ type RemoteHost = {
 
 function unavailable(): never {
   throw new Error("Private Runner task unavailable");
+}
+
+/** Carry only the marker produced after the reviewed provider lock was
+ * restored. The private Host still compares it with the submitted Plan and
+ * its one recorded restore before dispatching Apply or Destroy. */
+export function remoteRunnerRelayHeaders(
+  request: Request, phase: ConnectionRunnerInvocation["phase"], path: string,
+): Headers {
+  const headers = new Headers();
+  for (const key of ["content-type", "x-takosumi-plan-digest", "x-takosumi-runner-budget-ms",
+    "x-takosumi-private-run-files-sequence"]) {
+    const value = request.headers.get(key);
+    if (value !== null) headers.set(key, value);
+  }
+  const marker = request.headers.get(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER);
+  if (marker !== null) {
+    if ((phase !== "apply" && phase !== "destroy") || request.method !== "POST" ||
+      !/^\/runs\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(path) ||
+      !/^sha256:[a-f0-9]{64}$/u.test(marker)) unavailable();
+    headers.set(RUNNER_PROVIDER_LOCK_RESTORE_DIGEST_HEADER, marker);
+  }
+  return headers;
 }
 
 /** Use this pair together so the approval check and launch share one private endpoint. */
@@ -119,16 +143,9 @@ export function remoteConnectionLauncher(env: CloudflareWorkerEnv, host: RemoteH
         }, {
           async fetch(request) {
             const path = new URL(request.url).pathname;
-            if (request.method === "POST" && /^\/runs\/[^/]+$/.test(path)) {
-              if (submitted) unavailable();
-              submitted = true;
-            }
-            const headers = new Headers();
-            for (const key of ["content-type", "x-takosumi-plan-digest", "x-takosumi-runner-budget-ms",
-              "x-takosumi-private-run-files-sequence"]) {
-              const value = request.headers.get(key);
-              if (value !== null) headers.set(key, value);
-            }
+            const submitting = request.method === "POST" && /^\/runs\/[^/]+$/.test(path);
+            if (submitting && submitted) unavailable();
+            const headers = remoteRunnerRelayHeaders(request, input.phase, path);
             // Reuse the relay's bounded stream. A second copy of a 50 MiB
             // source archive would compete with the original in one isolate.
             if (request.method !== "GET" && Date.now() >= expiresAt) unavailable();
@@ -137,6 +154,7 @@ export function remoteConnectionLauncher(env: CloudflareWorkerEnv, host: RemoteH
               body: request.body, duplex: "half" as const,
             };
             const outgoing = new Request(root + "/relay" + path, init);
+            if (submitting) submitted = true;
             const response = await client.fetch(outgoing);
             if (response.redirected || response.type === "opaqueredirect" ||
                 (response.status >= 300 && response.status < 400)) {
