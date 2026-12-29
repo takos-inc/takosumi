@@ -116,7 +116,7 @@ export async function verifyPlatformLoginStart(input: {
   const signal = AbortSignal.timeout(10_000);
   const headers = new Headers(input.headers);
   headers.set("cache-control", "no-cache");
-  // A new Deployment can be visible before all edge routes have switched.
+  // The control API can report the new version before all edge routes have switched.
   // Keep the three-request limit and one shared 10s deadline. Only the
   // pinned predecessor's valid login redirect may consume that allowance.
   const retries = [1_000, 3_000] as const;
