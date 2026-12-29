@@ -1681,6 +1681,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const configuration = page.locator("#install-source-configuration");
       const existingApp = page.getByTestId("install-existing-apps");
       await expect(existingApp.getByRole("link", { name: /^Manage app:/ })).toHaveAttribute("href", `/apps/${existingId}`);
+      const separate = page.getByTestId("install-separate-toggle");
+      await expect(separate).toHaveAttribute("aria-expanded", "false");
+      await expect(configuration).toHaveCount(0);
+      await separate.click();
       await expandDetails(page, "install-source-fields");
       await expect(configuration).toHaveValue("store");
       await configuration.selectOption("choose");
@@ -1694,6 +1698,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await sourceRef.fill(ref);
       await configuration.selectOption("store");
       await expect(existingApp).toBeVisible();
+      // A reload does not authorize a second installation. Returning to the
+      // installed module shows its launcher again and keeps the version draft.
+      await expect(separate).toHaveAttribute("aria-expanded", "false");
+      await separate.click();
+      await expandDetails(page, "install-source-fields");
       await configuration.selectOption("choose");
       await expect(sourceRef).toHaveValue(ref);
       expect(f.mutations).toEqual([]);
